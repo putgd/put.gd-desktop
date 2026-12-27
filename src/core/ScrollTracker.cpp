@@ -3870,38 +3870,36 @@ bool ScrollTracker::doubtfulStep(const Signature& cur, const Signature& ref, int
   };
   if (repeatsInFrame(cur, 0) || repeatsInFrame(ref, d)) return true;
 
-  const int P = opts_.cellPx;
-  const auto cellValue = [&](const uint8_t* pixels, int c) {
-    const int x0 = c * P, x1 = std::min(width_, x0 + P);
-    unsigned sum = 0;
-    for (int x = x0; x < x1; ++x)
-      sum += unsigned(pixels[4 * x]) + 2u * pixels[4 * x + 1] + pixels[4 * x + 2];
-    return uint16_t(sum * 16u / unsigned(x1 - x0));
-  };
-  // The first screen may still be partly unwritten. If kept in full,
-  // check it directly for another copy of the entire overlap. Excluded
-  // cells never count as evidence for a repeat.
-  const FrameCopy& edge = d > 0 ? topCopy_ : bottomCopy_;
-  if (columnChanged && !edge.bands.empty() && std::llabs(lastPos_ + d - edge.pos) <= kRepeatStoreWindow) {
-    for (int shift = -y0; shift <= H - y1; ++shift) {
-      if (std::llabs(edge.pos + shift - (lastPos_ + d)) < kMinRepeatShift) continue;
-      int bad = 0;
-      for (const SampleRow& sr : sampleRows) {
-        const auto* bandsHere = &edge.bands[size_t(sr.y + shift) * B];
-        for (int k : sr.bands) bad += absDiff(bandsHere[k], cur.bandRow(sr.y)[k]) > unsigned(bandTol_);
-        if (10 * bad > agBSampled) break;
+  // The first screen may still be partly unwritten. An apparent
+  // reversal can be the false match itself, so check either retained
+  // screen if kept in full. Require texture as well as colour: plain
+  // rows next to thin rules can otherwise match a blank background.
+  if (columnChanged && agBSampled >= 16) {
+    for (const FrameCopy* edge : {&topCopy_, &bottomCopy_}) {
+      if (edge->bands.empty() || std::llabs(lastPos_ + d - edge->pos) > kRepeatStoreWindow) continue;
+      Signature saved;
+      const FrameView frame{edge->px.data(), width_, H, std::ptrdiff_t(width_) * 4};
+      computeSignature(frame, opts_.cellPx, bandLo_, opts_.cellTexture, opts_.bandTexture, saved);
+      for (int shift = -y0; shift <= H - y1; ++shift) {
+        if (std::llabs(edge->pos + shift - (lastPos_ + d)) < kMinRepeatShift) continue;
+        int bad = 0;
+        for (const SampleRow& sr : sampleRows) {
+          const int y = sr.y + shift;
+          for (int k : sr.bands)
+            bad += !saved.bandTexRow(y)[k] || absDiff(saved.bandRow(y)[k], cur.bandRow(sr.y)[k]) > unsigned(bandTol_);
+          if (10 * bad > agBSampled) break;
+        }
+        if (10 * bad > agBSampled) continue;
+        bad = 0;
+        for (const SampleRow& sr : sampleRows) {
+          const int y = sr.y + shift;
+          for (int c : sr.cols)
+            bad += edge->tag[size_t(y / opts_.blockRows) * C + c] != edge->serial ||
+                   !saved.cellTexRow(y)[c] || absDiff(saved.cellRow(y)[c], cur.cellRow(sr.y)[c]) > ctol;
+          if (10 * bad > agSampled) break;
+        }
+        if (10 * bad <= agSampled) return true;
       }
-      if (10 * bad > agBSampled) continue;
-      bad = 0;
-      for (const SampleRow& sr : sampleRows) {
-        const int y = sr.y + shift;
-        const auto* pixels = &edge.px[size_t(y) * width_ * 4];
-        for (int c : sr.cols)
-          bad += edge.tag[size_t(y / opts_.blockRows) * C + c] != edge.serial ||
-                 absDiff(cellValue(pixels, c), cur.cellRow(sr.y)[c]) > ctol;
-        if (10 * bad > agSampled) break;
-      }
-      if (10 * bad <= agSampled) return true;
     }
   }
 
@@ -3951,6 +3949,7 @@ bool ScrollTracker::doubtfulStep(const Signature& cur, const Signature& ref, int
     if (!peaks.empty()) {
       std::sort(peaks.begin(), peaks.end(), [](const Peak& a, const Peak& b) { return a.share > b.share; });
       if (peaks.size() > 8) peaks.resize(8);
+      const int P = opts_.cellPx;
       std::vector<uint8_t> rowBuf(size_t(width_) * 4);
       for (const Peak& pk : peaks) {
         for (const int delta : {0, -1, 1}) {
@@ -3964,7 +3963,11 @@ bool ScrollTracker::doubtfulStep(const Signature& cur, const Signature& ref, int
             const uint16_t* ry = cur.cellRow(sr.y);
             for (int c : sr.cols) {
               if (store_->level(p, c) == 0) continue;
-              const uint16_t sig = cellValue(rowBuf.data(), c);
+              const int x0 = c * P, x1 = std::min(width_, x0 + P);
+              unsigned sum = 0;
+              for (int x = x0; x < x1; ++x)
+                sum += unsigned(rowBuf[size_t(4 * x)]) + 2u * rowBuf[size_t(4 * x + 1)] + rowBuf[size_t(4 * x + 2)];
+              const uint16_t sig = uint16_t(sum * 16u / unsigned(x1 - x0));
               ++cInf;
               cAg += absDiff(ry[c], sig) <= ctol;
             }

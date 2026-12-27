@@ -6290,6 +6290,36 @@ void testImageMismatch() {
   const auto at = [&](double y) { return cropFrameFractional(prose, y, H); };
   using Hints = std::vector<TrackerHint>;
   {
+    // A downward jump can even look like a reversal. Only the bottom
+    // 420 rows of the landing frame overlap the previous screen.
+    Buf page = prose;
+    for (int dst : {800, 2921})
+      for (int r = 0; r < 420; ++r)
+        std::memcpy(&page.px[size_t(dst + r) * W * 4], &prose.px[size_t(40 + r) * W * 4], 744 * 4);
+    for (int gap : {0, 2121}) {
+      std::vector<Buf> frames;
+      for (int y : {0, 200, 400, 600, 800, 620 + gap}) frames.push_back(cropFrame(page, y, H));
+      const auto c = captureAll(frames, {}, {}, false);
+      check("#3006 distinguish a real reversal from a jump", c.results.back().position == 620 &&
+            !c.totals.skipped && !c.totals.orderUnsure && c.totals.mismatched == (gap ? 1 : 0));
+    }
+  }
+  {
+    // The sampled rows next to thin rules are white. They have the same colour
+    // as the opening blank area, but the blank area has no texture.
+    Buf page = prose;
+    fillRect(page, 0, 0, W, 300, 255, 255, 255);
+    fillRect(page, 0, 900, W, 1200, 255, 255, 255);
+    for (int r = 1; r < 300; r += 4)
+      if ((uint32_t(r * r) * 2654435761u >> 28) < 10) fillNoise(page, 0, 900 + r, W, 901 + r + (r * 7 % 3), r);
+    std::vector<Buf> frames;
+    for (int y : {0, 200, 400, 600, 900}) frames.push_back(cropFrame(page, y, H));
+    fillNoise(frames.back(), 720, 0, 728, 300, 42);
+    const auto c = captureAll(frames, {}, {}, false);
+    check("#3006 blank space is not a second copy of thin rules",
+          c.results.back().position == 900 && !c.totals.skipped && !c.totals.mismatched);
+  }
+  {
     // #3006: a burst skips 2,121 extra rows. A narrow ID column is
     // different on each copy, but the rest of the overlap fits exactly.
     for (const int step : {120, 300}) {
