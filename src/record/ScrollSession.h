@@ -324,7 +324,7 @@ private:
     RunPoint wheelPoint() const;
     int centreIndex() const;
     int planNotches() const;
-    int responseWaitMs() const;
+    int responseWaitMs(int currentResponseMs = 0) const;
     void settled(int64_t t);
     void startRecover();
     int frameRowsFull() const { return frameH_; }

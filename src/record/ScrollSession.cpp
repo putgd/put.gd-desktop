@@ -817,8 +817,9 @@ void ScrollSession::handBack(HandBack why) {
     progress(true);
 }
 
-int ScrollSession::responseWaitMs() const {
-    return std::clamp(std::max(opts_.responseMs, int(std::lround(opts_.responseFactor * stats_.maxResponseMs))), opts_.responseMs, opts_.responseMaxMs);
+int ScrollSession::responseWaitMs(int currentResponseMs) const {
+    const int slowest = std::max(stats_.maxResponseMs, currentResponseMs);
+    return std::clamp(std::max(opts_.responseMs, int(std::lround(opts_.responseFactor * slowest))), opts_.responseMs, opts_.responseMaxMs);
 }
 
 int ScrollSession::planNotches() const {
@@ -1026,6 +1027,23 @@ void ScrollSession::autoTick() {
         const bool rested = lastStill_ && stillRun_ >= opts_.restFrames && now - lastMoveAt_ >= opts_.settleMs;
         const bool timedOut = now - stepSentAt_ >= opts_.stepTimeoutMs;
         if (rested || quiet || timedOut) {
+            const bool measuring = phase_ == Phase::Settle && stepNotches_ > 0 && stats_.pxPerNotch <= 0;
+            // A slow desktop can repeat the first few pixels of a notch before
+            // drawing the rest (#3612). On a late reply even doubling the
+            // step is risky. On a prompt reply guard only larger jumps so
+            // ordinary two- and three-notch steps keep their pace.
+            const int response = int(stepFirstMoveAt_ - stepSentAt_);
+            const int jump = response > opts_.settleMs ? 2 : 4;
+            const bool largeJump = measuring && opts_.maxNotches >= jump && double(jump) * stepMoved_ <= height_ * opts_.stepFraction;
+            // On a slow stream the later steps can split too. Don't charge
+            // the missing part to the next step when this one hasn't even
+            // reached the lower measurement bound in settled().
+            const bool partial = phase_ == Phase::Settle && response > opts_.settleMs &&
+                                 stepMoved_ < 0.7 * stepNotches_ * stats_.pxPerNotch;
+            // Leave time for the fresh frame below even when the response
+            // window spans the entire step on a change-only stream.
+            if ((largeJump || partial) && stepMoved_ > 0 && now - stepSentAt_ < opts_.stepTimeoutMs - opts_.settleMs &&
+                now - stepFirstMoveAt_ <= responseWaitMs(response)) return;
             // The step that measures the distance per notch rests only where
             // the screen shows it: no frame for a while is also a source that
             // stalled while the page went on. A starved X server's grabs
@@ -1043,7 +1061,6 @@ void ScrollSession::autoTick() {
             // sends only changes, every step after one that settled unmeasured
             // began unproved, and the whole capture went one notch a step
             // (#2000: 78 steps for 24 after a 3.5 s stall).
-            const bool measuring = phase_ == Phase::Settle && stepNotches_ > 0 && stats_.pxPerNotch <= 0;
             if (measuring && quiet && !rested && !timedOut) {
                 const int64_t movedAt = lastMoveAt_;
                 const int wait = int(std::min<int64_t>(opts_.freshAtDoneMs > 0 ? opts_.freshAtDoneMs : 1500, opts_.stepTimeoutMs - (now - stepSentAt_)));
@@ -1074,7 +1091,11 @@ void ScrollSession::autoTick() {
     if (phase_ == Phase::Recover && (now - stepSentAt_ < std::max<int64_t>(responseWaitMs(), opts_.recoverWaitMs) || framesSinceStep_ < 3)) {
         if (now - stepSentAt_ < 4 * int64_t(opts_.recoverWaitMs)) return;
     }
-    if (now - stepSentAt_ < int64_t(responseWaitMs()) * patience_) return;
+    // A second notch sent before the first frame arrives would mix both
+    // answers into the initial measurement. Give only the first probe the
+    // same extra patience as a retry at the end of the page.
+    const bool firstProbe = phase_ == Phase::Settle && stats_.steps - stats_.toTopSteps == 1;
+    if (now - stepSentAt_ < int64_t(responseWaitMs()) * (firstProbe ? 2 : patience_)) return;
     // A page that redraws once per step has shown the step only in a frame
     // left out as the visit's (#2820). The pointer is off the page now: one
     // look at the screen before the step counts as still. Done, Cancel or the
