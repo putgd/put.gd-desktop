@@ -679,7 +679,7 @@ def check_front_page(out):
     data = json.loads((out / 'map.json').read_text())
     assert report['detailed'] == 'details.html' and (out / report['catalog']).is_file()
     assert report['tag'] == data['release']['tag']
-    assert Counter(c['result'] for c in report['checks']) == data['release']['counts']
+    assert Counter(c['result'] for c in report['checks']) == Counter(data['release']['counts'])
     assert report['actionCount'] == len(data['interactions'])
     return data
 
