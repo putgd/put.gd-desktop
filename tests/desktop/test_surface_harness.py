@@ -14,7 +14,7 @@ import tarfile
 import pytest
 
 from tests.desktop.offline import setUpModule, tearDownModule  # noqa: F401
-from tools.lab.map_suite import api, source
+from tools.lab.map_suite import api
 from tools.lab.surface_map import automated, harness, proven
 
 DRIVER = Path('tools/lab/surface_driver')
@@ -89,6 +89,14 @@ def pin():
     return root
 
 
+def assert_snapshot_file(path, oid, mode='100644'):
+    """Check the bytes and Git mode on disk even when the index hides an edit."""
+    assert path.resolve(strict=True) == path and path.is_file()
+    assert mode in ('100644', '100755')
+    assert bool(path.stat().st_mode & 0o100) == (mode == '100755')
+    assert api.blob(path.read_bytes()) == oid
+
+
 def test_guest_sources_still_match_the_migration_snapshot(pin, tmp_path):
     # git ls-tree 5e3c236357874c06eb4e66dad9fb470f3af32319:tools/lab/surface_driver
     # Verify both tree IDs even in a shallow checkout after the deletion.
@@ -116,7 +124,7 @@ def test_guest_sources_still_match_the_migration_snapshot(pin, tmp_path):
         path = str(RECIPES / name)
         assert pinned[path] != recipes[path]
     for path, oid in pinned.items():
-        assert source.entry(pin / path) == '100644 ' + oid
+        assert_snapshot_file(pin / path, oid)
         assert automated.now(path) == (path + '@' + recipes[path] if path in recipes else None)
         for placement in ('guest', 'physical', 'container'):
             row = dict(placement=placement, code=path + '@' + oid)
@@ -131,11 +139,10 @@ def test_guest_sources_still_match_the_migration_snapshot(pin, tmp_path):
     assert (automated.HERE / 'guest-checks.txt').read_bytes() == listing.encode()
     for line in listing.splitlines():
         name, oid = line.split('@')
-        assert source.entry(pin / name) == '100644 ' + oid
+        assert_snapshot_file(pin / name, oid)
         assert automated.now(name) == line
     claims = Path('tools/lab/surface_map/legacy-guest-claims.json')
     expected = {
-        Path('tools/lab/map_suite/parked.json'): '6f5ae3b1bffe439466bbf00f871785be8059c1de',
         Path('tools/lab/surface_map/guest-checks.txt'): '9bf282e965a32e5d155223f7f30724ce41570194',
         claims: 'cf1449e7e5c8b955e0e17e0a9c2d3fa467ec83b3',
         Path('tools/lab/surface_map/guest-recipes.txt'): GUEST_LIST,
@@ -150,23 +157,30 @@ def test_guest_sources_still_match_the_migration_snapshot(pin, tmp_path):
     assert harness.git(pin, 'rev-parse', f'HEAD:{claims}').strip() == expected[claims]
     feed = 'tools/lab/map_suite/feeds.py'
     oid = '56216b99e7a874f767a6cf6d23170ee690c491c9'
-    assert source.entry(pin / feed) == '100644 ' + oid
+    assert_snapshot_file(pin / feed, oid)
     assert harness.git(pin, 'rev-parse', f'HEAD:{feed}').strip() == oid
     assert automated.now(feed) == feed + '@' + oid
-    for name in ('feeds.py', 'guest.py', 'suite.py'):
+    for name in ('feeds.py', 'guest.py', 'suite.py', 'source.py', 'parked.json'):
         path = Path('tools/lab/map_suite') / name
         assert not harness.git(api.ROOT, 'ls-tree', 'HEAD', '--', str(path))
         assert not os.path.lexists(api.ROOT / path)
         assert (pin / path).is_file()
 
     # Check the files actually read, too, including extra or missing modules.
-    tracked = source.note(api.ROOT, 'HEAD')['files']
+    actual = set()
     for path in expected:
         root = api.ROOT / path
         files = root.rglob('*') if root.is_dir() else [root]
-        actual = {str(p.relative_to(api.ROOT)): source.entry(p) for p in files
-                  if (p.is_file() or p.is_symlink()) and '__pycache__' not in p.parts}
-        assert actual == {name: entry for name, entry in tracked.items() if Path(name).is_relative_to(path)}
+        actual.update(str(p.relative_to(api.ROOT)) for p in files
+                      if (p.is_file() or p.is_symlink()) and '__pycache__' not in p.parts)
+    listing = harness.git(api.ROOT, 'ls-tree', '-r', '--format=%(objectmode) %(objectname) %(path)',
+                          'HEAD', '--', *map(str, expected))
+    tracked = set()
+    for line in listing.splitlines():
+        mode, oid, name = line.split(' ', 2)
+        tracked.add(name)
+        assert_snapshot_file(api.ROOT / name, oid, mode)
+    assert actual == tracked
 
 
 def test_guest_declarations_match_the_last_desktop_registry(monkeypatch):
@@ -248,6 +262,7 @@ for placement in ('guest', 'physical'):
     assert not automated.outdated(dict(placement=placement, code=code))
     assert automated.outdated(dict(placement=placement, code=path + '@' + '0' * 40))
 assert automated.now('tools/lab/surface_driver/recipes/update_browser.py') is None
+assert automated.now('tools/lab/map_suite/source.py') is None
 assert automated.now('tools/lab/map_suite/feeds.py') == 'tools/lab/map_suite/feeds.py@56216b99e7a874f767a6cf6d23170ee690c491c9'
 try:
     api.recipe_version('history.search')
@@ -564,6 +579,10 @@ def check_staged_map(pin, tree):
     assert (tree / '.git/desktop-commit').read_text() == harness.git(api.ROOT, 'rev-parse', 'HEAD').strip()
     versions = harness.git(api.ROOT, 'ls-tree', '-r', '--format=%(path)@%(objectname)', 'HEAD', '--', 'tools/lab')
     assert (tree / folder / 'desktop-blobs.txt').read_bytes() == versions.encode()
+    # A pinned writer or scheduling rule must never become a desktop check identity.
+    for name in ('tools/lab/map_suite/parked.json', 'tools/lab/map_suite/source.py'):
+        assert (tree / name).read_bytes() == (pin / name).read_bytes()
+        assert not any(line.startswith(name + '@') for line in versions.splitlines())
 
 
 @pytest.mark.parametrize('damage', ['missing', 'executable', 'symlink', 'different'])
