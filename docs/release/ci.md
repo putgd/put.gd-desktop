@@ -213,9 +213,10 @@ This forces the three NixOS module assertions and checks that Nix can produce
 the package derivation. The test-only exception includes `cmake/TestsScroll.cmake`
 because the flake turns off `BUILD_TESTING`. Packaging inputs, the flake,
 unknown inputs and builds targeting `main` keep
-the full build and install checks. So do both the public modules in
-`packaging/nix/` and remaining builder `.nix` files in `tools/lab/nixos66/`.
-Of those two groups, only the public modules also select package builds.
+the full build and install checks. Changes to the public modules in
+`packaging/nix/` also select package builds. The
+[harness cache check](https://github.com/putgd/test-harness/blob/02eb33be4cab56e5622460b1324613cc3fd69b98/tests/desktop/test_nightly_nix.py)
+reads the cache URL and signing key from the selected desktop commit's `flake.nix`.
 
 Every push to `nightly` runs the full build independently in `nix.yml`. This
 can catch source-only compilation or installed-package failures after merge.
