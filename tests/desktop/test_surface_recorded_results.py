@@ -4,13 +4,14 @@ import json
 import os
 from pathlib import Path
 import shutil
+from struct import pack
 import subprocess
 from types import SimpleNamespace
+import zlib
 
 import pytest
 
 from tests.desktop.offline import setUpModule, tearDownModule  # noqa: F401
-from tests.desktop.test_surface_release_checks import draw_catalog
 from tools.lab.surface_map import automated, evidence_results, redraw, surface_map
 from tools.lab.surface_map.towers import build as towers
 
@@ -23,6 +24,23 @@ GOOD, OTHER = '2026-12-21-map-results-good', '2026-12-21-map-results-other'
 
 
 COULDNT = {**ROW, 'result': 'couldnt-run'}      # which needs no proof
+
+
+def draw_catalog(folder):
+    """A UI catalog with a picture for every state the model names, and one control on each settings page."""
+    folder.mkdir()
+
+    def chunk(kind, data):
+        return pack('>I', len(data)) + kind + data + pack('>I', zlib.crc32(kind + data))
+    picture = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', pack('>IIBBBBB', 800, 500, 1, 0, 0, 0, 0)) + chunk(
+        b'IDAT', zlib.compress(b'\0' * 101 * 500)) + chunk(b'IEND', b'')
+    for surface in MODEL['surfaces']:
+        items = [i for i in MODEL['interactions'] if i['surface'] == surface['id']]
+        for capture in surface_map.surface_captures(surface, items):
+            (folder / (capture + '.png')).write_bytes(picture)
+            names = [s for i in items for s in surface_map.selectors(i) if ':' not in s]
+            (folder / (capture + '.controls.json')).write_text(json.dumps({'width': 800, 'height': 500, 'controls': [
+                {'name': name, 'rect': [10, 10 + 12 * n, 200, 10]} for n, name in enumerate(names[:40])]}), encoding='utf-8')
 
 
 def results(*rows, **more):

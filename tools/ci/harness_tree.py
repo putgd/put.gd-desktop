@@ -18,10 +18,14 @@ from tools.ci import catalog_policy  # noqa: E402
 
 MAP = 'tools/lab/surface_map'
 MAP_INPUTS = (MAP, 'packaging/linux/putgd.svg', 'tools/maintenance/harness.py', 'tools/ci/redraw.py')
-# Only the reader's surface tests follow the desktop map. The lab suites,
-# including the proof fixtures, come from the verified harness checkout.
-MAP_TESTS = ('tests/desktop/test_surface_recorded_results.py',
-             'tests/desktop/test_surface_release_checks.py')
+# Only the recorded-results suite carries additional desktop privacy checks.
+# The release and front-page tests run unchanged from the verified pin.
+MAP_TESTS = ('tests/desktop/test_surface_recorded_results.py',)
+FRONT_PAGE = (
+    'build.py', 'page.js', 'page.css', 'page.html', 'preview.png',
+    'fonts/IBMPlexMono-Regular.woff2', 'fonts/IBMPlexSans-Medium.woff2',
+    'fonts/IBMPlexSans-Regular.woff2', 'fonts/IBMPlexSans-SemiBold.woff2', 'fonts/SOURCE.md',
+)
 CONTRACT_INPUTS = (
     *MAP_TESTS, 'tests/maintenance', 'tools/maintenance', 'conftest.py', 'pytest.ini',
     'tests/__init__.py', 'tests/performance/text/score.py', 'tools/mcp/uv.lock',
@@ -34,12 +38,27 @@ CONTRACT_INPUTS = (
 )
 
 
+def stage_front_page(pinned, desktop):
+    # Bare desktop archives must still draw the same page without a checkout.
+    # Only move these files from the disposable pin, never a whole directory.
+    for name in FRONT_PAGE:
+        source, target = pinned / name, desktop / name
+        for path in (source, target):
+            if not path.is_file() or path.resolve() != path or path.stat().st_mode & 0o111:
+                raise ValueError('Expected a regular front-page file: ' + name)
+        if source.read_bytes() != target.read_bytes():
+            raise ValueError('Desktop and harness front pages differ: ' + name)
+    for name in FRONT_PAGE:
+        (pinned / name).replace(desktop / name)
+
+
 def prepare(pin, tree, *, contracts=False):
     harness.verify(pin)
     harness.checkout(tree, pin)
+    tree = tree.resolve()
     # A deleted rule, coverage file or signature must not reappear from the
     # older snapshot. Move only the disposable checkout's copy out of the way.
-    (tree / MAP).rename(tree / '.git/unused-map')
+    unused = (tree / MAP).rename(tree / '.git/unused-map')
     inputs = MAP_INPUTS + (CONTRACT_INPUTS if contracts else ())
     # Only tracked files from the selected desktop commit. Never copy its Git
     # configuration, caches, build output or whole lab and test directories.
@@ -50,6 +69,7 @@ def prepare(pin, tree, *, contracts=False):
         if any(not (member.isfile() or member.isdir()) for member in archive):
             raise ValueError('Expected regular desktop inputs')
         archive.extractall(tree, filter='data')
+    stage_front_page(unused / 'towers', tree / MAP / 'towers')
 
     # A guest or physical receipt names a file of the desktop rules commit.
     # Carry just its identity, never the old driver, into the newer harness.
