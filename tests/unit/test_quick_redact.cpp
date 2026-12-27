@@ -2279,6 +2279,7 @@ private slots:
   QTest::newRow("host before an uppercase tag")<<"mei@laptop, IT"<<3<<QStringList{};
   QTest::newRow("repaired address before a second at sign")<<"aliceGexample.com @ thornbury.de"<<2<<email("aliceGexample.com");
   QTest::newRow("login and two separate words")<<"use dev@laptop notes .de"<<3<<QStringList{};
+  QTest::newRow("wider gap without a detached dot")<<"use mei@host.n et"<<3<<QStringList{};
   QTest::newRow("number beside a domain")<<"12 @ thornbury.de"<<1<<QStringList{};
  }
  void aSplitSmallEmail() {

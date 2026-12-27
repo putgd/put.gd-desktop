@@ -650,7 +650,7 @@ QList<bool> domainJoins(const QList<QString>& words,const QList<RecognizedWord>&
    if(whole&&!(country.match(next).hasMatch()||(text.endsWith(QLatin1String(".co."),Qt::CaseInsensitive)&&second.match(next).hasMatch()&&sameCase)
     ||(text.back().isLetter()&&bare.match(next).hasMatch()&&ended.match(QStringLiteral("a@a")+text.mid(text.lastIndexOf('.'))+next).hasMatch())))break;
    text+=next;
-   if(ended.match(text).hasMatch()){last=k;whole=true;}else if(whole)break;
+   if(!needsDetachedDot&&ended.match(text).hasMatch()){last=k;whole=true;}else if(whole)break;
   }
   // The word after a bare "@" is the domain's first piece, not a word after a host ("jonas@" "ex" "ample.net").
   bool apart=false;QString tail;
