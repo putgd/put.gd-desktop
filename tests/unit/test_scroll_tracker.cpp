@@ -6199,7 +6199,7 @@ void testStickyRuler() {
       fillRect(page, x, y, x + 16, y + pitch, v, 255 - v, 79);
     }
   }
-  for (int step : {53, 80, 240}) {
+  for (int step : {53, 80, 240, 320}) {
     MemoryCanvas canvas(w);
     ScrollTracker tracker(canvas);
     long long at = 0;
@@ -6207,7 +6207,8 @@ void testStickyRuler() {
       Buf f = cropFrame(page, y, h);
       std::memcpy(f.px.data(), page.px.data(), pitch * w * 4);
       std::memcpy(f.px.data() + (h - pitch) * w * 4, page.px.data() + (page.h - pitch) * w * 4, pitch * w * 4);
-      const TrackerHint hint{step == 240, step, 12, 120, 2};
+      const int sent = y == page.h - h && y % step ? y % step : step;
+      const TrackerHint hint{step >= 240, sent, 12, step / 2, sent == step ? 2 : 1};
       const auto result = tracker.addFrame(f.view(), hint, at += 100);
       check("#2819 follows the numbered body", result.status == TrackStatus::Placed && result.position == y);
       if (y == page.h - h) break;
@@ -6268,6 +6269,20 @@ void testImageMismatch() {
     expected.insert(expected.end(), page.px.begin(), page.px.begin() + 1520 * page.w * 4);
     expected.insert(expected.end(), frames.back().px.end() - 40 * page.w * 4, frames.back().px.end());
     check("#2819 reversal keeps the bars and rows in order", canvas.image(t.top, t.bottom) == expected);
+
+    // Stop on the reversal with a hover highlight over the newly exposed
+    // strip. The earlier downward steps already verified these pixels.
+    MemoryCanvas reversed(page.w);
+    ScrollTracker back(reversed);
+    fillRect(frames[5], 400, 56, 440, 72, 255, 0, 0);
+    TrackResult last;
+    for (int i = 0; i <= 5; ++i) last = back.addFrame(frames[size_t(i)].view(), {}, i * 100);
+    const auto end = back.finish();
+    check("#2819 follows the return step", end.bottom == 1040 && last.position == 240);
+    const auto image = reversed.image(end.top, end.bottom);
+    check("#2819 a highlight on return does not replace verified rows",
+          image.size() == size_t(1040 * page.w * 4) &&
+              std::equal(image.begin(), image.begin() + 1000 * page.w * 4, expected.begin()));
   }
 
   constexpr int W = 800, H = 600;

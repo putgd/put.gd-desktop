@@ -8185,17 +8185,23 @@ ScrollTracker::FixedBody ScrollTracker::fixedBody(const Signature& cur, const Si
   if (!a || b == height_ || a % R || b % R || !edge(a) || !edge(b)) return {};
   // A transition in the middle must occur only once in either frame.
   const int mid = (a + b) / 2;
-  int anchor = mid;
-  while (anchor < mid + (b - a) / 8 && cur.sameRow(anchor, cur, anchor - 1)) ++anchor;
-  if (anchor >= mid + (b - a) / 8) return {};
-  int step = 0;
-  for (int y = a + 1; y < b; ++y) {
-    if (y != anchor && cur.sameRow(anchor, cur, y) && cur.sameRow(anchor - 1, cur, y - 1)) return {};
-    if (cur.sameRow(anchor, ref, y) && cur.sameRow(anchor - 1, ref, y - 1)) {
-      if (step || y == anchor) return {};
-      step = y - anchor;
+  const auto match = [&](int direction) {
+    int anchor = direction > 0 ? mid : mid - 1;
+    while (std::abs(anchor - mid) < (b - a) / 8 && cur.sameRow(anchor, cur, anchor - 1)) anchor += direction;
+    if (std::abs(anchor - mid) >= (b - a) / 8) return 0;
+    int step = 0;
+    for (int y = a + 1; y < b; ++y) {
+      if (y != anchor && cur.sameRow(anchor, cur, y) && cur.sameRow(anchor - 1, cur, y - 1)) return 0;
+      if (cur.sameRow(anchor, ref, y) && cur.sameRow(anchor - 1, ref, y - 1)) {
+        if (step || y == anchor) return 0;
+        step = y - anchor;
+      }
     }
-  }
+    return step;
+  };
+  int step = match(1);
+  // On a forward step of half the body only the upper half overlaps.
+  if (!step) step = match(-1);
   if (!step || 2 * std::abs(step) > b - a) return {};
   int left = 0, right = 0;
   for (int y = a; y < b; ++y) {
@@ -10210,11 +10216,19 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
   returningTopRows_ = viewMoved_ ? 0 : returningTopBarRows(cur, pos);
   const bool exact = body.step && body.step == d && !viewMoved_ && !r.onHint;
   if (exact) {
-    for (int i = 0; i < blockRowCount_ * cells_; ++i) {
-      const int y = i / cells_ * opts_.blockRows;
+    for (size_t i = 0; i < pinned_.size(); ++i) {
+      const int y = int(i / cells_) * opts_.blockRows;
       const bool edge = y < body.begin || y >= body.end;
-      blocked_[size_t(i)] = pinned_[size_t(i)] = edge;
-      if (!edge) pageMoved_[size_t(i)] = 1;
+      blocked_[i] = pinned_[i] = edge;
+      weakHold_[i] = 0;
+      if (edge) continue;
+      // Equal digits can accumulate stationary votes. A later small step
+      // must not pin the digits again on the strength of those votes.
+      pageMoved_[i] = 1;
+      stayed_[i] = thinStayed_[i] = stillNow_[i] = wandering_[i] = everWandering_[i] = 0;
+      wanderingPage_[i] = wanderingEdge_[i] = 0;
+      wanderingMinPos_[i] = wanderingMaxPos_[i] = wanderingEdgePos_[i] = 0;
+      picAt_[i] = 0;
     }
     closeMask();
   }
@@ -10223,10 +10237,22 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
   if (exact) {
     std::vector<uint64_t> all(size_t(store_->words), ~0ull), none(size_t(store_->words), 0);
     if (cells_ % 64) all.back() = (1ull << (cells_ % 64)) - 1;
+    std::vector<uint64_t> take(all.size());
     for (int y = body.begin; y < body.end; ++y) {
-      if (pos + y < top_ || pos + y >= bottom_) continue;
-      writeCells(pos + y, frame.row(y), cur.bandRow(y), cur.bandTexRow(y), all.data(),
-                 y + d >= body.begin && y + d < body.end ? 2 : 1, none.data());
+      const long long p = pos + y;
+      if (p < top_ || p >= bottom_) continue;
+      const bool overlap = y + d >= body.begin && y + d < body.end;
+      const size_t at = size_t(p - store_->origin) * all.size();
+      // On a reversal the newly exposed strip can cover verified rows.
+      // Only a second sighting may replace a cell marked for another look.
+      bool any = false;
+      for (size_t w = 0; w < all.size(); ++w) {
+        const uint64_t retry = overlap ? store_->again[at + w] : 0;
+        take[w] = all[w] & (~store_->ver[at + w] | retry);
+        if (overlap) store_->again[at + w] &= ~take[w];
+        any |= take[w] != 0;
+      }
+      if (any) writeCells(p, frame.row(y), cur.bandRow(y), cur.bandTexRow(y), take.data(), overlap ? 2 : 1, none.data());
     }
   }
   if (d != 0 && !viewMoved_ && !r.onHint) observeOnce(*last_, *work_, pos, prevLastPos, &cands, pick, false);
