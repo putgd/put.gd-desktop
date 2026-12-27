@@ -2259,6 +2259,37 @@ private slots:
   put(0);
   QCOMPARE(found(row,QStringList{"email"}),expected);
  }
+ // #3669: Tesseract can split small type at a hyphen or @, or leave a
+ // punctuation fragment apart from the rest of the domain.
+ void aSplitSmallEmail_data() {
+  QTest::addColumn<QString>("reading");
+  QTest::addColumn<int>("gap");
+  QTest::addColumn<QStringList>("expected");
+  const auto email=[](const QString& reading){return QStringList{"email: "+reading};};
+  QTest::newRow("domain split before its dot")<<"dovecote@hol Lowoak~.de"<<3<<email("dovecote@hol Lowoak .de");
+  QTest::newRow("detached at sign")<<"greta-nightingale @ thornbury.de"<<2<<email("greta-nightingale @ thornbury.de");
+  QTest::newRow("local split at its hyphen")<<"leif -sandoval@windmere.com"<<2<<email("leif -sandoval@windmere.com");
+  QTest::newRow("comma before the ending")<<"ingrid_gladwell@larchwood, it"<<2<<email("ingrid_gladwell@larchwood, it");
+  QTest::newRow("mention")<<"thanks @milo.falcon, see you"<<5<<QStringList{};
+  QTest::newRow("spaced at sign in prose")<<"lunch @ thornbury.de"<<3<<QStringList{};
+  QTest::newRow("separated hyphenated fragment")<<"leif -sandoval@windmere.com"<<5<<QStringList{};
+  QTest::newRow("comma in prose")<<"use mei@laptop, it works"<<3<<QStringList{};
+  QTest::newRow("login and two separate words")<<"use dev@laptop notes .de"<<3<<QStringList{};
+  QTest::newRow("number beside a domain")<<"12 @ thornbury.de"<<1<<QStringList{};
+ }
+ void aSplitSmallEmail() {
+  QFETCH(QString,reading);QFETCH(int,gap);QFETCH(QStringList,expected);
+  QList<RecognizedWord> row;int x=20;QString part;
+  const auto append=[&](int space){
+   const int width=int(part.size())*6;
+   row.append({part,QRect(x,0,width,10),90,0});x+=width+space;part.clear();
+  };
+  for(const auto c:std::as_const(reading)){
+   if(c==' '||c=='~')append(c=='~'?1:gap);else part+=c;
+  }
+  append(0);
+  QCOMPARE(found(row,QStringList{"email"}),expected);
+ }
  // #3002: a short word after a host, with the sentence going on, is no country's ending that lost its dot.
  void aHostBeforeAShortWord() {
   for(const auto* line:{"ask mei@thinkpad to restart it","eslint@canary is broken","ASK MEI@THINKPAD TO RESTART IT","run react@next in the shop","is kai@nas on or off","run vite@latest test again","RUN VITE@LATEST TEST AGAIN","mei@laptop at @milo","mei@laptop at 14:00"})
