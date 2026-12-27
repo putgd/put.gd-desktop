@@ -425,8 +425,13 @@ QString signAsAt(const QString& word,int confidence) {
  auto out=word;out[found.capturedStart(1)]='@';
  return wholeAddress(out)?out:QString();
 }
-// guess: also put back what recognition lost inside a word.
-QList<QString> emailView(const QList<QString>& plain,const QList<RecognizedWord>& candidates,bool guess=true) {
+bool sameEmailRow(const RecognizedWord& left,const RecognizedWord& right) {
+ return left.line==right.line&&left.rect.left()<right.rect.left()&&
+  std::abs(left.rect.center().y()-right.rect.center().y())*2<=qMax(left.rect.height(),right.rect.height());
+}
+// guess: also put back what recognition lost inside a word. splitCommas holds
+// repairs for the same-line pass only, where the detached ending was seen.
+QList<QString> emailView(const QList<QString>& plain,const QList<RecognizedWord>& candidates,bool guess=true,QHash<qsizetype,QString>* splitCommas=nullptr) {
  static const QRegularExpression letters(QStringLiteral("^[A-Za-z]{2,24}$"));
  QList<QString> out=plain;
  // #1942: an "l" just before the "@" read as "|" (tanaka.|@mail.aperture.com).
@@ -457,13 +462,14 @@ QList<QString> emailView(const QList<QString>& plain,const QList<RecognizedWord>
    return (behind-before)*10<=qMax(word.height(),next.height())*3;};
   // #3669: a detached domain ending can leave its dot attached to the host,
   // read as a comma. Only put the dot back across a close box boundary.
-  static const QRegularExpression splitComma(QStringLiteral("@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*,$"));
-  if(guess&&at>0&&candidates.at(i+1).line==candidates.at(i).line&&
-     next.left()>word.left()&&(next.left()-word.right()-1)*10<=3*qMax(word.height(),next.height())&&
+  static const QRegularExpression splitComma(QStringLiteral("@[A-Za-z0-9-]+,$"));
+  if(splitCommas&&at>0&&sameEmailRow(candidates.at(i),candidates.at(i+1))&&
+     (next.left()-word.right()-1)*10<=3*qMax(word.height(),next.height())&&
      splitComma.match(out.at(i)).hasMatch()&&letters.match(tld).hasMatch()&&
-     (common.contains(tld.toLower())||(single&&tld.size()==2))&&!inSentence()){
+     (common.contains(tld.toLower())||(single&&tld.size()==2))&&
+     (tld.size()!=2||tld!=tld.toUpper()||out.at(i)==out.at(i).toUpper())&&!inSentence()){
    auto dotted=out.at(i);dotted.back()='.';
-   if(wholeAddress(dotted+tld)){out[i]=std::move(dotted);continue;}
+   if(wholeAddress(dotted+tld))splitCommas->insert(i,std::move(dotted));
   }
   if(at>0&&at+1<out.at(i).size()&&!out.at(i).mid(at).contains('.')&&beside&&wide&&candidates.at(i+1).line==candidates.at(i).line&&letters.match(tld).hasMatch()&&((single&&(tld.size()==2||words.contains(tld.toLower())))||common.contains(tld.toLower()))&&!((shorts.contains(tld.toLower())||words.contains(tld.toLower()))&&inSentence()))out[i]+='.';
  }
@@ -529,21 +535,25 @@ bool wrapEvidence(const QString& left,const QString& right,const QString& catego
 // a letter or digit, as the email rule needs. Entry i is true when word i joins
 // word i - 1.
 bool splitAddress(const QString& left,const QString& right,const QRect& a,const QRect& b);
-QList<bool> localJoins(const QList<QString>& words,const QList<RecognizedWord>& candidates) {
+QList<bool> localJoins(const QList<QString>& words,const QList<RecognizedWord>& candidates,bool smallSplits) {
  static const QRegularExpression part(QStringLiteral("^[\\p{L}\\p{M}\\p{N}._%+-]+$")),address(QStringLiteral("^[\\p{L}\\p{M}\\p{N}._%+-]+@"));
  QList<bool> local(words.size()+1,false);
  for(int i=int(words.size())-1;i>0;--i){
   const auto& before=candidates.at(i-1);const auto& after=candidates.at(i);
-  // #2988 and #3669: a cut at an underscore or a hyphen can leave a narrow gap.
+  // #2988 and #3669: a cut at punctuation can leave a narrow gap.
   // A blank to fill in ("Email ___") or a dash on its own is no part of an address.
   const auto blank=[](const QString& t){return std::none_of(t.cbegin(),t.cend(),[](QChar c){return c.isLetterOrNumber();});};
   const bool underscore=(words.at(i-1).endsWith('_')||words.at(i).startsWith('_'))&&!blank(words.at(i-1))&&!blank(words.at(i));
   const auto& left=words.at(i-1);const auto& right=words.at(i);
-  const bool hyphen=left.size()>1&&right.size()>1&&
-   ((left.endsWith('-')&&left.at(left.size()-2).isLetterOrNumber()&&right.front().isLetterOrNumber())||
-    (left.back().isLetterOrNumber()&&right.startsWith('-')&&right.at(1).isLetterOrNumber()));
   const int gap=after.rect.left()-before.rect.right()-1,height=qMax(before.rect.height(),after.rect.height());
-  if(after.line!=before.line||!(gap<0||(underscore&&(gap+1)*5<=height)||(hyphen&&gap*5<=height))||!part.match(left).hasMatch())continue;
+  bool punctuation=false;
+  if(smallSplits&&!left.isEmpty()&&!right.isEmpty()&&sameEmailRow(before,after)){
+   const bool leading=right.size()>1&&(right.front()=='-'||right.front()=='.')&&right.at(1).isLetterOrNumber();
+   const bool trailing=left.size()>1&&left.back()=='-'&&left.at(left.size()-2).isLetterOrNumber();
+   punctuation=(leading&&left.back().isLetterOrNumber()&&gap*100<=28*height)||
+    (trailing&&right.front().isLetterOrNumber()&&gap*5<=height);
+  }
+  if(after.line!=before.line||!(gap<0||(underscore&&(gap+1)*5<=height)||punctuation)||!part.match(left).hasMatch())continue;
   // The last label of a domain whose dot was restored ("alice@example." "com") starts no address.
   static const QRegularExpression restored(QStringLiteral("^[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}._%+-]*@[A-Za-z0-9-]+\\.$"));
   if(i>1&&candidates.at(i-2).line==before.line&&restored.match(words.at(i-2)).hasMatch())continue;
@@ -579,7 +589,7 @@ bool splitAddress(const QString& left,const QString& right,const QRect& a,const 
 // space is as narrow as a false one, so a word between a host and a whole domain also keeps them apart ("deploy@planet for
 // studio.dev"). That leaves some domains in three pieces as read ("nadia@har" "bor" "post.example"). The pieces are taken
 // as recognition read them, before emailView() put a dot back. Entry i is true when word i joins word i - 1.
-QList<bool> domainJoins(const QList<QString>& words,const QList<RecognizedWord>& candidates) {
+QList<bool> domainJoins(const QList<QString>& words,const QList<RecognizedWord>& candidates,bool smallSplits) {
  // What may follow an address in its word.
  static const QString after=QStringLiteral("[.,;:)>\"'\\x{201d}]*$");
  static const QRegularExpression start(QStringLiteral("^[(<\"'\\x{201c}]?(?:mailto:)?[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}._%+-]*@[A-Za-z0-9.-]*$")),piece(QStringLiteral("^[A-Za-z0-9.-]+")+after),
@@ -599,15 +609,16 @@ QList<bool> domainJoins(const QList<QString>& words,const QList<RecognizedWord>&
   const auto& read=candidates.at(i).text;
   // A standalone @ has no domain of its own. Join it only if both gaps
   // together are narrower than the space between words in ordinary text.
-  if(words.at(i+1)==QLatin1String("@")&&i+2<words.size()){
+  if(smallSplits&&i+2<words.size()&&words.at(i+1)==QLatin1String("@")){
    const auto& a=candidates.at(i);const auto& sign=candidates.at(i+1);const auto& b=candidates.at(i+2);
    const int left=sign.rect.left()-a.rect.right()-1,right=b.rect.left()-sign.rect.right()-1;
    const int height=qMax(a.rect.height(),b.rect.height());
    static const QRegularExpression letter(QStringLiteral("\\p{L}")),compound(QStringLiteral("\\p{L}[-._%+\\d]"));
-   const int limit=compound.match(read).hasMatch()?4:2;
-   const auto address=read+'@'+words.at(i+2);
-   if(a.line==sign.line&&sign.line==b.line&&a.rect.left()<sign.rect.left()&&sign.rect.left()<b.rect.left()&&
-      (qMax(0,left)+qMax(0,right))*10<=limit*height&&letter.match(read).hasMatch()&&
+   const auto& name=words.at(i);
+   const int limit=compound.match(name).hasMatch()?4:2;
+   const auto address=name+'@'+words.at(i+2);
+   if(sameEmailRow(a,sign)&&sameEmailRow(sign,b)&&
+      (qMax(0,left)+qMax(0,right))*10<=limit*height&&letter.match(name).hasMatch()&&
       wholeAddress(address)&&ended.match(address).hasMatch()){
     joins[i+1]=joins[i+2]=true;i+=2;continue;
    }
@@ -619,15 +630,18 @@ QList<bool> domainJoins(const QList<QString>& words,const QList<RecognizedWord>&
   for(int k=i+1;k<words.size()&&k<=i+8;++k){
    const auto& a=candidates.at(k-1).rect;const auto& b=candidates.at(k).rect;const auto& before=words.at(k-1);const auto& next=words.at(k);
    const int height=qMax(a.height(),b.height());
-   if(candidates.at(k).line!=candidates.at(i).line||b.left()<=a.left()||std::abs(b.center().y()-a.center().y())*2>height||!piece.match(next).hasMatch())break;
+   if(!sameEmailRow(candidates.at(k-1),candidates.at(k))||!piece.match(next).hasMatch())break;
    // A hyphen of its own is a dash between words unless it is closer still.
    const int gap=b.left()-a.right()-1;
    const bool dash=before==QLatin1String("-")||next==QLatin1String("-");
-   if(needsDetachedDot&&(!next.startsWith('.')||gap*5>height))break;
+   if(needsDetachedDot){
+    if(!next.startsWith('.')||gap*5>height)break;
+    needsDetachedDot=false;
+   }
    if(gap>(dash?0.15:0.28)*height){
     // A slightly wider gap inside the host needs a tightly attached dot in
     // the box immediately after the fragment.
-    if(whole||dash||gap*10>3*height||next.contains('.'))break;
+    if(!smallSplits||whole||dash||gap*10>3*height||next.contains('.'))break;
     needsDetachedDot=true;
    }
    // A sentence that ends and the next one ("first." "At noon", "first." "IT works"), but not an address in capitals.
@@ -636,7 +650,7 @@ QList<bool> domainJoins(const QList<QString>& words,const QList<RecognizedWord>&
    if(whole&&!(country.match(next).hasMatch()||(text.endsWith(QLatin1String(".co."),Qt::CaseInsensitive)&&second.match(next).hasMatch()&&sameCase)
     ||(text.back().isLetter()&&bare.match(next).hasMatch()&&ended.match(QStringLiteral("a@a")+text.mid(text.lastIndexOf('.'))+next).hasMatch())))break;
    text+=next;
-   if(ended.match(text).hasMatch()){last=k;whole=true;needsDetachedDot=false;}else if(whole)break;
+   if(ended.match(text).hasMatch()){last=k;whole=true;}else if(whole)break;
   }
   // The word after a bare "@" is the domain's first piece, not a word after a host ("jonas@" "ex" "ample.net").
   bool apart=false;QString tail;
@@ -702,8 +716,11 @@ LineEnd lineEnd(const QList<QString>& words,const QList<RecognizedWord>& candida
 }
 Joined join(const QList<QString>& words,const QList<RecognizedWord>& candidates,bool wrapped,const QString& category,const QSet<int>& full,bool splits=true,const QList<QString>* columns=nullptr) {
  Joined joined;
- const auto local=category=="email"?localJoins(words,candidates):QList<bool>(words.size()+1,false);
- const auto pieces=category=="email"&&splits?domainJoins(words,candidates):QList<bool>(words.size(),false);
+ // A recovered address on one row must not pull in the last word of a
+ // different row when the wrapped pass joins full-width lines.
+ const bool smallSplits=splits&&!wrapped;
+ const auto local=category=="email"?localJoins(words,candidates,smallSplits):QList<bool>(words.size()+1,false);
+ const auto pieces=category=="email"&&splits?domainJoins(words,candidates,smallSplits):QList<bool>(words.size(),false);
  for(int i=0;i<words.size();++i){
   const bool boundary=i>0&&candidates.at(i).line!=candidates.at(i-1).line;
   const auto end=boundary&&category=="email"?lineEnd(words,candidates,i-1):LineEnd::Text;
@@ -6141,8 +6158,8 @@ Joined columnJoin(const QList<QString>& words,const QList<QString>& plain,const 
   i=j;
  }
  if(!multiColumn)return joined;
- const auto local=category=="email"?localJoins(words,candidates):QList<bool>(words.size()+1,false);
- const auto pieces=category=="email"?domainJoins(words,candidates):QList<bool>(words.size(),false);
+ const auto local=category=="email"?localJoins(words,candidates,false):QList<bool>(words.size()+1,false);
+ const auto pieces=category=="email"?domainJoins(words,candidates,false):QList<bool>(words.size(),false);
  const auto appendWords=[&](const QList<int>& ws){
   for(int p=0;p<ws.size();++p){
    const int w=ws.at(p);
@@ -6385,7 +6402,11 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
      if(!range&&(m.capturedView(2).startsWith('+')?count>=9&&count<=15:count==10||count==11))phoneDigits.last()=m.captured(2)+(m.capturedLength(4)?QStringLiteral("-")+m.captured(4):QString());
     }}
   }}
- const auto email=emailView(plain,candidates,chosen.contains("email"));
+ const bool checkEmail=chosen.contains("email");
+ QHash<qsizetype,QString> splitCommas;
+ const auto email=emailView(plain,candidates,checkEmail,checkEmail?&splitCommas:nullptr);
+ auto emailOnLine=email;
+ for(auto it=splitCommas.cbegin();it!=splitCommas.cend();++it)emailOnLine[it.key()]=it.value();
  const auto identifiers=chosen.contains("email")?identifierLines(candidates):QHash<int,int>();
  const QList<QString>* views[4]={&plain,&numbers,&hex,&email};
  const auto full=wrappingLines(candidates);
@@ -6431,7 +6452,7 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
  // #1840: the words an email match took in by a local-part join are claimed
  // last, and only where no other match holds them, so a join never costs
  // another kind its match or an address its match.
- const auto local=chosen.contains("email")?localJoins(email,candidates):QList<bool>();
+ const auto local=checkEmail?localJoins(emailOnLine,candidates,true):QList<bool>();
  QList<QPair<int,QList<int>>> soft;
  // Keys and tokens first: the most specific kind, matched line by line.
  // A key match that overlaps an earlier one keeps its other words: dropping it
@@ -6484,7 +6505,7 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
                           :rule.category=="phone"?QList<Pass>{{false,true},{true,true},{true,true,true}}
                           :QList<Pass>{{false,false},{true,false}};
   for(const auto& [wrapped,columns,columnWrap]:passes){
-   const auto& view=rule.category=="phone"?phoneDigits:*views[rule.view];
+   const auto& view=rule.category=="email"&&!wrapped?emailOnLine:rule.category=="phone"?phoneDigits:*views[rule.view];
    const auto joined=columnWrap?columnJoin(view,plain,candidates,rule.category,rule.category=="phone"?&phoneWidths:&view)
                                :join(view,candidates,wrapped,rule.category,full,true,!columns?nullptr:rule.category=="phone"?&phoneWidths:&view);
    const bool spaced=number&&!columns;

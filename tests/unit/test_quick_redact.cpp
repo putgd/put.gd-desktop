@@ -2274,6 +2274,10 @@ private slots:
   QTest::newRow("spaced at sign in prose")<<"lunch @ thornbury.de"<<3<<QStringList{};
   QTest::newRow("separated hyphenated fragment")<<"leif -sandoval@windmere.com"<<5<<QStringList{};
   QTest::newRow("comma in prose")<<"use mei@laptop, it works"<<3<<QStringList{};
+  QTest::newRow("whole email before a conjunction")<<"ada@example.com, or"<<3<<email("ada@example.com,");
+  QTest::newRow("whole email before a tag")<<"ada@example.com, OK"<<3<<email("ada@example.com,");
+  QTest::newRow("host before an uppercase tag")<<"mei@laptop, IT"<<3<<QStringList{};
+  QTest::newRow("repaired address before a second at sign")<<"aliceGexample.com @ thornbury.de"<<2<<email("aliceGexample.com");
   QTest::newRow("login and two separate words")<<"use dev@laptop notes .de"<<3<<QStringList{};
   QTest::newRow("number beside a domain")<<"12 @ thornbury.de"<<1<<QStringList{};
  }
@@ -2282,13 +2286,34 @@ private slots:
   QList<RecognizedWord> row;int x=20;QString part;
   const auto append=[&](int space){
    const int width=int(part.size())*6;
-   row.append({part,QRect(x,0,width,10),90,0});x+=width+space;part.clear();
+   row.append({part,QRect(x,0,width,10),88,0});x+=width+space;part.clear();
   };
   for(const auto c:std::as_const(reading)){
    if(c==' '||c=='~')append(c=='~'?1:gap);else part+=c;
   }
   append(0);
   QCOMPARE(found(row,QStringList{"email"}),expected);
+ }
+ void emailFragmentsMustShareAVisualRow() {
+  const QList<RecognizedWord> comma{{"ingrid_gladwell@larchwood,",QRect(25,10,130,10),88,0},
+   {"it",QRect(155,24,12,10),88,0}};
+  const QList<RecognizedWord> sign{{"greta-nightingale",QRect(25,10,90,10),88,0},
+   {"@",QRect(45,24,6,10),88,0},{"thornbury.de",QRect(52,24,70,10),88,0}};
+  QCOMPARE(found(comma,{"email"}),QStringList{});
+  QCOMPARE(found(sign,{"email"}),QStringList{});
+ }
+ // Real Tesseract boxes from the unlined small-type replay. The status
+ // column fills the row, but its last word belongs to a different cell.
+ void aSplitEmailKeepsThePreviousCellsVisible() {
+  const QList<RecognizedWord> row{{"Delivery",QRect(25,181,42,12),91,0},
+   {"scheduled",QRect(425,181,59,10),91,0},
+   {"Delivery",QRect(25,201,42,12),91,1},{"pending",QRect(425,201,59,10),91,1},
+   {"Delivery",QRect(25,221,42,12),91,2},{"scheduled",QRect(425,221,59,10),91,2},
+   {"Silas",QRect(26,241,31,10),91,3},{"-malLow@marshpost.net",QRect(59,240,137,14),91,3}};
+  QCOMPARE(found(row,{"email"}),QStringList{"email: Silas -malLow@marshpost.net"});
+  const QList<RecognizedWord> dot{{"thomas",QRect(25,100,35,14),90,0},
+   {".muir@larchwood.it",QRect(62,100,107,14),90,0}};
+  QCOMPARE(found(dot,{"email"}),QStringList{"email: thomas .muir@larchwood.it"});
  }
  // #3002: a short word after a host, with the sentence going on, is no country's ending that lost its dot.
  void aHostBeforeAShortWord() {
