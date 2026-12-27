@@ -535,6 +535,10 @@ def test_contract_tree_keeps_desktop_inputs_and_runs_every_suite(pin, tmp_path):
                  'tools/lab/putgd-map-round.service', 'tools/lab/nixos66/nightly-image.nix'):
         assert (tree / name).read_bytes() == (api.ROOT / name).read_bytes()
     assert not (tree / 'tools/lab/putgd-map-round.timer').exists()
+    for name in ('rfb.py', 'wall_vnc_watchdog.py', 'windows.py'):
+        path = Path('tools/lab') / name
+        assert not (api.ROOT / path).exists()
+        assert (tree / path).read_bytes() == (pin / path).read_bytes()
     # Keep the archived identities independent of the new standalone reader.
     legacy = LEGACY.read_text()
     present = desktop_has_driver()
