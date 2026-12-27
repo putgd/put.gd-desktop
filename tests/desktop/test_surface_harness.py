@@ -500,6 +500,7 @@ def test_contract_tree_keeps_desktop_inputs_and_runs_every_suite(pin, tmp_path):
     # Neither maintenance nor another surface glob can hide a missing suite.
     lab = (api.ROOT / 'tests/ci/lab-suites.txt').read_text().splitlines()
     maintenance = sorted(p.relative_to(api.ROOT).as_posix() for p in (api.ROOT / 'tests/maintenance').glob('test_*.py'))
+    assert 'tests/maintenance/test_nightly_media.py' in maintenance
     assert lab + maintenance == contracts.suites('lab', tree)
     assert all((tree / name).read_bytes() == (api.ROOT / name).read_bytes() for name in maintenance)
     surface = [p.relative_to(tree).as_posix() for pattern in contracts.SURFACE for p in sorted(tree.glob(pattern))]
@@ -536,7 +537,7 @@ def test_contract_tree_keeps_desktop_inputs_and_runs_every_suite(pin, tmp_path):
         assert (tree / name).read_bytes() == (api.ROOT / name).read_bytes()
     assert not (tree / 'tools/lab/nixos66/nightly-image.nix').exists()
     assert not (tree / 'tools/lab/putgd-map-round.timer').exists()
-    for name in ('rfb.py', 'wall_vnc_watchdog.py', 'windows.py'):
+    for name in ('nightly_media.py', 'nightly_raw.py', 'rfb.py', 'wall_vnc_watchdog.py', 'windows.py'):
         path = Path('tools/lab') / name
         assert not (api.ROOT / path).exists()
         assert (tree / path).read_bytes() == (pin / path).read_bytes()
