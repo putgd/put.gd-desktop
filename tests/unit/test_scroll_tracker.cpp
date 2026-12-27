@@ -7303,9 +7303,8 @@ void drawLetters(Buf& b, int x, int y, const std::string& what, uint32_t rgb, in
 // the whole window: the picture kept the numbers of the first screen, and
 // under them neither number nor the first letter of a line. Sizes, colours
 // and steps as in the recorded captures, by hand and with auto-scroll, at
-// 100% and at 125%; the letters are made up. Every line here moves in one
-// piece. Kate itself, at 125% and by hand, moves the numbers 67 rows where the
-// text moves 68: that isn't drawn here, and isn't repaired.
+// 100% and at 125%; the letters are made up. At 125% the numbers can move 67 rows
+// while the text moves 68, then catch up on the next step.
 struct EditorWindow {
   const char* name;
   int pageTop, pageBottom;       // the rows the text scrolls in
@@ -7317,7 +7316,8 @@ struct EditorWindow {
 constexpr EditorWindow kEditor100{"100%", 152, 993, 45, 99, 73, 103, 8, 4, 11, 18};
 constexpr EditorWindow kEditor125{"125%", 190, 971, 56, 123, 91, 128, 10, 5, 14, 22.5};
 
-void testEditorLineNumbers(const EditorWindow& e, const char* how, const std::vector<int>& offsets) {
+void testEditorLineNumbers(const EditorWindow& e, const char* how, const std::vector<int>& offsets,
+                           bool roundStrip = false) {
   constexpr int W = 1000, H = 1080;
   const auto at4 = [](int x, int y) { return (size_t(y) * size_t(W) + size_t(x)) * 4; };
   const auto rect = fillBox;
@@ -7372,6 +7372,11 @@ void testEditorLineNumbers(const EditorWindow& e, const char* how, const std::ve
   for (const int offset : offsets) {
     for (int y = e.pageTop; y < e.pageBottom; ++y)
       std::memcpy(&window.px[at4(e.stripLeft, y)], &page.px[at4(e.stripLeft, offset + y - e.pageTop)], size_t(W - e.stripLeft) * 4);
+    if (roundStrip && offset % 135 == 68) {
+      for (int y = e.pageTop + 1; y < e.pageBottom; ++y)
+        std::memcpy(&window.px[at4(e.stripLeft, y)], &page.px[at4(e.stripLeft, offset + y - e.pageTop - 1)],
+                    size_t(e.stripRight - e.stripLeft) * 4);
+    }
     const TrackResult r = tracker.addFrame(window.view(), {}, at += 100);
     followed &= r.status == TrackStatus::Placed && r.position == offset;
   }
@@ -7400,7 +7405,25 @@ void testEditorLineNumbers(const EditorWindow& e, const char* how, const std::ve
   };
   const auto from = [](int x) { return [x](int) { return x; }; };
   const auto number = [&](int n) { return e.numbersRight - int(std::to_string(n).size()) * e.letter; };
-  wrongLines("every line has its number", number, e.numbersRight);
+  if (roundStrip) {
+    // Either raster position is valid, but all the digits must be present.
+    for (int n = 0; ; ++n) {
+      const int y = int(std::lround(n * e.lineHeight)) + e.letterRow;
+      if (y + e.letterRows >= page.h) break;
+      const int x = number(n + 1);
+      const auto matches = [&](int dy) {
+        for (int k = 0; k < e.letterRows; ++k)
+          for (int xx = x; xx < e.numbersRight; ++xx)
+            for (size_t channel = 0; channel < 3; ++channel)
+              if (std::abs(int(image[at4(xx, e.pageTop + y + k + dy) + channel]) -
+                           int(page.px[at4(xx, y + k) + channel])) > 2) return false;
+        return true;
+      };
+      check((name + "whole number " + std::to_string(n + 1)).c_str(), matches(0) || matches(1));
+    }
+  } else {
+    wrongLines("every line has its number", number, e.numbersRight);
+  }
   wrongLines("the rule beside the numbers is whole", from(e.stripRight), e.stripRight + 1);
   wrongLines("every line has its first letter", from(e.textLeft), e.textLeft + e.letter);
   wrongLines("the text is whole", from(e.textLeft + e.letter), W);
@@ -8059,6 +8082,8 @@ void testEditorWindows() {
   testEditorLineNumbers(kEditor100, "auto-scroll", {0, 72, 558, 972, 1170});
   testEditorLineNumbers(kEditor100, "auto-scroll again", {0, 90, 414, 810, 1170});
   testEditorLineNumbers(kEditor125, "by hand", wheel125);
+  testEditorLineNumbers(kEditor125, "independently rounded numbers", wheel125, true);
+  testEditorLineNumbers(kEditor125, "short probe then long steps", {0, 68, 473, 878, 1283, 1688, 1733}, true);
   testEditorLineNumbers(kEditor125, "auto-scroll", {0, 90, 495, 900, 1305, 1710, 1733});
 }
 

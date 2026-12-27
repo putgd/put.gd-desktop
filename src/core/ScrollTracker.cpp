@@ -6056,6 +6056,36 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
   };
   const auto lastly = [&] {
     bars();
+    // A strip of text between fixed bars may share the bars' background.
+    // Do not widen the bars over it when every textured row in the overlap
+    // follows the page (allowing independent rounding). On a long step the
+    // overlap is shorter, and the middle blocks have no votes of their own.
+    if (!viewMoved_ && beyond.front() && beyond.back()) {
+      const int needed = shift_ || !apart[0].empty() ? 12 : 24;
+      for (int c = 1; c + 1 < C; ++c) {
+        int hits = 0, changes = 0, transitions = 0, previous = -1;
+        for (int y = std::max(1, 1 - d); y < std::min(H - 1, H - 1 - d); ++y) {
+          const int z = y + d;
+          if (!onPage(y) || !onPage(z) || !cur.cellTexRow(y)[c]) continue;
+          if (excl_[size_t(y / R) * C + c] || exclRef_[size_t(z / R) * C + c]) continue;
+          const auto a = cur.cellRow(y)[c];
+          if (a != ref.cellRow(z)[c] && a != ref.cellRow(z - 1)[c] && a != ref.cellRow(z + 1)[c]) {
+            hits = 0;
+            break;
+          }
+          ++hits;
+          transitions += previous != a;
+          previous = a;
+          changes += absDiff(a, ref.cellRow(y)[c]) > tol;
+        }
+        if (transitions < 12 || hits < 24 || changes < needed) continue;
+        for (int r = 0; r < blockRowCount_; ++r) {
+          const size_t i = size_t(r) * C + c;
+          if (beyond[size_t(r)] || ghost_[i] || excl_[i]) continue;
+          blocked_[i] = weak[i] = 0;
+        }
+      }
+    }
     for (size_t i = 0; i < weak.size(); ++i) blocked_[i] |= weak[i];
     if (C < 3) return;
     for (int r = 0; r < blockRowCount_; ++r) {
@@ -8449,6 +8479,62 @@ void ScrollTracker::placeWaiting(long long atMs) {
   waited_ = place({frame.data(), width_, height_, std::ptrdiff_t(width_) * 4}, {}, atMs, false);
 }
 
+// Some editors round the line numbers independently of the text. Only
+// straighten a strip if one adjacent offset explains its entire overlap
+// and the chosen page offset disagrees repeatedly. This never picks a
+// different page position.
+FrameView ScrollTracker::alignStrip(FrameView frame, Signature& cur, const Signature& ref, int d,
+                                    std::vector<uint8_t>& pixels) const {
+  const int H = height_, P = opts_.cellPx;
+  const size_t bytes = size_t(width_) * 4;
+  const auto visible = [&](int c) {
+    for (int r = 0; r < blockRowCount_; ++r) {
+      const size_t i = size_t(r) * cells_ + c;
+      if (excl_[i] || exclRef_[i] || ghost_[i]) return false;
+    }
+    return true;
+  };
+  for (int c = 0; c < cells_; ++c) {
+    if (!visible(c)) continue;
+    int lo = H, hi = -1, changed = 0;
+    for (int y = 1; y < H - 1; ++y) {
+      if (cur.cellRow(y)[c] == ref.cellRow(y)[c]) continue;
+      lo = std::min(lo, y);
+      hi = y;
+      ++changed;
+    }
+    const int first = lo + std::max(0, -d) + 2, last = hi - std::max(0, d) - 2;
+    if (changed < 8 || last - first < 24) continue;
+    for (int shift : {-1, 1}) {
+      const auto fit = [&](int column) {
+        int different = 0;
+        for (int y = first; y <= last; ++y) {
+          if (cur.cellRow(y + shift)[column] != ref.cellRow(y + d)[column]) return -1;
+          different += cur.cellRow(y)[column] != ref.cellRow(y + d)[column];
+        }
+        return different;
+      };
+      if (fit(c) < 6) continue;
+      // A higher digit may first appear below the overlap (99 to 100).
+      // Include a matching prefix up to three cells wide.
+      int left = c;
+      while (left > 0 && c - left < 3 && visible(left - 1) && fit(left - 1) >= 0) --left;
+      if (pixels.empty()) {
+        pixels.resize(bytes * H);
+        for (int y = 0; y < H; ++y) std::memcpy(&pixels[size_t(y) * bytes], frame.row(y), bytes);
+      }
+      const size_t x = size_t(left * P) * 4, span = size_t(std::min(width_, (c + 1) * P)) * 4 - x;
+      for (int y = lo - 1; y <= hi + 1; ++y)
+        std::memcpy(&pixels[size_t(y) * bytes + x], frame.row(std::clamp(y + shift, 0, H - 1)) + x, span);
+      break;
+    }
+  }
+  if (pixels.empty()) return frame;
+  frame = {pixels.data(), width_, height_, std::ptrdiff_t(bytes)};
+  computeSignature(frame, opts_.cellPx, bandLo_, opts_.cellTexture, opts_.bandTexture, cur);
+  return frame;
+}
+
 FrameView ScrollTracker::onSameRows(const FrameView& given) {
   const Signature& cur = *work_;
   const size_t bytes = size_t(width_) * 4;
@@ -10264,6 +10350,8 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
   totals_.mismatched += wrong;
   if (!r.onHint && !redrawPick && !hintSays(d) && !(framesSincePlaced_ == 1 && std::abs(d - expected) <= uncertainty))
     totals_.orderUnsure += orderUnsure(cur, ref, recovered ? pairCands : cands, cands[size_t(pick)]);
+  std::vector<uint8_t> aligned;
+  if (!viewMoved_ && !r.onHint && std::abs(d) >= 16) frame = alignStrip(frame, cur, ref, d, aligned);
   followPinned(cur, ref, d);
   learn(cur, ref, d);
   returningTopRows_ = viewMoved_ ? 0 : returningTopBarRows(cur, pos);
