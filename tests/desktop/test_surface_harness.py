@@ -138,7 +138,6 @@ def test_guest_sources_still_match_the_migration_snapshot(pin, tmp_path):
         Path('tools/lab/map_suite/parked.json'): '6f5ae3b1bffe439466bbf00f871785be8059c1de',
         Path('tools/lab/surface_map/guest-checks.txt'): '9bf282e965a32e5d155223f7f30724ce41570194',
         claims: 'cf1449e7e5c8b955e0e17e0a9c2d3fa467ec83b3',
-        Path('tools/lab/map_suite/feeds.py'): '56216b99e7a874f767a6cf6d23170ee690c491c9',
         Path('tools/lab/surface_map/guest-recipes.txt'): GUEST_LIST,
         Path('tools/lab/surface_map/guest-registry.json'): GUEST_REGISTRY,
     }
@@ -148,8 +147,17 @@ def test_guest_sources_still_match_the_migration_snapshot(pin, tmp_path):
         assert (automated.HERE / 'guest-recipes.txt').read_bytes() == snapshot.encode()
     for path, oid in expected.items():
         assert harness.git(api.ROOT, 'rev-parse', f'HEAD:{path}').strip() == oid
-    for path in (claims, Path('tools/lab/map_suite/feeds.py')):
-        assert harness.git(pin, 'rev-parse', f'HEAD:{path}').strip() == expected[path]
+    assert harness.git(pin, 'rev-parse', f'HEAD:{claims}').strip() == expected[claims]
+    feed = 'tools/lab/map_suite/feeds.py'
+    oid = '56216b99e7a874f767a6cf6d23170ee690c491c9'
+    assert source.entry(pin / feed) == '100644 ' + oid
+    assert harness.git(pin, 'rev-parse', f'HEAD:{feed}').strip() == oid
+    assert automated.now(feed) == feed + '@' + oid
+    for name in ('feeds.py', 'guest.py', 'suite.py'):
+        path = Path('tools/lab/map_suite') / name
+        assert not harness.git(api.ROOT, 'ls-tree', 'HEAD', '--', str(path))
+        assert not os.path.lexists(api.ROOT / path)
+        assert (pin / path).is_file()
 
     # Check the files actually read, too, including extra or missing modules.
     tracked = source.note(api.ROOT, 'HEAD')['files']
@@ -240,7 +248,7 @@ for placement in ('guest', 'physical'):
     assert not automated.outdated(dict(placement=placement, code=code))
     assert automated.outdated(dict(placement=placement, code=path + '@' + '0' * 40))
 assert automated.now('tools/lab/surface_driver/recipes/update_browser.py') is None
-assert automated.now('tools/lab/map_suite/feeds.py') == api.version(api.ROOT / 'tools/lab/map_suite/feeds.py')
+assert automated.now('tools/lab/map_suite/feeds.py') == 'tools/lab/map_suite/feeds.py@56216b99e7a874f767a6cf6d23170ee690c491c9'
 try:
     api.recipe_version('history.search')
 except FileNotFoundError:
@@ -316,6 +324,43 @@ else:
     raise AssertionError('A partial driver used the archived registry')
 """, guest_code('history.py'), guest_code('review.py')], cwd=archive_without_driver,
                    env={'PATH': os.environ['PATH']}, check=True, timeout=30)
+
+
+@pytest.mark.parametrize('staged', [False, True], ids=['archive', 'staged'])
+def test_retired_feed_check_keeps_its_desktop_identity(staged, request, tmp_path):
+    from tools.ci import harness_tree
+
+    feed = 'tools/lab/map_suite/feeds.py'
+    original = feed + '@56216b99e7a874f767a6cf6d23170ee690c491c9'
+    changed = b'# a different feed check\n'
+    other = feed + '@' + api.blob(changed)
+    if staged:
+        root = tmp_path / 'stage'
+        harness_tree.prepare(request.getfixturevalue('pin'), root)
+        (root / feed).write_bytes(changed)  # Never use the harness file for old results.
+    else:
+        root = request.getfixturevalue('archive_without_driver')
+
+    def check(current, older):
+        subprocess.run([sys.executable, '-I', '-B', '-S', '-c', """
+import sys
+sys.path.insert(0, '.')
+from tools.lab.surface_map import automated
+current, older = sys.argv[1:]
+assert automated.now(current.partition('@')[0]) == current
+assert not automated.outdated(dict(code=current))
+assert automated.outdated(dict(code=older))
+assert not automated.outdated(dict(code=older, placement='container'))
+assert automated.claims()['update.feeds-agree'] == {'update.feeds-agree'}
+""", current, older], cwd=root, env={'PATH': os.environ['PATH']}, check=True, timeout=30)
+
+    check(original, other)
+    if staged:
+        with (root / harness_tree.MAP / 'desktop-blobs.txt').open('a') as listing:
+            listing.write(other + '\n')
+    else:
+        (root / feed).write_bytes(changed)
+    check(other, original)
 
 
 @pytest.mark.parametrize('staged', [False, True], ids=['archive', 'staged'])
