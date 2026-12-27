@@ -29,8 +29,7 @@ CONTRACT_INPUTS = (
     'tests/fixtures/tray/lane-menu.txt', 'config/development.example.json',
     'src/*.cpp', 'src/strings/en/*.toml', 'tools/diagnostics/check_socket_paths.py',
     'tools/ci/images/provision.sh', '.github/workflows/map-redraw.yml',
-    '.github/workflows/nightly.yml', 'flake.nix', 'tools/lab/nixos66/nightly-image.nix',
-    'tools/lab/putgd-map-round.service',
+    '.github/workflows/nightly.yml', 'flake.nix', 'tools/lab/putgd-map-round.service',
 )
 
 

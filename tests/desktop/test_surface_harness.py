@@ -532,8 +532,9 @@ def test_contract_tree_keeps_desktop_inputs_and_runs_every_suite(pin, tmp_path):
                  'packaging/appimage/host-libraries.json',
                  'tests/fixtures/tray/lane-menu.txt', 'config/development.example.json',
                  'tools/lab/surface_map/towers/page.js', 'tools/lab/surface_map/model.json',
-                 'tools/lab/putgd-map-round.service', 'tools/lab/nixos66/nightly-image.nix'):
+                 'tools/lab/putgd-map-round.service', 'flake.nix'):
         assert (tree / name).read_bytes() == (api.ROOT / name).read_bytes()
+    assert not (tree / 'tools/lab/nixos66/nightly-image.nix').exists()
     assert not (tree / 'tools/lab/putgd-map-round.timer').exists()
     for name in ('rfb.py', 'wall_vnc_watchdog.py', 'windows.py'):
         path = Path('tools/lab') / name
