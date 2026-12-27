@@ -113,6 +113,8 @@ def profiles(only=None):
             if any(profile.get(key) != value for key, value in session.items()):
                 raise LabError(f'Unexpected harness session for {name}')
             sessions[name] = profile
+    except LabError:
+        raise
     except (ImportError, RuntimeError, OSError, subprocess.SubprocessError) as error:
         raise LabError(f'Cannot read standalone harness profiles: {error}') from error
     return sessions
