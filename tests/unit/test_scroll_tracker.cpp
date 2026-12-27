@@ -6177,6 +6177,49 @@ void checkNoMismatch(const char* name, const Captured& c, int placedAtLeast) {
         c.totals.placed >= placedAtLeast && (last == TrackStatus::Placed || last == TrackStatus::NoMovement));
 }
 
+// #2819: the browser ruler carries a Gray code beside each label. Neighbouring
+// numbers share most of their bars, even while the coloured cells move.
+void testStickyRuler() {
+  constexpr int w = 1000, h = 720, pitch = 40;
+  Buf page = makeStripedRows(w, 102);
+  for (int n = -1; n <= 100; ++n) {
+    const int y = (n + 1) * pitch;
+    const int value = n < 0 ? 8002 : n == 100 ? 8003 : n + 1;
+    if (n < 0 || n == 100)
+      fillRect(page, 0, y, w, y + pitch, 41, n < 0 ? 64 : 99, n < 0 ? 99 : 64);
+    for (int bit = 0; bit < 13; ++bit) {
+      const int x = 208 + bit * 24;
+      const int v = ((value ^ (value >> 1)) >> bit) & 1 ? 0 : 255;
+      fillRect(page, x, y, x + 24, y + pitch, v, v, v);
+    }
+    if (n < 0 || n == 100) continue;
+    for (int x = 528; x < w; x += 16) {
+      const int c = (x - 528) / 16;
+      const int v = ((n * 571 + c * 941 + n * c * 47) % 997) * 255 / 997;
+      fillRect(page, x, y, x + 16, y + pitch, v, 255 - v, 79);
+    }
+  }
+  for (int step : {53, 80, 240}) {
+    MemoryCanvas canvas(w);
+    ScrollTracker tracker(canvas);
+    long long at = 0;
+    for (int y = 0;; y = std::min(y + step, page.h - h)) {
+      Buf f = cropFrame(page, y, h);
+      std::memcpy(f.px.data(), page.px.data(), pitch * w * 4);
+      std::memcpy(f.px.data() + (h - pitch) * w * 4, page.px.data() + (page.h - pitch) * w * 4, pitch * w * 4);
+      const TrackerHint hint{step == 240, step, 12, 120, 2};
+      const auto result = tracker.addFrame(f.view(), hint, at += 100);
+      check("#2819 follows the numbered body", result.status == TrackStatus::Placed && result.position == y);
+      if (y == page.h - h) break;
+    }
+    const auto t = tracker.finish();
+    check("#2819 full height", t.top == 0 && t.bottom == page.h);
+    const auto out = canvas.image(t.top, t.bottom);
+    check("#2819 both fixed bars and every body pixel survive", out == page.px);
+    check("#2819 no mismatch on a complete page", t.mismatched == 0);
+  }
+}
+
 void testImageMismatch() {
   {
     // #2828: a notification card over the page's corner, steps of 80 pixels.
@@ -6212,9 +6255,19 @@ void testImageMismatch() {
       fillNoise(f, 24, 690, 180, 710, 2);
       frames.push_back(std::move(f));
     }
-    const Captured c = captureAll(frames);
-    check("#2819 the image is short", c.totals.bottom - c.totals.top < 1600);
-    check("#2819 the last screen is not in the image", c.totals.mismatched >= 1);
+    MemoryCanvas canvas(page.w);
+    ScrollTracker tracker(canvas);
+    long long at = 0;
+    for (const auto& f : frames) tracker.addFrame(f.view(), {}, at += 100);
+    const auto rest = tracker.addFrame(frames.back().view(), {}, at + 1000);
+    check("#2819 stops at the last row", rest.status == TrackStatus::NoMovement && rest.position == 880);
+    const auto t = tracker.finish();
+    check("#2819 reversal keeps the whole page", t.top == 0 && t.bottom == 1600 && !t.mismatched);
+    auto expected = frames.front().px;
+    expected.resize(size_t(40) * page.w * 4);
+    expected.insert(expected.end(), page.px.begin(), page.px.begin() + 1520 * page.w * 4);
+    expected.insert(expected.end(), frames.back().px.end() - 40 * page.w * 4, frames.back().px.end());
+    check("#2819 reversal keeps the bars and rows in order", canvas.image(t.top, t.bottom) == expected);
   }
 
   constexpr int W = 800, H = 600;
@@ -9567,6 +9620,7 @@ void testAliases() {
   testRepeatPageAliases();
   testJumpToLookAlikeRows();
   testRepeatedStrip();
+  testStickyRuler();
   testImageMismatch();
   testColourSwitchWarning();
 }
