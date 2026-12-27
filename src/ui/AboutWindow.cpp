@@ -33,8 +33,39 @@
 #include <QWindow>
 #include "putgd/strings/ui.h"
 
+static void initializeAboutArtwork() { Q_INIT_RESOURCE(about_artwork); }
+
 namespace putgd {
 namespace {
+QLabel* hannahMontanaPortrait(QWidget* parent) {
+ if (Theme::variant() != Theme::Variant::HannahMontana) return nullptr;
+ initializeAboutArtwork();
+ const QPixmap photo(QStringLiteral(":/about/hannah-montana.jpg"));
+ if (photo.isNull()) return nullptr;
+
+ const int height = Ui::scaled(96);
+ const QSize size = photo.size().scaled(Ui::scaled(64), height, Qt::KeepAspectRatio);
+ const qreal scale = parent->devicePixelRatioF();
+ QPixmap framed(size * scale);
+ framed.setDevicePixelRatio(scale);
+ framed.fill(Qt::transparent);
+ {
+  QPainter painter(&framed);
+  painter.setRenderHint(QPainter::Antialiasing);
+  painter.setRenderHint(QPainter::SmoothPixmapTransform);
+  const QRectF bounds{QPointF(), QSizeF(size)};
+  painter.setClipPath(Ui::roundedPath(bounds, Ui::Metric::radius));
+  painter.drawPixmap(bounds, photo, QRectF(photo.rect()));
+ }
+ auto* portrait = new QLabel(parent);
+ portrait->setObjectName("hannahMontanaPortrait");
+ portrait->setAccessibleName(strings::ui::about_window::hannah_montana_photo());
+ portrait->setToolTip(strings::ui::about_window::hannah_montana_photo());
+ portrait->setFixedSize(size);
+ portrait->setPixmap(framed);
+ return portrait;
+}
+
 // Selectable facts keep original copy text while their display follows the grid width.
 class BuildValue final:public QTextEdit {
 public:
@@ -119,6 +150,7 @@ AboutWindow::AboutWindow(const QJsonObject& residentBuild,QWidget* parent):QDial
    ? strings::ui::about_window::nix_revision(residentBuild["gitCommit"].toString().left(12))
    : residentBuild["version"].toString().section('-',0,0).section('+',0,0);
  auto* version=Ui::label(label,"binding",identity);version->setObjectName("aboutVersion");version->setToolTip(residentBuild["version"].toString());version->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);version->setMinimumHeight(version->fontMetrics().height());column->addWidget(version);
+ if (auto* portrait = hannahMontanaPortrait(content)) row->addWidget(portrait, 0, Qt::AlignVCenter);
  auto* body=new QWidget(this);body->setObjectName("aboutBody");auto* bodyColumn=new QVBoxLayout(body);const int margin=Ui::space(Ui::Space::xl);bodyColumn->setContentsMargins(margin,Ui::space(Ui::Space::m),margin,margin);bodyColumn->setSpacing(Ui::space(Ui::Space::s));root->addWidget(body);
  // The disclosure and its copy action share a line above the facts they belong to.
  auto* detailsRow=new QWidget(body);detailsRow->setObjectName("aboutDetailsRow");auto* detailsLine=new QHBoxLayout(detailsRow);detailsLine->setContentsMargins(0,0,0,0);detailsLine->setSpacing(Ui::space(Ui::Space::s));bodyColumn->addWidget(detailsRow);

@@ -116,6 +116,59 @@ private:
 class AppearanceTest final : public QObject {
     Q_OBJECT
 private slots:
+    void choosesHannahMontanaOnlyForTheHmlId() {
+        using Theme::Variant;
+        const auto detect = Theme::variantForOsRelease;
+        QCOMPARE(detect("PRETTY_NAME=\"Hannah Montana Linux 26\"\nNAME=\"Hannah Montana Linux\"\n"
+                        "VERSION_ID=\"26.0\"\nVERSION=\"26.0\"\nDEBIAN_VERSION_FULL=13.5\n"
+                        "ID=hml\nID_LIKE=debian\n"), Variant::HannahMontana);
+        QCOMPARE(detect("ID='hml'\r\n"), Variant::HannahMontana);
+        QCOMPARE(detect("ID=\"hml\"\n"), Variant::HannahMontana);
+        for (const QByteArray release : {"", "# ID=hml\n", "ID=debian\nID_LIKE=hml\n",
+                                        "ID=fedora\nNAME=\"Hannah Montana Linux\"\n", "ID=hml-next\n"}) {
+            const auto variant = detect(release);
+            QCOMPARE(variant, Variant::Silver);
+            QCOMPARE(Theme::palette(Theme::Scheme::Dark, variant).accent, QColor(0xE5BF78));
+            QCOMPARE(Theme::palette(Theme::Scheme::Light, variant).accent, QColor(0x855911));
+        }
+    }
+
+    void hannahMontanaPaletteKeepsControlsReadable() {
+        using Theme::contrast;
+        using Theme::Scheme;
+        const auto& dark = Theme::palette(Scheme::Dark, Theme::Variant::HannahMontana);
+        const auto& light = Theme::palette(Scheme::Light, Theme::Variant::HannahMontana);
+        QCOMPARE(dark.accent, QColor(0xFF96FF));
+        QCOMPARE(dark.selected, QColor(0x4F2354));
+        QCOMPARE(light.accent, QColor(0x8D277D));
+        QCOMPARE(light.selected, QColor(0xF4D6F3));
+        for (const auto* palette : {&dark, &light}) {
+            const auto& p = *palette;
+            for (const auto& background : {p.well, p.bg, p.surface, p.surfaceRaised, p.selected, p.lead}) {
+                for (const auto& foreground : {p.text, p.textSecondary, p.textMuted, p.link}) {
+                    QVERIFY2(contrast(foreground, background) >= 4.5,
+                             qPrintable(foreground.name() + " on " + background.name()));
+                }
+                for (const auto& foreground : {p.textDisabled, p.controlOutline, p.accent, p.accentHover}) {
+                    QVERIFY2(contrast(foreground, background) >= 3.0,
+                             qPrintable(foreground.name() + " on " + background.name()));
+                }
+            }
+            for (const auto& background : {p.primary, p.primaryHover, p.textSecondary})
+                QVERIFY(contrast(p.bg, background) >= 4.5);
+            for (const auto& background : {p.accent, p.accentHover})
+                QVERIFY(contrast(p.onAccent, background) >= 4.5);
+            for (const auto& background : {p.bg, p.surface, p.surfaceRaised}) {
+                QVERIFY(contrast(p.icon, background) >= 3.0);
+                QVERIFY(contrast(p.iconSecondary, background) >= 3.0);
+            }
+            QVERIFY(contrast(p.icon, p.iconSecondary) >= 3.0);
+            QVERIFY(contrast(p.iconSelected, p.selected) >= 3.0);
+            QVERIFY(contrast(p.iconSecondarySelected, p.selected) >= 3.0);
+            QVERIFY(contrast(p.iconSelected, p.iconSecondarySelected) >= 3.0);
+        }
+    }
+
     void decidePrefersPortalOverQtStyleHints_data() {
         QTest::addColumn<int>("qt");
         QTest::addColumn<int>("portal");

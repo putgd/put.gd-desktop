@@ -46,6 +46,10 @@ context = "About put.gd shows the short source revision for builds installed wit
 text = "put.gd website"
 context = "Button label in About put.gd."
 
+[ui.about_window.hannah_montana_photo]
+text = "Miley Cyrus performing as Hannah Montana. Photo by Mike Schmid, cropped by Liquidluck, CC BY-SA 2.0."
+context = "Accessible name and tooltip for the portrait in About on Hannah Montana Linux."
+
 [ui.about_window.screen_capture_file_sharing]
 text = "Screen capture and file sharing"
 context = "Text shown to users in About put.gd."
