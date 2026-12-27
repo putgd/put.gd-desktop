@@ -1094,7 +1094,7 @@ void ScrollSession::autoTick() {
     // A second notch sent before the first frame arrives would mix both
     // answers into the initial measurement. Give only the first probe the
     // same extra patience as a retry at the end of the page.
-    const bool firstProbe = phase_ == Phase::Settle && !movedDown_ && stats_.steps - stats_.toTopSteps == 1;
+    const bool firstProbe = phase_ == Phase::Settle && stats_.steps - stats_.toTopSteps == 1;
     if (now - stepSentAt_ < int64_t(responseWaitMs()) * (firstProbe ? 2 : patience_)) return;
     // A page that redraws once per step has shown the step only in a frame
     // left out as the visit's (#2820). The pointer is off the page now: one

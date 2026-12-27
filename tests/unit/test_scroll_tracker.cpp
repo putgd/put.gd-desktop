@@ -10352,7 +10352,10 @@ void testStepInLateParts() {
     void sleepMs(int ms) override { time += ms; }
     bool movePointer(int, int) override { return true; }
     bool scroll(int n) override {
-      if (n < 0 && steps.empty()) return true;  // already at the top
+      if (n < 0 && steps.empty()) {
+        due.push_back({time + 20, n * turn});  // prompt steps to the top
+        return true;
+      }
       if (steps.empty()) firstAt = time;
       if (steps.size() == 1) gap = time - firstAt;
       steps.push_back(n);
@@ -10385,7 +10388,7 @@ void testStepInLateParts() {
   };
   struct Outcome { bool whole; int largest, single; double perNotch; int64_t gap; };
   const auto run = [&](const char* name, std::vector<Part> parts, bool onDamage, std::function<bool(int)> slow,
-                       int rows = 480, int turn = 60, bool fromTop = false, bool blind = false) {
+                       int rows = 480, int turn = 60, int toTopFrom = -1, bool blind = false) {
     Page page;
     page.rows = rows;
     page.turn = turn;
@@ -10395,7 +10398,8 @@ void testStepInLateParts() {
     std::atomic<bool> discard{false};
     SessionOptions opts;
     opts.autoScroll = opts.pointer = true;
-    opts.fromTop = fromTop;
+    opts.fromTop = toTopFrom >= 0;
+    page.at = std::max(0, toTopFrom);
     opts.blindVisits = blind;
     opts.away = RunPoint{16, -34};
     opts.onProgress = [&](const SessionProgress& p) { if (p.pausedBy != HandBack::None || page.time > 180000) page.stop = true; };
@@ -10433,9 +10437,11 @@ void testStepInLateParts() {
   check("a quiet page still measures a small notch before timeout", small.whole && small.single == 1 && small.largest == 4);
   const Outcome split = run("a late two-fifths", {{350, 80}, {800, 128}}, false, first, 650, 208);
   check("a slow partial notch cannot send three next", split.whole && split.largest == 1);
-  const Outcome top = run("first downward step", {{740, 18}, {1090, 42}}, false, first, 480, 60, true);
-  check("a visit to the top leaves the first downward step its full wait", top.whole && top.gap >= 1090);
-  const Outcome blind = run("blind visit", {{350, 7}, {560, 7}, {790, 46}}, true, first, 480, 60, false, true);
+  for (int start : {0, 180}) {
+    const Outcome top = run("first downward step", {{740, 18}, {1090, 42}}, false, first, 480, 60, start);
+    check("a visit to the top leaves the first downward step its full wait", top.whole && top.gap >= 1090);
+  }
+  const Outcome blind = run("blind visit", {{350, 7}, {560, 7}, {790, 46}}, true, first, 480, 60, -1, true);
   check("a blind visit still measures a delayed notch", blind.whole && blind.largest == 3);
 }
 
