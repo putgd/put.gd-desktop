@@ -1,7 +1,6 @@
 """Read historical nightly results and verify evidence archives.
 
-The standalone test harness owns desktop execution. The release helpers
-here are also used by the headless Imgur canary.
+The standalone test harness owns release downloads and desktop execution.
 """
 import gzip
 import hashlib
@@ -11,11 +10,9 @@ from pathlib import Path
 import re
 import shutil
 import stat
-import subprocess
 import tarfile
 import uuid
 
-ROOT = Path(__file__).resolve().parents[2]
 FLOWS = dict(idle_memory='Idle memory', region_upload='Region', window_desktop='Window / desktop',
              recording_upload='Recording → upload', edit_upload='Edit → upload',
              link_browser='Link → browser', history_delete='History delete',
@@ -25,12 +22,9 @@ FLOWS = dict(idle_memory='Idle memory', region_upload='Region', window_desktop='
              tray_menu='Tray menu', copy_text='Copy text / redact',
              s3_region_upload='Live S3', s3_r2_region_upload='Live R2', proton_region_upload='Live Proton',
              imgur_region_upload='Live Imgur')
-LOCAL = [name for name in FLOWS if not name.startswith(('s3_', 'proton_', 'imgur_'))]
 OWN_FLOWS = dict(long_recording='Two-minute recording')
 LABELS = FLOWS | OWN_FLOWS
 STATUS_MARK = {'green': '🟢', 'red': '🔴', 'not_run': '⚪', 'unsupported': '➖'}
-STABLE_TAG = re.compile(r'v\d{2}\.\d{3,4}\.\d+')
-TAG = re.compile(r'v\d{2}\.\d{3,4}\.\d+-nightly')
 HOSTS = ('m74', 'd69', 'k72', 'aurora-amd', 'f44', 'nixos66')
 HOST_BLOCKED_ALERT = 2  # nights running
 
@@ -69,102 +63,6 @@ def private_file(path):
             or info.st_mode & 0o077 or info.st_nlink != 1):
         raise RuntimeError('private configuration must be an owned mode-0600 regular file')
     return path
-
-
-class GitHub:
-    def __init__(self, repo, token):
-        self.repo = repo
-        self.env = dict(os.environ, GH_TOKEN=private_file(token).read_text().strip())
-
-    def gh(self, *args):
-        result = subprocess.run(['gh', *args], cwd=ROOT, env=self.env, capture_output=True, timeout=900)
-        if result.returncode:
-            raise RuntimeError(f'gh failed (exit {result.returncode}); private log retained')
-        return result.stdout.decode()
-
-    def api(self, path, method='GET', body=None):
-        result = subprocess.run(['gh', 'api', path, '--method', method,
-                                 *(['--input', '-'] if body is not None else [])],
-                                input=json.dumps(body) if body is not None else None,
-                                text=True, capture_output=True, env=self.env, timeout=120)
-        if result.returncode:
-            raise RuntimeError('GitHub request failed; response withheld')
-        return json.loads(result.stdout) if result.stdout.strip() else {}
-
-    def asset(self, asset_id, target):
-        # Draft assets have no public download route. gh supplies authentication
-        # from the private environment, never from argv or a receipt.
-        with target.open('xb') as stream:
-            result = subprocess.run(['gh', 'api', f'repos/{self.repo}/releases/assets/{asset_id}',
-                                     '-H', 'Accept: application/octet-stream'],
-                                    stdout=stream, stderr=subprocess.PIPE, env=self.env, timeout=900)
-        if result.returncode:
-            raise RuntimeError('authenticated release asset download failed')
-
-    def issues(self):
-        issues = []
-        for page in range(1, 1001):
-            values = self.api(f'repos/{self.repo}/issues?state=all&per_page=100&page={page}')
-            issues.extend(i for i in values if 'pull_request' not in i)
-            if len(values) < 100:
-                return issues
-        raise RuntimeError('issue pagination limit exceeded')
-
-    def issue(self, title, body, existing=None):
-        base = f'repos/{self.repo}/issues'
-        return self.api(base + (f'/{existing["number"]}' if existing else ''),
-                        'PATCH' if existing else 'POST', dict(title=title, body=body, state='open'))
-
-
-def validate_release(release, tag, stable_draft=False):
-    pattern = STABLE_TAG if stable_draft else TAG
-    if (not tag or not pattern.fullmatch(tag) or release['tag_name'] != tag
-            or bool(release['draft']) != stable_draft
-            or stable_draft and bool(release.get('prerelease'))):
-        raise RuntimeError('expected a named stable draft' if stable_draft
-                           else 'expected a published nightly release tag')
-
-
-def tag_commit(github, tag):
-    obj = github.api(f'repos/{github.repo}/git/ref/tags/{tag}')['object']
-    for _ in range(8):
-        if obj['type'] == 'commit' and re.fullmatch('[0-9a-f]{40}', obj['sha']):
-            return obj['sha']
-        if obj['type'] != 'tag':
-            break
-        obj = github.api(f'repos/{github.repo}/git/tags/{obj["sha"]}')['object']
-    raise RuntimeError('release tag does not resolve to a commit')
-
-
-def release_assets(github, tag, out, rows, *, release=None):
-    """Download the published bytes; every selected package must match SHA256SUMS."""
-    out.mkdir(mode=0o700)
-    version = tag[1:]
-    assets = {f'putgd-{version}-{row["asset"]}' for row in rows if row.get("package") != "nix"}
-    for name in sorted(assets | {'SHA256SUMS', 'release-builds.json'}):
-        if release is not None:
-            matches = [a for a in release['assets'] if a['name'] == name]
-            if len(matches) != 1:
-                raise RuntimeError('missing or duplicate draft asset: '+name)
-            github.asset(matches[0]['id'], out/name)
-        else:
-            github.gh('release', 'download', tag, '--repo', github.repo, '--pattern', name, '--dir', str(out))
-    sums = {}
-    for line in (out/'SHA256SUMS').read_text().splitlines():
-        sha, name = line.split(maxsplit=1)
-        name = name.lstrip('*')
-        if name in sums or not re.fullmatch('[0-9a-f]{64}', sha):
-            raise RuntimeError('invalid SHA256SUMS')
-        sums[name] = sha
-    for name in assets | {'release-builds.json'}:
-        if sums.get(name) != digest(out/name):
-            raise RuntimeError('release asset checksum mismatch')
-    identity = json.loads((out/'release-builds.json').read_text())['release']
-    if identity['tag'] != tag or not re.fullmatch('[0-9a-f]{40}', identity['gitCommit']):
-        raise RuntimeError('release identity mismatch')
-    if release is not None and identity['gitCommit'] != tag_commit(github, tag):
-        raise RuntimeError('release build differs from tag commit')
-    return identity
 
 
 def idle_reading(rows):
@@ -434,13 +332,6 @@ def table(result):
         reason = reason.replace('|', '/').replace('\n', ' ')[:500]
         lines.append('| '+row['desktop']+' / '+row['host']+' | '+' | '.join(values)+' | '+reason+' |')
     return '\n'.join(lines)+'\n'
-
-
-def select_release(releases, completed=(), force=False):
-    published = sorted((r for r in releases if not r['draft'] and TAG.fullmatch(r['tag_name'])),
-                       key=lambda r:r['published_at'])
-    latest = published[-1]
-    return latest if force or latest['tag_name'] not in completed else None
 
 
 if __name__ == '__main__':
