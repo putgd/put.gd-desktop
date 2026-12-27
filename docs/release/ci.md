@@ -1000,7 +1000,7 @@ week's image may rebuild them.
 pull request's own CI builds the new tag before its jobs start, and the scheduled run
 never needs to. To reproduce a job without the registry, run
 `bash tools/ci/images/provision.sh PROFILE` as root in the profile's base container,
-from a checkout; Boat candidate builds do this. For `appimage`, also export the
+from a checkout. For `appimage`, also export the
 environment the Dockerfile's `appimage` stage sets (`QT_ROOT_DIR=/opt/Qt/<version>/gcc_64`
 and the paths under it).
 
