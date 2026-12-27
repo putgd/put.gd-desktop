@@ -73,6 +73,10 @@ NOT_SHOWN = 'proof', 'run', 'source', 'failedAt'
 TIME = '%Y-%m-%dT%H:%M:%SZ'
 RECIPES = 'tools/lab/surface_driver/recipes/'
 GUEST_CHECKS = 'tools/lab/map_suite/checks/'
+# The last desktop feed check. Only compare existing receipts with this
+# identity. The standalone harness hashes its own file when it runs.
+FEED_CHECK = 'tools/lab/map_suite/feeds.py'
+FEED_VERSION = FEED_CHECK + '@56216b99e7a874f767a6cf6d23170ee690c491c9'
 
 
 class ResultError(ValueError):
@@ -439,6 +443,12 @@ def guest_check_versions():
 @functools.cache
 def now(path):
     """The desktop version, even if the standalone harness has a file by the same name."""
+    if path == FEED_CHECK:
+        listing = desktop_versions()
+        if listing is not None:
+            return listing.get(path, FEED_VERSION)
+        if not os.path.lexists(HERE.parents[2] / path):
+            return FEED_VERSION
     if path.startswith(GUEST_CHECKS):
         versions = guest_check_versions()
     else:

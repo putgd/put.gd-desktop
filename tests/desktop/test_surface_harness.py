@@ -1,5 +1,6 @@
 """Standalone recipes run today. Historical guest receipts describe the archived desktop."""
 import ast
+from collections import Counter
 import datetime as dt
 import hashlib
 import io
@@ -13,7 +14,7 @@ import tarfile
 import pytest
 
 from tests.desktop.offline import setUpModule, tearDownModule  # noqa: F401
-from tools.lab.map_suite import api, source
+from tools.lab.map_suite import api
 from tools.lab.surface_map import automated, harness, proven
 
 DRIVER = Path('tools/lab/surface_driver')
@@ -88,6 +89,14 @@ def pin():
     return root
 
 
+def assert_snapshot_file(path, oid, mode='100644'):
+    """Check the bytes and Git mode on disk even when the index hides an edit."""
+    assert path.resolve(strict=True) == path and path.is_file()
+    assert mode in ('100644', '100755')
+    assert bool(path.stat().st_mode & 0o100) == (mode == '100755')
+    assert api.blob(path.read_bytes()) == oid
+
+
 def test_guest_sources_still_match_the_migration_snapshot(pin, tmp_path):
     # git ls-tree 5e3c236357874c06eb4e66dad9fb470f3af32319:tools/lab/surface_driver
     # Verify both tree IDs even in a shallow checkout after the deletion.
@@ -115,7 +124,7 @@ def test_guest_sources_still_match_the_migration_snapshot(pin, tmp_path):
         path = str(RECIPES / name)
         assert pinned[path] != recipes[path]
     for path, oid in pinned.items():
-        assert source.entry(pin / path) == '100644 ' + oid
+        assert_snapshot_file(pin / path, oid)
         assert automated.now(path) == (path + '@' + recipes[path] if path in recipes else None)
         for placement in ('guest', 'physical', 'container'):
             row = dict(placement=placement, code=path + '@' + oid)
@@ -130,14 +139,12 @@ def test_guest_sources_still_match_the_migration_snapshot(pin, tmp_path):
     assert (automated.HERE / 'guest-checks.txt').read_bytes() == listing.encode()
     for line in listing.splitlines():
         name, oid = line.split('@')
-        assert source.entry(pin / name) == '100644 ' + oid
+        assert_snapshot_file(pin / name, oid)
         assert automated.now(name) == line
     claims = Path('tools/lab/surface_map/legacy-guest-claims.json')
     expected = {
-        Path('tools/lab/map_suite/parked.json'): '6f5ae3b1bffe439466bbf00f871785be8059c1de',
         Path('tools/lab/surface_map/guest-checks.txt'): '9bf282e965a32e5d155223f7f30724ce41570194',
         claims: 'cf1449e7e5c8b955e0e17e0a9c2d3fa467ec83b3',
-        Path('tools/lab/map_suite/feeds.py'): '56216b99e7a874f767a6cf6d23170ee690c491c9',
         Path('tools/lab/surface_map/guest-recipes.txt'): GUEST_LIST,
         Path('tools/lab/surface_map/guest-registry.json'): GUEST_REGISTRY,
     }
@@ -147,17 +154,33 @@ def test_guest_sources_still_match_the_migration_snapshot(pin, tmp_path):
         assert (automated.HERE / 'guest-recipes.txt').read_bytes() == snapshot.encode()
     for path, oid in expected.items():
         assert harness.git(api.ROOT, 'rev-parse', f'HEAD:{path}').strip() == oid
-    for path in (claims, Path('tools/lab/map_suite/feeds.py')):
-        assert harness.git(pin, 'rev-parse', f'HEAD:{path}').strip() == expected[path]
+    assert harness.git(pin, 'rev-parse', f'HEAD:{claims}').strip() == expected[claims]
+    feed = 'tools/lab/map_suite/feeds.py'
+    oid = '56216b99e7a874f767a6cf6d23170ee690c491c9'
+    assert_snapshot_file(pin / feed, oid)
+    assert harness.git(pin, 'rev-parse', f'HEAD:{feed}').strip() == oid
+    assert automated.now(feed) == feed + '@' + oid
+    for name in ('feeds.py', 'guest.py', 'suite.py', 'source.py', 'parked.json'):
+        path = Path('tools/lab/map_suite') / name
+        assert not harness.git(api.ROOT, 'ls-tree', 'HEAD', '--', str(path))
+        assert not os.path.lexists(api.ROOT / path)
+        assert (pin / path).is_file()
 
     # Check the files actually read, too, including extra or missing modules.
-    tracked = source.note(api.ROOT, 'HEAD')['files']
+    actual = set()
     for path in expected:
         root = api.ROOT / path
         files = root.rglob('*') if root.is_dir() else [root]
-        actual = {str(p.relative_to(api.ROOT)): source.entry(p) for p in files
-                  if (p.is_file() or p.is_symlink()) and '__pycache__' not in p.parts}
-        assert actual == {name: entry for name, entry in tracked.items() if Path(name).is_relative_to(path)}
+        actual.update(str(p.relative_to(api.ROOT)) for p in files
+                      if (p.is_file() or p.is_symlink()) and '__pycache__' not in p.parts)
+    listing = harness.git(api.ROOT, 'ls-tree', '-r', '--format=%(objectmode) %(objectname) %(path)',
+                          'HEAD', '--', *map(str, expected))
+    tracked = set()
+    for line in listing.splitlines():
+        mode, oid, name = line.split(' ', 2)
+        tracked.add(name)
+        assert_snapshot_file(api.ROOT / name, oid, mode)
+    assert actual == tracked
 
 
 def test_guest_declarations_match_the_last_desktop_registry(monkeypatch):
@@ -195,9 +218,13 @@ def test_historical_codes_are_compared_only_to_desktop_blobs():
 
 @pytest.fixture
 def archive_without_driver(tmp_path):
+    return archive_tools(tmp_path)
+
+
+def archive_tools(tmp_path, *extra):
     archive = tmp_path / 'tools.tar'
     exclude = [':(exclude)' + str(DRIVER)] if desktop_has_driver() else []
-    harness.git(api.ROOT, 'archive', '--output', str(archive), 'HEAD', '--', 'tools', *exclude)
+    harness.git(api.ROOT, 'archive', '--output', str(archive), 'HEAD', '--', 'tools', *extra, *exclude)
     with tarfile.open(archive) as files:
         files.extractall(tmp_path, filter='data')
     assert not os.path.lexists(tmp_path / DRIVER)
@@ -235,7 +262,8 @@ for placement in ('guest', 'physical'):
     assert not automated.outdated(dict(placement=placement, code=code))
     assert automated.outdated(dict(placement=placement, code=path + '@' + '0' * 40))
 assert automated.now('tools/lab/surface_driver/recipes/update_browser.py') is None
-assert automated.now('tools/lab/map_suite/feeds.py') == api.version(api.ROOT / 'tools/lab/map_suite/feeds.py')
+assert automated.now('tools/lab/map_suite/source.py') is None
+assert automated.now('tools/lab/map_suite/feeds.py') == 'tools/lab/map_suite/feeds.py@56216b99e7a874f767a6cf6d23170ee690c491c9'
 try:
     api.recipe_version('history.search')
 except FileNotFoundError:
@@ -311,6 +339,43 @@ else:
     raise AssertionError('A partial driver used the archived registry')
 """, guest_code('history.py'), guest_code('review.py')], cwd=archive_without_driver,
                    env={'PATH': os.environ['PATH']}, check=True, timeout=30)
+
+
+@pytest.mark.parametrize('staged', [False, True], ids=['archive', 'staged'])
+def test_retired_feed_check_keeps_its_desktop_identity(staged, request, tmp_path):
+    from tools.ci import harness_tree
+
+    feed = 'tools/lab/map_suite/feeds.py'
+    original = feed + '@56216b99e7a874f767a6cf6d23170ee690c491c9'
+    changed = b'# a different feed check\n'
+    other = feed + '@' + api.blob(changed)
+    if staged:
+        root = tmp_path / 'stage'
+        harness_tree.prepare(request.getfixturevalue('pin'), root)
+        (root / feed).write_bytes(changed)  # Never use the harness file for old results.
+    else:
+        root = request.getfixturevalue('archive_without_driver')
+
+    def check(current, older):
+        subprocess.run([sys.executable, '-I', '-B', '-S', '-c', """
+import sys
+sys.path.insert(0, '.')
+from tools.lab.surface_map import automated
+current, older = sys.argv[1:]
+assert automated.now(current.partition('@')[0]) == current
+assert not automated.outdated(dict(code=current))
+assert automated.outdated(dict(code=older))
+assert not automated.outdated(dict(code=older, placement='container'))
+assert automated.claims()['update.feeds-agree'] == {'update.feeds-agree'}
+""", current, older], cwd=root, env={'PATH': os.environ['PATH']}, check=True, timeout=30)
+
+    check(original, other)
+    if staged:
+        with (root / harness_tree.MAP / 'desktop-blobs.txt').open('a') as listing:
+            listing.write(other + '\n')
+    else:
+        (root / feed).write_bytes(changed)
+    check(other, original)
 
 
 @pytest.mark.parametrize('staged', [False, True], ids=['archive', 'staged'])
@@ -489,11 +554,67 @@ def test_offline_checkout_refuses_wrong_or_dirty_sources(pin, tmp_path, monkeypa
         automated.recipes()
 
 
+def check_staged_map(pin, tree):
+    from tools.ci import harness_tree
+
+    # Both the offline renderer and the pin must include the reviewed scripts,
+    # fonts and attribution. Everything outside towers still follows desktop HEAD.
+    folder = Path(harness_tree.MAP)
+    towers = folder / 'towers'
+    for root in (pin, api.ROOT):
+        assert harness.git(root, 'rev-parse', f'HEAD:{towers}').strip() == '855cbe8cc20de6bf60a40e4c39186fbc571bc298'
+    files = harness.git(pin, 'ls-tree', '-r', '--name-only', f'HEAD:{towers}').splitlines()
+    assert sorted(harness_tree.FRONT_PAGE) == files
+    for name in files:
+        assert not os.path.lexists(tree / '.git/unused-map/towers' / name)
+        assert (tree / towers / name).read_bytes() == (pin / towers / name).read_bytes()
+    expected = harness.git(api.ROOT, 'ls-tree', '-r', 'HEAD', '--', str(folder)).splitlines()
+    actual = []
+    for path in (tree / folder).rglob('*'):
+        assert not path.is_symlink()
+        if path.is_file() and path != tree / folder / 'desktop-blobs.txt':
+            mode = '100755' if path.stat().st_mode & 0o111 else '100644'
+            actual.append(f'{mode} blob {api.blob(path.read_bytes())}\t{path.relative_to(tree)}')
+    assert sorted(actual) == sorted(expected)
+    assert (tree / '.git/desktop-commit').read_text() == harness.git(api.ROOT, 'rev-parse', 'HEAD').strip()
+    versions = harness.git(api.ROOT, 'ls-tree', '-r', '--format=%(path)@%(objectname)', 'HEAD', '--', 'tools/lab')
+    assert (tree / folder / 'desktop-blobs.txt').read_bytes() == versions.encode()
+    # A pinned writer or scheduling rule must never become a desktop check identity.
+    for name in ('tools/lab/map_suite/parked.json', 'tools/lab/map_suite/source.py'):
+        assert (tree / name).read_bytes() == (pin / name).read_bytes()
+        assert not any(line.startswith(name + '@') for line in versions.splitlines())
+
+
+@pytest.mark.parametrize('damage', ['missing', 'executable', 'symlink', 'different'])
+def test_front_page_refuses_incomplete_or_conflicting_inputs(tmp_path, damage):
+    from tools.ci import harness_tree
+
+    pin, desktop = tmp_path / 'pin', tmp_path / 'desktop'
+    for root in (pin, desktop):
+        for name in harness_tree.FRONT_PAGE:
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'same')
+    source = pin / 'page.js'
+    if damage == 'missing':
+        source.unlink()
+    elif damage == 'executable':
+        source.chmod(0o755)
+    elif damage == 'symlink':
+        source.unlink()
+        source.symlink_to(desktop / 'page.js')
+    else:
+        (desktop / 'page.js').write_bytes(b'different')
+    with pytest.raises(ValueError, match='page.js'):
+        harness_tree.stage_front_page(pin, desktop)
+
+
 def test_contract_tree_keeps_desktop_inputs_and_runs_every_suite(pin, tmp_path):
     from tools.ci import contracts, harness_tree
 
     tree = tmp_path / 'suite'
     harness_tree.prepare(pin, tree, contracts=True)
+    check_staged_map(pin, tree)
     harness.verify(pin)
     assert harness.git(tree, 'rev-parse', 'HEAD').strip() == harness.PIN
 
@@ -506,17 +627,17 @@ def test_contract_tree_keeps_desktop_inputs_and_runs_every_suite(pin, tmp_path):
     surface = [p.relative_to(tree).as_posix() for pattern in contracts.SURFACE for p in sorted(tree.glob(pattern))]
     assert surface == SURFACE_SUITES
 
-    # Only the two reader suites may replace pinned tests. The app also
+    # Only the recorded-results suite may replace pinned tests. The app also
     # runs its own archive and classifier checks against its Git history.
     local = {p.relative_to(api.ROOT).as_posix() for p in api.ROOT.glob('tests/desktop/test_*.py')}
-    assert set(harness_tree.MAP_TESTS) == {'tests/desktop/test_surface_recorded_results.py',
-                                          'tests/desktop/test_surface_release_checks.py'}
+    assert set(harness_tree.MAP_TESTS) == {'tests/desktop/test_surface_recorded_results.py'}
     assert local.intersection(surface) == {*harness_tree.MAP_TESTS, 'tests/desktop/test_surface_live_evidence.py'}
     assert local.intersection(lab) == {'tests/desktop/test_map_suite_round.py'}
     for name, expected in {
         'test_map_suite_round.py': '02595b8f54fd0ab008b4e6b5991e77b5f5c92749',
         'test_map_suite_proof.py': '07c9edb4c416b4dd836ebfd040794fd4afb11f6b',
         'test_surface_live_evidence.py': '31770e4b77afad18c29f08ca4ed4a6c2f52c9735',
+        'test_surface_release_checks.py': '0b3a87dc3b524f32c96c6fcdb74a0cb8d78e51a5',
         'surface_live_fixture.py': '8c0a526efe733b7947d86e2d3ef601151a6ef6f4',
     }.items():
         assert api.blob((tree / 'tests/desktop' / name).read_bytes()) == expected
@@ -556,6 +677,31 @@ def test_contract_tree_keeps_desktop_inputs_and_runs_every_suite(pin, tmp_path):
             assert api.blob((api.ROOT / path).read_bytes()) == historical
 
 
+def check_front_page(out):
+    front = (out / 'index.html').read_text()
+    details = (out / 'details.html').read_text()
+    assert front != details and '<title>put.gd surface map</title>' in details
+    report = json.JSONDecoder().raw_decode(front.split('const report = ', 1)[1])[0]
+    data = json.loads((out / 'map.json').read_text())
+    assert report['detailed'] == 'details.html' and (out / report['catalog']).is_file()
+    assert report['tag'] == data['release']['tag']
+    assert Counter(c['result'] for c in report['checks']) == Counter(data['release']['counts'])
+    assert report['actionCount'] == len(data['interactions'])
+    return data
+
+
+def test_archive_draws_the_full_front_page_without_a_pin(tmp_path):
+    from tests.desktop.test_surface_recorded_results import draw_catalog
+
+    root = archive_tools(tmp_path, 'packaging/linux/putgd.svg')
+    draw_catalog(root / 'catalog')
+    folder = root / 'tools/lab/surface_map'
+    subprocess.run([sys.executable, '-I', '-B', '-S', folder / 'surface_map.py', 'build', '--catalog', 'catalog',
+                    '--coverage', *sorted(folder.glob('coverage/[0-9]*.json')), '--index', '--output', 'out'],
+                   cwd=root, env={'PATH': os.environ['PATH']}, check=True, timeout=90)
+    check_front_page(root / 'out')
+
+
 def test_staged_reader_checks_and_draws_the_selected_desktop_map(pin, tmp_path):
     draw_staged_map(pin, tmp_path, without_driver=False)
 
@@ -565,16 +711,15 @@ def test_staged_reader_keeps_guest_identities_after_driver_retirement(pin, tmp_p
 
 
 def draw_staged_map(pin, tmp_path, *, without_driver):
-    from tests.desktop.test_surface_recorded_results import results as document
-    from tests.desktop.test_surface_release_checks import draw_catalog
+    from tests.desktop.test_surface_recorded_results import draw_catalog, results as document
     from tools.ci import harness_tree
 
     tree, catalog, out = (tmp_path / name for name in ('tree', 'catalog', 'out'))
     harness_tree.prepare(pin, tree)
+    check_staged_map(pin, tree)
     folder = tree / harness_tree.MAP
     listing = folder / 'desktop-blobs.txt'
-    actual = harness.git(api.ROOT, 'ls-tree', '-r', '--format=%(path)@%(objectname)', 'HEAD', '--', 'tools/lab')
-    assert listing.read_bytes() == actual.encode()
+    actual = listing.read_text()
     present = desktop_has_driver()
     assert any(line.startswith(str(DRIVER) + '/') for line in actual.splitlines()) == present
     # Always render one unmodified stage. In the other, simulate the opposite
@@ -636,8 +781,7 @@ print(json.dumps([api.recipe_version('update_browser.update_links'), source.now(
     subprocess.run([*reader, 'build', '--catalog', catalog, '--coverage', *sorted(folder.glob('coverage/[0-9]*.json')),
                     '--results', results, '--output', out, '--index', '--rules', commit, '--label', link['build']],
                    env=env, check=True)
-    assert (out / 'details.html').is_file()
-    data = json.loads((out / 'map.json').read_text())
+    data = check_front_page(out)
     assert data['automation']['source']['rules'] == commit
     actions = {i['id']: i for i in data['interactions']}
     # The retired pass drops out. Its unresolved failure still appears on the map.
@@ -665,7 +809,7 @@ print(json.dumps([api.recipe_version('update_browser.update_links'), source.now(
 
 def synthetic_catalog(catalog, commit):
     """Exercise both real readers with map selectors and the app's entire secret inventory."""
-    from tests.desktop.test_surface_release_checks import draw_catalog, MODEL
+    from tests.desktop.test_surface_recorded_results import draw_catalog, MODEL
     from tools.lab.surface_map import surface_map
 
     draw_catalog(catalog)
