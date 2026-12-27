@@ -1,22 +1,4 @@
-"""How a check of the map suite proves each name it promises.
-
-    from tools.lab.map_suite.proof import proves
-
-    with proves(ctx, 'region.live-mode', 'the saved picture shows what the screen showed', 'saved'):
-        ctx.expect(picture == screen, ...)
-
-For every action or check the recipe promises there is one such block around the test that shows it, and none for two
-actions: one failure would then stand for both. An action and the check it belongs to may share one. 'saved' is the
-label of a frame, or the name of a file in the check's own folder: what a person would look at. If the test in the
-block says no after the thing was broken, the run has missed exactly that name; the deliberate failure of the check
-needs this for each name. A test that says no before that, or of another name while the picture is an older one, has
-failed for some other reason, and that proves nothing.
-The words must be the same in both runs, so what was measured goes into the test's own message.
-
-It is written beside the run's folder as RUN-proof.json. results.py puts it into the results, and
-surface_map/proven.py lets a pass out only with it. A check without such blocks runs as before, but its pass stays here.
-"""
-from contextlib import contextmanager
+"""Read the standalone harness proof records and match them to archived results."""
 import hashlib
 import json
 import os
@@ -30,70 +12,10 @@ BROKE = 'red run: broke the real thing here'     # a failure run's note, from su
 SCROLLS_WITH_ONE_BREAK = {'scroll.' + name for name in ('sticky', 'button_on_and_off', 'scrollbar_jump', 'full_screen', 'esc', 'from_the_command_line',
                                                         'from_an_agent', 'real_pages', 'memory')}
 IN_TURN = re.compile(r'Expected: [1-9]\d* broken in turn, each one missed: ')
-OLDER = 'PUTGD_MAP_OLDER'       # in the environment of a run whose check gets a picture from before the page changed
-
-
-def _out(ctx):
-    return Path(getattr(ctx, 'check_out', None) or ctx.out)     # a guest's check has its own folder
 
 
 def _file(out):
     return Path(str(out) + '-proof.json')
-
-
-def forget(out):
-    """Before a run: nothing an interrupted one left behind may count for it."""
-    _file(out).unlink(missing_ok=True)
-
-
-def _note(ctx, kind, names, shown_by, picture):
-    out = _out(ctx)
-    found = read(out)
-    picture = picture() if callable(picture) else picture
-    frame = next((f.path for f in reversed(getattr(ctx, 'frames', ())) if f.label == picture), picture)
-    more = {'file': str(frame)} if frame and (out / frame).is_file() else {}
-    for name in names:
-        part = dict(name=name, shown_by=shown_by, **more)
-        if part not in found[kind]:     # the same test on another picture, such as the next monitor, keeps both
-            found[kind].append(part)
-    temporary = Path(str(_file(out)) + '.tmp')
-    temporary.write_text(json.dumps(found, indent=1, ensure_ascii=False), encoding='utf-8')
-    os.replace(temporary, _file(out))
-
-
-def older_wanted(ctx):
-    """Whether this check gets a picture from before the page's last change: the marker's own deliberate failure."""
-    turn = getattr(ctx, 'red', None) and getattr(ctx, 'older_pictures', None)
-    return bool(os.environ.get(OLDER) or turn and turn is ctx.recipe)
-
-
-def _on_purpose(ctx, names):
-    """Whether a miss of NAMES comes from what was broken. In an ordinary run nothing was, and its misses count as such."""
-    if older_wanted(ctx):
-        return names == [MARKER]
-    return not getattr(ctx, 'red', None) or bool(ctx.broken) and names != [MARKER]
-
-
-@contextmanager
-def proves(ctx, names, shown_by, picture=None):
-    """The test in this block shows NAMES: an action, a check, or one of each. PICTURE: the frame or file in which a
-    person can see it, or a function that names it once the test has ended."""
-    names = [names] if isinstance(names, str) else list(names)
-    actions, checks = (set(getattr(ctx.recipe, kind, ())) for kind in ('interactions', 'checks'))
-    if unknown := set(names) - actions - checks - {MARKER}:
-        ctx.blocked('the check proves what it does not promise: ' + ', '.join(sorted(unknown)))
-    if any(len(kind & set(names)) > 1 for kind in (actions, checks)) or MARKER in names and len(names) > 1:
-        ctx.blocked('one test cannot prove several things: ' + ', '.join(names))
-    try:
-        yield
-    except Exception as error:
-        # The innermost block has the test that said no. Anything else that goes wrong is not an answer.
-        if getattr(error, 'expected', False) and not getattr(error, 'noted', False):
-            error.noted = True
-            if _on_purpose(ctx, names):
-                _note(ctx, 'missed', names, shown_by, picture)
-        raise
-    _note(ctx, 'shown', names, shown_by, picture)
 
 
 def read(out):
@@ -102,11 +24,6 @@ def read(out):
         return json.loads(_file(out).read_text(encoding='utf-8'))
     except FileNotFoundError:
         return {'shown': [], 'missed': []}
-
-
-def used(out):
-    """Whether the run whose folder is OUT has got to a proves() block."""
-    return any(read(out).values())
 
 
 def signed_file(out, frames, named):
