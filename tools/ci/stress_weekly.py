@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """The weekly builder stress lane: fetch nightly, build it, stress it, report its flaky tests.
 
-tools/lab/install-stress-weekly.sh installs this script on k72 as the systemd
-user service putgd-stress-weekly.service, started by putgd-stress-weekly.timer
-on Sundays at 03:00 local time. One run:
+The former host timer ran this script. The Kubernetes lab owns the schedule.
+One run does the following.
 
 1. Guards. The week is skipped, with the reason logged, when the builder's
    desktop lock (tools/lab/desktop_lock.py, ~/putgd-lab/locks) is held for

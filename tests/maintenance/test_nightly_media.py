@@ -13,13 +13,24 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tools.lab import nightly_media as m, nightly_raw as raw
-
 try:
     from PIL import Image
 except ImportError:
     Image = None
+
+
+def setUpModule():
+    # The lab contract runner stages this suite in the verified harness.
+    # Never borrow a worker or controller from another checkout on sys.path.
+    global m, raw
+    root = Path(__file__).resolve().parents[2]
+    lab = root / 'tools/lab'
+    if not all((lab / name).is_file() for name in ('nightly_media.py', 'nightly_raw.py')):
+        raise RuntimeError('Run this suite with python3 tools/ci/contracts.py lab --harness PATH_TO_PIN')
+    sys.path.insert(0, str(root))
+    from tools.lab import nightly_media as m, nightly_raw as raw
+    if any(Path(module.__file__).resolve().parent != lab for module in (m, raw, raw.archive)):
+        raise RuntimeError('Expected raw evidence helpers from the staged harness')
 
 
 class Objects:
