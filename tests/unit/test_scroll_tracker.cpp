@@ -6290,6 +6290,67 @@ void testImageMismatch() {
   const auto at = [&](double y) { return cropFrameFractional(prose, y, H); };
   using Hints = std::vector<TrackerHint>;
   {
+    // A downward jump can even look like a reversal. Only the bottom
+    // 420 rows of the landing frame overlap the previous screen.
+    Buf page = prose;
+    for (int dst : {800, 2921})
+      for (int r = 0; r < 420; ++r)
+        std::memcpy(&page.px[size_t(dst + r) * W * 4], &prose.px[size_t(40 + r) * W * 4], 744 * 4);
+    for (int gap : {0, 2121}) {
+      std::vector<Buf> frames;
+      for (int y : {0, 200, 400, 600, 800, 620 + gap}) frames.push_back(cropFrame(page, y, H));
+      const auto c = captureAll(frames, {}, {}, false);
+      check("#3006 distinguish a real reversal from a jump", c.results.back().position == 620 &&
+            !c.totals.skipped && !c.totals.orderUnsure && c.totals.mismatched == (gap ? 1 : 0));
+    }
+  }
+  {
+    // The sampled rows next to thin rules are white. They have the same colour
+    // as the opening blank area, but the blank area has no texture.
+    Buf page = prose;
+    fillRect(page, 0, 0, W, 300, 255, 255, 255);
+    fillRect(page, 0, 900, W, 1200, 255, 255, 255);
+    for (int r = 1; r < 300; r += 4)
+      if ((uint32_t(r * r) * 2654435761u >> 28) < 10) fillNoise(page, 0, 900 + r, W, 901 + r + (r * 7 % 3), r);
+    std::vector<Buf> frames;
+    for (int y : {0, 200, 400, 600, 900}) frames.push_back(cropFrame(page, y, H));
+    fillNoise(frames.back(), 720, 0, 728, 300, 42);
+    const auto c = captureAll(frames, {}, {}, false);
+    check("#3006 blank space is not a second copy of thin rules",
+          c.results.back().position == 900 && !c.totals.skipped && !c.totals.mismatched);
+  }
+  {
+    // #3006: a burst skips 2,121 extra rows. A narrow ID column is
+    // different on each copy, but the rest of the overlap fits exactly.
+    for (const int step : {120, 300}) {
+      Buf page = prose;
+      const int landing = 600 + step;
+      for (const int dst : {landing, landing + 2121})
+        for (int r = 0; r < H - step; ++r)
+          std::memcpy(&page.px[size_t(dst + r) * W * 4], &prose.px[size_t(40 + r) * W * 4], 744 * 4);
+      for (const int gap : {0, 2121}) {
+        MemoryCanvas canvas(W);
+        ScrollTracker tracker(canvas);
+        long long time = 0;
+        for (int y : {0, 200, 400, 600, landing + gap, landing + gap + 200}) {
+          const auto result = tracker.addFrame(cropFrame(page, y, H).view(), {}, time += 100);
+          check("#3006 placed at the apparent block", result.position == (y > 600 ? y - gap : y));
+        }
+        const auto t = tracker.finish();
+        const auto image = canvas.image(t.top, t.bottom);
+        check("#3006 output extent and tracking", t.top == 0 && t.bottom == landing + 200 + H &&
+              !t.skipped && !t.recovered && !t.invalid && !t.orderUnsure);
+        // Check every visible channel. The fourth byte of BGRx is unused.
+        const size_t end = size_t(landing + 200 + H) * W * 4;
+        bool exact = image.size() == end;
+        for (size_t i = end - 100 * W * 4; exact && i < end; i += 4)
+          exact = std::memcmp(&image[i], &page.px[i + size_t(gap) * W * 4], 3) == 0;
+        check("#3006 final rows identify the actual block", exact);
+        check("#3006 only the missing block warns", t.mismatched == (gap ? 1 : 0));
+      }
+    }
+  }
+  {
     // Rows 2700 to 3300 look like rows 1200 to 1800. The page jumps from the
     // first to the second while the wheel told of 120 pixels, and everything
     // on the screen agrees; only on the way back up do other rows come. The
