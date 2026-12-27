@@ -54,7 +54,7 @@ QLabel* hannahMontanaPortrait(QWidget* parent) {
   painter.setRenderHint(QPainter::Antialiasing);
   painter.setRenderHint(QPainter::SmoothPixmapTransform);
   const QRectF bounds{QPointF(), QSizeF(size)};
-  painter.setClipPath(Ui::roundedPath(bounds, Ui::Metric::radius));
+  Ui::roundedClip(&painter, bounds, Ui::Metric::radius);
   painter.drawPixmap(bounds, photo, QRectF(photo.rect()));
  }
  auto* portrait = new QLabel(parent);
