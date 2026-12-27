@@ -7114,20 +7114,28 @@ void ScrollTracker::compose(const FrameView& f, const Signature& cur, const Sign
     // (pageRows_): a block row in which two cells or more look otherwise than
     // the last placed frame showed them at the same place, by brightness or
     // by colour, outside the excluded rectangle as it lay in either frame (the
-    // bar moved away shows what it covered). Only the rows not known yet are
-    // looked at: soon none on a page that fills the region, and a bar's few
-    // rows for good.
+    // bar moved away shows what it covered). Keep the exact outer rows with
+    // two changes too: a fixed bar can end partway through a block. Inside
+    // that span the block test alone suffices.
     for (int br = 0; br < blockRowCount_; ++br) {
-      if (pageRows_[size_t(br)]) continue;
+      const int begin = br * opts_.blockRows, end = std::min(H, begin + opts_.blockRows);
+      if (pageRows_[size_t(br)] && firstChange_ <= begin && lastChange_ >= end - 1) continue;
       int changed = 0;
-      for (int y = br * opts_.blockRows; changed < 2 && y < std::min(H, (br + 1) * opts_.blockRows); ++y) {
+      for (int y = begin; y < end; ++y) {
+        if (y >= firstChange_ && y <= lastChange_ && (pageRows_[size_t(br)] || changed >= 2)) continue;
         const uint16_t* a = cur.cellRow(y);
         const uint16_t* b = ref->cellRow(y);
         const uint32_t* sa = cur.sampleRow(y);
         const uint32_t* sb = ref->sampleRow(y);
-        for (int c = 0; changed < 2 && c < C; ++c)
-          changed += !excl_[size_t(br) * C + c] && !exclRef_[size_t(br) * C + c] &&
-                     (absDiff(a[c], b[c]) > tol || !sameColour(sa[c], sb[c]));
+        int count = 0;
+        for (int c = 0; count < 2 && c < C; ++c)
+          count += !excl_[size_t(br) * C + c] && !exclRef_[size_t(br) * C + c] &&
+                   (absDiff(a[c], b[c]) > tol || !sameColour(sa[c], sb[c]));
+        changed += count;
+        if (count >= 2) {
+          firstChange_ = std::min(firstChange_, y);
+          lastChange_ = std::max(lastChange_, y);
+        }
       }
       if (changed >= 2) pageRows_[size_t(br)] = 1;
     }
@@ -7566,6 +7574,13 @@ void ScrollTracker::strictRows(std::vector<uint8_t>& out, int* first, int* last)
   if (last) *last = r1;
 }
 
+// Require at least one whole stationary block beyond the moving rows.
+// Otherwise a blank margin at the edge of the page could look like a bar.
+bool ScrollTracker::fixedEdgeRow(int y) const {
+  return firstChange_ <= lastChange_ &&
+         ((y < firstChange_ && !pageRows_.front()) || (y > lastChange_ && !pageRows_.back()));
+}
+
 void ScrollTracker::flushPending(const std::vector<uint64_t>& blocked, const std::vector<uint64_t>& area,
                                 const std::vector<uint64_t>& near, bool finishing) {
   const int words = store_->words, C = cells_, B = int(bandLo_.size()) - 1, P = opts_.cellPx;
@@ -7607,6 +7622,9 @@ void ScrollTracker::flushPending(const std::vector<uint64_t>& blocked, const std
   for (const Pending& pend : pending_) {
     for (size_t slot = 0; slot < pend.rows.size(); ++slot) {
       const int y = pend.rows[slot];
+      // A bar can have the most common colour in the frame. Keep its
+      // votes and textured edge out of the page passing behind it (#2706).
+      if (fixedEdgeRow(y)) continue;
       const long long p = pend.pos + y;
       if (!store_->has(p) || p < allowLo_ || p >= allowHi_) continue;
       const int brow = std::min(y / opts_.blockRows, blockRowCount_ - 1);
@@ -7825,6 +7843,7 @@ void ScrollTracker::flushPending(const std::vector<uint64_t>& blocked, const std
         long long pLo = 0, pHi = 0;
         for (size_t slot = 0; slot < pe.rows.size(); ++slot) {
           const int y = pe.rows[slot];
+          if (fixedEdgeRow(y)) continue;
           const long long p = pend.pos + y;
           if (!store_->has(p) || p < allowLo_ || p >= allowHi_) continue;
           const int brow = std::min(y / opts_.blockRows, blockRowCount_ - 1);
@@ -8445,6 +8464,7 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
     proofAt_.assign(blocks, 0);
     textAt_.assign(blocks, 0);
     textOn_.assign(blocks, 0);
+    firstChange_ = height_;
     pageRows_.assign(size_t(blockRowCount_), 0);
     exclRef_.assign(blocks, 0);
     released_.assign(blocks, 0);
@@ -10722,6 +10742,9 @@ void ScrollTracker::recordEdgeStrips(const FrameView& f, int d, long long pos) {
     strip->ensure(pLo, pHi, P);
     const int x0 = c * P, nPx = std::min(W - x0, P);
     for (int y = yLo; y < yHi; ++y) {
+      // A small step can match a bar against itself in a shared cell.
+      // Such a match would keep the page from ever replacing the strip.
+      if (fixedEdgeRow(y) || fixedEdgeRow(y + d)) continue;
       const long long p = pos + y;
       if (p < pLo || p >= pHi) continue;
       const size_t at = size_t(p - strip->origin);
@@ -12021,6 +12044,9 @@ TrackTotals ScrollTracker::finish(const FrameView* screen) {
       const long long p = copy->pos + y;
       if (p < top_ || p >= bottom_) continue;
       const int r = std::min(y / BR, R - 1);
+      // The first screen also holds the footer and the last can hold
+      // the header. Neither can fill gaps at the opposite end (#2706).
+      if (fixedEdgeRow(y) && (topSide ? y > lastChange_ : y < firstChange_)) continue;
       // (With the page's own first or last block row where such rows lie
       // beyond it, as keepCopy keeps them: its cells the page's rows did not
       // settle are a bar's.)

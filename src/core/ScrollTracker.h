@@ -803,6 +803,9 @@ class ScrollTracker {
   // them whole (keepCopy), and finish() draws what no frame's votes settled
   // there as those screens show it.
   std::vector<uint8_t> pageRows_;
+  // Refine the outer changed blocks to individual scanlines for composition.
+  int firstChange_ = 0, lastChange_ = -1;
+  bool fixedEdgeRow(int y) const;
   // Per block row: only the page's own background colour counts as a plain vote there.
   void strictRows(std::vector<uint8_t>& out, int* first = nullptr, int* last = nullptr) const;
   // The excluded rectangle per block as it lay when last_ was taken (a moved bar

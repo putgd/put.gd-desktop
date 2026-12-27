@@ -6475,6 +6475,7 @@ void testColourSwitchWarning() {
     std::vector<int> steps;
     bool expectWarn = false;
     int inset = 0;
+    bool activeBars = false;
   };
   const auto run = [&](const Case& tc) {
     static const char* const words[] = {"lantern", "morning", "wooden", "garden", "ladder", "button", "silver",
@@ -6534,6 +6535,11 @@ void testColourSwitchWarning() {
       if (tc.header) std::memcpy(f.px.data(), header.px.data(), header.px.size());
       if (tc.foot && (!tc.lateFoot || y >= kEnd * 2 / 5))
         std::memcpy(&f.px[size_t(H - 130) * W * 4], foot.px.data(), foot.px.size());
+      if (tc.activeBars) {
+        const uint32_t indicator = n % 2 ? kBlack : kWhite;
+        paintBox(f, 16, 0, 48, 4, indicator);
+        paintBox(f, 16, H - 4, 48, H, indicator);
+      }
       if (tc.button) {
         paintBox(f, 670, 546, 780, 580, tc.button);
         drawLetters(f, 690, 556, "Ask us", ink(tc.button), 12, 14);
@@ -6566,17 +6572,18 @@ void testColourSwitchWarning() {
       if (c.totals.mismatched == 0 || wrongCells < 100)
         std::fprintf(stderr, "  %s: wrongCells=%d mismatched=%d\n", tc.name, wrongCells, c.totals.mismatched);
     } else {
-      check((std::string(tc.name) + ": image clean").c_str(), wrongCells < 64);
-      if (wrongCells >= 64) std::fprintf(stderr, "  %s: unexpected wrongCells=%d\n", tc.name, wrongCells);
+      check((std::string(tc.name) + ": image clean").c_str(), wrongCells < (tc.inset ? 1 : 64));
+      if (wrongCells >= (tc.inset ? 1 : 64)) std::fprintf(stderr, "  %s: unexpected wrongCells=%d\n", tc.name, wrongCells);
       checkNoMismatch(tc.name, c, int(frames.size()) / 2);
     }
   };
 
   const std::vector<int> slow{23, 31, 27, 36}, mid{90, 71, 104, 83};
-  // A colour switch that does not reach both page edges leaves the outer
-  // margins on the old colour, so fixed bars can still leave wrong-colour fills
-  // inside the switched interior and the warning must fire.
-  run({"colour switch: white margins around a black body with fixed white bars warns", kWhite, kBlack, 0, kWhite, kWhite, 0, false, kTurn, 0, 0, mid, true, 48});
+  // #2706: the stationary white bars used to bleed into the black body.
+  // With activity at both edges the bars are still inside the changing
+  // rows. Keep checking that such damage triggers the warning (#3719).
+  run({"colour switch: white margins and fixed bars stay clean", kWhite, kBlack, 0, kWhite, kWhite, 0, false, kTurn, 0, 0, mid, false, 48});
+  run({"colour switch: white margins and active bars warn", kWhite, kBlack, 0, kWhite, kWhite, 0, false, kTurn, 0, 0, mid, true, 48, true});
 
   // Full-width colour switches repaired by #3657 and other clean captures must stay quiet.
   run({"colour switch: white to black with fixed white bars stays quiet", kWhite, kBlack, 0, kWhite, kWhite, 0, false, kTurn, 0, 0, mid, false});
@@ -8966,8 +8973,8 @@ struct UnevenText {
 };
 
 // Every line once and whole, on the rows its number gives it: compared pixel by
-// pixel with the text drawn in one piece. `spare` pixels may differ.
-void checkUnevenText(const char* name, const UnevenText& text, const std::vector<int>& firstLines, long long spare = 0) {
+// pixel with the text drawn in one piece.
+void checkUnevenText(const char* name, const UnevenText& text, const std::vector<int>& firstLines) {
   MemoryCanvas canvas(text.w);
   ScrollTracker tracker(canvas);
   tracker.setExcluded(text.bar);
@@ -8998,8 +9005,8 @@ void checkUnevenText(const char* name, const UnevenText& text, const std::vector
     for (int x = text.side + (text.terminal ? text.markW : 0); x < text.w; ++x)
       wrong += !hidden(y, x) && std::memcmp(&got[(size_t(y) * size_t(text.w) + size_t(x)) * 4],
                                             &want.px[(size_t(y - text.header) * size_t(text.w) + size_t(x)) * 4], 3) != 0;
-  check((std::string(name) + ": every line is there once and whole").c_str(), wrong <= spare && totals.bottom == rows);
-  if (wrong > spare || totals.bottom != rows)
+  check((std::string(name) + ": every line is there once and whole").c_str(), wrong == 0 && totals.bottom == rows);
+  if (wrong != 0 || totals.bottom != rows)
     std::fprintf(stderr, "  %lld pixels differ, %lld rows instead of %lld\n", wrong, totals.bottom, rows);
 }
 
@@ -9055,7 +9062,60 @@ void testRepeatedStrip() {
   }
 }
 
+// #2706: the page has two backgrounds, and both the left rail and the
+// footer cut through a cell. Compare against the unoccluded page, including
+// the narrow edges where the row numbers alone would miss a strip of bar.
+void testPinnedPane(int step) {
+  constexpr int w = 1620, h = 892, left = 225, header = 56, footer = 62, view = h - header - footer;
+  constexpr int rows = 60 * 40, stride = w * 4;
+  Buf frame{w, h, std::vector<uint8_t>(h * stride, 255)};
+  const auto paint = [](uint8_t* row, int x0, int x1, uint32_t colour) {
+    for (int x = x0; x < x1; ++x) std::memcpy(row + x * 4, &colour, 4);
+  };
+  for (int y = 0; y < h; ++y) paint(frame.px.data() + y * stride, 0, w, 0xff161b26u);
+  for (int y : {20, h - 42})
+    for (int k = 0; k < 14; ++k)
+      drawSparseText(frame.px.data() + (y + k) * stride, w, k / 2, 0, left + 12, left + 390, 77, 240, 240, 240);
+  Buf body{w, rows, std::vector<uint8_t>(rows * stride)};
+  for (int y = 0; y < rows; ++y) {
+    auto* row = body.px.data() + y * stride;
+    paint(row, 0, w, 0xff161b26u);
+    paint(row, left, w - 170, 0xff232730u);
+    paint(row, left, left + 600, y % 40 ? 0xffffffffu : 0xff000000u);
+    const unsigned id = unsigned(y / 40);
+    for (int bit = 0; bit < 16; ++bit)
+      if ((id >> bit) & 1u) paint(row, left + 10 + 12 * bit, left + 19 + 12 * bit, 0xff000000u);
+    drawSparseText(row, w, (y % 40) / 2, 6, left + 240, left + 340, id * 2654435761u, 0, 0, 0);
+  }
+  MemoryCanvas canvas(w);
+  ScrollTracker tracker(canvas);
+  long long time = 0;
+  for (int pos = 0;; pos = std::min(pos + step, rows - view)) {
+    std::memcpy(frame.px.data() + header * stride, body.px.data() + pos * stride, view * stride);
+    const auto result = tracker.addFrame(frame.view(), {}, time += 100);
+    check("pane follows every row", result.position == pos);
+    if (pos == rows - view) break;
+  }
+  const auto totals = tracker.finish();
+  check("pane height and tracking", totals.top == 0 && totals.bottom == header + rows + footer &&
+        !totals.skipped && !totals.recovered && !totals.mismatched && !totals.orderUnsure);
+  const auto got = canvas.image(0, header + rows + footer);
+  const auto equal = [](const uint8_t* a, const uint8_t* b, int pixels) {
+    for (int i = 0; i < pixels; ++i)
+      if (std::memcmp(a + 4 * i, b + 4 * i, 3)) {
+        std::fprintf(stderr, "diff %d,%d got %d want %d\n", i % w, i / w, a[4 * i], b[4 * i]);
+        return false;
+      }
+    return true;
+  };
+  check("pane header appears once", equal(got.data(), frame.px.data(), header * w));
+  check("pane footer appears once", equal(got.data() + (header + rows) * stride, frame.px.data() + (h - footer) * stride, footer * w));
+  check("pane body matches every source pixel", equal(got.data() + header * stride, body.px.data(), rows * w));
+}
+
 void testUnevenLines() {
+  testPinnedPane(198);
+  testPinnedPane(17);
   const auto steps = [](int lines, int count) {
     std::vector<int> v;
     for (int i = 0; i <= count; ++i) v.push_back(i * lines);
@@ -9077,8 +9137,7 @@ void testUnevenLines() {
   checkUnevenText("lines of 22.5 rows, one line at a time", plain, steps(1, 60));
   checkUnevenText("lines of 22.5 rows, down and up", plain, back);
   checkUnevenText("lines of 22.5 rows beside a side bar, under a header", chrome, steps(3, 60));
-  // One row of such a header is left in the page, as at whole line heights.
-  checkUnevenText("lines of 22.5 rows under a header that changes its shade", shade, steps(3, 60), 400);
+  checkUnevenText("lines of 22.5 rows under a header that changes its shade", shade, steps(3, 60));
   checkUnevenText("lines of 22.5 rows that all begin with the same digit", terminal, steps(3, 60));
   // #3257: auto-scroll steps in a terminal where every line starts with the
   // same digit or log timestamp beside Konsole's left scroll-highlight mark.
