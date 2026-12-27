@@ -1038,8 +1038,8 @@ constexpr int kCompareEveryMs = 200;
 // Milliseconds a cell looks the same before it counts as at rest: longer than
 // a film shows one picture.
 constexpr uint32_t kRestMs = 250;
-// A step is not doubted (doubtfulStep) that agrees in this share of what was
-// compared, nor one of the first placed frames, nor one in which bands and
+// For the scattered differences check in doubtfulStep, skip matches at this
+// share of agreement or higher, the first few frames and steps where bands and
 // rows of tiles that agree throughout hold this share of it. On two recorded
 // pages this finds about 4 in 10 wrong joins after a jump past the screen.
 // When bands do agree throughout alongside genuine disagreement, also doubt
@@ -3717,12 +3717,13 @@ bool ScrollTracker::mismatches(const ImageFit& fit) {
 // nearly all over, or whole bands and rows of tiles do beside what changes by
 // itself: films, advertisements. Two places that look alike differ here and
 // there in all of them. Not doubted: a page that moves on as fast as before,
-// a short step, and the first ones, where a header that stays still counts as
+// and the first ones, where a header that stays still counts as
 // a difference.
 bool ScrollTracker::doubtfulStep(const Signature& cur, const Signature& ref, int d, double agree) const {
   const int H = cur.h, C = cur.cells, B = cur.bands;
-  if (agree >= kSureStep || totals_.placed < kFirstSteps || 5 * std::abs(d) < 2 * H || std::abs(d - lastMove_) <= 2 ||
-      std::abs(d) >= H)
+  const bool weakJump = agree < kSureStep && 5 * std::abs(d) >= 2 * H;
+  if (totals_.placed < kFirstSteps || std::abs(d - lastMove_) <= 2 || std::abs(d) >= H ||
+      (!weakJump && (hintKnown_ || std::abs(d) < kMinRepeatShift)))
     return false;
   const unsigned same = unsigned(opts_.cellTolerance) / 4, tol = kRedrawTolerance * unsigned(opts_.cellTolerance);
   struct Count {
@@ -3732,6 +3733,10 @@ bool ScrollTracker::doubtfulStep(const Signature& cur, const Signature& ref, int
   std::vector<Count> rows(size_t((H + kTileRows - 1) / kTileRows)), bands(static_cast<size_t>(B));
   std::vector<int> tiles(rows.size() * size_t(B));
   int cells = 0, staticCells = 0, staticOff = 0;
+  struct Changes {
+    int first = -1, last = -1, rows = 0;
+  };
+  std::vector<Changes> changes(static_cast<size_t>(B));
   const int y0 = std::max(0, -d), y1 = std::min(H, H - d);
   for (int y = y0; y < y1; ++y) {
     const uint16_t* a = cur.cellRow(y);
@@ -3760,6 +3765,12 @@ bool ScrollTracker::doubtfulStep(const Signature& cur, const Signature& ref, int
       if (!(sd && sd[k])) {
         staticCells += n.cells;
         staticOff += n.off;
+        auto& changed = changes[size_t(k)];
+        if (n.off && changed.last != y / kTileRows) {
+          if (!changed.rows) changed.first = y / kTileRows;
+          changed.last = y / kTileRows;
+          ++changed.rows;
+        }
       }
     }
   }
@@ -3767,12 +3778,21 @@ bool ScrollTracker::doubtfulStep(const Signature& cur, const Signature& ref, int
   for (size_t r = 0; r < rows.size(); ++r)
     for (size_t k = 0; k < bands.size(); ++k)
       if (rows[r].whole() || bands[k].whole()) whole += tiles[r * bands.size() + k];
-  if (whole < kAgreesThroughout * cells) return true;
-  if (staticCells < 32 || staticCells - staticOff >= kSureStep * staticCells) return false;
+  if (weakJump && whole < kAgreesThroughout * cells) return true;
+  if (staticCells < 32) return false;
 
-  // Whole bands agreed, yet at least 5% of static cells still disagreed even
-  // at redraw tolerance. Check whether the agreeing content repeats elsewhere
-  // in the frame, the reference frame, or the written store (#3006).
+  // A burst can land on another copy of a block with only the IDs
+  // different. Even a short apparent step or a near-perfect match can
+  // then hide a screenful. Flat ID bars have texture only at their
+  // edges. Count distinct rows of tiles in one band, not the fraction
+  // of all cells. Require changes spanning half the overlap so a local
+  // highlight is not enough. The agreeing content must repeat too.
+  const int overlapRows = (y1 - 1) / kTileRows - y0 / kTileRows + 1;
+  const bool columnChanged = !hintKnown_ && std::any_of(changes.begin(), changes.end(), [&](const Changes& c) {
+    return c.rows >= 4 && 3 * c.rows >= overlapRows && 2 * (c.last - c.first) >= overlapRows;
+  });
+  if (!columnChanged && (!weakJump || staticCells - staticOff >= kSureStep * staticCells)) return false;
+
   struct SampleRow {
     int y = 0;
     std::vector<int> cols;
@@ -3850,6 +3870,41 @@ bool ScrollTracker::doubtfulStep(const Signature& cur, const Signature& ref, int
   };
   if (repeatsInFrame(cur, 0) || repeatsInFrame(ref, d)) return true;
 
+  const int P = opts_.cellPx;
+  const auto cellValue = [&](const uint8_t* pixels, int c) {
+    const int x0 = c * P, x1 = std::min(width_, x0 + P);
+    unsigned sum = 0;
+    for (int x = x0; x < x1; ++x)
+      sum += unsigned(pixels[4 * x]) + 2u * pixels[4 * x + 1] + pixels[4 * x + 2];
+    return uint16_t(sum * 16u / unsigned(x1 - x0));
+  };
+  // The first screen may still be partly unwritten. If kept in full,
+  // check it directly for another copy of the entire overlap. Excluded
+  // cells never count as evidence for a repeat.
+  const FrameCopy& edge = d > 0 ? topCopy_ : bottomCopy_;
+  if (columnChanged && !edge.bands.empty() && std::llabs(lastPos_ + d - edge.pos) <= kRepeatStoreWindow) {
+    for (int shift = -y0; shift <= H - y1; ++shift) {
+      if (std::llabs(edge.pos + shift - (lastPos_ + d)) < kMinRepeatShift) continue;
+      int bad = 0;
+      for (const SampleRow& sr : sampleRows) {
+        const auto* bandsHere = &edge.bands[size_t(sr.y + shift) * B];
+        for (int k : sr.bands) bad += absDiff(bandsHere[k], cur.bandRow(sr.y)[k]) > unsigned(bandTol_);
+        if (10 * bad > agBSampled) break;
+      }
+      if (10 * bad > agBSampled) continue;
+      bad = 0;
+      for (const SampleRow& sr : sampleRows) {
+        const int y = sr.y + shift;
+        const auto* pixels = &edge.px[size_t(y) * width_ * 4];
+        for (int c : sr.cols)
+          bad += edge.tag[size_t(y / opts_.blockRows) * C + c] != edge.serial ||
+                 absDiff(cellValue(pixels, c), cur.cellRow(sr.y)[c]) > ctol;
+        if (10 * bad > agSampled) break;
+      }
+      if (10 * bad <= agSampled) return true;
+    }
+  }
+
   if (agBSampled >= 16) {
     const long long pos = lastPos_ + d;
     const long long sLo = std::max(top_ - y0, pos - kRepeatStoreWindow);
@@ -3896,7 +3951,6 @@ bool ScrollTracker::doubtfulStep(const Signature& cur, const Signature& ref, int
     if (!peaks.empty()) {
       std::sort(peaks.begin(), peaks.end(), [](const Peak& a, const Peak& b) { return a.share > b.share; });
       if (peaks.size() > 8) peaks.resize(8);
-      const int P = opts_.cellPx;
       std::vector<uint8_t> rowBuf(size_t(width_) * 4);
       for (const Peak& pk : peaks) {
         for (const int delta : {0, -1, 1}) {
@@ -3910,11 +3964,7 @@ bool ScrollTracker::doubtfulStep(const Signature& cur, const Signature& ref, int
             const uint16_t* ry = cur.cellRow(sr.y);
             for (int c : sr.cols) {
               if (store_->level(p, c) == 0) continue;
-              const int x0 = c * P, x1 = std::min(width_, x0 + P);
-              unsigned sum = 0;
-              for (int x = x0; x < x1; ++x)
-                sum += unsigned(rowBuf[size_t(4 * x)]) + 2u * rowBuf[size_t(4 * x + 1)] + rowBuf[size_t(4 * x + 2)];
-              const uint16_t sig = uint16_t(sum * 16u / unsigned(x1 - x0));
+              const uint16_t sig = cellValue(rowBuf.data(), c);
               ++cInf;
               cAg += absDiff(ry[c], sig) <= ctol;
             }
