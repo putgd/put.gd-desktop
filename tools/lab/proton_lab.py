@@ -931,7 +931,7 @@ def brokers(directory):
         info = path.lstat() if path.exists() or path.is_symlink() else None
         if info is None or path.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o022 \
                 or not os.access(path, os.X_OK):
-            raise LabFailure(f'{path} must be an owned executable that only you can write; build the bridge '
+            raise LabFailure(f'{path} must be an owned executable that only you can write. See the retirement notice '
                              '(tools/lab/secret_bridge/README.md)')
     return endpoint
 
