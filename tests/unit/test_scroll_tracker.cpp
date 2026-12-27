@@ -10343,6 +10343,7 @@ void testStepInLateParts() {
     std::vector<int> steps;
     std::function<bool(int)> slow;     // whether this step comes in parts
     int64_t firstAt = -1, gap = -1;
+    int turn = notch, rows = height;
     bool onDamage = false;
     int64_t time = 0;
     int at = 0;
@@ -10351,20 +10352,21 @@ void testStepInLateParts() {
     void sleepMs(int ms) override { time += ms; }
     bool movePointer(int, int) override { return true; }
     bool scroll(int n) override {
+      if (n < 0 && steps.empty()) return true;  // already at the top
       if (steps.empty()) firstAt = time;
       if (steps.size() == 1) gap = time - firstAt;
       steps.push_back(n);
       if (slow(int(steps.size()))) for (const Part& part : parts) due.push_back({time + part.after, n * part.px});
-      else due.push_back({time + 20, n * notch});
+      else due.push_back({time + 20, n * turn});
       return true;
     }
     RunFrame frame() {
       for (size_t i = 0; i < due.size();) {
         if (due[i].first > time) { ++i; continue; }
-        at = std::clamp(at + due[i].second, 0, page.h - height);
+        at = std::clamp(at + due[i].second, 0, page.h - rows);
         due.erase(due.begin() + long(i));
       }
-      shot = cropFrame(page, at, height);
+      shot = cropFrame(page, at, rows);
       return {shot.view(), time};
     }
     std::optional<RunFrame> nextFrame(int ms) override {
@@ -10382,14 +10384,19 @@ void testStepInLateParts() {
     void writeSpan(long long y, int a, int b, const uint8_t* p) override { canvas.writeSpan(y, a, b, p); }
   };
   struct Outcome { bool whole; int largest, single; double perNotch; int64_t gap; };
-  const auto run = [&](const char* name, std::vector<Part> parts, bool onDamage, std::function<bool(int)> slow) {
+  const auto run = [&](const char* name, std::vector<Part> parts, bool onDamage, std::function<bool(int)> slow,
+                       int rows = 480, int turn = 60, bool fromTop = false, bool blind = false) {
     Page page;
+    page.rows = rows;
+    page.turn = turn;
     page.parts = std::move(parts);
     page.onDamage = onDamage;
     page.slow = std::move(slow);
     std::atomic<bool> discard{false};
     SessionOptions opts;
     opts.autoScroll = opts.pointer = true;
+    opts.fromTop = fromTop;
+    opts.blindVisits = blind;
     opts.away = RunPoint{16, -34};
     opts.onProgress = [&](const SessionProgress& p) { if (p.pausedBy != HandBack::None || page.time > 180000) page.stop = true; };
     ScrollSession session(page, page, page, page, opts);
@@ -10400,7 +10407,7 @@ void testStepInLateParts() {
     Outcome out{end == SessionEnd::PageEnd && page.bottom() - page.top() == page.page.h && page.canvas.image(page.top(), page.bottom()) == page.page.px,
                 page.steps.empty() ? 0 : *std::max_element(page.steps.begin(), page.steps.end()), 0, stats.pxPerNotch, page.gap};
     while (out.single < int(page.steps.size()) && page.steps[size_t(out.single)] == 1) ++out.single;
-    if (!out.whole || out.largest * notch > height * 3 / 4 || std::getenv("PUTGD_TEST_VERBOSE"))
+    if (!out.whole || out.largest * turn > rows * 3 / 4 || std::getenv("PUTGD_TEST_VERBOSE"))
       std::printf("%-34s damage %d: %s whole %d, %d rows, largest step %d after %d single, %.0f px per notch, %zu steps, %lld ms\n", name, onDamage, toString(end), out.whole,
                   int(page.bottom() - page.top()), out.largest, out.single, out.perNotch, page.steps.size(), static_cast<long long>(page.time));
     return out;
@@ -10422,6 +10429,14 @@ void testStepInLateParts() {
     check("a quick page is measured by its first step", quick.whole && quick.single == 1 && quick.perNotch == notch);
     check("the next wheel step follows promptly", quick.gap > 0 && quick.gap < 350);
   }
+  const Outcome small = run("late small notch", {{1000, 60}}, true, first, 720);
+  check("a quiet page still measures a small notch before timeout", small.whole && small.single == 1 && small.largest == 4);
+  const Outcome split = run("a late two-fifths", {{350, 80}, {800, 128}}, false, first, 650, 208);
+  check("a slow partial notch cannot send three next", split.whole && split.largest == 1);
+  const Outcome top = run("first downward step", {{740, 18}, {1090, 42}}, false, first, 480, 60, true);
+  check("a visit to the top leaves the first downward step its full wait", top.whole && top.gap >= 1090);
+  const Outcome blind = run("blind visit", {{350, 7}, {560, 7}, {790, 46}}, true, first, 480, 60, false, true);
+  check("a blind visit still measures a delayed notch", blind.whole && blind.largest == 3);
 }
 
 struct Group {

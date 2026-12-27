@@ -1029,18 +1029,20 @@ void ScrollSession::autoTick() {
         if (rested || quiet || timedOut) {
             const bool measuring = phase_ == Phase::Settle && stepNotches_ > 0 && stats_.pxPerNotch <= 0;
             // A slow desktop can repeat the first few pixels of a notch before
-            // drawing the rest (#3612). If those pixels alone would send four
-            // or more notches next, allow a response window for the rest.
-            // Keep reading frames, including on change-only streams, and stop
-            // waiting as soon as the distance rules out that jump.
-            const bool largeJump = measuring && opts_.maxNotches >= 4 && 4.0 * stepMoved_ <= height_ * opts_.stepFraction;
+            // drawing the rest (#3612). On a late reply even doubling the
+            // step is risky. On a prompt reply guard only larger jumps so
+            // ordinary two- and three-notch steps keep their pace.
+            const int response = int(stepFirstMoveAt_ - stepSentAt_);
+            const int jump = response > opts_.settleMs ? 2 : 4;
+            const bool largeJump = measuring && opts_.maxNotches >= jump && double(jump) * stepMoved_ <= height_ * opts_.stepFraction;
             // On a slow stream the later steps can split too. Don't charge
             // the missing part to the next step when this one hasn't even
             // reached the lower measurement bound in settled().
-            const int response = int(stepFirstMoveAt_ - stepSentAt_);
             const bool partial = phase_ == Phase::Settle && response > opts_.settleMs &&
                                  stepMoved_ < 0.7 * stepNotches_ * stats_.pxPerNotch;
-            if ((largeJump || partial) && !timedOut && stepMoved_ > 0 &&
+            // Leave time for the fresh frame below even when the response
+            // window spans the entire step on a change-only stream.
+            if ((largeJump || partial) && stepMoved_ > 0 && now - stepSentAt_ < opts_.stepTimeoutMs - opts_.settleMs &&
                 now - stepFirstMoveAt_ <= responseWaitMs(response)) return;
             // The step that measures the distance per notch rests only where
             // the screen shows it: no frame for a while is also a source that
@@ -1092,7 +1094,7 @@ void ScrollSession::autoTick() {
     // A second notch sent before the first frame arrives would mix both
     // answers into the initial measurement. Give only the first probe the
     // same extra patience as a retry at the end of the page.
-    const bool firstProbe = phase_ == Phase::Settle && !movedDown_ && stats_.steps == 1;
+    const bool firstProbe = phase_ == Phase::Settle && !movedDown_ && stats_.steps - stats_.toTopSteps == 1;
     if (now - stepSentAt_ < int64_t(responseWaitMs()) * (firstProbe ? 2 : patience_)) return;
     // A page that redraws once per step has shown the step only in a frame
     // left out as the visit's (#2820). The pointer is off the page now: one
