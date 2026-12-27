@@ -31,6 +31,7 @@ tests/desktop/test_map_suite_sway.py
 tests/desktop/test_map_suite_updates.py
 tests/desktop/test_map_suite_windows.py
 tests/desktop/test_multi_output_pattern.py
+tests/desktop/test_neon_endpoints.py
 tests/desktop/test_nightly_nix.py
 tests/desktop/test_nightly_own_desktop.py
 tests/desktop/test_offline.py
