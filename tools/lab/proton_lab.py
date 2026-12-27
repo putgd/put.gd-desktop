@@ -974,7 +974,6 @@ def install_keepalive(layout, libexec=Path.home() / '.local/libexec/putgd-proton
     layout.private_directory(libexec)
     for path in [*HERE.glob('*.py'), SWEEP_SCRIPT]:  # lab.py imports its siblings; check may sweep links
         shutil.copyfile(path, libexec / path.name)
-    shutil.copytree(HERE / 'profiles', libexec / 'profiles', dirs_exist_ok=True)
     units.mkdir(parents=True, exist_ok=True)
     for name in KEEPALIVE_UNITS:
         shutil.copyfile(HERE / name, units / name)

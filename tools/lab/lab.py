@@ -3,6 +3,7 @@
 import argparse
 from functools import wraps
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import re
 import shlex
 import signal
 import socket
+import subprocess
 import sys
 import time
 
@@ -65,13 +67,66 @@ def write_json(path, value):
     temporary.replace(target)
 
 
+# A tools-only archive and the installed guest bridge need session identities,
+# even without Git. VM settings and fixture bindings belong to the harness.
+ARCHIVED_SESSIONS = (
+    ('KDE', 'plasmashell', 'wayland', ('aurora-kde-wayland', 'kde-wayland', 'neon-kde-wayland')),
+    ('X-Cinnamon', 'cinnamon', 'xcb', ('cinnamon-x11', 'cinnamon-x11-appimage', 'cinnamon-x11-dual')),
+    ('GNOME', 'gnome-shell', 'wayland', ('fedora-gnome-wayland', 'fedora-gnome-wayland-appimage',
+                                        'gnome-wayland', 'gnome-wayland-appimage')),
+    ('Budgie', 'budgie-panel', 'wayland', ('fedora44-budgie', 'fedora45-budgie', 'ubuntu-budgie-2604')),
+    ('Budgie', 'budgie-panel', 'xcb', ('ubuntu-budgie-2404',)),
+    ('Hyprland', '.waybar-wrapped', 'wayland', ('nixos-hyprland',)),
+    ('Hyprland', 'quickshell', 'wayland', ('omarchy-hyprland',)),
+)
+ARCHIVED_STATUS = {
+    'aurora-kde-wayland': 'evaluation-appimage-flatpak',
+    'neon-kde-wayland': 'evaluation-latest-plasma',
+    'nixos-hyprland': 'nightly',
+    'omarchy-hyprland': 'evaluation-hyprland',
+}
+
+
+def profiles(only=None):
+    sessions = {name: dict(name=name, desktop=desktop, session_process=process, qt_platform=platform,
+                           session='x11' if platform == 'xcb' else 'wayland',
+                           status=ARCHIVED_STATUS.get(name, 'requires-graphical-acceptance'))
+                for desktop, process, platform, names in ARCHIVED_SESSIONS for name in names
+                if only is None or name == only}
+    path = os.environ.get('PUTGD_MAP_HARNESS')
+    if path is None:
+        return sessions
+
+    # Read only pinned data, never the standalone guest controller.
+    try:
+        spec = importlib.util.spec_from_file_location('harness', HERE.parent / 'maintenance/harness.py')
+        harness = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(harness)
+        root = Path(path)
+        harness.verify(root)
+        for name, session in sessions.items():
+            blob = harness.git(root, 'cat-file', 'blob', f'{harness.PIN}:tools/lab/profiles/{name}.yaml')
+            profile = json.loads(blob)
+            # The harness retired NixOS after these runs.
+            if name == 'nixos-hyprland':
+                profile['status'] = session['status']
+            if any(profile.get(key) != value for key, value in session.items()):
+                raise LabError(f'Unexpected harness session for {name}')
+            sessions[name] = profile
+    except LabError:
+        raise
+    except (ImportError, RuntimeError, OSError, subprocess.SubprocessError) as error:
+        raise LabError(f'Cannot read standalone harness profiles: {error}') from error
+    return sessions
+
+
 def load_profile(name):
     if not re.fullmatch(r'[a-z][a-z0-9-]+', name):
         raise LabError('Invalid profile name')
-    path = HERE / 'profiles' / (name + '.yaml')
-    if not path.exists():
-        raise LabError('Profile unavailable; see tools/lab/profiles')
-    return read_json(path)  # JSON is a YAML subset; avoids a host package dependency.
+    try:
+        return profiles(name)[name]
+    except KeyError:
+        raise LabError('Profile unavailable') from None
 
 
 def connect_unix(path, timeout):
@@ -236,7 +291,7 @@ def reset(run):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='action', required=True)
-    sub.add_parser('profiles')
+    sub.add_parser('profiles', help='List historical sessions, with full profiles when PUTGD_MAP_HARNESS is set')
     for name in ('reset', 'cleanup'):
         child = sub.add_parser(name)
         child.add_argument('--run', required=True)
@@ -247,7 +302,8 @@ def main():
     args = parser.parse_args()
     try:
         if args.action == 'profiles':
-            value = [read_json(path) for path in sorted((HERE / 'profiles').glob('*.yaml'))]
+            records = profiles()
+            value = [records[name] for name in sorted(records, key=lambda name: name + '.yaml')]
         elif args.action == 'reset':
             value = reset(args.run)
         elif args.action == 'cleanup':
