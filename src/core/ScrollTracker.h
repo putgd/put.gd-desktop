@@ -450,6 +450,10 @@ class ScrollTracker {
     bool keptTile(size_t i) const { return inf[i] > 0 && 2 * agree[i] >= inf[i]; }
   };
 
+  struct FixedBody {
+    int begin = 0, end = 0, step = 0;
+  };
+  FixedBody fixedBody(const Signature& cur, const Signature& ref) const;
   void computeExcluded(const Signature& cur, const Signature& ref, long long refPos);
   void refreshRefIncl(long long refPos);
   bool leaveOutRowInFront(const Signature& cur, const Signature& ref);

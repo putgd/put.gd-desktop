@@ -8158,6 +8158,66 @@ bool ScrollTracker::repeatsAt(int rows) const {
   return compared >= opts_.minEvidenceRows;
 }
 
+// A list between two stationary bars (#2819). A repeated label or a column
+// of equal numbers can look pinned. Check the entire width instead: both
+// boundaries stay put and every overlapping scanline moves together.
+ScrollTracker::FixedBody ScrollTracker::fixedBody(const Signature& cur, const Signature& ref) const {
+  if (skipRun_ || hasDyn_ || shift_ || height_ < 192 || cells_ < 32 ||
+      std::ranges::any_of(excl_, [](auto v) { return v; }) ||
+      std::ranges::any_of(exclRef_, [](auto v) { return v; })) return {};
+  const auto edge = [&](int y) {
+    int changes = 0;
+    for (int c = 0; c < cells_; ++c)
+      changes += absDiff(cur.cellRow(y)[c], cur.cellRow(y - 1)[c]) > unsigned(opts_.cellTolerance) &&
+                 absDiff(ref.cellRow(y)[c], ref.cellRow(y - 1)[c]) > unsigned(opts_.cellTolerance);
+    return changes * 2 >= cells_;
+  };
+  const int R = opts_.blockRows;
+  int a = 0, b = height_;
+  while (a < height_ / 4 && cur.sameRow(a, ref, a)) {
+    ++a;
+    if (a % R == 0 && edge(a)) break;
+  }
+  while (b > height_ * 3 / 4 && cur.sameRow(b - 1, ref, b - 1)) {
+    --b;
+    if (b % R == 0 && edge(b)) break;
+  }
+  if (!a || b == height_ || a % R || b % R || !edge(a) || !edge(b)) return {};
+  // A transition in the middle must occur only once in either frame.
+  const int mid = (a + b) / 2;
+  const auto match = [&](int direction) {
+    int anchor = direction > 0 ? mid : mid - 1;
+    while (std::abs(anchor - mid) < (b - a) / 8 && cur.sameRow(anchor, cur, anchor - 1)) anchor += direction;
+    if (std::abs(anchor - mid) >= (b - a) / 8) return 0;
+    int step = 0;
+    for (int y = a + 1; y < b; ++y) {
+      if (y != anchor && cur.sameRow(anchor, cur, y) && cur.sameRow(anchor - 1, cur, y - 1)) return 0;
+      if (cur.sameRow(anchor, ref, y) && cur.sameRow(anchor - 1, ref, y - 1)) {
+        if (step || y == anchor) return 0;
+        step = y - anchor;
+      }
+    }
+    return step;
+  };
+  int step = match(1);
+  // On a forward step of half the body only the upper half overlaps.
+  if (!step) step = match(-1);
+  if (!step || 2 * std::abs(step) > b - a) return {};
+  int left = 0, right = 0;
+  for (int y = a; y < b; ++y) {
+    if (y + step >= a && y + step < b && !cur.sameRow(y, ref, y + step)) return {};
+    const auto changed = [&](int start) {
+      for (int c = start; c < start + cells_ / 4; ++c)
+        if (absDiff(cur.cellRow(y)[c], ref.cellRow(y)[c]) > unsigned(opts_.cellTolerance)) return true;
+      return false;
+    };
+    left += changed(0);
+    right += changed(cells_ - cells_ / 4);
+  }
+  if (std::min(left, right) < opts_.minEvidenceRows) return {};
+  return {a, b, step};
+}
+
 // A small mark moving by exactly one period leaves two sets of changed
 // rows: where it was and where it arrived. They must be translations of
 // each other, and only one direction may explain the entire overlap.
@@ -9281,7 +9341,24 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
     }
     return true;
   };
+  const FixedBody body = fixedBody(cur, ref);
   bool wholeMove = mark != 0;
+  if (body.step && !cachedRepeats(body.step, true) && !repeatRejected && why != SkipReason::Ambiguous && (!hinted || fitsStep(body.step)) &&
+      (pick < 0 || cands[size_t(pick)].d == body.step)) {
+    if (pick < 0) {
+      // The coarse search can put the best basin one pixel off the exact step.
+      Tally bands, cells;
+      bandTally(cur, ref, body.step, bands);
+      cellTally(cur, ref, body.step, cells);
+      pick = int(cands.size());
+      Candidate& c = cands.emplace_back();
+      c.d = body.step;
+      judge(c, bands, cells, std::max(0, -c.d), std::min(height_, height_ - c.d));
+      byExp = false;
+      why = SkipReason::None;
+    }
+    wholeMove = true;
+  }
   if (!wholeMove && (why != SkipReason::Ambiguous || hinted || repeatRejected)) {
     bool wholeAmbiguous = false;
     const int rescueOver = (stillish && pick >= 0 && cands[size_t(pick)].cells < share + kStillMargin) ? -1 : pick;
@@ -10137,8 +10214,47 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
   followPinned(cur, ref, d);
   learn(cur, ref, d);
   returningTopRows_ = viewMoved_ ? 0 : returningTopBarRows(cur, pos);
+  const bool exact = body.step && body.step == d && !viewMoved_ && !r.onHint;
+  if (exact) {
+    for (size_t i = 0; i < pinned_.size(); ++i) {
+      const int y = int(i / cells_) * opts_.blockRows;
+      const bool edge = y < body.begin || y >= body.end;
+      blocked_[i] = pinned_[i] = edge;
+      weakHold_[i] = 0;
+      if (edge) continue;
+      // Equal digits can accumulate stationary votes. A later small step
+      // must not pin the digits again on the strength of those votes.
+      pageMoved_[i] = 1;
+      stayed_[i] = thinStayed_[i] = stillNow_[i] = wandering_[i] = everWandering_[i] = 0;
+      wanderingPage_[i] = wanderingEdge_[i] = 0;
+      wanderingMinPos_[i] = wanderingMaxPos_[i] = wanderingEdgePos_[i] = 0;
+      picAt_[i] = 0;
+    }
+    closeMask();
+  }
   noteStatic(frame, d, shift_ ? &given : nullptr);
   placeFrame(frame, cur, &ref, d, pos, r);
+  if (exact) {
+    std::vector<uint64_t> all(size_t(store_->words), ~0ull), none(size_t(store_->words), 0);
+    if (cells_ % 64) all.back() = (1ull << (cells_ % 64)) - 1;
+    std::vector<uint64_t> take(all.size());
+    for (int y = body.begin; y < body.end; ++y) {
+      const long long p = pos + y;
+      if (p < top_ || p >= bottom_) continue;
+      const bool overlap = y + d >= body.begin && y + d < body.end;
+      const size_t at = size_t(p - store_->origin) * all.size();
+      // On a reversal the newly exposed strip can cover verified rows.
+      // Only a second sighting may replace a cell marked for another look.
+      bool any = false;
+      for (size_t w = 0; w < all.size(); ++w) {
+        const uint64_t retry = overlap ? store_->again[at + w] : 0;
+        take[w] = all[w] & (~store_->ver[at + w] | retry);
+        if (overlap) store_->again[at + w] &= ~take[w];
+        any |= take[w] != 0;
+      }
+      if (any) writeCells(p, frame.row(y), cur.bandRow(y), cur.bandTexRow(y), take.data(), overlap ? 2 : 1, none.data());
+    }
+  }
   if (d != 0 && !viewMoved_ && !r.onHint) observeOnce(*last_, *work_, pos, prevLastPos, &cands, pick, false);
   if (!viewMoved_ && !r.onHint && hasDyn_) snapshotDynamic(frame, pos, *last_, *work_, d);
   prevIsLast_ = true;
