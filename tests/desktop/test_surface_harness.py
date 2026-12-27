@@ -810,6 +810,45 @@ def test_archived_lab_reads_profiles_but_refuses_guest_commands(archive_without_
         assert result.returncode == 2, (action, result.stdout, result.stderr)
 
 
+def test_archived_sessions_match_the_verified_profiles(archive_without_driver, pin):
+    command = [sys.executable, '-I', '-B', '-S', 'tools/lab/lab.py', 'profiles']
+    env = {'PATH': os.environ['PATH']}
+    assert not (archive_without_driver / 'tools/lab/profiles').exists()
+    bare = json.loads(subprocess.check_output(command, cwd=archive_without_driver, env=env, timeout=10))
+    expected = [json.loads(path.read_bytes()) for path in sorted((pin / 'tools/lab/profiles').glob('*.yaml'))]
+    nix, = [row for row in expected if row['name'] == 'nixos-hyprland']
+    assert nix['status'] == 'retired'
+    nix['status'] = 'nightly'
+    fields = ('name', 'desktop', 'session', 'session_process', 'qt_platform', 'status')
+    assert len(bare) == 16
+    assert bare == [{key: row[key] for key in fields} for row in expected]
+    env['PUTGD_MAP_HARNESS'] = str(pin)
+    assert json.loads(subprocess.check_output(command, cwd=archive_without_driver, env=env, timeout=10)) == expected
+    env['PUTGD_MAP_HARNESS'] = str(archive_without_driver)
+    refused = subprocess.run(command, cwd=archive_without_driver, env=env, capture_output=True, timeout=10)
+    assert refused.returncode == 1 and json.loads(refused.stdout)['ok'] is False
+
+
+def test_installed_keepalive_needs_no_harness_or_guest_files(tmp_path):
+    from unittest.mock import Mock
+    from tools.lab import proton_lab as proton
+
+    layout = proton.Layout(tmp_path / 'app', tmp_path / 'locks')
+    proton.write_registry(layout, dict(schema=1, signedIn=True))
+    installed = tmp_path / 'libexec'
+    proton.install_keepalive(layout, installed, tmp_path / 'units', run=Mock())
+    env = {'PATH': os.environ['PATH'], 'HOME': str(tmp_path)}
+    subprocess.run([sys.executable, '-E', '-s', '-B', 'proton_lab.py', 'keepalive', '--help'],
+                   cwd=installed, env=env, check=True, timeout=10)
+    subprocess.run([sys.executable, '-I', '-B', '-S', '-c', """
+import sys
+sys.path.insert(0, '.')
+import lab
+assert lab.load_profile('nixos-hyprland')['status'] == 'nightly'
+assert lab.load_profile('cinnamon-x11')['session_process'] == 'cinnamon'
+"""], cwd=installed, env=env, check=True, timeout=10)
+
+
 def test_pinned_terminal_receipts(pin, tmp_path):
     receipt_probe(pin, 'pin', tmp_path)
     harness.verify(pin)
