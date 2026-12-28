@@ -327,6 +327,7 @@ private:
     int responseWaitMs(int currentResponseMs = 0) const;
     void settled(int64_t t);
     void startRecover();
+    bool probeBelowVideo(int64_t now);
     int frameRowsFull() const { return frameH_; }
     void stillStep(int64_t t);
     void lookAtEnd();
@@ -381,6 +382,7 @@ private:
     int64_t answerLateMs_ = 0;   // how much later stepSentAt_ is than the wheel: a late pointer answer's
     int stepNotches_ = 0, stillSteps_ = 0, patience_ = 1, wheelAt_ = 0, triesHere_ = 0;
     int recoverTries_ = 0, stepCap_ = 0, goodSteps_ = 0, backNotches_ = 1, framesSinceStep_ = 0;
+    int videoRowsBefore_ = 0;
     int recoversWithoutGrowth_ = 0;  // ways back begun since the image last grew
     int animationMs_ = 0;        // the longest recent step animation seen
     bool restedBefore_ = true, stepFromRest_ = true;

@@ -10696,26 +10696,44 @@ struct OpeningVideoOutcome {
   bool exact = false;
   int64_t saidAt = -1;
   long long height = 0;
+  std::vector<int> steps;
+  std::vector<int64_t> sentAt;
+  bool reachedEnd = false;
+  double perNotch = 0;
 };
 
 enum class VideoDetail { None, BlankEdge, Scrollbar, HeightCap };
 
 OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int(int64_t)> hand, int sky = 0,
-                                    int panRows = 0, int stopAt = 20000, VideoDetail detail = VideoDetail::None) {
+                                    int panRows = 0, int stopAt = 20000, VideoDetail detail = VideoDetail::None,
+                                    int smoothNotch = 0, int limit = 3240) {
   using namespace putgd::record;
   struct Page : RunFrames, RunClock, RunInjector, SessionCanvas {
     Buf page = makePage(480, 3600), shot, still, next;
     MemoryCanvas canvas{480};
     int64_t time = 0, picture = -1;
     int height = 360, film = 0, sky = 0, offset = 0;  // rows of the film, and of plain sky at its top
+    int smooth = 0, limit = 0, from = 0, to = 0;
+    int64_t sent = 0;
+    std::vector<int> steps;
+    std::vector<int64_t> sentAt;
     int pan = 0;
     VideoDetail detail = VideoDetail::None;
     std::function<int(int64_t)> hand;  // where the person has the page
     int64_t nowMs() override { return time; }
     void sleepMs(int ms) override { time += ms; }
     bool movePointer(int, int) override { return true; }
-    bool scroll(int n) override { offset = std::clamp(offset + 60 * n, 0, page.h - height); return true; }
+    bool scroll(int n) override {
+      steps.push_back(n);
+      sentAt.push_back(time);
+      sent = time;
+      from = offset;
+      to = std::clamp(offset + smooth * n, 0, limit);
+      if (!smooth) offset = std::clamp(offset + 60 * n, 0, page.h - height);
+      return true;
+    }
     RunFrame frame() {
+      if (smooth) offset = from + (to - from) * int(std::min<int64_t>(time - sent, 240)) / 240;
       if (hand) offset = hand(time);
       shot = cropFrame(page, offset, height);
       play();
@@ -10727,8 +10745,9 @@ OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int
           std::memset(shot.px.data() + size_t(y * 480 + 472) * 4, y >= thumb && y < thumb + 40 ? 80 : 230, 8 * 4);
       }
       // Cut to footage that pans over a document, without scrolling the page.
-      if (pan && time >= 2000) {
-        const int y = int((time - 2000) / 33 % 150) * 12;
+      const int cutAt = smooth ? 500 : 2000;  // during the first notch's wait, or after the manual warning
+      if (pan && time >= cutAt) {
+        const int y = int((time - cutAt) / 33 % 150) * 12;
         const int rows = std::abs(pan);
         std::memcpy(shot.px.data() + size_t(height - rows) * 480 * 4,
                     page.view().row(pan > 0 ? y : 2000 - y), size_t(rows) * 480 * 4);
@@ -10763,6 +10782,8 @@ OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int
   page.film = film;
   page.sky = sky;
   page.pan = panRows;
+  page.smooth = smoothNotch;
+  page.limit = limit;
   page.detail = detail;
   if (detail == VideoDetail::BlankEdge)
     std::fill_n(page.page.px.begin() + 400 * 480 * 4, 480 * 4, 255);
@@ -10782,6 +10803,10 @@ OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int
   out.lost = session.stats().endedLost;
   out.ended = session.stats().lostToVideo;
   out.foundAgain = session.stats().foundAgain;
+  out.steps = page.steps;
+  out.sentAt = page.sentAt;
+  out.reachedEnd = session.stats().reachedEnd;
+  out.perNotch = session.stats().pxPerNotch;
   out.height = session.stats().bottom - session.stats().top;
   if (out.height > film && out.height <= page.page.h && session.stats().top == 0) {
     const auto body = page.canvas.image(film, out.height);
@@ -10831,6 +10856,32 @@ void testOpeningVideo() {
   check("never append text already in the first screen", shortFilm.height == 360 && shortFilm.ended && !shortFilm.foundAgain);
   const auto capped = runOpeningVideo(360, false, slowly, 0, 0, 5000, VideoDetail::HeightCap);
   check("a join cannot exceed the height cap", capped.height == 360 && capped.ended && !capped.foundAgain);
+
+  const auto automatic = [](int notch, int limit, int pan = 0) {
+    return runOpeningVideo(360, true, {}, 0, pan, 20000, VideoDetail::None, notch, limit);
+  };
+  for (int notch : {108, 135}) {
+    const auto whole = automatic(notch, 3240);
+    check("auto-scroll joins once and keeps every row below the opening video",
+          whole.height == 3600 && whole.exact && whole.reachedEnd && whole.foundAgain == 1);
+    check("the join spanning several notches does not set the pace", whole.perNotch == notch);
+  }
+  const std::vector<int> back{1, -1, -1, -1, -1, -1};
+  check("a single jump gives no evidence of growth", byItself.steps == back);
+  // With no movement the driver tries each wheel point twice. A cut to
+  // a camera pan loses the picture earlier, during the first step.
+  const auto stuck = automatic(108, 0);
+  check("a stationary video keeps the usual wheel points and pace",
+        stuck.steps == std::vector<int>(6, 1) && stuck.sentAt == std::vector<int64_t>{33, 1248, 1863, 2478, 3093, 3708} &&
+        stuck.height == 360 && stuck.ended && !stuck.foundAgain && !stuck.reachedEnd);
+  const auto pan = automatic(108, 0, 360);
+  check("a camera pan earns no forward recovery step",
+        pan.steps == back && pan.sentAt == std::vector<int64_t>{33, 1233, 3738, 6243, 8748, 11253} &&
+        pan.height == 360 && pan.ended && !pan.foundAgain && !pan.reachedEnd);
+  const auto shortPage = automatic(108, 108);
+  check("growth buys one attempt only, within the recovery limit",
+        shortPage.steps == std::vector<int>{1, 1, -1, -1, -1, -1} && shortPage.height == 360 &&
+        shortPage.ended && !shortPage.foundAgain && !shortPage.reachedEnd);
 }
 
 void testOpeningVideoFastScroll() {
