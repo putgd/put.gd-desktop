@@ -125,7 +125,8 @@ private slots:
         QCOMPARE(detect("ID='hml'\r\n"), Variant::HannahMontana);
         QCOMPARE(detect("ID=\"hml\"\n"), Variant::HannahMontana);
         for (const QByteArray release : {"", "# ID=hml\n", "ID=debian\nID_LIKE=hml\n",
-                                        "ID=fedora\nNAME=\"Hannah Montana Linux\"\n", "ID=hml-next\n"}) {
+                                        "ID=fedora\nNAME=\"Hannah Montana Linux\"\n",
+                                        "ID=hml-next\n", "ID=HML\n"}) {
             const auto variant = detect(release);
             QCOMPARE(variant, Variant::Silver);
             QCOMPARE(Theme::palette(Theme::Scheme::Dark, variant).accent, QColor(0xE5BF78));
@@ -138,10 +139,29 @@ private slots:
         using Theme::Scheme;
         const auto& dark = Theme::palette(Scheme::Dark, Theme::Variant::HannahMontana);
         const auto& light = Theme::palette(Scheme::Light, Theme::Variant::HannahMontana);
-        QCOMPARE(dark.accent, QColor(0xFF96FF));
-        QCOMPARE(dark.selected, QColor(0x4F2354));
-        QCOMPARE(light.accent, QColor(0x8D277D));
-        QCOMPARE(light.selected, QColor(0xF4D6F3));
+        const struct {
+            const char* name;
+            QColor Theme::Palette::* field;
+            QRgb dark;
+            QRgb light;
+        } tokens[] = {
+            {"well", &Theme::Palette::well, 0x180423, 0xF9BDEA},
+            {"bg", &Theme::Palette::bg, 0x280733, 0xFFF0FD},
+            {"surface", &Theme::Palette::surface, 0x3B0950, 0xFFDCF5},
+            {"surfaceRaised", &Theme::Palette::surfaceRaised, 0x501361, 0xFFE8FC},
+            {"selected", &Theme::Palette::selected, 0x65145E, 0xFFC0EF},
+            {"accent", &Theme::Palette::accent, 0xFF69DE, 0xA00061},
+            {"accentHover", &Theme::Palette::accentHover, 0xFF9DE8, 0x790055},
+            {"primary", &Theme::Palette::primary, 0xFF79DC, 0xAE0068},
+            {"primaryHover", &Theme::Palette::primaryHover, 0xFFB1ED, 0x840BAA},
+            {"border", &Theme::Palette::border, 0x92206D, 0xE568B4},
+            {"controlOutline", &Theme::Palette::controlOutline, 0xDF7DD2, 0x993C7D},
+            {"link", &Theme::Palette::link, 0xFFD777, 0x754300},
+        };
+        for (const auto& token : tokens) {
+            QVERIFY2(dark.*token.field == QColor(token.dark), token.name);
+            QVERIFY2(light.*token.field == QColor(token.light), token.name);
+        }
         for (const auto* palette : {&dark, &light}) {
             const auto& p = *palette;
             for (const auto& background : {p.well, p.bg, p.surface, p.surfaceRaised, p.selected, p.lead}) {

@@ -1945,7 +1945,9 @@ void Surface::paintEvent(QPaintEvent*) {
         return;
     }
     if (property("preferenceCard").toBool()) {
-        rounded(&p, rect(), Theme::preferenceCard(), Theme::preferenceBorder(), Metric::containerRadius);
+        auto fill = Theme::preferenceCard();
+        if (hasHannahBackdrop(this)) fill.setAlpha(229);
+        rounded(&p, rect(), fill, Theme::preferenceBorder(), Metric::containerRadius);
         int previous = -1;
         if (auto* form = findChild<QFormLayout*>()) for (int row = 0; row < form->rowCount(); ++row) {
             auto* item = form->itemAt(row, QFormLayout::FieldRole);
@@ -1957,6 +1959,7 @@ void Surface::paintEvent(QPaintEvent*) {
         }
         return;
     }
+    if (role_ == "preferencePage" && hasHannahBackdrop(this)) return;
     p.fillRect(rect(), role_ == "preferencePage" ? Theme::preferencePage() : role_ == "well" ? c.well : role_ == "surface" ? c.surface : role_ == "raised" ? c.surfaceRaised : c.bg);
     p.setPen(c.border);
     if (edges_ & Qt::TopEdge) p.drawLine(0, 0, width(), 0);
@@ -2716,6 +2719,15 @@ void showTextStartWhenUnfocused(QLineEdit* edit) {
         QLineEdit* edit_;
     };
     new TextStart(edit);
+}
+
+bool hasHannahBackdrop(const QWidget* widget) {
+    if (Theme::variant() != Theme::Variant::HannahMontana) return false;
+    for (auto* parent = widget; parent; parent = parent->parentWidget()) {
+        if (parent->property("hannahBackdrop").toBool()) return true;
+        if (parent->isWindow()) break;
+    }
+    return false;
 }
 
 void transparentView(QAbstractScrollArea* view) {

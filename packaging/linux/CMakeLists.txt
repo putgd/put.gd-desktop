@@ -234,6 +234,7 @@ endif()
 # matcher (MIT): their copyright lines and permission notice, for every package.
 putgd_install_snapshot(scroll-tracker-LICENSE "${CMAKE_INSTALL_DATADIR}/doc/putgd")
 putgd_install_snapshot("${PROJECT_SOURCE_DIR}/LICENSE" "${CMAKE_INSTALL_DATADIR}/doc/putgd")
+# Both Qt resources use the same concert photograph and share its attribution.
 putgd_install_snapshot("${PROJECT_SOURCE_DIR}/src/ui/artwork/NOTICE" "${CMAKE_INSTALL_DATADIR}/doc/putgd" RENAME hannah-montana-photo-NOTICE)
 foreach(font_notice IN ITEMS OFL-sans.txt OFL-mono.txt SOURCE.md)
   putgd_install_snapshot("${PROJECT_SOURCE_DIR}/src/ui/fonts/${font_notice}" "${CMAKE_INSTALL_DATADIR}/doc/putgd/fonts")

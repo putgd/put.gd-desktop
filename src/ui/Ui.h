@@ -401,6 +401,7 @@ private:
 };
 // An item view drawn on the surface behind it (no Base fill of its own).
 void transparentView(QAbstractScrollArea*);
+bool hasHannahBackdrop(const QWidget*);
 // One gutter for a page, or a family of forms including hidden pages
 // (widest label, capped at 240 scaled px). Choices cap at 400 scaled px;
 // text and path fields grow. Call once a page's forms are built.
