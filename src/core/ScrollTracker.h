@@ -616,6 +616,7 @@ class ScrollTracker {
   void learn(const Signature& cur, const Signature& ref, int d);
   void closeMask();
   void close(const std::vector<uint8_t>& src, std::vector<uint8_t>& out, bool lists = false) const;
+  void compositionBlockedWords(std::vector<uint64_t>& out, const Signature& current) const;
   void blockedWords(std::vector<uint64_t>& out) const;
   void writeCells(long long p, const uint8_t* row, const uint16_t* bands, const uint16_t* tex, const uint64_t* mask,
                   int level, const uint64_t* blocked);
@@ -897,6 +898,10 @@ class ScrollTracker {
   std::vector<uint8_t> liveSteps_;  // Steps with independent motion, per cell column (#3844).
   // The pinned mask, per block: steps it stayed, steps it moved, pinned.
   std::vector<uint8_t> stayed_, wandering_, everWandering_, pinned_, closed_, stillNow_;
+  // Last changing observation, used only to expire the extra composition veto.
+  std::vector<uint32_t> wanderingAt_;
+  // Current stationary votes, including flat coloured captions, retained for finish().
+  std::vector<uint8_t> stationaryForComposition_;
   // Page position span [min, max] seen while wandering_ > 0, so an in-page
   // playing video scrolled slowly or back and forth through the page's area
   // cannot build up pinning evidence until the page actually moves a full

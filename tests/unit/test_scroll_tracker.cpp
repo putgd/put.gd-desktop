@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -8261,6 +8262,176 @@ void testSideSlideshowDoesNotOverwriteSavedRows() {
   check("side slideshow: no scraps painted over saved margins", marginScraps < 2000);
 }
 
+void testLargeStepsBesideStickyPanel() {
+  constexpr int W = 960, kFrames = 22;
+  struct Case { int step; bool right; bool flatCaption = false; };
+  const Case cases[] = {{80, false}, {160, false}, {80, true}, {180, true}, {270, true},
+                        {80, false, true}, {160, false, true}, {80, true, true}, {180, true, true}, {270, true, true}};
+  for (const auto [kStep, right, flatCaption] : cases) {
+    // Keep a substantial overlap for the 270 px case, as on the reported page.
+    const int H = kStep == 270 ? 840 : 560;
+    const auto mirror = [](Buf& image) {
+      for (int y = 0; y < image.h; ++y)
+        for (int x = 0; x < image.w / 2; ++x)
+          for (int k = 0; k < 4; ++k)
+            std::swap(image.px[(size_t(y) * image.w + x) * 4 + k],
+                      image.px[(size_t(y) * image.w + image.w - 1 - x) * 4 + k]);
+    };
+    const int pageH = (kFrames - 1) * kStep + H;
+    Buf page = makeProse(W, pageH);
+    fillBox(page, 0, 0, 360, pageH, 0xFFFFFFu);
+    const auto drawPhoto = [](Buf& dst, int x0, int y0, int x1, int y1, uint32_t seed) {
+      for (int y = std::max(0, y0); y < std::min(dst.h, y1); ++y)
+        for (int x = std::max(0, x0); x < std::min(dst.w, x1); ++x) {
+          const uint32_t h = (uint32_t(x / 3) * 2654435761u) ^ (uint32_t(y / 3) * 2246822519u) ^ (seed * 3266489917u);
+          uint8_t* p = &dst.px[(size_t(y) * size_t(dst.w) + size_t(x)) * 4];
+          p[0] = uint8_t(30 + (h & 127));
+          p[1] = uint8_t(50 + ((h >> 8) & 127));
+          p[2] = uint8_t(80 + ((h >> 16) & 127));
+          p[3] = 255;
+        }
+    };
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    bool followed = true;
+    Buf first;
+    long long maxAddUs = 0;
+    for (int k = 0; k < kFrames; ++k) {
+      const int pos = k * kStep;
+      Buf f = cropFrame(page, pos, H);
+      // Frames 0..9: narrow centre slideshow [120, 240) x [48, 420) plus a fixed
+      // slideshow caption/dots strip [24, 336) x [440, 472) so outer bands hold
+      // interior pinned blocks while margins [24, 112) and [248, 336) stay plain
+      // white and get saved. At frames 10..12 three wide animated frames expand
+      // into [24, 336) x [48, 420) over those already-saved white margin rows,
+      // before returning to a narrow slide.
+      if (k < 4) drawPhoto(f, 120, 48, 240, 420, 1);
+      else if (k < 10) drawPhoto(f, 120, 48, 240, 420, 2);
+      else if (k == 10) drawPhoto(f, 24, 48, 336, 420, 3);
+      else if (k == 11) drawPhoto(f, 24, 48, 336, 420, 4);
+      else if (k == 12) drawPhoto(f, 24, 48, 336, 420, 5);
+      else drawPhoto(f, 120, 48, 240, 420, 6);
+      if (flatCaption) fillBox(f, 24, 440, 336, 472, 0x556677u);
+      else drawPhoto(f, 24, 440, 336, 472, 99);
+      if (right) mirror(f);
+      if (k == 0) first = f;
+      const auto began = std::chrono::steady_clock::now();
+      const TrackResult r = tracker.addFrame(f.view(), {}, static_cast<long long>(k) * 100);
+      maxAddUs = std::max(maxAddUs, static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::steady_clock::now() - began).count()));
+      followed &= r.status == TrackStatus::Placed && r.position == pos;
+    }
+    const TrackTotals t = tracker.finish();
+    check("side slideshow: followed every frame", followed && t.top == 0 && t.bottom == pageH);
+    if (t.bottom - t.top != pageH) continue;
+    const auto image = canvas.image(t.top, t.bottom);
+    if (right) mirror(page);
+    int mainBad = 0, marginScraps = 0;
+    for (int y = 0; y < pageH; ++y) {
+      for (int x = right ? 0 : 368; x < (right ? W - 368 : W); ++x) {
+        const size_t o = (size_t(y) * W + size_t(x)) * 4;
+        mainBad += image[o] != page.px[o] || image[o + 1] != page.px[o + 1] || image[o + 2] != page.px[o + 2];
+      }
+      // Check below the first viewport, before the final-screen hole fill.
+      if (y >= H && y < pageH - H) {
+        for (int x = right ? W - 336 : 24; x < (right ? W - 24 : 336); ++x) {
+          const size_t o = (size_t(y) * W + size_t(x)) * 4;
+          marginScraps += image[o] < 245 || image[o + 1] < 245 || image[o + 2] < 245;
+        }
+      }
+    }
+    int firstBad = 0;
+    for (int y = 48; y < 420; ++y)
+      for (int x = right ? W - 240 : 120; x < (right ? W - 120 : 240); ++x) {
+        const size_t at = (size_t(y) * W + size_t(x)) * 4;
+        firstBad += std::memcmp(&image[at], &first.px[at], 3) != 0;
+      }
+    check("sticky panel: opening slide is preserved", firstBad == 0);
+    check("side slideshow: main text stays identical", mainBad == 0);
+    std::printf("sticky panel step=%d right=%d flat=%d scrap pixels=%d main differences=%d mismatched=%d max add us=%lld\n",
+                kStep, right, flatCaption, marginScraps, mainBad, t.mismatched, maxAddUs);
+    std::fflush(stdout);
+    check("large-step slideshow: no torn scraps below initial slide", marginScraps == 0);
+  }
+}
+
+// A partial white header must not lend its pinning evidence to unrelated
+// video or late-loading pictures in the sparse column below it.
+void testChangingPagePicturesBelowStickyHeader() {
+  constexpr int W = 960, H = 560, step = 32, frames = 28;
+  constexpr int x0 = 624, x1 = 816, y0 = 640;
+  const int pageH = (frames - 1) * step + H;
+  for (bool video : {false, true}) {
+    const int high = video ? 200 : 48;
+    Buf page = makeProse(W, pageH);
+    fillBox(page, 592, 0, W, pageH, 0xFFFFFFu);
+    const auto picture = [&](Buf& dst, int pos, int frame) {
+      Buf photo{x1 - x0, high, std::vector<uint8_t>(size_t(x1 - x0) * high * 4, 255)};
+      fillNoise(photo, 0, 0, photo.w, photo.h, video ? uint32_t(frame + 20) : 20u);
+      for (int py = y0; py < y0 + high; ++py) {
+        const int y = py - pos;
+        if (y >= 0 && y < dst.h)
+          std::memcpy(&dst.px[(size_t(y) * W + x0) * 4], &photo.px[size_t(py - y0) * photo.w * 4], size_t(photo.w) * 4);
+      }
+    };
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    bool followed = true;
+    for (int k = 0; k < frames; ++k) {
+      const int pos = k * step;
+      Buf f = cropFrame(page, pos, H);
+      if (y0 <= pos + H - 100) picture(f, pos, k);
+      fillBox(f, 0, 0, W, 48, 0xFFFFFFu);
+      fillNoise(f, 592, 0, 864, 48, 99u);
+      const auto r = tracker.addFrame(f.view(), {}, k * 100);
+      followed &= r.status == TrackStatus::Placed && r.position == pos;
+    }
+    const auto t = tracker.finish();
+    check("page picture under a white header: every frame follows", followed && t.top == 0 && t.bottom == pageH);
+    if (t.top != 0 || t.bottom != pageH) continue;
+    const auto image = canvas.image(t.top, t.bottom);
+    int best = INT_MAX;
+    for (int k = 0; k < frames; ++k) {
+      Buf ref = page;
+      picture(ref, 0, k);
+      int bad = 0;
+      for (int y = y0 + 8; y < y0 + high - 8; ++y)
+        for (int x = x0 + 8; x < x1 - 8; ++x) {
+          const size_t at = (size_t(y) * W + x) * 4;
+          bad += std::memcmp(&image[at], &ref.px[at], 3) != 0;
+        }
+      best = std::min(best, bad);
+    }
+    check(video ? "video below unrelated header stays whole" : "small late picture below unrelated header stays whole", best == 0);
+  }
+}
+
+// The last step exposes a footer just below the still-pinned picture and
+// caption. Withholding the picture must not withhold that part of its column.
+void testFooterEnteringBelowChangingSidePanel() {
+  constexpr int W = 960, H = 560, step = 160, frames = 22;
+  const int pageH = (frames - 1) * step + H;
+  Buf page = makeProse(W, pageH);
+  fillBox(page, 0, 0, 360, pageH, 0xFFFFFFu);
+  fillBox(page, 0, pageH - 80, W, pageH, 0x1A2030u);
+  MemoryCanvas canvas(W);
+  ScrollTracker tracker(canvas);
+  for (int k = 0; k < frames; ++k) {
+    Buf f = cropFrame(page, k * step, H);
+    const bool wide = k >= 10 && k <= 12;
+    fillNoise(f, wide ? 24 : 120, 48, wide ? 336 : 240, 420, k < 4 ? 1 : k < 10 ? 2 : k < 13 ? k - 7 : 6);
+    fillNoise(f, 24, 440, 336, 472, 99u);
+    tracker.addFrame(f.view(), {}, k * 100);
+  }
+  const auto t = tracker.finish();
+  check("footer below changing panel: full output extent", t.top == 0 && t.bottom == pageH);
+  if (t.top != 0 || t.bottom != pageH) return;
+  const auto image = canvas.image(t.top, t.bottom);
+  const size_t from = size_t(pageH - 80) * W * 4;
+  check("footer below changing panel: every footer pixel survives",
+        std::equal(image.begin() + from, image.end(), page.px.begin() + from));
+}
+
 // #3658 Part 3: a sticky photo advert beside scrolling prose above a fixed
 // bottom bar leaves holes on larger scroll steps. finish() must not smear the
 // advert's textured pixels down as vertical stripes, and must keep main text
@@ -8465,10 +8636,12 @@ void testDarkAndColouredSidebarsKeepBackground() {
   struct Case {
     const char* name;
     uint32_t pageBg, barBg, textFg;
+    bool movingHighlight = false;
   };
   const Case cases[] = {
       {"dark sidebar on light page", 0xFFFFFFu, 0x2B303Au, 0xE8ECF2u},
       {"coloured sidebar on off-white page", 0xF5F5F5u, 0x1D4E89u, 0xFFFFFFu},
+      {"dark sidebar with moving active item", 0xFFFFFFu, 0x2B303Au, 0xE8ECF2u, true},
   };
   for (const Case& tc : cases) {
     constexpr int W = 800, H = 560, kBarW = 224, kStep = 140, kFrames = 16;
@@ -8491,6 +8664,13 @@ void testDarkAndColouredSidebarsKeepBackground() {
       const int top = std::min(0, barEnd - H - pos);
       for (int y = std::max(0, top); y < std::min(H, top + H); ++y)
         std::memcpy(&f.px[size_t(y) * W * 4], &bar.px[size_t(y - top) * kBarW * 4], size_t(kBarW) * 4);
+      // A table of contents highlight moves between menu items as the
+      // article advances. It must not seed torn copies of the menu below it.
+      if (tc.movingHighlight && top == 0) {
+        const int y = 22 + 48 * ((k / 2) % 10);
+        fillBox(f, 8, y, kBarW - 8, y + 28, 0x456080u);
+        drawLetters(f, 20, y + 6, "Menu Item", tc.textFg, 10, 14);
+      }
       // Small animated status badge (>= 4 blocks tall, < 10% of the sidebar) so
       // changingCol is active in those columns and isUniformSidebarGroup() must
       // recognize the uniform sidebar background rather than falling back to pageBg.
@@ -8906,6 +9086,9 @@ void testSidebars() {
   testLivePanelWarning();
   testStickySideColumnThinBorders();
   testSideSlideshowDoesNotOverwriteSavedRows();
+  testLargeStepsBesideStickyPanel();
+  testChangingPagePicturesBelowStickyHeader();
+  testFooterEnteringBelowChangingSidePanel();
   testStickyAdvertDoesNotSmearStripes();
   testInPageVideoNotBrokenBySideColumnGuard();
   testDarkAndColouredSidebarsKeepBackground();
