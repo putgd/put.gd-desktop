@@ -908,9 +908,9 @@ bool sentenceStarts(const QList<QString>& words,const QList<RecognizedWord>& can
  const auto& left=words.at(i-1);
  // A dot that emailView() put back is no full stop.
  if(left.indexOf('@')<=0||!left.endsWith('.')||!candidates.at(i-1).text.endsWith('.'))return false;
- // A word up to a mark that ends an address ("com|Active", "uk]").
+ // A word up to the first mark that is no part of one ("com|Active", "uk]", "uk?subject=").
  const auto bare=[](QString text){
-  static const QRegularExpression mark(QStringLiteral("[,;:|/()\\[\\]{}<>]"));
+  static const QRegularExpression mark(QStringLiteral("[^\\p{L}\\p{M}\\p{N}.@'\\x{2019}_-]"));
   if(const auto end=text.indexOf(mark);end>=0)text.truncate(end);
   while(!text.isEmpty()&&!text.back().isLetterOrNumber())text.chop(1);
   return text;
