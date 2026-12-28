@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -8262,9 +8263,11 @@ void testSideSlideshowDoesNotOverwriteSavedRows() {
 }
 
 void testLargeStepsBesideStickyPanel() {
-  constexpr int W = 960, H = 560, kFrames = 22;
+  constexpr int W = 960, kFrames = 22;
   for (const auto [kStep, right] : std::array<std::pair<int, bool>, 5>{{
            {80, false}, {160, false}, {80, true}, {180, true}, {270, true}}}) {
+    // Keep a substantial overlap for the 270 px case, as on the reported page.
+    const int H = kStep == 270 ? 840 : 560;
     const auto mirror = [](Buf& image) {
       for (int y = 0; y < image.h; ++y)
         for (int x = 0; x < image.w / 2; ++x)
@@ -8290,6 +8293,7 @@ void testLargeStepsBesideStickyPanel() {
     ScrollTracker tracker(canvas);
     bool followed = true;
     Buf first;
+    long long maxAddUs = 0;
     for (int k = 0; k < kFrames; ++k) {
       const int pos = k * kStep;
       Buf f = cropFrame(page, pos, H);
@@ -8308,7 +8312,10 @@ void testLargeStepsBesideStickyPanel() {
       drawPhoto(f, 24, 440, 336, 472, 99);
       if (right) mirror(f);
       if (k == 0) first = f;
+      const auto began = std::chrono::steady_clock::now();
       const TrackResult r = tracker.addFrame(f.view(), {}, static_cast<long long>(k) * 100);
+      maxAddUs = std::max(maxAddUs, static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::steady_clock::now() - began).count()));
       followed &= r.status == TrackStatus::Placed && r.position == pos;
     }
     const TrackTotals t = tracker.finish();
@@ -8338,7 +8345,9 @@ void testLargeStepsBesideStickyPanel() {
       }
     check("sticky panel: opening slide is preserved", firstBad == 0);
     check("side slideshow: main text stays identical", mainBad == 0);
-    std::printf("sticky panel step=%d right=%d scrap pixels=%d main differences=%d\n", kStep, right, marginScraps, mainBad);
+    std::printf("sticky panel step=%d right=%d scrap pixels=%d main differences=%d mismatched=%d max add us=%lld\n",
+                kStep, right, marginScraps, mainBad, t.mismatched, maxAddUs);
+    std::fflush(stdout);
     check("large-step slideshow: no torn scraps below initial slide", marginScraps < 2000);
   }
 }
@@ -8547,10 +8556,12 @@ void testDarkAndColouredSidebarsKeepBackground() {
   struct Case {
     const char* name;
     uint32_t pageBg, barBg, textFg;
+    bool movingHighlight = false;
   };
   const Case cases[] = {
       {"dark sidebar on light page", 0xFFFFFFu, 0x2B303Au, 0xE8ECF2u},
       {"coloured sidebar on off-white page", 0xF5F5F5u, 0x1D4E89u, 0xFFFFFFu},
+      {"dark sidebar with moving active item", 0xFFFFFFu, 0x2B303Au, 0xE8ECF2u, true},
   };
   for (const Case& tc : cases) {
     constexpr int W = 800, H = 560, kBarW = 224, kStep = 140, kFrames = 16;
@@ -8573,6 +8584,13 @@ void testDarkAndColouredSidebarsKeepBackground() {
       const int top = std::min(0, barEnd - H - pos);
       for (int y = std::max(0, top); y < std::min(H, top + H); ++y)
         std::memcpy(&f.px[size_t(y) * W * 4], &bar.px[size_t(y - top) * kBarW * 4], size_t(kBarW) * 4);
+      // A table of contents highlight moves between menu items as the
+      // article advances. It must not seed torn copies of the menu below it.
+      if (tc.movingHighlight && top == 0) {
+        const int y = 22 + 48 * ((k / 2) % 10);
+        fillBox(f, 8, y, kBarW - 8, y + 28, 0x456080u);
+        drawLetters(f, 20, y + 6, "Menu Item", tc.textFg, 10, 14);
+      }
       // Small animated status badge (>= 4 blocks tall, < 10% of the sidebar) so
       // changingCol is active in those columns and isUniformSidebarGroup() must
       // recognize the uniform sidebar background rather than falling back to pageBg.

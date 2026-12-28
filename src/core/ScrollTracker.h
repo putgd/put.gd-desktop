@@ -616,6 +616,8 @@ class ScrollTracker {
   void learn(const Signature& cur, const Signature& ref, int d);
   void closeMask();
   void close(const std::vector<uint8_t>& src, std::vector<uint8_t>& out, bool lists = false) const;
+  void compositionBlockedWords(std::vector<uint64_t>& out,
+                               std::vector<uint8_t>* sideColumns = nullptr) const;
   void blockedWords(std::vector<uint64_t>& out) const;
   void writeCells(long long p, const uint8_t* row, const uint16_t* bands, const uint16_t* tex, const uint64_t* mask,
                   int level, const uint64_t* blocked);
