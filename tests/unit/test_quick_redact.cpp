@@ -2506,6 +2506,71 @@ private slots:
   put(0);
   QCOMPARE(found(row,QStringList{"email"}),expected);
  }
+ // #4087: a sentence that ends with an address, and the next one. The same marks for the gaps, "|" for the next line.
+ void aSentenceEndsWithAnEmail_data() {
+  QTest::addColumn<QString>("line");QTest::addColumn<QString>("expected");
+  const auto row=[](const char* line,const char* expected){QTest::newRow(line)<<QString(line)<<QString(expected);};
+  // The next word stays readable, a capital or not.
+  for(const auto* next:{" Reply by Friday"," reply by Friday"," I will","  The next"," Thanks","~Reply~by","|Reply by Friday","|reply by Friday"})
+   QTest::newRow(next)<<"Write to corin@example.org."+QString(next)<<QString("corin@example.org.");
+  // A word that is an ending too stays covered: nothing shows for sure that it is no part of the address.
+  for(const auto* next:{"It","it","No","Me","De","IT","Online","My"})
+   QTest::newRow(next)<<"Write to corin@example.org. "+QString(next)+" works"<<"corin@example.org. "+QString(next);
+  row("Mail kai@example.org.|It works","kai@example.org. It");
+  row("Mail kai@firma.it. Il file","kai@firma.it. Il");
+  row("Mail kai@firma.it. Ecco il","kai@firma.it.");
+  row("Mail kai@shop.me. Lunch is","kai@shop.me.");
+  row("Mail kai@fjord.no. Thanks","kai@fjord.no.");
+  row("MAIL KAI@EXAMPLE.ORG. REPLY NOW","KAI@EXAMPLE.ORG.");
+  row("(see kai@example.org.) Reply","kai@example.org.)");
+  row("Mail kai@tidewater.museum. reply soon","kai@tidewater.museum.");
+  row("Mail jane@acme.com.tw. Your cat","jane@acme.com.tw.");
+  // It isn't clear that the address is whole, or that the next word is no part of it, so that word stays covered.
+  row("Restart mei@laptop. Then wait","mei@laptop. Then");
+  row("sofia+shop@mail. Lantern. example.net","sofia+shop@mail. Lantern.");
+  row("Mail ops@example.co. It works","ops@example.co. It");
+  row("Mail kai@example.org.|it works","kai@example.org. it");
+  row("jane@mail.example. com?","jane@mail.example. com?");
+  row("[alice@example.co. uk]","[alice@example.co. uk]");
+  row("Mail kai@example.org. No, thanks","kai@example.org. No,");
+  row("Mail kai@example.org. It's fine","kai@example.org.");
+  row("Mail kai@example.org. Yes, please","kai@example.org.");
+  row("alice@example.co.~uk(primary)","alice@example.co. uk(primary)");
+  row("mailto:alice@example.co.~uk?subject=Help","mailto:alice@example.co. uk?subject=Help");
+  row("alice@example.co.~uk\u2502Active","alice@example.co. uk\u2502Active");
+  row("alice@example.co.~uk\u2014primary","alice@example.co. uk\u2014primary");
+  row("Mail kai@example.org. It\u2019s fine","kai@example.org.");
+  row("jane@mail.example.~com:urgent","jane@mail.example. com:urgent");
+  row("jane@mail.example.~com,Active","jane@mail.example. com,Active");
+  row("Mail <jane@mail.example. de> for help","<jane@mail.example. de>");
+  row("Write to jane@mail.example. de. Reply","jane@mail.example. de.");
+  row("ada@uni.ac. in now","ada@uni.ac. in");
+  row("Alice@Example. Co. Uk","Alice@Example. Co.");
+  row("ada@example.org,sofia@mail. Lantern. now","ada@example.org,sofia@mail. Lantern.");
+  row("alice@example.co.~Uk now","alice@example.co. Uk");
+  row("jane@mail.example.~it now","jane@mail.example. it");
+  // An ending that was cut itself: its first piece stays covered.
+  row("jane@mail.example.~ed~u","jane@mail.example. ed");
+  row("jane@mail.example.~or~g","jane@mail.example. or");
+  row("jane@mail.example.~in~fo","jane@mail.example. in");
+  // An address that goes on after the dot stays covered whole.
+  for(const auto* line:{"jane@mail.example.~com","jane@mail.example. com","alice@example.co.~uk","alice@example.co. uk","alice@example.co. UK","kai@shop.example.~it","kai@shop.example. it","kai@shop.example.~it now","jane@mx.~tidewater.org","jane@mail.example.~tidewater.org","jane@mail.example.|com","jane@mail.example.|tidewater.org","JANE@MAIL.EXAMPLE.~IT","Alice@Example. De","alice@example. DE","alice@example.|INFO","alice@example.co. Uk","alice@example.co. IN","jane@mail.example. Info","jane@acme.com. tw","jane@acme.com.|my","alice@example.co. th","jane@ops.cloud. acme.local","jane@mail.example. tidewater.museum"})
+   QTest::newRow(line)<<QString(line)<<QString(line).replace('~',' ').replace('|',' ').remove(QStringLiteral(" now"));
+ }
+ void aSentenceEndsWithAnEmail() {
+  QFETCH(QString,line);QFETCH(QString,expected);
+  QList<RecognizedWord> row;int x=20,n=0;QString word;
+  const auto put=[&](int gap){if(!word.isEmpty())row.append({word,QRect(x,n*30,int(word.size())*8,20),90,n});x+=int(word.size())*8+gap;word.clear();};
+  for(const auto c:std::as_const(line)){if(c=='~')put(3);else if(c==' ')put(6);else if(c=='|'){put(0);x=20;++n;}else word+=c;}
+  put(0);
+  QCOMPARE(found(row,QStringList{"email"}),expected.isEmpty()?QStringList{}:QStringList{"email: "+expected});
+ }
+ // A list or a table: nothing after an address in its own cell or row is taken.
+ void emailsInAListEndWithAFullStop() {
+  QCOMPARE(found(words("Mail kai@example.org. mei@example.net"),{"email"}),(QStringList{"email: kai@example.org.","email: mei@example.net"}));
+  QCOMPARE(found(words("kai@example.org. | mei@example.net. | Tomas"),{"email"}),(QStringList{"email: kai@example.org.","email: mei@example.net."}));
+  QCOMPARE(found(words("Kai kai@example.org. Active | Mei mei@example.net. on leave"),{"email"}),(QStringList{"email: kai@example.org.","email: mei@example.net."}));
+ }
  // #2993: a dotted mention cannot borrow the preceding word as its
  // local part, even with a tight OCR gap or across a line boundary.
  void detachedMentionsStayReadable_data() {

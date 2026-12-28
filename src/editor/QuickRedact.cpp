@@ -899,6 +899,34 @@ LineEnd lineEnd(const QList<QString>& words,const QList<RecognizedWord>& candida
  for(int k=i;k>=0&&k>i-3&&candidates.at(k).line==line&&is(date,k);--k)if(columnGap(words,candidates,k))return LineEnd::Date;
  return LineEnd::Text;
 }
+// #4087: a full stop after a whole address ends a sentence ("Write to corin@example.org." "Reply by Friday"), so the next
+// word is no part of the address. What could be more of it stays joined, so that no address is left readable: a domain
+// that isn't whole yet ("sofia@mail." "Lantern.example"), and a next word that is an ending or holds one, itself or with
+// the pieces close behind it ("jane@mail.example." "com", "or" "g"). Some endings also start sentences ("It works"); they
+// stay covered too. True when word i starts a new sentence.
+bool sentenceStarts(const QList<QString>& words,const QList<RecognizedWord>& candidates,int i) {
+ const auto& left=words.at(i-1);
+ // A dot that emailView() put back is no full stop.
+ if(left.indexOf('@')<=0||!left.endsWith('.')||!candidates.at(i-1).text.endsWith('.'))return false;
+ // A word up to the first mark that is no part of one ("com|Active", "uk]", "uk?subject=").
+ const auto bare=[](QString text){
+  static const QRegularExpression mark(QStringLiteral("[^\\p{L}\\p{M}\\p{N}.@'\\x{2019}_-]"));
+  if(const auto end=text.indexOf(mark);end>=0)text.truncate(end);
+  while(!text.isEmpty()&&!text.back().isLetterOrNumber())text.chop(1);
+  return text;
+ };
+ const auto domain=bare(left.mid(left.lastIndexOf('@')+1)),next=bare(words.at(i));
+ if(!domain.contains('.')||!detachedEmailDomain(domain)||next.isEmpty())return false;
+ if(next.contains('@'))return true;
+ if(next.contains('.'))return false;
+ const auto gap=[&](int k){return candidates.at(k).rect.left()-candidates.at(k-1).rect.right()-1;};
+ const auto follows=[&](int k){return k<words.size()&&sameEmailRow(candidates.at(k-1),candidates.at(k));};
+ auto text=words.at(i);
+ for(int k=i+1;k<=i+3&&follows(k)&&!words.at(k).contains('@')&&gap(k)*100<=28*qMax(candidates.at(i-1).rect.height(),candidates.at(k).rect.height());++k){
+  text+=words.at(k);if(detachedEmailDomain(bare(text)))return false;
+ }
+ return !detachedEmailDomain(next);
+}
 Joined join(const QList<QString>& words,const QList<RecognizedWord>& candidates,bool wrapped,const QString& category,const QSet<int>& full,bool splits=true,const QList<QString>* columns=nullptr,const QList<bool>* ipv6=nullptr) {
  Joined joined;
  // A recovered address on one row must not pull in the last word of a
@@ -909,7 +937,8 @@ Joined join(const QList<QString>& words,const QList<RecognizedWord>& candidates,
  for(int i=0;i<words.size();++i){
   const bool boundary=i>0&&candidates.at(i).line!=candidates.at(i-1).line;
   const auto end=boundary&&category=="email"?lineEnd(words,candidates,i-1):LineEnd::Text;
-  const bool evidence=boundary&&end!=LineEnd::Time&&wrapEvidence(words.at(i-1),words.at(i),category,full.contains(candidates.at(i-1).line)&&end!=LineEnd::Date);
+  const bool sentence=i>0&&category=="email"&&sentenceStarts(words,candidates,i);
+  const bool evidence=boundary&&!sentence&&end!=LineEnd::Time&&wrapEvidence(words.at(i-1),words.at(i),category,full.contains(candidates.at(i-1).line)&&end!=LineEnd::Date);
   const bool wrap=wrapped&&evidence;
   // An IPv6 address read as two words split at a colon is one address.
   static const QRegularExpression fragment(QStringLiteral("^[0-9A-Fa-f:]+$")),ending(QStringLiteral("^[0-9A-Fa-f:]+[,;.)]?$"));
@@ -931,7 +960,7 @@ Joined join(const QList<QString>& words,const QList<RecognizedWord>& candidates,
   // a sentence's period then "2026" is no domain (Sol on #1956).
   static const QRegularExpression labels(QStringLiteral("^[0-9][A-Za-z0-9-]*\\.[A-Za-z]"));
   const bool label=i>0&&!words.at(i).isEmpty()&&(words.at(i).front().isLetter()||labels.match(words.at(i)).hasMatch());
-  const bool dotted=i>0&&!boundary&&category=="email"&&words.at(i-1).indexOf('@')>0&&words.at(i-1).endsWith('.')&&label&&!(local.value(i+1)&&domain.contains('.'));
+  const bool dotted=i>0&&!boundary&&category=="email"&&words.at(i-1).indexOf('@')>0&&words.at(i-1).endsWith('.')&&label&&!sentence&&!(local.value(i+1)&&domain.contains('.'));
   if(i>0&&!wrap&&!colon&&!dotted&&!local.at(i)&&!pieces.at(i)&&!(splits&&category=="email"&&!boundary&&splitAddress(words.at(i-1),words.at(i),candidates.at(i-1).rect,candidates.at(i).rect))){joined.text+=(boundary&&!evidence)||(columns&&columnGap(*columns,candidates,i))?'\n':' ';joined.owner.append(-1);}
   joined.text+=words.at(i);for(int k=0;k<words.at(i).size();++k)joined.owner.append(i);
  }
