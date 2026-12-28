@@ -733,7 +733,8 @@ private slots:
  void plainLettersComeBackOnlyWithProof_data() {
   QTest::addColumn<QStringList>("drawn");QTest::addColumn<QStringList>("engine");QTest::addColumn<QString>("copied");
   QTest::addColumn<QString>("pale");QTest::addColumn<int>("unsure");  // letters of the last word in a paler colour; words from the top the engine was not sure of
-  const auto row=[](const char* name,const QStringList& drawn,const QStringList& engine,const QString& copied,const QString& pale={},int unsure=0){QTest::newRow(name)<<drawn<<engine<<copied<<pale<<unsure;};
+  QTest::addColumn<int>("joined");  // words from the top whose letters touch
+  const auto row=[](const char* name,const QStringList& drawn,const QStringList& engine,const QString& copied,const QString& pale={},int unsure=0,int joined=0){QTest::newRow(name)<<drawn<<engine<<copied<<pale<<unsure<<joined;};
   const QStringList urls{"clone","gitlab","local"};
   row("a plain letter read with an accent",urls+QStringList{"gitlab"},urls+QStringList{QStringLiteral("gitíab")},"gitlab");
   row("a digit read as a letter",{"60.6","libqt6core6t64"},{"60.6",QStringLiteral("libqtécore6t64")},"libqt6core6t64");
@@ -744,6 +745,9 @@ private slots:
   row("a stroke on the page",{"local","file","all",QStringLiteral("/wiki/Łódź/łuk")},{"local","file","all",QStringLiteral("/wiki/Łódź/łuk")},QStringLiteral("/wiki/Łódź/łuk"));
   // The model lost the accent of the same letter three times, and "i" has its own shape.
   row("a real letter misread elsewhere",{QStringLiteral("kız"),QStringLiteral("ılık"),"infinite","limit",QStringLiteral("ışık")},{"kiz","ilik","infinite","limit",QStringLiteral("ışık")},QStringLiteral("ışık"));
+  row("a dotless i read as a digit elsewhere",{QStringLiteral("kız"),QStringLiteral("ılık"),QStringLiteral("kapalı"),QStringLiteral("ışık")},{"k1z","1l1k","kapal1",QStringLiteral("ışık")},QStringLiteral("ışık"));
+  // Three times it lost the cedilla, but the page has many more of the plain letter: they touch, so their shape is unknown.
+  row("a real letter misread where the plain one touches its neighbours",{"gggg","gggg",QStringLiteral("kuş"),QStringLiteral("taş"),QStringLiteral("baş"),QStringLiteral("şarkı")},{"gggg","gggg","kug","tag","bag",QStringLiteral("şarkı")},QStringLiteral("şarkı"),{},0,2);
   row("only two copies are no proof for a letter",{"clone","local","gitlab"},{"cione","iocal",QStringLiteral("gitíab")},QStringLiteral("gitíab"));
   row("one copy is no proof for a sign",{"xorg","x86_64"},{"xorg",QStringLiteral("×86_64")},QStringLiteral("×86_64"));
   row("words that are not copied are no proof",{"a-b","c-d","6c1d-79af"},{"a-b","c-d",QStringLiteral("6c1d–79af")},QStringLiteral("6c1d–79af"),{},2);
@@ -757,7 +761,7 @@ private slots:
   row("Chinese text",{"a-b-c-d",QStringLiteral("一二三")},{"a-b-c-d",QStringLiteral("一二三")},QStringLiteral("一二三"));
  }
  void plainLettersComeBackOnlyWithProof() {
-  QFETCH(QStringList,drawn);QFETCH(QStringList,engine);QFETCH(QString,copied);QFETCH(QString,pale);QFETCH(int,unsure);
+  QFETCH(QStringList,drawn);QFETCH(QStringList,engine);QFETCH(QString,copied);QFETCH(QString,pale);QFETCH(int,unsure);QFETCH(int,joined);
   class Fixed final:public RecognitionBackend {
   public:
    Fixed(Recognition job,const QString& name):job_(std::move(job)),name_(name) {}
@@ -767,17 +771,18 @@ private slots:
   private:
    Recognition job_;QString name_;
   };
-  for(const bool dark:{false,true}){
-   const QFontMetrics metrics(font());const int height=metrics.height();
-   QImage page(600,20+int(drawn.size())*2*height,QImage::Format_Grayscale8);page.fill(dark?30:255);Recognition job;
+  // As close as the lines of a terminal, parts of the letters above and below reach into a word's box.
+  for(const bool close:{false,true})for(const bool dark:{false,true}){
+   const QFontMetrics metrics(font());const int height=metrics.height(),pitch=close?height:2*height;
+   QImage page(600,20+int(drawn.size())*pitch,QImage::Format_Grayscale8);page.fill(dark?30:255);Recognition job;
    QPainter painter(&page);painter.setFont(font());const QColor strong=dark?QColor(220,220,220):QColor(0,0,0),weak=dark?QColor(72,72,72):QColor(200,200,200);
    for(int l=0;l<drawn.size();++l){
     QCOMPARE(drawn[l].size(),engine[l].size());
-    const int y=10+l*2*height;int x=20;Word word;word.text=engine[l];word.line=l;word.lineHeight=height;word.confidence=l<unsure?5:95;
+    const int y=10+l*pitch;int x=20;Word word;word.text=engine[l];word.line=l;word.lineHeight=height;word.confidence=l<unsure?5:95;
     for(const QChar c:std::as_const(drawn[l])){
      painter.setPen(l+1==drawn.size()&&pale.contains(c)?weak:strong);
      const int advance=metrics.horizontalAdvance(c)+4;painter.drawText(x,y+metrics.ascent(),QString(c));
-     word.symbols.append({QRect(x,y,advance-4,height),95,1});x+=advance;
+     word.symbols.append({QRect(x,y,advance-4,height),95,1});x+=l<joined?advance-8:advance;
     }
     word.rect=QRect(20,y,x-24,height);job.words.append(word);job.lines.append({word.rect,l});
    }
@@ -797,6 +802,38 @@ private slots:
  // page has the bare letter often enough to be proof, in the same colours, and signs in the strong colour around the word:
  // the same page without the accent gives the bare letter back, but for the quoted word: the
  // two strokes of a quotation mark leave its letters unproven. The palest shades and these sizes are where it once was lost.
+ // #3812: the accent of a capital touches the line above it, and what a line above or below puts into the word's box is taken out.
+ void accentsStayBetweenCloseLines() {
+  class Fixed final:public RecognitionBackend {
+  public:
+   explicit Fixed(Recognition job):job_(std::move(job)) {}
+   QString name() const override {return QStringLiteral("paddle");}
+   bool needsProfile() const override {return false;}
+   BackendOutput recognize(const BackendInput&) override {BackendOutput out;out.recognition=job_;return out;}
+  private:
+   Recognition job_;
+  };
+  const QList<std::pair<QString,QString>> letters{{"ÅÄÂ","A"},{"ÉÊË","E"},{"ÑŃ","N"},{"ÖÓ","O"},{"ŻŹ","Z"},{"ÜÚ","U"},{"ŞŚ","S"},{"Ç","C"},{"åäą","a"},{"éę","e"},{"ñ","n"},{"öó","o"},{"żź","z"},{"üú","u"},{"şś","s"},{"ç","c"}};
+  for(const auto& family:{QStringLiteral("DejaVu Sans"),QStringLiteral("DejaVu Sans Mono")})for(const int size:{10,12,13,16})for(const int closer:{0,1,2,3})for(const int missed:{0,1,2,3})for(const bool dark:{false,true}){
+   QFont type(family);type.setPixelSize(size);const QFontMetrics metrics(type);const int height=metrics.height(),pitch=height-closer,above=missed*height/12,below=missed==1?height/6:0;  // the box misses up to a quarter of the line
+   QStringList text;for(const auto& [accents,bare]:letters){text<<bare+"x"+bare+"o"+bare<<"gjgjgjgj";for(const QChar c:accents)text<<QString(c)+"x"+c+"o"+c<<"gjgjgjgj";text<<"bdbdbdbd";}
+   QImage page(300,40+int(text.size())*pitch,QImage::Format_Grayscale8);page.fill(dark?30:255);Recognition job;
+   QPainter painter(&page);painter.setFont(type);painter.setPen(dark?QColor(220,220,220):QColor(0,0,0));
+   for(int l=0;l<text.size();++l){
+    const int y=20+l*pitch;int x=20;Word word;word.text=text[l];word.line=l;word.lineHeight=height;word.confidence=95;
+    for(const QChar c:std::as_const(text[l])){
+     const int advance=metrics.horizontalAdvance(c)+2;painter.drawText(x,y+metrics.ascent(),QString(c));
+     word.symbols.append({QRect(x,y+above,advance-2,height-above-below),95,1});x+=advance;
+    }
+    word.rect=QRect(20,y+above,x-22,height-above-below);job.words.append(word);job.lines.append({word.rect,l});
+   }
+   painter.end();
+   Fixed backend(job);JobOptions options;options.words=true;
+   const auto result=toTextResult(recognizeImage({page.constBits(),page.width(),page.height(),int(page.bytesPerLine())},options,&backend),options);
+   QCOMPARE(result.words.size(),text.size());
+   for(const auto& word:result.words)QVERIFY2(text.contains(word.text),qPrintable(QStringLiteral("%1 %2 px, %3 closer, box short by %4 and %5: %6").arg(family).arg(size).arg(closer).arg(above).arg(below).arg(word.text)));
+  }
+ }
  void accentsStayInEveryColour_data() {
   QTest::addColumn<QString>("letter");QTest::addColumn<QString>("bare");
   for(const auto& [letter,bare]:{std::pair("ü","u"),std::pair("é","e"),std::pair("ñ","n"),std::pair("ż","z"),std::pair("ş","s")})QTest::newRow(bare)<<QString::fromUtf8(letter)<<QString::fromUtf8(bare);
