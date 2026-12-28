@@ -14,6 +14,12 @@ Only tagged builds add a repository: current calendar-tagged nightly and stable 
 its own channel's key. Development and source builds add
 nothing.
 
+On Hannah Montana Linux v26, the installer selects `debian13` when `/etc/os-release`
+reports `ID=hml`, `ID_LIKE=debian` and a `DEBIAN_VERSION_FULL` of `13` or `13.*`.
+The DEB uses the same apt repository as Debian 13. See the
+[install guide](../user/user-guide.md#install-on-hannah-montana-linux-v26) for the
+live ISO and AppImage instructions.
+
 | Package | File | Notes |
 | --- | --- | --- |
 | DEB (`ubuntu24.04`, `ubuntu26.04`, `debian13`) | `/etc/apt/sources.list.d/putgd.sources` | A dpkg conffile. `Signed-By` holds the channel's public key inline, so a removed but not purged package still leaves a source apt can verify. The key is also at `/usr/share/keyrings/putgd-archive-keyring.gpg`. Both channels' files are in `/usr/share/putgd/repo/putgd-{nightly,stable}.sources` ([switching](#switching-channels)). |
