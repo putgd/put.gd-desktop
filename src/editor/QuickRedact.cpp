@@ -7153,8 +7153,14 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
        // Empty, quoted or named arguments show a call; an email followed by
        // an ordinary parenthesized note ("@host.com(primary)") stays covered.
        static const QRegularExpression call(QStringLiteral("^\\((?:\\s*\\)|\\s*[\"']|\\s*[A-Za-z_]\\w*\\s*=)"));
+       // Require Python context too: a real split email may have a quoted
+       // parenthetical note. The borrowed word's row must be an import.
+       int row=words.first();
+       while(row>0&&candidates.at(row-1).line==candidates.at(words.first()).line)--row;
+       static const QRegularExpression importLine(QStringLiteral("^(?:import|from)(?:\\s|$)"));
+       const bool python=importLine.match(plain.at(row)).hasMatch();
        if(!detachedEmailDomain(joined.text.mid(at+1,start+length-at-1))||
-          call.match(joined.text.mid(start+length)).hasMatch())continue;
+          (python&&call.match(joined.text.mid(start+length)).hasMatch()))continue;
       }
      }
      const auto header=identifiers.constFind(candidates.at(words.first()).line);

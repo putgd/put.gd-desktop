@@ -2420,6 +2420,7 @@ private slots:
   }
   QCOMPARE(found(words("liv14 @tidewater.com(primary)"),{"email"}),QStringList{"email: liv14 @tidewater.com(primary)"});
   QCOMPARE(found(words("liv14@tidewater.com(\"primary\")"),{"email"}),QStringList{"email: liv14@tidewater.com(\"primary\")"});
+  QCOMPARE(found(words("liv14 @tidewater.com(\"primary\")"),{"email"}),QStringList{"email: liv14 @tidewater.com(\"primary\")"});
   // A whole address with a private ending never needs this join heuristic.
   QCOMPARE(found(words("liv14@tidewater.falcon"),{"email"}),QStringList{"email: liv14@tidewater.falcon"});
  }
