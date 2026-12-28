@@ -3094,7 +3094,11 @@ QList<QList<int>> labelledMatches(const QList<int>& line,const QList<int>& below
   QList<int> cover;for(int w=k;w<=last;++w)cover.append(line.at(w));
   cover+=extra;
   out.append(cover);
-  for(int w=j;w<k;++w)inlineLabels.insert(line.at(w));
+  // A neighbouring pane's own label can be mistaken for this label's value by the whole-row pass.
+  // Keep the stacked check when the supposed value begins with another secret label.
+  QStringList valueLabel;bool otherLabel=false;
+  for(int w=k;w<=last&&w<k+5;++w){valueLabel.append(text(w));otherLabel=otherLabel||labelKind(valueLabel)!=Label::None;}
+  if(!otherLabel)for(int w=j;w<k;++w)inlineLabels.insert(line.at(w));
  }
  // Resolve inline values before checking each column for a stacked value.
  columnMatches();

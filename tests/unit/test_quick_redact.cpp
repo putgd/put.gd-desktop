@@ -1665,7 +1665,7 @@ private slots:
    // The neighbouring pane's inline secret must not disable this pane's stacked password.
    const auto panes=placed({{"Password",24},{"Token:",400},{"Crane7Queue!",464}},0)
     +placed({{password,24}},1);
-   QCOMPARE(found(panes,categories),(QStringList{"key: Crane7Queue!","key: "+password}));
+   QCOMPARE(found(panes,categories),(QStringList{"key: Token: Crane7Queue!","key: "+password}));
   }
  }
  // #1941: a value a column away from its label, in a form's or router's row, and a value under its label
