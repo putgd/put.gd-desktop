@@ -2806,7 +2806,7 @@ QList<QList<int>> labelledMatches(const QList<int>& line,const QList<int>& below
  };
  const auto boxOf=[&](const QList<int>& ws){QRect r;for(const int w:ws)r=r.united(candidates.at(w).rect);return r;};
  const QList<QList<int>> nextRows=!following.isEmpty()?following:(!below.isEmpty()?QList<QList<int>>{below}:QList<QList<int>>{});
- const auto valueLike=[](const QString& value){const auto words=value.split(' ',Qt::SkipEmptyParts);return hasDigit(value)||std::any_of(words.cbegin(),words.cend(),[](const QString& word){return strongValue(word);});};
+ const auto valueLike=[](const QString& value){const auto words=value.split(' ',Qt::SkipEmptyParts);return hasDigit(value)||strongValue(value)||std::any_of(words.cbegin(),words.cend(),[](const QString& word){return strongValue(word);});};
  const auto rowText=[&](const QList<int>& ws){QStringList text;for(const int w:ws)text.append(plain.at(w));return text.join(' ');};
  const auto columnMatches=[&]{
  if(whole){

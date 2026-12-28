@@ -1702,6 +1702,11 @@ private slots:
     const auto matches=quickRedact::find(row,categories);
     for(int w=secret;w<row.size();++w)QVERIFY2(std::any_of(matches.cbegin(),matches.cend(),[&](const auto& match){return match.words.contains(w);}),qPrintable(label+" / "+value));
    }
+   // A digitless password split by OCR is still secret-shaped when read together.
+   const auto split=placed("Wi-Fi password",24,0)+placed("Crane7Queue!",400,0)
+    +placed("WDchbB? sndFWdLe",24,1)+placed("Office",400,1);
+   const auto splitMatches=quickRedact::find(split,categories);
+   for(int w=3;w<5;++w)QVERIFY(std::any_of(splitMatches.cbegin(),splitMatches.cend(),[&](const auto& match){return match.words.contains(w);}));
    const auto rtl=placed("Overview",160,0)+placed(QString::fromUtf8("סיסמה:"),300,0)+placed(password,300,1);
    const auto matches=quickRedact::find(rtl,categories);
    QVERIFY(std::any_of(matches.cbegin(),matches.cend(),[](const auto& match){return match.words.contains(2);}));
