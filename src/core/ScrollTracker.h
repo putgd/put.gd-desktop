@@ -396,14 +396,18 @@ class ScrollTracker {
   // Writes what is pinned once (at the top as the first screen showed it, at
   // the bottom as the last), fills what no frame showed clear, and returns
   // the extent. No frame is taken after it. `screen` is the frame given last,
-  // where the caller still has it: see clearVeil().
-  TrackTotals finish(const FrameView* screen = nullptr);
+  // where the caller still has it: see clearVeil(). `here` ends the image at
+  // the last row the screen shows now, where the page was scrolled back up;
+  // without it the image is everything captured.
+  TrackTotals finish(const FrameView* screen = nullptr, bool here = false);
 
   TrackState state() const { return state_; }
   const TrackTotals& totals() const { return totals_; }
   long long top() const { return top_; }
   long long bottom() const { return bottom_; }
   long long height() const { return hasFrame_ ? bottom_ - top_ : 0; }
+  // The same, for an image that ends where the page is now (finish's `here`).
+  long long heightHere() const { return hasFrame_ ? endHere() - top_ : 0; }
   const TrackerOptions& options() const { return opts_; }
 
   // Diagnostics for tests and the replay tool: the pinned mask in blocks of
@@ -725,6 +729,8 @@ class ScrollTracker {
   std::vector<PaneEdge> dynamicEdges_;
   std::vector<EdgeStrip> edgeStrips_;
   void keepCopy(const FrameView& frame, const Signature& cur, FrameCopy& copy, long long pos, bool all, int fromRow);
+  long long endHere() const;
+  void cutTo(long long end, const std::vector<uint64_t>& blocked);
   void placeFrame(const FrameView& frame, Signature& cur, const Signature* ref, int d, long long pos,
                   TrackResult& r);
   // Pinned parts that move again (#1538): a column that sticks beside the
@@ -1007,8 +1013,9 @@ class ScrollTracker {
   // The incoming frame's rows the coarse look compares, spread over it.
   std::vector<int> anchors_;
   // Copies of the topmost and the bottommost placed frames, for what is
-  // pinned; the first screen's most common colour.
-  FrameCopy topCopy_, bottomCopy_;
+  // pinned, and of the last one placed above the bottommost (cutTo); the
+  // first screen's most common colour.
+  FrameCopy topCopy_, bottomCopy_, lastCopy_;
   uint32_t pageColour_ = 0;
   unsigned pageCell_ = 0;  // its cell value
   int learnedSteps_ = 0;
