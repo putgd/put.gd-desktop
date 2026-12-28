@@ -8097,6 +8097,47 @@ void testEditorWindows() {
   testEditorLineNumbers(kEditor125, "auto-scroll", {0, 90, 495, 900, 1305, 1710, 1733});
 }
 
+// #3844: every step fits the article even when the fixed panel beside it
+// shows a different moment in each frame.
+void testLivePanelWarning() {
+  constexpr int W = 960, H = 560, step = 64, count = 18;
+  const Buf page = makePage(W, H + (count - 1) * step);
+  enum Scene { Article, Fixed, Blink, Video, Chat, TallChat, InsideBar };
+  for (Scene scene : {Article, Fixed, Blink, Video, Chat, TallChat, InsideBar}) {
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    if (scene == InsideBar) tracker.setExcluded({680, H - 32, 200, 32});
+    bool followed = true;
+    for (int k = 0; k < count; ++k) {
+      Buf f = cropFrame(page, k * step, H);
+      if (scene != Article) {
+        fillBox(f, 640, 0, W, H, 0x10151e);
+        for (int j = 0; j < (scene == TallChat ? 16 : 12); ++j) {
+          const int y = (scene == TallChat ? 56 : 24) + j * 28;
+          const int n = j + (scene >= Chat ? k / 2 : 0);
+          fillBox(f, 672, y, 696, y + 16, 0xac65fe);
+          drawLetters(f, 704, y, std::to_string(2654435761u * unsigned(n + 1)), 0xeeeeee, 12, 16);
+        }
+        if (scene == InsideBar) fillBox(f, 680, H - 32, 880, H, k % 2 ? 0xffffff : 0);
+        if (scene == Blink && k % 2) fillBox(f, 664, 24, 666, 40, 0xffffff);
+        if (scene == Video)
+          for (int x = 656; x < 760; x += 4)
+            for (int y = 24; y < 320; y += 24) {
+              const int wave = y + (x + k * 5) % 13;
+              fillBox(f, x, wave, x + 4, wave + 8, uint32_t(x * 73 + y * 37 + k * 97) * 2654435761u);
+            }
+      }
+      const auto result = tracker.addFrame(f.view(), {}, k * 200);
+      followed &= result.status == TrackStatus::Placed && result.position == k * step;
+    }
+    const auto t = tracker.finish();
+    check("live panel: article positions stay exact", followed && t.bottom == page.h && !t.orderUnsure);
+    if (scene == Video) check("moving panel warns", t.mismatched == 1);
+    else if (scene >= Chat) check("updating chat warns", t.mismatched == 1);
+    else check("article, fixed panel and blinking caret stay quiet", !t.mismatched);
+  }
+}
+
 // #3658 Part 1: a sticky slideshow beside scrolling text changes slide width
 // into margins already saved as plain white. observeDynamic must not mark
 // those rows dynamic and paint the later slide halfway down the page.
@@ -8277,6 +8318,7 @@ void testInPageVideoNotBrokenBySideColumnGuard() {
     followed &= r.status == TrackStatus::Placed && r.position == pos;
   }
   const TrackTotals t = tracker.finish();
+  check("in-page side video: no warning", !t.mismatched);
   check("in-page side video: followed every frame", followed && t.top == 0 && t.bottom == pageH);
   if (t.bottom - t.top != pageH) return;
   const auto image = canvas.image(t.top, t.bottom);
@@ -8809,6 +8851,7 @@ void testStickySideColumnThinBorders() {
 }
 
 void testSidebars() {
+  testLivePanelWarning();
   testStickySideColumnThinBorders();
   testSideSlideshowDoesNotOverwriteSavedRows();
   testStickyAdvertDoesNotSmearStripes();

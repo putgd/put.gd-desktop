@@ -176,6 +176,7 @@ constexpr int kEdgeLineCells = 16;
 // moved by its own distance, a box, a side bar) without the page around it
 // failing the acceptance.
 constexpr int kTileRows = 32;
+constexpr int kLivePanelUpdates = 4;  // Repeated changes, not a single redraw (#3844).
 
 uint32_t px(const uint8_t* p) {
   uint32_t v;
@@ -5322,6 +5323,35 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
     }
     return totalRows > 0 && 2 * dynRows >= totalRows;
   };
+  // A chat may update only between some steps. Count changes by column,
+  // excluding video that belongs to the scrolling page and our own bar.
+  for (int c = 0; !viewMoved_ && c < C; ++c) {
+    if (liveSteps_[size_t(c)] >= kLivePanelUpdates) continue;
+    int independent = 0, scrolling = 0;
+    for (int r = 0; r < blockRowCount_; ++r) {
+      const size_t i = size_t(r) * C + c;
+      if (excl_[i] || exclRef_[i] || ghost_[i]) continue;
+      scrolling += move[i];
+      if (astray[i] && !blockOnDynPage(i) && (!confirmedPage[i] || fixedOverlay[i]))
+        independent += astray[i];
+    }
+    if (independent < 6 || independent <= scrolling) continue;
+    // A second text pane scrolling at its own pace disagrees with both
+    // positions too. Look for a stationary header or foot, unless changes
+    // are dense enough to cover a full-height animation.
+    const int edge = std::max(1, H / 12);
+    const auto fixed = [&](int first) {
+      int visible = 0;
+      for (int y = first; y < first + edge; ++y) {
+        const size_t i = size_t(std::min(y / R, blockRowCount_ - 1)) * C + c;
+        if (excl_[i] || exclRef_[i]) continue;
+        if (absDiff(cur.cellRow(y)[c], ref.cellRow(y)[c]) > tol) return false;
+        ++visible;
+      }
+      return visible > 0;
+    };
+    if (independent >= H / 4 || fixed(0) || fixed(H - edge)) ++liveSteps_[size_t(c)];
+  }
   std::vector<uint8_t> weak(stay.size(), 0);
   for (size_t i = 0; i < stay.size(); ++i) {
     if (excl_[i] || ghost_[i]) {  // the excluded rectangle and a loose part learn nothing
@@ -8718,6 +8748,7 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
                         int(std::lround(opts_.cellTolerance * std::sqrt(double(B) / double(std::max(1, n))))));
     const size_t blocks = size_t(blockRowCount_) * cells_;
     stayed_.assign(blocks, 0);
+    liveSteps_.assign(size_t(cells_), 0);
     wandering_.assign(blocks, 0);
     everWandering_.assign(blocks, 0);
     wanderingMinPos_.assign(blocks, 0);
@@ -12815,6 +12846,26 @@ TrackTotals ScrollTracker::finish(const FrameView* screen) {
             canvas_.writeSpan(p, e.xFrom, e.xTo, &bottomCopy_.px[(size_t(yb) * width_ + size_t(e.xFrom)) * 4]);
           }
         }
+      }
+    }
+  }
+  // A good match on the article says nothing about a live panel beside it
+  // (#3844). Ignore isolated changes, narrow marks such as scrollbars, and
+  // panes restored entirely from a single snapshot. Even one column left
+  // out of that pass can streak down the image between its neighbours.
+  if (!totals_.mismatched && bottom_ - top_ >= height_ + height_ / 2) {
+    int adjacent = 0;
+    bool unrestored = false;
+    for (int c = 0; c < C; ++c) {
+      if (liveSteps_[size_t(c)] < kLivePanelUpdates) {
+        adjacent = 0;
+        unrestored = false;
+        continue;
+      }
+      unrestored |= !staticCols[size_t(c)];
+      if (++adjacent >= 4 && unrestored) {
+        ++totals_.mismatched;
+        break;
       }
     }
   }
