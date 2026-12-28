@@ -46,13 +46,17 @@ void joinUrls(Recognition& job);
 // ("Hello👋").
 void placeEmoji(Recognition& job,const QList<EmojiHit>& hits);
 void applyCopyFilter(Recognition& job,const GreyView& source,const CopyFilter& filter);
+enum class CopyOrder { PanelsAndTables, TablesOnly };
 // The same words panel by panel, for the copied text of an engine that read a screen in rows across its
 // columns (#2852). A word belongs to the panel that holds its centre, or to the nearest one, and the columns
 // of a table stay together: two panels with the same rows when one of them is narrow, or when `image` shows
 // lines or shaded rows between their rows, or a shaded or ruled header framing aligned body rows (#3020).
+// A regular grid of short sentences with wide, uniform gaps can also supply row boundaries.
 // When lines or shaded rows part the rows of a table, each row is copied cell by cell so wrapped cells stay
 // whole. Inside a panel or cell the engine's order stays, and a paragraph gap is measured between its own lines.
-Recognition inPanelOrder(const Recognition& job,const QList<QRect>& panels,const GreyView& image);
+// TablesOnly preserves the engine's panel order and only joins wide tables with a row grid.
+Recognition inPanelOrder(const Recognition& job,const QList<QRect>& panels,const GreyView& image,
+                         CopyOrder order=CopyOrder::PanelsAndTables);
 // Kept words joined by spaces, lines by newlines, with a blank line between
 // blocks. lineTops gets the top edge of each line of the text, a blank line
 // taking the top of the line after it, and lineSides the left and right edges

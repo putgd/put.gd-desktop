@@ -324,8 +324,9 @@ void applyCopyFilter(Recognition& job,const GreyView& source,const CopyFilter& f
   if(height<filter.minimumLineHeight)for(auto* word:words)word->kept=false;
  }
 }
-Recognition inPanelOrder(const Recognition& job,const QList<QRect>& panels,const GreyView& image){
+Recognition inPanelOrder(const Recognition& job,const QList<QRect>& panels,const GreyView& image,CopyOrder order){
  if(panels.size()<2)return job;
+ const bool tablesOnly=order==CopyOrder::TablesOnly;
  QList<QList<int>> parts(panels.size());
  for(int i=0;i<job.words.size();++i){
   const QPoint centre=job.words[i].rect.center();int panel=0;qint64 nearest=-1;
@@ -342,15 +343,16 @@ Recognition inPanelOrder(const Recognition& job,const QList<QRect>& panels,const
  // picture can tell (#3020): horizontal lines or shaded rows between the rows (including multi-line cells, which are
  // then ordered row by row, cell by cell so a cell's lines stay together), or a shaded or booktabs-ruled header
  // framing aligned body rows across an unbroken gap.
- struct Row { int top=0,bottom=0,words=0; };
+ struct Row { int top=0,bottom=0,words=0,first=-1,last=-1; };
  QList<QList<Row>> rows(panels.size());QList<int> typical(panels.size(),0),whole(panels.size());
  QList<int> minLeft(panels.size(),std::numeric_limits<int>::max()),maxRight(panels.size(),0);
  for(int p=0;p<panels.size();++p){
   whole[p]=p;int line=-1;
   for(const int i:std::as_const(parts[p])){
    const auto& w=job.words[i];if(!w.kept)continue;
-   if(w.line!=line)rows[p].append({w.rect.top(),w.rect.bottom(),0});
-   auto& row=rows[p].last();row.top=std::min(row.top,w.rect.top());row.bottom=std::max(row.bottom,w.rect.bottom());++row.words;line=w.line;
+   if(w.line!=line)rows[p].append({w.rect.top(),w.rect.bottom(),0,i,i});
+   auto& row=rows[p].last();row.top=std::min(row.top,w.rect.top());row.bottom=std::max(row.bottom,w.rect.bottom());
+   ++row.words;row.last=i;line=w.line;
    minLeft[p]=std::min(minLeft[p],w.rect.left());maxRight[p]=std::max(maxRight[p],w.rect.right()+1);
   }
   QList<int> counts;for(const auto& row:std::as_const(rows[p]))counts.append(row.words);
@@ -609,16 +611,77 @@ Recognition inPanelOrder(const Recognition& job,const QList<QRect>& panels,const
   const int a=pair.l,b=pair.r;
   if(whole[a]==whole[b]||apart(a,b))continue;
   const bool neighbour=!hasPanelBetween(a,b);
-  if(neighbour){
+  if(neighbour&&(!tablesOnly||std::min(typical[a],typical[b])>2)){
    if(const auto divs=ruledDividers(a,b);!divs.isEmpty()){
     allDividers.append({a,b,divs});
     unite(a,b);
     continue;
    }
   }
-  if(!shareRows(a,b))continue;
+  if(tablesOnly||!shareRows(a,b))continue;
   if(std::min(typical[a],typical[b])<=2||(neighbour&&headerFramed(a,b)))unite(a,b);
  }
+ // Without a printed rule, require a full grid of aligned, individually composed lines (#3020).
+ // Wrapped prose has continuation lines or fills its available width. Padded table cells instead
+ // tend to start and end a sentence inside the line, well short of the next column. The gap must
+ // have one background throughout, so even a thin separator or a shaded card keeps columns apart.
+ const auto plainRowGrid=[&]()->QList<int>{
+  const qsizetype count=rows.first().size();
+  if(!image.valid()||count<6)return {};
+  for(int p=0;p<panels.size();++p)if(whole[p]!=p||rows[p].size()!=count)return {};
+  QList<int> byX(whole);
+  std::sort(byX.begin(),byX.end(),[&](int a,int b){return minLeft[a]<minLeft[b];});
+  struct BandSpan {
+   int top=std::numeric_limits<int>::max(),bottom=0;
+   int commonTop=0,commonBottom=std::numeric_limits<int>::max();
+   int firstCentre=std::numeric_limits<int>::max(),lastCentre=0;
+  };
+  QList<BandSpan> bands(count);
+  for(const int p:std::as_const(byX)){
+   auto cells=rows[p];
+   std::sort(cells.begin(),cells.end(),[](const Row& a,const Row& b){return a.top<b.top;});
+   qsizetype sentences=0;
+   for(qsizetype r=0;r<count;++r){
+    const auto& cell=cells[r];
+    const auto& first=job.words[cell.first].text;
+    const auto& last=job.words[cell.last].text;
+    if(cell.words>=3&&!first.isEmpty()&&first.front().isUpper()&&!last.isEmpty()&&
+       QStringView(u".?!").contains(last.back()))++sentences;
+    auto& band=bands[r];
+    band.top=std::min(band.top,cell.top);band.bottom=std::max(band.bottom,cell.bottom);
+    band.commonTop=std::max(band.commonTop,cell.top);band.commonBottom=std::min(band.commonBottom,cell.bottom);
+    const int centre=(cell.top+cell.bottom)/2;
+    band.firstCentre=std::min(band.firstCentre,centre);band.lastCentre=std::max(band.lastCentre,centre);
+   }
+   if(6*sentences<5*count)return {};
+  }
+  const int pitch=(bands.last().bottom+bands.last().top-bands.first().bottom-bands.first().top)/int(2*(count-1));
+  if(pitch<1)return {};
+  if(std::any_of(bands.cbegin(),bands.cend(),[](const BandSpan& band){return band.commonTop>band.commonBottom;}))return {};
+  QList<int> dividers;
+  for(qsizetype r=1;r<count;++r){
+   const auto& prev=bands[r-1];const auto& next=bands[r];
+   const int step=next.top+next.bottom-prev.top-prev.bottom;
+   // OCR boxes can touch across rows even when their line centres have a clear gap.
+   if(next.firstCentre<=prev.lastCentre||2*std::abs(step-2*pitch)>pitch)return {};
+   dividers.append((prev.lastCentre+next.firstCentre+1)/2);
+  }
+  const int top=std::max(0,bands.first().top),bottom=std::min(image.height-1,bands.last().bottom);
+  for(qsizetype p=1;p<byX.size();++p){
+   const int l=byX[p-1],r=byX[p];
+   const auto [rawFrom,rawTo]=gapSpanGroups({l},{r},top,bottom);
+   const auto [from,to]=trimInset(rawFrom,rawTo,0);
+   if(2*(to-from)<std::max(maxRight[l]-minLeft[l],maxRight[r]-minLeft[r]))return {};
+   const int shade=rowShade(from,to,top,0);
+   if(shade<0)return {};
+   for(int y=top+1;y<=bottom;++y){
+    const int next=rowShade(from,to,y,0);
+    if(next<0||std::abs(next-shade)>2)return {};
+   }
+  }
+  return dividers;
+ }();
+ if(!plainRowGrid.isEmpty())for(int p=1;p<panels.size();++p)unite(0,p);
  const auto sameColumn=[](std::pair<int,int> a,std::pair<int,int> b){
   const int ov=std::min(a.second,b.second)-std::max(a.first,b.first);
   const int narrow=std::min(a.second-a.first,b.second-b.first);
@@ -706,7 +769,10 @@ Recognition inPanelOrder(const Recognition& job,const QList<QRect>& panels,const
   QList<int> ys;
   QList<Column> cols;
   QList<QList<int>> gapDivs;
-  if(hasRuled){
+  if(!plainRowGrid.isEmpty()){
+   cols=groupColumns(comp);
+   ys=plainRowGrid;
+  }else if(hasRuled){
    cols=groupColumns(comp);
    gapDivs.resize(std::max<qsizetype>(0,cols.size()-1));
    for(int c=0;c+1<cols.size();++c){
@@ -724,11 +790,13 @@ Recognition inPanelOrder(const Recognition& job,const QList<QRect>& panels,const
   }
   if(!ys.isEmpty()){
    // Cluster divider y coordinates from adjacent column gaps into one shared row grid.
-   std::sort(ys.begin(),ys.end());
-   QList<int> grid;
-   for(qsizetype i=0;i<ys.size();){
-    qsizetype j=i+1;while(j<ys.size()&&ys[j]-ys[i]<=6)++j;
-    grid.append(ys[(i+j)/2]);i=j;
+   QList<int> grid=plainRowGrid;
+   if(grid.isEmpty()){
+    std::sort(ys.begin(),ys.end());
+    for(qsizetype i=0;i<ys.size();){
+     qsizetype j=i+1;while(j<ys.size()&&ys[j]-ys[i]<=6)++j;
+     grid.append(ys[(i+j)/2]);i=j;
+    }
    }
    // Map each column to the grid dividers found on its adjacent gap(s) so a row-spanning merged cell whose
    // adjacent gap has no rule across its middle stays whole in the band where it begins.
@@ -797,7 +865,7 @@ Recognition inPanelOrder(const Recognition& job,const QList<QRect>& panels,const
    // visual rows across active columns with either inner row gaps comparable to the table's own cross-divider
    // gaps (at least 0.6 of the median gap between consecutive bands and at least a third of line height, so airy
    // wrapped cells whose inner gap is smaller than the padded cross-divider gap stay cell by cell) or narrow
-   // (<= 2 word) entries on every line of a column. Keep engine row order in such bands; copy cell by cell otherwise.
+   // (<= 2 word) entries on every line of a column. Read across these rows; copy cell by cell otherwise.
    QList<int> dividerGaps;
    int prevBandBot=-1;
    for(qsizetype b=0;b<bandCount;++b){
@@ -813,7 +881,11 @@ Recognition inPanelOrder(const Recognition& job,const QList<QRect>& panels,const
    QList<bool> bandRowOrder(bandCount,false);
    for(qsizetype b=0;b<bandCount;++b){
     QList<QList<Row>> active;
-    for(int c=0;c<cols.size();++c)if(!bandColRows[b][c].isEmpty())active.append(visualRows(bandColRows[b][c]));
+    for(auto& column:bandColRows[b]){
+     if(column.isEmpty())continue;
+     column=visualRows(std::move(column));
+     active.append(column);
+    }
     if(active.size()<2)continue;
     const qsizetype k=active.first().size();
     if(k<2)continue;
@@ -849,15 +921,26 @@ Recognition inPanelOrder(const Recognition& job,const QList<QRect>& panels,const
     }
     if(narrowCol||separateRows)bandRowOrder[b]=true;
    }
-   struct Item { int band=0,col=0,index=0; };
+   struct Item { int band=0,row=0,col=0,index=0; };
    QList<Item> items;items.reserve(compWords.size());
    for(const int i:std::as_const(compWords)){
     const int lineId=job.words[i].line;
-    items.append({lineBand.value(lineId),lineSlots.value(lineId).col,i});
+    const int band=lineBand.value(lineId);
+    const auto slot=lineSlots.value(lineId);
+    int row=0;
+    if(tablesOnly&&bandRowOrder[band]){
+     // A column-major engine needs each line's index among the matched rows of its own column.
+     const auto& column=bandColRows.at(band).at(slot.col);
+     const int mid=slot.keptWords>0?(slot.top+slot.bottom)/2:(slot.allTop+slot.allBottom)/2;
+     const auto end=std::lower_bound(column.cbegin(),column.cend(),mid,[](const Row& r,int y){return r.bottom<y;});
+     row=int(end-column.cbegin());
+    }
+    items.append({band,row,slot.col,i});
    }
    std::sort(items.begin(),items.end(),[&](const Item& a,const Item& b){
     if(a.band!=b.band)return a.band<b.band;
-    if(!bandRowOrder[a.band]&&a.col!=b.col)return a.col<b.col;
+    if(a.row!=b.row)return a.row<b.row;
+    if((tablesOnly||!bandRowOrder[a.band])&&a.col!=b.col)return a.col<b.col;
     return a.index<b.index;
    });
    for(const auto& item:std::as_const(items)){
@@ -871,7 +954,7 @@ Recognition inPanelOrder(const Recognition& job,const QList<QRect>& panels,const
    for(const int i:std::as_const(merged))orderedParts[root].append(OrderedEntry{i});
   }
  }
- if(!anyRowBanded&&std::count_if(orderedParts.cbegin(),orderedParts.cend(),[](const QList<OrderedEntry>& part){return !part.isEmpty();})<2)return job;
+ if(!anyRowBanded&&(tablesOnly||std::count_if(orderedParts.cbegin(),orderedParts.cend(),[](const QList<OrderedEntry>& part){return !part.isEmpty();})<2))return job;
  Recognition out;int block=-1;
  for(const auto& part:std::as_const(orderedParts)){
   int before=-1,beforeBand=-1,beforeCol=-1,beforeBandBottom=0,beforeBandMaxH=0;
@@ -889,6 +972,8 @@ Recognition inPanelOrder(const Recognition& job,const QList<QRect>& panels,const
      }else if(entry.rowOrder||entry.col==beforeCol){
       if(5*(line.rect.top()-out.lines.last().rect.bottom()-1)>6*std::max(line.rect.height(),out.lines.last().rect.height()))++block;
      }
+    }else if(tablesOnly){
+     if(line.block!=job.lines.value(job.words[before].line).block)++block;
     }else if(5*(line.rect.top()-out.lines.last().rect.bottom()-1)>6*std::max(line.rect.height(),out.lines.last().rect.height()))++block;
     line.block=block;out.lines.append(line);
    }else if(before!=i-1)word.attach=false;  // the word it joined went to another panel
