@@ -238,8 +238,8 @@ struct TrackerHint {
   bool known = false;
   int offset = 0;
   int uncertainty = 0;
-  // Whole notches still unaccounted for from the last wheel send. Only
-  // exact whole-notch snaps can use this separately from the timing hint.
+  // Whole notches still unaccounted for from the last wheel send. A
+  // single notch can be cut short at the end of a uniquely matched page.
   int notchPixels = 0;
   int sentNotches = 0;
   // The driver turns the wheel, also where it doesn't know how far the page goes.

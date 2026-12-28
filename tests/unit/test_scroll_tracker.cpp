@@ -3121,6 +3121,36 @@ void testStepAfterTheWheel() {
     }
 }
 
+// #3121: the last half-view step lands at the upper limit of the wheel hint.
+// Only the numbers change. The same stripes continue across the whole page.
+void testStripedHalfView() {
+  const Buf wide = rulerRows(2000);
+  Buf narrow{560, wide.h, {}};
+  for (int y = 0; y < wide.h; ++y) {
+    const auto* row = wide.px.data() + y * wide.w * 4;
+    narrow.px.insert(narrow.px.end(), row, row + narrow.w * 4);
+  }
+  for (bool gutter : {false, true}) {
+    // A separately coloured strip repeats at the step too, but breaks the stripes.
+    if (gutter)
+      for (int y = 0; y < narrow.h; ++y)
+        for (int x = 0; x < 208; ++x) narrow.px[4 * (y * narrow.w + x)] /= 2;
+    MemoryCanvas canvas(narrow.w);
+    ScrollTracker tracker(canvas);
+    tracker.addFrame(cropFrame(narrow, 800, 800).view());
+    const auto last = cropFrame(narrow, 1200, 800);
+    const auto result = tracker.addFrame(last.view(), {true, 293, 107});
+    if (gutter) {
+      check("a narrow pane stays put", result.position == 0);
+      continue;
+    }
+    check("last half view placed", result.status == TrackStatus::Placed && result.offset == 400);
+    check("page stays at the end", tracker.addFrame(last.view(), {true, 293, 107}).status == TrackStatus::NoMovement);
+    const auto totals = tracker.finish();
+    check("last half view keeps every row", canvas.image(totals.top, totals.bottom) == cropFrame(narrow, 800, 1200).px);
+  }
+}
+
 // #3063: the page moved exactly as far as the wheel asked, but the frame was
 // taken as still. The search listed only a step a row beside the exact one, or
 // a wrong step that agrees with the tiles that moved was picked over it.
@@ -6897,6 +6927,28 @@ Buf makeNumberedRows(const RowLayout& l, int w, int rows) {
   return page;
 }
 
+// #3121, also seen during #3612: the last turn stops four rows from
+// the previous view. The frame arrives before the timing hint catches up.
+void testShortLastNotch() {
+  const Buf page = makeNumberedRows(kLabRows, 1000, 100);
+  const Buf last = cropFrame(page, 3280, 720);
+  for (int notch : {0, 120, 208}) {
+    MemoryCanvas canvas(page.w);
+    ScrollTracker tracker(canvas);
+    tracker.addFrame(cropFrame(page, 3120, 720).view());
+    const TrackerHint hint{true, 12, 8, notch, 1, true};
+    const auto step = tracker.addFrame(last.view(), hint);
+    if (notch != 208) {
+      check("no allowance without a large enough measured turn", step.position == 0);
+      continue;
+    }
+    check("last four rows placed", step.status == TrackStatus::Placed && step.offset == 160);
+    check("a second turn at the end stays still", tracker.addFrame(last.view(), hint).status == TrackStatus::NoMovement);
+    const auto totals = tracker.finish();
+    check("page ends at row 99", canvas.image(totals.top, totals.bottom) == cropFrame(page, 3120, 880).px);
+  }
+}
+
 // #2829: the scrollbar dragged far down a page of rows that look alike. The
 // new screen has nothing in common with the last one, so every place the pair
 // offers is a look-alike: it was joined 52 rows on (the page had moved by
@@ -9753,6 +9805,8 @@ void testSnapping() {
   testLateStep();
   testStepAfterTheWheel();
   testExactStepAmongLookAlikes();
+  testStripedHalfView();
+  testShortLastNotch();
   testPaneMargins();
   testPanelOverlap();
   testPaneGutters();
