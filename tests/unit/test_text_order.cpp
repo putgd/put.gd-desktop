@@ -7,6 +7,7 @@
 #include "ocr/CodeReader.h"
 #include "ocr/OrtLoader.h"
 #include "ocr/PaddleEngine.h"
+#include "ocr/PlainLetters.h"
 #include "ocr/RecognitionBackend.h"
 #include "ocr/Words.h"
 #include <QFontMetrics>
@@ -797,6 +798,25 @@ private slots:
    QCOMPARE(now.candidates.size(),engine.size());for(int i=0;i<engine.size();++i)QCOMPARE(now.candidates[i].text,engine[i]);
    QCOMPARE(run(QStringLiteral("tesseract")).words.last().text,engine.last());
   }
+ }
+ // #4095: a full screen has thousands of copies of a letter. Equal ones are compared once, so more of them are more proof
+ // but no more work.
+ void equalCopiesOfALetterAreComparedOnce() {
+  const QFontMetrics metrics(font());const int height=metrics.height();
+  const auto comparisons=[&](int copies){
+   QImage page(200,20+(copies+1)*height,QImage::Format_Grayscale8);page.fill(255);QList<Word> words;
+   QPainter painter(&page);painter.setFont(font());painter.setPen(Qt::black);
+   for(int l=0;l<=copies;++l){
+    const int y=10+l*height;int x=20;Word word;word.text=l<copies?QStringLiteral("local"):QStringLiteral("íocaí");word.line=l;
+    for(const QChar c:QStringLiteral("local")){const int advance=metrics.horizontalAdvance(c)+4;painter.drawText(x,y+metrics.ascent(),QString(c));word.symbols.append({QRect(x,y,advance-4,height),95,1});x+=advance;}
+    word.rect=QRect(20,y,x-24,height);words.append(word);
+   }
+   painter.end();
+   int compared=0;const int changed=restorePlainLetters(words,{page.constBits(),page.width(),page.height(),int(page.bytesPerLine())},{},&compared);
+   return changed==2&&words.last().text==QLatin1String("local")?compared:-1;
+  };
+  const int few=comparisons(3);
+  QVERIFY(few>0);QCOMPARE(comparisons(60),few);
  }
  // #3812: a real accent stays in dim, coloured and selected text too, where its dots are the palest pixels of the word. Every
  // page has the bare letter often enough to be proof, in the same colours, and signs in the strong colour around the word:

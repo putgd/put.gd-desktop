@@ -178,7 +178,8 @@ bool same(const Glyph& a,const Glyph& b,int most) {
 }
 }
 
-int restorePlainLetters(QList<Word>& words,const GreyView& image,const std::function<bool()>& stopped) {
+int restorePlainLetters(QList<Word>& words,const GreyView& image,const std::function<bool()>& stopped,int* comparisons) {
+ if(comparisons)*comparisons=0;
  // The Turkish "ı" stays as well: it has no accent to tell it by, and the model reads most of them as "1", which would be proof.
  const auto candidate=[](const Word& word,int i){const QChar c=word.text[i];return c.unicode()>0x7f&&c!=QChar(0x0131)&&!c.isSurrogate()&&!eastAsian(c)&&!writtenSign(word.text,i)&&!otherScript(word.text,c);};
  bool any=false;
@@ -194,8 +195,18 @@ int restorePlainLetters(QList<Word>& words,const GreyView& image,const std::func
  for(auto& line:bottoms)std::nth_element(line.begin(),line.begin()+qsizetype(line.size()/2),line.end());
  // How often the page has each character, also where it touches the next one and couldn't be cut out.
  QHash<QChar,int> written;for(const auto& word:std::as_const(words))if(word.kept)for(const QChar c:word.text)++written[c];
- QHash<std::pair<int,int>,std::vector<const Glyph*>> sizes;
+ // A screen draws most copies of a character equal to the last pixel, so each drawing is compared once, not every copy.
+ struct Drawing {const Glyph* glyph=nullptr;int copies=0;QHash<QChar,int> read;};
+ QHash<std::pair<int,int>,std::vector<const Glyph*>> sizes;QHash<std::pair<int,int>,std::vector<Drawing>> drawings;
  for(auto& glyph:glyphs){const auto& line=bottoms[glyph.line];glyph.bottom-=line[line.size()/2];sizes[{glyph.width,glyph.height}].push_back(&glyph);}
+ for(auto it=sizes.begin();it!=sizes.end();++it){
+  auto& list=drawings[it.key()];
+  std::sort(it->begin(),it->end(),[](const Glyph* a,const Glyph* b){return a->bottom!=b->bottom?a->bottom<b->bottom:a->ink<b->ink;});
+  for(const auto* glyph:*it){
+   if(list.empty()||list.back().glyph->bottom!=glyph->bottom||list.back().glyph->ink!=glyph->ink)list.push_back({glyph,0,{}});
+   ++list.back().copies;++list.back().read[glyph->text];
+  }
+ }
  struct Change {int word,symbol;QChar text;};
  std::vector<Change> changes;
  for(const auto& glyph:glyphs){
@@ -203,10 +214,14 @@ int restorePlainLetters(QList<Word>& words,const GreyView& image,const std::func
   if(stopped&&stopped())break;
   const bool letter=glyph.text.script()==QChar::Script_Latin;
   if(letter&&!glyph.whole)continue;
-  QHash<QChar,int> alike;int all=1;  // the character itself is one reading of its shape
+  QHash<QChar,int> alike;int all=0;  // the character itself is one reading of its shape
   for(int width=glyph.width-1;width<=glyph.width+1;++width)for(int height=glyph.height-1;height<=glyph.height+1;++height){
-   const auto near=sizes.constFind({width,height});
-   if(near!=sizes.cend())for(const auto* other:*near)if(other!=&glyph&&same(glyph,*other,letter?letterDifference:signDifference)){++alike[other->text];++all;}
+   const auto near=drawings.constFind({width,height});
+   if(near!=drawings.cend())for(const auto& other:*near){
+    if(comparisons)++*comparisons;
+    if(!same(glyph,*other.glyph,letter?letterDifference:signDifference))continue;
+    all+=other.copies;for(auto read=other.read.cbegin();read!=other.read.cend();++read)alike[read.key()]+=read.value();
+   }
   }
   QChar best;int most=0;
   for(auto it=alike.cbegin();it!=alike.cend();++it)if(plain(it.key())&&(it.value()>most||(it.value()==most&&it.key()<best))){best=it.key();most=it.value();}
