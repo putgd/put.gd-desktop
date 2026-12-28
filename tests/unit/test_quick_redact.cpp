@@ -74,6 +74,12 @@ private slots:
    for(const auto& match:matches)for(int w:match.words)covered.insert(w);
    QVERIFY(!covered.contains(4));QVERIFY(!covered.contains(7));QVERIFY(covered.contains(5));QVERIFY(covered.contains(8));
    if(categories==all){QVERIFY(covered.contains(6));QVERIFY(covered.contains(9));}
+   // A phone label inside an order cell takes precedence over the column heading.
+   for(const auto& label:QStringList{"Call","Tel","Phone","Mobile","Fax"}){
+    auto labelled=table;labelled.insert(4,placed(label,0,40,1));
+    bool kept=false;for(const auto& match:quickRedact::find(labelled,categories))if(match.category=="phone"&&match.words.contains(5))kept=true;
+    QVERIFY2(kept,qPrintable(label));
+   }
    // A phone label intervening in the order column revokes the heading's context.
    table.insert(4,placed("Phone",20,20,1));
    const auto revoked=quickRedact::find(table,categories);bool phone=false;

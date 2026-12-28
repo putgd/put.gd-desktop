@@ -7021,7 +7021,7 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
      {
       static const QRegularExpression shortNumber(QStringLiteral("^\\d{7,9}$"));
       static const QRegularExpression order(QStringLiteral("(?:^|\\b)(?:order|invoice)(?:\\s+number)?\\s*[:#]?\\s*$"),QRegularExpression::CaseInsensitiveOption);
-      static const QRegularExpression phoneLabel(QStringLiteral("\\b(?:phone|tel|telephone|mobile|cell|call|fax|contact|whatsapp)\\b"),QRegularExpression::CaseInsensitiveOption);
+      static const QRegularExpression phoneLabel(QStringLiteral("\\b(?:phone|ph|tel|tele|telefon|telefone|telephone|telefono|tlf|mobile|mobil|mob|movil|cell|cel|celular|handy|fax|msisdn|whatsapp|call|contact|kontakt)\\b"),QRegularExpression::CaseInsensitiveOption);
       if(shortNumber.match(number).hasMatch()){
        const auto prefix=joined.text.left(start);
        // The same OCR word may hold a complete label and its number.
@@ -7030,7 +7030,7 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
        const auto& value=candidates.at(first);
        // Table evidence is geometric, never a heading elsewhere on the page. Require a
        // separate heading on the same row and follow only aligned, bare-number cells.
-       if(!orderContext&&words.size()==1&&shortNumber.match(normalized(value.text)).hasMatch()){
+       if(!orderContext&&!phoneLabel.match(prefix).hasMatch()&&words.size()==1&&shortNumber.match(normalized(value.text)).hasMatch()){
         const int height=qMax(1,value.rect.height());
         for(int h=first-1;h>=qMax(0,first-256);--h){
          const auto& heading=candidates.at(h);
