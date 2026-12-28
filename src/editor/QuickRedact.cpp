@@ -5849,11 +5849,12 @@ QList<RecognizedWord> confirmUnderlinedEmails(QList<RecognizedWord>& raw,const Q
   const auto suffix=ending.match(domain);
   if(!suffix.hasMatch())continue;
   const auto& box=word.rect;
+  if(box.isEmpty())continue;
   // A spelling line that begins and ends at the word also supports a clean
   // address whose raw box was lost. Require other whole addresses at that
   // domain and left edge before using a box the original read did not supply.
   const int margin=qMax(3,box.height()/3);
-  if(std::any_of(lines.cbegin(),lines.cend(),[&](const QRect& line){
+  if(!word.second&&std::any_of(lines.cbegin(),lines.cend(),[&](const QRect& line){
    return line.center().y()>=box.center().y()&&line.top()<=box.bottom()+margin&&
           std::abs(line.left()-box.left())<=margin&&std::abs(line.right()-box.right())<=margin;
   }))columns[domain].append({word,unwrapped(text).section('@',0,0)});
@@ -5892,11 +5893,18 @@ QList<RecognizedWord> confirmUnderlinedEmails(QList<RecognizedWord>& raw,const Q
    names.insert(peer.name);rows.append(y);
    if(names.size()>=3)break;
   }
-  if(names.size()>=3)recovered.append(address.word);
+  if(names.size()<3)continue;
+  const auto duplicate=std::find_if(recovered.begin(),recovered.end(),[&](const RecognizedWord& earlier){
+   return std::abs(earlier.rect.center().y()-box.center().y())<=tolerance&&
+          box.intersected(earlier.rect).width()*2>=std::min(box.width(),earlier.rect.width());
+  });
+  if(duplicate==recovered.end())recovered.append(address.word);
+  else duplicate->rect|=box;
  }
  return recovered;
 }
 QRect columnEmailMark(const RecognizedWord& word,const QRect& bounds) {
+ if(word.rect.isEmpty())return {};
  const int vertical=word.rect.height()/4;
  return word.rect.adjusted(-1,-vertical,1,vertical).intersected(bounds);
 }

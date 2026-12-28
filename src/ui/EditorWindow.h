@@ -38,9 +38,10 @@ class EditorTextRecognition final:public QObject {
 public:
  // How a job runs: TextJob in production, a fake in tests.
  using Runner=std::function<TextResult(QImage image,const textjob::Options&,Error&,TextJob::Cancel)>;
+ using SpellingRunner=std::function<TextJob::SpellingRead(QImage,const textjob::Options&,TextJob::Cancel,int timeoutMs)>;
  explicit EditorTextRecognition(editor::EditDocument&,QObject* parent=nullptr);
  ~EditorTextRecognition() override;
- void setRunner(Runner);
+ void setRunner(Runner,SpellingRunner={});
  void setLanguages(QStringList languages) {languages_=std::move(languages);}
  // Recognition engine selection (#2364): "tesseract" or "paddle" (default) + optional modelDirectory.
  void setEngine(QString engine,QString modelDirectory={}) {engine_=engine.isEmpty()?QStringLiteral("paddle"):std::move(engine);modelDirectory_=std::move(modelDirectory);}
@@ -107,7 +108,7 @@ private:
  void fail(const Error&);
  editor::EditDocument& doc_;
  Runner runner_;
- bool customRunner_=false;
+ SpellingRunner spellingRunner_;
  QStringList languages_;
  QString engine_=QStringLiteral("paddle"),modelDirectory_,localeOverride_;
  bool allCores_=false;

@@ -33,6 +33,9 @@ void giveLines(QList<editor::RecognizedWord>& words,const QString& text){
 }
 EditorTextRecognition::EditorTextRecognition(editor::EditDocument& doc,QObject* parent):QObject(parent),doc_(doc),signature_(editor::TextLayer::inputSignature(doc)) {
  runner_=[](QImage image,const textjob::Options& options,Error& error,TextJob::Cancel cancel){return TextJob().recognize(std::move(image),options,error,std::move(cancel));};
+ spellingRunner_=[](QImage image,const textjob::Options& options,TextJob::Cancel cancel,int timeoutMs){
+  return TextJob({},timeoutMs).readWithoutSpellingLines(std::move(image),options,std::move(cancel));
+ };
 }
 EditorTextRecognition::~EditorTextRecognition() {
  // The helper is the worker's child: cancel it and wait until it is reaped.
@@ -56,7 +59,7 @@ QString EditorTextRecognition::shown(const QString& content) {
  }
  return out;
 }
-void EditorTextRecognition::setRunner(Runner runner) {runner_=std::move(runner);customRunner_=true;}
+void EditorTextRecognition::setRunner(Runner runner,SpellingRunner spellingRunner) {runner_=std::move(runner);spellingRunner_=std::move(spellingRunner);}
 QImage EditorTextRecognition::input(const QImage& base,const QRect& crop,const QList<QRect>& redactions) {
  auto part=base.copy(crop);
  if(!redactions.isEmpty()){
@@ -122,18 +125,18 @@ void EditorTextRecognition::run() {
  // #1941: each decoded code's secret kind (quickRedact::codeSecret), worked out here on the worker, by index.
  auto kinds=std::make_shared<QStringList>();
  const auto revision=revision_;const auto runner=runner_;const auto cancel=cancel_;
- const bool checkSpellingLines=!customRunner_&&options.engine==QLatin1String("tesseract");
+ const auto spellingRunner=options.engine==QLatin1String("tesseract")?spellingRunner_:SpellingRunner{};
  // The worker starts and reaps the helper, so it outlives it.
- auto* thread=QThread::create([base,crop,redactions,options,runner,cancel,result,error,kinds,candidates,spellingEmails,checkSpellingLines]{
+ auto* thread=QThread::create([base,crop,redactions,options,runner,cancel,result,error,kinds,candidates,spellingEmails,spellingRunner]{
   QElapsedTimer clock;clock.start();
   auto pixels=input(base,crop,redactions);
   if(cancel->load()){*error=textjob::failure("cancelled");return;}
-  *result=runner(checkSpellingLines?pixels:std::move(pixels),options,*error,cancel);
+  *result=runner(spellingRunner?pixels:std::move(pixels),options,*error,cancel);
   *candidates=words(result->candidates,{});
-  const auto retryMs=qMin(qint64(4000),textjob::maximumDeadlineMs-clock.elapsed());
-  if(checkSpellingLines&&!*error&&!result->truncated&&!cancel->load()&&retryMs>=100&&
+  const auto retryMs=qMin(qint64(12000),textjob::maximumDeadlineMs-clock.elapsed()-1000);
+  if(spellingRunner&&!*error&&!result->truncated&&!cancel->load()&&retryMs>=100&&
      std::any_of(candidates->cbegin(),candidates->cend(),[](const auto& word){return word.text.contains('@');})){
-   const auto reread=TextJob({},int(retryMs)).readWithoutSpellingLines(std::move(pixels),options,cancel);
+   const auto reread=spellingRunner(std::move(pixels),options,cancel,int(retryMs));
    *spellingEmails=editor::quickRedact::confirmUnderlinedEmails(*candidates,words(reread.candidates,{}),reread.lines);
   }
   for(auto& word:*candidates)word.rect.translate(crop.topLeft());

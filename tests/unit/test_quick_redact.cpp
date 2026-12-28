@@ -2369,6 +2369,17 @@ private slots:
   edited.last()=cleaned.last();edited.last().rect.translate(40,0);
   auto shifted=lines;shifted.last().translate(40,0);
   QVERIFY(quickRedact::confirmUnderlinedEmails(raw,edited,shifted).isEmpty());
+  edited=cleaned;auto duplicate=edited.first();duplicate.rect.adjust(-2,0,2,0);duplicate.second=true;edited.append(duplicate);
+  QCOMPARE(quickRedact::confirmUnderlinedEmails(raw,edited,lines).size(),3);
+  duplicate.second=false;edited.last()=duplicate;
+  QCOMPARE(quickRedact::confirmUnderlinedEmails(raw,edited,lines).size(),3);
+  edited=cleaned;edited.last().rect.translate(0,-30);
+  QVERIFY(quickRedact::confirmUnderlinedEmails(raw,edited,lines).isEmpty());
+ }
+ void aColumnEmailMarkStaysInsideTheImage() {
+  const QRect bounds(10,12,120,40);
+  QCOMPARE(quickRedact::columnEmailMark({"mei@amberpost.fr",QRect(10,13,90,12)},bounds),QRect(10,12,91,16));
+  QVERIFY(quickRedact::columnEmailMark({"mei@amberpost.fr",QRect(30,20,0,12)},bounds).isEmpty());
  }
  // #3002: a short word after a host, with the sentence going on, is no country's ending that lost its dot.
  void aHostBeforeAShortWord() {
