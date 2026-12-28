@@ -11,6 +11,7 @@
 #include <QRegularExpression>
 #include <QJsonObject>
 #include <QTest>
+#include <QSet>
 #include <ctime>
 #include <tuple>
 using namespace putgd::editor;
@@ -60,6 +61,67 @@ Q_DECLARE_METATYPE(putgd::editor::quickRedact::Sources)
 class QuickRedactTest final:public QObject {
  Q_OBJECT
 private slots:
+ void explicitOrderNumbersStayReadable() {
+  for(const auto& categories:QList<QStringList>{{"phone"},all}){
+   for(const auto& text:QStringList{"The order 15395177 arrived this morning.","Order number: 94920828","0rder number: 94920828","The deposit for order 59303415 went on the card","Invoice 1234567","invoice number : 823456789","Order # 94920828"})
+    QCOMPARE(found(words(text),categories),QStringList{});
+   for(const auto& text:QStringList{"1234567","23456789","345678901","Call 23456789","Tel 23456789","Phone 23456789","Mobile 23456789","Fax 23456789","Order +1 202-555-0143","Order (202) 555-0143","Order 555-0143","Order phone 23456789"})
+    QVERIFY2(!found(words(text),categories).isEmpty(),qPrintable(text));
+   const auto placed=[](QString text,int x,int y,int line){return RecognizedWord{text,QRect(x,y,int(text.size())*8,20),95,line};};
+   QList<RecognizedWord> table{placed("Order",20,0,0),placed("number",68,0,0),placed("Phone",280,0,0),placed("Card",500,0,0),placed("15395177",20,40,1),placed("23456789",280,40,1),placed("4111 1111 1111 1111",500,40,1),placed("94920828",20,80,2),placed("345678901",280,80,2),placed("5555 5555 5555 4444",500,80,2)};
+   const auto matches=quickRedact::find(table,categories);
+   QSet<int> covered;
+   for(const auto& match:matches)for(int w:match.words)covered.insert(w);
+   QVERIFY(!covered.contains(4));QVERIFY(!covered.contains(7));QVERIFY(covered.contains(5));QVERIFY(covered.contains(8));
+   if(categories==all){QVERIFY(covered.contains(6));QVERIFY(covered.contains(9));}
+   auto preceded=words("Phone 23456789 | Order 15395177");
+   QCOMPARE(found(preceded,categories),QStringList{"phone: 23456789"});
+   // A table's order column may be its last column.
+   auto lastColumn=table;
+   for(auto& word:lastColumn)if(word.rect.x()<200)word.rect.translate(800,0);
+   std::stable_sort(lastColumn.begin(),lastColumn.end(),[](const auto& a,const auto& b){return a.line!=b.line?a.line<b.line:a.rect.left()<b.rect.left();});
+   const auto lastMatches=found(lastColumn,categories).join(' ');
+   QVERIFY(!lastMatches.contains("15395177"));QVERIFY(!lastMatches.contains("94920828"));
+   // A phone label inside an order cell takes precedence over the column heading.
+   for(const auto& label:QStringList{"Call","Tel","Phone","Mobile","Fax"}){
+    auto labelled=table;labelled.insert(4,placed(label,0,40,1));
+    bool kept=false;for(const auto& match:quickRedact::find(labelled,categories))if(match.category=="phone"&&match.words.contains(5))kept=true;
+    QVERIFY2(kept,qPrintable(label));
+   }
+   // Logical row order revokes the header even when OCR boxes overlap vertically.
+   for(int x:{20,35})for(int y:{20,25}){
+    auto revoked=table;
+    for(auto& word:revoked)if(word.line>0)++word.line;
+    revoked.insert(4,placed("Contact Phone",x,y,1));
+    QVERIFY(found(revoked,categories).join(' ').contains("15395177"));
+   }
+   // Ten or more rows retain their own order heading through a contiguous column.
+   auto longTable=QList<RecognizedWord>{placed("Order #",20,0,0),placed("Phone",280,0,0)};
+   for(int row=1;row<=12;++row){longTable.append(placed("15395177",20,row*40,row));longTable.append(placed("23456789",280,row*40,row));}
+   QVERIFY(!found(longTable,categories).join(' ').contains("15395177"));
+   for(const auto& text:QStringList{"Check your order | 23456789","Order details are confirmed | 23456789","Order Phone ~~~~ Status | 23456789","Order Contact ~~~~ Status | 23456789","Phone Order ~~~~ Status | 23456789","Order: ~~~~ 15395177 | 23456789","Order 2025550143"})
+    QVERIFY2(!found(words(text),categories).isEmpty(),qPrintable(text));
+   // A label in an earlier column cannot lend its meaning across a column gap.
+   const auto across=QList<RecognizedWord>{placed("Order",20,0,0),placed(":",280,0,0),placed("23456789",296,0,0)};
+   QVERIFY(!found(across,categories).isEmpty());
+   const auto merged=QList<RecognizedWord>{placed("Alice",20,0,0),placed("Order:15395177",280,0,0)};
+   QVERIFY(found(merged,categories).isEmpty());
+   // A contact/footer form row overrides a right-hand Order heading, even across a cell gap.
+   for(const auto& label:QStringList{"Phone:","Contact Phone:",QString::fromUtf8("Téléphone:"),QString::fromUtf8("Móvil:")}){
+    const auto form=QList<RecognizedWord>{placed("Details",20,0,0),placed("Order",300,0,0),placed(label,20,40,1),placed("23456789",300,40,1)};
+    QVERIFY2(found(form,categories).join(' ').contains("23456789"),qPrintable(label));
+    auto bordered=form;bordered.insert(3,placed("|",200,40,1));
+    QVERIFY2(found(bordered,categories).join(' ').contains("23456789"),qPrintable(label));
+    auto footer=QList<RecognizedWord>{placed("Customer",20,0,0),placed("Status",160,0,0),placed("Order",300,0,0),placed("Alice",20,40,1),placed("Paid",160,40,1),placed("15395177",300,40,1),placed(label,20,80,2),placed("23456789",300,80,2),placed("34567890",300,120,3)};
+    const auto result=found(footer,categories).join(' ');QVERIFY(result.contains("23456789"));QVERIFY(result.contains("34567890"));QVERIFY(!result.contains("15395177"));
+   }
+   const auto device=QList<RecognizedWord>{placed("Device",20,0,0),placed("Status",160,0,0),placed("Order",300,0,0),placed("Phone",20,40,1),placed("Shipped",160,40,1),placed("15395177",300,40,1)};
+   QVERIFY(!found(device,categories).join(' ').contains("15395177"));
+   QVERIFY(found(words("Order: ~~~~ 15395177 | 23456789"),categories).join(' ').contains("23456789"));
+   const auto separateHeadings=QList<RecognizedWord>{placed("Order",20,0,0),placed("Number",280,0,0),placed("23456789",264,40,1)};
+   QVERIFY(!found(separateHeadings,categories).isEmpty());
+  }
+ }
  // #2134: each match names the rule that fired, for a false-alarm report: its kind and form, and for the
  // user's own list only "list.word" or the pattern's number, never the word or pattern.
  void eachMatchNamesItsRule() {
