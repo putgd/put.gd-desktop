@@ -5470,7 +5470,7 @@ void SettingsWindow::activateDestinations(bool forceRefresh){refreshUploadedCoun
  if(!settings_.diagnostics()["capabilities"].toObject()["providers"].toObject().contains("proton-drive"))return;
  const auto key=profileId_->text()+"/"+protonAccountUid_;
  if(!forceRefresh&&requestedFolders_.contains(key))return;
- requestedFolders_.insert(key);beginSetup("inspectAccount");
+ requestedFolders_.insert(key);beginSetup("inspectAccount",{{"passive",true}});
 }
 // All destination editors expose the same feedback shown in the work area.
 // Prefer an active error or progress line over an earlier successful test.
@@ -5598,6 +5598,7 @@ QJsonObject SettingsWindow::typedTestCredentials()const{
 void SettingsWindow::beginSetup(const QString& kind,const QJsonObject& input){
  if(selectedDestinationChanged()||saving_||conflict_||initialProfile_||profile_->currentIndex()<0){status({"save_first",putgd::strings::settings::settings_window::finish_edits_before_connecting(),{}});return;}
  const auto profileId=profileId_->text(),revision=settings_.revision();QJsonObject params{{"profileId",profileId},{"expectedRevision",revision}};if(kind=="storeCredentials"||(kind=="testDestination"&&!input.isEmpty()))params["credentials"]=input;else if(kind=="createFolder"||kind=="storeSharePassword"||kind=="trustHostKey"||kind=="storeEncryptPassphrase"||(kind=="signOut"&&!input.isEmpty()))params["input"]=input;
+ if(kind=="inspectAccount"&&input["passive"].toBool())params["passive"]=true;
  const auto testMessage=providerType_->currentData()=="proton-drive"?putgd::strings::settings::settings_window::checking_proton():providerType_->currentData()==SftpPanel::provider()?putgd::strings::settings::settings_window::connecting_testing_upload():UguuPanel::handles(providerType_->currentData().toString())?putgd::strings::settings::settings_window::checking_uguu():ImgurPanel::handles(providerType_->currentData().toString())?putgd::strings::settings::settings_window::uploading_a_test_image_to():CatboxPanel::handles(providerType_->currentData().toString())?putgd::strings::settings::settings_window::checking_service(catbox::serviceName(providerType_->currentData().toString())):putgd::strings::settings::settings_window::testing_upload_link_cleanup();
  if(kind=="testDestination"){testAccepting_=true;setupFeedback(testMessage);}
  updateSetupButton();

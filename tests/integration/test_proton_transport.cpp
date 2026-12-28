@@ -1,12 +1,19 @@
 #include <QElapsedTimer>
 #include "fixtures/Waits.h"
 #include "storage/proton/ProtonProvider.h"
+#include <QDBusArgument>
 #include <QCryptographicHash>
 #include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusMetaType>
+#include <QDBusObjectPath>
+#include <QDBusVariant>
+#include <QDBusVirtualObject>
 #include <QDir>
 #include <QFile>
 #include <QLockFile>
 #include <QTest>
+#include <QTemporaryDir>
 #include <QUuid>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -21,6 +28,42 @@ class LockedCollection:public QObject {
 public:
  bool isLocked=true;
  bool locked()const{return isLocked;}
+};
+using SearchAttributes=QMap<QString,QString>;
+class UnlockService:public QDBusVirtualObject {
+public:
+ LockedCollection collection;
+ SearchAttributes searched;
+ QString marker;
+ bool dismiss=false,showLockedItem=false;
+ int unlocks=0,prompts=0;
+ QString introspect(const QString&) const override {return {};}
+ bool handleMessage(const QDBusMessage& message,const QDBusConnection& bus) override {
+  const QDBusObjectPath ring("/org/freedesktop/secrets/aliases/default"),prompt("/org/freedesktop/secrets/prompt/test");
+  const QDBusObjectPath item("/org/freedesktop/secrets/collection/test/1");
+  const auto reply=[&](const QVariantList& values){return bus.send(message.createReply(values));};
+  if(message.member()=="ReadAlias")return reply({QVariant::fromValue(ring)});
+  if(message.member()=="SearchItems"){
+   searched=qdbus_cast<SearchAttributes>(message.arguments().value(0));
+   const QList<QDBusObjectPath> locked=showLockedItem?QList<QDBusObjectPath>{item}:QList<QDBusObjectPath>{};
+   return reply({QVariant::fromValue(QList<QDBusObjectPath>{}),QVariant::fromValue(locked)});
+  }
+  if(message.member()=="OpenSession")return reply({QVariant::fromValue(QDBusVariant(QString())),QVariant::fromValue(QDBusObjectPath("/"))});
+  if(message.member()=="Unlock"){
+   ++unlocks;
+   return reply({QVariant::fromValue(QList<QDBusObjectPath>{}),QVariant::fromValue(prompt)});
+  }
+  if(message.member()!="Prompt")return false;
+  ++prompts;
+  if(!dismiss){
+   QFile ready(marker);
+   collection.isLocked=!ready.open(QIODevice::WriteOnly);
+  }
+  auto completed=QDBusMessage::createSignal(prompt.path(),"org.freedesktop.Secret.Prompt","Completed");
+  const QList<QDBusObjectPath> unlocked=collection.isLocked?QList<QDBusObjectPath>{}:QList<QDBusObjectPath>{ring};
+  completed.setArguments({dismiss,QVariant::fromValue(QDBusVariant(QVariant::fromValue(unlocked)))});
+  return reply({})&&bus.send(completed);
+ }
 };
 class ProtonTransportTest:public QObject {
  Q_OBJECT
@@ -154,6 +197,59 @@ private slots:
   QVERIFY(bus.unregisterService("org.freedesktop.secrets"));bus.unregisterObject("/org/freedesktop/secrets/aliases/default");
   r=upload(provider,destination("auth"));
   QCOMPARE(r.error.code,QString("authentication_required"));
+ }
+ void unlockHiddenProtonSession(){
+  qDBusRegisterMetaType<SearchAttributes>();
+  auto bus=QDBusConnection::sessionBus();
+  QTemporaryDir root;
+  QVERIFY(root.isValid());
+  UnlockService service;
+  service.marker=root.filePath("unlocked");
+  QVERIFY(bus.registerVirtualObject("/org/freedesktop/secrets",&service));
+  QVERIFY(bus.registerVirtualObject("/org/freedesktop/secrets/prompt/test",&service));
+  QVERIFY(bus.registerObject("/org/freedesktop/secrets/aliases/default",&service.collection,QDBusConnection::ExportAllProperties));
+  QVERIFY(bus.registerService("org.freedesktop.secrets"));
+  ProtonProvider provider;
+  auto d=destination("locked-session");
+  d.settings["fixtureUnlockMarker"]=service.marker;
+  Error error;
+  QVERIFY(provider.setup("inspectAccount",d,{},error).isEmpty());
+  QCOMPARE(error.code,QString("keychain_unavailable"));
+  QVERIFY(error.details["locked"].toBool());
+
+  QObject context;
+  std::optional<bool> unlocked;
+  const auto tryUnlock=[&]{unlocked.reset();ProtonProvider::unlockSession(&context,d,[&](bool ok){unlocked=ok;});};
+  service.showLockedItem=true;
+  tryUnlock();
+  QTRY_VERIFY(unlocked.has_value());
+  QVERIFY(!*unlocked);
+  QCOMPARE(service.unlocks,0);
+  QCOMPARE(service.searched,(SearchAttributes{{"xdg:schema","com.oven-sh.bun.Secret"},{"service","ch.proton.drive/putgd"},
+                                               {"account",d.credentialReference["reference"].toString()}}));
+
+  service.showLockedItem=false;
+  service.dismiss=true;
+  tryUnlock();
+  QTRY_VERIFY(unlocked.has_value());
+  QVERIFY(!*unlocked);
+  QCOMPARE(service.prompts,1);
+  QVERIFY(!QFile::exists(service.marker));
+
+  service.dismiss=false;
+  tryUnlock();
+  QTRY_VERIFY(unlocked.has_value());
+  QVERIFY(*unlocked);
+  QCOMPARE(service.prompts,2);
+  error={};
+  QCOMPARE(provider.setup("inspectAccount",d,{},error).value("accountRootUid").toString(),QString("synthetic-root"));
+  QVERIFY(!error);
+
+  tryUnlock();
+  QTRY_VERIFY(unlocked.has_value());
+  QVERIFY(!*unlocked);
+  QCOMPARE(service.prompts,2);
+  QVERIFY(bus.unregisterService("org.freedesktop.secrets"));
  }
  void invalidOrUnboundedProgressIsUnknown_data(){
   QTest::addColumn<QString>("fixture");QTest::addColumn<int>("timeoutMs");

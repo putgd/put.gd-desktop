@@ -3,6 +3,7 @@
 import json
 import sys
 import time
+from pathlib import Path
 
 request = json.loads(sys.stdin.buffer.readline())
 settings = request['destination']['settings']
@@ -93,6 +94,10 @@ elif case == 'nested-auth':
     # checkName, stat, reconcile and share report a failure inside an ok reply.
     emit({'ok': True, 'result': {'status': 'inconclusive', 'error': {
         'code': 'authentication_required', 'message': 'Synthetic account is disconnected.', 'details': {}}}})
+elif case == 'locked-session' and Path(settings['fixtureUnlockMarker']).exists():
+    emit({'ok': True, 'result': {'accountRootUid': 'synthetic-root', 'folders': []}})
+elif case == 'locked-session' and not request.get('sessionRetry'):
+    emit({'ok': False, 'error': {'code': 'session_unread', 'message': '', 'details': {}}})
 else:
     emit({'ok': False, 'error': {'code': 'authentication_required',
         'message': 'Synthetic account is disconnected.', 'details': {}}})

@@ -1,4 +1,5 @@
 #pragma once
+#include <QMap>
 #include <QString>
 #include <functional>
 class QObject;
@@ -13,4 +14,6 @@ bool lockedSecretServiceForWrite();
 enum class KeyringUnlock { Unlocked, Dismissed, Skipped };
 // Asynchronously unlocks a locked Secret Service default collection when SearchItems hides entryName (oo7, #3969).
 void unlockDefaultKeyring(QObject* parent, const QString& entryName, std::function<void(KeyringUnlock)> done);
+// The same fallback for a Secret Service client with its own search attributes.
+void unlockDefaultKeyring(QObject* parent, const QMap<QString, QString>& attributes, std::function<void(KeyringUnlock)> done);
 }

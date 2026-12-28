@@ -15,6 +15,7 @@ namespace putgd {
 namespace {
 Error invalid() {return {"invalid_request",putgd::strings::resident::setup_service::invalid_setup_fields_parameter_types(),{}};}
 bool validInput(const QString& kind,const QJsonObject& input) {
+ if(kind=="inspectAccount")return input.isEmpty()||(input.size()==1&&input["passive"].isBool());
  // An SFTP folder path may be up to 4096 bytes (#1871); Proton's folder name keeps its own 255 below.
  if(kind=="createFolder"){
   // SFTP also names the path its test found missing (#1871); Google Drive accepts an optional parentId; Dropbox accepts an optional parentPath; Proton names the folder only.
@@ -143,6 +144,7 @@ void SetupService::start(const QString& kind,const QString& profileId,const QStr
  const auto profiles=settings_.snapshot().profiles;
  if(!shortening&&!profiles.contains(profileId)) {reply({"profile_not_found",putgd::strings::resident::setup_service::save_the_destination_first(),{}},{});return;}
  const auto profile=profiles[profileId];const auto reference=profile["credentials"].toObject();
+ if(kind=="inspectAccount"&&!input.isEmpty()&&profile["provider"]!="proton-drive"){reply(invalid(),{});return;}
  if(kind=="createFolder"&&profile["provider"]!="sftp"&&input["name"].toString().size()>255){reply(invalid(),{});return;}
  if(kind=="signOut"&&profile["provider"]!="google-drive"&&profile["provider"]!="dropbox"&&!input.isEmpty()){reply({"invalid_request",putgd::strings::resident::setup_service::only_google_drive_dropbox_destinations(),{}},{});return;}
  const auto key=activeKey(profileId,kind);
