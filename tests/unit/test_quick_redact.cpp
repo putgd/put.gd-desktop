@@ -2527,6 +2527,15 @@ private slots:
   row("Mail kai@example.org.|it works","kai@example.org. it");
   row("jane@mail.example. com?","jane@mail.example. com?");
   row("[alice@example.co. uk]","[alice@example.co. uk]");
+  row("Mail kai@example.org. No, thanks","kai@example.org. No,");
+  row("Mail kai@example.org. It's fine","kai@example.org.");
+  row("Mail kai@example.org. Yes, please","kai@example.org.");
+  row("alice@example.co.~uk(primary)","alice@example.co. uk(primary)");
+  row("jane@mail.example.~com:urgent","jane@mail.example. com:urgent");
+  row("jane@mail.example.~com,Active","jane@mail.example. com,Active");
+  row("Mail <jane@mail.example. de> for help","<jane@mail.example. de>");
+  row("Write to jane@mail.example. de. Reply","jane@mail.example. de.");
+  row("ada@uni.ac. in now","ada@uni.ac. in");
   row("Alice@Example. Co. Uk","Alice@Example. Co.");
   row("alice@example.co.~Uk now","alice@example.co. Uk");
   row("jane@mail.example.~it now","jane@mail.example. it");

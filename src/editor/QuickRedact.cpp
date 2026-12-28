@@ -908,7 +908,13 @@ bool sentenceStarts(const QList<QString>& words,const QList<RecognizedWord>& can
  const auto& left=words.at(i-1);
  // A dot that emailView() put back is no full stop.
  if(left.indexOf('@')<=0||!left.endsWith('.')||!candidates.at(i-1).text.endsWith('.'))return false;
- const auto bare=[](QString text){while(!text.isEmpty()&&!text.back().isLetterOrNumber())text.chop(1);return text;};
+ // A word up to a mark that ends an address ("com|Active", "uk]").
+ const auto bare=[](QString text){
+  static const QRegularExpression mark(QStringLiteral("[,;:|/()\\[\\]{}<>]"));
+  if(const auto end=text.indexOf(mark);end>=0)text.truncate(end);
+  while(!text.isEmpty()&&!text.back().isLetterOrNumber())text.chop(1);
+  return text;
+ };
  const auto domain=bare(left.mid(left.indexOf('@')+1)),next=bare(words.at(i));
  if(!domain.contains('.')||!detachedEmailDomain(domain)||next.isEmpty())return false;
  if(next.contains('@'))return true;
@@ -920,9 +926,10 @@ bool sentenceStarts(const QList<QString>& words,const QList<RecognizedWord>& can
   text+=words.at(k);if(detachedEmailDomain(bare(text)))return false;
  }
  if(!detachedEmailDomain(next))return true;
- static const QSet<QString> starts{"all","am","app","as","at","be","best","blog","book","buy","by","call","cloud","contact","data","de","do","email","es","for","free","help","here","home","how","il","in","info","is","it","like","link","live","me","meet","my","new","news","next","no","now","office","one","online","open","page","pay","phone","photos","read","report","review","run","save","se","search","show","si","site","so","social","store","support","talk","team","tech","to","today","us","watch","work","you"};
- // ".co.in" and ".co.it" are endings of their own.
- if(!starts.contains(next.toLower())||(next.size()==2&&domain.endsWith(QLatin1String(".co"),Qt::CaseInsensitive))||
+ static const QSet<QString> starts{"am","app","as","at","be","best","blog","book","buy","by","call","cloud","contact","data","de","do","email","es","free","help","here","home","how","il","in","info","is","it","like","link","live","me","meet","my","new","news","next","no","now","office","one","online","open","page","pay","phone","photos","read","report","review","run","save","se","search","show","si","site","so","social","store","support","talk","team","tech","to","today","us","watch","work","you"};
+ // ".co.in" and ".ac.il" are endings of their own, and a mark after the word can close the address ("de>").
+ if(!starts.contains(next.toLower())||words.at(i)!=next||
+    (next.size()==2&&(domain.endsWith(QLatin1String(".co"),Qt::CaseInsensitive)||domain.endsWith(QLatin1String(".ac"),Qt::CaseInsensitive)))||
     !follows(i+1)||words.at(i+1).isEmpty()||!words.at(i+1).front().isLetterOrNumber())return false;
  if(next.front().isUpper()&&next.mid(1)==next.mid(1).toLower()&&domain==domain.toLower())return true;
  return follows(i)&&gap(i)>=gap(i+1);
