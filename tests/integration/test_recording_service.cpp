@@ -7,8 +7,10 @@
 #include "fixtures/FakeRecordingBackend.h"
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QScopeGuard>
 #include "fixtures/Waits.h"
 using namespace putgd;using namespace putgd::test;
 
@@ -194,6 +196,42 @@ private slots:
   PUTGD_TRY_VERIFY(!QDir(h.backend->staging).exists());
   QCOMPARE(h.provider->uploads.load(),0);QCOMPARE(h.source.reads,0);
   QVERIFY(h.rec("capabilities").result["active"].isNull());
+ }
+ void diagnosticClipSurvivesClosingReview_data(){
+  QTest::addColumn<bool>("fromBar");
+  QTest::newRow("cli")<<false;
+  QTest::newRow("bar")<<true;
+ }
+ void diagnosticClipSurvivesClosingReview(){
+  QFETCH(bool,fromBar);
+  Harness h;PUTGD_TRY_VERIFY(h.operations->ready());
+  const auto id=h.prepareReady();QVERIFY(!id.isEmpty());
+  QVERIFY(!h.rec("start",{{"id",id}}).error);
+  QTemporaryDir diagnostics;QVERIFY(diagnostics.isValid());
+  const auto previous=qgetenv("PUTGD_RECORD_KEEP_WORKING");
+  const auto restore=qScopeGuard([&]{
+   if(previous.isNull())qunsetenv("PUTGD_RECORD_KEEP_WORKING");
+   else qputenv("PUTGD_RECORD_KEEP_WORKING",previous);
+  });
+  QVERIFY(qputenv("PUTGD_RECORD_KEEP_WORKING",QFile::encodeName(diagnostics.path())));
+  const QByteArray contents("synthetic finalized recording");
+  QFile working(h.backend->staging+"/working.mkv");
+  QVERIFY(working.open(QIODevice::WriteOnly));
+  QCOMPARE(working.write(contents),qint64(contents.size()));
+  working.close();
+  QFile kept(diagnostics.filePath(id+".mkv"));
+  if(fromBar){
+   h.backend->sink({{"id",id},{"event","stopped"},{"reason","user"},{"durationUs",12000000}});
+   PUTGD_TRY_COMPARE(h.state(id),QString("reviewing"));
+  }else{
+   QCOMPARE(h.rec("stop",{{"id",id}}).result["state"].toString(),QString("reviewing"));
+   QCOMPARE(QFileInfo(kept).size(),qint64(contents.size()));
+  }
+  QVERIFY(!h.rec("cancel",{{"id",id}}).error);
+  PUTGD_TRY_VERIFY(!working.exists());
+  PUTGD_TRY_COMPARE(QFileInfo(kept).size(),qint64(contents.size()));
+  QVERIFY(kept.open(QIODevice::ReadOnly));
+  QCOMPARE(kept.readAll(),contents);
  }
  // #1613: preview reports a cut as not kept and maps output time through the cuts.
  void cancelAndFailureNeverAdmitBytes(){
