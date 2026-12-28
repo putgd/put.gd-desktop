@@ -74,7 +74,7 @@ QString hexView(const QString& original) {
  // #2921: a stray stroke after a full opening group (2001l:db8::42).
  // Only take it out when the remaining groups already look like a compressed address.
  static const QRegularExpression extraStroke(
-  QStringLiteral("^(?:[23][0-9A-Fa-f]{3}|[Ff](?:[CcDd][0-9A-Fa-f]{2}|[Ee]80))(l)(?=:[0-9A-Fa-f]{1,4}::[0-9A-Fa-f]{1,4}[,;.)]?$)"));
+  QStringLiteral("^(?:[23][0-9A-Fa-f]{3}|[Ff](?:[CcDd][0-9A-Fa-f]{2}|[Ee]80))(l)(?=(?::[0-9A-Fa-f]{1,4})?::[0-9A-Fa-f]{1,4}[,;.)]?$)"));
  if(const auto extra=extraStroke.match(word);extra.hasMatch())word.remove(extra.capturedStart(1),1);
  for(const auto c:word)if(c.isLetter()&&!confused.contains(c)&&!QStringLiteral("abcdefABCDEF").contains(c))return word;
  QString out=word;for(auto& c:out)c=confused.value(c,c);
@@ -6986,13 +6986,6 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
     merge({words,spanMap(joined,view,start,length)});
    }
   }
-  if(rule.category=="ip"&&rule.view==2){
-   for(int i=1;i<hex.size();++i){
-    const auto end=ipv6NoteEnd(hex,candidates,i);
-    if(end>0&&validIpv6(hex.at(i-1)+hex.at(i).left(end)))
-     merge({{i-1,i},{{i-1,{{0,plain.at(i-1).size()}}},{i,{{0,end}}}}});
-   }
-  }
   if(rule.category=="card"||rule.category=="ip"){
    QList<QList<int>> foundWords;foundWords.reserve(pending.size());
    for(const auto& item:std::as_const(pending))foundWords.append(item.words);
@@ -7022,7 +7015,7 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
    if(rule.category=="phone"&&words.size()==3){
     const int first=words.first();
     if(first>0&&words.last()==first+2&&plain.at(first-1)==QLatin1String("+l")){
-     static const QRegularExpression national(QStringLiteral("^\\d{3} \\d{3} \\d{4}[,.;)]?$"));
+     static const QRegularExpression national(QStringLiteral("^[2-9]\\d{2} [2-9]\\d{2} \\d{4}[,.;)]?$"));
      const auto& prefix=candidates.at(first-1);const auto& next=candidates.at(first);
      const int gap=next.rect.left()-prefix.rect.right()-1;
      if(sameVisualRow(prefix,next)&&gap*2<=qMax(prefix.rect.height(),next.rect.height())&&
@@ -7085,16 +7078,7 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
     const auto it=item.spans.constFind(w);
     claimed.insert(w,{it!=item.spans.cend()?it.value():QList<Span>{},rule.category=="ip",it!=item.spans.cend()});
    }
-   QList<WordSpan> marks;
-   if(rule.category=="ip"&&rule.view==2){
-    for(const int w:std::as_const(words)){
-     const auto end=ipv6NoteEnd(hex,candidates,w);
-     if(end<=0||hex.at(w).size()!=candidates.at(w).text.size()||!words.contains(w-1))continue;
-     const auto spans=item.spans.value(w);
-     if(spans.size()==1&&spans.first().from==0&&spans.first().to==end)marks.append({w,0,int(end)});
-    }
-   }
-   matches.append({rule.category,words,ruleName(rule),marks});
+   matches.append({rule.category,words,ruleName(rule)});
    if(!joined.isEmpty())soft.append({int(matches.size())-1,joined});
   }
  }
@@ -7102,6 +7086,20 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
   auto& match=matches[index].words;
   for(const int w:words)if(!taken.contains(w)){taken.insert(w);match.append(w);}
   std::sort(match.begin(),match.end());
+ }
+ // A note can hold another secret in the same OCR box. Let ordinary matches
+ // claim it first, then cover only what they left of the address.
+ if(chosen.contains("ip"))for(int i=1;i<hex.size();++i){
+  const auto end=ipv6NoteEnd(hex,candidates,i);
+  if(end<=0||!validIpv6(hex.at(i-1)+hex.at(i).left(end)))continue;
+  Match note{"ip",{},"ip.v6"};
+  if(!taken.contains(i-1))note.words.append(i-1);
+  if(!taken.contains(i)){
+   note.words.append(i);
+   const auto& raw=candidates.at(i).text;
+   if(end<raw.size()&&raw.at(end)==hex.at(i).at(end))note.spans.append({i,0,int(end)});
+  }
+  if(!note.words.isEmpty())matches.append(std::move(note));
  }
  std::sort(matches.begin(),matches.end(),[](const Match& a,const Match& b){return a.words.first()<b.words.first();});
  return matches;
@@ -7126,10 +7124,10 @@ namespace {
 // spacing, no blank run in reach, or any transparency (what shows there
 // depends on the viewer), nothing is clipped. Without the image, the
 // neighbour's box is the limit.
-std::optional<int> reach(const QImage& image,const QRect& box,const QRect& other,int dir,double glyph,int pad){
+std::optional<int> reach(const QImage& image,const QRect& box,const QRect& other,int dir,double glyph,int pad,bool insideWord=false){
  const int edge=dir>0?box.right():box.left(),neighbour=dir>0?other.left():other.right();
  if(image.isNull()){const int gap=qMax(1,box.height()/10);return dir>0?qMax(edge,neighbour-1-gap):qMin(edge,neighbour+1+gap);}
- const int slack=int(std::ceil(glyph));
+ const int slack=insideWord?0:int(std::ceil(glyph));
  // From the matched box's own edge column, which a box can overshoot onto the space.
  // Its far end is clipped to the image; the edge itself is inside it.
  const QRect window=QRect(QPoint(qMin(edge,neighbour+dir*slack),box.top()-pad),QPoint(qMax(edge,neighbour+dir*slack),box.bottom()+pad)).intersected(image.rect());
@@ -7165,6 +7163,11 @@ std::optional<int> reach(const QImage& image,const QRect& box,const QRect& other
  for(int y=first;y<=last;++y){
   const auto* line=reinterpret_cast<const QRgb*>(band.constScanLine(y));
   for(int i=0;i<count;++i){const QRgb c=line[dir>0?i:count-1-i];if(blank[i]&&distance(qRed(c),qGreen(c),qBlue(c))>faint)blank[i]=false;}
+ }
+ // At a cut inside one word, grow only through the ink that touches the cut.
+ if(insideWord){
+  int end=0;while(end+1<count&&!blank[end]&&!blank[end+1])++end;
+  return edge+dir*end;
  }
  const int at=dir*(neighbour-edge);
  int end=-1; // the last blank column of the space
@@ -7437,9 +7440,13 @@ QList<MarkBox> markBoxes(const QList<RecognizedWord>& candidates,const Match& ma
   const auto& box=row.box;const int pad=qMax(1,(row.whole.height()+3)/4);
   const double before=glyph(row.first),after=glyph(row.last);
   int left=row.cutLeft?qMax(candidates.at(row.first).rect.left(),box.left()-int(std::ceil(before*1.25))):box.left()-qMax(pad,int(std::ceil(before*1.5)));
-  // A recovered IPv6 address ends just before the note in the same box.
-  const int rightPad=match.category=="ip"?0:int(std::ceil(after*1.25));
-  int right=row.cutRight?qMin(candidates.at(row.last).rect.right(),box.right()+rightPad):box.right()+qMax(pad,int(std::ceil(after*1.5)));
+  int right=row.cutRight?qMin(candidates.at(row.last).rect.right(),box.right()+int(std::ceil(after*1.25))):box.right()+qMax(pad,int(std::ceil(after*1.5)));
+  if(row.cutRight&&match.category=="ip"){
+   // Finish the last hex glyph before the note in the same OCR box.
+   const int limit=qMin(candidates.at(row.last).rect.right(),box.right()+int(std::ceil(after*0.75)));
+   const int fallback=qMin(limit,box.right()+int(std::ceil(after*0.4)));
+   right=image.isNull()?fallback:reach(image,row.whole,QRect(limit,row.whole.top(),1,row.whole.height()),1,after,pad,true).value_or(fallback);
+  }
   std::optional<QRect> leftNeighbour,rightNeighbour;
   for(qsizetype i=0;i<candidates.size();++i){
    // #1911: only words of the match's own read; the other reading of the line overlaps it.
