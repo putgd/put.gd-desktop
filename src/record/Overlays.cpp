@@ -576,10 +576,10 @@ void ControlBar::askDiscard() {
 void ControlBar::keepRecording() { confirming_ = false; refresh(); updateEscapeWatch(); }
 void ControlBar::refresh() {
     const bool ready = state_ == "ready", recording = state_ == "recording", paused = state_ == "paused";
-    const bool handle = handle_ && !ready;
     // The question belongs to a recording that can still be discarded.
     if (!recording && !paused) confirming_ = false;
-    const bool asking = confirming_ && !handle;
+    const bool asking = confirming_;
+    const bool handle = handle_ && !ready && !asking;
     const auto& tokens = Theme::current();
     setPalette(Ui::palette());
     record_->setIcon(Ui::icon("record-dot", tokens.live));

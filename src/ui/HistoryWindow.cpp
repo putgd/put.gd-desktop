@@ -17,6 +17,7 @@
 #include "core/ByteSize.h"
 #include "putgd/strings/core.h"
 #include "putgd/strings/history.h"
+#include "putgd/strings/record.h"
 #include <QDrag>
 #include <QAccessibleWidget>
 #include <QCursor>
@@ -120,6 +121,7 @@ QString uploadTally(const QString& state,int count){
 QString filterValue(const QObject* window,const QString& key){const auto* edit=window->findChild<QLineEdit*>("historyFilter"+key);return edit?edit->text():QString();}
 // Whether a label still shows the text this window put there: identity of that note, not a reading of its words.
 bool statusShows(const QLabel* label,const QString& shown){const auto current=label->text();return current==shown;}
+bool privateRecording(const QJsonObject& op){return op["state"]=="recording"&&op["phase"]!="encoding";}
 QColor toneColor(const Fact& fact,const QColor& neutral){const auto& t=Theme::current();return fact.tone==HistoryModel::Tone::Danger?t.danger:fact.tone==HistoryModel::Tone::Success?t.success:neutral;}
 QString originalDestination(const QJsonObject& receipt,const QJsonArray& profiles);
 Qt::TextElideMode titleElision(const QString& name){return QFileInfo(name).suffix().isEmpty()?Qt::ElideRight:Qt::ElideMiddle;}
@@ -1294,7 +1296,16 @@ HistoryWindow::HistoryWindow(UiSession& session,QWidget* parent):RetainedWindow(
   if(auto* control=cell->findChild<QComboBox*>())control->setFocus(Qt::PopupFocusReason);else if(auto* date=cell->findChild<QDateEdit*>())date->setFocus(Qt::PopupFocusReason);else if(auto* line=cell->findChild<QLineEdit*>())line->setFocus(Qt::PopupFocusReason);
  };
 
- activeBanner_=new QWidget(this);activeBanner_->setObjectName("historyActiveBanner");auto* activeLayout=new QGridLayout(activeBanner_);activeLayout->setContentsMargins(space(Space::xxl),space(Space::s),space(Space::l),space(Space::s));activeLayout->setSpacing(space(Space::m));activeLabel_=new Ui::ElidedLabel(this);activeLabel_->setTextFormat(Qt::PlainText);activeLabel_->setWordWrap(false);activeLabel_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);activeLabel_->setObjectName("historyActiveSummary");activeLayout->addWidget(activeLabel_,0,0);activeLayout->setColumnStretch(0,1);progress_=new QProgressBar(this);progress_->setAccessibleName(strings::history::window::active_upload_progress());progress_->setTextVisible(false);progress_->setFixedHeight(Ui::scaled(4));progress_->setMaximumWidth(180);activeLayout->addWidget(progress_,0,1);auto* moreActive=new QPushButton(this);moreActive->setObjectName("historyMoreActive");Ui::role(moreActive,"textAction");activeLayout->addWidget(moreActive,0,2);connect(moreActive,&QPushButton::clicked,this,[this]{clearFilters(true);findChild<QLineEdit*>("historyFilteruploadStatus")->setText("uploading");applyFilters();table_->scrollToTop();(filmMode_?static_cast<QListView*>(strip_):table_)->setFocus();});auto* activeCancel=new QPushButton(strings::history::window::cancel_upload(),this);activeCancel->setObjectName("cancelBannerOperation");activeCancel->setAccessibleName(strings::history::window::cancel_active_capture_upload());activeLayout->addWidget(activeCancel,0,3);auto* cancelAll=new QPushButton(this);cancelAll->setObjectName("cancelAllBannerOperations");activeLayout->addWidget(cancelAll,0,4);connect(cancelAll,&QPushButton::clicked,this,&HistoryWindow::prepareCancelAll);connect(activeCancel,&QPushButton::clicked,this,[this]{if(activeId_.isEmpty())return;session_.request("operation.cancel",{{"id",activeId_}},this,[g=QPointer<HistoryWindow>(this)](Error e,QJsonObject){if(g){g->notify(e,strings::history::window::cancellation_requested());g->refresh();}});});layout->addWidget(activeBanner_);activeBanner_->hide();layout->addWidget(filterChips_);
+ activeBanner_=new QWidget(this);activeBanner_->setObjectName("historyActiveBanner");auto* activeLayout=new QGridLayout(activeBanner_);activeLayout->setContentsMargins(space(Space::xxl),space(Space::s),space(Space::l),space(Space::s));activeLayout->setSpacing(space(Space::m));activeLabel_=new Ui::ElidedLabel(this);activeLabel_->setTextFormat(Qt::PlainText);activeLabel_->setWordWrap(false);activeLabel_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);activeLabel_->setObjectName("historyActiveSummary");activeLayout->addWidget(activeLabel_,0,0);activeLayout->setColumnStretch(0,1);progress_=new QProgressBar(this);progress_->setAccessibleName(strings::history::window::active_upload_progress());progress_->setTextVisible(false);progress_->setFixedHeight(Ui::scaled(4));progress_->setMaximumWidth(180);activeLayout->addWidget(progress_,0,1);auto* moreActive=new QPushButton(this);moreActive->setObjectName("historyMoreActive");Ui::role(moreActive,"textAction");activeLayout->addWidget(moreActive,0,2);connect(moreActive,&QPushButton::clicked,this,[this]{clearFilters(true);findChild<QLineEdit*>("historyFilteruploadStatus")->setText("uploading");applyFilters();table_->scrollToTop();(filmMode_?static_cast<QListView*>(strip_):table_)->setFocus();});auto* activeCancel=new QPushButton(strings::history::window::cancel_upload(),this);activeCancel->setObjectName("cancelBannerOperation");activeCancel->setAccessibleName(strings::history::window::cancel_active_capture_upload());activeLayout->addWidget(activeCancel,0,3);auto* cancelAll=new QPushButton(this);cancelAll->setObjectName("cancelAllBannerOperations");activeLayout->addWidget(cancelAll,0,4);connect(cancelAll,&QPushButton::clicked,this,&HistoryWindow::prepareCancelAll);
+ connect(activeCancel,&QPushButton::clicked,this,[this]{
+  if(activeId_.isEmpty())return;
+  session_.request("operation.cancel",{{"id",activeId_}},this,[g=QPointer<HistoryWindow>(this)](Error e,QJsonObject result){
+   if(!g)return;
+   g->notify(e,result["confirmationRequired"].toBool()?QString{}:strings::history::window::cancellation_requested());
+   g->refresh();
+  });
+ });
+ layout->addWidget(activeBanner_);activeBanner_->hide();layout->addWidget(filterChips_);
  previewRequestTimer_=new QTimer(this);previewRequestTimer_->setSingleShot(true);previewRequestTimer_->setInterval(400);connect(previewRequestTimer_,&QTimer::timeout,this,&HistoryWindow::requestPreview);
  searchTimer_=new QTimer(this);searchTimer_->setSingleShot(true);searchTimer_->setInterval(250);connect(searchTimer_,&QTimer::timeout,this,&HistoryWindow::applyFilters);connect(search,&QLineEdit::textChanged,this,[this]{searchTimer_->start();});search->installEventFilter(this);connect(search,&QLineEdit::returnPressed,this,&HistoryWindow::applyFilters);for(const auto& key:keys)connect(findChild<QLineEdit*>("historyFilter"+key),&QLineEdit::textChanged,this,[this]{searchTimer_->start();});
  static const bool accessibilityInstalled=[] {QAccessible::installFactory(historyAccessibility);return true;}();Q_UNUSED(accessibilityInstalled);
@@ -1831,7 +1842,14 @@ void HistoryWindow::updateMultiSummary(){
  static_cast<HistorySummary*>(selectionSummary_)->setFields(fields);
 }
 void HistoryWindow::prepareCancelAll(){
- QStringList ids;for(const auto& value:model_->activeOperations()){const auto id=value.toObject()["id"].toString();if(!id.isEmpty()&&!ids.contains(id))ids.append(id);}confirmUploads(ids);
+ QStringList ids;
+ for(const auto& value:model_->activeOperations()){
+  const auto op=value.toObject();
+  if(privateRecording(op))continue;
+  const auto id=op["id"].toString();
+  if(!id.isEmpty()&&!ids.contains(id))ids.append(id);
+ }
+ confirmUploads(ids);
 }
 void HistoryWindow::showFailedUploads(){clearFilters(true);chooseCategory("failed");}
 void HistoryWindow::confirmUploads(const QStringList& ids){
@@ -2088,11 +2106,59 @@ void HistoryWindow::updateActivityLayout(){
  else{grid->addWidget(activeLabel_,0,0,1,4);grid->addWidget(progress_,0,4);grid->addWidget(more,1,0,1,stacked?5:3,Qt::AlignLeft);grid->addWidget(cancel,stacked?2:1,3);grid->addWidget(all,stacked?2:1,4);}
 }
 void HistoryWindow::updateActivity(){
- activeId_.clear();QStringList labels;int firstPercent=-1;
- for(const auto& value:model_->activeOperations()){const auto op=value.toObject();const auto items=op["items"].toArray();QString name=items.isEmpty()?strings::history::window::capture_name(HistoryModel::friendlyAction(op["action"].toString())):items.first().toObject()["artifact"].toObject()["name"].toString();if(items.size()>1)name=strings::history::window::name_more(name,items.size()-1);const int percent=HistoryModel::operationProgress(op);
-  // The progress joins the status unless the status already gives it (its percent fact).
-  const auto facts=HistoryModel::statusFacts({{"operation",op}});auto state=HistoryModel::joined(facts);if(percent>=0&&std::none_of(facts.cbegin(),facts.cend(),[](const Fact& fact){return fact.key==QLatin1String("percent");}))state=strings::history::window::with_percent(state,percent);labels<<strings::history::window::banner_line(name,state);if(activeId_.isEmpty()){activeId_=op["id"].toString();firstPercent=percent;}}
- activeLabel_->setText(labels.value(0));activeLabel_->setToolTip(labels.value(0));activeLabel_->setAccessibleDescription(labels.value(0));progress_->setRange(0,firstPercent<0?0:100);progress_->setValue(qMax(0,firstPercent));progress_->setAccessibleDescription(labels.value(0));auto* cancel=activeBanner_->findChild<QPushButton*>("cancelBannerOperation");cancel->setText(strings::history::window::cancel_upload());cancel->setToolTip(strings::history::window::cancel_named(labels.value(0)));cancel->setAccessibleName(strings::history::window::cancel_this_named(labels.value(0)));auto* more=activeBanner_->findChild<QPushButton*>("historyMoreActive");more->setText(strings::history::window::size_more_active(qMax(0,labels.size()-1)));more->setVisible(labels.size()>1);more->setAccessibleDescription(strings::history::window::show_all_active_uploads_in());auto* all=activeBanner_->findChild<QPushButton*>("cancelAllBannerOperations");all->setText(strings::history::window::cancel_all_size(labels.size()));all->setAccessibleName(all->text());all->setVisible(labels.size()>1);activeBanner_->setVisible(!activeId_.isEmpty());updateActivityLayout();
+ const auto active=model_->activeOperations();
+ const auto op=active.isEmpty()?QJsonObject{}:active.first().toObject();
+ activeId_=op["id"].toString();
+ if(activeId_.isEmpty()){activeBanner_->hide();return;}
+
+ const bool recording=privateRecording(op);
+ const auto items=op["items"].toArray();
+ QString name;
+ if(recording)name=strings::history::window::banner_recording();
+ else if(items.isEmpty())name=strings::history::window::capture_name(HistoryModel::friendlyAction(op["action"].toString()));
+ else name=items.first().toObject()["artifact"].toObject()["name"].toString();
+ if(items.size()>1)name=strings::history::window::name_more(name,items.size()-1);
+ const int percent=HistoryModel::operationProgress(op);
+ const auto facts=HistoryModel::statusFacts({{"operation",op}});
+ auto state=HistoryModel::joined(facts);
+ if(percent>=0&&std::none_of(facts.cbegin(),facts.cend(),[](const Fact& fact){return fact.key==QLatin1String("percent");}))
+  state=strings::history::window::with_percent(state,percent);
+ const auto line=strings::history::window::banner_line(name,state);
+ activeLabel_->setText(line);
+ activeLabel_->setToolTip(line);
+ activeLabel_->setAccessibleDescription(line);
+ progress_->setRange(0,percent<0?0:100);
+ progress_->setValue(qMax(0,percent));
+ progress_->setAccessibleName(recording?strings::history::window::recording_progress():strings::history::window::active_upload_progress());
+ progress_->setAccessibleDescription(line);
+
+ auto* cancel=activeBanner_->findChild<QPushButton*>("cancelBannerOperation");
+ const auto phase=op["phase"].toString();
+ const bool beforeRecord=phase=="preparing"||phase=="ready";
+ cancel->setEnabled(!recording||beforeRecord||phase=="recording"||phase=="paused"||phase=="reviewing");
+ if(recording){
+  const auto action=beforeRecord?strings::record::overlays::cancel_recording():strings::history::window::discard_recording();
+  cancel->setText(beforeRecord?action:strings::record::overlays::discard());
+  cancel->setToolTip(action);
+  cancel->setAccessibleName(action);
+ }else{
+  cancel->setText(strings::history::window::cancel_upload());
+  cancel->setToolTip(strings::history::window::cancel_named(line));
+  cancel->setAccessibleName(strings::history::window::cancel_this_named(line));
+ }
+
+ const auto uploads=std::count_if(active.cbegin(),active.cend(),[](const QJsonValue& value){return !privateRecording(value.toObject());});
+ const auto moreUploads=uploads-(recording?0:1);
+ auto* more=activeBanner_->findChild<QPushButton*>("historyMoreActive");
+ more->setText(strings::history::window::size_more_active(moreUploads));
+ more->setVisible(moreUploads>0);
+ more->setAccessibleDescription(strings::history::window::show_all_active_uploads_in());
+ auto* all=activeBanner_->findChild<QPushButton*>("cancelAllBannerOperations");
+ all->setText(strings::history::window::cancel_all_size(uploads));
+ all->setAccessibleName(all->text());
+ all->setVisible(uploads>1);
+ activeBanner_->show();
+ updateActivityLayout();
 }
 void HistoryWindow::updateActions(){
  while(auto* item=actions_->takeAt(0))delete item;

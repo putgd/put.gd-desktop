@@ -983,8 +983,19 @@ void RecordingService::commandSession(const QString& command, const QJsonObject&
     // A stop after the recording already stopped itself (its budget, #213) is
     // acknowledged like a duplicate stop, with the review state and the reason.
     if (command == "stop" && s.state == RecordingState::Reviewing) { replyToStop(s, std::move(reply)); return; }
+    // Before Record there is no clip to discard. Encoding starts after Upload.
+    if (command == "askDiscard" && (s.state == RecordingState::Preparing || s.state == RecordingState::Ready || s.op.phase == "encoding")) {
+        cancelActive(reply);
+        return;
+    }
     if (auto error = recording::checkTransition(s.state, command)) { reply(error, {}); return; }
     if (command == "cancel") { cancelActive(reply); return; }
+    if (command == "askDiscard") {
+        backend_->control(id, command, {}, marshal(s.generation, [reply](Error error, QJsonObject) {
+            reply(error, error ? QJsonObject{} : QJsonObject{{"confirmationRequired", true}});
+        }));
+        return;
+    }
     if (command == "select") {
         // Drives the open selector as a drag would: the rectangle is the region.
         QRect rect;

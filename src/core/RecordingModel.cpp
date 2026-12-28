@@ -154,6 +154,7 @@ Error checkTransition(RecordingState state, const QString& command) {
         {"resume", {S::Paused}},
         {"stop", {S::Recording, S::Paused}},
         {"cancel", live},
+        {"askDiscard", {S::Recording, S::Paused, S::Reviewing}},
         // Completes an open region selection with a rectangle, as a drag would.
         {"select", {S::Preparing}},
         {"edit", {S::Reviewing}},
@@ -216,6 +217,7 @@ Error checkHelperCommand(HelperPhase phase, const QString& command) {
         {"resume", {P::Paused}},
         {"stop", {P::Recording, P::Paused}},
         {"cancel", {P::Preparing, P::Ready, P::Starting, P::Recording, P::Paused, P::Stopping, P::Recorded, P::Exporting}},
+        {"askDiscard", {P::Recording, P::Paused, P::Recorded}},
         {"audio", {P::Ready}},
         {"raise", {P::Ready, P::Starting, P::Recording, P::Paused, P::Stopping, P::Recorded, P::Exporting}},
         {"overlay", {P::Ready, P::Starting, P::Recording, P::Paused}},

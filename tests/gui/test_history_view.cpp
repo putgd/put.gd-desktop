@@ -24,6 +24,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalSpy>
+#include <QTest>
 #include <QTimer>
 #include <QToolButton>
 #include <QStandardItemModel>
@@ -38,6 +39,7 @@
 #include "putgd/strings/history.h"
 #include <QTemporaryFile>
 #include "fixtures/UiSessionFixture.h"
+#include "fixtures/FakeRecordingBackend.h"
 #include "fixtures/Waits.h"
 using namespace putgd;using namespace putgd::test;
 // A destination with a separate link step whose create reply can be lost (#1496).
@@ -336,6 +338,41 @@ private slots:
   QVERIFY(status);PUTGD_TRY_VERIFY(status->text().contains("history_io"));QVERIFY(!status->text().contains("Waiting for the resident journal"));
   QVERIFY(!window.historyState()["busy"].toBool());
   auto* filtering=window.findChild<QLabel*>("historyFiltering");QVERIFY(filtering&&!filtering->isVisible());
+ }
+ void recordingBannerAsksBeforeDiscarding(){
+  QTemporaryDir d;
+  SettingsService settings(d.filePath("config.json"));
+  QVERIFY(settings.save(configuration(d.path(),true),{}));
+  ProviderRegistry registry;
+  Source source;
+  OperationService operations(d.filePath("data"),settings,registry,source);
+  auto backend=std::make_unique<FakeRecordingBackend>();
+  auto* recorder=backend.get();
+  operations.setRecordingBackend(std::move(backend));
+  PUTGD_TRY_VERIFY(operations.ready());
+  HistoryService history(operations);
+  UiSessionFixture fixture(settings,operations,history);
+  HistoryWindow window(fixture.session);
+  window.show();
+  QString id;
+  operations.recordingCommand("prepare",{{"target",QJsonObject{{"kind","region"},{"rect",QJsonArray{100,100,640,360}}}},{"format","mp4"}},
+   [&](Error e,QJsonObject result){QVERIFY(!e);id=result["recordingId"].toString();});
+  PUTGD_TRY_VERIFY(!id.isEmpty());
+  QString phase;
+  auto inspect=[&]{operations.recordingCommand("inspect",{{"id",id}},[&](Error,QJsonObject result){phase=result["state"].toString();});return phase;};
+  PUTGD_TRY_COMPARE(inspect(),QString("ready"));
+  operations.recordingCommand("start",{{"id",id}},[](Error,QJsonObject){});
+  PUTGD_TRY_COMPARE(inspect(),QString("recording"));
+
+  auto* banner=window.findChild<QPushButton*>("cancelBannerOperation");
+  QVERIFY(banner);
+  window.refresh();
+  PUTGD_TRY_VERIFY(banner->isVisible()&&banner->isEnabled());
+  QTest::mouseClick(banner,Qt::LeftButton);
+  PUTGD_TRY_VERIFY(recorder->log.contains("askDiscard")||recorder->cancels);
+  QCOMPARE(recorder->cancels,0);
+  QCOMPARE(inspect(),QString("recording"));
+  QCOMPARE(banner->text(),QString("Discard…"));
  }
  // Cancel all cancels only the uploads that were running when it was confirmed.
  void cancelAllCapturesExactIdsAndRequiresConfirmation(){

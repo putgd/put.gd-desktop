@@ -1132,6 +1132,10 @@ context = "User feedback and command results for recording a screen or window."
 text = "Nothing to preview before stop"
 context = "User feedback and command results for recording a screen or window."
 
+[record.record_session.recording_controls_unavailable]
+text = "The recording controls aren't open"
+context = "Could not open the discard confirmation for a screen recording."
+
 [record.record_session.recording_cancelled_before_it_started]
 text = "Recording cancelled before it started."
 context = "User feedback and command results for recording a screen or window."

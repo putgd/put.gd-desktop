@@ -23,6 +23,7 @@
 #include <unistd.h>
 #include "platform/NativeSession.h"
 #include "putgd/strings/record.h"
+#include "ui/WindowActivation.h"
 #ifdef PUTGD_RECORD_LAYER_SHELL
 #include "platform/wayland/LayerShellRegionOverlay.h"
 #endif
@@ -230,6 +231,22 @@ void RecordSession::command(const QString& command, const QJsonObject& params, R
     if (command == "resume") { if (auto e = pipeline_.resume()) reply(e, {}); else { enterPhase(HelperPhase::Recording); showBar("recording"); emitProgress(); reply({}, pipeline_.status()); } return; }
     if (command == "stop") { stop(std::move(reply)); return; }
     if (command == "cancel") { cancelLocal(); reply({}, {}); return; }
+    if (command == "askDiscard") {
+        if (phase_ == HelperPhase::Recorded && review_) {
+            putgd::activateWindow(review_);
+            const auto result = review_->drive({{"action", "discard"}});
+            reply({result.code, result.message, {}}, {});
+        } else if (phase_ != HelperPhase::Recorded && bar_) {
+            barHidden_ = false;
+            bar_->show();
+            bar_->raise();
+            bar_->askDiscard();
+            reply({}, {});
+        } else {
+            reply({"recording_state", putgd::strings::record::record_session::recording_controls_unavailable(), {}}, {});
+        }
+        return;
+    }
     if (command == "audio") {
         // recording.audio: the bar's two toggles, set as a click sets them, while the bar is at Ready.
         if (!bar_) { reply({"recording_state", putgd::strings::record::record_session::audio_sources_can_only_be(), {}}, {}); return; }
