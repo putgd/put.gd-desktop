@@ -11,7 +11,8 @@ page is the contract.
 
 It never asks the application how long its content is. Only `end_of_content` says that
 put.gd itself scrolled to the end of the page and could place every frame on the way. A
-capture you finish yourself is the page as far as you scrolled it.
+capture you finish yourself ends at the bottom edge of the region as it is then
+([where the image ends](#output-and-limits)).
 
 ## Workflow
 
@@ -32,7 +33,8 @@ capture you finish yourself is the page as far as you scrolled it.
 4. **End.** **Done** (the bar's button, the capture's own hotkey again, `scroll` or
    `scrolledit`, Esc on X11,
    `scroll.stop`), auto-scroll at the end of the page, the height cap, or ten minutes with
-   nothing to follow. Done keeps the image; **Cancel** discards it.
+   nothing to follow. Done keeps the image, down to the bottom edge of the region as it is
+   then ([where the image ends](#output-and-limits)); **Cancel** discards it.
 5. **Result.** One PNG, routed by the `scroll` action's output like a region capture
    (local copy, upload, History, link copy). Through the editor, by the `edit` action's. A
    result over the editor's 24 MP admission opens the editor's
@@ -1576,7 +1578,8 @@ or press %1 or %2", and with more keys the earlier ones separated by commas and 
 last (three keys: "press %1, %2 or %3"). On X11 the keys are Esc
 and then the `scroll` hotkey where one is bound.
 
-Beside them, the height so far. Buttons: **Auto-scroll** (a toggle), **Done** (enabled
+Beside them, the height the image would have if the capture were finished now: it goes down
+while you scroll back up. Buttons: **Auto-scroll** (a toggle), **Done** (enabled
 from the first frame on, so in every state) and **Cancel**. One size for all states,
 sized for the longest texts, so the buttons never move. It uses the app's style
 (`putgd::Ui` roles and IconArt glyphs) and its states are in `putgd-ui-catalog`
@@ -1653,6 +1656,16 @@ helper exit until the resident has admitted them.
   owned, the declared size and SHA-256, the PNG header and IHDR size, bounds) and the
   result's promises (below), and re-enters the normal path as a `png` clipboard payload;
   through the editor as a one-file payload. A result that fails is `scroll_output_invalid`.
+- **Where the image ends.** A capture you finish yourself ends at the row at the bottom edge
+  of the region (#3995). Finishing at the place where the capture began, or above it, cuts
+  nothing. A touchpad seldom stops on the exact row, so up to 32 rows below that place count
+  as the place itself. Every row stays while the capture runs, so scrolling down again leaves
+  no gap. `ScrollTracker::finish()` makes the cut at the end and draws what is pinned at the
+  bottom from the last screen, as if the capture had never gone further. It cuts nothing
+  while the tracker is lost, or when the last frame does not match the image. The end of the
+  page under auto-scroll and the height cap cut nothing either. Once auto-scroll has stepped
+  back up by itself, everything is kept until its own step down makes the image longer again.
+  The bar shows that height beforehand.
 - **Done and Cancel.** Done keeps the image, in every state. Before it finishes, Done takes a
   fresh frame of the screen (the stream linked again, at most 1.5 s): KWin's region stream
   once sent the same picture 92 times while Chrome went on scrolling, and the last rows of a
@@ -1688,7 +1701,7 @@ helper exit until the resident has admitted them.
 | --- | --- | --- |
 | `end_of_content` | false | Auto-scroll proved the end of the page and no frame was skipped, and where the way to the top was asked for, the top was proved: the page from the top (or from where it was) to its end |
 | `top_not_reached` | true | The same, but the way to the top could not prove the top: the image starts partway down. `topReached` is false and `note` says why |
-| `done` | false | Finished by Done, the hotkey, Esc, `scroll.stop`, the idle bound, by auto-scroll at the end of the page after skipped frames (`reachedEnd` true, `framesSkipped` above 0), or by auto-scroll at a stretch that showed nothing (`reachedEnd` false, a note): the page as far as it was scrolled |
+| `done` | false | Finished by Done, the hotkey, Esc, `scroll.stop`, the idle bound, by auto-scroll at the end of the page after skipped frames (`reachedEnd` true, `framesSkipped` above 0), or by auto-scroll at a stretch that showed nothing (`reachedEnd` false, a note): the page down to [where the image ends](#output-and-limits) |
 | `lost_track` | true | Finished while the tracker was lost: the image ends where it last placed a frame, and the page went somewhere it could not follow |
 | `height_cap` | true | The cap was reached first |
 

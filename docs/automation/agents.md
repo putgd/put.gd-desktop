@@ -99,7 +99,7 @@ To take a scrolling capture as an agent, read `scroll.capabilities` first (`avai
 `frames`), then `scroll.prepare` with a `rect` (or none, for the selector: the session is then `selecting`; finish the selector or call `scroll.select` and wait for `ready`) and `driver: "putgd"`, so put.gd turns the page itself (with `driver: "user"` the capture waits for a person to scroll), then `scroll.start`, poll
 `scroll.inspect` until `state` is `done`, `failed` or `cancelled`, and read `endReason`: `end_of_content`
 means put.gd scrolled to the end of the page and could place every frame; `done` is a capture someone
-finished (by `scroll.stop` too), whole as far as it was scrolled; `lost_track`, `height_cap` and
+finished (by `scroll.stop` too), down to the bottom edge of the region at that moment; `lost_track`, `height_cap` and
 `top_not_reached` are partial (`truncated`). While it runs, `activity`, `driver` and `pausedBy` say what
 the bar says; a user who moves the mouse pauses auto-scroll (`pausedBy: pointer`) and
 `scroll.autoScroll {on: true}` goes on. `lostBy: "video"` means a playing video fills the first screen:
