@@ -1368,10 +1368,12 @@ other tool active it does not. The user's side is in the
     address characters join the next word on their visual line when their boxes overlap
     horizontally, as a run that goes on to the "@", or to a word whose "@" was cut off into the next word on
     the line (`jane.ro` `e29` `@mail.example.net`, #3240), and whose first word starts with a letter or
-    digit, after an opening mark such as `<` if there is one (a middle piece may be punctuation alone, such as `+`), so the whole address is one
+    digit, after an opening mark such as `<` if there is one (a middle piece may be punctuation
+    alone, such as `+`), so the whole address is one
     match. Boxes that only touch, or have any gap between them, are not joined, so "us." after
     a sentence stays out, and so does a split the recognizer left a gap in, except at an underscore
-    (#2988), a hyphen or dot (#3669), the `+` of a tag (#2921, below) or the "@" itself. A word that a key, card,
+    (#2988), a hyphen or a dot that starts the second piece (#3669), the `+` of a tag (#2921, below)
+    or the "@" itself. A word that a key, card,
     IP or phone match also wants stays with that match. Names and list entries are matched after
     addresses and don't take a word the address has joined (#1840).
   - Recognition returns a long token as several words on one line, with gaps no wider than a word
@@ -2446,7 +2448,7 @@ other tool active it does not. The user's side is in the
     Limits: an address in three pieces that looks like a host, a word and a domain (`nadia@har` `bor`
     `post.example`) stays as read, a host right before a domain name with only such a narrow space
     between them is joined, and pieces left of the `@` are not joined unless their boxes overlap or an
-    underscore, a hyphen, a dot or a tag's `+` stands at the split.
+    underscore, a hyphen, a dot that starts the second piece or a tag's `+` stands at the split.
   - A cut at the `+` of a tag joins (`milo` `+lists@…`, `corin+` `shop@…`, `tomas` `+` `news@…`, #2921): at
     most 0.3 line heights before the `+` and 0.15 after it, where the name must be in small letters, so
     `Disney+ help@…` stays two words. An opening mark may stand before the name (`<elena` `+lists@…>`).
