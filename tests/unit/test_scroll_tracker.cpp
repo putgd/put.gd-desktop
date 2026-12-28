@@ -8261,6 +8261,88 @@ void testSideSlideshowDoesNotOverwriteSavedRows() {
   check("side slideshow: no scraps painted over saved margins", marginScraps < 2000);
 }
 
+void testLargeStepsBesideStickyPanel() {
+  constexpr int W = 960, H = 560, kFrames = 22;
+  for (const auto [kStep, right] : std::array<std::pair<int, bool>, 5>{{
+           {80, false}, {160, false}, {80, true}, {180, true}, {270, true}}}) {
+    const auto mirror = [](Buf& image) {
+      for (int y = 0; y < image.h; ++y)
+        for (int x = 0; x < image.w / 2; ++x)
+          for (int k = 0; k < 4; ++k)
+            std::swap(image.px[(size_t(y) * image.w + x) * 4 + k],
+                      image.px[(size_t(y) * image.w + image.w - 1 - x) * 4 + k]);
+    };
+    const int pageH = (kFrames - 1) * kStep + H;
+    Buf page = makeProse(W, pageH);
+    fillBox(page, 0, 0, 360, pageH, 0xFFFFFFu);
+    const auto drawPhoto = [](Buf& dst, int x0, int y0, int x1, int y1, uint32_t seed) {
+      for (int y = std::max(0, y0); y < std::min(dst.h, y1); ++y)
+        for (int x = std::max(0, x0); x < std::min(dst.w, x1); ++x) {
+          const uint32_t h = (uint32_t(x / 3) * 2654435761u) ^ (uint32_t(y / 3) * 2246822519u) ^ (seed * 3266489917u);
+          uint8_t* p = &dst.px[(size_t(y) * size_t(dst.w) + size_t(x)) * 4];
+          p[0] = uint8_t(30 + (h & 127));
+          p[1] = uint8_t(50 + ((h >> 8) & 127));
+          p[2] = uint8_t(80 + ((h >> 16) & 127));
+          p[3] = 255;
+        }
+    };
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    bool followed = true;
+    Buf first;
+    for (int k = 0; k < kFrames; ++k) {
+      const int pos = k * kStep;
+      Buf f = cropFrame(page, pos, H);
+      // Frames 0..9: narrow centre slideshow [120, 240) x [48, 420) plus a fixed
+      // slideshow caption/dots strip [24, 336) x [440, 472) so outer bands hold
+      // interior pinned blocks while margins [24, 112) and [248, 336) stay plain
+      // white and get saved. At frames 10..12 three wide animated frames expand
+      // into [24, 336) x [48, 420) over those already-saved white margin rows,
+      // before returning to a narrow slide.
+      if (k < 4) drawPhoto(f, 120, 48, 240, 420, 1);
+      else if (k < 10) drawPhoto(f, 120, 48, 240, 420, 2);
+      else if (k == 10) drawPhoto(f, 24, 48, 336, 420, 3);
+      else if (k == 11) drawPhoto(f, 24, 48, 336, 420, 4);
+      else if (k == 12) drawPhoto(f, 24, 48, 336, 420, 5);
+      else drawPhoto(f, 120, 48, 240, 420, 6);
+      drawPhoto(f, 24, 440, 336, 472, 99);
+      if (right) mirror(f);
+      if (k == 0) first = f;
+      const TrackResult r = tracker.addFrame(f.view(), {}, static_cast<long long>(k) * 100);
+      followed &= r.status == TrackStatus::Placed && r.position == pos;
+    }
+    const TrackTotals t = tracker.finish();
+    check("side slideshow: followed every frame", followed && t.top == 0 && t.bottom == pageH);
+    if (t.bottom - t.top != pageH) return;
+    const auto image = canvas.image(t.top, t.bottom);
+    if (right) mirror(page);
+    int mainBad = 0, marginScraps = 0;
+    for (int y = 0; y < pageH; ++y) {
+      for (int x = right ? 0 : 368; x < (right ? W - 368 : W); ++x) {
+        const size_t o = (size_t(y) * W + size_t(x)) * 4;
+        mainBad += image[o] != page.px[o] || image[o + 1] != page.px[o + 1] || image[o + 2] != page.px[o + 2];
+      }
+      // Check below the first viewport, before the final-screen hole fill.
+      if (y >= H && y < pageH - H) {
+        for (int x = right ? W - 336 : 24; x < (right ? W - 24 : 336); ++x) {
+          const size_t o = (size_t(y) * W + size_t(x)) * 4;
+          marginScraps += image[o] < 245 || image[o + 1] < 245 || image[o + 2] < 245;
+        }
+      }
+    }
+    int firstBad = 0;
+    for (int y = 48; y < 420; ++y)
+      for (int x = right ? W - 240 : 120; x < (right ? W - 120 : 240); ++x) {
+        const size_t at = (size_t(y) * W + size_t(x)) * 4;
+        firstBad += std::memcmp(&image[at], &first.px[at], 3) != 0;
+      }
+    check("sticky panel: opening slide is preserved", firstBad == 0);
+    check("side slideshow: main text stays identical", mainBad == 0);
+    std::printf("sticky panel step=%d right=%d scrap pixels=%d main differences=%d\n", kStep, right, marginScraps, mainBad);
+    check("large-step slideshow: no torn scraps below initial slide", marginScraps < 2000);
+  }
+}
+
 // #3658 Part 3: a sticky photo advert beside scrolling prose above a fixed
 // bottom bar leaves holes on larger scroll steps. finish() must not smear the
 // advert's textured pixels down as vertical stripes, and must keep main text
@@ -8906,6 +8988,7 @@ void testSidebars() {
   testLivePanelWarning();
   testStickySideColumnThinBorders();
   testSideSlideshowDoesNotOverwriteSavedRows();
+  testLargeStepsBesideStickyPanel();
   testStickyAdvertDoesNotSmearStripes();
   testInPageVideoNotBrokenBySideColumnGuard();
   testDarkAndColouredSidebarsKeepBackground();
