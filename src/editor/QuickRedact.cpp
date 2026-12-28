@@ -2786,6 +2786,7 @@ Label labelKind(QStringList words,bool* isTranslated=nullptr) {
 //    password-shaped continuations onto the line(s) below within the same column (#3789).
 QList<QList<int>> labelledMatches(const QList<int>& line,const QList<int>& below,const QList<QString>& plain,const QList<RecognizedWord>& candidates,bool whole=true,const QList<QList<int>>& following={}) {
  QList<QList<int>> out;
+ QSet<int> inlineLabels;
  const int n=int(line.size());
  // A row of windows side by side (tiled, or a form beside a terminal) is read whole, for a label and its
  // value a column apart, and also window by window: its parts six characters or more apart, each with
@@ -2805,6 +2806,7 @@ QList<QList<int>> labelledMatches(const QList<int>& line,const QList<int>& below
  };
  const auto boxOf=[&](const QList<int>& ws){QRect r;for(const int w:ws)r=r.united(candidates.at(w).rect);return r;};
  const QList<QList<int>> nextRows=!following.isEmpty()?following:(!below.isEmpty()?QList<QList<int>>{below}:QList<QList<int>>{});
+ const auto columnMatches=[&]{
  if(whole){
   const auto parts=chunks(line);
   if(parts.size()>1){
@@ -2818,7 +2820,8 @@ QList<QList<int>> labelledMatches(const QList<int>& line,const QList<int>& below
     const int leftLimit=p>0?boxOf(parts.at(p-1)).right():INT_MIN;
     const int rightLimit=p+1<parts.size()?boxOf(parts.at(p+1)).left():INT_MAX;
     QList<int> beneath;
-    for(const auto& u:under){const int left=candidates.at(u.first()).rect.left();if(left>=head.left()-3*glyph&&left<=head.left()+4*glyph){beneath=u;break;}}
+    // #2994: a label whose value is already beside it cannot also take the next row.
+    if(!inlineLabels.contains(part.last()))for(const auto& u:under){const int left=candidates.at(u.first()).rect.left();if(left>=head.left()-3*glyph&&left<=head.left()+4*glyph){beneath=u;break;}}
     QList<QList<int>> partFollowing;
     if(anyHyphen&&!part.isEmpty()&&endsHyphen(plain.at(part.last()))){
      for(const auto& fChunks:nextChunks){
@@ -2832,6 +2835,7 @@ QList<QList<int>> labelledMatches(const QList<int>& line,const QList<int>& below
    }
   }
  }
+ };
  const auto text=[&](int i)->const QString&{return plain.at(line.at(i));};
  const auto glyphOf=[&](int w){return double(candidates.at(w).rect.width())/qMax<qsizetype>(1,plain.at(w).size());};
  const auto gapOf=[&](int a,int b){return double(candidates.at(b).rect.left()-candidates.at(a).rect.right())/qMax(1.0,qMax(glyphOf(a),glyphOf(b)));};
@@ -2938,7 +2942,7 @@ QList<QList<int>> labelledMatches(const QList<int>& line,const QList<int>& below
     }
     if(matched){
      const auto value=t.mid(at+1);
-     if(secretValue(value,true)&&!publicValue(value)&&(j==n-1||strongValue(value)))out.append(QList<int>{line.at(j)});
+     if(secretValue(value,true)&&!publicValue(value)&&(j==n-1||strongValue(value))){out.append(QList<int>{line.at(j)});inlineLabels.insert(line.at(j));}
      continue;
     }}}
   if(lone(j))continue;
@@ -2953,7 +2957,7 @@ QList<QList<int>> labelledMatches(const QList<int>& line,const QList<int>& below
     int v=j-1;if(v>=0&&lone(v))--v;
     if(named&&v>=0&&!rtl(v)&&gap(v,j)<=16){
      const auto& value=text(v);
-     if(secretValue(value,true)&&!publicValue(value)&&(v==0||gap(v-1,v)>6||strongValue(value)))out.append(QList<int>{line.at(v)});
+     if(secretValue(value,true)&&!publicValue(value)&&(v==0||gap(v-1,v)>6||strongValue(value))){out.append(QList<int>{line.at(v)});inlineLabels.insert(line.at(end));}
     }
     // A label with nothing on its left is alone on its row: read as any label, for its value below.
     if(named&&v>=0)continue;
@@ -3090,7 +3094,10 @@ QList<QList<int>> labelledMatches(const QList<int>& line,const QList<int>& below
   QList<int> cover;for(int w=k;w<=last;++w)cover.append(line.at(w));
   cover+=extra;
   out.append(cover);
+  inlineLabels.insert(line.at(j));
  }
+ // Resolve inline values before checking each column for a stacked value.
+ columnMatches();
  return out;
 }
 // #1941: passwords and tokens in a command's flags: --password=…, --token …, -Dspring.datasource.password=…

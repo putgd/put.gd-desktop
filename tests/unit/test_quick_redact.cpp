@@ -1627,6 +1627,39 @@ private slots:
   for(const auto* text:{"SKU-4821","SKU-9034","SKU-7720"})row({{text,0},{"Adapter",176}});
   QCOMPARE(found(out,QStringList{"key"}),QStringList{});
  }
+ // #2994: splitting a settings row into columns must not give an inline label a second value below.
+ void inlinePasswordDoesNotTakeNextRowsLabel() {
+  const QString password=QString("hK7m")+"Q2xR9v";
+  const auto placed=[](const QList<QPair<QString,int>>& row,int line){QList<RecognizedWord> out;for(const auto& [text,x]:row)out.append({text,QRect(x,line*40,int(text.size())*8,20),90,line});return out;};
+  const QStringList keys{"key"},all{"email","phone","ip","card","key"};
+  for(const auto& categories:{keys,all}){
+   for(const auto& label:QStringList{"Router address","Printer name"}){
+    const auto parts=label.split(' ');
+    const auto table=placed({{"Wi-Fi",24},{"password",72},{password,280}},0)
+     +placed({{parts.first(),24},{parts.last(),24+int(parts.first().size()+1)*8},{"198.51.100.143",280}},1);
+    const auto matches=quickRedact::find(table,categories);
+    QCOMPARE(found(table,categories),categories==keys?QStringList{"key: "+password}:QStringList{"key: "+password,"ip: 198.51.100.143"});
+    for(const auto& match:matches.matches)for(const auto& box:quickRedact::markBoxes(table,match,QRect(0,0,600,120))){
+     QVERIFY(!box.mark.intersects(table.at(3).rect));
+     QVERIFY(!box.mark.intersects(table.at(4).rect));
+    }
+   }
+   // An independent secret in the next row remains covered.
+   const auto secrets=placed({{"Wi-Fi",24},{"password",72},{password,280}},0)
+    +placed({{"API",24},{"token:",56},{"Crane7Queue!",280}},1);
+   QCOMPARE(found(secrets,categories),(QStringList{"key: "+password,"key: Crane7Queue!"}));
+   // A label without a value beside it still takes the password under it, including a passphrase.
+   for(const auto& value:QStringList{password,"garden lantern stone 42"}){
+    auto stacked=placed({{"Wi-Fi",24},{"password",72}},0);
+    int x=24;for(const auto& word:value.split(' ')){stacked+=placed({{word,x}},1);x+=int(word.size()+1)*8;}
+    QCOMPARE(found(stacked,categories),QStringList{"key: "+value});
+   }
+   // The neighbouring pane's inline secret must not disable this pane's stacked password.
+   const auto panes=placed({{"Password",24},{"Token:",400},{"Crane7Queue!",464}},0)
+    +placed({{password,24}},1);
+   QCOMPARE(found(panes,categories),(QStringList{"key: Crane7Queue!","key: "+password}));
+  }
+ }
  // #1941: a value a column away from its label, in a form's or router's row, and a value under its label
  // (a password manager's field). A tiled window's word beside a label is not its value.
  void labelledValuesBesideAndBelow() {
