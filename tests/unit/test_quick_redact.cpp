@@ -1638,8 +1638,8 @@ private slots:
     const auto table=placed({{"Wi-Fi",24},{"password",72},{password,280}},0)
      +placed({{parts.first(),24},{parts.last(),24+int(parts.first().size()+1)*8},{"198.51.100.143",280}},1);
     const auto matches=quickRedact::find(table,categories);
-    QCOMPARE(found(table,categories),categories==keys?QStringList{"key: "+password}:QStringList{"key: "+password,"ip: 198.51.100.143"});
-    for(const auto& match:matches.matches)for(const auto& box:quickRedact::markBoxes(table,match,QRect(0,0,600,120))){
+    QCOMPARE(found(table,categories),(categories==keys?QStringList{"key: "+password}:QStringList{"key: "+password,"ip: 198.51.100.143"}));
+    for(const auto& match:matches)for(const auto& box:quickRedact::markBoxes(table,match,QRect(0,0,600,120))){
      QVERIFY(!box.mark.intersects(table.at(3).rect));
      QVERIFY(!box.mark.intersects(table.at(4).rect));
     }
