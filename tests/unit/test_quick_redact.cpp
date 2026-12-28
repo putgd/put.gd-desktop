@@ -2235,6 +2235,17 @@ private slots:
    QCOMPARE(marks.size(),1);
    QVERIFY(marks.first().right()>=candidates.at(1).rect.left()+3*8-1);
    QVERIFY(marks.first().right()<candidates.at(1).rect.left()+4*8);
+   QImage ink(400,100,QImage::Format_RGB32);ink.fill(Qt::white);
+   const int left=candidates.at(1).rect.left();
+   {
+    QPainter painter(&ink);
+    for(const int x:{1,9,17,24})painter.fillRect(left+x,6,x==24?3:5,10,Qt::black);
+    // The lighter bridge touches the last hex digit and the note.
+    painter.fillRect(left+22,8,2,4,QColor(150,150,150));
+   }
+   const auto pixelMarks=quickRedact::marks(candidates,matches.first(),ink.rect(),ink);
+   QCOMPARE(pixelMarks.size(),1);
+   QCOMPARE(pixelMarks.first().right(),left+23);
    candidates[1].rect.translate(60,0);
    QVERIFY(quickRedact::find(candidates,{"ip"}).isEmpty());
   }

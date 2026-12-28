@@ -7124,13 +7124,15 @@ namespace {
 // spacing, no blank run in reach, or any transparency (what shows there
 // depends on the viewer), nothing is clipped. Without the image, the
 // neighbour's box is the limit.
-std::optional<int> reach(const QImage& image,const QRect& box,const QRect& other,int dir,double glyph,int pad,bool insideWord=false){
+std::optional<int> reach(const QImage& image,const QRect& box,const QRect& other,int dir,double glyph,int pad,int prefixGlyphs=0){
  const int edge=dir>0?box.right():box.left(),neighbour=dir>0?other.left():other.right();
  if(image.isNull()){const int gap=qMax(1,box.height()/10);return dir>0?qMax(edge,neighbour-1-gap):qMin(edge,neighbour+1+gap);}
- const int slack=insideWord?0:int(std::ceil(glyph));
+ const int slack=int(std::ceil(glyph));
  // From the matched box's own edge column, which a box can overshoot onto the space.
  // Its far end is clipped to the image; the edge itself is inside it.
- const QRect window=QRect(QPoint(qMin(edge,neighbour+dir*slack),box.top()-pad),QPoint(qMax(edge,neighbour+dir*slack),box.bottom()+pad)).intersected(image.rect());
+ const int start=prefixGlyphs>0?box.left():qMin(edge,neighbour+dir*slack);
+ const int stop=prefixGlyphs>0?neighbour:qMax(edge,neighbour+dir*slack);
+ const QRect window=QRect(QPoint(start,box.top()-pad),QPoint(stop,box.bottom()+pad)).intersected(image.rect());
  if(window.isEmpty()||edge<window.left()||edge>window.right())return std::nullopt;
  const QRect around=window.adjusted(0,-pad,0,pad).intersected(image.rect());
  const auto band=image.copy(around).convertToFormat(QImage::Format_ARGB32);
@@ -7157,17 +7159,27 @@ std::optional<int> reach(const QImage& image,const QRect& box,const QRect& other
  int contrast=0;
  for(int y=first;y<=last;++y){const auto* line=reinterpret_cast<const QRgb*>(band.constScanLine(y));for(int x=0;x<band.width();++x)contrast=qMax(contrast,distance(qRed(line[x]),qGreen(line[x]),qBlue(line[x])));}
  const int faint=std::clamp(contrast*8/100,4,24);
- // Columns counted from the matched box's edge (0) towards the neighbour.
+ // A glyph boundary inside a word can be bridged by anti-aliasing.
+ const int ink=prefixGlyphs>0?qMax(faint,contrast/2):faint;
+ // Columns counted from the window's near edge towards the neighbour.
  const int count=band.width();
  QList<bool> blank(count,true);
  for(int y=first;y<=last;++y){
   const auto* line=reinterpret_cast<const QRgb*>(band.constScanLine(y));
-  for(int i=0;i<count;++i){const QRgb c=line[dir>0?i:count-1-i];if(blank[i]&&distance(qRed(c),qGreen(c),qBlue(c))>faint)blank[i]=false;}
+  for(int i=0;i<count;++i){const QRgb c=line[dir>0?i:count-1-i];if(blank[i]&&distance(qRed(c),qGreen(c),qBlue(c))>ink)blank[i]=false;}
  }
- // At a cut inside one word, grow only through the ink that touches the cut.
- if(insideWord){
-  int end=0;while(end+1<count&&!blank[end]&&!blank[end+1])++end;
-  return edge+dir*end;
+ // Count the address glyphs from the left of its last OCR box. When their
+ // boundary is close to the estimated cut, put the edge in that gap.
+ if(prefixGlyphs>0){
+  int i=0;
+  for(int n=0;n<prefixGlyphs&&i<count;++n){
+   while(i<count&&blank[i])++i;
+   while(i<count&&!blank[i])++i;
+  }
+  const int gap=window.left()+i;
+  if(i==count||std::abs(gap-edge)>slack)return std::nullopt;
+  while(i<count&&blank[i])++i;
+  return std::clamp(edge,gap,window.left()+i-1);
  }
  const int at=dir*(neighbour-edge);
  int end=-1; // the last blank column of the space
@@ -7442,10 +7454,13 @@ QList<MarkBox> markBoxes(const QList<RecognizedWord>& candidates,const Match& ma
   int left=row.cutLeft?qMax(candidates.at(row.first).rect.left(),box.left()-int(std::ceil(before*1.25))):box.left()-qMax(pad,int(std::ceil(before*1.5)));
   int right=row.cutRight?qMin(candidates.at(row.last).rect.right(),box.right()+int(std::ceil(after*1.25))):box.right()+qMax(pad,int(std::ceil(after*1.5)));
   if(row.cutRight&&match.category=="ip"){
-   // Finish the last hex glyph before the note in the same OCR box.
-   const int limit=qMin(candidates.at(row.last).rect.right(),box.right()+int(std::ceil(after*0.75)));
+   // Find the gap between the last hex glyph and the note in the same box.
+   const auto& word=candidates.at(row.last).rect;
+   const int limit=qMin(word.right(),box.right()+int(std::ceil(after)));
    const int fallback=qMin(limit,box.right()+int(std::ceil(after*0.4)));
-   right=image.isNull()?fallback:reach(image,row.whole,QRect(limit,row.whole.top(),1,row.whole.height()),1,after,pad,true).value_or(fallback);
+   const QRect clipped(QPoint(word.left(),row.whole.top()),QPoint(box.right(),row.whole.bottom()));
+   right=image.isNull()?fallback:reach(image,clipped,QRect(limit,row.whole.top(),1,row.whole.height()),
+                                      1,after,pad,byWord.value(row.last).first().to).value_or(box.right());
   }
   std::optional<QRect> leftNeighbour,rightNeighbour;
   for(qsizetype i=0;i<candidates.size();++i){
