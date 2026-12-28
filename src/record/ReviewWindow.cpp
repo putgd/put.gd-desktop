@@ -5293,8 +5293,9 @@ Error ReviewWindow::requestDiscard(const QString& activationToken) {
     if (chooser_->isOpen())
         return {"recording_state", putgd::strings::record::review_window::the_save_copy_dialog_is(), {}};
     if (isMinimized()) showNormal();
-    askDiscard();
-    if (discard_ && !activationToken.isEmpty()) putgd::activateWindow(discard_, activationToken);
+    putgd::restoreIfMinimized(this);
+    if (!discard_) askDiscard();
+    if (discard_) putgd::activateWindow(discard_, activationToken);
     return {};
 }
 void ReviewWindow::askDiscard() {
