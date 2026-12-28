@@ -2794,7 +2794,7 @@ private slots:
  // with its own words' box. One row with two line ids is one mark.
  void stripePublishableFragmentsStayVisible() {
   const auto publicStart=QString("pk")+"_1ive_"+"51VEWWvHWLlOupEdQRNvTZ07KS22Md1";
-  const auto publicTail=QStringLiteral("OXbXWv5bVFQII5SBGHsW3TbeJfMB5bHr2b");
+  const auto publicTail=QStringLiteral("OXbXWv5bVFQII5SBGHsW3TbeJf");
   const auto secret=QString("rk")+"_te"+"st_"+"7mQ3wK6sJ8vR2zL5nD4pX9bT";
   auto candidates=words("12 STRIPE_PUBLISHABLE_KEY="+publicStart+" "+publicTail+" "+secret);
   // Recognition can split the public value even where there is less than a glyph of space.
@@ -2808,6 +2808,24 @@ private slots:
   split[3].rect.translate(-10,0);
   split[4].rect.translate(-15,0);
   QCOMPARE(found(split,QStringList{"key"}),QStringList{"key: whse "+webhookTail});
+
+  const auto earlierSecret=QString("sk")+"_li"+"ve_"+"1234567890aB";
+  auto chained=words(earlierSecret+" "+publicStart+" whse "+webhookTail);
+  for(int i=1;i<chained.size();++i)chained[i].rect.translate(-5*i,0);
+  auto matches=found(chained,QStringList{"key"});
+  matches.sort();
+  QCOMPARE(matches,QStringList({"key: "+earlierSecret,"key: whse "+webhookTail}));
+ }
+ void stripePublishableDoesNotAbsorbUnprefixedSecrets() {
+  const auto publishable=QString("pk")+"_live_"+"51VEWWvHWLlOupEdQRNvTZ07KS22Md1";
+  const auto hex=QStringLiteral("918273645501928374650192837465abcdef91827364550192837465abcdef12");
+  for(const auto& separator:{QStringLiteral(" "),QStringLiteral(" for testing staging deployments ")}){
+   auto candidates=words(publishable+separator+hex);
+   for(int i=1;i<candidates.size();++i)candidates[i].rect.translate(-5*i,0);
+   const auto matches=quickRedact::find(candidates,QStringList{"key"});
+   QVERIFY(std::any_of(matches.cbegin(),matches.cend(),[&](const auto& match){return match.words.contains(int(candidates.size())-1);}));
+   QVERIFY(std::none_of(matches.cbegin(),matches.cend(),[](const auto& match){return match.words.contains(0);}));
+  }
  }
 
  void marksFollowVisualRows() {

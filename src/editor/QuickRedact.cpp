@@ -2106,7 +2106,7 @@ const QRegularExpression& stripePublishable() {
  // The l in live is sometimes read as 1, and OCR can double the quotes around a value.
  static const QRegularExpression shape(QStringLiteral(
   "^[\"'`\u201C\u2018]*(?:[A-Za-z_][A-Za-z0-9_.-]*[\"'`\u201D\u2019]?[=:][\"'`\u201C\u2018]*)?"
-  "pk[_,.](?:[l1i]ive|test)[_,.][A-Za-z0-9]+([\"'`\u201D\u2019]*[;,]?)$"),QRegularExpression::CaseInsensitiveOption);
+  "pk[_,.](?:[l1i]ive|test)[_,.]([A-Za-z0-9]+)([\"'`\u201D\u2019]*[;,]?)$"),QRegularExpression::CaseInsensitiveOption);
  return shape;
 }
 // #1940: words that show public data rather than a key, by what the screen shows around them. They take
@@ -2544,32 +2544,36 @@ QSet<int> publicWords(const QMap<int,QList<int>>& lines,const QList<QString>& pl
   }
  }
  // #3782: a Stripe publishable value ends a token segment, even after export or a line number.
- // OCR can break a value into pieces with less than a glyph between them.
- static const QRegularExpression stripeTail(QStringLiteral("^[A-Za-z0-9]{3,}([\"'`\u201D\u2019]*[;,]?)$"));
+ // OCR can split a value. Only take tight, token-shaped pieces that would not be covered on
+ // their own once the publishable assignments on the row have ended their segments.
+ static const QRegularExpression stripeTail(QStringLiteral("^([A-Za-z0-9]{3,})([\"'`\u201D\u2019]*[;,]?)$"));
+ static const QRegularExpression secretHead(QStringLiteral("^(?:AKIA|(?:[lI1]?ey[JjIl1]|[kb]yJ))"));
  for(const int key:keys){
   const auto& row=lines[key];
-  std::optional<QSet<int>> secretStarts;
+  QSet<int> anchors;
+  for(const int w:row)if(stripePublishable().match(plain.at(w)).hasMatch()&&!prefixed(w))anchors.insert(w);
+  if(anchors.isEmpty())continue;
+  out.unite(anchors);
+  QSet<int> secretWords;
+  for(const auto& segment:segments(row,plain,candidates,false,&anchors)){
+   QList<Found> tokens;
+   segmentMatches(segment,0,int(segment.words.size())-1,tokens,&candidates);
+   for(const auto& token:tokens)for(int i=token.from;i<=token.to;++i)secretWords.insert(segment.words.at(i));
+  }
   for(int i=0;i<row.size();++i){
    int w=row.at(i);
+   if(!anchors.contains(w))continue;
    auto piece=stripePublishable().match(plain.at(w));
-   if(!piece.hasMatch()||prefixed(w))continue;
-   out.insert(w);
-   // Stop at punctuation, a word space, or a secret's prefix, even when OCR split that prefix.
-   while(piece.capturedLength(1)==0&&i+1<row.size()){
+   qsizetype bodyLength=piece.capturedLength(1);
+   while(piece.capturedLength(2)==0&&i+1<row.size()){
     const int next=row.at(i+1);
-    if(gap(w,next)>=0.9)break;
+    if(gap(w,next)>0.6||secretWords.contains(next))break;
     const auto& text=plain.at(next);
     piece=stripeTail.match(text);
-    if(!piece.hasMatch()||prefixHead(text)||prefixed(next))break;
-    if(!secretStarts){
-     secretStarts.emplace();
-     for(const auto& segment:plainSegments[key]){
-      QList<Found> tokens;
-      segmentMatches(segment,0,int(segment.words.size())-1,tokens,&candidates);
-      for(const auto& token:tokens)if(token.length>0)secretStarts->insert(segment.words.at(token.from));
-     }
-    }
-    if(secretStarts->contains(next))break;
+    bodyLength+=piece.capturedLength(1);
+    // Bound the length of a fragmented value and stop at prose or the head of a credential
+    // that may be clipped or wrapped beyond this row.
+    if(!piece.hasMatch()||bodyLength>120||wordShape(text).odd==0||secretHead.match(text).hasMatch()||prefixHead(text))break;
     out.insert(next);
     w=next;
     ++i;
