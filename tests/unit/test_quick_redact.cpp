@@ -2879,6 +2879,43 @@ private slots:
   ink(clear,62,99,12,27);ink(clear,107,120,12,27);
   QCOMPARE(right({{"abcd",QRect(60,10,40,20),90,0},{"next",QRect(107,10,20,20),90,0}},clear),99+15);
  }
+ // #3240: a tight address box starts at the second digit, and the preceding
+ // word's box ends inside the first. The first digit's ink is separated from
+ // "at" by three blank columns and from the rest of the address by four.
+ void marksCoverAClippedIpv4Digit() {
+  QImage page(220,60,QImage::Format_RGB32);
+  page.fill(QColor(32,33,36));
+  QPainter painter(&page);
+  const QColor ink(232,232,232);
+  painter.fillRect(QRect(112,25,5,6),ink);
+  painter.fillRect(QRect(118,23,4,8),ink);
+  painter.fillRect(QRect(125,23,3,8),ink);
+  painter.fillRect(QRect(132,23,5,8),ink);
+  painter.fillRect(QRect(138,23,39,8),ink);
+  painter.end();
+  const auto left=[&](const QImage& image,const RecognizedWord& previous){
+   const QList<RecognizedWord> row{previous,
+                                   {"192.0.2.22",QRect(131,22,47,9),90,0}};
+   return quickRedact::marks(row,{"ip",{1}},image.rect(),image).first().left();
+  };
+  for(int previousRight=126;previousRight<=128;++previousRight){
+   const int start=left(page,{"at",QRect(112,23,previousRight-111,8),92,0});
+   QVERIFY2(start>121&&start<=125,qPrintable(QString::number(start)));
+  }
+  QImage punctuation=page;
+  QPainter edit(&punctuation);
+  edit.fillRect(QRect(125,23,3,6),QColor(32,33,36));
+  // Ink from other lines is in the padded scan but outside the matched row.
+  edit.fillRect(QRect(125,19,3,3),ink);
+  edit.fillRect(QRect(125,31,3,3),ink);
+  edit.end();
+  QCOMPARE(left(punctuation,{"at.",QRect(112,23,16,8),92,0}),129);
+  QImage isolated=page;
+  QPainter erase(&isolated);
+  erase.fillRect(QRect(112,23,10,8),QColor(32,33,36));
+  erase.end();
+  QCOMPARE(left(isolated,{"I",QRect(125,23,3,8),92,0}),129);
+ }
  // #1846: one match whose words sit in two columns of a row (two windows side by side, as k72's
  // capture showed) gets a mark per column, so no mark spans the space between them; words a word
  // space apart keep one mark.
