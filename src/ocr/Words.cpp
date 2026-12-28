@@ -634,6 +634,7 @@ Recognition inPanelOrder(const Recognition& job,const QList<QRect>& panels,const
   struct BandSpan {
    int top=std::numeric_limits<int>::max(),bottom=0;
    int commonTop=0,commonBottom=std::numeric_limits<int>::max();
+   int firstCentre=std::numeric_limits<int>::max(),lastCentre=0;
   };
   QList<BandSpan> bands(count);
   for(const int p:std::as_const(byX)){
@@ -649,6 +650,8 @@ Recognition inPanelOrder(const Recognition& job,const QList<QRect>& panels,const
     auto& band=bands[r];
     band.top=std::min(band.top,cell.top);band.bottom=std::max(band.bottom,cell.bottom);
     band.commonTop=std::max(band.commonTop,cell.top);band.commonBottom=std::min(band.commonBottom,cell.bottom);
+    const int centre=(cell.top+cell.bottom)/2;
+    band.firstCentre=std::min(band.firstCentre,centre);band.lastCentre=std::max(band.lastCentre,centre);
    }
    if(6*sentences<5*count)return {};
   }
@@ -659,8 +662,9 @@ Recognition inPanelOrder(const Recognition& job,const QList<QRect>& panels,const
   for(qsizetype r=1;r<count;++r){
    const auto& prev=bands[r-1];const auto& next=bands[r];
    const int step=next.top+next.bottom-prev.top-prev.bottom;
-   if(next.top<=prev.bottom||2*std::abs(step-2*pitch)>pitch)return {};
-   dividers.append((prev.bottom+next.top+1)/2);
+   // OCR boxes can touch across rows even when their line centres have a clear gap.
+   if(next.firstCentre<=prev.lastCentre||2*std::abs(step-2*pitch)>pitch)return {};
+   dividers.append((prev.lastCentre+next.firstCentre+1)/2);
   }
   const int top=std::max(0,bands.first().top),bottom=std::min(image.height-1,bands.last().bottom);
   for(qsizetype p=1;p<byX.size();++p){

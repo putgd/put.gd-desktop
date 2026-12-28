@@ -152,6 +152,7 @@ private slots:
   QTest::addColumn<QString>("layout");
   QTest::addColumn<bool>("across");
   QTest::newRow("padded single-line cells")<<"plain"<<true;
+  QTest::newRow("padded cells with overlapping OCR boxes")<<"overlap"<<true;
   QTest::newRow("continued prose in aligned columns")<<"prose"<<false;
   QTest::newRow("independent columns with a vertical rule")<<"rule"<<false;
   QTest::newRow("independent columns with a softly shaded panel")<<"panel"<<false;
@@ -187,7 +188,8 @@ private slots:
   const QFontMetrics metrics(font());
   for(const auto order:{CopyOrder::PanelsAndTables,CopyOrder::TablesOnly}){
    RowEngine backend(order==CopyOrder::TablesOnly?columnMajor:rowMajor,metrics);
-   const auto original=backend.recognize({}).recognition;
+   auto original=backend.recognize({}).recognition;
+   if(layout=="overlap")for(auto& word:original.words)word.rect.adjust(0,-13,0,13);
    const auto ordered=inPanelOrder(original,panels,image,order);
    QCOMPARE(copiedText(ordered).split('\n',Qt::SkipEmptyParts),across?table:columns);
   }
