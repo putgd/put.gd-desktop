@@ -702,6 +702,99 @@ private slots:
                       QRect(2000, 50, 800, 600), 1.5, QSize(1200, 900));
     }
 #endif
+    // #4097: ending the stream from the desktop's own indicator stops region and
+    // desktop recordings cleanly into Review (including while paused and when the
+    // source posts a stream error right beside the session Closed notice).
+    void desktopIndicatorStopEntersReview_data() {
+        QTest::addColumn<QString>("kind");
+        QTest::addColumn<bool>("paused");
+        QTest::addColumn<bool>("sourceErrorsFirst");
+        QTest::newRow("region-recording") << QStringLiteral("region") << false << false;
+        QTest::newRow("desktop-recording") << QStringLiteral("desktop") << false << true;
+        QTest::newRow("region-paused") << QStringLiteral("region") << true << true;
+    }
+    void desktopIndicatorStopEntersReview() {
+        QFETCH(QString, kind);
+        QFETCH(bool, paused);
+        QFETCH(bool, sourceErrorsFirst);
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        RecordSession session; setup(session, dir);
+        session.target_.kind = kind;
+        auto& pipeline = session.pipeline_;
+        pipeline.storageProbe_ = [] { return healthy(); };
+        QSignalSpy events(&session, &RecordSession::event);
+        const auto started = start(session); QVERIFY2(!started, qPrintable(started.message));
+        // Simulate a PipeWire stream source so source errors defer for the compositor notice.
+        pipeline.options_.pipewireNode = 42;
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(pipeline.retainedUs() > 400000 && pipeline.fileBytes() > 0, 8000);
+        if (paused) { QVERIFY(!pipeline.pause()); QVERIFY(pipeline.paused()); }
+        auto postSrcError = [&] {
+            if (GstElement* src = gst_bin_get_by_name(GST_BIN(pipeline.pipeline_), "src")) {
+                GError* err = g_error_new_literal(GST_STREAM_ERROR, GST_STREAM_ERROR_FAILED, "Internal data stream error.");
+                gst_element_post_message(src, gst_message_new_error(GST_OBJECT(src), err, "streaming stopped, reason not-negotiated (-4)"));
+                g_error_free(err);
+                gst_object_unref(src);
+            }
+        };
+        if (sourceErrorsFirst) {
+            postSrcError();
+            QTimer::singleShot(40, &session, [&session] { session.targetLost(); });
+        } else {
+            session.targetLost();
+            postSrcError();
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(!terminal(events).isEmpty(), 8000);
+        const auto stopped = terminal(events);
+        QCOMPARE(stopped["event"].toString(), QString("stopped"));
+        QCOMPARE(stopped["reason"].toString(), QString("target_closed"));
+        QVERIFY(stopped["durationUs"].toDouble() > 300000);
+        QVERIFY(session.phase_ == HelperPhase::Recorded);
+        QVERIFY(session.review_);
+        QVERIFY(session.review_->isVisible());
+        QImage frame;
+        QVERIFY(!previewFrame(session.workingClip_, {}, session.config_, 0, 64, session.resolved_.canvas, frame));
+        QVERIFY(!frame.isNull());
+    }
+    // #4097: stopping from the desktop indicator before recording starts yields a
+    // plain message with no internal error code, and a real PipeWire source error
+    // without a compositor close still fails as an error.
+    void desktopIndicatorReadyAndRealSourceError() {
+        {
+            QTemporaryDir dir; QVERIFY(dir.isValid());
+            RecordSession session; setup(session, dir);
+            session.target_.kind = QStringLiteral("region");
+            session.enterPhase(HelperPhase::Ready);
+            QSignalSpy events(&session, &RecordSession::event);
+            session.targetLost();
+            const auto ev = terminal(events);
+            QCOMPARE(ev["event"].toString(), QString("failed"));
+            const auto err = ev["error"].toObject();
+            QCOMPARE(err["code"].toString(), QString("recording_target_closed"));
+            QVERIFY2(!err["message"].toString().contains("recording_"), qPrintable(err["message"].toString()));
+            QVERIFY2(err["message"].toString().contains("Screen sharing stopped"), qPrintable(err["message"].toString()));
+        }
+        {
+            QTemporaryDir dir; QVERIFY(dir.isValid());
+            RecordSession session; setup(session, dir);
+            session.target_.kind = QStringLiteral("region");
+            auto& pipeline = session.pipeline_;
+            pipeline.storageProbe_ = [] { return healthy(); };
+            QSignalSpy events(&session, &RecordSession::event);
+            const auto started = start(session); QVERIFY2(!started, qPrintable(started.message));
+            pipeline.options_.pipewireNode = 42;
+            PUTGD_TRY_VERIFY_WITH_TIMEOUT(pipeline.retainedUs() > 200000, 8000);
+            if (GstElement* src = gst_bin_get_by_name(GST_BIN(pipeline.pipeline_), "src")) {
+                GError* err = g_error_new_literal(GST_STREAM_ERROR, GST_STREAM_ERROR_FAILED, "real source error");
+                gst_element_post_message(src, gst_message_new_error(GST_OBJECT(src), err, "real failure"));
+                g_error_free(err);
+                gst_object_unref(src);
+            }
+            PUTGD_TRY_VERIFY_WITH_TIMEOUT(!terminal(events).isEmpty(), 5000);
+            const auto ev = terminal(events);
+            QCOMPARE(ev["event"].toString(), QString("failed"));
+            QVERIFY(!pipeline.running());
+        }
+    }
 };
 }
 QTEST_MAIN(putgd::record::RecordingStorageContract)

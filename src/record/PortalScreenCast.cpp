@@ -99,6 +99,7 @@ void PortalScreenCast::start(quint32 sourceTypes, const QString& restoreToken, D
         if (code != 0) { guard->fail({"recording_portal_failed", putgd::strings::record::portal_screen_cast::the_portal_refused_to_create(), {{"code", int(code)}}}); return; }
         guard->session_ = results.value("session_handle").toString();
         if (guard->session_.isEmpty()) { guard->fail({"recording_portal_failed", putgd::strings::record::portal_screen_cast::the_portal_returned_no_session(), {}}); return; }
+        QDBusConnection::sessionBus().connect(portalService, guard->session_, sessionInterface, "Closed", guard, SLOT(sessionClosed(QVariantMap)));
         QJsonObject facts;
         available(facts);
         const quint32 cursorModes = quint32(facts["cursorModes"].toInt());
@@ -132,8 +133,19 @@ void PortalScreenCast::start(quint32 sourceTypes, const QString& restoreToken, D
     });
 }
 
+void PortalScreenCast::sessionClosed(const QVariantMap&) {
+    if (session_.isEmpty()) return;
+    debugLog("portal: session closed by the desktop");
+    const bool streaming = !done_;
+    QDBusConnection::sessionBus().disconnect(portalService, session_, sessionInterface, "Closed", this, SLOT(sessionClosed(QVariantMap)));
+    session_.clear();
+    if (auto done = std::exchange(done_, {})) done({"cancelled", putgd::strings::record::portal_screen_cast::screen_sharing_was_cancelled_before(), {}}, {});
+    if (streaming) emit lost();
+}
+
 void PortalScreenCast::close() {
     if (session_.isEmpty()) return;
+    QDBusConnection::sessionBus().disconnect(portalService, session_, sessionInterface, "Closed", this, SLOT(sessionClosed(QVariantMap)));
     QDBusMessage call = QDBusMessage::createMethodCall(portalService, session_, sessionInterface, "Close");
     QDBusConnection::sessionBus().asyncCall(call, 5000);
     debugLog("portal: session closed");
