@@ -284,7 +284,8 @@ SessionEnd ScrollSession::run(const std::atomic<bool>& stop, const std::atomic<b
         stats_.elapsedMs = clock_.nowMs() - start_;
         if (end != SessionEnd::Discarded) {
             if (landing_) beginImage();
-            finishTracker();
+            // At the end of the page and at the cap the image is all there is.
+            finishTracker(end != SessionEnd::PageEnd && end != SessionEnd::Capped);
         }
         return end;
     };
@@ -398,12 +399,32 @@ void ScrollSession::takeScreenAtDone() {
     if (framesSinceStep_ != given) screen_ = fresh->view;  // feed() passed it on
 }
 
-void ScrollSession::finishTracker() {
+// Whether the image ends where the page is now (#3995). Not after a step up of
+// auto-scroll's own: the rows it took out of sight were not scrolled past.
+bool ScrollSession::endsHere() const {
+    return !ownBack_;
+}
+
+// Auto-scroll has turned the wheel.
+void ScrollSession::sentOwn(int notches) {
+    if (notches < 0 && (phase_ == Phase::Recover || phase_ == Phase::Prove)) ownBack_ = true;
+    ownDown_ = notches > 0;
+}
+
+// The step up is made good once a step down has taken the image further. Until
+// then all rows are kept, whoever scrolls: a page can answer the step late and
+// in many frames, which look like a person's. A row too many can be cropped, a
+// missing one is gone.
+void ScrollSession::followOwn(const TrackResult& r) {
+    if (ownDown_ && r.addedBottom > 0) ownBack_ = false;
+}
+
+void ScrollSession::finishTracker(bool mayEndHere) {
     // No frame comes after this one: skipped frames still pending are Lost.
     expireSkips(LLONG_MAX);
     stats_.endedLost = tracker_->state() == TrackState::Lost;
     stats_.lostToVideo = lostToVideo();
-    const auto totals = tracker_->finish(screen_ ? &*screen_ : nullptr);
+    const auto totals = tracker_->finish(screen_ ? &*screen_ : nullptr, mayEndHere && endsHere());
     stats_.frames = totals.frames;
     stats_.placed = totals.placed;
     stats_.noMovement = totals.noMovement;
@@ -629,6 +650,7 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                 lastStill_ = true;
                 ++stillRun_;
             }
+            followOwn(r);
             break;
         }
         case TrackStatus::NoMovement:
@@ -950,6 +972,7 @@ bool ScrollSession::visit(int notches) {
     // What the pointer lit up on its way in is no movement either.
     toTopChanged_ = toTopMaskScrolled_ = false;
     if (!injected(injector_.scroll(notches))) return finishVisit(false);
+    sentOwn(notches);
     toTopTurned_ = phase_ == Phase::ToTop;
     // A late frame can arrive during the next pointer approach, before
     // that visit sends anything. Remember only the last successful send,
@@ -1708,6 +1731,7 @@ void ScrollSession::resetTracker() {
     if (!opts_.excluded.empty()) tracker_->setExcluded(opts_.excluded);
     opening_ = {};
     movedYet_ = false;
+    ownBack_ = false;
     // Known to move the page under the wheel only where a step of the way did.
     movedDown_ = toTopMoved_ && !digest_.empty();
     pending_ = 0;
@@ -1741,7 +1765,7 @@ void ScrollSession::progress(bool force) {
     p.driver = auto_ ? Driver::Putgd : Driver::User;
     p.pausedBy = pausedBy_;
     p.lostToVideo = p.state == SessionState::Lost && lostToVideo();
-    p.height = tracker_->height();
+    p.height = endsHere() ? tracker_->heightHere() : tracker_->height();
     p.placed = totals.placed;
     p.skipped = totals.skipped;
     p.steps = stats_.steps;
