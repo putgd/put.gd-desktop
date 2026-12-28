@@ -1368,10 +1368,10 @@ other tool active it does not. The user's side is in the
     address characters join the next word on their visual line when their boxes overlap
     horizontally, as a run that goes on to the "@", or to a word whose "@" was cut off into the next word on
     the line (`jane.ro` `e29` `@mail.example.net`, #3240), and whose first word starts with a letter or
-    digit (a middle piece may be punctuation alone, such as `+`), so the whole address is one
+    digit, after an opening mark such as `<` if there is one (a middle piece may be punctuation alone, such as `+`), so the whole address is one
     match. Boxes that only touch, or have any gap between them, are not joined, so "us." after
     a sentence stays out, and so does a split the recognizer left a gap in, except at an underscore
-    (#2988, below) or at the "@" itself. A word that a key, card,
+    (#2988), a hyphen or dot (#3669), the `+` of a tag (#2921, below) or the "@" itself. A word that a key, card,
     IP or phone match also wants stays with that match. Names and list entries are matched after
     addresses and don't take a word the address has joined (#1840).
   - Recognition returns a long token as several words on one line, with gaps no wider than a word
@@ -1894,11 +1894,13 @@ other tool active it does not. The user's side is in the
       `3000:./app`, `2026:-5` and the range `2001:db8::1..10` are read as written.
     - An IPv6 address in pieces (`2001:db8:` `:c6/64`, `2001:db8:e3` `::` `dc/64`, #2921). The words
       after one that opens like that go on with it, up to eight, each at most 0.3 line heights away, or
-      0.7 at a colon while the address is not whole. They join only when together they are a whole
-      address. After an address that is already whole, a time, a MAC address or a word stays out, and a
-      number or another piece must be within 0.15, unless it brings the address to exactly its full
-      length. What follows the address in its last piece is covered with it (`:42(expires`), as it is
-      in one word.
+      0.7 at a colon while the address is not whole. Before the address has a letter, the next piece
+      must hold a digit and stand within 0.15. They join only when together they are a whole address.
+      After one that is already whole, a time, a MAC address or a word stays out, and so does a number
+      with nothing more of the address behind it (`2001:db8::7f` `64`). Any other piece must then stand
+      within 0.15, unless the address ends or the piece starts with a colon, or the piece brings the
+      address to exactly its full length. What follows the address in its last piece is covered with it
+      (`:42(expires`), as it is in one word.
     - In an AWS key ID, small letters that look like their capitals (`w` for `W`, `l` for `I`), and the
       `I` of `AKIA` read as `T` or as `TI` (`AKTA…`, `AKTIA…`, #2825). Words start with `AKTA` too, so the
       word has to be as long as a key ID; one character more or less is allowed only in a word with a digit.
@@ -2434,10 +2436,6 @@ other tool active it does not. The user's side is in the
     domain of three letters or more (`deploy@planet for studio.dev`), a common short word before any
     domain (`for go.dev`), an abbreviation (`e.g.`), and a full stop before a capital or before an ending
     that is a word (`first.` `it`). An address wholly in capitals may go on after its own full stop.
-    Limits: an address in three pieces that looks like a host, a word and a domain (`nadia@har` `bor`
-    `post.example`) stays as read, a host right before a domain name with only such a narrow space
-    between them is joined, and pieces left of the `@` are not joined unless their boxes overlap or an
-    underscore or a tag's `+` stands at the split.
     A name may also stand in front of the word that begins with the `@` (`corpus` `@gra` `nite.example`),
     at most 0.28 line heights away, while the domain is not whole in that word. A mention stands as
     close to the word before it, so this too joins only when the pieces end in a known ending, with no
@@ -2445,6 +2443,10 @@ other tool active it does not. The user's side is in the
     `@harbor.` `com`).
     A name that ends in `@` goes on up to 0.7 line heights away when a whole domain with a known ending
     follows (`yuki-hollis@` `mx.copperleaf.example`), but not into an address of its own.
+    Limits: an address in three pieces that looks like a host, a word and a domain (`nadia@har` `bor`
+    `post.example`) stays as read, a host right before a domain name with only such a narrow space
+    between them is joined, and pieces left of the `@` are not joined unless their boxes overlap or an
+    underscore or a tag's `+` stands at the split.
   - A cut at the `+` of a tag joins (`milo` `+lists@…`, `corin+` `shop@…`, `tomas` `+` `news@…`, #2921): at
     most 0.3 line heights before the `+` and 0.15 after it, where the name must be in small letters, so
     `Disney+ help@…` stays two words. An opening mark may stand before the name (`<elena` `+lists@…>`).
