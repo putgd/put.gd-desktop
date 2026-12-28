@@ -176,6 +176,7 @@ constexpr int kEdgeLineCells = 16;
 // moved by its own distance, a box, a side bar) without the page around it
 // failing the acceptance.
 constexpr int kTileRows = 32;
+constexpr int kLivePanelUpdates = 4;  // Repeated changes, not a single redraw (#3844).
 
 uint32_t px(const uint8_t* p) {
   uint32_t v;
@@ -5153,6 +5154,30 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
     for (size_t i = 0; i < blocks; ++i)
       for (size_t k = 0; k < all.size() && moved[i % size_t(C)] <= 0; ++k) (*all[k])[i] += apart[k][i];
   }
+  // A chat can advance between steps and stand still for the next few.
+  // Count updates by column, even if different letters change each time.
+  // Require at least six textured rows that fit neither the page nor the
+  // screen, and more of those than rows that followed the page.
+  for (int c = 0; c < C; ++c) {
+    if (liveSteps_[size_t(c)] >= kLivePanelUpdates) continue;
+    int independent = 0, scrolling = 0;
+    for (int r = 0; r < blockRowCount_; ++r) {
+      const size_t i = size_t(r) * C + c;
+      if (excl_[i] || ghost_[i]) continue;
+      independent += astray[i];
+      scrolling += move[i];
+    }
+    if (independent < 6 || independent <= scrolling) continue;
+    // A second pane scrolling at its own pace also disagrees with both
+    // positions. Look for a fixed stretch above or below the updates,
+    // including rows that have no counterpart at the page's offset.
+    const auto fixed = [&](int first) {
+      for (int y = first; y < first + H / 4; ++y)
+        if (absDiff(cur.cellRow(y)[c], ref.cellRow(y)[c]) > tol) return false;
+      return true;
+    };
+    if (fixed(0) || fixed(H - H / 4)) ++liveSteps_[size_t(c)];
+  }
   bool changed = false;
   // Record textured page motion first so this step's moving text also
   // establishes confirmed page columns immediately (#1537). Requiring `move`
@@ -8718,6 +8743,7 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
                         int(std::lround(opts_.cellTolerance * std::sqrt(double(B) / double(std::max(1, n))))));
     const size_t blocks = size_t(blockRowCount_) * cells_;
     stayed_.assign(blocks, 0);
+    liveSteps_.assign(size_t(cells_), 0);
     wandering_.assign(blocks, 0);
     everWandering_.assign(blocks, 0);
     wanderingMinPos_.assign(blocks, 0);
@@ -12815,6 +12841,26 @@ TrackTotals ScrollTracker::finish(const FrameView* screen) {
             canvas_.writeSpan(p, e.xFrom, e.xTo, &bottomCopy_.px[(size_t(yb) * width_ + size_t(e.xFrom)) * 4]);
           }
         }
+      }
+    }
+  }
+  // A good match on the article says nothing about a live panel beside it
+  // (#3844). Ignore isolated changes, narrow marks such as scrollbars, and
+  // panes restored entirely from a single snapshot. Even one column left
+  // out of that pass can streak down the image between its neighbours.
+  if (!totals_.mismatched && bottom_ - top_ >= height_ + height_ / 2) {
+    int adjacent = 0;
+    bool unrestored = false;
+    for (int c = 0; c < C; ++c) {
+      if (liveSteps_[size_t(c)] < kLivePanelUpdates) {
+        adjacent = 0;
+        unrestored = false;
+        continue;
+      }
+      unrestored |= !staticCols[size_t(c)];
+      if (++adjacent >= 4 && unrestored) {
+        ++totals_.mismatched;
+        break;
       }
     }
   }

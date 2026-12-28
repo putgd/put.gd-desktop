@@ -330,7 +330,8 @@ struct TrackTotals {
   // that looks alike, movement taken for standing still (#2828, #2819), steps
   // that may have joined two places that look alike (#3006, see doubtfulStep),
   // or a stretch whose background changed colour where holes or plain votes
-  // were filled with a contrasting colour (#3719, #3657). Nothing is refused
+  // were filled with a contrasting colour (#3719, #3657), or a changing side
+  // panel that may combine parts of several updates (#3844). Nothing is refused
   // or drawn differently for it.
   int mismatched = 0;
   // Frames that may belong on the other side of the one before: a strip of
@@ -893,6 +894,7 @@ class ScrollTracker {
   bool waitingOffered_ = false;
   long long waitingSince_ = -1;
   std::optional<TrackResult> waited_;
+  std::vector<uint8_t> liveSteps_;  // Steps with independent motion, per cell column (#3844).
   // The pinned mask, per block: steps it stayed, steps it moved, pinned.
   std::vector<uint8_t> stayed_, wandering_, everWandering_, pinned_, closed_, stillNow_;
   // Page position span [min, max] seen while wandering_ > 0, so an in-page
