@@ -340,7 +340,10 @@ private:
     bool interrupted() const { return stopping() || !auto_ || (opts_.request && opts_.request().first != seenSerial_); }
     bool pausedNow() const { return opts_.paused && opts_.paused(); }
     bool stopping() const { return (stop_ && stop_->load()) || (discard_ && discard_->load()); }
-    void finishTracker();
+    bool endsHere() const;
+    void sentOwn(int notches);
+    void followOwn(const scroll::TrackResult&);
+    void finishTracker(bool mayEndHere);
     void takeScreenAtDone();
 
     RunInjector& injector_;
@@ -385,6 +388,10 @@ private:
     long long lastStepMove_ = 0;  // how far the last placed frame of this step moved
     double upSinceStep_ = 0;     // how far the page went up since auto-scroll's last step
     bool upPending_ = false;     // it went up far enough to be the user's, if the next frame agrees
+    // Auto-scroll itself took the page back up (a way back, or its look at the
+    // page's end). Where the page is then is nobody's choice of an end.
+    bool ownBack_ = false;
+    bool ownDown_ = false;       // its last turn of the wheel was down
     bool lostSincePlaced_ = false;  // the tracker was lost and has not found the page since (stats_.foundAgain)
     bool lastSkipped_ = false;   // the tracker's latest result was a skipped frame (dropOwed)
     bool lastStill_ = false;
