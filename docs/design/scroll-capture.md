@@ -1663,7 +1663,9 @@ helper exit until the resident has admitted them.
   bottom from the last screen, as if the capture had never gone further. It cuts nothing
   while the tracker is lost, or when the last frame does not match the image. The end of the
   page under auto-scroll, the height cap and auto-scroll's own steps back cut nothing
-  either. `heightHere()` gives the bar the same height beforehand.
+  either. A page can answer such a step late, so scrolling up yourself within about three
+  seconds of one also keeps everything. `heightHere()` gives the bar the same height
+  beforehand.
 - **Done and Cancel.** Done keeps the image, in every state. Before it finishes, Done takes a
   fresh frame of the screen (the stream linked again, at most 1.5 s): KWin's region stream
   once sent the same picture 92 times while Chrome went on scrolling, and the last rows of a
