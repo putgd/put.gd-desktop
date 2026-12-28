@@ -728,14 +728,16 @@ never switch engines. The effective engine appears in `text.status.engine`, alon
     fullwidth digits and letters, fullwidth signs outside that range (`￥`, `￡`) and East-Asian
     lines untouched (#3783).
   - **Plain characters read as accents and signs (#3812).** The one model for many languages reads some plain
-    characters of code, paths and tokens as accented letters or signs: `gitíab`, `×86_64`, `4–5`. A screen
+    characters of code, paths and tokens as accented letters or signs: `gitíab`, `×86_64`, `6c1d–79af`. A screen
     draws a character with the same pixels again and again, so `restorePlainLetters()` gives the plain one back when
-    the page proves it. The pixels must be nearly those of a plain character read elsewhere on the page, at least twice
-    for a sign and three times for a letter, at the same height on its line. Those copies must also be more than all
-    other readings of the shape together, and a fair share of that plain character on the page: half for a letter, a
-    tenth for a sign. The accent of a real `ü` is ink that no `u` has, so real names stay. East-Asian characters stay
-    as read, and so do `×`, `−`, `–`, `±`, `·` and `→` on their own, a `×` between digits (`1920×1080`) and a dash in a
-    number range (`10–95`). Only the copied text and its words change. Quick redact and the check before uploading
+    the page proves it. The pixels must be nearly those of a plain character in the copied text of the same page, at
+    least twice for a sign and three times for a letter, at the same height on its line. Those copies must be more than
+    half of all readings of the shape, the character itself included, and a fair share of that plain character on the
+    page: half for a letter, a tenth for a sign. The accent of a real `ü` is ink that no `u` has, so real names stay.
+    A character much paler than its word is left out, because its accent could be too pale to find, and an accented
+    letter comes back only in a word whose characters could all be told apart. East-Asian characters and Greek words
+    stay as read, and so do `×`, `−`, `–`, `±`, `·` and `→` on their own, a `×` between digits (`1920×1080`) and a dash
+    in a number range (`10–95`). Only the copied text and its words change. Quick redact and the check before uploading
     keep what the engine read.
   - **Fail-closed model checks and metadata.** Production `putgd-ocr` verifies every file's
     exact byte size and SHA-256 against `src/core/PaddleModelManifest.h`, validates tensor
