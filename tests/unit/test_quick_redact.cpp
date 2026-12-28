@@ -110,6 +110,8 @@ private slots:
    for(const auto& label:QStringList{"Phone:","Contact Phone:",QString::fromUtf8("Téléphone:"),QString::fromUtf8("Móvil:")}){
     const auto form=QList<RecognizedWord>{placed("Details",20,0,0),placed("Order",300,0,0),placed(label,20,40,1),placed("23456789",300,40,1)};
     QVERIFY2(found(form,categories).join(' ').contains("23456789"),qPrintable(label));
+    auto bordered=form;bordered.insert(3,placed("|",200,40,1));
+    QVERIFY2(found(bordered,categories).join(' ').contains("23456789"),qPrintable(label));
     auto footer=QList<RecognizedWord>{placed("Customer",20,0,0),placed("Status",160,0,0),placed("Order",300,0,0),placed("Alice",20,40,1),placed("Paid",160,40,1),placed("15395177",300,40,1),placed(label,20,80,2),placed("23456789",300,80,2),placed("34567890",300,120,3)};
     const auto result=found(footer,categories).join(' ');QVERIFY(result.contains("23456789"));QVERIFY(result.contains("34567890"));QVERIFY(!result.contains("15395177"));
    }

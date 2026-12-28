@@ -7049,7 +7049,13 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
         (w+1==candidates.size()||candidates.at(w+1).line!=candidates.at(w).line||columnGap(plain,candidates,w+1));};
        const auto precededByPhoneLabel=[&](int w){
         if(w==0||candidates.at(w-1).line!=candidates.at(w).line)return false;
-        for(int k=w-1;k>=0;--k){
+        int before=w-1;
+        // OCR can emit a table border as a separate cell between label and value.
+        if(plain.at(before)==QLatin1String("|")&&standalone(before)){
+         if(before==0||candidates.at(before-1).line!=candidates.at(w).line)return false;
+         --before;
+        }
+        for(int k=before;k>=0;--k){
          if(phoneLabel.match(plain.at(k)).hasMatch())return true;
          if(k==0||candidates.at(k-1).line!=candidates.at(k).line||columnGap(plain,candidates,k))break;
         }
