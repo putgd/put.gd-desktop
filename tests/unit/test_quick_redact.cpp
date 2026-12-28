@@ -818,9 +818,21 @@ private slots:
   QTest::newRow("a secret's reference or placeholder stays visible")<<"DB_PASSWORD=${DB_PASSWORD} | API_KEY=<your-key> | SECRET_KEY=changeme | token: "+QString(12,'*')<<all<<QStringList{};
   QTest::newRow("references, placeholders and addresses under a secret's name stay visible")<<"password = process.env.STRIPE_SECRET_KEY | config.token = 'os.environ[\"API_KEY\"]' | token = \"YOUR_TOKEN_HERE\" | export OPENAI_API_KEY=your-api-key-here | \"password\": \"op://Prod/Stripe/credential\" | export token=redis://localhost:6379/0 | token='gh"+QString("p_t37p9f'")<<all<<QStringList{};
   {const auto publishable=QString("pk")+"_live_"+"51VEWWvHWLlOupEdQRNvTZ07KS22Md1OXbXWv5bVFQII5SBGHsW3TbeJfMB5bHr2b";
+   const auto testKey=QString("pk")+"_test_"+"51VEWWvHWLlOupEdQRNvTZ07KS22Md1OXbXWv5bVFQII5SBGHsW3TbeJfMB5bHr2b";
+   const auto assignment="STRIPE_PUBLISHABLE_KEY="+publishable;
+   const auto restricted=QString("rk")+"_li"+"ve_"+"7mQ3wK6sJ8vR2zL5nD4pX9bT";
+   const auto webhook=QString("wh")+"sec_"+"b5MoP7zF3sHt9aRmK4jNvX8g6cWqT2Lk";
+   const auto secretAssignment="STRIPE_SECRET_KEY="+stripe;
    const auto ssh=QString("ssh-ed25519 ")+"AAAAC3NzaC1lZDI1NTE5AAAA"+"IMFh+rSm1njPFDmeeN0SmccpgHSVGnjCMHgYrnNgpDrh mei@laptop";
    const auto cert=QString("-----BEGIN CERTIFICATE----- | ")+"MIIDdzCCAl+gAwIBAgIEAgAAuTANBgkqhkiG9w0BAQUFADBaMQswCQYDVQQGEwJJ | -----END CERTIFICATE-----";
-   QTest::newRow("a publishable key stays visible")<<"STRIPE_PUBLISHABLE_KEY="+publishable<<QStringList{"key"}<<QStringList{};
+   QTest::newRow("a publishable key stays visible")<<assignment<<QStringList{"key"}<<QStringList{};
+   QTest::newRow("a publishable key after export stays visible")<<"export "+assignment<<QStringList{"key"}<<QStringList{};
+   QTest::newRow("a publishable key after a line number stays visible")<<"12 "+assignment<<QStringList{"key"}<<QStringList{};
+   QTest::newRow("a quoted publishable test key passed to env stays visible")<<"env STRIPE_PUBLISHABLE_KEY='"+testKey+"'"<<QStringList{"key"}<<QStringList{};
+   QTest::newRow("a doubled OCR quote before a publishable test key stays visible")<<"env STRIPE_PUBLISHABLE_KEY=\"'"+testKey+"\""<<QStringList{"key"}<<QStringList{};
+   QTest::newRow("a secret on the next line still gets covered")<<"12 "+assignment+" | "+secretAssignment<<QStringList{"key"}<<QStringList{"key: "+secretAssignment};
+   QTest::newRow("a restricted key after a publishable key still gets covered")<<"export "+assignment+" "+restricted<<QStringList{"key"}<<QStringList{"key: "+restricted};
+   QTest::newRow("a webhook secret before a publishable key still gets covered")<<webhook+" "+assignment<<QStringList{"key"}<<QStringList{"key: "+webhook};
    QTest::newRow("an SSH public key stays visible")<<ssh<<QStringList{"key"}<<QStringList{};
    QTest::newRow("a certificate stays visible")<<cert<<QStringList{"key"}<<QStringList{};
    QTest::newRow("a data URI stays visible")<<"logo data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAADhewiA+uumqndKMBzpqOlp0iuvjFtxLSzdO3JL"<<QStringList{"key"}<<QStringList{};}
@@ -2780,6 +2792,24 @@ private slots:
  // CodeRabbit 4612083918: a match across two visual rows makes two marks, one
  // per row, even when recognition gave both rows one line id; each mark comes
  // with its own words' box. One row with two line ids is one mark.
+ void stripePublishableFragmentsStayVisible() {
+  const auto publicStart=QString("pk")+"_1ive_"+"51VEWWvHWLlOupEdQRNvTZ07KS22Md1";
+  const auto publicTail=QStringLiteral("OXbXWv5bVFQII5SBGHsW3TbeJfMB5bHr2b");
+  const auto secret=QString("rk")+"_te"+"st_"+"7mQ3wK6sJ8vR2zL5nD4pX9bT";
+  auto candidates=words("12 STRIPE_PUBLISHABLE_KEY="+publicStart+" "+publicTail+" "+secret);
+  // Recognition can split the public value even where there is less than a glyph of space.
+  candidates[2].rect.translate(-5,0);
+  candidates[3].rect.translate(-10,0);
+  QCOMPARE(found(candidates,QStringList{"key"}),QStringList{"key: "+secret});
+
+  const auto webhookTail=QString("c_")+"b5MoP7zF3sHt9aRmK4jNvX8g6cWqT2Lk";
+  auto split=words("12 STRIPE_PUBLISHABLE_KEY="+publicStart+" "+publicTail+" whse "+webhookTail);
+  split[2].rect.translate(-5,0);
+  split[3].rect.translate(-10,0);
+  split[4].rect.translate(-15,0);
+  QCOMPARE(found(split,QStringList{"key"}),QStringList{"key: whse "+webhookTail});
+ }
+
  void marksFollowVisualRows() {
   const QList<RecognizedWord> two{{"ALPHA-",QRect(0,0,48,20),90,0},{"BETA",QRect(200,40,32,20),90,0}};
   const auto boxes=quickRedact::markBoxes(two,{"list",{0,1}},QRect(0,0,400,200));
@@ -2814,6 +2844,33 @@ private slots:
   const QList<RecognizedWord> tight{{"x",QRect(130,100,9,30),90,0},row.at(1),{"y",QRect(229,100,9,30),90,0},{"below",QRect(0,160,800,30),90,1}};
   const auto close=quickRedact::markBoxes(tight,{"card",{1}},QRect(0,0,800,300)).first().mark;
   QCOMPARE(close.left(),140);QCOMPARE(close.right(),227);QVERIFY(close.top()<100&&close.bottom()>129);
+ }
+ void secretMaskLeavesPublishableNeighbourReadable() {
+  const auto publicKey=QString("pk")+"_live_"+"51VEWWvHWLlOupEdQRNvTZ07KS22Md1OXbXWv5bVFQII5SBGHsW3TbeJfMB5bHr2b";
+  const auto secret=QString("rk")+"_te"+"st_"+"7mQ3wK6sJ8vR2zL5nD4pX9bT";
+  const QRect secretBox(420,30,int(secret.size())*8,20);
+  const QList<RecognizedWord> row{{"STRIPE_PUBLISHABLE_KEY="+publicKey,QRect(10,30,404,20),90,0},{secret,secretBox,90,0}};
+  QImage image(720,80,QImage::Format_RGB32);
+  image.fill(Qt::white);
+  const QRect lastPublicInk(405,34,6,12);
+  {
+   QPainter painter(&image);
+   painter.fillRect(lastPublicInk,Qt::black);
+   painter.fillRect(QRect(422,34,6,12),Qt::black);
+  }
+  const auto matches=quickRedact::find(row,QStringList{"key"});
+  QCOMPARE(matches.size(),1);
+  const auto mark=quickRedact::markBoxes(row,matches.first(),image.rect(),image).first().mark;
+  QVERIFY(mark.contains(secretBox));
+  QVERIFY(!mark.intersects(lastPublicInk));
+  // An ink stroke just outside the matched box could belong to the secret.
+  const QRect clippedSecret(416,34,2,12);
+  {
+   QPainter painter(&image);
+   painter.fillRect(clippedSecret,Qt::black);
+  }
+  const auto clipped=quickRedact::markBoxes(row,matches.first(),image.rect(),image).first().mark;
+  QVERIFY(clipped.contains(clippedSecret));
  }
  // #1838, measured on Liberation Sans at 13 px: the last "1111" box ends 4 px
  // before its ink and the box of "is" begins 6 px before its own, so a cover
