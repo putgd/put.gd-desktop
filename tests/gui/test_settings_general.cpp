@@ -647,8 +647,11 @@ private slots:
   auto package=[&]{return settings->diagnosticsState()["package"].toObject();};
   const int uploadsBefore=provider->uploads.load();
   command({{"action","openPackage"}});PUTGD_TRY_VERIFY(package()["uploadTarget"].toObject()["available"].toBool());
-  auto* dialog=settings->findChild<QDialog*>("diagnosticsPackageDialog");auto* upload=dialog->findChild<QCheckBox*>("uploadPackage");QVERIFY(upload);QVERIFY(!upload->isChecked());QVERIFY(!package()["upload"].toBool());
-  putgd::test::settle(50);const int height=dialog->height();
+  auto* dialog=settings->findChild<QDialog*>("diagnosticsPackageDialog");QVERIFY(dialog);
+  auto* upload=dialog->findChild<QCheckBox*>("uploadPackage");auto* scroll=dialog->findChild<QScrollArea*>("diagnosticsPackageScroll");
+  QVERIFY(upload&&scroll);QVERIFY(!upload->isChecked());QVERIFY(!package()["upload"].toBool());
+  PUTGD_TRY_VERIFY(!scroll->verticalScrollBar()->isVisible());
+  const int height=dialog->height();QCOMPARE(dialog->minimumHeight(),height);
   auto [local,localState]=command({{"action","savePackage"}});QVERIFY2(!local,qPrintable(local.message));QVERIFY(!localState["package"].toObject()["saved"].toObject().contains("link"));QCOMPARE(provider->uploads.load(),uploadsBefore);
   command({{"action","closePackage"}});
   command({{"action","openPackage"}});PUTGD_TRY_VERIFY(package()["uploadTarget"].toObject()["available"].toBool());upload->click();QVERIFY(package()["upload"].toBool());
@@ -661,7 +664,13 @@ private slots:
   command({{"action","closePackage"}});
   // #2970: however the window was closed, opened again it is as tall as before and Return saves.
   auto* close=dialog->findChild<QPushButton*>("closePackage");auto* save=dialog->findChild<QPushButton*>("savePackage");QVERIFY(close&&save);
-  const auto open=[&]{command({{"action","openPackage"}});return putgd::test::waitFor([&]{return save->isEnabled()&&package()["uploadTarget"].toObject()["available"].toBool();},15000);};
+  const auto open=[&](bool delayTarget=false){
+   fixture.client.hold=[delayTarget](const QString& method,const QJsonObject&){return delayTarget&&method=="diagnostics.uploadTarget";};
+   const auto [error,state]=command({{"action","openPackage"}});
+   fixture.client.hold={};
+   if(error||(delayTarget&&!fixture.client.release()))return false;
+   return putgd::test::waitFor([&]{return save->isEnabled()&&package()["uploadTarget"].toObject()["available"].toBool();},15000);
+  };
   QVERIFY(open());
   // #2986: it opens with a marked control, and Tab only stops at controls.
   PUTGD_TRY_VERIFY(dialog->testAttribute(Qt::WA_KeyboardFocusChange));PUTGD_TRY_COMPARE(dialog->focusWidget(),dialog->findChild<QWidget*>("includeFileNames"));
@@ -671,7 +680,8 @@ private slots:
   for(const bool saved:{false,true}){
    if(saved){save->click();PUTGD_TRY_VERIFY(package().contains("saved"));}
    close->setFocus();close->click();QVERIFY(!dialog->isVisible());
-   QVERIFY(open());PUTGD_TRY_COMPARE(dialog->height(),height);
+   // The preview can finish while the destination check is still pending.
+   QVERIFY(open(!saved));PUTGD_TRY_COMPARE(dialog->height(),height);QCOMPARE(dialog->minimumHeight(),height);
    QTest::keyClick(dialog->focusWidget()?dialog->focusWidget():dialog,Qt::Key_Return);PUTGD_TRY_VERIFY(package().contains("saved"));
    close->click();QVERIFY(open());
   }
@@ -679,7 +689,7 @@ private slots:
   // #3223: opened over put.gd's window, it never grows past that window's lower edge, whatever it shows; the text scrolls.
   auto* over=dialog->parentWidget()->window();const int tall=qMax(over->minimumHeight(),height+100);over->resize(over->width(),tall);PUTGD_TRY_COMPARE(over->height(),tall);
   QVERIFY(open());const int opened=dialog->height();const int lowest=(opened+over->height())/2;
-  auto* contents=dialog->findChild<QToolButton*>("packageContentsToggle");auto* operationList=dialog->findChild<QLabel*>("packageOperations");auto* result=dialog->findChild<QLabel*>("packageResult");auto* scroll=dialog->findChild<QScrollArea*>("diagnosticsPackageScroll");QVERIFY(contents&&operationList&&result&&scroll);
+  auto* contents=dialog->findChild<QToolButton*>("packageContentsToggle");auto* operationList=dialog->findChild<QLabel*>("packageOperations");auto* result=dialog->findChild<QLabel*>("packageResult");QVERIFY(contents&&operationList&&result);
   const auto inView=[&](QWidget* widget){return scroll->viewport()->rect().contains(QRect(widget->mapTo(scroll->viewport(),QPoint()),widget->size()));};
   contents->click();QVERIFY(contents->isChecked());PUTGD_TRY_VERIFY(inView(operationList)&&inView(contents));QVERIFY2(dialog->height()<=lowest,qPrintable(QString("%1 > %2, opened %3").arg(dialog->height()).arg(lowest).arg(opened)));
   // #3311: Hyprland makes an open window taller only for its minimum; at the size it had, the buttons were cut off.
