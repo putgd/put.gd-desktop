@@ -1627,6 +1627,99 @@ private slots:
   for(const auto* text:{"SKU-4821","SKU-9034","SKU-7720"})row({{text,0},{"Adapter",176}});
   QCOMPARE(found(out,QStringList{"key"}),QStringList{});
  }
+ // #2994: splitting a settings row into columns must not give an inline label a second value below.
+ void inlinePasswordDoesNotTakeNextRowsLabel() {
+  const QString password=QString("hK7m")+"Q2xR9v";
+  const auto placed=[](const QList<QPair<QString,int>>& row,int line){QList<RecognizedWord> out;for(const auto& [text,x]:row)out.append({text,QRect(x,line*40,int(text.size())*8,20),90,line});return out;};
+  const QStringList keys{"key"},all{"email","phone","ip","card","key"};
+  for(const auto& categories:{keys,all}){
+   for(const auto& label:QStringList{"Router address","Printer name","DNS server","MAC address","Router IP address","Local Network Name"}){
+    const auto parts=label.split(' ');
+    auto table=placed({{"Wi-Fi",24},{"password",72},{password,280}},0);int x=24;
+    for(const auto& word:parts){table+=placed({{word,x}},1);x+=int(word.size()+1)*8;}
+    table+=placed({{"198.51.100.143",280}},1);
+    const auto matches=quickRedact::find(table,categories);
+    QCOMPARE(found(table,categories),(categories==keys?QStringList{"key: "+password}:QStringList{"key: "+password,"ip: 198.51.100.143"}));
+    for(const auto& match:matches)for(const auto& box:quickRedact::markBoxes(table,match,QRect(0,0,600,120))){
+     for(int w=3;w<3+parts.size();++w)QVERIFY(!box.mark.intersects(table.at(w).rect));
+    }
+   }
+   // The Wi-Fi label takes a plain next-row label on baseline, with either OCR colon form.
+   for(const bool separate:{false,true}){
+    auto row=placed({{"Wi-Fi",24},{separate?"password":"password:",72}},0);
+    if(separate)row+=placed({{":",144}},0);
+    row+=placed({{password,280}},0);
+    row+=placed({{"Printer",24},{"name",88},{"Office",280}},1);
+    QCOMPARE(found(row,categories),QStringList{"key: "+password});
+   }
+   // Genuine passphrases containing secret words must not be mistaken for neighbouring labels.
+   for(const auto& value:QStringList{"my secret garden 42",QString("secret_")+"9f3a2b7c","correct horse battery staple","OrchardLantern",QString("\"correct horse battery staple\""),password+"="}){
+    auto row=placed({{"Wi-Fi",24},{"password",72}},0);int x=280;
+    for(const auto& word:value.split(' ')){row+=placed({{word,x}},0);x+=int(word.size()+1)*8;}
+    row+=placed({{"Router",24},{"address",80},{"198.51.100.143",280}},1);
+    QStringList expected{"key: "+value};if(categories==all)expected.append("ip: 198.51.100.143");
+    QCOMPARE(found(row,categories),expected);
+   }
+   // Right-aligned value cells share their right edge even when their widths differ greatly.
+   for(const auto& value:QStringList{password,"correct horse battery staple"}){
+    auto table=placed({{"Wi-Fi",24},{"password",72}},0);int x=600-int(value.size())*8;
+    for(const auto& word:value.split(' ')){table+=placed({{word,x}},0);x+=int(word.size()+1)*8;}
+    table+=placed({{"Router",24},{"address",80},{"198.51.100.143",488}},1);
+    QStringList expected{"key: "+value};if(categories==all)expected.append("ip: 198.51.100.143");
+    QCOMPARE(found(table,categories),expected);
+   }
+   // An independent secret in the next row remains covered.
+   const auto secrets=placed({{"Wi-Fi",24},{"password",72},{password,280}},0)
+    +placed({{"API",24},{"token:",56},{"Crane7Queue!",280}},1);
+   QCOMPARE(found(secrets,categories),(QStringList{"key: "+password,"key: Crane7Queue!"}));
+   // A label without a value beside it still takes the password under it, including a passphrase.
+   for(const auto& value:QStringList{password,"garden lantern stone 42"}){
+    auto stacked=placed({{"Wi-Fi",24},{"password",72}},0);
+    int x=24;for(const auto& word:value.split(' ')){stacked+=placed({{word,x}},1);x+=int(word.size()+1)*8;}
+    QCOMPARE(found(stacked,categories),QStringList{"key: "+value});
+   }
+   // The neighbouring pane's inline secret must not disable this pane's stacked password.
+   const auto panes=placed({{"Password",24},{"Token:",400},{"Crane7Queue!",464}},0)
+    +placed({{password,24}},1);
+   QCOMPARE(found(panes,categories),(QStringList{"key: Token: Crane7Queue!","key: "+password}));
+  }
+ }
+ // Neon R1 on #2994: unrelated controls and fields across a column gap cannot hide a stacked secret.
+ void adjacentControlsKeepStackedPasswords() {
+  const auto placed=[](const QString& text,int x,int line){QList<RecognizedWord> out;for(const auto& word:text.split(' ')){out.append({word,QRect(x,line*40,int(word.size())*8,20),90,line});x+=int(word.size()+1)*8;}return out;};
+  const QString password=QString("hK7m")+"Q2xR9v";
+  for(const auto& categories:{QStringList{"key"},all}){
+   for(const auto& label:QStringList{"Password:","Password","Wi-Fi password"}){
+    for(const auto& side:QStringList{"Copy","Reveal","Edit","Overview","Device name","Regenerate","Network details","Device 42","User: alice99","Host: db01","Token: Crane7Queue!","TOKEN=Crane7Queue!","Token:Crane7Queue!",QString::fromUtf8("密码：Summer2024!"),QString::fromUtf8("• Token: Crane7Queue!"),"1. API key: Crane7Queue!","Crane7Queue!"}){
+     auto row=placed(label,24,0)+placed(side,400,0);const int secret=int(row.size());row+=placed(password,24,1);
+     const auto matches=quickRedact::find(row,categories);
+     QVERIFY2(std::any_of(matches.cbegin(),matches.cend(),[&](const auto& match){return match.words.contains(secret);}),qPrintable(label+" / "+side));
+    }
+   }
+   for(const auto& side:QStringList{"Copy","Device name","Network details","Device 42","5 GHz","2.4 GHz","WPA2","Channel 6","Step 2","Crane7Queue!"}){
+    for(const auto& value:QStringList{"garden lantern stone 42","correct horse battery staple"}){
+    auto row=placed("Wi-Fi password",24,0)+placed(side,400,0);const int secret=int(row.size());row+=placed(value,24,1);
+    const auto matches=quickRedact::find(row,categories);
+    for(int w=secret;w<row.size();++w)QVERIFY2(std::any_of(matches.cbegin(),matches.cend(),[&](const auto& match){return match.words.contains(w);}),qPrintable(side));
+    }
+   }
+   for(const auto& label:QStringList{"Password","Password:","Passcode"})for(const auto& value:QStringList{"84729103","tuna salad 77","482913"}){
+    // Only Passcode takes a six-digit value as a stacked field.
+    if(value.size()==6&&label!="Passcode")continue;
+    auto row=placed(label,24,0)+placed("Crane7Queue!",400,0);const int secret=int(row.size());row+=placed(value,24,1);
+    const auto matches=quickRedact::find(row,categories);
+    for(int w=secret;w<row.size();++w)QVERIFY2(std::any_of(matches.cbegin(),matches.cend(),[&](const auto& match){return match.words.contains(w);}),qPrintable(label+" / "+value));
+   }
+   // A digitless password split by OCR is still secret-shaped when read together.
+   const auto split=placed("Wi-Fi password",24,0)+placed("Crane7Queue!",400,0)
+    +placed("WDchbB? sndFWdLe",24,1)+placed("Office",400,1);
+   const auto splitMatches=quickRedact::find(split,categories);
+   for(int w=3;w<5;++w)QVERIFY(std::any_of(splitMatches.cbegin(),splitMatches.cend(),[&](const auto& match){return match.words.contains(w);}));
+   const auto rtl=placed("Overview",160,0)+placed(QString::fromUtf8("סיסמה:"),300,0)+placed(password,300,1);
+   const auto matches=quickRedact::find(rtl,categories);
+   QVERIFY(std::any_of(matches.cbegin(),matches.cend(),[](const auto& match){return match.words.contains(2);}));
+  }
+ }
  // #1941: a value a column away from its label, in a form's or router's row, and a value under its label
  // (a password manager's field). A tiled window's word beside a label is not its value.
  void labelledValuesBesideAndBelow() {
