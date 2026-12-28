@@ -107,7 +107,7 @@ private slots:
    process.start(frames(),[&](QRectF,Error error){failure=error;done=true;});
    PUTGD_TRY_VERIFY(done);
    QCOMPARE(failure.code,check?QStringLiteral("region_input_held"):QStringLiteral("capture_protocol"));
-   if(check) QCOMPARE(failure.message,strings::platform::native_region_overlay::region_selection_couldnt_start_because());
+   if(check) QCOMPARE(failure.message,strings::platform::region_process::close_the_open_menu());
    QVERIFY(!process.busy());
    QCOMPARE(process.cleanupRequired(),!check);
   }

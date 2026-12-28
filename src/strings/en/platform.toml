@@ -1480,6 +1480,10 @@ context = "User feedback and command results for global shortcuts through the de
 text = "The portal refused a GlobalShortcuts session."
 context = "User feedback and command results for global shortcuts through the desktop portal."
 
+[platform.region_process.close_the_open_menu]
+text = "Close the open menu, then try again."
+context = "Recovery instruction in the desktop notification and command result when an open popup prevents live region selection on Budgie. Keep it short so the banner shows the entire instruction."
+
 [platform.region_process.the_region_helper_could_not]
 text = "The region helper couldn't complete selection"
 context = "User feedback and command results for the region selector."

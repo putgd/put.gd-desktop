@@ -250,7 +250,7 @@ void WaylandRegionProcess::receive(const QString& type,const QJsonObject& payloa
   if(!failure_) {
    if(code=="session_locked") failure_=countdownNotShown();
    else if(code=="region_input_held")
-    failure_={code,strings::platform::native_region_overlay::region_selection_couldnt_start_because(),{{"stage","select"},{"check","input_focus"}}};
+    failure_={code,strings::platform::region_process::close_the_open_menu(),{{"stage","select"},{"check","input_focus"}}};
    else failure_=unavailable(code);
   }
   deadline_.stop(); if(!stopDeadline_.isActive()) stopDeadline_.start(2000); return;

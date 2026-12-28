@@ -160,7 +160,7 @@ void LayerShellRegionOverlay::start(){
  if(awaitingInputFocus_){
   QTimer::singleShot(inputFocusWaitMs,this,[this]{
    if(awaitingInputFocus_&&!finished_)
-    cancel({"region_input_held",strings::platform::native_region_overlay::region_selection_couldnt_start_because(),{}});
+    cancel({"region_input_held",strings::platform::region_process::close_the_open_menu(),{}});
   });
  }else if(!checkInputFocus)hint_.start();
 #endif
