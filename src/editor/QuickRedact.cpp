@@ -431,7 +431,7 @@ QString signAsAt(const QString& word,int confidence) {
  auto out=word;out[found.capturedStart(1)]='@';
  return wholeAddress(out)?out:QString();
 }
-bool sameVisualRow(const RecognizedWord& left,const RecognizedWord& right) {
+bool sameEmailRow(const RecognizedWord& left,const RecognizedWord& right) {
  return left.line==right.line&&left.rect.left()<right.rect.left()&&
   std::abs(left.rect.center().y()-right.rect.center().y())*2<=qMax(left.rect.height(),right.rect.height());
 }
@@ -469,7 +469,7 @@ QList<QString> emailView(const QList<QString>& plain,const QList<RecognizedWord>
   // #3669: a detached domain ending can leave its dot attached to the host,
   // read as a comma. Only put the dot back across a close box boundary.
   static const QRegularExpression splitComma(QStringLiteral("@[A-Za-z0-9-]+,$"));
-  if(splitCommas&&at>0&&sameVisualRow(candidates.at(i),candidates.at(i+1))&&
+  if(splitCommas&&at>0&&sameEmailRow(candidates.at(i),candidates.at(i+1))&&
      (next.left()-word.right()-1)*10<=3*qMax(word.height(),next.height())&&
      splitComma.match(out.at(i)).hasMatch()&&letters.match(tld).hasMatch()&&
      (common.contains(tld.toLower())||(single&&tld.size()==2))&&
@@ -553,7 +553,7 @@ QList<bool> localJoins(const QList<QString>& words,const QList<RecognizedWord>& 
   const auto& left=words.at(i-1);const auto& right=words.at(i);
   const int gap=after.rect.left()-before.rect.right()-1,height=qMax(before.rect.height(),after.rect.height());
   bool punctuation=false;
-  if(smallSplits&&!left.isEmpty()&&!right.isEmpty()&&sameVisualRow(before,after)){
+  if(smallSplits&&!left.isEmpty()&&!right.isEmpty()&&sameEmailRow(before,after)){
    const bool leading=right.size()>1&&(right.front()=='-'||right.front()=='.')&&right.at(1).isLetterOrNumber();
    const bool trailing=left.size()>1&&left.back()=='-'&&left.at(left.size()-2).isLetterOrNumber();
    punctuation=(leading&&left.back().isLetterOrNumber()&&gap*100<=28*height)||
@@ -623,7 +623,7 @@ QList<bool> domainJoins(const QList<QString>& words,const QList<RecognizedWord>&
    const auto& name=words.at(i);
    const int limit=compound.match(name).hasMatch()?4:2;
    const auto address=name+'@'+words.at(i+2);
-   if(sameVisualRow(a,sign)&&sameVisualRow(sign,b)&&
+   if(sameEmailRow(a,sign)&&sameEmailRow(sign,b)&&
       (qMax(0,left)+qMax(0,right))*10<=limit*height&&letter.match(name).hasMatch()&&
       wholeAddress(address)&&ended.match(address).hasMatch()){
     joins[i+1]=joins[i+2]=true;i+=2;continue;
@@ -636,7 +636,7 @@ QList<bool> domainJoins(const QList<QString>& words,const QList<RecognizedWord>&
   for(int k=i+1;k<words.size()&&k<=i+8;++k){
    const auto& a=candidates.at(k-1).rect;const auto& b=candidates.at(k).rect;const auto& before=words.at(k-1);const auto& next=words.at(k);
    const int height=qMax(a.height(),b.height());
-   if(!sameVisualRow(candidates.at(k-1),candidates.at(k))||!piece.match(next).hasMatch())break;
+   if(!sameEmailRow(candidates.at(k-1),candidates.at(k))||!piece.match(next).hasMatch())break;
    // A hyphen of its own is a dash between words unless it is closer still.
    const int gap=b.left()-a.right()-1;
    const bool dash=before==QLatin1String("-")||next==QLatin1String("-");
@@ -719,18 +719,6 @@ LineEnd lineEnd(const QList<QString>& words,const QList<RecognizedWord>& candida
  if(is(time,i)||(is(half,i)&&i>0&&candidates.at(i-1).line==line&&is(time,i-1)))return LineEnd::Time;
  for(int k=i;k>=0&&k>i-3&&candidates.at(k).line==line&&is(date,k);--k)if(columnGap(words,candidates,k))return LineEnd::Date;
  return LineEnd::Text;
-}
-// #2921: the second half of a split double colon can share its box with a note
-// (2001:db8: :42(expires). Keep that split close and require a network prefix and
-// at least one further group before the split, so a scope or a ratio stays visible.
-qsizetype ipv6NoteEnd(const QList<QString>& words,const QList<RecognizedWord>& candidates,int i) {
- if(i<=0||!words.at(i).startsWith(':')||!words.at(i-1).endsWith(':'))return 0;
- const auto& left=candidates.at(i-1);const auto& right=candidates.at(i);
- const int gap=right.rect.left()-left.rect.right()-1;
- if(!sameVisualRow(left,right)||gap*2>qMax(left.rect.height(),right.rect.height()))return 0;
- static const QRegularExpression start(QStringLiteral("^(?:[23][0-9A-Fa-f]{3}|[Ff](?:[CcDd][0-9A-Fa-f]{2}|[Ee]80)):(?:[0-9A-Fa-f]{1,4}:){1,5}$")),
-  end(QStringLiteral(R"(^(?::[0-9A-Fa-f]{1,4}){1,5}(?=(?:\(|\[)[A-Za-z]))"));
- return start.match(words.at(i-1)).hasMatch()?end.match(words.at(i)).capturedLength():0;
 }
 Joined join(const QList<QString>& words,const QList<RecognizedWord>& candidates,bool wrapped,const QString& category,const QSet<int>& full,bool splits=true,const QList<QString>* columns=nullptr) {
  Joined joined;
@@ -7018,7 +7006,7 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
      static const QRegularExpression national(QStringLiteral("^[2-9]\\d{2} [2-9]\\d{2} \\d{4}[,.;)]?$"));
      const auto& prefix=candidates.at(first-1);const auto& next=candidates.at(first);
      const int gap=next.rect.left()-prefix.rect.right()-1;
-     if(sameVisualRow(prefix,next)&&gap*2<=qMax(prefix.rect.height(),next.rect.height())&&
+     if(sameEmailRow(prefix,next)&&gap*2<=qMax(prefix.rect.height(),next.rect.height())&&
         candidates.at(words.last()).line==next.line&&national.match(plain.at(first)+' '+plain.at(first+1)+' '+plain.at(first+2)).hasMatch())
       joined.append(first-1);
     }
@@ -7087,20 +7075,6 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
   for(const int w:words)if(!taken.contains(w)){taken.insert(w);match.append(w);}
   std::sort(match.begin(),match.end());
  }
- // A note can hold another secret in the same OCR box. Let ordinary matches
- // claim it first, then cover only what they left of the address.
- if(chosen.contains("ip"))for(int i=1;i<hex.size();++i){
-  const auto end=ipv6NoteEnd(hex,candidates,i);
-  if(end<=0||!validIpv6(hex.at(i-1)+hex.at(i).left(end)))continue;
-  Match note{"ip",{},"ip.v6"};
-  if(!taken.contains(i-1))note.words.append(i-1);
-  if(!taken.contains(i)){
-   note.words.append(i);
-   const auto& raw=candidates.at(i).text;
-   if(end<raw.size()&&raw.at(end)==hex.at(i).at(end))note.spans.append({i,0,int(end)});
-  }
-  if(!note.words.isEmpty())matches.append(std::move(note));
- }
  std::sort(matches.begin(),matches.end(),[](const Match& a,const Match& b){return a.words.first()<b.words.first();});
  return matches;
 }
@@ -7124,15 +7098,13 @@ namespace {
 // spacing, no blank run in reach, or any transparency (what shows there
 // depends on the viewer), nothing is clipped. Without the image, the
 // neighbour's box is the limit.
-std::optional<int> reach(const QImage& image,const QRect& box,const QRect& other,int dir,double glyph,int pad,int prefixGlyphs=0){
+std::optional<int> reach(const QImage& image,const QRect& box,const QRect& other,int dir,double glyph,int pad){
  const int edge=dir>0?box.right():box.left(),neighbour=dir>0?other.left():other.right();
  if(image.isNull()){const int gap=qMax(1,box.height()/10);return dir>0?qMax(edge,neighbour-1-gap):qMin(edge,neighbour+1+gap);}
  const int slack=int(std::ceil(glyph));
  // From the matched box's own edge column, which a box can overshoot onto the space.
  // Its far end is clipped to the image; the edge itself is inside it.
- const int start=prefixGlyphs>0?box.left():qMin(edge,neighbour+dir*slack);
- const int stop=prefixGlyphs>0?neighbour:qMax(edge,neighbour+dir*slack);
- const QRect window=QRect(QPoint(start,box.top()-pad),QPoint(stop,box.bottom()+pad)).intersected(image.rect());
+ const QRect window=QRect(QPoint(qMin(edge,neighbour+dir*slack),box.top()-pad),QPoint(qMax(edge,neighbour+dir*slack),box.bottom()+pad)).intersected(image.rect());
  if(window.isEmpty()||edge<window.left()||edge>window.right())return std::nullopt;
  const QRect around=window.adjusted(0,-pad,0,pad).intersected(image.rect());
  const auto band=image.copy(around).convertToFormat(QImage::Format_ARGB32);
@@ -7159,27 +7131,12 @@ std::optional<int> reach(const QImage& image,const QRect& box,const QRect& other
  int contrast=0;
  for(int y=first;y<=last;++y){const auto* line=reinterpret_cast<const QRgb*>(band.constScanLine(y));for(int x=0;x<band.width();++x)contrast=qMax(contrast,distance(qRed(line[x]),qGreen(line[x]),qBlue(line[x])));}
  const int faint=std::clamp(contrast*8/100,4,24);
- // A glyph boundary inside a word can be bridged by anti-aliasing.
- const int ink=prefixGlyphs>0?qMax(faint,contrast/2):faint;
- // Columns counted from the window's near edge towards the neighbour.
+ // Columns counted from the matched box's edge (0) towards the neighbour.
  const int count=band.width();
  QList<bool> blank(count,true);
  for(int y=first;y<=last;++y){
   const auto* line=reinterpret_cast<const QRgb*>(band.constScanLine(y));
-  for(int i=0;i<count;++i){const QRgb c=line[dir>0?i:count-1-i];if(blank[i]&&distance(qRed(c),qGreen(c),qBlue(c))>ink)blank[i]=false;}
- }
- // Count the address glyphs from the left of its last OCR box. When their
- // boundary is close to the estimated cut, put the edge in that gap.
- if(prefixGlyphs>0){
-  int i=0;
-  for(int n=0;n<prefixGlyphs&&i<count;++n){
-   while(i<count&&blank[i])++i;
-   while(i<count&&!blank[i])++i;
-  }
-  const int gap=window.left()+i;
-  if(i==count||std::abs(gap-edge)>slack)return std::nullopt;
-  while(i<count&&blank[i])++i;
-  return std::clamp(edge,gap,window.left()+i-1);
+  for(int i=0;i<count;++i){const QRgb c=line[dir>0?i:count-1-i];if(blank[i]&&distance(qRed(c),qGreen(c),qBlue(c))>faint)blank[i]=false;}
  }
  const int at=dir*(neighbour-edge);
  int end=-1; // the last blank column of the space
@@ -7453,15 +7410,6 @@ QList<MarkBox> markBoxes(const QList<RecognizedWord>& candidates,const Match& ma
   const double before=glyph(row.first),after=glyph(row.last);
   int left=row.cutLeft?qMax(candidates.at(row.first).rect.left(),box.left()-int(std::ceil(before*1.25))):box.left()-qMax(pad,int(std::ceil(before*1.5)));
   int right=row.cutRight?qMin(candidates.at(row.last).rect.right(),box.right()+int(std::ceil(after*1.25))):box.right()+qMax(pad,int(std::ceil(after*1.5)));
-  if(row.cutRight&&match.category=="ip"){
-   // Find the gap between the last hex glyph and the note in the same box.
-   const auto& word=candidates.at(row.last).rect;
-   const int limit=qMin(word.right(),box.right()+int(std::ceil(after)));
-   const int fallback=qMin(limit,box.right()+int(std::ceil(after*0.4)));
-   const QRect clipped(QPoint(word.left(),row.whole.top()),QPoint(box.right(),row.whole.bottom()));
-   right=image.isNull()?fallback:reach(image,clipped,QRect(limit,row.whole.top(),1,row.whole.height()),
-                                      1,after,pad,byWord.value(row.last).first().to).value_or(box.right());
-  }
   std::optional<QRect> leftNeighbour,rightNeighbour;
   for(qsizetype i=0;i<candidates.size();++i){
    // #1911: only words of the match's own read; the other reading of the line overlaps it.

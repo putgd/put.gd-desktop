@@ -2222,45 +2222,6 @@ private slots:
   QCOMPARE(found(page(8),QStringList{"phone"}),QStringList{});
   QCOMPARE(found(page(300),QStringList{"phone"}),QStringList{"phone: 202 5550143"});
  }
- // #2921: a note after the second piece of an address shares its OCR box.
- void ipv6BeforeAnInlineNote() {
-  for(const auto* start:{"2001:db8:","200l:db8:"}){
-   auto candidates=words(QString::fromLatin1(start)+QLatin1String(" :42(expires"));
-   candidates[1].rect.moveLeft(candidates[0].rect.right()+3);
-   const auto matches=quickRedact::find(candidates,{"ip"});
-   QCOMPARE(matches.size(),1);
-   QCOMPARE(matches.first().words,(QList<int>{0,1}));
-   QCOMPARE(matches.first().spans,(QList<quickRedact::WordSpan>{{1,0,3}}));
-   const auto marks=quickRedact::marks(candidates,matches.first(),QRect(0,0,400,100));
-   QCOMPARE(marks.size(),1);
-   QVERIFY(marks.first().right()>=candidates.at(1).rect.left()+3*8-1);
-   QVERIFY(marks.first().right()<candidates.at(1).rect.left()+4*8);
-   QImage ink(400,100,QImage::Format_RGB32);ink.fill(Qt::white);
-   const int left=candidates.at(1).rect.left();
-   {
-    QPainter painter(&ink);
-    for(const int x:{1,9,17,24})painter.fillRect(left+x,6,x==24?3:5,10,Qt::black);
-    // The lighter bridge touches the last hex digit and the note.
-    painter.fillRect(left+22,8,2,4,QColor(150,150,150));
-   }
-   const auto pixelMarks=quickRedact::marks(candidates,matches.first(),ink.rect(),ink);
-   QCOMPARE(pixelMarks.size(),1);
-   QCOMPARE(pixelMarks.first().right(),left+23);
-   candidates[1].rect.translate(60,0);
-   QVERIFY(quickRedact::find(candidates,{"ip"}).isEmpty());
-  }
-  QVERIFY(quickRedact::find(words("abcd: :f0(expires"),{"ip"}).isEmpty());
- }
- void ipv6BeforeAnotherSecretInItsNote() {
-  QCOMPARE(found(words("2001:db8: :42(tel=2025550143)"),all),
-           (QStringList{"ip: 2001:db8:","phone: :42(tel=2025550143)"}));
-  QCOMPARE(found(words("2001:db8: :42(call,202 555 0143)"),all),
-           (QStringList{"ip: 2001:db8:","phone: :42(call,202 555 0143)"}));
-  for(const auto* note:{":42(alice@example.com)",":42[alice@example.com]"}){
-   QCOMPARE(found(words(QStringLiteral("2001:db8: ")+QString::fromLatin1(note)),all),
-            (QStringList{"ip: 2001:db8:","email: "+QString::fromLatin1(note)}));
-  }
- }
  // #2921: an address in small type whose domain was read in pieces. "~" stands for a gap of 3 px in a line 20 px high,
  // a space for one of 8 px.
  void aDomainReadInPieces_data() {
