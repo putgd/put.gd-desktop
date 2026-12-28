@@ -7164,14 +7164,24 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
        int first=owner;while(first>0&&candidates.at(first-1).line==candidates.at(owner).line)--first;
        QStringList leading;for(int w=first;w<owner;++w)leading.append(plain.at(w));
        static const QRegularExpression margin(QStringLiteral("^(?:\\d+\\s*)?[+-]?$")),
-        importLine(QStringLiteral("^(?:import\\s+[\\w.]+(?:\\s|$)|from\\s+[\\w.]+\\s+import\\s)")),
-        definition(QStringLiteral("^(?:(?:async\\s+)?def\\s+|class\\s+|@)"));
+        importLine(QStringLiteral(
+         "^(?:import\\s+[A-Za-z_][\\w.]*(?:\\s+as\\s+[A-Za-z_]\\w*)?(?:\\s*,\\s*[A-Za-z_][\\w.]*(?:\\s+as\\s+[A-Za-z_]\\w*)?)*\\s*(?:#.*)?$"
+         "|from\\s+(?:\\.+[A-Za-z_][\\w.]*|\\.+|[A-Za-z_][\\w.]*)\\s+import\\s+(?:\\*\\s*(?:#.*)?$|\\(|[A-Za-z_]\\w*(?:\\s+as\\s+[A-Za-z_]\\w*)?(?:\\s*,\\s*[A-Za-z_]\\w*(?:\\s+as\\s+[A-Za-z_]\\w*)?)*\\s*(?:#.*)?$))")),
+        definition(QStringLiteral("^(?:(?:async\\s+)?def\\s+[A-Za-z_]\\w*\\s*\\(|class\\s+[A-Za-z_]\\w*\\s*(?:\\(|:))"));
        const bool marginOnly=margin.match(leading.join(' ')).hasMatch();
        const bool newRow=marginOnly&&(candidates.at(owner).line!=candidates.at(words.first()).line||
         (first==words.first()&&first<owner));
        int next=owner+1;while(next<plain.size()&&candidates.at(next).line==candidates.at(owner).line)++next;
-       const bool python=(first>0&&importLine.match(rowText(first-1)).hasMatch())||
-        (next<plain.size()&&definition.match(rowText(next)).hasMatch());
+       bool decorated=false;
+       for(int rows=0;next<plain.size()&&rows<8;++rows){
+        const auto text=rowText(next);
+        if(definition.match(text).hasMatch()){decorated=true;break;}
+        // A bare handle or a comment is not evidence without the definition.
+        if(!text.startsWith('@')&&!text.startsWith('#'))break;
+        const int line=candidates.at(next).line;
+        while(next<plain.size()&&candidates.at(next).line==line)++next;
+       }
+       const bool python=(first>0&&importLine.match(rowText(first-1)).hasMatch())||decorated;
        const bool call=start+length<joined.text.size()&&joined.text.at(start+length)=='(';
        if(!detachedEmailDomain(joined.text.mid(at+1,start+length-at-1))||(newRow&&python&&call))continue;
       }
