@@ -134,7 +134,7 @@ LayerShellRegionOverlay::~LayerShellRegionOverlay(){
 #ifdef PUTGD_NATIVE_REGION
  if(dismissal_)wl_callback_destroy(dismissal_);
 #endif
- finish();for(auto* surface:surfaces_)delete surface;
+ finish();for(auto* surface:std::exchange(surfaces_,{}))delete surface;
 }
 void LayerShellRegionOverlay::start(){
 #ifndef PUTGD_NATIVE_REGION
@@ -148,7 +148,8 @@ void LayerShellRegionOverlay::start(){
  const bool checkInputFocus=awaitingInputFocus_;
  if(awaitingInputFocus_){
   connect(qGuiApp,&QGuiApplication::focusWindowChanged,this,[this](QWindow* window){
-   if(window&&std::any_of(surfaces_.cbegin(),surfaces_.cend(),[window](const auto* surface){return window==surface->windowHandle();}))
+   if(finished_||!awaitingInputFocus_||!window)return;
+   if(std::any_of(surfaces_.cbegin(),surfaces_.cend(),[window](const auto* surface){return window==surface->windowHandle();}))
     inputReceived();
   });
  }
@@ -167,6 +168,9 @@ void LayerShellRegionOverlay::start(){
 void LayerShellRegionOverlay::inputReceived(){
  if(finished_||!std::exchange(awaitingInputFocus_,false))return;
  hint_.start();
+ // The first transparent paint skipped the font wait list. With no drawn
+ // chrome, repaint() has no damage until the fonts are ready.
+ if(!pillsReady()&&!fontWaiters.contains(this))fontWaiters.append(this);
  repaint();
 }
 bool LayerShellRegionOverlay::addSurface(const CaptureFrame& frame,QScreen* screen){
