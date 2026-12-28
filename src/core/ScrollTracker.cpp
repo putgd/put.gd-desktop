@@ -11969,6 +11969,7 @@ void ScrollTracker::finishLiveChat(const FrameView& screen) {
     return std::memcmp(screen.row(y) + x * 4, row(oldY) + x * 4, size_t(width) * 4) == 0;
   };
   int start = H, changedRows = 0, blank = 0, foot = 0, messages = 0;
+  const int firstCell = (x + P - 1) / P;
   bool separated = true;
   for (int y = 0; y < H; ++y) {
     int ink = 0;
@@ -11976,6 +11977,9 @@ void ScrollTracker::finishLiveChat(const FrameView& screen) {
     if (y >= H - H / 12 && ink > width / 2) ++foot;
     if (same(y, y)) {
       if (!ink && y >= H / 8 && y < H - H / 8 && px(row(y) + (x - 1) * 4) != ground) {
+        // Text scrolling at another speed crosses the gaps between lines.
+        const auto* ever = &everChanged_[size_t(y) * cells_];
+        if (std::find(ever + firstCell, ever + cells_, 1) != ever + cells_) continue;
         ++blank;
         separated = true;
       }
@@ -11993,8 +11997,8 @@ void ScrollTracker::finishLiveChat(const FrameView& screen) {
   // A scrolling list can have its own fixed heading and footer too.
   // Leave it alone when the article's step brought its text along.
   int moved = 0;
-  for (int c = (x + P - 1) / P; c < cells_; ++c) moved += colArrived_[size_t(c)] >= 16;
-  if (moved * P >= width / 4) return;
+  for (int c = firstCell; c < cells_; ++c) moved += colArrived_[size_t(c)] >= 16;
+  const bool followedPage = moved * P >= width / 4;
   // Match a strip of complete rows, including the badges and the spaces
   // between messages. A long capture can run out of shared messages.
   const int strip = H / 8;
@@ -12006,13 +12010,19 @@ void ScrollTracker::finishLiveChat(const FrameView& screen) {
       ++n;
     }
     if (n != strip || changed < strip / 4) continue;
+    // One turn can coincide with an update. The strip moved less overall,
+    // but the conflicting evidence rules out replacing the column.
+    if (followedPage) {
+      if (!totals_.mismatched) ++totals_.mismatched;
+      return;
+    }
     for (int y = 0; y < H; ++y) canvas_.writeSpan(top_ + y, x, W, row(y) + x * 4);
     std::vector<uint32_t> fill(size_t(width), ground | 0xff000000u);
     for (long long p = top_ + H; p < bottom_; ++p)
       canvas_.writeSpan(p, x, W, reinterpret_cast<const uint8_t*>(fill.data()));
     return;
   }
-  if (!totals_.mismatched) ++totals_.mismatched;
+  if (!followedPage && !totals_.mismatched) ++totals_.mismatched;
 }
 
 // The rows the last movement brought are in one placed frame only, and GTK

@@ -9097,22 +9097,26 @@ void testLiveChatSnapshot() {
       drawLetters(f, left + 40, y, std::to_string(2654435761u * (id + 1)), 0xeeeeee, 16, 16);
     }
   };
-  for (int jump : {1, 17, 6}) {
+  for (int jump : {1, 17, 6, 2}) {
     // Six updates can make a message look like a moving overlay at Done.
     const int steps = jump == 6 ? 24 : 12;
-    const Buf page = makePage(W, H + steps * step);
+    // Two messages arrive on a turn of exactly two message heights.
+    const int stride = jump == 2 ? 64 : step;
+    const Buf page = makePage(W, H + steps * stride);
     MemoryCanvas canvas(W);
     ScrollTracker tracker(canvas);
     Buf frame;
     for (int k = 0; k <= steps; ++k) {
-      frame = cropFrame(page, k * step, H);
+      frame = cropFrame(page, k * stride, H);
       chat(frame, jump == 6 ? k / 4 : (k < 6 ? 0 : jump));
       const auto result = tracker.addFrame(frame.view(), {}, k * 200);
-      check("live chat follows the article", result.status == TrackStatus::Placed && result.position == k * step);
+      check("live chat follows the article", result.status == TrackStatus::Placed && result.position == k * stride);
     }
     const auto screen = frame.view();
     const auto t = tracker.finish(&screen);
-    if (jump <= 6) {
+    if (jump == 2) {
+      check("a chat update in step with one turn warns", t.mismatched > 0);
+    } else if (jump <= 6) {
       Buf expected = page;
       chat(expected, 0);
       check("live chat keeps one snapshot and its own background", canvas.image(t.top, t.bottom) == expected.px);
