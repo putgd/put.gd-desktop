@@ -1610,11 +1610,14 @@ void EditorWindow::quickRedact(const QStringList& categories,TextDone done,QStri
     g->doc_.beginGesture();
     QList<QList<QRect>> placedByMatch;
     QRegion covered;
+    // When some categories auto-cover, each warning category is independent.
+    const bool warnEmail=!first.contains("email")&&std::any_of(categories.cbegin(),categories.cend(),
+     [&](const QString& category){return first.contains(category);});
     const auto place=[&](const QRect& rect,const QRect& words,const QString& category){
      if(g->doc_.dismissed(words,category))return false;
      editor::Shape shape;shape.kind=editor::Shape::Kind::Redact;shape.rect=rect;shape.suggested=category;shape.suggestedAt=words;
      created.append(double(g->doc_.add(shape)));
-     if(!spellingEmails.isEmpty())covered|=rect;
+     if(!spellingEmails.isEmpty()&&(!warnEmail||first.contains(category)||category==QLatin1String("email")))covered|=rect;
      return true;
     };
     auto reportedWords=candidates;
@@ -1646,7 +1649,7 @@ void EditorWindow::quickRedact(const QStringList& categories,TextDone done,QStri
      const auto boxes=markedWords(candidates,match,bounds,g->doc_.base());
      // Match the auto-cover and category order even when a lower priority
      // match used raw words that the clean read covered as an email.
-     if(afterEmail&&!recoveredMarks.isEmpty()&&std::all_of(boxes.cbegin(),boxes.cend(),[&](const auto& box){
+     if(afterEmail&&!warnEmail&&!recoveredMarks.isEmpty()&&std::all_of(boxes.cbegin(),boxes.cend(),[&](const auto& box){
       return std::any_of(recoveredMarks.cbegin(),recoveredMarks.cend(),[&](const QRect& email){
        return box.second.left()>=email.left()&&box.second.right()<=email.right()&&
               std::abs(box.second.center().y()-email.center().y())<=box.second.height()/2;
@@ -1654,19 +1657,20 @@ void EditorWindow::quickRedact(const QStringList& categories,TextDone done,QStri
      }))continue;
      bool any=false;reportedMatches.append(match);placedByMatch.append(QList<QRect>{});
      for(const auto& [rect,words]:boxes){
-      QRect area=rect;bool extended=false;
+      QRect area=rect;QList<QRect> extended;
       if(match.category==QLatin1String("email"))pendingEmails.removeIf([&](const editor::RecognizedWord& word){
        const auto shared=words.intersected(word.rect);
        if(shared.isEmpty()||shared.width()*2<std::min(words.width(),word.rect.width())||
           std::abs(word.rect.center().y()-words.center().y())>words.height()/2)return false;
        if(!g->doc_.dismissed(word.rect,match.category)){
-        area|=editor::quickRedact::columnEmailMark(word,bounds);extended=true;
+        const auto recovery=editor::quickRedact::columnEmailMark(word,bounds);
+        area|=recovery;extended.append(recovery);
        }
        return true;
       });
       if(place(area,words,match.category)){
        any=true;placedByMatch.last().append(area);
-       if(extended)recoveredMarks.append(area);
+       recoveredMarks+=extended;
       }
      }
      if(any)counts[match.category]=counts[match.category].toInt()+1;

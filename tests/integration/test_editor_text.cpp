@@ -105,6 +105,10 @@ private slots:
    QVERIFY(doc.crop().contains(mark.suggestedAt));
   }
   QVERIFY(doc.undo());QVERIFY(doc.shapes().isEmpty());
+  const auto warnings=run(window,{"key","email","list"},{"mei"},{},{"key"});
+  QCOMPARE(warnings["counts"].toObject()["email"].toInt(),3);
+  QCOMPARE(warnings["counts"].toObject()["list"].toInt(),1);
+  QVERIFY(doc.undo());QVERIFY(doc.shapes().isEmpty());
   QCOMPARE(run(window,{"list"},{"mei"})["counts"].toObject()["list"].toInt(),1);
   QCOMPARE(doc.shapes().size(),1);
  }
