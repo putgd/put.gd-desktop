@@ -26,7 +26,9 @@ struct Cell { int x=0,y=0;QString text; };
 // them when a gap is wide. Its time can run out after some rows.
 class RowEngine final:public RecognitionBackend {
 public:
- RowEngine(const QList<Cell>& cells,const QFontMetrics& metrics,int rows=-1,const QString& name=QStringLiteral("paddle")):name_(name) {
+ RowEngine(const QList<Cell>& cells,const QFontMetrics& metrics,int rows=-1,const QString& name=QStringLiteral("paddle"),
+           const QList<QRect>& copyPanels={}):name_(name) {
+  out_.copyPanels=copyPanels;
   out_.truncated=rows>=0;int previous=-1,block=0,row=-1;
   for(const auto& cell:cells){
    if(cell.y!=previous)++row;
@@ -49,10 +51,11 @@ private:
 };
 QFont font() {QFont f(QStringLiteral("DejaVu Sans"));f.setPixelSize(20);return f;}
 struct Read { TextResult result;QStringList marks; };
-Read read(const QSize& size,const QList<Cell>& cells,bool panels,int rows=-1,const QString& engine=QStringLiteral("paddle"),const QImage& paper={}) {
+Read read(const QSize& size,const QList<Cell>& cells,bool panels,int rows=-1,const QString& engine=QStringLiteral("paddle"),
+          const QImage& paper={},const QList<QRect>& copyPanels={}) {
  const QFontMetrics metrics(font());QImage page(size,QImage::Format_Grayscale8);page.fill(255);if(!paper.isNull())page=paper;
  {QPainter painter(&page);painter.setFont(font());for(const auto& cell:cells)painter.drawText(cell.x,cell.y+metrics.ascent(),cell.text);}
- RowEngine backend(cells,metrics,rows,engine);
+ RowEngine backend(cells,metrics,rows,engine,copyPanels);
  JobOptions options;options.words=options.candidates=true;options.panels=panels;
  Read out;out.result=toTextResult(recognizeImage({page.constBits(),page.width(),page.height(),int(page.bytesPerLine())},options,&backend),options);
  // As the editor hands the candidates to Quick redact, which the check before uploading runs too.
@@ -364,11 +367,14 @@ private slots:
  // for both narrow key/value property lists and wide multi-word tables.
  void groupedRowsUnderSectionHeadersStayRowByRow_data() {
   QTest::addColumn<bool>("wide");
-  QTest::newRow("narrow key-value property list")<<false;
-  QTest::newRow("wide multi-word grouped table")<<true;
+  QTest::addColumn<bool>("enginePanels");
+  QTest::newRow("narrow key-value property list")<<false<<false;
+  QTest::newRow("wide multi-word grouped table")<<true<<false;
+  QTest::newRow("wide grouped table read by column")<<true<<true;
  }
  void groupedRowsUnderSectionHeadersStayRowByRow() {
   QFETCH(bool,wide);
+  QFETCH(bool,enginePanels);
   const int pitch=43;
   QList<Cell> cells;QStringList expected;
   QImage page(2000,2000,QImage::Format_Grayscale8);page.fill(255);
@@ -390,8 +396,23 @@ private slots:
     ++row;
    }
   }
-  const auto now=read(page.size(),cells,true,-1,QStringLiteral("paddle"),page);
+  if(!enginePanels){
+   const auto now=read(page.size(),cells,true,-1,QStringLiteral("paddle"),page);
+   QCOMPARE(now.result.text.split('\n',Qt::SkipEmptyParts),expected);
+   return;
+  }
+  std::stable_sort(cells.begin(),cells.end(),[](const Cell& a,const Cell& b){return a.x<b.x;});
+  const QList<QRect> panels{{50,0,480,1120},{1050,0,480,1120}};
+  const auto before=read(page.size(),cells,true,int(cells.size()),QStringLiteral("tesseract"),page,panels);
+  QStringList columnOrder;for(const auto& cell:cells)columnOrder.append(cell.text);
+  QVERIFY(before.result.truncated);
+  QCOMPARE(before.result.text.split('\n',Qt::SkipEmptyParts),columnOrder);
+  const auto now=read(page.size(),cells,true,-1,QStringLiteral("tesseract"),page,panels);
   QCOMPARE(now.result.text.split('\n',Qt::SkipEmptyParts),expected);
+  QVERIFY(std::is_sorted(now.result.lineTops.cbegin(),now.result.lineTops.cend()));
+  QStringList words;for(const auto& word:now.result.words)words.append(word.text);
+  QCOMPARE(words.join(' '),now.result.text.simplified());
+  QCOMPARE(plain(now.result.candidates),plain(before.result.candidates));
  }
  // #3020 (R2-1): two-line wrapped cells with airy line spacing (pitch ~1.7x box height, as tight word boxes or
  // wide leading produce) still copy cell by cell because their inner gap is smaller than the cross-divider gap.
