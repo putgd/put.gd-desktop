@@ -474,6 +474,7 @@ void ScrollSession::feedTracker(const FrameView& view, int64_t t) {
     lastFrameAt_ = clock_.nowMs();
     TrackerHint hint = hintFor(t);
     hint.driven = auto_ && phase_ != Phase::Off;
+    hint.openingVideo = !auto_ && !movedYet_ && lostToVideo();
     const TrackResult r = tracker_->addFrame(view, hint, t);
     accountWaited();
     // A frame that shows nothing of the page: fewer rows with texture than
