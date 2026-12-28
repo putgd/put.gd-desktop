@@ -620,6 +620,11 @@ private slots:
   QTest::newRow("times and ratios are no address with a colon lost")<<"2026:12:30 16:10:5 2001:42 a::b"<<all<<QStringList{};
   QTest::newRow("IPv6 split at the double colon before a comma")<<"Peer 2001:db8: :42, up"<<all<<QStringList{"ip: 2001:db8: :42,"};
   QTest::newRow("IPv6 split at the double colon")<<"Peer 2001:db8: :42 up"<<all<<QStringList{"ip: 2001:db8: :42"};
+  QTest::newRow("IPv6 with a stray stroke after a full group")<<"Peer 2001l:db8::42, up"<<all<<QStringList{"ip: 2001l:db8::42,"};
+  QTest::newRow("an overlong hex group or a long integer suffix stays visible")<<"Peer 2001a:db8::42, up | int n=0x2001l:db8::42"<<QStringList{"ip"}<<QStringList{};
+  QTest::newRow("a country code misread before a full phone")<<"Phone +l 202 555 0142,"<<all<<QStringList{"phone: +l 202 555 0142,"};
+  QTest::newRow("a flag before a different phone grouping stays visible")<<"cmd +l 020 7946 0958"<<QStringList{"phone"}<<QStringList{"phone: 020 7946 0958"};
+  QTest::newRow("a flag in the preceding column stays visible")<<"cmd +l ~~~~ 202 555 0142,"<<QStringList{"phone"}<<QStringList{"phone: 202 555 0142,"};
   QTest::newRow("IPv6 with a dash read beside the double colon")<<"Route 2001:db8::-4? up"<<all<<QStringList{"ip: 2001:db8::-4?"};
   QTest::newRow("email with its last dot lost")<<"Write corpus@example invalid"<<all<<QStringList{"email: corpus@example invalid"};
   // #1942: any letter in a local part; no address in a systemd unit, an image name, a git remote,
@@ -2215,6 +2220,23 @@ private slots:
   const auto page=[](int gap){return QList<RecognizedWord>{{"\"GET",QRect(0,0,32,20),90,0},{"/a",QRect(40,0,16,20),90,0},{"HTTP/1.1\"",QRect(64,0,72,20),90,0},{"202",QRect(136+gap,0,24,20),90,0},{"5550143",QRect(168+gap,0,56,20),90,0}};};
   QCOMPARE(found(page(8),QStringList{"phone"}),QStringList{});
   QCOMPARE(found(page(300),QStringList{"phone"}),QStringList{"phone: 202 5550143"});
+ }
+ // #2921: a note after the second piece of an address shares its OCR box.
+ void ipv6BeforeAnInlineNote() {
+  for(const auto* start:{"2001:db8:","200l:db8:"}){
+   auto candidates=words(QString::fromLatin1(start)+QLatin1String(" :42(expires"));
+   candidates[1].rect.moveLeft(candidates[0].rect.right()+3);
+   const auto matches=quickRedact::find(candidates,{"ip"});
+   QCOMPARE(matches.size(),1);
+   QCOMPARE(matches.first().words,(QList<int>{0,1}));
+   QCOMPARE(matches.first().spans,(QList<quickRedact::WordSpan>{{1,0,3}}));
+   const auto marks=quickRedact::marks(candidates,matches.first(),QRect(0,0,400,100));
+   QCOMPARE(marks.size(),1);
+   QVERIFY(marks.first().right()<candidates.at(1).rect.left()+4*8);
+   candidates[1].rect.translate(60,0);
+   QVERIFY(quickRedact::find(candidates,{"ip"}).isEmpty());
+  }
+  QVERIFY(quickRedact::find(words("abcd: :f0(expires"),{"ip"}).isEmpty());
  }
  // #2921: an address in small type whose domain was read in pieces. "~" stands for a gap of 3 px in a line 20 px high,
  // a space for one of 8 px.

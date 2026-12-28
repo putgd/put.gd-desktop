@@ -67,9 +67,15 @@ QString digitView(const QString& original,bool ids=false,bool afterGroup=false,c
 }
 // Inside an IPv6 address the alphabet is hex: O, l, I, i and S read as 0, 1, 1, 1 and 5, and @ as 0
 // (fe8@::…, fe80::4fic:…; #1913).
-QString hexView(const QString& word) {
+QString hexView(const QString& original) {
  static const QHash<QChar,QChar> confused{{'O','0'},{'l','1'},{'I','1'},{'i','1'},{'S','5'},{'@','0'}};
- if(!word.contains(':'))return word;
+ if(!original.contains(':'))return original;
+ auto word=original;
+ // #2921: a stray stroke after a full opening group (2001l:db8::42).
+ // Only take it out when the remaining groups already look like a compressed address.
+ static const QRegularExpression extraStroke(
+  QStringLiteral("^(?:[23][0-9A-Fa-f]{3}|[Ff](?:[CcDd][0-9A-Fa-f]{2}|[Ee]80))(l)(?=:[0-9A-Fa-f]{1,4}::[0-9A-Fa-f]{1,4}[,;.)]?$)"));
+ if(const auto extra=extraStroke.match(word);extra.hasMatch())word.remove(extra.capturedStart(1),1);
  for(const auto c:word)if(c.isLetter()&&!confused.contains(c)&&!QStringLiteral("abcdefABCDEF").contains(c))return word;
  QString out=word;for(auto& c:out)c=confused.value(c,c);
  // ...and only where every group stays a group of four or fewer: "alice@2001:db8::1" is a name, then
@@ -425,7 +431,7 @@ QString signAsAt(const QString& word,int confidence) {
  auto out=word;out[found.capturedStart(1)]='@';
  return wholeAddress(out)?out:QString();
 }
-bool sameEmailRow(const RecognizedWord& left,const RecognizedWord& right) {
+bool sameVisualRow(const RecognizedWord& left,const RecognizedWord& right) {
  return left.line==right.line&&left.rect.left()<right.rect.left()&&
   std::abs(left.rect.center().y()-right.rect.center().y())*2<=qMax(left.rect.height(),right.rect.height());
 }
@@ -463,7 +469,7 @@ QList<QString> emailView(const QList<QString>& plain,const QList<RecognizedWord>
   // #3669: a detached domain ending can leave its dot attached to the host,
   // read as a comma. Only put the dot back across a close box boundary.
   static const QRegularExpression splitComma(QStringLiteral("@[A-Za-z0-9-]+,$"));
-  if(splitCommas&&at>0&&sameEmailRow(candidates.at(i),candidates.at(i+1))&&
+  if(splitCommas&&at>0&&sameVisualRow(candidates.at(i),candidates.at(i+1))&&
      (next.left()-word.right()-1)*10<=3*qMax(word.height(),next.height())&&
      splitComma.match(out.at(i)).hasMatch()&&letters.match(tld).hasMatch()&&
      (common.contains(tld.toLower())||(single&&tld.size()==2))&&
@@ -547,7 +553,7 @@ QList<bool> localJoins(const QList<QString>& words,const QList<RecognizedWord>& 
   const auto& left=words.at(i-1);const auto& right=words.at(i);
   const int gap=after.rect.left()-before.rect.right()-1,height=qMax(before.rect.height(),after.rect.height());
   bool punctuation=false;
-  if(smallSplits&&!left.isEmpty()&&!right.isEmpty()&&sameEmailRow(before,after)){
+  if(smallSplits&&!left.isEmpty()&&!right.isEmpty()&&sameVisualRow(before,after)){
    const bool leading=right.size()>1&&(right.front()=='-'||right.front()=='.')&&right.at(1).isLetterOrNumber();
    const bool trailing=left.size()>1&&left.back()=='-'&&left.at(left.size()-2).isLetterOrNumber();
    punctuation=(leading&&left.back().isLetterOrNumber()&&gap*100<=28*height)||
@@ -617,7 +623,7 @@ QList<bool> domainJoins(const QList<QString>& words,const QList<RecognizedWord>&
    const auto& name=words.at(i);
    const int limit=compound.match(name).hasMatch()?4:2;
    const auto address=name+'@'+words.at(i+2);
-   if(sameEmailRow(a,sign)&&sameEmailRow(sign,b)&&
+   if(sameVisualRow(a,sign)&&sameVisualRow(sign,b)&&
       (qMax(0,left)+qMax(0,right))*10<=limit*height&&letter.match(name).hasMatch()&&
       wholeAddress(address)&&ended.match(address).hasMatch()){
     joins[i+1]=joins[i+2]=true;i+=2;continue;
@@ -630,7 +636,7 @@ QList<bool> domainJoins(const QList<QString>& words,const QList<RecognizedWord>&
   for(int k=i+1;k<words.size()&&k<=i+8;++k){
    const auto& a=candidates.at(k-1).rect;const auto& b=candidates.at(k).rect;const auto& before=words.at(k-1);const auto& next=words.at(k);
    const int height=qMax(a.height(),b.height());
-   if(!sameEmailRow(candidates.at(k-1),candidates.at(k))||!piece.match(next).hasMatch())break;
+   if(!sameVisualRow(candidates.at(k-1),candidates.at(k))||!piece.match(next).hasMatch())break;
    // A hyphen of its own is a dash between words unless it is closer still.
    const int gap=b.left()-a.right()-1;
    const bool dash=before==QLatin1String("-")||next==QLatin1String("-");
@@ -713,6 +719,18 @@ LineEnd lineEnd(const QList<QString>& words,const QList<RecognizedWord>& candida
  if(is(time,i)||(is(half,i)&&i>0&&candidates.at(i-1).line==line&&is(time,i-1)))return LineEnd::Time;
  for(int k=i;k>=0&&k>i-3&&candidates.at(k).line==line&&is(date,k);--k)if(columnGap(words,candidates,k))return LineEnd::Date;
  return LineEnd::Text;
+}
+// #2921: the second half of a split double colon can share its box with a note
+// (2001:db8: :42(expires). Keep that split close and require a network prefix and
+// at least one further group before the split, so a scope or a ratio stays visible.
+qsizetype ipv6NoteEnd(const QList<QString>& words,const QList<RecognizedWord>& candidates,int i) {
+ if(i<=0||!words.at(i).startsWith(':')||!words.at(i-1).endsWith(':'))return 0;
+ const auto& left=candidates.at(i-1);const auto& right=candidates.at(i);
+ const int gap=right.rect.left()-left.rect.right()-1;
+ if(!sameVisualRow(left,right)||gap*2>qMax(left.rect.height(),right.rect.height()))return 0;
+ static const QRegularExpression start(QStringLiteral("^(?:[23][0-9A-Fa-f]{3}|[Ff](?:[CcDd][0-9A-Fa-f]{2}|[Ee]80)):(?:[0-9A-Fa-f]{1,4}:){1,5}$")),
+  end(QStringLiteral(R"(^(?::[0-9A-Fa-f]{1,4}){1,5}(?=(?:\(|\[)[A-Za-z]))"));
+ return start.match(words.at(i-1)).hasMatch()?end.match(words.at(i)).capturedLength():0;
 }
 Joined join(const QList<QString>& words,const QList<RecognizedWord>& candidates,bool wrapped,const QString& category,const QSet<int>& full,bool splits=true,const QList<QString>* columns=nullptr) {
  Joined joined;
@@ -6968,6 +6986,13 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
     merge({words,spanMap(joined,view,start,length)});
    }
   }
+  if(rule.category=="ip"&&rule.view==2){
+   for(int i=1;i<hex.size();++i){
+    const auto end=ipv6NoteEnd(hex,candidates,i);
+    if(end>0&&validIpv6(hex.at(i-1)+hex.at(i).left(end)))
+     merge({{i-1,i},{{i-1,{{0,plain.at(i-1).size()}}},{i,{{0,end}}}}});
+   }
+  }
   if(rule.category=="card"||rule.category=="ip"){
    QList<QList<int>> foundWords;foundWords.reserve(pending.size());
    for(const auto& item:std::as_const(pending))foundWords.append(item.words);
@@ -6992,6 +7017,19 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
    auto& words=item.words;
    QList<int> joined;
    if(rule.category=="email")for(const int w:std::as_const(words))if(local.value(w+1)&&words.contains(w+1))joined.append(w);
+   // #2921: recover a country code OCR read as "+l" only after the existing
+   // phone rule accepted the complete three-group national number.
+   if(rule.category=="phone"&&words.size()==3){
+    const int first=words.first();
+    if(first>0&&words.last()==first+2&&plain.at(first-1)==QLatin1String("+l")){
+     static const QRegularExpression national(QStringLiteral("^\\d{3} \\d{3} \\d{4}[,.;)]?$"));
+     const auto& prefix=candidates.at(first-1);const auto& next=candidates.at(first);
+     const int gap=next.rect.left()-prefix.rect.right()-1;
+     if(sameVisualRow(prefix,next)&&gap*2<=qMax(prefix.rect.height(),next.rect.height())&&
+        candidates.at(words.last()).line==next.line&&national.match(plain.at(first)+' '+plain.at(first+1)+' '+plain.at(first+2)).hasMatch())
+      joined.append(first-1);
+    }
+   }
    words.erase(std::remove_if(words.begin(),words.end(),[&](int w){return joined.contains(w);}),words.end());
    // #3779: if this match touches a word only partially covered by a key span, check whether every
    // hit on that word already lies inside the key's span (e.g. a numeric passcode matching phone);
@@ -7047,7 +7085,16 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
     const auto it=item.spans.constFind(w);
     claimed.insert(w,{it!=item.spans.cend()?it.value():QList<Span>{},rule.category=="ip",it!=item.spans.cend()});
    }
-   matches.append({rule.category,words,ruleName(rule)});
+   QList<WordSpan> marks;
+   if(rule.category=="ip"&&rule.view==2){
+    for(const int w:std::as_const(words)){
+     const auto end=ipv6NoteEnd(hex,candidates,w);
+     if(end<=0||hex.at(w).size()!=candidates.at(w).text.size()||!words.contains(w-1))continue;
+     const auto spans=item.spans.value(w);
+     if(spans.size()==1&&spans.first().from==0&&spans.first().to==end)marks.append({w,0,int(end)});
+    }
+   }
+   matches.append({rule.category,words,ruleName(rule),marks});
    if(!joined.isEmpty())soft.append({int(matches.size())-1,joined});
   }
  }
@@ -7390,7 +7437,9 @@ QList<MarkBox> markBoxes(const QList<RecognizedWord>& candidates,const Match& ma
   const auto& box=row.box;const int pad=qMax(1,(row.whole.height()+3)/4);
   const double before=glyph(row.first),after=glyph(row.last);
   int left=row.cutLeft?qMax(candidates.at(row.first).rect.left(),box.left()-int(std::ceil(before*1.25))):box.left()-qMax(pad,int(std::ceil(before*1.5)));
-  int right=row.cutRight?qMin(candidates.at(row.last).rect.right(),box.right()+int(std::ceil(after*1.25))):box.right()+qMax(pad,int(std::ceil(after*1.5)));
+  // A recovered IPv6 address ends just before the note in the same box.
+  const int rightPad=match.category=="ip"?0:int(std::ceil(after*1.25));
+  int right=row.cutRight?qMin(candidates.at(row.last).rect.right(),box.right()+rightPad):box.right()+qMax(pad,int(std::ceil(after*1.5)));
   std::optional<QRect> leftNeighbour,rightNeighbour;
   for(qsizetype i=0;i<candidates.size();++i){
    // #1911: only words of the match's own read; the other reading of the line overlaps it.
