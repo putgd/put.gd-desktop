@@ -73,6 +73,9 @@ void WaylandRegionProcess::start(const QList<CaptureFrame>& frames,std::function
  WaylandFrozenFrames frozen;
  if(!pixels.isEmpty()) { frozen=waylandFrozenFrames(frames,pixels,error); if(error) { callback({},std::move(error)); return; } }
  closeFrozen(); frozenFd_=frozen.fd;
+ // Screenshot first intentionally keeps the menu in the frozen frame so a
+ // person can select from that frame after closing the real menu.
+ checkingInputFocus_=checkInputFocus_&&pixels.isEmpty();
  frames_=frames; reply_=std::move(callback); result_={}; failure_={}; if(!pointerArmed_) pendingPointer_.clear(); pointerArmed_=false; pendingMove_.reset(); moveFlush_.stop();
  ready_=begun_=resultReceived_=accepted_=cancelling_=terminal_=teardownCertified_=stoppedAfterAccept_=false;
  nonce_=QUuid::createUuid().toString(QUuid::WithoutBraces); ++generation_;
@@ -116,6 +119,7 @@ void WaylandRegionProcess::start(const QList<CaptureFrame>& frames,std::function
   QJsonObject bootstrap{{"appearance",appearance},{"build",build()},{"nonce",nonce_},{"generation",QString::number(generation_)},{"layout",layout},{"outcome",outcome}};
   if(frozen.fd>=0) bootstrap["frozen"]=QJsonObject{{"fd",frozen.fd},{"frames",frozen.frames}};
   if(deferKeyboard_) bootstrap["deferKeyboard"]=true;
+  if(checkingInputFocus_) bootstrap["checkInputFocus"]=true;
   if(delay>0) bootstrap["delay"]=delay;
   // The child holds its own copy now.
   closeFrozen();
@@ -235,14 +239,20 @@ void WaylandRegionProcess::receive(const QString& type,const QJsonObject& payloa
  }
  if(type=="cancelled" || type=="error") {
   const auto code=payload["code"].toString();
-  const QStringList allowed{"cancelled","display_changed","region_unavailable","capture_geometry","capture_timeout","session_locked"};
+  const QStringList allowed{"cancelled","display_changed","region_unavailable","capture_geometry","capture_timeout","session_locked","region_input_held"};
   if(!ready_ || resultReceived_ || payload.size()!=3 || !allowed.contains(code) ||
+     (code=="region_input_held"&&(!begun_||!checkingInputFocus_)) ||
      (type=="cancelled")!=(code=="cancelled")) {
    fail(unavailable("capture_protocol")); return;
   }
   terminal_=teardownCertified_=true;
   // The countdown's last frame never reached the screen (#1363): nothing is captured.
-  if(!failure_) failure_=code=="session_locked"?countdownNotShown():unavailable(code);
+  if(!failure_) {
+   if(code=="session_locked") failure_=countdownNotShown();
+   else if(code=="region_input_held")
+    failure_={code,strings::platform::region_process::close_the_open_menu(),{{"stage","select"},{"check","input_focus"}}};
+   else failure_=unavailable(code);
+  }
   deadline_.stop(); if(!stopDeadline_.isActive()) stopDeadline_.start(2000); return;
  }
  if(type=="result") {

@@ -46,6 +46,8 @@ public:
  // Before start(): map without the keyboard, then accept it on demand once drawn
  // (Hyprland releases every held button when a surface takes it while mapping).
  void setDeferKeyboard(bool defer){deferKeyboard_=defer;}
+ // Wait for this live selector to receive input focus before showing its hint.
+ void setCheckInputFocus(bool check){awaitingInputFocus_=check;}
  // Takes the keyboard outright and handles the key that asked for it.
  void takeKeyboard(int qtKey,int qtModifiers);
 signals:
@@ -66,6 +68,8 @@ private:
  RegionPaintStats stats_;bool logged_=false;
  void repaint();
  void fontsLoaded();
+ void inputReceived();
+ bool awaitingInputFocus_=false;
  RegionHintFade hint_{[this]{repaint();}};
  wl_callback* dismissal_=nullptr;
 };

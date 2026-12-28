@@ -42,6 +42,7 @@ int fixture(const QString& mode) {
  };
  auto envelope=[&]{return QJsonObject{{"nonce",nonce},{"generation",generation}};};
  if(mode=="appearance-light" && first["appearance"]["scheme"]!="light") return 4;
+ if(mode=="frozen-without-input-check" && (!first.contains("frozen")||first.contains("checkInputFocus"))) return 4;
  if(mode=="early-eof") return 0;
  if(mode=="malformed") { std::cout<<"{broken-frame}\n"<<std::flush;std::this_thread::sleep_for(std::chrono::seconds(10));return 0; }
  auto ready=envelope(); ready["build"]=first["build"];
@@ -66,6 +67,11 @@ int fixture(const QString& mode) {
   }
  }
  if(mode=="crash-before-teardown") { std::raise(SIGKILL); return 8; }
+ if(mode=="checked-input-held" || mode=="unexpected-input-held") {
+  if(first.contains("checkInputFocus")!=(mode=="checked-input-held") || next["type"]!="begin") return 9;
+  auto terminal=envelope();terminal["code"]="region_input_held";
+  send("error",terminal);return 0;
+ }
  if(mode=="terminal-flood" || mode=="mismatched-terminal") {
   auto terminal=envelope();terminal["code"]=mode=="terminal-flood"?"cancelled":"display_changed";
   for(int i=0;i<80;++i) { send("cancelled",terminal);std::this_thread::sleep_for(std::chrono::milliseconds(100)); }
@@ -91,6 +97,38 @@ int fixture(const QString& mode) {
 class WaylandRegionControlTest:public QObject {
  Q_OBJECT
 private slots:
+ void popupGrabFailureIsOnlyAcceptedWhenChecked() {
+  const auto cleanup=qScopeGuard([]{qunsetenv("PUTGD_TEST_KDE_REGION_HELPER");});
+  for(bool check:{false,true}){
+   qputenv("PUTGD_TEST_KDE_REGION_HELPER",check?"checked-input-held":"unexpected-input-held");
+   WaylandRegionProcess process(QCoreApplication::applicationFilePath());
+   process.setCheckInputFocus(check);
+   bool done=false;Error failure;
+   process.start(frames(),[&](QRectF,Error error){failure=error;done=true;});
+   PUTGD_TRY_VERIFY(done);
+   QCOMPARE(failure.code,check?QStringLiteral("region_input_held"):QStringLiteral("capture_protocol"));
+   if(check) QCOMPARE(failure.message,strings::platform::region_process::close_the_open_menu());
+   QVERIFY(!process.busy());
+   QCOMPARE(process.cleanupRequired(),!check);
+  }
+ }
+ void screenshotFirstCanStillWaitForTheMenuToClose() {
+  qputenv("PUTGD_TEST_KDE_REGION_HELPER","frozen-without-input-check");
+  const auto cleanup=qScopeGuard([]{qunsetenv("PUTGD_TEST_KDE_REGION_HELPER");});
+  const auto layout=frames();
+  auto pixels=layout;
+  for(auto& frame:pixels){
+   frame.nativeRect=frame.logicalRect.toRect();
+   frame.pixels=QImage(frame.nativeRect.size(),QImage::Format_ARGB32);
+   frame.pixels.fill(Qt::black);
+  }
+  WaylandRegionProcess process(QCoreApplication::applicationFilePath());
+  process.setCheckInputFocus(true);
+  bool done=false;Error failure;
+  process.start(layout,[&](QRectF,Error error){failure=error;done=true;},{},pixels);
+  PUTGD_TRY_VERIFY(done);
+  QVERIFY2(!failure,qPrintable(failure.code));
+ }
  void appearanceReachesColdAndPrestartedHelpers() {
   qputenv("PUTGD_TEST_KDE_REGION_HELPER","appearance-light");
   const auto cleanup=qScopeGuard([]{qunsetenv("PUTGD_TEST_KDE_REGION_HELPER");});

@@ -5,7 +5,9 @@
 #include <QCursor>
 #include <QEnterEvent>
 #include <QScreen>
+#include <QScopeGuard>
 #include <QTest>
+#include <latch>
 #include "fixtures/Waits.h"
 namespace putgd {
 class WaylandRegionOverlayTest:public QObject {
@@ -68,6 +70,27 @@ private slots:
   auto* first=surfaceOn(screens[0]);QVERIFY(putgd::test::waitForWindowExposed(first));QCoreApplication::processEvents();
   Paints paints;first->installEventFilter(&paints);
   enter(screens[1]);
+  PUTGD_TRY_VERIFY(paints.count>0);
+ }
+ void focusBeforeFontsAreReadyStillPaintsTheHint(){
+  auto* screen=QGuiApplication::primaryScreen();
+  const auto frames=layout();
+  LayerShellRegionOverlay overlay(frames);
+  overlay.setCheckInputFocus(true);
+  QVERIFY(overlay.addSurface(frames.first(),screen));
+  auto* first=surfaceOn(screen);
+  QVERIFY(putgd::test::waitForWindowExposed(first));
+  QCoreApplication::processEvents();
+
+  RegionHintFade::setElapsedForTesting(0);
+  const auto resetFade=qScopeGuard([]{RegionHintFade::setElapsedForTesting();});
+  std::latch fontGate(1);
+  auto fonts=LayerShellRegionOverlay::preloadFonts(std::thread([&fontGate]{fontGate.wait();}));
+  Paints paints;
+  first->installEventFilter(&paints);
+  overlay.inputReceived();
+  fontGate.count_down();
+  fonts.join();
   PUTGD_TRY_VERIFY(paints.count>0);
  }
 };

@@ -75,6 +75,8 @@ public:
  // nothing. grantKeyboard hands it the keyboard outright, with the key that asked
  // for it; false until the helper has begun.
  void setDeferKeyboard(bool defer) { deferKeyboard_=defer; }
+ // A live selector can map while a popup still holds input on some compositors.
+ void setCheckInputFocus(bool check) { checkInputFocus_=check; }
  // Delayed capture (#1363): the next live selection (start or prepare) shows the
  // countdown after the area is chosen and answers once its pill is gone.
  void setDelaySeconds(int seconds) { delaySeconds_=seconds>0?seconds:0; }
@@ -95,6 +97,7 @@ private:
  // The control channel allows 64 frames a second: moves go out at most every
  // 33 ms, the latest one winning; a press or release flushes it first.
  QTimer moveFlush_; std::optional<QPointF> pendingMove_; bool deferKeyboard_=false,pointerArmed_=false;
+ bool checkInputFocus_=false,checkingInputFocus_=false;
  void flushMove();
  QProcess* process_=nullptr; CaptureControl* control_=nullptr;
  QTimer deadline_,stopDeadline_;
