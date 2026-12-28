@@ -5,11 +5,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QFutureWatcher>
 #include <QJsonArray>
 #include <QMetaObject>
-#include <QPromise>
-#include <QThreadPool>
 #include <QTimer>
 #include <memory>
 #include <algorithm>
@@ -22,25 +19,6 @@
 namespace putgd {
 namespace {
 Error invalid(const QString& message) { return {"invalid_request", message, {}}; }
-QFuture<void> keepDiagnosticClip(const QString& staging, const QString& id) {
-    const auto directory = qEnvironmentVariable("PUTGD_RECORD_KEEP_WORKING");
-    if (directory.isEmpty()) return {};
-    const auto path = QFile::encodeName(staging + QStringLiteral("/working.mkv"));
-    auto* source = std::fopen(path.constData(), "re");
-    if (!source) return {};
-
-    // The helper can exit and discard staging as soon as review closes. Pin the
-    // finalized file and copy in the resident, outside the Stop command.
-    const auto destination = QDir(directory).filePath(id + QStringLiteral(".mkv"));
-    auto done = std::make_shared<QPromise<void>>();
-    done->start();
-    QThreadPool::globalInstance()->start([source = std::shared_ptr<std::FILE>(source, std::fclose), destination, done] {
-        const auto pinned = QStringLiteral("/proc/self/fd/%1").arg(::fileno(source.get()));
-        QFile::copy(pinned, destination);
-        done->finish();
-    });
-    return done->future();
-}
 // What an export's output depends on: format, codec, size and the two sound sources.
 QJsonArray outputChoice(const QJsonObject& c) { return QJsonArray{c["format"], c["codec"], c["maxEdge"], c["audio"].toObject()["system"], c["audio"].toObject()["microphone"]}; }
 bool integer(const QJsonValue& value, qint64 min, qint64 max, qint64* out) {
@@ -91,6 +69,7 @@ QJsonObject UnavailableRecordingBackend::capabilities() const {
 
 RecordingService::RecordingService(QString stagingRoot, Host host, QObject* parent)
     : QObject(parent), silence_(this), stagingRoot_(std::move(stagingRoot)), host_(std::move(host)), backend_(std::make_unique<UnavailableRecordingBackend>()) {
+    diagnosticCopies_.setMaxThreadCount(1);
     silence_.setSingleShot(true);
     connect(&silence_, &QTimer::timeout, this, [this] {
         if (!session_ || !watched(session_->state)) return;
@@ -147,8 +126,14 @@ void RecordingService::shutdown() {
     stopping_ = true;
     silence_.stop();
     unwatchClicks();
-    if (session_ && backend_) { closeShell(*session_); backend_->control(session_->op.id, "cancel", {}, [](Error, QJsonObject) {}); backend_->discard(session_->op.id); }
+    if (session_ && backend_) {
+        closeShell(*session_);
+        backend_->control(session_->op.id, "cancel", {}, [](Error, QJsonObject) {});
+        backend_->discard(session_->op.id);
+        if (!qEnvironmentVariableIsEmpty("PUTGD_RECORD_KEEP_WORKING")) QDir(session_->staging).removeRecursively();
+    }
     session_.reset();
+    diagnosticCopies_.waitForDone();
 }
 QJsonObject RecordingService::capabilities() const {
     auto result = backend_->capabilities();
@@ -408,6 +393,41 @@ void RecordingService::cancelActive(JsonReply reply) {
     emit changed(s.op.id);
     if (reply) reply({}, {{"recordingId", s.op.id}, {"operationId", s.op.id}, {"state", "cancelled"}});
 }
+void RecordingService::keepDiagnosticClip(Session& s) {
+    const auto directory = qEnvironmentVariable("PUTGD_RECORD_KEEP_WORKING");
+    if (directory.isEmpty()) return;
+    const auto path = QFile::encodeName(s.staging + QStringLiteral("/working.mkv"));
+    auto* file = std::fopen(path.constData(), "re");
+    if (!file) return;
+
+    // The resident can discard staging immediately after Stop. Pin the source
+    // before accepting that discard. Shutdown drains this pool before destruction.
+    const auto destination = QDir(directory).filePath(s.op.id + QStringLiteral(".mkv"));
+    s.diagnosticCopy = std::make_shared<DiagnosticCopy>();
+    diagnosticCopies_.start([this, copy = s.diagnosticCopy, destination,
+                             file = std::shared_ptr<std::FILE>(file, [](std::FILE* f) { std::fclose(f); })] {
+        QFile::copy(QStringLiteral("/proc/self/fd/%1").arg(::fileno(file.get())), destination);
+        QMetaObject::invokeMethod(this, [this, copy] {
+            copy->finished = true;
+            const QPointer<RecordingService> guard(this);
+            const auto replies = std::exchange(copy->replies, {});
+            for (const auto& reply : replies) {
+                if (!guard || guard->stopping_) break;
+                reply();
+            }
+        }, Qt::QueuedConnection);
+    });
+}
+void RecordingService::replyToStop(const Session& s, JsonReply reply) {
+    const auto snapshot = publicJson(s);
+    // The lab CLI reads the retained file after Stop replies. Review can
+    // already take edits even if the diagnostic copy is still running.
+    if (s.diagnosticCopy && !s.diagnosticCopy->finished) {
+        s.diagnosticCopy->replies.append([reply = std::move(reply), snapshot] { reply({}, snapshot); });
+    } else {
+        reply({}, snapshot);
+    }
+}
 void RecordingService::handleEvent(const QJsonObject& event) {
     if (!session_ || event["id"].toString() != session_->op.id) return;
     auto& s = *session_;
@@ -440,7 +460,7 @@ void RecordingService::handleEvent(const QJsonObject& event) {
         updateCanvas(s.canvas, event["canvas"]);
         recording::clampAnimationSize(s.config, s.canvas, limits(s.op.settings));
         if (s.stopReason == "budget") stoppedOnBudget(s, event["stopDetails"].toObject());
-        if (s.stopReason == "user") keepDiagnosticClip(s.staging, s.op.id);
+        if (s.stopReason == "user") keepDiagnosticClip(s);
         transition(s, RecordingState::Reviewing);
     } else if (kind == "reviewBehind" && s.state == RecordingState::Reviewing) {
         emit reviewBehind(s.op.id, event["behind"].toBool());
@@ -962,7 +982,7 @@ void RecordingService::commandSession(const QString& command, const QJsonObject&
     if (command == "inspect") { reply({}, publicJson(s)); return; }
     // A stop after the recording already stopped itself (its budget, #213) is
     // acknowledged like a duplicate stop, with the review state and the reason.
-    if (command == "stop" && s.state == RecordingState::Reviewing) { reply({}, publicJson(s)); return; }
+    if (command == "stop" && s.state == RecordingState::Reviewing) { replyToStop(s, std::move(reply)); return; }
     if (auto error = recording::checkTransition(s.state, command)) { reply(error, {}); return; }
     if (command == "cancel") { cancelActive(reply); return; }
     if (command == "select") {
@@ -1021,7 +1041,7 @@ void RecordingService::commandSession(const QString& command, const QJsonObject&
             auto& s = *session_;
             // A budget stop can reach review before this command's reply. Keep
             // that finalized clip, reason and edits, just like a duplicate stop.
-            if (command == "stop" && s.captureStopped) { reply({}, publicJson(s)); return; }
+            if (command == "stop" && s.captureStopped) { replyToStop(s, reply); return; }
             if (error) {
                 if (command == "pause" || command == "resume") { s.pending.clear(); reply(error, {}); return; }
                 fail(error);
@@ -1029,7 +1049,6 @@ void RecordingService::commandSession(const QString& command, const QJsonObject&
                 return;
             }
             for (auto it = result.begin(); it != result.end(); ++it) s.progress[it.key()] = it.value();
-            QFuture<void> diagnosticCopy;
             if (command == "start") {
                 noteCaptured(s, result, true);
                 transition(s, RecordingState::Recording);
@@ -1048,22 +1067,12 @@ void RecordingService::commandSession(const QString& command, const QJsonObject&
                 s.stopReason = "user";
                 updateCanvas(s.canvas, result["canvas"]);
                 recording::clampAnimationSize(s.config, s.canvas, limits(s.op.settings));
-                diagnosticCopy = keepDiagnosticClip(s.staging, s.op.id);
+                keepDiagnosticClip(s);
                 transition(s, RecordingState::Reviewing);
-            }
-            const auto snapshot = publicJson(s);
-            // The lab CLI reads the preserved file after Stop replies. Review is
-            // already open and can be used while that diagnostic copy finishes.
-            if (diagnosticCopy.isValid() && !diagnosticCopy.isFinished()) {
-                auto* watcher = new QFutureWatcher<void>(this);
-                connect(watcher, &QFutureWatcher<void>::finished, this, [watcher, reply, snapshot] {
-                    watcher->deleteLater();
-                    reply({}, snapshot);
-                });
-                watcher->setFuture(diagnosticCopy);
+                replyToStop(s, reply);
                 return;
             }
-            reply({}, snapshot);
+            reply({}, publicJson(s));
         }));
         return;
     }
