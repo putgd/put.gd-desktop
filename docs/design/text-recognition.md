@@ -1886,7 +1886,19 @@ other tool active it does not. The user's side is in the
       two at a colon whose second piece ends in a comma, semicolon, full stop or `)`.
     - `::` read as `:` (`2001:db8:42`), only in an address that opens as a public, private or
       link-local one, has three groups or more and holds a letter after the first, so a time or a
-      ratio is not one.
+      ratio is not one. A private or link-local one (`fd00:2040:42`) needs no further letter.
+    - Zeros and colons misread in an IPv6 address that opens like that (`fdo0:90ea::e6`,
+      `fe80.:7c03:…`, `2001:db8..f5`, #2921). A small `o` reads as 0 only in a word where a group mixes
+      letters and digits, so `2026:code:404` stays readable. A dot or dash beside a colon, and two
+      dots, read as `::` only before a group, in an address with a letter and without another `::`, so
+      `3000:./app`, `2026:-5` and the range `2001:db8::1..10` are read as written.
+    - An IPv6 address in pieces (`2001:db8:` `:c6/64`, `2001:db8:e3` `::` `dc/64`, #2921). The words
+      after one that opens like that go on with it, up to eight, each at most 0.3 line heights away, or
+      0.7 at a colon while the address is not whole. They join only when together they are a whole
+      address. After an address that is already whole, a time, a MAC address or a word stays out, and a
+      number or another piece must be within 0.15, unless it brings the address to exactly its full
+      length. What follows the address in its last piece is covered with it (`:42(expires`), as it is
+      in one word.
     - In an AWS key ID, small letters that look like their capitals (`w` for `W`, `l` for `I`), and the
       `I` of `AKIA` read as `T` or as `TI` (`AKTA…`, `AKTIA…`, #2825). Words start with `AKTA` too, so the
       word has to be as long as a key ID; one character more or less is allowed only in a word with a digit.
@@ -2425,7 +2437,17 @@ other tool active it does not. The user's side is in the
     Limits: an address in three pieces that looks like a host, a word and a domain (`nadia@har` `bor`
     `post.example`) stays as read, a host right before a domain name with only such a narrow space
     between them is joined, and pieces left of the `@` are not joined unless their boxes overlap or an
-    underscore stands at the split.
+    underscore or a tag's `+` stands at the split.
+    A name may also stand in front of the word that begins with the `@` (`corpus` `@gra` `nite.example`),
+    at most 0.28 line heights away, while the domain is not whole in that word. A mention stands as
+    close to the word before it, so this too joins only when the pieces end in a known ending, with no
+    full stop before the last piece (`ask` `@petra.` `it works` stays as read, and so does `corpus`
+    `@harbor.` `com`).
+    A name that ends in `@` goes on up to 0.7 line heights away when a whole domain with a known ending
+    follows (`yuki-hollis@` `mx.copperleaf.example`), but not into an address of its own.
+  - A cut at the `+` of a tag joins (`milo` `+lists@…`, `corin+` `shop@…`, `tomas` `+` `news@…`, #2921): at
+    most 0.3 line heights before the `+` and 0.15 after it, where the name must be in small letters, so
+    `Disney+ help@…` stays two words. An opening mark may stand before the name (`<elena` `+lists@…>`).
   - An underscore can be read as a space (`agnes_wexley@…` as `agnes` and `wexley@…`, #2988). When an
     underscore ends or starts one of the two words, they join by the text, at most 0.2 line heights
     apart. When it is lost, the picture decides, for the word left of an address only: between the two
