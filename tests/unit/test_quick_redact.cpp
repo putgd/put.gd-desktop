@@ -1987,8 +1987,14 @@ private slots:
    <<name<<account("lee",{})<<QStringList{"name: /home/lLee/notes","name: /home/1lee/notes","name: /Users/Ilee/notes","name: /Users/|lee/notes","name: /home/llee"};
   QTest::newRow("name: a leading digit on a three-letter home login")
    <<"/home/1liz/notes"<<name<<account("liz",{})<<QStringList{"name: /home/1liz/notes"};
+  QTest::newRow("name: a misread short home login before closing punctuation or a path delimiter")
+   <<"/Users/Ilee: PATH=/home/llee:/usr/bin \"/home/llee\" '/home/llee' (/home/llee) /home/llee. /home/llee, /home/llee;"
+   <<name<<account("lee",{})<<QStringList{"name: /Users/Ilee:","name: PATH=/home/llee:/usr/bin","name: \"/home/llee\"","name: '/home/llee'","name: (/home/llee)","name: /home/llee.","name: /home/llee,","name: /home/llee;"};
   QTest::newRow("name: a different short directory stays visible")
    <<"/home/lea/notes /home/lib/notes /home/log/notes /home/llea/notes /home/xlee/notes /home/lllee/notes /home/lleeland/notes /home/llee.old/notes /home/llee+build/notes /srv/llee/notes /home/shared/llee/notes /homelLee/notes llee"
+   <<name<<account("lee",{})<<QStringList{};
+  QTest::newRow("name: punctuation does not shorten a different home directory to the login")
+   <<"\"/home/llee.old\" /home/llee+build: /home/llee./notes /home/llee)/notes"
    <<name<<account("lee",{})<<QStringList{};
   QTest::newRow("name: the added stroke must resemble the login's first letter")
    <<"/home/lsam/notes /Users/1sam/notes"<<name<<account("sam",{})<<QStringList{};

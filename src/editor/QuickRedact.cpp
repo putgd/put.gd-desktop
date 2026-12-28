@@ -6028,11 +6028,16 @@ Result findRead(const QList<RecognizedWord>& candidates,const QStringList& chose
   if(name&&!cancelled()&&points(sources.login)==3){
    const auto login=literalView(sources.login);
    if(!login.isEmpty()&&confusion(login.front())=='l'){
-    static const QRegularExpression home(QStringLiteral("/(?:home|Users)/[l1I|]([^/]+)(?=/|$)"));
+    static const QRegularExpression home(QStringLiteral("/(?:home|Users)/[l1I|]([^/:]+)(?=([/:]|$))"));
+    static const QRegularExpression closingPunctuation(QStringLiteral("[.,;)\"'\\x{2019}\\x{201d}\\]}>]+$"));
     for(int w=0;w<ordered.size();++w){
      if(taken.contains(w))continue;
      for(auto it=home.globalMatch(plain.at(w));it.hasNext();){
-      if(literalView(it.next().captured(1))!=login)continue;
+      const auto found=it.next();
+      auto segment=found.captured(1);
+      // A slash bounds the actual directory component. At the end of a path, allow closing punctuation.
+      if(found.captured(2)!=QLatin1String("/"))segment.remove(closingPunctuation);
+      if(literalView(segment)!=login)continue;
       claim("name",{w},taken,result.matches,QStringLiteral("name.home"),&spannedKey);
       break;
      }
