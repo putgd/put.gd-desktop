@@ -1692,7 +1692,9 @@ void ScrollCapture::work(std::shared_ptr<Job> job) {
     else if (stats.endedLost) reason = QStringLiteral("lost_track");
     else reason = QStringLiteral("done");
     const bool truncated = reason == "height_cap" || reason == "lost_track" || reason == "top_not_reached";
-    const qint64 rows = canvas.bottom() - canvas.top();
+    // The spool keeps every row captured. The image may end above its last one,
+    // where the person scrolled back up (#3995).
+    const qint64 rows = std::min<qint64>(canvas.bottom(), stats.bottom) - canvas.top();
     if (spoolFailed)
         outcome->error = {"encoding_failed", diskFull ? putgd::strings::record::scroll_capture::couldnt_write_the_capture_to() : putgd::strings::record::scroll_capture::the_capture_could_not_be(),
                           {{"stage", "capture"}, {"check", "spool"}}};

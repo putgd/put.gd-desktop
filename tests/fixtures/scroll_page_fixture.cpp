@@ -4,7 +4,7 @@
 // scrolling, pixels per notch, a starting row, a tail that loads late, and an
 // application that answers the wheel late (`--answer-ms`), and a page that
 // a person scrolls (`--step PX`: PX further down, to the end, for each line
-// "step" on standard input, with no input event at all, so a test moves it
+// "step" on standard input and PX back up for each "back", with no input event at all, so a test moves it
 // on only once its capture has followed).
 // It prints `ready X Y W H` once it has painted, then `position N` whenever
 // the scroll position settles. On a Wayland desktop a client cannot place its
@@ -45,18 +45,23 @@ public:
         loaded_ = lazyRows <= 0;
         position_ = target_ = std::clamp(row * ruler::rowHeight, 0, maxScroll());
     }
-    // As a person scrolls: px further down for each line "step", to the end.
+    // As a person scrolls: px further down for each line "step", to the end, and px up for each "back".
     void stepBy(int px) {
         auto* in = new QSocketNotifier(STDIN_FILENO, QSocketNotifier::Read, this);
         connect(in, &QSocketNotifier::activated, this, [this, in, px] {
             char buffer[64];
             const ssize_t n = ::read(STDIN_FILENO, buffer, sizeof buffer);
             if (n <= 0) { in->setEnabled(false); return; }
-            for (qsizetype steps = QByteArray(buffer, int(n)).count("step"); steps > 0; --steps) {
-                target_ = std::clamp(target_ + px, 0, maxScroll());
-                setPosition(target_);
-                settled();
-            }
+            const QByteArray lines(buffer, int(n));
+            const auto turn = [&](const char* line, int by) {
+                for (qsizetype steps = lines.count(line); steps > 0; --steps) {
+                    target_ = std::clamp(target_ + by, 0, maxScroll());
+                    setPosition(target_);
+                    settled();
+                }
+            };
+            turn("step", px);
+            turn("back", -px);
         });
     }
 protected:
