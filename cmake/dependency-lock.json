@@ -2,16 +2,16 @@
   "schemaVersion": 1,
   "awsSdk": {
     "repository": "https://github.com/aws/aws-sdk-cpp.git",
-    "release": "1.11.954",
-    "commit": "d4fb3626210b73cdfa257bbdfc717079f3ef6a95",
+    "release": "1.11.957",
+    "commit": "27365685fdf8435d735cd357e4e19bbdfaa340f2",
     "submodules": [
       {
         "path": "crt/aws-crt-cpp",
-        "commit": "07b1d9a9c0ba16551f6184739fd19f2d0f2f986d"
+        "commit": "37b0bd57b5a9292e0a39d9d9642442a35c829834"
       },
       {
         "path": "crt/aws-crt-cpp/crt/aws-c-auth",
-        "commit": "7d87eede281b4d096c6ad98d5bbdd92a8f5e9ac5"
+        "commit": "24bae874ee6964b56f1ccc9aac6cae220f699907"
       },
       {
         "path": "crt/aws-crt-cpp/crt/aws-c-cal",
@@ -19,7 +19,7 @@
       },
       {
         "path": "crt/aws-crt-cpp/crt/aws-c-common",
-        "commit": "45e9307382f196175f0dbb832a178570924bda96"
+        "commit": "0bd1085c424a3040bb7061f34a9f66f0d8f0ab8c"
       },
       {
         "path": "crt/aws-crt-cpp/crt/aws-c-compression",
@@ -31,19 +31,19 @@
       },
       {
         "path": "crt/aws-crt-cpp/crt/aws-c-http",
-        "commit": "d19eabf4c5dc78ee1e07033a5015e9d50d04ec31"
+        "commit": "d73ecbe0fa253af42d74a349c077c6406d2edaf0"
       },
       {
         "path": "crt/aws-crt-cpp/crt/aws-c-io",
-        "commit": "eac372568ea06c999cb26c4db996633c84b4e86d"
+        "commit": "250131216fd52930cee06f15d52463ca96d017cd"
       },
       {
         "path": "crt/aws-crt-cpp/crt/aws-c-mqtt",
-        "commit": "96af751fa58d4d6704881463a4d6895b107268ed"
+        "commit": "0b1f41859071c8908bae18dd1090066f4bc10e5f"
       },
       {
         "path": "crt/aws-crt-cpp/crt/aws-c-s3",
-        "commit": "bc923d67e7aa85fa715c46bd95c0c5711148873c"
+        "commit": "801646a5ee4a7c10bf521180b8a3d588685b7cbe"
       },
       {
         "path": "crt/aws-crt-cpp/crt/aws-c-sdkutils",
@@ -55,11 +55,11 @@
       },
       {
         "path": "crt/aws-crt-cpp/crt/aws-lc",
-        "commit": "cd481c207e38f06aeb5766f4a1cdfce10a4c0af8"
+        "commit": "aab3ef02096e74352532e22ed1664588d65aad90"
       },
       {
         "path": "crt/aws-crt-cpp/crt/s2n",
-        "commit": "e7ce83a27fa9525515a621754a7183a51c80246b"
+        "commit": "a2b91239cc587b818c4d44b6a369410be27350f1"
       },
       {
         "path": "crt/aws-crt-cpp/crt/s2n/tests/cbmc/aws-verification-model-for-libcrypto",
