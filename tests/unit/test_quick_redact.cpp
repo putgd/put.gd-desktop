@@ -63,7 +63,7 @@ class QuickRedactTest final:public QObject {
 private slots:
  void explicitOrderNumbersStayReadable() {
   for(const auto& categories:QList<QStringList>{{"phone"},all}){
-   for(const auto& text:QStringList{"The order 15395177 arrived this morning.","Order number: 94920828","The deposit for order 59303415 went on the card","Invoice 1234567","invoice number : 823456789","Order # 94920828"})
+   for(const auto& text:QStringList{"The order 15395177 arrived this morning.","Order number: 94920828","0rder number: 94920828","The deposit for order 59303415 went on the card","Invoice 1234567","invoice number : 823456789","Order # 94920828"})
     QCOMPARE(found(words(text),categories),QStringList{});
    for(const auto& text:QStringList{"1234567","23456789","345678901","Call 23456789","Tel 23456789","Phone 23456789","Mobile 23456789","Fax 23456789","Order +1 202-555-0143","Order (202) 555-0143","Order 555-0143","Order phone 23456789"})
     QVERIFY2(!found(words(text),categories).isEmpty(),qPrintable(text));
@@ -106,6 +106,16 @@ private slots:
    QVERIFY(!found(across,categories).isEmpty());
    const auto merged=QList<RecognizedWord>{placed("Alice",20,0,0),placed("Order:15395177",280,0,0)};
    QVERIFY(found(merged,categories).isEmpty());
+   // A contact/footer form row overrides a right-hand Order heading, even across a cell gap.
+   for(const auto& label:QStringList{"Phone:","Contact Phone:",QString::fromUtf8("Téléphone:"),QString::fromUtf8("Móvil:")}){
+    const auto form=QList<RecognizedWord>{placed("Details",20,0,0),placed("Order",300,0,0),placed(label,20,40,1),placed("23456789",300,40,1)};
+    QVERIFY2(found(form,categories).join(' ').contains("23456789"),qPrintable(label));
+    auto footer=QList<RecognizedWord>{placed("Customer",20,0,0),placed("Status",160,0,0),placed("Order",300,0,0),placed("Alice",20,40,1),placed("Paid",160,40,1),placed("15395177",300,40,1),placed(label,20,80,2),placed("23456789",300,80,2),placed("34567890",300,120,3)};
+    const auto result=found(footer,categories).join(' ');QVERIFY(result.contains("23456789"));QVERIFY(result.contains("34567890"));QVERIFY(!result.contains("15395177"));
+   }
+   const auto device=QList<RecognizedWord>{placed("Device",20,0,0),placed("Status",160,0,0),placed("Order",300,0,0),placed("Phone",20,40,1),placed("Shipped",160,40,1),placed("15395177",300,40,1)};
+   QVERIFY(!found(device,categories).join(' ').contains("15395177"));
+   QVERIFY(found(words("Order: ~~~~ 15395177 | 23456789"),categories).join(' ').contains("23456789"));
    const auto separateHeadings=QList<RecognizedWord>{placed("Order",20,0,0),placed("Number",280,0,0),placed("23456789",264,40,1)};
    QVERIFY(!found(separateHeadings,categories).isEmpty());
   }

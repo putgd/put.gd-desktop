@@ -7020,8 +7020,8 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
      // Keep dialling punctuation, longer numbers and phone labels on their normal path.
      {
       static const QRegularExpression shortNumber(QStringLiteral("^\\d{7,9}$"));
-      static const QRegularExpression order(QStringLiteral("(?:^|\\b)(?:order|invoice)(?:[ \\t]+number)?[ \\t]*[:#]?[ \\t]*$"),QRegularExpression::CaseInsensitiveOption);
-      static const QRegularExpression phoneLabel(QStringLiteral("\\b(?:phone|ph|tel|tele|telefon|telefone|telephone|telefono|tlf|mobile|mobil|mob|movil|cell|cel|celular|handy|fax|msisdn|whatsapp|call|contact|kontakt)\\b"),QRegularExpression::CaseInsensitiveOption);
+      static const QRegularExpression order(QStringLiteral("(?:^|\\b)(?:[o0]rder|invoice)(?:[ \\t]+number)?[ \\t]*[:#]?[ \\t]*$"),QRegularExpression::CaseInsensitiveOption);
+      static const QRegularExpression phoneLabel(QStringLiteral("\\b(?:phone|ph|tel|tele|telefon|telefone|telephone|telefono|tlf|mobile|mobil|mob|movil|cell|cel|celular|handy|fax|msisdn|whatsapp|call|contact|kontakt|t\\x{00e9}l\\x{00e9}phone|m\\x{00f3}vil)\\b"),QRegularExpression::CaseInsensitiveOption);
       if(shortNumber.match(number).hasMatch()){
        qsizetype contextStart=start;
        while(contextStart>0){
@@ -7047,18 +7047,26 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
        const auto standalone=[&](int w){return
         (w==0||candidates.at(w-1).line!=candidates.at(w).line||columnGap(plain,candidates,w))&&
         (w+1==candidates.size()||candidates.at(w+1).line!=candidates.at(w).line||columnGap(plain,candidates,w+1));};
+       const auto precededByPhoneLabel=[&](int w){
+        if(w==0||candidates.at(w-1).line!=candidates.at(w).line)return false;
+        for(int k=w-1;k>=0;--k){
+         if(phoneLabel.match(plain.at(k)).hasMatch())return true;
+         if(k==0||candidates.at(k-1).line!=candidates.at(k).line||columnGap(plain,candidates,k))break;
+        }
+        return false;
+       };
        // A table exemption requires a complete heading cell and standalone numeric
        // value cells. Prose, inline form values and compound phone headings cannot qualify.
-       if(!orderContext&&words.size()==1&&shortNumber.match(normalized(value.text)).hasMatch()&&standalone(first)){
+       if(!orderContext&&words.size()==1&&shortNumber.match(plain.at(first)).hasMatch()&&standalone(first)&&!precededByPhoneLabel(first)){
         const int height=qMax(1,value.rect.height());
-        static const QRegularExpression orderHeading(QStringLiteral("^(?:order|invoice)(?:[ \\t]+number)?[ \\t]*#?$"),QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression orderHeading(QStringLiteral("^(?:[o0]rder|invoice)(?:[ \\t]+number)?[ \\t]*#?$"),QRegularExpression::CaseInsensitiveOption);
         for(int h=first-1;h>=qMax(0,first-1024);--h){
          const auto& heading=candidates.at(h);
          if(heading.line>=line||value.rect.top()-heading.rect.bottom()>48*height)continue;
          if(h>0&&candidates.at(h-1).line==heading.line&&!columnGap(plain,candidates,h))continue;
-         int end=h;QString text=normalized(heading.text);QRect box=heading.rect;
+         int end=h;QString text=plain.at(h);QRect box=heading.rect;
          while(end+1<first&&candidates.at(end+1).line==heading.line&&!columnGap(plain,candidates,end+1)){
-          ++end;text+=' ';text+=normalized(candidates.at(end).text);box|=candidates.at(end).rect;
+          ++end;text+=' ';text+=plain.at(end);box|=candidates.at(end).rect;
          }
          if(!orderHeading.match(text).hasMatch())continue;
          const auto aligned=[&](const QRect& r){return qAbs(r.left()-box.left())<=height/2||qAbs(r.right()-box.right())<=height/2;};
@@ -7068,10 +7076,10 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
          int lastTop=box.top();
          for(int k=qMax(0,h-64);k<first;++k){
           const auto& w=candidates.at(k);
-          if(w.line==heading.line&&(k<h||k>end)&&hasDigit(w.text))blocked=true;
-          if(w.line==heading.line&&(k<h||k>end)&&std::any_of(w.text.cbegin(),w.text.cend(),[](QChar c){return c.isLetter();})&&!hasDigit(w.text))neighbour=true;
+          if(w.line==heading.line&&(k<h||k>end)&&hasDigit(plain.at(k)))blocked=true;
+          if(w.line==heading.line&&(k<h||k>end)&&std::any_of(w.text.cbegin(),w.text.cend(),[](QChar c){return c.isLetter();})&&!hasDigit(plain.at(k)))neighbour=true;
           if(w.line>heading.line&&w.line<line&&w.rect.right()>=left&&w.rect.left()<=right){
-           if(!shortNumber.match(normalized(w.text)).hasMatch()||!standalone(k)||!aligned(w.rect)||w.rect.top()-lastTop>5*height)blocked=true;
+           if(!shortNumber.match(plain.at(k)).hasMatch()||!standalone(k)||precededByPhoneLabel(k)||!aligned(w.rect)||w.rect.top()-lastTop>5*height)blocked=true;
            lastTop=w.rect.top();
           }
          }
