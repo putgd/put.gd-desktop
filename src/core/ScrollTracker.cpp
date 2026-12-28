@@ -11940,6 +11940,80 @@ void ScrollTracker::drawStaticColumns(const std::vector<uint8_t>& anchored, cons
 
 // ------------------------------------------------------------------ finish
 
+// A live chat can advance between wheel turns. Its letters then look static
+// in some columns and like the page in others (#3759). Keep the pane whole
+// only when the same messages demonstrably moved less than the article.
+void ScrollTracker::finishLiveChat(const FrameView& screen) {
+  const int W = width_, H = height_, P = opts_.cellPx;
+  const auto& first = topCopy_;
+  if (!screen.data || screen.width != W || screen.height != H || H < 128 || staticOff_ ||
+      first.pos != top_ || lastPos_ <= top_ || bottom_ - top_ < H || staticPairs_ < kStaticMinPairs) return;
+  const auto row = [&](int y) { return first.px.data() + size_t(y) * W * 4; };
+  // Look for a separate right-hand pane with a solid heading and a plain
+  // bottom margin. Neither a page-wide bar nor a scroll bar is a pane.
+  const uint32_t heading = px(row(0) + (W - 1) * 4);
+  const uint32_t ground = px(row(H - 1) + (W - 1) * 4);
+  if (heading == ground) return;
+  int x = W;
+  while (x > 0 && px(row(0) + (x - 1) * 4) == heading) --x;
+  const int width = W - x;
+  if (width < 12 * P || width > W / 2) return;
+  for (int r = 0; r < blockRowCount_; ++r)
+    for (int c = x / P; c < cells_; ++c) {
+      const size_t i = size_t(r) * cells_ + c;
+      // Only the opening frame supplies pixels. Its tags exclude loose
+      // parts there. A later message can itself look loose at the end.
+      if (first.tag[i] != first.serial || excl_[i]) return;
+    }
+  const auto same = [&](int y, int oldY) {
+    return std::memcmp(screen.row(y) + x * 4, row(oldY) + x * 4, size_t(width) * 4) == 0;
+  };
+  int start = H, changedRows = 0, blank = 0, foot = 0, messages = 0;
+  bool separated = true;
+  for (int y = 0; y < H; ++y) {
+    int ink = 0;
+    for (int j = x; j < W; ++j) ink += px(row(y) + j * 4) != ground;
+    if (y >= H - H / 12 && ink > width / 2) ++foot;
+    if (same(y, y)) {
+      if (!ink && y >= H / 8 && y < H - H / 8 && px(row(y) + (x - 1) * 4) != ground) {
+        ++blank;
+        separated = true;
+      }
+      continue;
+    }
+    if (y < H / 20 || y >= H - H / 12) return;
+    start = std::min(start, y);
+    ++changedRows;
+    messages += separated;
+    separated = false;
+  }
+  // Text separated by blank rows, above an unchanged input field. Leave
+  // still lists, cursors and solid moving pictures to their existing rules.
+  if (foot < H / 48 || messages < 4 || changedRows < H / 8 || blank < H / 8) return;
+  // A scrolling list can have its own fixed heading and footer too.
+  // Leave it alone when the article's step brought its text along.
+  int moved = 0;
+  for (int c = (x + P - 1) / P; c < cells_; ++c) moved += colArrived_[size_t(c)] >= 16;
+  if (moved * P >= width / 4) return;
+  // Match a strip of complete rows, including the badges and the spaces
+  // between messages. A long capture can run out of shared messages.
+  const int strip = H / 8;
+  for (int d = 1; d < lastPos_ - top_ && start + d + strip <= H; ++d) {
+    if (!same(start, start + d)) continue;
+    int n = 0, changed = 0;
+    while (n < strip && same(start + n, start + d + n)) {
+      changed += !same(start + n, start + n);
+      ++n;
+    }
+    if (n != strip || changed < strip / 4) continue;
+    for (int y = 0; y < H; ++y) canvas_.writeSpan(top_ + y, x, W, row(y) + x * 4);
+    std::vector<uint32_t> fill(size_t(width), ground | 0xff000000u);
+    for (long long p = top_ + H; p < bottom_; ++p)
+      canvas_.writeSpan(p, x, W, reinterpret_cast<const uint8_t*>(fill.data()));
+    return;
+  }
+  if (!totals_.mismatched) ++totals_.mismatched;
+}
 
 // The rows the last movement brought are in one placed frame only, and GTK
 // draws a glow over a page's last lines there that is gone once the page
@@ -13032,6 +13106,7 @@ TrackTotals ScrollTracker::finish(const FrameView* screen) {
     }
   }
   if (totals_.mismatched == 0 && wrongColourFill(unwritten, staticCols)) ++totals_.mismatched;
+  if (screen) finishLiveChat(*screen);
   return totals_;
 }
 
