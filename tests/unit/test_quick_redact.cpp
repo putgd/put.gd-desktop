@@ -2506,6 +2506,40 @@ private slots:
   put(0);
   QCOMPARE(found(row,QStringList{"email"}),expected);
  }
+ // #4087: a sentence that ends with an address, and the next one. The same marks for the gaps, "|" for the next line.
+ void aSentenceEndsWithAnEmail_data() {
+  QTest::addColumn<QString>("line");QTest::addColumn<QString>("expected");
+  const auto row=[](const char* line,const char* expected){QTest::newRow(line)<<QString(line)<<QString(expected);};
+  // The next word stays readable, a capital or not, also when it could be an ending.
+  for(const auto* next:{" Reply by Friday"," reply by Friday"," I will","  It works"," it works"," No thanks"," no thanks"," Me too"," De winkel"," IT works"," Online now"," online now","~Reply~by","~It~works","|Reply by Friday","|reply by Friday","|It works"})
+   QTest::newRow(next)<<"Write to corin@example.org."+QString(next)<<QString("corin@example.org.");
+  row("Mail kai@firma.it. Il file","kai@firma.it.");
+  row("Mail kai@shop.me. Lunch is","kai@shop.me.");
+  row("Mail kai@fjord.no. Thanks","kai@fjord.no.");
+  row("Mail kai@tidewater.museum. Reply soon","kai@tidewater.museum.");
+  row("MAIL KAI@EXAMPLE.ORG. REPLY NOW","KAI@EXAMPLE.ORG.");
+  row("Restart mei@laptop. Then wait","");
+  row("(see kai@example.org.) Reply","kai@example.org.)");
+  // An ending that was cut itself: its first piece stays covered.
+  row("jane@mail.example.~or~g","jane@mail.example. or");
+  row("jane@mail.example.~in~fo","jane@mail.example. in");
+  // An address that goes on after the dot stays covered whole.
+  for(const auto* line:{"jane@mail.example.~com","jane@mail.example. com","alice@example.co.~uk","alice@example.co. uk","alice@example.co. UK","kai@shop.example.~it","kai@shop.example. it","kai@shop.example.~it now","jane@mx.~tidewater.org","jane@mail.example.~tidewater.org","jane@mail.example.|com","jane@mail.example.|tidewater.org","JANE@MAIL.EXAMPLE.~IT"})
+   QTest::newRow(line)<<QString(line)<<QString(line).replace('~',' ').replace('|',' ').remove(QStringLiteral(" now"));
+ }
+ void aSentenceEndsWithAnEmail() {
+  QFETCH(QString,line);QFETCH(QString,expected);
+  QList<RecognizedWord> row;int x=20,n=0;QString word;
+  const auto put=[&](int gap){if(!word.isEmpty())row.append({word,QRect(x,n*30,int(word.size())*8,20),90,n});x+=int(word.size())*8+gap;word.clear();};
+  for(const auto c:std::as_const(line)){if(c=='~')put(3);else if(c==' ')put(6);else if(c=='|'){put(0);x=20;++n;}else word+=c;}
+  put(0);
+  QCOMPARE(found(row,QStringList{"email"}),expected.isEmpty()?QStringList{}:QStringList{"email: "+expected});
+ }
+ // A list or a table: nothing after an address in its own cell or row is taken.
+ void emailsInAListEndWithAFullStop() {
+  QCOMPARE(found(words("kai@example.org. | mei@example.net. | Tomas"),{"email"}),(QStringList{"email: kai@example.org.","email: mei@example.net."}));
+  QCOMPARE(found(words("Kai kai@example.org. Active | Mei mei@example.net. on leave"),{"email"}),(QStringList{"email: kai@example.org.","email: mei@example.net."}));
+ }
  // #2993: a dotted mention cannot borrow the preceding word as its
  // local part, even with a tight OCR gap or across a line boundary.
  void detachedMentionsStayReadable_data() {
