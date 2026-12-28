@@ -10078,6 +10078,82 @@ void testSnapping() {
   testInsufficientOverlapAndFractionalGuards();
 }
 
+// #3659: a box opens between paragraphs. The part below it moves by a
+// different amount, even when the wheel predicts the upper part exactly.
+void testArticleInsert() {
+  constexpr int W = 640, H = 892, box = 130;
+  const Buf page = makePage(W, 2400);
+  for (int at : {1050, 1250, 1500}) {
+    Buf expanded = page;
+    expanded.px.insert(expanded.px.begin() + at * W * 4, box * W * 4, 190);
+    expanded.h += box;
+    for (bool opening : {false, true}) {
+      const int changeAt = opening ? 800 : 1000;  // See below the box before it closes.
+      std::vector<Buf> frames;
+      for (int y = 0; y <= 1400; y += 100)
+        frames.push_back(cropFrame((y >= changeAt) == opening ? expanded : page, y, H));
+      for (bool automatic : {false, true}) {
+        std::vector<TrackerHint> hints(frames.size());
+        if (automatic) std::fill(hints.begin() + 1, hints.end(), TrackerHint{true, 100, 20, 100, 1, true});
+        const Captured c = captureAll(frames, hints);
+        check("#3659 warn when an insert moves the lower lines separately", c.totals.mismatched > 0);
+      }
+      // The right column scrolls with the page, unaffected by the insert.
+      if (opening && at == 1250) {
+        for (size_t i = 8; i < frames.size(); ++i)
+          for (int row = 0; row < H; ++row) {
+            const size_t p = size_t((row + 1) * W - 150) * 4;
+            std::memcpy(frames[i].px.data() + p, page.px.data() + i * 100 * W * 4 + p, 150 * 4);
+          }
+        check("#3659 insert beside a scrolling column", captureAll(frames).totals.mismatched > 0);
+      }
+    }
+  }
+  // A late picture fills an existing space. No lines moved apart.
+  std::vector<Buf> frames;
+  for (int y = 0; y <= 1400; y += 100) {
+    Buf f = cropFrame(page, y, H, 52);
+    if (y < 800) fillRect(f, 0, 1250 - y, W, 1380 - y, 190, 190, 190);
+    frames.push_back(std::move(f));
+  }
+  checkNoMismatch("#3659 late picture under a fixed header", captureAll(frames), 14);
+
+  // The header at 740 moves only 40 px on the step from 700 to 800.
+  frames.clear();
+  for (int y = 0; y <= 1400; y += 100) {
+    Buf f = cropFrame(page, y, H);
+    if (y > 740) std::memcpy(f.px.data(), page.px.data() + 740 * W * 4, 60 * W * 4);
+    frames.push_back(std::move(f));
+  }
+  checkNoMismatch("#3659 header sticks partway through a step", captureAll(frames), 15);
+  frames.resize(9);
+  std::reverse(frames.begin(), frames.end());
+  checkNoMismatch("#3659 header comes loose on the first step", captureAll(frames), 9);
+
+  // A partial redraw shows two strips at different offsets. Neither
+  // strip makes it into the image when the tracker rejects the frame.
+  frames.clear();
+  for (int y = 0; y <= 1400; y += 100) {
+    if (y == 800) {
+      Buf partial = cropFrame(page, y, H);
+      fillNoise(partial, 0, 0, W, H, 5);
+      for (int row : {260, 340})
+        std::memcpy(partial.px.data() + (row == 260 ? row : row + box) * W * 4,
+                    page.px.data() + (y + row) * W * 4, 80 * W * 4);
+      frames.push_back(std::move(partial));
+    }
+    frames.push_back(cropFrame(page, y, H));
+  }
+  const Captured c = captureAll(frames);
+  check("#3659 partial redraw skipped", c.results[8].status == TrackStatus::Skipped);
+  checkNoMismatch("#3659 rejected insert", c, 15);
+  std::vector<TrackerHint> hints(frames.size(), TrackerHint{true, 100, 20, 100, 1, true});
+  hints[9] = {true, 0, 0, 100, 0, true};
+  const Captured automatic = captureAll(frames, hints);
+  check("#3659 auto-scroll skips partial redraw", automatic.results[8].status == TrackStatus::Skipped);
+  checkNoMismatch("#3659 next placement agrees with the wheel", automatic, 15);
+}
+
 void testAliases() {
   testJumpInNumberedFiles();
   testFirstStepLookAlikeRows();
@@ -10089,6 +10165,7 @@ void testAliases() {
   testStickyRuler();
   testImageMismatch();
   testColourSwitchWarning();
+  testArticleInsert();
 }
 
 // #3229: a Qt view that is busy while the pointer comes, turns the wheel and

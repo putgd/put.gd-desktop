@@ -8756,7 +8756,7 @@ FrameView ScrollTracker::alignStrip(FrameView frame, Signature& cur, const Signa
   return frame;
 }
 
-FrameView ScrollTracker::onSameRows(const FrameView& given) {
+FrameView ScrollTracker::onSameRows(const FrameView& given, LineSplit& split) {
   const Signature& cur = *work_;
   const size_t bytes = size_t(width_) * 4;
   if (hasFrame_) {
@@ -8777,7 +8777,7 @@ FrameView ScrollTracker::onSameRows(const FrameView& given) {
       for (size_t i = 0; i < hidden.size(); ++i) hidden[i] |= exclRef_[i];
       shift_ = unevenLines({{cur.cell.data(), cur.cellTex.data(), height_, cells_},
                             {last_->cell.data(), last_->cellTex.data(), height_, cells_}, lastGiven_.data(), given_.data()},
-                           cellLo_, cellHi_, hidden, closed_, opts_.blockRows);
+                           cellLo_, cellHi_, hidden, closed_, opts_.blockRows, totals_.mismatched ? nullptr : &split);
       if (shift_ && shift_->gone >= 0) {
         const long long row = takenPos_ ? lastPos_ + shift_->offset + shift_->gone - *takenPos_ : -1;
         if (row < 0 || row >= height_) {
@@ -8990,7 +8990,8 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
     r.state = state_;
     return r;
   }
-  frame = onSameRows(given);
+  LineSplit split;
+  frame = onSameRows(given, split);
   Signature& cur = *work_;
   std::vector<uint8_t> aligned;
   // A duplicate of the raw frame must not replace the aligned reference.
@@ -9081,7 +9082,9 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
   } else if (!videoEdge_.rows.empty()) {
     videoEdge_ = {};
   }
+  if (!skipRun_) skippedInsert_ = 0;
   const auto skip = [&](SkipReason reason) {
+    if (hinted && split.change > 0) skippedInsert_ = split.change;
     r.status = TrackStatus::Skipped;
     r.reason = reason;
     r.position = lastPos_;
@@ -10721,7 +10724,18 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
   }
   // Not a step that verifiedRedraw() proved: only one place fits it.
   if (!wrong && !r.onHint && !redrawPick) wrong = doubtfulStep(cur, ref, d, r.confidence);
-  totals_.mismatched += wrong;
+  // Only placed frames can damage the join. If the slower stretch now
+  // stands still while the page moves, it was a bar reaching the edge.
+  if (pendingSplit_.row >= 0 && d != 0) {
+    const size_t at = size_t(pendingSplit_.row) * cells_;
+    wrong |= !std::equal(lastGiven_.data() + at + pendingSplit_.lo, lastGiven_.data() + at + pendingSplit_.hi,
+                         given_.data() + at + pendingSplit_.lo);
+  }
+  pendingSplit_ = split;
+  // Auto-scroll can skip every frame showing the insert. Count it only
+  // when the next placement falls short of the wheel by that very gap.
+  if (skippedInsert_ && hinted && !hintSays(d) && expected - d == skippedInsert_) wrong = true;
+  totals_.mismatched += wrong || (split.change && split.row < 0);
   if (!r.onHint && !redrawPick && !hintSays(d) && !(framesSincePlaced_ == 1 && std::abs(d - expected) <= uncertainty))
     totals_.orderUnsure += orderUnsure(cur, ref, recovered ? pairCands : cands, cands[size_t(pick)]);
   followPinned(cur, ref, d);
