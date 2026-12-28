@@ -2825,7 +2825,7 @@ QList<QList<int>> labelledMatches(const QList<int>& line,const QList<int>& below
     // #2994: an inline value takes precedence over a weaker next-row label, while a button or
     // another pane's text must not suppress a stronger stacked password.
     const auto inlineValue=inlineLabels.constFind(part.last());
-    for(const auto& u:under){const int left=candidates.at(u.first()).rect.left();if(left>=head.left()-3*glyph&&left<=head.left()+4*glyph){if(inlineValue==inlineLabels.cend()||inlineValue.value()<strength(rowText(u)))beneath=u;break;}}
+    for(const auto& u:under){const int left=candidates.at(u.first()).rect.left();if(left>=head.left()-3*glyph&&left<=head.left()+4*glyph){if(inlineValue==inlineLabels.cend()||inlineValue.value()<=strength(rowText(u)))beneath=u;break;}}
     QList<QList<int>> partFollowing;
     if(anyHyphen&&!part.isEmpty()&&endsHyphen(plain.at(part.last()))){
      for(const auto& fChunks:nextChunks){

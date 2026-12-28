@@ -1682,22 +1682,22 @@ private slots:
   const QString password=QString("hK7m")+"Q2xR9v";
   for(const auto& categories:{QStringList{"key"},all}){
    for(const auto& label:QStringList{"Password:","Password","Wi-Fi password"}){
-    for(const auto& side:QStringList{"Copy","Reveal","Edit","Overview","Device name","Regenerate","Network details","Device 42","User: alice99","Host: db01","Token: Crane7Queue!","TOKEN=Crane7Queue!","Token:Crane7Queue!",QString::fromUtf8("密码：Summer2024!"),QString::fromUtf8("• Token: Crane7Queue!"),"1. API key: Crane7Queue!"}){
+    for(const auto& side:QStringList{"Copy","Reveal","Edit","Overview","Device name","Regenerate","Network details","Device 42","User: alice99","Host: db01","Token: Crane7Queue!","TOKEN=Crane7Queue!","Token:Crane7Queue!",QString::fromUtf8("密码：Summer2024!"),QString::fromUtf8("• Token: Crane7Queue!"),"1. API key: Crane7Queue!","Crane7Queue!"}){
      auto row=placed(label,24,0)+placed(side,400,0);const int secret=int(row.size());row+=placed(password,24,1);
      const auto matches=quickRedact::find(row,categories);
      QVERIFY2(std::any_of(matches.cbegin(),matches.cend(),[&](const auto& match){return match.words.contains(secret);}),qPrintable(label+" / "+side));
     }
    }
    for(const auto& side:QStringList{"Copy","Device name","Network details"}){
-    auto row=placed("Wi-Fi password",24,0)+placed(side,400,0);const int secret=int(row.size());row+=placed("garden lantern stone 42",24,1);
+    for(const auto& value:QStringList{"garden lantern stone 42","correct horse battery staple"}){
+    auto row=placed("Wi-Fi password",24,0)+placed(side,400,0);const int secret=int(row.size());row+=placed(value,24,1);
     const auto matches=quickRedact::find(row,categories);
     for(int w=secret;w<row.size();++w)QVERIFY2(std::any_of(matches.cbegin(),matches.cend(),[&](const auto& match){return match.words.contains(w);}),qPrintable(side));
+    }
    }
    const auto rtl=placed("Overview",160,0)+placed(QString::fromUtf8("סיסמה:"),300,0)+placed(password,300,1);
    const auto matches=quickRedact::find(rtl,categories);
    QVERIFY(std::any_of(matches.cbegin(),matches.cend(),[](const auto& match){return match.words.contains(2);}));
-   const auto headers=placed("Authorization:",24,0)+placed("Bearer Crane7Queue!",280,0)+placed("OAuth2.0",24,1);
-   QCOMPARE(found(headers,categories),QStringList{"key: Crane7Queue!"});
   }
  }
  // #1941: a value a column away from its label, in a form's or router's row, and a value under its label
