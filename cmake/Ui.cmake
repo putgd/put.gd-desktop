@@ -27,7 +27,7 @@ target_link_libraries(putgd_visual PUBLIC Qt6::Widgets putgd_build_options putgd
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # The time of a hotkey's press, with the request to bring a window forward (#3536).
   target_compile_definitions(putgd_visual PRIVATE PUTGD_X11_ACTIVATION=1)
-  target_link_libraries(putgd_visual PRIVATE PkgConfig::PUTGD_XCB)
+  target_link_libraries(putgd_visual PRIVATE PkgConfig::PUTGD_XCB putgd_host_environment)
 endif()
 # Links and folders opened on the host (#326): the desktop portal and the file
 # manager over D-Bus, else a launcher with the host's environment. The resident
