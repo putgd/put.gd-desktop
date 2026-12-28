@@ -10,8 +10,38 @@
 
 namespace putgd::scroll {
 
-// Whether some step up or down explains `cur`, be it only in part of its rows.
-bool stepFits(const CellRows& cur, const CellRows& before, int lo, int hi);
+// The rows of the frame before, to look up those of the next one in. Every frame is
+// asked whether a step fits, so that has to cost next to nothing.
+class RowTable {
+ public:
+  // Of the cells [lo, hi) of each row. `before` has to outlive the table.
+  RowTable(const CellRows& before, int lo, int hi);
+
+  // Whether some step up or down explains `cur`, be it only in part of its rows.
+  // Where none does, `few` are some of its rows that show something.
+  bool stepFits(const CellRows& cur, std::vector<int>& few) const;
+
+  // Whether rows `few` of a frame, which are all `cur` has, are here one step away.
+  bool has(const CellRows& cur, const std::vector<int>& few) const;
+
+  const CellRows& frame() const { return before_; }
+  int lo() const { return lo_; }
+  int hi() const { return hi_; }
+  // The step that puts the most rows of `cur` on the same ones here, or none.
+  std::optional<int> step(const CellRows& cur) const;
+
+ private:
+  struct Entry {
+    uint64_t key = 0;  // of a piece of a row, 0 in an empty entry
+    int count = 0;     // so many rows have it
+    int row[4] = {};   // the first of them
+  };
+  size_t find(uint64_t key) const;  // its entry, or the empty one where it would be
+
+  CellRows before_;
+  int lo_, hi_;
+  std::vector<Entry> entries_;
+};
 
 struct SideStep {
   int offset = 0;               // how far the page moved up
@@ -20,9 +50,9 @@ struct SideStep {
 
 // Whether the frame moved back a pixel to the side (`back`) is the page of `before`
 // moved up or down by one offset, nearly to the last cell. `cur` is the frame as it
-// came. Cells [lo, hi) are compared, but for the blocks of blockRows rows by one cell
-// that are marked in `excluded`.
-std::optional<SideStep> sideStep(const CellRows& back, const CellRows& cur, const CellRows& before, int lo, int hi,
+// came. The table's cells are compared, but for the blocks of blockRows rows by one
+// cell that are marked in `excluded`.
+std::optional<SideStep> sideStep(const CellRows& back, const CellRows& cur, const RowTable& before,
                                  const std::vector<uint8_t>& excluded, int blockRows);
 
 }  // namespace putgd::scroll

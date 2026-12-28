@@ -6997,7 +6997,7 @@ void ScrollTracker::applyExcluded() {
     // In 64 bits: x + w of a rectangle given in ints may not fit in one.
     const auto out = [](long long v, long long unit, int n) { return int(std::clamp<long long>(v / unit, 0, n)); };
     // Moved a pixel to the side, the page beside it lacks the pixel that was under it.
-    const int beside = side_ != 0;
+    const int beside = besideBar_;
     const int c0 = out((long long)e.x - beside, P, C), c1 = out((long long)e.x + e.w + beside + P - 1, P, C);
     const int r0 = out(e.y, BR, R), r1 = out((long long)e.y + e.h + BR - 1, BR, R);
     for (int r = r0; r < r1; ++r)
@@ -8666,6 +8666,7 @@ void ScrollTracker::placeFrame(const FrameView& f, Signature& cur, const Signatu
   lastPos_ = pos;
   std::swap(last_, work_);
   shiftOfLast_ = false;
+  lastSide_ = side_;
   newest_ = &cur;
   if (first || d != 0) movedAt_ = steadyNow_;
   exclRef_ = excl_;
@@ -8905,8 +8906,10 @@ TrackResult ScrollTracker::addFrame(const FrameView& frame, TrackerHint hint, lo
   bool pagesBlank = false;
   if (!waiting_.empty() && atMs - waitingSince_ >= opts_.halfDrawnMs) placeWaiting(waitingSince_ + opts_.halfDrawnMs);
   if (!waiting_.empty() && frame.data && frame.width == width_ && frame.height == height_) {
+    // On the columns of the one that waits.
     Signature cur;
-    computeSignature(frame, opts_.cellPx, bandLo_, opts_.cellTexture, opts_.bandTexture, cur);
+    std::vector<uint8_t> sided;
+    computeSignature(side_.by ? toSide(frame, side_, sided) : frame, opts_.cellPx, bandLo_, opts_.cellTexture, opts_.bandTexture, cur);
     // It may have nothing else to be placed by than the one that waits.
     pagesBlank = showsWaitingBlank(cur);
     if (pagesBlank) {
@@ -9026,12 +9029,12 @@ FrameView ScrollTracker::alignStrip(FrameView frame, Signature& cur, const Signa
   return frame;
 }
 
-FrameView ScrollTracker::toSide(const FrameView& given, int side, const std::vector<uint8_t>& stands,
-                                std::vector<uint8_t>& pixels) const {
+FrameView ScrollTracker::toSide(const FrameView& given, const Side& to, std::vector<uint8_t>& pixels) const {
+  const int side = to.by;
   const size_t bytes = size_t(width_) * 4;
   pixels.resize(bytes * size_t(height_));
   for (int y = 0; y < height_; ++y) std::memcpy(&pixels[size_t(y) * bytes], given.row(y), bytes);
-  const auto standsAt = [&](int x) { return !stands.empty() && stands[size_t(x / opts_.cellPx)]; };
+  const auto standsAt = [&](int x) { return !to.stands.empty() && to.stands[size_t(x / opts_.cellPx)]; };
   for (int x0 = 0; x0 < width_;) {
     int x1 = x0;
     while (x1 < width_ && x1 + side >= 0 && x1 + side < width_ && !standsAt(x1) && !standsAt(x1 + side)) ++x1;
@@ -9048,31 +9051,52 @@ FrameView ScrollTracker::toSide(const FrameView& given, int side, const std::vec
 }
 
 FrameView ScrollTracker::onSameColumns(const FrameView& given) {
-  FrameView frame = side_ ? toSide(given, side_, sideStands_, sidePixels_) : given;
+  // From where the last placed frame was: the one after it may have been refused.
+  side_ = lastSide_;
+  FrameView frame = side_.by ? toSide(given, side_, sidePixels_) : given;
   computeSignature(frame, opts_.cellPx, bandLo_, opts_.cellTexture, opts_.bandTexture, *work_);
   const auto rows = [](const Signature& s) { return CellRows{s.cell.data(), s.cellTex.data(), s.h, s.cells}; };
-  if (!hasFrame_ || stepFits(rows(*work_), rows(*last_), cellLo_, cellHi_)) return frame;
+  if (!hasFrame_) return frame;
+  const RowTable before(rows(*last_), cellLo_, cellHi_);
+  std::vector<int> few;
+  if (before.stepFits(rows(*work_), few)) return frame;
+  // Some rows tell cheaply that it isn't this: a playing video changes in every frame.
+  const size_t bytes = size_t(width_) * 4;
+  const auto maybe = [&](int side) {
+    const int from = std::max(0, -side), n = width_ - std::abs(side);
+    std::vector<uint8_t> pixels(few.size() * bytes);
+    for (size_t i = 0; i < few.size(); ++i) {
+      std::memcpy(&pixels[i * bytes], given.row(few[i]), bytes);
+      std::memcpy(&pixels[i * bytes + size_t(from) * 4], given.row(few[i]) + size_t(from + side) * 4, size_t(n) * 4);
+    }
+    Signature some;
+    computeSignature({pixels.data(), width_, int(few.size()), std::ptrdiff_t(bytes)}, opts_.cellPx, bandLo_, opts_.cellTexture,
+                     opts_.bandTexture, some);
+    return before.has(rows(some), few);
+  };
   Signature plain, back;
-  if (side_) computeSignature(given, opts_.cellPx, bandLo_, opts_.cellTexture, opts_.bandTexture, plain);
-  std::vector<uint8_t> hidden = excl_;
-  for (size_t i = 0; i < hidden.size(); ++i) hidden[i] |= exclRef_[i];
   // Never further than a pixel from where the page was at first: one that is moved
   // to the side goes on.
   for (int side = -1; side <= 1; ++side) {
-    if (side == side_) continue;
+    if (side == side_.by || !maybe(side)) continue;
+    if (!besideBar_) {
+      besideBar_ = true;
+      applyExcluded();
+    }
+    std::vector<uint8_t> hidden = excl_;
+    for (size_t i = 0; i < hidden.size(); ++i) hidden[i] |= exclRef_[i];
+    if (side_.by && !plain.h) computeSignature(given, opts_.cellPx, bandLo_, opts_.cellTexture, opts_.bandTexture, plain);
     FrameView moved = given;
     if (side) {
-      moved = toSide(given, side, {}, sideTry_);
+      moved = toSide(given, {side, {}}, sideTry_);
       computeSignature(moved, opts_.cellPx, bandLo_, opts_.cellTexture, opts_.bandTexture, back);
     } else {
       back = plain;
     }
-    const auto step = sideStep(rows(back), rows(side_ ? plain : *work_), rows(*last_), cellLo_, cellHi_, hidden, opts_.blockRows);
+    const auto step = sideStep(rows(back), rows(side_.by ? plain : *work_), before, hidden, opts_.blockRows);
     if (!step) continue;
-    side_ = side;
-    sideStands_ = step->stands;
-    applyExcluded();
-    if (side) moved = toSide(given, side, sideStands_, sidePixels_);
+    side_ = {side, step->stands};
+    if (side) moved = toSide(given, side_, sidePixels_);
     computeSignature(moved, opts_.cellPx, bandLo_, opts_.cellTexture, opts_.bandTexture, *work_);
     return moved;
   }
@@ -9503,6 +9527,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     if (still) {
       std::swap(last_, work_);
       shiftOfLast_ = false;
+      lastSide_ = side_;
       lastGiven_ = given_;
       newest_ = &cur;
       exclRef_ = excl_;
@@ -12677,8 +12702,8 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
   totals_.bottom = bottom_;
   if (!hasFrame_) return totals_;
   FrameView straight, sided;
-  if (screen && side_ && screen->data && screen->width == width_ && screen->height == height_) {
-    sided = toSide(*screen, side_, sideStands_, sidePixels_);
+  if (screen && lastSide_.by && screen->data && screen->width == width_ && screen->height == height_) {
+    sided = toSide(*screen, lastSide_, sidePixels_);
     screen = &sided;
   }
   if (screen && shift_ && screen->data && screen->width == width_ && screen->height == height_) {
