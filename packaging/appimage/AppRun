@@ -69,20 +69,45 @@ if [ "${1-}" = --cli ]; then
     shift
     exec "$appdir/usr/bin/putgd-cli" "$@"
 fi
-host_has_library() {
+host_cache_has_va() {
     for tool in ldconfig /sbin/ldconfig /usr/sbin/ldconfig; do
         if command -v "$tool" >/dev/null 2>&1; then
-            "$tool" -p 2>/dev/null | awk -v want="$1" '$1 == want && /x86-64/ { found = 1 } END { exit !found }'
+            "$tool" -p 2>/dev/null |
+                awk '/x86-64/ {
+                         if ($1 == "libva.so.2") va = 1
+                         if ($1 == "libva-drm.so.2") drm = 1
+                     }
+                     END { exit !(va && drm) }'
             return
         fi
     done
     return 1
 }
+recorder_resolves_va() {
+    [ -x "$appdir/usr/bin/putgd-record" ] || return 1
+    # Ask the recorder's ELF interpreter, including nix-ld if in use.
+    # glibc lists the dependencies without starting the recorder.
+    LD_LIBRARY_PATH="$1" LD_TRACE_LOADED_OBJECTS=1 "$appdir/usr/bin/putgd-record" 2>/dev/null |
+        awk '$2 == "=>" && $3 != "not" {
+                 if ($1 == "libva.so.2") va = 1
+                 if ($1 == "libva-drm.so.2") drm = 1
+             }
+             END { exit !(va && drm) }'
+}
 # libva must match the host's VA drivers, so screen recording uses the host's;
 # the bundled copy is added only on a host without one. putgd-record confines
 # its bundled GStreamer to the image itself, so nothing else inherits that.
-if [ -d "$appdir/usr/lib/putgd-host-fallback" ] && ! host_has_library libva.so.2; then
-    LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$appdir/usr/lib/putgd-host-fallback"
+if [ -d "$appdir/usr/lib/putgd-host-fallback" ] &&
+   ! host_cache_has_va && ! recorder_resolves_va "$LD_LIBRARY_PATH"; then
+    # NixOS can expose the VA pair with its graphics drivers outside nix-ld's
+    # search path. Keep the image and the user's existing library paths first.
+    graphics_lib=/run/opengl-driver/lib
+    if [ -f "$graphics_lib/libva.so.2" ] && [ -f "$graphics_lib/libva-drm.so.2" ] &&
+       recorder_resolves_va "$LD_LIBRARY_PATH:$graphics_lib"; then
+        LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$graphics_lib"
+    else
+        LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$appdir/usr/lib/putgd-host-fallback"
+    fi
 fi
 # Identity queries are headless; they need no host desktop registration.
 if [ "$#" -eq 1 ]; then

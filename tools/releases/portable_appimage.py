@@ -419,8 +419,8 @@ def relocate_media(appdir: Path, plugins: list[Path], scanner: Path) -> dict[str
     return origins
 
 
-def host_has_library(soname: str) -> bool:
-    """AppRun's test: the first ldconfig found (PATH, /sbin, /usr/sbin) lists this x86-64 library."""
+def host_cache_has_va() -> bool:
+    """Check the standard distro cache used by the Ubuntu build and audit hosts."""
     for tool in (shutil.which("ldconfig"), "/sbin/ldconfig", "/usr/sbin/ldconfig"):
         if tool and os.access(tool, os.X_OK):
             # Like AppRun's `"$tool" -p 2>/dev/null | awk ...`: its exit status is ignored.
@@ -428,19 +428,21 @@ def host_has_library(soname: str) -> bool:
                 cache = subprocess.run([tool, "-p"], text=True, capture_output=True).stdout
             except OSError:
                 return False
-            return any(line.split()[:1] == [soname] and "x86-64" in line for line in cache.splitlines())
+            names = {line.split()[0] for line in cache.splitlines() if "x86-64" in line}
+            return {"libva.so.2", "libva-drm.so.2"} <= names
     return False
 
 
 def image_library_path(appdir: Path, private: str = "usr/lib/putgd") -> str:
-    """LD_LIBRARY_PATH for running the image's programs as AppRun does.
+    """LD_LIBRARY_PATH for the image's programs on a build or audit host.
 
-    AppRun adds usr/lib/putgd-host-fallback only on a host without libva.so.2;
-    a probe that leaves it out fails with exit 127 on such a host (ubuntu-24.04
-    runner image 20261116, release run 45418222553)."""
+    Include the fallback on builders without the VA pair in ldconfig. Otherwise the
+    recorder probe fails with exit 127 (ubuntu-24.04 runner image 20261116,
+    release run 45418222553). AppRun also handles host libraries outside the
+    cache on users' desktops."""
     parts = [str(appdir / "usr/lib"), str(appdir / private)]
     fallback = media_layout(appdir)["fallback"]
-    if fallback.is_dir() and not host_has_library("libva.so.2"):
+    if fallback.is_dir() and not host_cache_has_va():
         parts.append(str(fallback))
     return ":".join(parts)
 
