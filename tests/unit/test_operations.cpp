@@ -498,7 +498,11 @@ private slots:
  // settling meanwhile, and the same Retry succeeds once the slot is free. A running operation stays operation_busy (#1578).
  void retryWhileTheOutcomeSettlesIsAnsweredSettlingThenSucceeds() {
   QTemporaryDir d;QObject dispatcher;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();provider->dispatcher=&dispatcher;provider->deferUploads=true;registry.add("opaque",provider);
-  SettingsService settings(d.filePath("config.json"),[&](auto id,auto doc){return registry.validate(id,doc);});QVERIFY(settings.save(configuration(d.path()),{}));DeferredClipboardSource source;
+  SettingsService settings(d.filePath("config.json"),[&](auto id,auto doc){return registry.validate(id,doc);});
+  auto document=configuration(d.path());auto preferences=document["preferences"].toObject();
+  // A list copy starts after the batch outcome is published. A per-file copy can start during the transfer.
+  preferences["uploadClipboardBehavior"]="list";document["preferences"]=preferences;QVERIFY(settings.save(document,{}));
+  DeferredClipboardSource source;
   source.payload.kind="files";for(int i=0;i<2;++i)source.payload.files.append(fixture(d.path(),QString("settle-%1.txt").arg(i),"synthetic batch"));
   OperationService operations(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(operations.ready());HistoryStore journal(operations.databasePath());
   QString id;Error running,early,again;bool answered=false;
