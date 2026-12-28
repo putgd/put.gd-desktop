@@ -26,7 +26,7 @@ stdenv.mkDerivation {
   buildInputs = [
     sdk curl openssl zlib qt6.qtbase qt6.qtsvg qt6.qtwayland kdePackages.qtkeychain
     kdePackages.layer-shell-qt libxcb libxcursor xcbutilkeysyms wayland wayland-protocols
-    libxkbcommon glib tesseract zxing-cpp ffmpeg-full gst_all_1.gstreamer gst_all_1.gst-plugins-base
+    libxkbcommon glib libsecret tesseract zxing-cpp ffmpeg-full gst_all_1.gstreamer gst_all_1.gst-plugins-base
   ];
 
   # qt.conf belongs only to these binaries, never in a shared profile's bin.

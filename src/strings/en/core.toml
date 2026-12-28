@@ -415,6 +415,10 @@ context = "User feedback and command results for credentials in the system keych
 text = "The system keychain is locked, so the saved credentials couldn't be deleted. Unlock it, then try again."
 context = "Signing out of a destination: the keychain was locked, so the credentials couldn't be deleted."
 
+[core.credential_store.keychain_save_cancelled]
+text = "Keychain save cancelled. Select Save to keychain to try again."
+context = "A system keychain password prompt was dismissed while saving credentials."
+
 [core.credential_store.named_values_are_stored_without]
 text = "Named values are stored without an access key"
 context = "User feedback and command results for credentials in the system keychain."

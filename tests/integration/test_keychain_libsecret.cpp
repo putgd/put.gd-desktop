@@ -57,6 +57,13 @@ public:
     bool gnomeLocked = false;
     // Default collection unlock simulation: "" (unsupported), "accept", "cancel", "prompt-error".
     QString unlockMode;
+    // oo7's locked CreateItem returns a prompt. Dismissing it sends an empty
+    // object-path array where libsecret expects a single path.
+    bool promptOnStore = false;
+    bool cancelStore = false;
+    QString storePrompt;
+    std::function<QDBusObjectPath()> acceptStore;
+    std::function<void()> completeStorePrompt;
     // The locked keyring gives an empty value instead, as KDE's wallet does after its password question was cancelled.
     bool emptyWhenLocked = false;
     // What KWallet says itself, beside the Secret Service's "locked".
@@ -107,6 +114,17 @@ public:
             const QString promptPath = "/org/freedesktop/secrets/prompt/p" + QString::number(next++);
             pendingPrompts.insert(promptPath, objects);
             return reply({QVariant::fromValue(QList<QDBusObjectPath>()), QVariant::fromValue(QDBusObjectPath(promptPath))});
+        }
+        if (call == "org.freedesktop.Secret.Prompt.Prompt" && message.path() == storePrompt) {
+            ++prompts;
+            completeStorePrompt = [this, connection, path = std::exchange(storePrompt, {})] {
+                auto accepted = std::exchange(acceptStore, {});
+                const auto result = cancelStore ? QVariant::fromValue(QList<QDBusObjectPath>{}) : QVariant::fromValue(accepted());
+                auto signal = QDBusMessage::createSignal(path, "org.freedesktop.Secret.Prompt", "Completed");
+                signal.setArguments({cancelStore, QVariant::fromValue(QDBusVariant(result))});
+                connection.send(signal);
+            };
+            return reply({});
         }
         if (call == "org.freedesktop.Secret.Prompt.Prompt" && pendingPrompts.contains(message.path())) {
             ++prompts;
@@ -164,15 +182,27 @@ public:
                 return refuse("org.freedesktop.DBus.Error.Failed", "synthetic decryption failure");
             }
             if (duringStore) std::exchange(duringStore, {})();
+            const auto attributes = argument<StringMap>(argument<QVariantMap>(args.value(0)).value("org.freedesktop.Secret.Item.Attributes"));
+            const auto keepItem = [this, attributes, secret, replace = args.value(2).toBool()] {
+                QString path;
+                if (replace)
+                    for (auto it = items.cbegin(); it != items.cend() && path.isEmpty(); ++it)
+                        if (it->attributes == attributes) path = it.key();
+                if (path.isEmpty()) path = "/org/freedesktop/secrets/collection/fixture/i" + QString::number(next++);
+                items[path] = {attributes, secret.value};
+                return QDBusObjectPath(path);
+            };
+            if (locked && promptOnStore) {
+                storePrompt = "/org/freedesktop/secrets/prompt/p" + QString::number(next++);
+                acceptStore = [this, keepItem] {
+                    locked = false;
+                    return keepItem();
+                };
+                return reply({QVariant::fromValue(QDBusObjectPath("/")), QVariant::fromValue(QDBusObjectPath(storePrompt))});
+            }
             // KDE's wallet says so too when its password question was cancelled, and keeps nothing.
             if (locked) return reply({QVariant::fromValue(QDBusObjectPath("/org/freedesktop/secrets/collection/fixture/none")), QVariant::fromValue(QDBusObjectPath("/"))});
-            const auto attributes = argument<StringMap>(argument<QVariantMap>(args.value(0)).value("org.freedesktop.Secret.Item.Attributes"));
-            QString path;
-            for (auto it = items.cbegin(); it != items.cend() && path.isEmpty(); ++it)
-                if (args.value(2).toBool() && it->attributes == attributes) path = it.key();
-            if (path.isEmpty()) path = "/org/freedesktop/secrets/collection/fixture/i" + QString::number(next++);
-            items[path] = {attributes, secret.value};
-            return reply({QVariant::fromValue(QDBusObjectPath(path)), QVariant::fromValue(QDBusObjectPath("/"))});
+            return reply({QVariant::fromValue(keepItem()), QVariant::fromValue(QDBusObjectPath("/"))});
         }
         // A clear deletes each item it finds. KDE's wallet forgets how a login is stored when it is locked and its
         // password question is cancelled.
@@ -201,6 +231,10 @@ class KeychainLibsecretTest : public QObject {
         service.gnomeLocked = false;
         service.unlockMode.clear();
         service.pendingPrompts.clear();
+        service.promptOnStore = service.cancelStore = false;
+        service.storePrompt.clear();
+        service.acceptStore = {};
+        service.completeStorePrompt = {};
         service.lookupsOnBroken = service.storesOnBroken = service.searches = service.unlocks = service.collectionUnlocks = service.prompts = service.sessionsClosed = 0;
         service.brokenSession = "/org/freedesktop/secrets/session/s" + QString::number(service.sessions.size());
     }
@@ -545,6 +579,48 @@ private slots:
         const auto stored = QJsonDocument::fromJson(QByteArray::fromBase64(service.items.first().value)).object();
         QCOMPARE(stored["secretKey"].toString(), QString("synthetic-secret"));
         QVERIFY(store.cached("profile", reference));
+    }
+    void cancelledCreateItemReleasesSaveAndAllowsRetry() {
+        reset("healthy");
+        service.locked = service.promptOnStore = true;
+        const auto restore = qScopeGuard([this] { service.locked = service.promptOnStore = false; });
+        CredentialStore store;
+        int replies = 0;
+        Error error;
+        const auto save = [&] {
+            store.save("profile", reference, {"synthetic-key", "synthetic-secret", {}}, [&](Error result) {
+                error = result;
+                ++replies;
+            });
+        };
+        save();
+        PUTGD_TRY_VERIFY(bool(service.completeStorePrompt));
+        QCOMPARE(replies, 0);
+        service.cancelStore = true;
+        std::exchange(service.completeStorePrompt, {})();
+        PUTGD_TRY_COMPARE(replies, 1);
+        QCOMPARE(error.code, QString("credential_access_denied"));
+        QVERIFY(!store.cached("profile", reference));
+        QVERIFY(service.items.isEmpty());
+        QVERIFY(service.locked);
+
+        save();
+        PUTGD_TRY_VERIFY(bool(service.completeStorePrompt));
+        QCOMPARE(replies, 1);
+        service.cancelStore = false;
+        std::exchange(service.completeStorePrompt, {})();
+        PUTGD_TRY_COMPARE(replies, 2);
+        QVERIFY2(!error, qPrintable(error.code));
+        QCOMPARE(service.prompts, 2);
+        QCOMPARE(service.collectionUnlocks, 0);
+        QCOMPARE(service.items.size(), 1);
+        // A normal QtKeychain read can find the saved item by its original schema and reference.
+        store.forget("profile", reference);
+        store.unlock("profile", reference, [&](Error result) { error = result; ++replies; });
+        PUTGD_TRY_COMPARE(replies, 3);
+        QVERIFY2(!error, qPrintable(error.code));
+        QVERIFY(store.cached("profile", reference));
+        QCOMPARE(store.cached("profile", reference)->secretKey, QString("synthetic-secret"));
     }
     // A sign-out that erased the entry while a refused store was in flight is not undone by
     // writing the store again.
