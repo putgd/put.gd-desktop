@@ -7121,8 +7121,11 @@ namespace {
 std::optional<int> reach(const QImage& image,const QRect& box,const QRect& other,int dir,double glyph,int pad,bool clippedIpv4=false){
  const int edge=dir>0?box.right():box.left(),neighbour=dir>0?other.left():other.right();
  if(image.isNull()){const int gap=qMax(1,box.height()/10);return dir>0?qMax(edge,neighbour-1-gap):qMin(edge,neighbour+1+gap);}
+ const bool checkLeadingDigit=clippedIpv4&&dir<0;
  const int halfGlyph=int(std::ceil(glyph*0.5));
- const int slack=int(std::ceil(glyph))+(clippedIpv4?halfGlyph:0);
+ const int baseSlack=int(std::ceil(glyph));
+ const int extraSlack=checkLeadingDigit?qMin(halfGlyph,qMax(0,neighbour-baseSlack-other.left())):0;
+ const int slack=baseSlack+extraSlack;
  // From the matched box's own edge column, which a box can overshoot onto the space.
  // Its far end is clipped to the image; the edge itself is inside it.
  const QRect window=QRect(QPoint(qMin(edge,neighbour+dir*slack),box.top()-pad),QPoint(qMax(edge,neighbour+dir*slack),box.bottom()+pad)).intersected(image.rect());
@@ -7160,6 +7163,9 @@ std::optional<int> reach(const QImage& image,const QRect& box,const QRect& other
   for(int i=0;i<count;++i){const QRgb c=line[dir>0?i:count-1-i];if(blank[i]&&distance(qRed(c),qGreen(c),qBlue(c))>faint)blank[i]=false;}
  }
  const int at=dir*(neighbour-edge);
+ // The extra columns can confirm a clipped digit. Keep the normal search
+ // within its original window when they do not.
+ const int normalCount=qMin(count,at+baseSlack+1);
  int end=-1; // the last blank column of the space
  const auto runBefore=[&](int i){int n=0;while(i-1-n>=0&&blank[i-1-n])++n;return n;};
  // The box edge agrees with the picture when an ink start (ink right after a
@@ -7168,18 +7174,19 @@ std::optional<int> reach(const QImage& image,const QRect& box,const QRect& other
  // the next one after it: a word space is wider than a gap between glyphs, so
  // a narrower one makes it more likely a last matched glyph.
  for(int d=0;d<=1&&end<0;++d)for(const int i:{at-d,at+d}){
-  if(end>=0||i<1||i>=count||blank[i]||!blank[i-1])continue;
+  if(end>=0||i<1||i>=normalCount||blank[i]||!blank[i-1])continue;
   int j=i;while(j<count&&!blank[j])++j;
   int after=0;while(j+after<count&&blank[j+after])++after;
   const int before=runBefore(i);
-  if(before<after)continue;
+  if(before<qMin(after,qMax(0,normalCount-j)))continue;
   // #3240: in small type, the box for the word before an IPv4 address can
   // include its leading "1". A tall, narrow stroke with nearly equal spaces
   // on both sides can be that digit. Check for the next ink inside the
   // neighbour before trusting this stroke as part of the neighbour.
-  if(clippedIpv4&&j-i<=halfGlyph&&after>=qMax(2,halfGlyph)&&before-after<=1&&j+after<count&&edge-j-after>=other.left()){
+  if(checkLeadingDigit&&j-i<=halfGlyph&&after>=qMax(2,halfGlyph)&&before-after<=1&&j+after<count&&edge-j-after>=other.left()){
    int inkRows=0;
-   for(int y=first;y<=last;++y){
+   const int rowFirst=qMax(first,box.top()-around.top()),rowLast=qMin(last,box.bottom()-around.top());
+   for(int y=rowFirst;y<=rowLast;++y){
     const auto* line=reinterpret_cast<const QRgb*>(band.constScanLine(y));
     for(int x=i;x<j;++x){
      const QRgb c=line[count-1-x];
@@ -7193,10 +7200,10 @@ std::optional<int> reach(const QImage& image,const QRect& box,const QRect& other
  if(end<0){
   // Past whatever lies at the edge and the ink after it, to the next blank run.
   int i=at;
-  while(i<count&&blank[i])++i;
-  while(i<count&&!blank[i])++i;
-  if(i>=count)return std::nullopt;
-  while(i+1<count&&blank[i+1])++i;
+  while(i<normalCount&&blank[i])++i;
+  while(i<normalCount&&!blank[i])++i;
+  if(i>=normalCount)return std::nullopt;
+  while(i+1<normalCount&&blank[i+1])++i;
   end=i;
  }
  return edge+dir*qMax(0,end-1);

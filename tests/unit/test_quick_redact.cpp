@@ -2905,9 +2905,16 @@ private slots:
   QImage punctuation=page;
   QPainter edit(&punctuation);
   edit.fillRect(QRect(125,23,3,6),QColor(32,33,36));
+  // Ink from other lines is in the padded scan but outside the matched row.
+  edit.fillRect(QRect(125,19,3,3),ink);
+  edit.fillRect(QRect(125,31,3,3),ink);
   edit.end();
   QCOMPARE(left(punctuation,{"at.",QRect(112,23,16,8),92,0}),129);
-  QCOMPARE(left(page,{"I",QRect(125,23,3,8),92,0}),129);
+  QImage isolated=page;
+  QPainter erase(&isolated);
+  erase.fillRect(QRect(112,23,10,8),QColor(32,33,36));
+  erase.end();
+  QCOMPARE(left(isolated,{"I",QRect(125,23,3,8),92,0}),129);
  }
  // #1846: one match whose words sit in two columns of a row (two windows side by side, as k72's
  // capture showed) gets a mark per column, so no mark spans the space between them; words a word
