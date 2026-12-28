@@ -11,7 +11,8 @@ page is the contract.
 
 It never asks the application how long its content is. Only `end_of_content` says that
 put.gd itself scrolled to the end of the page and could place every frame on the way. A
-capture you finish yourself is the page as far as you scrolled it.
+capture you finish yourself ends at the bottom edge of the region as it is then
+([where the image ends](#output-and-limits)).
 
 ## Workflow
 
@@ -1664,7 +1665,7 @@ helper exit until the resident has admitted them.
   while the tracker is lost, or when the last frame does not match the image. The end of the
   page under auto-scroll and the height cap cut nothing either. Once auto-scroll has stepped
   back up by itself, everything is kept until its own step down makes the image longer again.
-  `heightHere()` gives the bar the same height beforehand.
+  The bar shows that height beforehand.
 - **Done and Cancel.** Done keeps the image, in every state. Before it finishes, Done takes a
   fresh frame of the screen (the stream linked again, at most 1.5 s): KWin's region stream
   once sent the same picture 92 times while Chrome went on scrolling, and the last rows of a

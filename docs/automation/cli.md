@@ -512,7 +512,7 @@ carries `topReached: false`; the field is absent otherwise.
 | --- | --- | --- |
 | `end_of_content` | false | Auto-scroll proved the end of the page and no frame was skipped |
 | `top_not_reached` | true | The same, but the way to the top could not prove the top: the image starts partway down |
-| `done` | false | Finished by Done, the hotkey, Esc, `scroll.stop` or the idle bound, or by auto-scroll at the end after skipped frames (`reachedEnd` true) or at a blank stretch (`reachedEnd` false, a `note`): the page as far as it was scrolled |
+| `done` | false | Finished by Done, the hotkey, Esc, `scroll.stop` or the idle bound, or by auto-scroll at the end after skipped frames (`reachedEnd` true) or at a blank stretch (`reachedEnd` false, a `note`): the page down to [where the image ends](../design/scroll-capture.md#output-and-limits) |
 | `lost_track` | true | Finished while put.gd had lost the page: the image ends where it last found it. With `lostBy: "video"`, a playing video fills the first screen: start a new capture below it |
 | `height_cap` | true | The cap was reached |
 
