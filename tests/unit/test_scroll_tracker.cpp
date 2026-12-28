@@ -8089,6 +8089,7 @@ void testEditorWindows() {
   testEditorLineNumbers(kEditor100, "auto-scroll", {0, 72, 558, 972, 1170});
   testEditorLineNumbers(kEditor100, "auto-scroll again", {0, 90, 414, 810, 1170});
   testEditorLineNumbers(kEditor125, "by hand", wheel125);
+  wheel125.push_back(1733);  // The last two lines come into view on a shorter step.
   testEditorLineNumbers(kEditor125, "independently rounded numbers", wheel125, true);
   testEditorLineNumbers(kEditor125, "short probe then long steps", {0, 68, 473, 878, 1283, 1688, 1733}, true);
   testEditorLineNumbers(kEditor125, "auto-scroll", {0, 90, 495, 900, 1305, 1710, 1733});

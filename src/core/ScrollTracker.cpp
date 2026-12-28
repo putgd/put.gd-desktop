@@ -6078,7 +6078,27 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
           previous = a;
           changes += absDiff(a, ref.cellRow(y)[c]) > tol;
         }
-        if (transitions < 12 || hits < 24 || changes < needed) continue;
+        if (transitions < 12 || hits < 24) continue;
+        // A whole number of lines can put the same leading zero in
+        // exactly the same place. Require moving text on those same
+        // rows beside it before bridging a long step in that column.
+        const bool repeat = changes < needed;
+        if (repeat) {
+          if (apart[0].empty()) continue;
+          int beside = 0;
+          for (int y = std::max(0, -d); y < std::min(H, H - d); ++y) {
+            if (!onPage(y) || !onPage(y + d) || !cur.cellTexRow(y)[c]) continue;
+            for (int k = c + 1; k < std::min(C, c + 5); ++k) {
+              if (excl_[size_t(y / R) * C + k] || exclRef_[size_t((y + d) / R) * C + k]) break;
+              if (!cur.cellTexRow(y)[k] || cur.cellRow(y)[k] != ref.cellRow(y + d)[k]) break;
+              if (absDiff(cur.cellRow(y)[k], ref.cellRow(y)[k]) > tol) {
+                ++beside;
+                break;
+              }
+            }
+          }
+          if (beside < 24) continue;
+        }
         for (int r = 0; r < blockRowCount_; ++r) {
           const size_t i = size_t(r) * C + c;
           if (beyond[size_t(r)] || ghost_[i] || excl_[i]) continue;
@@ -6086,7 +6106,7 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
           // Check both ends of the step before overriding stationary votes.
           bool movedHere = false, hidden = false, changedHere = false;
           for (int y = r * R; y < std::min(H, (r + 1) * R); ++y) {
-            changedHere |= cur.cellRow(y)[c] != ref.cellRow(y)[c];
+            changedHere |= !exclRef_[i] && cur.cellRow(y)[c] != ref.cellRow(y)[c];
             for (int sign : {-1, 1}) {
               if (sign < 0 && exclRef_[i]) continue;
               const int z = y + sign * d;
@@ -6102,7 +6122,10 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
               movedHere |= fit && a.cellTexRow(y)[c];
             }
           }
-          if (hidden || (!movedHere && (!changedHere || pinned_[i] || wandering_[i] || stay[i]))) continue;
+          if (hidden || (!movedHere && (pinned_[i] || wandering_[i] || stay[i] || (!repeat && !changedHere)))) continue;
+          // Otherwise the finish pass can draw the fixed bar back over
+          // a newly exposed digit at the foot of the page.
+          if (movedHere && changedHere && !repeat) pinned_[i] = closed_[i] = stillNow_[i] = 0;
           blocked_[i] = weak[i] = 0;
         }
       }
