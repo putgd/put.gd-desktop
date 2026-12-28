@@ -284,7 +284,7 @@ TextJob::SpellingRead TextJob::readWithoutSpellingLines(QImage image,const Optio
  const auto remaining=timeoutMs_-clock.elapsed();
  if(remaining<100||stopped())return {};
  auto retry=*this;retry.timeoutMs_=int(remaining);
- auto request=options;request.words=false;request.candidates=true;
+ auto request=options;request.words=false;request.candidates=true;request.detectScript=false;
  Error error;auto result=retry.recognize(std::move(image),request,error,cancelled);
  if(error||result.truncated)return {};
  read.candidates=std::move(result.candidates);

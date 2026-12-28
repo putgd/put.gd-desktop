@@ -46,6 +46,7 @@
 #include <QActionGroup>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QRegion>
 #include <QSaveFile>
 #include <QThread>
 #include <memory>
@@ -1581,6 +1582,7 @@ void EditorWindow::quickRedact(const QStringList& categories,TextDone done,QStri
   // Matching runs off the UI thread: a pattern can be slow. The document may change meanwhile.
   const auto revision=g->text_->revision();
   const auto candidates=g->text_->candidates();
+  const auto spellingEmails=categories.contains("email")?g->text_->spellingEmails():QList<editor::RecognizedWord>{};
   // #1941, #3777: the codes recognition decoded on the same page; one whose content matches a chosen
   // category is covered with a solid Redact mark over the whole symbol. Its content is read only on the
   // worker thread to decide, never kept in applyFound, the document, or logs.
@@ -1588,12 +1590,12 @@ void EditorWindow::quickRedact(const QStringList& categories,TextDone done,QStri
   QStringList codeTexts;QList<QPolygon> codeQuads;
   codeTexts.reserve(decoded.size());codeQuads.reserve(decoded.size());
   for(const auto& code:decoded){codeTexts.append(code.text);codeQuads.append(code.quad);}
-  const std::function<void(editor::quickRedact::Result)> applyFound=[g=QPointer<EditorWindow>(g),candidates,codeQuads,categories,revision,done,dragWait](editor::quickRedact::Result found){
+  const std::function<void(editor::quickRedact::Result)> applyFound=[g=QPointer<EditorWindow>(g),candidates,spellingEmails,codeQuads,categories,revision,done,dragWait](editor::quickRedact::Result found){
    if(!g)return;
    // The marks join the document as one undo step of their own, so they wait for a drag in progress to end.
    // The revision is checked then, not now: a drag can add a Redact mark, and an edit that was undone is still a new revision.
    auto apply=std::make_shared<std::function<void()>>();
-   *apply=[g,candidates,codeQuads,categories,revision,done,dragWait,found,self=std::weak_ptr<std::function<void()>>(apply)]{
+   *apply=[g,candidates,spellingEmails,codeQuads,categories,revision,done,dragWait,found,self=std::weak_ptr<std::function<void()>>(apply)]{
     if(!g)return;
     // A drag that outlasts the wait ends it: the agent supervisor has answered editor_timeout by then, and marks added later
     // would be ones nobody asked for.
@@ -1607,15 +1609,31 @@ void EditorWindow::quickRedact(const QStringList& categories,TextDone done,QStri
     QJsonObject counts;for(const auto& category:categories)counts[category]=0;QJsonArray created;
     g->doc_.beginGesture();
     QList<QList<QRect>> placedByMatch;
+    QRegion covered;
+    const auto place=[&](const QRect& rect,const QRect& words,const QString& category){
+     if(g->doc_.dismissed(words,category))return false;
+     editor::Shape shape;shape.kind=editor::Shape::Kind::Redact;shape.rect=rect;shape.suggested=category;shape.suggestedAt=words;
+     created.append(double(g->doc_.add(shape)));
+     if(!spellingEmails.isEmpty())covered|=rect;
+     return true;
+    };
     for(const auto& match:found.matches){
      bool any=false;placedByMatch.append(QList<QRect>{});
      // Each padded mark comes with the recognized words' own box it was built from: that, never the padded mark, is what a
     // deleted suggestion is remembered by (padding makes two neighbouring one-character words look like one suggestion).
     for(const auto& [rect,words]:markedWords(candidates,match,g->doc_.imageRect(),g->doc_.base())){
-      if(g->doc_.dismissed(words,match.category))continue;
-      editor::Shape shape;shape.kind=editor::Shape::Kind::Redact;shape.rect=rect;shape.suggested=match.category;shape.suggestedAt=words;created.append(double(g->doc_.add(shape)));any=true;placedByMatch.last().append(rect);
+      if(place(rect,words,match.category)){any=true;placedByMatch.last().append(rect);}
      }
      if(any)counts[match.category]=counts[match.category].toInt()+1;
+    }
+    auto reportedWords=candidates;
+    auto reportedMatches=found.matches;
+    for(const auto& word:spellingEmails){
+     const auto rect=editor::quickRedact::columnEmailMark(word,g->doc_.imageRect());
+     if(rect.isEmpty()||QRegion(word.rect).subtracted(covered).isEmpty()||!place(rect,word.rect,"email"))continue;
+     reportedMatches.append(editor::quickRedact::Match{"email",{int(reportedWords.size())},"email"});
+     reportedWords.append(word);placedByMatch.append(QList<QRect>{rect});
+     counts["email"]=counts["email"].toInt()+1;
     }
     // #1941, #3777: a matched code gets one solid mark over the whole symbol, finder patterns and all,
     // and a fifth of its size around it (at least 4 px), so what is shared cannot be scanned: a code
@@ -1634,7 +1652,7 @@ void EditorWindow::quickRedact(const QStringList& categories,TextDone done,QStri
     }
     g->doc_.commitGesture();
     // #2134: what this run matched and covered, kept for a false-alarm report.
-    {QuickRedactRun run;run.candidates=candidates;run.matches=found.matches;run.categories=categories;run.recognition=g->text_->details();run.valid=true;
+    {QuickRedactRun run;run.candidates=std::move(reportedWords);run.matches=std::move(reportedMatches);run.categories=categories;run.recognition=g->text_->details();run.valid=true;
      run.marks=std::move(placedByMatch);
      run.codes=std::move(appliedCodes);
      g->lastQuickRedact_=std::move(run);}

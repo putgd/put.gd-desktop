@@ -61,6 +61,7 @@ public:
  const editor::TextLayer& layer() const {return layer_;}
  // Every recognized word, unfiltered, with what touches a Redact mark dropped (Quick redact).
  const QList<editor::RecognizedWord>& candidates() const {return candidates_;}
+ const QList<editor::RecognizedWord>& spellingEmails() const {return spellingEmails_;}
  // #1941, #3777: all non-binary decoded codes from the current recognition result, read before codes
  // under a Redact mark are dropped from the Copy text layer: such a code can still decode through its
  // error correction. Kept in memory for Quick redact only; never saved, logged or sent to inspect().
@@ -101,15 +102,18 @@ signals:
  void changed();
 private:
  void run();
- void finished(quint64 revision,Error,std::shared_ptr<TextResult>,const QStringList& kinds,QList<editor::RecognizedWord> candidates);
+ void finished(quint64 revision,Error,std::shared_ptr<TextResult>,const QStringList& kinds,QList<editor::RecognizedWord> candidates,
+               QList<editor::RecognizedWord> spellingEmails);
  void fail(const Error&);
  editor::EditDocument& doc_;
  Runner runner_;
+ bool customRunner_=false;
  QStringList languages_;
  QString engine_=QStringLiteral("paddle"),modelDirectory_,localeOverride_;
  bool allCores_=false;
  editor::TextLayer layer_;
  QList<editor::RecognizedWord> candidates_;
+ QList<editor::RecognizedWord> spellingEmails_;
  QList<DecodedCode> decodedCodes_;
  QString text_;QList<int> lineTops_;QList<TextResult::Sides> lineSides_;  // text_: the result's own text, empty when the words left no longer make it up
  bool truncated_=false,active_=false,restart_=false;QStringList languagesSkipped_;

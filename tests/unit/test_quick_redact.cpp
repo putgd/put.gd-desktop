@@ -2325,6 +2325,9 @@ private slots:
   QTest::newRow("net garbled")<<"lena@ravenmarkexamplevet"<<"lena@ravenmark.example.net"<<underline<<true;
   QTest::newRow("org garbled")<<"ivo@papermoonexampleorq"<<"ivo@papermoon.example.org"<<underline<<true;
   QTest::newRow("fr lost its dot")<<"mei@amberpostfr"<<"mei@amberpost.fr"<<underline<<true;
+  QTest::newRow("wrapped address")<<"(mei@amberpostfr)"<<"(mei@amberpost.fr)"<<underline<<true;
+  QTest::newRow("trailing comma")<<"mei@amberpostfr,"<<"mei@amberpost.fr,"<<underline<<true;
+  QTest::newRow("line spans adjacent misspelled words")<<"mei@amberpostfr"<<"mei@amberpost.fr"<<underline.adjusted(-4,0,80,0)<<true;
   QTest::newRow("spelling line on a different row")<<"mei@amberpostfr"<<"mei@amberpost.fr"<<underline.translated(0,20)<<false;
   QTest::newRow("spelling line only below the host")<<"mei@amberpostfr"<<"mei@amberpost.fr"<<QRect(90,28,110,4)<<false;
   QTest::newRow("login at the bare host")<<"mei@amberpost"<<"mei@amberpost.fr"<<underline<<false;
@@ -2340,6 +2343,32 @@ private slots:
   QCOMPARE(reading.first().underlinedEmail,confirmed);
   if(confirmed)QCOMPARE(found(reading,{"email"}),QStringList{"email: "+raw});
   QCOMPARE(found(reading,{"phone","key"}),found(QList<RecognizedWord>{{raw,word,90,0}},{"phone","key"}));
+ }
+ void aCleanEmailCanHaveASmallerRawBox() {
+  QList<RecognizedWord> reading{{"mei@amberpostfr",QRect(22,14,90,19),90,0}};
+  const QRect clean(20,14,98,13),paddedLine(17,26,104,4);
+  QVERIFY(found(reading,{"email"}).isEmpty());
+  quickRedact::confirmUnderlinedEmails(reading,{{"mei@amberpost.fr",clean,90,0}},{paddedLine});
+  QCOMPARE(found(reading,{"email"}),QStringList{"email: mei@amberpostfr"});
+ }
+ void wholeCleanAddressesCanConfirmAnUnderlinedColumn() {
+  QList<RecognizedWord> raw;
+  const QList<RecognizedWord> cleaned{
+   {"mei@amberpost.fr",QRect(20,10,110,14),95,0},
+   {"ada@amberpost.fr",QRect(20,40,110,14),95,1},
+   {"ivo@amberpost.fr",QRect(21,70,108,14),95,2}
+  };
+  const QList<QRect> lines{{18,22,114,4},{18,52,114,4},{19,82,112,4}};
+  QCOMPARE(quickRedact::confirmUnderlinedEmails(raw,cleaned,lines).size(),3);
+  QVERIFY(quickRedact::confirmUnderlinedEmails(raw,cleaned,lines.first(2)).isEmpty());
+  auto edited=cleaned;
+  edited.last().text=QStringLiteral("mei@amberpost.fr");
+  QVERIFY(quickRedact::confirmUnderlinedEmails(raw,edited,lines).isEmpty());
+  edited.last().text=QStringLiteral("ivo@amberpost");
+  QVERIFY(quickRedact::confirmUnderlinedEmails(raw,edited,lines).isEmpty());
+  edited.last()=cleaned.last();edited.last().rect.translate(40,0);
+  auto shifted=lines;shifted.last().translate(40,0);
+  QVERIFY(quickRedact::confirmUnderlinedEmails(raw,edited,shifted).isEmpty());
  }
  // #3002: a short word after a host, with the sentence going on, is no country's ending that lost its dot.
  void aHostBeforeAShortWord() {

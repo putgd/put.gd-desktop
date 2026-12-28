@@ -56,7 +56,7 @@ QString EditorTextRecognition::shown(const QString& content) {
  }
  return out;
 }
-void EditorTextRecognition::setRunner(Runner runner) {runner_=std::move(runner);}
+void EditorTextRecognition::setRunner(Runner runner) {runner_=std::move(runner);customRunner_=true;}
 QImage EditorTextRecognition::input(const QImage& base,const QRect& crop,const QList<QRect>& redactions) {
  auto part=base.copy(crop);
  if(!redactions.isEmpty()){
@@ -76,7 +76,7 @@ void EditorTextRecognition::documentChanged() {
  // nothing of the old result is shown, selected, copied or returned.
  signature_=signature;++revision_;
  if(cancel_)cancel_->store(true);
- layer_.clear();candidates_.clear();decodedCodes_.clear();text_.clear();lineTops_.clear();lineSides_.clear();truncated_=false;detection_=QJsonValue();state_="idle";error_={};
+ layer_.clear();candidates_.clear();spellingEmails_.clear();decodedCodes_.clear();text_.clear();lineTops_.clear();lineSides_.clear();truncated_=false;detection_=QJsonValue();state_="idle";error_={};
  for(auto& done:std::exchange(waiting_,{}))done({"edit_stale",putgd::strings::editor::editor_text::a_redact_mark_the_crop(),{}});
  if(active_)start();
  emit changed();
@@ -118,36 +118,39 @@ void EditorTextRecognition::run() {
  cancel_=std::make_shared<std::atomic_bool>(false);
  auto result=std::make_shared<TextResult>();auto error=std::make_shared<Error>();
  auto candidates=std::make_shared<QList<editor::RecognizedWord>>();
+ auto spellingEmails=std::make_shared<QList<editor::RecognizedWord>>();
  // #1941: each decoded code's secret kind (quickRedact::codeSecret), worked out here on the worker, by index.
  auto kinds=std::make_shared<QStringList>();
  const auto revision=revision_;const auto runner=runner_;const auto cancel=cancel_;
+ const bool checkSpellingLines=!customRunner_&&options.engine==QLatin1String("tesseract");
  // The worker starts and reaps the helper, so it outlives it.
- auto* thread=QThread::create([base,crop,redactions,options,runner,cancel,result,error,kinds,candidates]{
+ auto* thread=QThread::create([base,crop,redactions,options,runner,cancel,result,error,kinds,candidates,spellingEmails,checkSpellingLines]{
   QElapsedTimer clock;clock.start();
   auto pixels=input(base,crop,redactions);
   if(cancel->load()){*error=textjob::failure("cancelled");return;}
-  const bool tesseract=options.engine==QLatin1String("tesseract");
-  *result=runner(tesseract?pixels:std::move(pixels),options,*error,cancel);
+  *result=runner(checkSpellingLines?pixels:std::move(pixels),options,*error,cancel);
   *candidates=words(result->candidates,{});
   const auto retryMs=qMin(qint64(4000),textjob::maximumDeadlineMs-clock.elapsed());
-  if(tesseract&&!*error&&!result->truncated&&!cancel->load()&&retryMs>=100&&
+  if(checkSpellingLines&&!*error&&!result->truncated&&!cancel->load()&&retryMs>=100&&
      std::any_of(candidates->cbegin(),candidates->cend(),[](const auto& word){return word.text.contains('@');})){
    const auto reread=TextJob({},int(retryMs)).readWithoutSpellingLines(std::move(pixels),options,cancel);
-   editor::quickRedact::confirmUnderlinedEmails(*candidates,words(reread.candidates,{}),reread.lines);
+   *spellingEmails=editor::quickRedact::confirmUnderlinedEmails(*candidates,words(reread.candidates,{}),reread.lines);
   }
   for(auto& word:*candidates)word.rect.translate(crop.topLeft());
+  for(auto& word:*spellingEmails)word.rect.translate(crop.topLeft());
   for(const auto& code:result->codes)kinds->append(code.binary||cancel->load()?QString():editor::quickRedact::codeSecret(code.text));
  });
  worker_=thread;
- connect(thread,&QThread::finished,this,[this,thread,revision,result,error,kinds,candidates]{
+ connect(thread,&QThread::finished,this,[this,thread,revision,result,error,kinds,candidates,spellingEmails]{
   if(worker_==thread)worker_.clear();
   thread->deleteLater();
-  finished(revision,*error,result,*kinds,std::move(*candidates));
+  finished(revision,*error,result,*kinds,std::move(*candidates),std::move(*spellingEmails));
  });
  thread->start();
  emit changed();
 }
-void EditorTextRecognition::finished(quint64 revision,Error error,std::shared_ptr<TextResult> result,const QStringList& kinds,QList<editor::RecognizedWord> every) {
+void EditorTextRecognition::finished(quint64 revision,Error error,std::shared_ptr<TextResult> result,const QStringList& kinds,
+                                     QList<editor::RecognizedWord> every,QList<editor::RecognizedWord> spellingEmails) {
  // A result for an older revision is rejected, whatever it holds.
  if(revision!=revision_){if(restart_)run();return;}
  if(error){fail(error.code=="cancelled"?Error{"edit_stale",putgd::strings::editor::editor_text::recognition_was_cancelled(),{}}:error);return;}
@@ -162,6 +165,7 @@ void EditorTextRecognition::finished(quint64 revision,Error error,std::shared_pt
  }
  QList<editor::RecognizedCode> none;
  editor::TextLayer::exclude(found,codes,redactions);editor::TextLayer::exclude(every,none,redactions);
+ editor::TextLayer::exclude(spellingEmails,none,redactions);spellingEmails_=std::move(spellingEmails);
  // The result's own text only while the words left are exactly the ones it holds: never one a Redact mark dropped,
  // nor one the word list was cut before.
  QString left;for(const auto& word:std::as_const(found))left+=word.text;
