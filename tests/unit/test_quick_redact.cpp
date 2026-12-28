@@ -1653,7 +1653,7 @@ private slots:
     QCOMPARE(found(row,categories),QStringList{"key: "+password});
    }
    // Genuine passphrases containing secret words must not be mistaken for neighbouring labels.
-   for(const auto& value:QStringList{"my secret garden 42",QString("secret_")+"9f3a2b7c"}){
+   for(const auto& value:QStringList{"my secret garden 42",QString("secret_")+"9f3a2b7c","correct horse battery staple","OrchardLantern",QString("\"correct horse battery staple\""),password+"="}){
     auto row=placed({{"Wi-Fi",24},{"password",72}},0);int x=280;
     for(const auto& word:value.split(' ')){row+=placed({{word,x}},0);x+=int(word.size()+1)*8;}
     row+=placed({{"Router",24},{"address",80},{"198.51.100.143",280}},1);
@@ -1688,12 +1688,19 @@ private slots:
      QVERIFY2(std::any_of(matches.cbegin(),matches.cend(),[&](const auto& match){return match.words.contains(secret);}),qPrintable(label+" / "+side));
     }
    }
-   for(const auto& side:QStringList{"Copy","Device name","Network details"}){
+   for(const auto& side:QStringList{"Copy","Device name","Network details","Device 42","5 GHz","2.4 GHz","WPA2","Channel 6","Step 2","Crane7Queue!"}){
     for(const auto& value:QStringList{"garden lantern stone 42","correct horse battery staple"}){
     auto row=placed("Wi-Fi password",24,0)+placed(side,400,0);const int secret=int(row.size());row+=placed(value,24,1);
     const auto matches=quickRedact::find(row,categories);
     for(int w=secret;w<row.size();++w)QVERIFY2(std::any_of(matches.cbegin(),matches.cend(),[&](const auto& match){return match.words.contains(w);}),qPrintable(side));
     }
+   }
+   for(const auto& label:QStringList{"Password","Password:","Passcode"})for(const auto& value:QStringList{"84729103","tuna salad 77","482913"}){
+    // Only Passcode takes a six-digit value as a stacked field.
+    if(value.size()==6&&label!="Passcode")continue;
+    auto row=placed(label,24,0)+placed("Crane7Queue!",400,0);const int secret=int(row.size());row+=placed(value,24,1);
+    const auto matches=quickRedact::find(row,categories);
+    for(int w=secret;w<row.size();++w)QVERIFY2(std::any_of(matches.cbegin(),matches.cend(),[&](const auto& match){return match.words.contains(w);}),qPrintable(label+" / "+value));
    }
    const auto rtl=placed("Overview",160,0)+placed(QString::fromUtf8("סיסמה:"),300,0)+placed(password,300,1);
    const auto matches=quickRedact::find(rtl,categories);

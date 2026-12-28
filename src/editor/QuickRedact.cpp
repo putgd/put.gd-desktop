@@ -2786,7 +2786,7 @@ Label labelKind(QStringList words,bool* isTranslated=nullptr) {
 //    password-shaped continuations onto the line(s) below within the same column (#3789).
 QList<QList<int>> labelledMatches(const QList<int>& line,const QList<int>& below,const QList<QString>& plain,const QList<RecognizedWord>& candidates,bool whole=true,const QList<QList<int>>& following={}) {
  QList<QList<int>> out;
- QHash<int,int> inlineLabels;
+ QHash<int,int> inlineValues;
  const int n=int(line.size());
  // A row of windows side by side (tiled, or a form beside a terminal) is read whole, for a label and its
  // value a column apart, and also window by window: its parts six characters or more apart, each with
@@ -2806,7 +2806,7 @@ QList<QList<int>> labelledMatches(const QList<int>& line,const QList<int>& below
  };
  const auto boxOf=[&](const QList<int>& ws){QRect r;for(const int w:ws)r=r.united(candidates.at(w).rect);return r;};
  const QList<QList<int>> nextRows=!following.isEmpty()?following:(!below.isEmpty()?QList<QList<int>>{below}:QList<QList<int>>{});
- const auto strength=[](const QString& value){const auto words=value.split(' ',Qt::SkipEmptyParts);return std::any_of(words.cbegin(),words.cend(),[](const QString& word){return strongValue(word);})?2:hasDigit(value)?1:0;};
+ const auto valueLike=[](const QString& value){const auto words=value.split(' ',Qt::SkipEmptyParts);return hasDigit(value)||std::any_of(words.cbegin(),words.cend(),[](const QString& word){return strongValue(word);});};
  const auto rowText=[&](const QList<int>& ws){QStringList text;for(const int w:ws)text.append(plain.at(w));return text.join(' ');};
  const auto columnMatches=[&]{
  if(whole){
@@ -2822,10 +2822,24 @@ QList<QList<int>> labelledMatches(const QList<int>& line,const QList<int>& below
     const int leftLimit=p>0?boxOf(parts.at(p-1)).right():INT_MIN;
     const int rightLimit=p+1<parts.size()?boxOf(parts.at(p+1)).left():INT_MAX;
     QList<int> beneath;
-    // #2994: an inline value takes precedence over a weaker next-row label, while a button or
-    // another pane's text must not suppress a stronger stacked password.
-    const auto inlineValue=inlineLabels.constFind(part.last());
-    for(const auto& u:under){const int left=candidates.at(u.first()).rect.left();if(left>=head.left()-3*glyph&&left<=head.left()+4*glyph){if(inlineValue==inlineLabels.cend()||inlineValue.value()<=strength(rowText(u)))beneath=u;break;}}
+    // #2994: only a plain label in a second complete table row may lose its stacked match.
+    // Secret-looking lower text, and a lone lower value beside another pane, remain covered.
+    const auto inlineValue=inlineValues.constFind(part.last());
+    for(const auto& u:under){
+     const int left=candidates.at(u.first()).rect.left();
+     if(left<head.left()-3*glyph||left>head.left()+4*glyph)continue;
+     bool table=false;
+     if(inlineValue!=inlineValues.cend()&&!valueLike(rowText(u))){
+      const int w=inlineValue.value();const auto& value=candidates.at(w).rect;
+      const double width=qMax(1.0,double(value.width())/qMax<qsizetype>(1,plain.at(w).size()));
+      for(const auto& v:under)if(v.first()!=u.first()){
+       const int x=candidates.at(v.first()).rect.left();
+       if(x>=value.left()-3*width&&x<=value.left()+4*width){table=true;break;}
+      }
+     }
+     if(!table)beneath=u;
+     break;
+    }
     QList<QList<int>> partFollowing;
     if(anyHyphen&&!part.isEmpty()&&endsHyphen(plain.at(part.last()))){
      for(const auto& fChunks:nextChunks){
@@ -2850,9 +2864,10 @@ QList<QList<int>> labelledMatches(const QList<int>& line,const QList<int>& below
  // A passphrase's next word: anything that starts no setting or label of its own (no "=" or ":").
  const auto plainWord=[](const QString& t){return !t.isEmpty()&&!t.contains('=')&&!t.contains(':')&&!t.contains(QChar(0xFF1A));};
  // A field or assignment in another pane is not proof that this label has an inline value.
- const auto rememberInline=[&](int labelFirst,int labelLast,int valueFirst,int valueLast,const QString& value,bool quoted=false,bool leadingColon=false){
-  if(!quoted)for(int w=valueFirst;w<=valueLast;++w){auto t=text(w);if(leadingColon&&w==valueFirst)t.remove(0,1);if(!plainWord(t))return;}
-  for(int w=labelFirst;w<=labelLast;++w)inlineLabels.insert(line.at(w),strength(value));
+ const auto rememberInline=[&](int labelFirst,int labelLast,int valueFirst,int valueLast,bool quoted=false,bool leadingColon=false){
+  static const QRegularExpression padded(QStringLiteral("^[A-Za-z0-9+/_-]{8,}={1,2}$"));
+  if(!quoted)for(int w=valueFirst;w<=valueLast;++w){auto t=text(w);if(leadingColon&&w==valueFirst)t.remove(0,1);if(!plainWord(t)&&!(hasDigit(t)&&padded.match(t).hasMatch()))return;}
+  for(int w=labelFirst;w<=labelLast;++w)inlineValues.insert(line.at(w),line.at(valueFirst));
  };
  // #3789: when an inline labelled password/secret ends its column chunk with a hyphen ("Mot de passe :
  // Lumiere-" / "Lyon2026!"), follow the hyphen-wrapped continuation onto the aligned line(s) below.
@@ -2951,7 +2966,7 @@ QList<QList<int>> labelledMatches(const QList<int>& line,const QList<int>& below
     }
     if(matched){
      const auto value=t.mid(at+1);
-     if(secretValue(value,true)&&!publicValue(value)&&(j==n-1||strongValue(value))){out.append(QList<int>{line.at(j)});inlineLabels.insert(line.at(j),strength(value));}
+     if(secretValue(value,true)&&!publicValue(value)&&(j==n-1||strongValue(value)))out.append(QList<int>{line.at(j)});
      continue;
     }}}
   if(lone(j))continue;
@@ -2966,7 +2981,7 @@ QList<QList<int>> labelledMatches(const QList<int>& line,const QList<int>& below
     int v=j-1;if(v>=0&&lone(v))--v;
     if(named&&v>=0&&!rtl(v)&&gap(v,j)<=16){
      const auto& value=text(v);
-     if(secretValue(value,true)&&!publicValue(value)&&(v==0||gap(v-1,v)>6||strongValue(value))){out.append(QList<int>{line.at(v)});rememberInline(j,end,v,v,value,quotedValue(value));}
+     if(secretValue(value,true)&&!publicValue(value)&&(v==0||gap(v-1,v)>6||strongValue(value))){out.append(QList<int>{line.at(v)});rememberInline(j,end,v,v,quotedValue(value));}
     }
     // A label with nothing on its left is alone on its row: read as any label, for its value below.
     if(named&&v>=0)continue;
@@ -3051,7 +3066,7 @@ QList<QList<int>> labelledMatches(const QList<int>& line,const QList<int>& below
     // A credential's shape: sixteen characters or more with a digit, or one that reads as a password
     // ("Bearer TODO", "Bearer us-east-1" and an identifier are none).
     const auto bare=bareValue(value);
-    if(secretValue(value)&&!shownValue(value)&&((bare.size()>=16&&hasDigit(bare))||strongValue(value))){QList<int> words;for(int w=k;w<=last;++w)words.append(line.at(w));out.append(words);rememberInline(j,k-2,k,last,value,quotedValue(value));}
+    if(secretValue(value)&&!shownValue(value)&&((bare.size()>=16&&hasDigit(bare))||strongValue(value))){QList<int> words;for(int w=k;w<=last;++w)words.append(line.at(w));out.append(words);rememberInline(j,k-2,k,last,quotedValue(value));}
     continue;}}
   // A Wi-Fi passphrase of several words runs to the end of its row (correct horse battery staple), and so
   // does a password a form's row shows far from its label ("Password      tuna salad 77").
@@ -3103,7 +3118,7 @@ QList<QList<int>> labelledMatches(const QList<int>& line,const QList<int>& below
   QList<int> cover;for(int w=k;w<=last;++w)cover.append(line.at(w));
   cover+=extra;
   out.append(cover);
-  rememberInline(j,k-1,k,last,judged,quotedSpan,gluedColon);
+  rememberInline(j,k-1,k,last,quotedSpan,gluedColon);
  }
  // Resolve inline values before checking each column for a stacked value.
  columnMatches();
