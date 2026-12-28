@@ -586,7 +586,7 @@ class ScrollTracker {
   bool wrongColourFill(const std::vector<uint64_t>& unwritten, const std::vector<uint8_t>& staticCols) const;
   bool doubtfulStep(const Signature& cur, const Signature& ref, int d, double agree) const;
   bool orderUnsure(const Signature& cur, const Signature& ref, const std::vector<Candidate>& places, const Candidate& strip) const;
-  bool fitsBetweenRows(const Signature& cur, const Signature& ref, int strip) const;
+  bool fitsBetweenRows(const Signature& cur, const Signature& ref, int strip, bool oppositeOnly = false) const;
   void noteSteady(const Signature& cur);
   // The newest frame, while the tracker says where it is (placed, or not
   // moved; a skipped one has no place). It points into last_, prev_ or

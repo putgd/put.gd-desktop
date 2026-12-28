@@ -9270,10 +9270,8 @@ void checkUnevenText(const char* name, const UnevenText& text, const std::vector
 }
 
 // The first screen's top shows again at the second screen's bottom, or the other
-// way round: an advertisement, a heading (#2804). The strip fits in every cell and
-// puts the second screen on the wrong side of the first. The place stays as it is,
-// but the image may be in the wrong order, and that is said. Not where the step is
-// right: there the page repeats, or nothing does.
+// way round: an advertisement, a heading (#2804). Prefer the long match in
+// either direction. If only a fractional move fits, wait for another frame.
 void testRepeatedStrip() {
   constexpr int w = 400, h = 800;
   const Buf page = makePage(w, 2200);
@@ -9286,23 +9284,30 @@ void testRepeatedStrip() {
     double from, to;
     int strip;  // rows that both screens' far ends show
     TrackerHint hint;
-    int placed;
-    bool warned;
+    int placed;  // zero means ambiguous
+    int decoration = 0;  // excluded bar or scrollbar outside the voting columns
   };
   const TrackerHint none;
   const std::vector<Case> cases = {
-      {"down, the strip reaches into the common rows", &page, 400, 486, 100, none, -700, true},
-      {"up, the strip reaches into the common rows", &page, 486, 400, 100, none, 700, true},
-      {"down by a part of a row", &page, 400, 507.5, 80, none, -720, true},
-      {"up by a part of a row", &page, 507.5, 400, 80, none, 720, true},
-      {"down with the driver's step", &page, 400, 486, 100, {true, 86, 34}, -700, true},
-      {"up for real, a narrow rest in common", &page, 1100, 400, 0, none, -700, false},
-      {"down for real, a narrow rest in common", &page, 400, 1100, 0, none, 700, false},
-      {"down for real on a page that repeats", &rows, 100, 600, 0, none, 500, false},
-      {"up for real on a page that repeats", &rows, 600, 100, 0, none, -500, false},
+      {"down with an excluded bar", &page, 400, 486, 100, none, 86, 1},
+      {"up with an excluded bar", &page, 486, 400, 100, none, -86, 1},
+      {"down with a moving scrollbar", &page, 400, 486, 100, none, 86, 2},
+      {"up with a moving scrollbar", &page, 486, 400, 100, none, -86, 2},
+      {"a shorter first step", &page, 400, 440, 100, none, 40},
+      {"a taller repeat", &page, 400, 486, 150, none, 86},
+      {"repeat within new rows", &page, 400, 486, 80, none, 86},
+      {"down, the strip reaches into the common rows", &page, 400, 486, 100, none, 86},
+      {"up, the strip reaches into the common rows", &page, 486, 400, 100, none, -86},
+      {"down by a part of a row", &page, 400, 507.5, 80, none, 0},
+      {"up by a part of a row", &page, 507.5, 400, 80, none, 0},
+      {"down with the driver's step", &page, 400, 486, 100, {true, 86, 34}, 86},
+      {"up for real, a narrow rest in common", &page, 1100, 400, 0, none, -700},
+      {"down for real, a narrow rest in common", &page, 400, 1100, 0, none, 700},
+      {"down for real on a page that repeats", &rows, 100, 600, 0, none, 500},
+      {"up for real on a page that repeats", &rows, 600, 100, 0, none, -500},
   };
   for (const Case& c : cases) {
-    const Buf first = cropFrameFractional(*c.page, c.from, h);
+    Buf first = cropFrameFractional(*c.page, c.from, h);
     Buf second = cropFrameFractional(*c.page, c.to, h);
     const size_t row = size_t(w) * 4;
     const bool down = c.to > c.from;
@@ -9310,14 +9315,29 @@ void testRepeatedStrip() {
       std::memcpy(&second.px[down ? size_t(h - c.strip) * row : 0], &first.px[down ? 0 : size_t(h - c.strip) * row], size_t(c.strip) * row);
     MemoryCanvas canvas(w);
     ScrollTracker tracker(canvas);
+    if (c.decoration) {
+      const int x = c.decoration == 1 ? w - 80 : w - 8;
+      const int width = c.decoration == 1 ? 72 : 8;
+      const int top = c.decoration == 1 ? 400 : 0;
+      const int rows = c.decoration == 1 ? 28 : h;
+      if (c.decoration == 1) tracker.setExcluded({x, top, width, rows});
+      for (int y = top; y < top + rows; ++y) {
+        std::fill_n(first.px.data() + (size_t(y) * w + x) * 4, width * 4, uint8_t(235));
+        std::fill_n(second.px.data() + (size_t(y) * w + x) * 4, width * 4, uint8_t(40));
+      }
+    }
     tracker.addFrame(first.view(), {}, 0);
     const TrackResult r = tracker.addFrame(second.view(), c.hint, 100);
+    if (!c.placed) {
+      check("fractional repeat stays ambiguous", r.status == TrackStatus::Skipped && r.reason == SkipReason::Ambiguous);
+      check("persistent ambiguity loses tracking", tracker.addFrame(second.view(), c.hint, 200).state == TrackState::Lost);
+    }
     const TrackTotals totals = tracker.finish();
     const auto named = [&](const char* what) { return std::string("a strip shown again, ") + c.name + ": " + what; };
-    check(named("placed as before").c_str(), r.status == TrackStatus::Placed && r.offset == c.placed);
-    check(named(c.warned ? "said" : "nothing is said").c_str(), (totals.orderUnsure > 0) == c.warned);
-    if (r.offset != c.placed || (totals.orderUnsure > 0) != c.warned)
-      std::fprintf(stderr, "  %s: %s at %lld, order %d\n", c.name, toString(r.status), r.position, totals.orderUnsure);
+    if (c.placed)
+      check(named("correct step").c_str(), r.status == TrackStatus::Placed && r.offset == c.placed && !totals.skipped);
+    check(named("correct extent").c_str(), totals.top == std::min(0, c.placed) && totals.bottom == h + std::max(0, c.placed));
+    check(named("no reversed join").c_str(), !totals.orderUnsure);
   }
 }
 
