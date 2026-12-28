@@ -117,6 +117,7 @@ int main(int argc,char** argv) {
  // Delayed region (#1363): the pill shows between selection and the result.
  std::unique_ptr<putgd::CountdownPill> pill;int delaySeconds=0;
  bool bootstrapped=false,ready=false,begun=false,resultSent=false,settled=false,teardownPending=false,deferKeyboard=false;
+ bool checkInputFocus=false;
  QTimer teardownDeadline;teardownDeadline.setSingleShot(true);
  std::function<void(bool)> teardownReply;
 #ifdef PUTGD_REGION_TEARDOWN_FENCE
@@ -182,7 +183,7 @@ int main(int argc,char** argv) {
  QObject::connect(&control,&putgd::CaptureControl::frame,&app,[&](const QString& type,const QJsonObject& payload){
   if(settled||teardownPending) return;
   if(type=="bootstrap") {
-   if(bootstrapped || payload.size()!=4+int(payload.contains("outcome"))+int(payload.contains("frozen"))+int(payload.contains("appearance"))+int(payload.contains("deferKeyboard"))+int(payload.contains("delay")) || payload["build"].toObject()!=build ||
+   if(bootstrapped || payload.size()!=4+int(payload.contains("outcome"))+int(payload.contains("frozen"))+int(payload.contains("appearance"))+int(payload.contains("deferKeyboard"))+int(payload.contains("checkInputFocus"))+int(payload.contains("delay")) || payload["build"].toObject()!=build ||
       (payload.contains("frozen")&&(!payload["frozen"].isObject()||payload["frozen"].toObject().size()!=2||!payload["frozen"]["fd"].isDouble()||!payload["frozen"]["frames"].isArray())) ||
       !payload["nonce"].isString() || QUuid(payload["nonce"].toString()).isNull() ||
       !payload["generation"].isString() || !payload["layout"].isArray() || (payload.contains("outcome")&&(!payload["outcome"].isString()||payload["outcome"].toString().size()>256))) { close(4); return; }
@@ -192,6 +193,8 @@ int main(int argc,char** argv) {
    if(!numeric || !number || QString::number(number)!=g) { close(4); return; }
    if(payload.contains("deferKeyboard")&&payload["deferKeyboard"]!=true){close(4);return;}
    deferKeyboard=payload.contains("deferKeyboard");
+   if(payload.contains("checkInputFocus")&&(payload["checkInputFocus"]!=true||deferKeyboard||payload.contains("frozen"))){close(4);return;}
+   checkInputFocus=payload.contains("checkInputFocus");
    // Only a live selection counts down here; a frozen one was delayed before its freeze.
    if(payload.contains("delay")) {
     const auto delay=payload["delay"];
@@ -276,6 +279,7 @@ int main(int argc,char** argv) {
     });
    });
    selector->setDeferKeyboard(deferKeyboard);
+   selector->setCheckInputFocus(checkInputFocus);
    selector->start(); return;
   }
   if(type=="accept" && resultSent) { close(0); return; }

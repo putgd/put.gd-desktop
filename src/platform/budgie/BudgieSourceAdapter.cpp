@@ -1,4 +1,5 @@
 #include "BudgieSourceAdapter.h"
+#include "LabwcSession.h"
 #include "platform/wayland/CaptureCompose.h"
 #include "platform/wayland/SurfaceVisibility.h"
 #include "platform/SessionLock.h"
@@ -18,6 +19,8 @@ void BudgieSourceAdapter::queryVisibility(std::function<void(bool)> reply){
 }
 bool BudgieSourceAdapter::ownAppId(const QString& appId){return putgdAppId(appId);}
 BudgieSourceAdapter::BudgieSourceAdapter(QObject* parent):WaylandCaptureAdapter(parent){
+ // labwc can map the selector while a GTK popup still owns the seat (#3922).
+ region_.setCheckInputFocus(runningLabwc().has_value());
  connect(&shortcuts_,&BudgieShortcuts::changed,this,&BudgieSourceAdapter::capabilitiesChanged);
  connect(&shortcuts_,&BudgieShortcuts::activated,this,&BudgieSourceAdapter::prestartSelector);
  connect(&shortcuts_,&BudgieShortcuts::activated,this,&BudgieSourceAdapter::actionRequested);

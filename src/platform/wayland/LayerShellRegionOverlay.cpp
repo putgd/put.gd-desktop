@@ -32,6 +32,7 @@ namespace putgd {
 namespace {
 // Pill fonts in this process: 0 load on first use, 1 loading on a worker, 2 loaded.
 std::atomic_int pillFonts{0};
+constexpr int inputFocusWaitMs=1500;
 // Overlays that drew frames without pills meanwhile; GUI thread only.
 QList<QPointer<LayerShellRegionOverlay>> fontWaiters;
 bool pillsReady(){return pillFonts.load()!=1;}
@@ -71,7 +72,7 @@ protected:
   // page before the selector could map: 7 ms per 1080p output, in front of the
   // crosshair. A later buffer can hold the previous frame, so it is cleared.
   if(!std::exchange(fresh_,false)){p.setCompositionMode(QPainter::CompositionMode_Source);p.fillRect(rect(),Qt::transparent);p.setCompositionMode(QPainter::CompositionMode_SourceOver);}
-  if(owner_.clearing_)return;
+  if(owner_.clearing_||owner_.awaitingInputFocus_)return;
   const int own=ownScreen();
   if(owner_.frozen_&&!owner_.frames_[own].pixels.isNull())p.drawImage(rect(),owner_.frames_[own].pixels);
   // No scrim on any display (#629): the outline, a fading hint and the size.
@@ -100,6 +101,7 @@ protected:
  int activeScreen() const {if(owner_.keyboardScreen_>=0)return owner_.keyboardScreen_;for(int i=0;i<owner_.frames_.size();++i)if(owner_.frames_[i].identity==identity_)return i;return 0;}
  void keyPressEvent(QKeyEvent* e) override {
   if(owner_.finished_)return;
+  owner_.inputReceived();
   const auto previous=owner_.selection_;Q_UNUSED(previous);
   int screen=activeScreen();QList<QRectF> screens;for(const auto& frame:std::as_const(owner_.frames_))screens.append(frame.logicalRect);
   const bool switched=switchRegionDisplay(owner_.selection_,screens,screen,e->key(),e->modifiers());
@@ -143,12 +145,29 @@ void LayerShellRegionOverlay::start(){
  // surfaces, so this is a first guess that pointerEntered() corrects (#2860).
  keyboardScreen_=0;for(int i=0;i<frames_.size();++i)if(frames_[i].logicalRect.contains(QCursor::pos()))keyboardScreen_=i;
  hintScreen_=keyboardScreen_;
+ const bool checkInputFocus=awaitingInputFocus_;
+ if(awaitingInputFocus_){
+  connect(qGuiApp,&QGuiApplication::focusWindowChanged,this,[this](QWindow* window){
+   if(window&&std::any_of(surfaces_.cbegin(),surfaces_.cend(),[window](const auto* surface){return window==surface->windowHandle();}))
+    inputReceived();
+  });
+ }
  for(const auto& frame:frames_){QScreen* match=nullptr;for(auto* screen:QGuiApplication::screens())if(screen->name()==frame.identity){match=screen;break;}if(!match){cancel({"display_changed",putgd::strings::platform::layer_shell_region_overlay::capture_output_disappeared_before_selection(),{}});return;}
   connect(match,&QScreen::geometryChanged,this,[this]{cancel({"display_changed",putgd::strings::platform::layer_shell_region_overlay::display_geometry_changed_during_region(),{}});});connect(match,&QScreen::logicalDotsPerInchChanged,this,[this]{cancel({"display_changed",putgd::strings::platform::layer_shell_region_overlay::display_scale_changed_during_region(),{}});});connect(match,&QScreen::physicalDotsPerInchChanged,this,[this]{cancel({"display_changed",putgd::strings::platform::layer_shell_region_overlay::display_density_changed_during_region(),{}});});connect(match,&QScreen::orientationChanged,this,[this]{cancel({"display_changed",putgd::strings::platform::layer_shell_region_overlay::display_rotation_changed_during_region(),{}});});
   if(!addSurface(frame,match))return;
  }
- hint_.start();
+ if(awaitingInputFocus_){
+  QTimer::singleShot(inputFocusWaitMs,this,[this]{
+   if(awaitingInputFocus_&&!finished_)
+    cancel({"region_input_held",strings::platform::native_region_overlay::region_selection_couldnt_start_because(),{}});
+  });
+ }else if(!checkInputFocus)hint_.start();
 #endif
+}
+void LayerShellRegionOverlay::inputReceived(){
+ if(finished_||!std::exchange(awaitingInputFocus_,false))return;
+ hint_.start();
+ repaint();
 }
 bool LayerShellRegionOverlay::addSurface(const CaptureFrame& frame,QScreen* screen){
  auto* surface=new Surface(*this,frame,screen);surfaces_.append(surface);surface->winId();
@@ -188,7 +207,7 @@ void LayerShellRegionOverlay::pointerEntered(int screen){
  if(finished_||std::exchange(screenChosen_,true))return;
  keyboardScreen_=hintScreen_=screen;for(auto* surface:surfaces_)surface->updateSelection();
 }
-void LayerShellRegionOverlay::press(QPointF p){if(finished_)return;screenChosen_=true;keyboardScreen_=-1;anchor_=waylandRegionEdge(p);dragging_=true;selection_=QRectF(anchor_,QSizeF{});for(auto* surface:surfaces_)surface->updateSelection();}
+void LayerShellRegionOverlay::press(QPointF p){if(finished_)return;inputReceived();screenChosen_=true;keyboardScreen_=-1;anchor_=waylandRegionEdge(p);dragging_=true;selection_=QRectF(anchor_,QSizeF{});for(auto* surface:surfaces_)surface->updateSelection();}
 void LayerShellRegionOverlay::move(QPointF p){if(!dragging_||finished_)return;const auto endpoint=waylandRegionEdge(p);selection_=QRectF(anchor_,endpoint).normalized();++stats_.moves;for(auto* surface:surfaces_)surface->updateSelection();}
 void LayerShellRegionOverlay::release(QPointF p){if(!dragging_||finished_)return;move(p);
  // A recording takes 4 px as put.gd's own picker does: less is a slip of the hand. A still image can be one pixel.
