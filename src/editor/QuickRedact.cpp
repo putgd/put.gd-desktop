@@ -7020,7 +7020,7 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
      // Keep dialling punctuation, longer numbers and phone labels on their normal path.
      {
       static const QRegularExpression shortNumber(QStringLiteral("^\\d{7,9}$"));
-      static const QRegularExpression order(QStringLiteral("(?:^|\\b)(?:order|invoice)(?:\\s+number)?\\s*[:#]?\\s*$"),QRegularExpression::CaseInsensitiveOption);
+      static const QRegularExpression order(QStringLiteral("(?:^|\\b)(?:order|invoice)(?:[ \\t]+number)?[ \\t]*[:#]?[ \\t]*$"),QRegularExpression::CaseInsensitiveOption);
       static const QRegularExpression phoneLabel(QStringLiteral("\\b(?:phone|ph|tel|tele|telefon|telefone|telephone|telefono|tlf|mobile|mobil|mob|movil|cell|cel|celular|handy|fax|msisdn|whatsapp|call|contact|kontakt)\\b"),QRegularExpression::CaseInsensitiveOption);
       if(shortNumber.match(number).hasMatch()){
        qsizetype contextStart=start;
@@ -7031,34 +7031,51 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
        }
        const auto prefix=joined.text.mid(contextStart,start-contextStart);
        // The same OCR word may hold a complete label and its number.
-       bool orderContext=order.match(prefix).hasMatch()&&!phoneLabel.match(prefix).hasMatch();
-       if(orderContext&&first>0&&candidates.at(first-1).line==line&&candidates.at(first-1).rect.right()<candidates.at(first).rect.left()-2*candidates.at(first).rect.height())orderContext=false;
+       const auto label=order.match(prefix);
+       bool orderContext=label.hasMatch()&&!phoneLabel.match(prefix).hasMatch();
+       // Only the words owning this label participate in its adjacency check.
+       if(orderContext){
+        int previous=-1;
+        for(qsizetype c=contextStart+label.capturedStart();c<start;++c){
+         const int owner=joined.owner.at(c);if(owner<0||owner==previous)continue;
+         if(previous>=0&&(owner!=previous+1||columnGap(plain,candidates,owner)))orderContext=false;
+         previous=owner;
+        }
+        if(previous>=0&&previous!=first&&(first!=previous+1||columnGap(plain,candidates,first)))orderContext=false;
+       }
        const auto& value=candidates.at(first);
-       // Table evidence is geometric, never a heading elsewhere on the page. Require a
-       // separate heading on the same row and follow only aligned, bare-number cells.
-       if(!orderContext&&!phoneLabel.match(prefix).hasMatch()&&words.size()==1&&shortNumber.match(normalized(value.text)).hasMatch()){
+       const auto standalone=[&](int w){return
+        (w==0||candidates.at(w-1).line!=candidates.at(w).line||columnGap(plain,candidates,w))&&
+        (w+1==candidates.size()||candidates.at(w+1).line!=candidates.at(w).line||columnGap(plain,candidates,w+1));};
+       // A table exemption requires a complete heading cell and standalone numeric
+       // value cells. Prose, inline form values and compound phone headings cannot qualify.
+       if(!orderContext&&words.size()==1&&shortNumber.match(normalized(value.text)).hasMatch()&&standalone(first)){
         const int height=qMax(1,value.rect.height());
-        for(int h=first-1;h>=qMax(0,first-256);--h){
+        static const QRegularExpression orderHeading(QStringLiteral("^(?:order|invoice)(?:[ \\t]+number)?[ \\t]*#?$"),QRegularExpression::CaseInsensitiveOption);
+        for(int h=first-1;h>=qMax(0,first-1024);--h){
          const auto& heading=candidates.at(h);
-         if(heading.rect.bottom()>=value.rect.top()||value.rect.top()-heading.rect.bottom()>12*height)continue;
-         static const QRegularExpression orderHeading(QStringLiteral("^(?:order|invoice)(?:\\s+number)?[.:#]?$"),QRegularExpression::CaseInsensitiveOption);
-         if(!orderHeading.match(normalized(heading.text)).hasMatch())continue;
-         QRect box=heading.rect;
-         // OCR may split "Order number" or "Invoice #" into words.
-         for(int k=h+1;k<first&&candidates.at(k).line==heading.line;++k){
-          const auto text=normalized(candidates.at(k).text).toLower();
-          if(text==QLatin1String("number")||text==QLatin1String("number:")||text==QLatin1String("#")||text==QLatin1String(":"))box|=candidates.at(k).rect;
-          else break;
+         if(heading.line>=line||value.rect.top()-heading.rect.bottom()>48*height)continue;
+         if(h>0&&candidates.at(h-1).line==heading.line&&!columnGap(plain,candidates,h))continue;
+         int end=h;QString text=normalized(heading.text);QRect box=heading.rect;
+         while(end+1<first&&candidates.at(end+1).line==heading.line&&!columnGap(plain,candidates,end+1)){
+          ++end;text+=' ';text+=normalized(candidates.at(end).text);box|=candidates.at(end).rect;
          }
+         if(!orderHeading.match(text).hasMatch())continue;
          const auto aligned=[&](const QRect& r){return qAbs(r.left()-box.left())<=height/2||qAbs(r.right()-box.right())<=height/2;};
          if(!aligned(value.rect))continue;
          bool neighbour=false,blocked=false;
-         for(int k=qMax(0,h-32);k<first;++k){
+         const int left=qMin(box.left(),value.rect.left()),right=qMax(box.right(),value.rect.right());
+         int lastTop=box.top();
+         for(int k=qMax(0,h-64);k<first;++k){
           const auto& w=candidates.at(k);
-          if(w.line==heading.line&&(w.rect.left()>box.right()+height||w.rect.right()<box.left()-height))neighbour=true;
-          if(w.line==heading.line&&phoneLabel.match(normalized(w.text)).hasMatch()&&w.rect.intersects(box))blocked=true;
-          if(w.rect.top()>box.bottom()&&w.rect.bottom()<value.rect.top()&&aligned(w.rect)&&!shortNumber.match(normalized(w.text)).hasMatch())blocked=true;
+          if(w.line==heading.line&&(k<h||k>end)&&hasDigit(w.text))blocked=true;
+          if(w.line==heading.line&&(k<h||k>end)&&std::any_of(w.text.cbegin(),w.text.cend(),[](QChar c){return c.isLetter();})&&!hasDigit(w.text))neighbour=true;
+          if(w.line>heading.line&&w.line<line&&w.rect.right()>=left&&w.rect.left()<=right){
+           if(!shortNumber.match(normalized(w.text)).hasMatch()||!standalone(k)||!aligned(w.rect)||w.rect.top()-lastTop>5*height)blocked=true;
+           lastTop=w.rect.top();
+          }
          }
+         if(value.rect.top()-lastTop>5*height)blocked=true;
          if(neighbour&&!blocked){orderContext=true;break;}
         }
        }

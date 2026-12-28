@@ -79,19 +79,35 @@ private slots:
    // A table's order column may be its last column.
    auto lastColumn=table;
    for(auto& word:lastColumn)if(word.rect.x()<200)word.rect.translate(800,0);
-   const auto lastMatches=quickRedact::find(lastColumn,categories);
-   for(const auto& match:lastMatches){QVERIFY(!match.words.contains(4));QVERIFY(!match.words.contains(7));}
+   std::stable_sort(lastColumn.begin(),lastColumn.end(),[](const auto& a,const auto& b){return a.line!=b.line?a.line<b.line:a.rect.left()<b.rect.left();});
+   const auto lastMatches=found(lastColumn,categories).join(' ');
+   QVERIFY(!lastMatches.contains("15395177"));QVERIFY(!lastMatches.contains("94920828"));
    // A phone label inside an order cell takes precedence over the column heading.
    for(const auto& label:QStringList{"Call","Tel","Phone","Mobile","Fax"}){
     auto labelled=table;labelled.insert(4,placed(label,0,40,1));
     bool kept=false;for(const auto& match:quickRedact::find(labelled,categories))if(match.category=="phone"&&match.words.contains(5))kept=true;
     QVERIFY2(kept,qPrintable(label));
    }
-   // A phone label intervening in the order column revokes the heading's context.
-   table.insert(4,placed("Phone",20,20,1));
-   const auto revoked=quickRedact::find(table,categories);bool phone=false;
-   for(const auto& match:revoked)if(match.category=="phone"&&match.words.contains(5))phone=true;
-   QVERIFY(phone);
+   // Logical row order revokes the header even when OCR boxes overlap vertically.
+   for(int x:{20,35})for(int y:{20,25}){
+    auto revoked=table;
+    for(auto& word:revoked)if(word.line>0)++word.line;
+    revoked.insert(4,placed("Contact Phone",x,y,1));
+    QVERIFY(found(revoked,categories).join(' ').contains("15395177"));
+   }
+   // Ten or more rows retain their own order heading through a contiguous column.
+   auto longTable=QList<RecognizedWord>{placed("Order #",20,0,0),placed("Phone",280,0,0)};
+   for(int row=1;row<=12;++row){longTable.append(placed("15395177",20,row*40,row));longTable.append(placed("23456789",280,row*40,row));}
+   QVERIFY(!found(longTable,categories).join(' ').contains("15395177"));
+   for(const auto& text:QStringList{"Check your order | 23456789","Order details are confirmed | 23456789","Order Phone ~~~~ Status | 23456789","Order Contact ~~~~ Status | 23456789","Phone Order ~~~~ Status | 23456789","Order: ~~~~ 15395177 | 23456789","Order 2025550143"})
+    QVERIFY2(!found(words(text),categories).isEmpty(),qPrintable(text));
+   // A label in an earlier column cannot lend its meaning across a column gap.
+   const auto across=QList<RecognizedWord>{placed("Order",20,0,0),placed(":",280,0,0),placed("23456789",296,0,0)};
+   QVERIFY(!found(across,categories).isEmpty());
+   const auto merged=QList<RecognizedWord>{placed("Alice",20,0,0),placed("Order:15395177",280,0,0)};
+   QVERIFY(found(merged,categories).isEmpty());
+   const auto separateHeadings=QList<RecognizedWord>{placed("Order",20,0,0),placed("Number",280,0,0),placed("23456789",264,40,1)};
+   QVERIFY(!found(separateHeadings,categories).isEmpty());
   }
  }
  // #2134: each match names the rule that fired, for a false-alarm report: its kind and form, and for the
