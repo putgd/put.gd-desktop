@@ -7016,6 +7016,49 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
      static const QSet<QString> states{"AL","AK","AZ","AR","CA","CO","CT","DE","FL","GA","HI","ID","IL","IN","IA","KS","KY","LA","ME","MD","MA","MI","MN","MS","MO","MT","NE","NV","NH","NJ","NM","NY","NC","ND","OH","OK","OR","PA","RI","SC","SD","TN","TX","UT","VT","VA","WA","WV","WI","WY","DC","PR"};
      const int first=words.first();const int line=candidates.at(first).line;
      const auto number=joined.text.mid(start,length);
+     // #2990: only explicit order/invoice context disambiguates a short bare number.
+     // Keep dialling punctuation, longer numbers and phone labels on their normal path.
+     {
+      static const QRegularExpression shortNumber(QStringLiteral("^\\d{7,9}$"));
+      static const QRegularExpression order(QStringLiteral("(?:^|\\b)(?:order|invoice)(?:\\s+number)?\\s*[:#]?\\s*$"),QRegularExpression::CaseInsensitiveOption);
+      static const QRegularExpression phoneLabel(QStringLiteral("\\b(?:phone|tel|telephone|mobile|cell|call|fax|contact|whatsapp)\\b"),QRegularExpression::CaseInsensitiveOption);
+      if(shortNumber.match(number).hasMatch()){
+       const auto prefix=joined.text.left(start);
+       // The same OCR word may hold a complete label and its number.
+       bool orderContext=order.match(prefix).hasMatch()&&!phoneLabel.match(prefix).hasMatch();
+       if(orderContext&&first>0&&candidates.at(first-1).line==line&&candidates.at(first-1).rect.right()<candidates.at(first).rect.left()-2*candidates.at(first).rect.height())orderContext=false;
+       const auto& value=candidates.at(first);
+       // Table evidence is geometric, never a heading elsewhere on the page. Require a
+       // separate heading on the same row and follow only aligned, bare-number cells.
+       if(!orderContext&&words.size()==1&&shortNumber.match(normalized(value.text)).hasMatch()){
+        const int height=qMax(1,value.rect.height());
+        for(int h=first-1;h>=qMax(0,first-256);--h){
+         const auto& heading=candidates.at(h);
+         if(heading.rect.bottom()>=value.rect.top()||value.rect.top()-heading.rect.bottom()>12*height)continue;
+         static const QRegularExpression orderHeading(QStringLiteral("^(?:order|invoice)(?:\\s+number)?[.:#]?$"),QRegularExpression::CaseInsensitiveOption);
+         if(!orderHeading.match(normalized(heading.text)).hasMatch())continue;
+         QRect box=heading.rect;
+         // OCR may split "Order number" or "Invoice #" into words.
+         for(int k=h+1;k<first&&candidates.at(k).line==heading.line;++k){
+          const auto text=normalized(candidates.at(k).text).toLower();
+          if(text==QLatin1String("number")||text==QLatin1String("number:")||text==QLatin1String("#")||text==QLatin1String(":"))box|=candidates.at(k).rect;
+          else break;
+         }
+         const auto aligned=[&](const QRect& r){return qAbs(r.left()-box.left())<=height/2||qAbs(r.right()-box.right())<=height/2;};
+         if(!aligned(value.rect))continue;
+         bool neighbour=false,blocked=false;
+         for(int k=qMax(0,h-32);k<first;++k){
+          const auto& w=candidates.at(k);
+          if(w.line==heading.line&&w.rect.left()>box.right()+height)neighbour=true;
+          if(w.line==heading.line&&phoneLabel.match(normalized(w.text)).hasMatch()&&w.rect.intersects(box))blocked=true;
+          if(w.rect.top()>box.bottom()&&w.rect.bottom()<value.rect.top()&&aligned(w.rect)&&!shortNumber.match(normalized(w.text)).hasMatch())blocked=true;
+         }
+         if(neighbour&&!blocked){orderContext=true;break;}
+        }
+       }
+       if(orderContext)continue;
+      }
+     }
      // #2076: the pattern starts no number right after a digit's dot, a slash's digits or a longer run,
      // so a date with its time may give it only the time's part: after a slashed date's last slash
      // (2026/11/24 21-54-26) or after the date itself (24.11.2026 21-54-26-123, cut at 17 digits). The

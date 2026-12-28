@@ -11,6 +11,7 @@
 #include <QRegularExpression>
 #include <QJsonObject>
 #include <QTest>
+#include <QSet>
 #include <ctime>
 #include <tuple>
 using namespace putgd::editor;
@@ -60,6 +61,26 @@ Q_DECLARE_METATYPE(putgd::editor::quickRedact::Sources)
 class QuickRedactTest final:public QObject {
  Q_OBJECT
 private slots:
+ void explicitOrderNumbersStayReadable() {
+  for(const auto& categories:QList<QStringList>{{"phone"},all}){
+   for(const auto& text:QStringList{"The order 15395177 arrived this morning.","Order number: 94920828","The deposit for order 59303415 went on the card","Invoice 1234567","invoice number : 823456789","Order # 94920828"})
+    QCOMPARE(found(words(text),categories),QStringList{});
+   for(const auto& text:QStringList{"1234567","23456789","345678901","Call 23456789","Tel 23456789","Phone 23456789","Mobile 23456789","Fax 23456789","Order +1 202-555-0143","Order (202) 555-0143","Order 555-0143","Order phone 23456789"})
+    QVERIFY2(!found(words(text),categories).isEmpty(),qPrintable(text));
+   const auto placed=[](QString text,int x,int y,int line){return RecognizedWord{text,QRect(x,y,int(text.size())*8,20),95,line};};
+   QList<RecognizedWord> table{placed("Order",20,0,0),placed("number",68,0,0),placed("Phone",280,0,0),placed("Card",500,0,0),placed("15395177",20,40,1),placed("23456789",280,40,1),placed("4111 1111 1111 1111",500,40,1),placed("94920828",20,80,2),placed("345678901",280,80,2),placed("5555 5555 5555 4444",500,80,2)};
+   const auto matches=quickRedact::find(table,categories);
+   QSet<int> covered;
+   for(const auto& match:matches)for(int w:match.words)covered.insert(w);
+   QVERIFY(!covered.contains(4));QVERIFY(!covered.contains(7));QVERIFY(covered.contains(5));QVERIFY(covered.contains(8));
+   if(categories==all){QVERIFY(covered.contains(6));QVERIFY(covered.contains(9));}
+   // A phone label intervening in the order column revokes the heading's context.
+   table.insert(4,placed("Phone",20,25,1));
+   const auto revoked=quickRedact::find(table,categories);bool phone=false;
+   for(const auto& match:revoked)if(match.category=="phone"&&match.words.contains(5))phone=true;
+   QVERIFY(phone);
+  }
+ }
  // #2134: each match names the rule that fired, for a false-alarm report: its kind and form, and for the
  // user's own list only "list.word" or the pattern's number, never the word or pattern.
  void eachMatchNamesItsRule() {
