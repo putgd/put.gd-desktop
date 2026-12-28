@@ -793,6 +793,60 @@ private slots:
    QCOMPARE(run(QStringLiteral("tesseract")).words.last().text,engine.last());
   }
  }
+ // #3812: a real accent stays in dim, coloured and selected text too, where its dots are the palest pixels of the word. Every
+ // page has the bare letter often enough to be proof, in the same colours, and signs in the strong colour around the word:
+ // the same page without the accent gives the bare letter back, but for the quoted word: the
+ // two strokes of a quotation mark leave its letters unproven. The palest shades and these sizes are where it once was lost.
+ void accentsStayInEveryColour_data() {
+  QTest::addColumn<QString>("letter");QTest::addColumn<QString>("bare");
+  for(const auto& [letter,bare]:{std::pair("ü","u"),std::pair("é","e"),std::pair("ñ","n"),std::pair("ż","z"),std::pair("ş","s")})QTest::newRow(bare)<<QString::fromUtf8(letter)<<QString::fromUtf8(bare);
+ }
+ void accentsStayInEveryColour() {
+  QFETCH(QString,letter);QFETCH(QString,bare);
+  class Fixed final:public RecognitionBackend {
+  public:
+   explicit Fixed(Recognition job):job_(std::move(job)) {}
+   QString name() const override {return QStringLiteral("paddle");}
+   bool needsProfile() const override {return false;}
+   BackendOutput recognize(const BackendInput&) override {BackendOutput out;out.recognition=job_;return out;}
+  private:
+   Recognition job_;
+  };
+  struct Look {QString name;QColor paper,strong,text,selected;int from=0;};  // selected: the ground of the word from this letter on
+  QList<Look> looks;
+  for(const bool dark:{false,true}){
+   const QColor paper=dark?QColor(30,30,30):QColor(255,255,255),strong=dark?QColor(255,255,255):QColor(0,0,0);const QString side=dark?QStringLiteral(" on dark"):QStringLiteral(" on light");
+   for(int part=16;part<=100;part+=part<30?2:14){
+    const auto mix=[&](int a,int b){return a+(b-a)*part/100;};
+    looks.append({QStringLiteral("dim %1%").arg(part)+side,paper,strong,QColor(mix(paper.red(),strong.red()),mix(paper.green(),strong.green()),mix(paper.blue(),strong.blue())),{}});
+   }
+   for(const QColor colour:{QColor(205,49,49),QColor(13,188,121),QColor(229,229,16),QColor(36,114,200),QColor(188,63,188),QColor(17,168,205)})looks.append({colour.name()+side,paper,strong,colour,{}});
+   for(const QColor ground:{QColor(61,174,233),QColor(38,79,120),QColor(173,214,255)})for(const int from:{0,3})looks.append({QStringLiteral("selected %1 from %2").arg(ground.name()).arg(from)+side,paper,strong,strong,ground,from});
+  }
+  const QStringList text{bare+"xo","x"+bare+"o","ox"+bare,bare+"o"+bare,"["+letter+"xo"+letter+"]","\"x"+letter+"o\"","o"+letter+"x"};
+  for(const bool accent:{true,false})for(const auto& family:{QStringLiteral("DejaVu Sans"),QStringLiteral("DejaVu Sans Mono")})for(const int size:{10,12,13,18})for(const auto& look:std::as_const(looks)){
+   const bool plainest=!look.selected.isValid()&&look.text==look.strong;if(!accent&&!plainest)continue;
+   QFont type(family);type.setPixelSize(size);const QFontMetrics metrics(type);const int height=metrics.height();
+   QImage page(400,20+int(text.size())*2*height,QImage::Format_RGB888);page.fill(look.paper);Recognition job;
+   QPainter painter(&page);painter.setFont(type);
+   for(int l=0;l<text.size();++l){
+    const int y=10+l*2*height;int x=20;Word word;word.text=text[l];word.line=l;word.lineHeight=height;word.confidence=95;
+    for(int i=0;i<text[l].size();++i){
+     const QChar c=text[l][i];const int advance=metrics.horizontalAdvance(c)+2;
+     if(look.selected.isValid()&&i>=look.from)painter.fillRect(QRect(x-1,y,advance,height),look.selected);
+     painter.setPen(c.isLetter()?look.text:look.strong);painter.drawText(x,y+metrics.ascent(),!accent&&letter==c?bare:QString(c));
+     word.symbols.append({QRect(x,y,advance-2,height),95,1});x+=advance;
+    }
+    word.rect=QRect(20,y,x-22,height);job.words.append(word);job.lines.append({word.rect,l});
+   }
+   painter.end();
+   const QImage grey=page.convertToFormat(QImage::Format_Grayscale8);Fixed backend(job);JobOptions options;options.words=true;
+   const auto result=toTextResult(recognizeImage({grey.constBits(),grey.width(),grey.height(),int(grey.bytesPerLine())},options,&backend),options);
+   // Text too pale to copy is left out by the copy's own filter, so the words that are there are compared.
+   for(const auto& word:result.words)QVERIFY2(accent?text.contains(word.text):!word.text.contains(letter)||word.text.startsWith(QLatin1Char('"')),qPrintable(QStringLiteral("%1 %2 px, %3: %4").arg(family).arg(size).arg(look.name,word.text)));
+   if(plainest)QCOMPARE(result.words.size(),text.size());
+  }
+ }
  // #3116: when the time runs out on a large page, the result is its text from the top, without holes.
  void aCutLargePageKeepsItsTop() {
   if(!OrtRuntime::shared().available()){if(qEnvironmentVariableIntValue("PUTGD_REQUIRE_ORT")==1)QFAIL("ONNX Runtime is required here");QSKIP("no compatible ONNX Runtime on this host");}
