@@ -476,7 +476,7 @@ A scrolling capture ([design](../design/scroll-capture.md)) is driven by eight s
 | `scroll.select` | `id`, `rect` | Completes an open selector with a rectangle, as a drag would; the state becomes `ready` and `rect` is set |
 | `scroll.start` | `id` | The state `capturing` once the helper has begun. The capture then follows the page until Done, the end of the page under auto-scroll, the cap, or 10 minutes with nothing to follow. If nothing was ever scrolled by then, the capture ends `cancelled` with no image, and `note` says so |
 | `scroll.autoScroll` | `id`, `on` true or false | Turns auto-scroll on (put.gd turns the page) or off (the user does), while capturing. Answers `{state: "capturing", driver, paused}`. The image is kept either way. `scroll.pause` and `scroll.resume` are the same as off and on. A refusal (`scroll_state`: nothing is capturing, or the capture is stopping) leaves the capture as it is |
-| `scroll.stop` | `id` | Done: keeps the image. The reply is the finished view (below), after the PNG is written and admitted |
+| `scroll.stop` | `id` | Done: keeps the image down to the bottom edge of the region as it is now, or all of it where the page is back at the capture's start or above it. The reply is the finished view (below), after the PNG is written and admitted |
 | `scroll.cancel` | `id` | Discards the capture: state `cancelled`, no history row, no staging files |
 | `scroll.inspect` | `id` | The session's view while it runs and after: the last 32 sessions stay inspectable |
 
