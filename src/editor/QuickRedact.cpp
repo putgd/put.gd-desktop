@@ -2102,6 +2102,13 @@ bool namesSecret(const QString& word) {
  const auto split=word.split(parts,Qt::SkipEmptyParts);
  return std::any_of(split.cbegin(),split.cend(),[](const QString& part){return secrets.contains(part.toLower());});
 }
+const QRegularExpression& stripePublishable() {
+ // The l in live is sometimes read as 1, and OCR can double the quotes around a value.
+ static const QRegularExpression shape(QStringLiteral(
+  "^[\"'`\u201C\u2018]*(?:[A-Za-z_][A-Za-z0-9_.-]*[\"'`\u201D\u2019]?[=:][\"'`\u201C\u2018]*)?"
+  "pk[_,.](?:[l1i]ive|test)[_,.]([A-Za-z0-9]+)([\"'`\u201D\u2019]*[;,]?)$"),QRegularExpression::CaseInsensitiveOption);
+ return shape;
+}
 // #1940: words that show public data rather than a key, by what the screen shows around them. They take
 // no part in the hex, base64 and repeated runs; a known prefix's token or a JSON web token in one is
 // never public, and a secret-named setting, a password URL and a PEM block are found as before.
@@ -2534,6 +2541,43 @@ QSet<int> publicWords(const QMap<int,QList<int>>& lines,const QList<QString>& pl
     if(!next.isEmpty()&&next.first().words.first()==lines[keys.at(k+1)].first())unknown=std::any_of(next.first().words.cbegin(),next.first().words.cend(),unknownWord);
    }
    if(unknown)for(const int w:segment.words)out.remove(w);
+  }
+ }
+ // #3782: a Stripe publishable value ends a token segment, even after export or a line number.
+ // OCR can split a value. Only take tight, token-shaped pieces that would not be covered on
+ // their own once the publishable assignments on the row have ended their segments.
+ static const QRegularExpression stripeTail(QStringLiteral("^([A-Za-z0-9]{3,})([\"'`\u201D\u2019]*[;,]?)$"));
+ static const QRegularExpression secretHead(QStringLiteral("^(?:AKIA|(?:[lI1]?ey[JjIl1]|[kb]yJ))"));
+ for(const int key:keys){
+  const auto& row=lines[key];
+  QSet<int> anchors;
+  for(const int w:row)if(stripePublishable().match(plain.at(w)).hasMatch()&&!prefixed(w))anchors.insert(w);
+  if(anchors.isEmpty())continue;
+  out.unite(anchors);
+  QSet<int> secretWords;
+  for(const auto& segment:segments(row,plain,candidates,false,&anchors)){
+   QList<Found> tokens;
+   segmentMatches(segment,0,int(segment.words.size())-1,tokens,&candidates);
+   for(const auto& token:tokens)for(int i=token.from;i<=token.to;++i)secretWords.insert(segment.words.at(i));
+  }
+  for(int i=0;i<row.size();++i){
+   int w=row.at(i);
+   if(!anchors.contains(w))continue;
+   auto piece=stripePublishable().match(plain.at(w));
+   qsizetype bodyLength=piece.capturedLength(1);
+   while(piece.capturedLength(2)==0&&i+1<row.size()){
+    const int next=row.at(i+1);
+    if(gap(w,next)>0.6||secretWords.contains(next))break;
+    const auto& text=plain.at(next);
+    piece=stripeTail.match(text);
+    bodyLength+=piece.capturedLength(1);
+    // Bound the length of a fragmented value and stop at prose or the head of a credential
+    // that may be clipped or wrapped beyond this row.
+    if(!piece.hasMatch()||bodyLength>120||wordShape(text).odd==0||secretHead.match(text).hasMatch()||prefixHead(text))break;
+    out.insert(next);
+    w=next;
+    ++i;
+   }
   }
  }
  return out;
@@ -7118,7 +7162,7 @@ namespace {
 // spacing, no blank run in reach, or any transparency (what shows there
 // depends on the viewer), nothing is clipped. Without the image, the
 // neighbour's box is the limit.
-std::optional<int> reach(const QImage& image,const QRect& box,const QRect& other,int dir,double glyph,int pad,bool clippedIpv4=false){
+std::optional<int> reach(const QImage& image,const QRect& box,const QRect& other,int dir,double glyph,int pad,bool clippedIpv4=false,bool publishableNeighbour=false){
  const int edge=dir>0?box.right():box.left(),neighbour=dir>0?other.left():other.right();
  if(image.isNull()){const int gap=qMax(1,box.height()/10);return dir>0?qMax(edge,neighbour-1-gap):qMin(edge,neighbour+1+gap);}
  const bool checkLeadingDigit=clippedIpv4&&dir<0;
@@ -7166,6 +7210,12 @@ std::optional<int> reach(const QImage& image,const QRect& box,const QRect& other
  // The extra columns can confirm a clipped digit. Keep the normal search
  // within its original window when they do not.
  const int normalCount=qMin(count,at+baseSlack+1);
+ // #3782: both OCR boxes can end in the same full word space. If the space reaches the matched
+ // edge across at least a glyph, keep the publishable neighbour's ink outside the cover.
+ if(publishableNeighbour){
+  int space=0;while(space<normalCount&&blank[space])++space;
+  if(space>at&&space>baseSlack&&space<normalCount)return edge+dir*(space-2);
+ }
  int end=-1; // the last blank column of the space
  const auto runBefore=[&](int i){int n=0;while(i-1-n>=0&&blank[i-1-n])++n;return n;};
  // The box edge agrees with the picture when an ink start (ink right after a
@@ -7455,26 +7505,30 @@ QList<MarkBox> markBoxes(const QList<RecognizedWord>& candidates,const Match& ma
   const double before=glyph(row.first),after=glyph(row.last);
   int left=row.cutLeft?qMax(candidates.at(row.first).rect.left(),box.left()-int(std::ceil(before*1.25))):box.left()-qMax(pad,int(std::ceil(before*1.5)));
   int right=row.cutRight?qMin(candidates.at(row.last).rect.right(),box.right()+int(std::ceil(after*1.25))):box.right()+qMax(pad,int(std::ceil(after*1.5)));
-  std::optional<QRect> leftNeighbour,rightNeighbour;
+  const RecognizedWord* leftNeighbour=nullptr;
+  const RecognizedWord* rightNeighbour=nullptr;
   for(qsizetype i=0;i<candidates.size();++i){
    // #1911: only words of the match's own read; the other reading of the line overlaps it.
    if(match.words.contains(int(i)))continue;
-   const auto& other=candidates.at(i).rect;
-   if(other.isEmpty()||std::abs(other.center().y()-row.centre)>tolerance||!view.sees(candidates.at(i)))continue;
+   const auto& word=candidates.at(i);
+   const auto& other=word.rect;
+   if(other.isEmpty()||std::abs(other.center().y()-row.centre)>tolerance||!view.sees(word))continue;
    // Only a word the margin, plus a glyph for the boxes' error, could reach.
-   if(!row.cutLeft&&other.right()<box.left()&&other.right()>=left-int(std::ceil(before))){if(!leftNeighbour||other.right()>leftNeighbour->right())leftNeighbour=other;}
-   else if(!row.cutRight&&other.left()>box.right()&&other.left()<=right+int(std::ceil(after))){if(!rightNeighbour||other.left()<rightNeighbour->left())rightNeighbour=other;}
+   if(!row.cutLeft&&other.right()<box.left()&&other.right()>=left-int(std::ceil(before))){if(!leftNeighbour||other.right()>leftNeighbour->rect.right())leftNeighbour=&word;}
+   else if(!row.cutRight&&other.left()>box.right()&&other.left()<=right+int(std::ceil(after))){if(!rightNeighbour||other.left()<rightNeighbour->rect.left())rightNeighbour=&word;}
   }
   // A side split off from the rest of its row keeps the whole margin (#1846): the neighbour test
   // was measured on row ends, and a word there may be matched ink the box missed.
   // The scan covers the run's width and the whole row's height, as the mark does.
   const QRect scan(QPoint(box.left(),row.whole.top()),QPoint(box.right(),row.whole.bottom()));
+  const auto publishableNeighbour=[&](const RecognizedWord& word){return match.category==QLatin1String("key")&&stripePublishable().match(normalized(word.text)).hasMatch();};
   if(leftNeighbour&&!row.innerLeft&&!row.cutLeft){
    static const QRegularExpression ipv4(QStringLiteral(R"(^[0-9]{1,3}(?:\.[0-9]{1,3}){3}$)"));
    const bool clippedIpv4=match.category==QLatin1String("ip")&&row.count==1&&scan.height()<=12&&ipv4.match(candidates.at(row.first).text).hasMatch();
-   if(const auto limit=reach(image,scan,*leftNeighbour,-1,before,pad,clippedIpv4))left=qMax(left,*limit);
+   if(const auto limit=reach(image,scan,leftNeighbour->rect,-1,before,pad,clippedIpv4,publishableNeighbour(*leftNeighbour)))left=qMax(left,*limit);
   }
-  if(rightNeighbour&&!row.innerRight&&!row.cutRight)if(const auto limit=reach(image,scan,*rightNeighbour,1,after,pad))right=qMin(right,*limit);
+  if(rightNeighbour&&!row.innerRight&&!row.cutRight)
+   if(const auto limit=reach(image,scan,rightNeighbour->rect,1,after,pad,false,publishableNeighbour(*rightNeighbour)))right=qMin(right,*limit);
   // A neighbour joined to the match by a dropped dot (joined()) is covered with it, and so is the
   // next one it joins; from the last, the margin and reach() go on as above. The side's edge only
   // ever moves outward.
