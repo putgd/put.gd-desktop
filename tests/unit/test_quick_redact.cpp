@@ -1644,6 +1644,14 @@ private slots:
      QVERIFY(!box.mark.intersects(table.at(4).rect));
     }
    }
+   // A colon may be attached to the label or recognized as a word of its own.
+   for(const auto& label:QStringList{"Password:","Password :"}){
+    auto row=placed({{label.section(' ',0,0),24}},0);
+    if(label.contains(' '))row+=placed({{":",96}},0);
+    row+=placed({{password,280}},0);
+    row+=placed({{"Printer",24},{"name",88},{"Office",280}},1);
+    QCOMPARE(found(row,categories),QStringList{"key: "+password});
+   }
    // An independent secret in the next row remains covered.
    const auto secrets=placed({{"Wi-Fi",24},{"password",72},{password,280}},0)
     +placed({{"API",24},{"token:",56},{"Crane7Queue!",280}},1);

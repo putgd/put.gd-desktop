@@ -3094,7 +3094,7 @@ QList<QList<int>> labelledMatches(const QList<int>& line,const QList<int>& below
   QList<int> cover;for(int w=k;w<=last;++w)cover.append(line.at(w));
   cover+=extra;
   out.append(cover);
-  inlineLabels.insert(line.at(j));
+  for(int w=j;w<k;++w)inlineLabels.insert(line.at(w));
  }
  // Resolve inline values before checking each column for a stacked value.
  columnMatches();
