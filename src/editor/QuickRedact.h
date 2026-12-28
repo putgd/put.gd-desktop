@@ -117,6 +117,9 @@ void matchPatterns(const QStringList& subjects,const QStringList& patterns,const
 // where kinds overlap the more specific one wins (key, email, card, ip, phone,
 // then name and list).
 QList<Match> find(const QList<RecognizedWord>& candidates,const QStringList& categories);
+// Marks a raw token when the same underlined word reads as a whole address
+// after removing the spelling line. Matching other kinds still sees the raw text.
+void confirmUnderlinedEmails(QList<RecognizedWord>& raw,const QList<RecognizedWord>& cleaned,const QList<QRect>& lines);
 // The same with the name and list sources. Without a matcher, patterns run in
 // this process with matchPatterns, `budgetMs` checked between patterns (tests);
 // a budget of 0 or less skips every pattern. Blocking: call it off the UI

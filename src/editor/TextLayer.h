@@ -16,6 +16,7 @@ struct RecognizedWord {
  int confidence=0;
  int line=0; // which line of the result it is on, in reading order
  bool second=false; // #1911: from the second read of an uncertain token's line
+ bool underlinedEmail=false; // #3220: the separate clean read confirmed this token
 };
 struct RecognizedCode {
  QString format;

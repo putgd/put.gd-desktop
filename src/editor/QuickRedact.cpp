@@ -5827,6 +5827,45 @@ Result matchCodes(const QStringList& contents,const QStringList& chosen,const So
  return out;
 }
 Result find(const QList<RecognizedWord>& candidates,const QStringList& chosen,const Sources& sources,int budgetMs) {return find(candidates,chosen,sources,budgetMs,{});}
+void confirmUnderlinedEmails(QList<RecognizedWord>& raw,const QList<RecognizedWord>& cleaned,const QList<QRect>& lines) {
+ static const QRegularExpression rawAddress(QStringLiteral(
+  "^[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}._%+,-]*@([A-Za-z0-9.,-]+)$")),
+  ending(QStringLiteral("^[A-Za-z0-9.-]+\\.(com|net|org|edu|gov|example|invalid|test|info|dev|app|de|uk|eu|io|co|fr|nl|es|it|pl|se|ch|at|be|ca|au|us)$")),
+  punctuation(QStringLiteral("[.,]"));
+ if(lines.isEmpty())return;
+ QList<RecognizedWord*> possible;
+ for(auto& word:raw)if(word.text.contains('@'))possible.append(&word);
+ std::stable_sort(possible.begin(),possible.end(),[](const auto* a,const auto* b){return a->rect.center().y()<b->rect.center().y();});
+ for(const auto& word:cleaned){
+  if(!word.text.contains('@'))continue;
+  const auto text=normalized(word.text).toLower();
+  if(!wholeAddress(text))continue;
+  const auto domain=text.mid(text.indexOf('@')+1);
+  const auto suffix=ending.match(domain);
+  if(!suffix.hasMatch())continue;
+  const auto& box=word.rect;
+  const int tolerance=qMax(2,box.height()/4);
+  // A line under another word or only under part of a match cannot confirm it.
+  if(std::none_of(lines.cbegin(),lines.cend(),[&](const QRect& line){
+   return line.center().y()>=box.center().y()&&line.top()<=box.bottom()+tolerance&&
+          std::abs(line.left()-box.left())<=tolerance&&std::abs(line.right()-box.right())<=tolerance;
+  }))continue;
+  const auto compact=QString(domain).remove(punctuation);
+  const auto hostSize=compact.size()-suffix.capturedLength(1);
+  auto rawWord=std::lower_bound(possible.begin(),possible.end(),box.center().y()-tolerance,
+   [](const auto* item,int y){return item->rect.center().y()<y;});
+  for(;rawWord!=possible.end()&&(*rawWord)->rect.center().y()<=box.center().y()+tolerance;++rawWord){
+   auto& original=**rawWord;
+   if(std::abs(original.rect.left()-box.left())>tolerance||std::abs(original.rect.right()-box.right())>tolerance)continue;
+   const auto old=rawAddress.match(normalized(original.text).toLower()).captured(1).remove(punctuation);
+   // The raw read must still show more than just the host and resemble
+   // the clean domain. A login at that host does not have the extra letters.
+   if(old.size()>hostSize&&old.count('-')==compact.count('-')&&std::abs(old.size()-compact.size())<=2&&
+      editDistance(old,compact)<=compact.size()/4)
+    original.underlinedEmail=true;
+  }
+ }
+}
 namespace {
 // #1911: the second read's word boxes, and whether one of them overlaps a
 // first-read word on its row (the second word's height holds its centre, and
@@ -6903,6 +6942,9 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
     pending.append({words,{}});
    }
    for(const auto& words:domainColumns(plain,candidates,identifiers,spellingLinesOut))pending.append({words,{}});
+   for(int i=0;i<candidates.size();++i)
+    if(candidates.at(i).underlinedEmail&&!identifiers.contains(candidates.at(i).line)&&!promptAfter(plain,candidates,i))
+     pending.append({{i},{}});
   }
   for(auto item:pending){
    auto& words=item.words;

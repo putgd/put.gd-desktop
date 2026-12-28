@@ -101,7 +101,7 @@ signals:
  void changed();
 private:
  void run();
- void finished(quint64 revision,Error,std::shared_ptr<TextResult>,const QStringList& kinds);
+ void finished(quint64 revision,Error,std::shared_ptr<TextResult>,const QStringList& kinds,QList<editor::RecognizedWord> candidates);
  void fail(const Error&);
  editor::EditDocument& doc_;
  Runner runner_;

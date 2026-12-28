@@ -2316,6 +2316,31 @@ private slots:
    {".muir@larchwood.it",QRect(62,100,107,14),90,0}};
   QCOMPARE(found(dot,{"email"}),QStringList{"email: thomas .muir@larchwood.it"});
  }
+ void aCleanEmailConfirmsOnlyTheUnderlinedToken_data() {
+  QTest::addColumn<QString>("raw");
+  QTest::addColumn<QString>("clean");
+  QTest::addColumn<QRect>("line");
+  QTest::addColumn<bool>("confirmed");
+  const QRect underline(20,28,180,4);
+  QTest::newRow("net garbled")<<"lena@ravenmarkexamplevet"<<"lena@ravenmark.example.net"<<underline<<true;
+  QTest::newRow("org garbled")<<"ivo@papermoonexampleorq"<<"ivo@papermoon.example.org"<<underline<<true;
+  QTest::newRow("fr lost its dot")<<"mei@amberpostfr"<<"mei@amberpost.fr"<<underline<<true;
+  QTest::newRow("spelling line on a different row")<<"mei@amberpostfr"<<"mei@amberpost.fr"<<underline.translated(0,20)<<false;
+  QTest::newRow("spelling line only below the host")<<"mei@amberpostfr"<<"mei@amberpost.fr"<<QRect(90,28,110,4)<<false;
+  QTest::newRow("login at the bare host")<<"mei@amberpost"<<"mei@amberpost.fr"<<underline<<false;
+  QTest::newRow("mention")<<"@milo.falcon"<<"mia@milo.falcon.org"<<underline<<false;
+  QTest::newRow("host whose suffix looks like a node")<<"mei@amberpost-nas"<<"mei@amberpost.net"<<underline<<false;
+ }
+ void aCleanEmailConfirmsOnlyTheUnderlinedToken() {
+  QFETCH(QString,raw);QFETCH(QString,clean);QFETCH(QRect,line);QFETCH(bool,confirmed);
+  const QRect word(20,16,180,14);
+  QList<RecognizedWord> reading{{raw,word,90,0}};
+  quickRedact::confirmUnderlinedEmails(reading,{{clean,word,90,0}},{line});
+  QCOMPARE(reading.first().text,raw);
+  QCOMPARE(reading.first().underlinedEmail,confirmed);
+  if(confirmed)QCOMPARE(found(reading,{"email"}),QStringList{"email: "+raw});
+  QCOMPARE(found(reading,{"phone","key"}),found(QList<RecognizedWord>{{raw,word,90,0}},{"phone","key"}));
+ }
  // #3002: a short word after a host, with the sentence going on, is no country's ending that lost its dot.
  void aHostBeforeAShortWord() {
   for(const auto* line:{"ask mei@thinkpad to restart it","eslint@canary is broken","ASK MEI@THINKPAD TO RESTART IT","run react@next in the shop","is kai@nas on or off","run vite@latest test again","RUN VITE@LATEST TEST AGAIN","mei@laptop at @milo","mei@laptop at 14:00"})
