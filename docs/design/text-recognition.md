@@ -732,11 +732,13 @@ never switch engines. The effective engine appears in `text.status.engine`, alon
     draws a character with the same pixels again and again, so `restorePlainLetters()` gives the plain one back when
     the page proves it. The pixels must be nearly those of a plain character in the copied text of the same page, at
     least twice for a sign and three times for a letter, at the same height on its line. Those copies must be more than
-    half of all readings of the shape, the character itself included, and a fair share of that plain character on the
-    page: half for a letter, a tenth for a sign. The accent of a real `ü` is ink that no `u` has, so real names stay.
-    A character much paler than its word is left out, because its accent could be too pale to find, and an accented
-    letter comes back only in a word whose characters could all be told apart. East-Asian characters and Greek words
-    stay as read, and so do `×`, `−`, `–`, `±`, `·` and `→` on their own, a `×` between digits (`1920×1080`) and a dash
+    half of all readings of the shape, the character itself included, and a fair share of all readings of that plain
+    character on the page: half for a letter, a tenth for a sign. The accent of a real `ü` is ink that no `u` has, so
+    real names stay. Each character is measured by its own darkest pixel, so an accent in dim or coloured text counts
+    too. Ink that comes in from the line above or below is taken out first, unless it touches something in the word's
+    own rows. An accented letter comes back only in a word whose characters could all be told apart. East-Asian
+    characters, Greek words and the Turkish `ı`, which has no accent to tell it by, stay as read. So do `×`, `−`, `–`,
+    `±`, `·` and `→` on their own, a `×` between digits (`1920×1080`) and a dash
     in a number range (`10–95`). Only the copied text and its words change. Quick redact and the check before uploading
     keep what the engine read.
   - **Fail-closed model checks and metadata.** Production `putgd-ocr` verifies every file's
