@@ -81,6 +81,10 @@ const Palette hannahLight = [] {
  p.accent = QColor(0xA00061);
  p.accentHover = QColor(0x790055);
  p.link = QColor(0x754300);
+ // Status text also appears on the saturated selected rows.
+ p.success = QColor(0x295C38);
+ p.warning = QColor(0x734517);
+ p.danger = QColor(0x90352F);
  p.icon = QColor(0x31072F);
  p.iconSecondary = QColor(0x964E85);
  p.iconSelected = p.icon;

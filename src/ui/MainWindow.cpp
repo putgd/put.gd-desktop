@@ -61,6 +61,8 @@ namespace {
 class HannahPages final : public QStackedWidget {
 public:
  HannahPages() {
+  initializeHmlArtwork();
+  photo_.load(QStringLiteral(":/hml/concert.jpg"));
   setProperty("hannahBackdrop", true);
   connect(&Theme::Notifier::instance(), &Theme::Notifier::changed, this, [this] { update(); });
   connect(this, &QStackedWidget::currentChanged, this, [this] { update(); });
@@ -72,11 +74,7 @@ protected:
   painter.fillRect(rect(), palette.bg);
   if (currentIndex() != 0 && currentIndex() != 2) return;
 
-  static const QPixmap photo = [] {
-   initializeHmlArtwork();
-   return QPixmap(QStringLiteral(":/hml/concert.jpg"));
-  }();
-  if (photo.isNull() || rect().isEmpty()) return;
+  if (photo_.isNull() || rect().isEmpty()) return;
 
   // Frame Hannah on the right and fade the stage into the area behind the rows.
   const QRectF crop(840, 225, 550, 975);
@@ -84,7 +82,7 @@ protected:
   const qreal artHeight = artWidth * crop.height() / crop.width();
   const QRectF art(width() - artWidth, (height() - artHeight) / 2, artWidth, artHeight);
   painter.setRenderHint(QPainter::SmoothPixmapTransform);
-  painter.drawPixmap(art, photo, crop);
+  painter.drawPixmap(art, photo_, crop);
 
   const bool light = Theme::scheme() == Theme::Scheme::Light;
   const auto tint = [](QColor color, int alpha) { color.setAlpha(alpha); return color; };
@@ -120,6 +118,8 @@ protected:
   glint(0.16, 0.71, 6, 154);
   glint(0.76, 0.84, 15, 186);
  }
+private:
+ QPixmap photo_;
 };
 void orderNavigation(Ui::WindowHeader* header,QWidget* tabs_,const QList<QToolButton*>& actionButtons_){
  QWidget* last=header->menuButton();QWidget::setTabOrder(last,tabs_);last=tabs_;for(auto* button:actionButtons_){QWidget::setTabOrder(last,button);last=button;}

@@ -165,7 +165,7 @@ private slots:
         for (const auto* palette : {&dark, &light}) {
             const auto& p = *palette;
             for (const auto& background : {p.well, p.bg, p.surface, p.surfaceRaised, p.selected, p.lead}) {
-                for (const auto& foreground : {p.text, p.textSecondary, p.textMuted, p.link}) {
+                for (const auto& foreground : {p.text, p.textSecondary, p.textMuted, p.link, p.success, p.warning, p.danger}) {
                     QVERIFY2(contrast(foreground, background) >= 4.5,
                              qPrintable(foreground.name() + " on " + background.name()));
                 }
