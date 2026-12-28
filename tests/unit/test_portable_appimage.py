@@ -357,13 +357,19 @@ printf '%s\\n' "$LD_LIBRARY_PATH" "$PUTGD_HOST_LD_LIBRARY_PATH" > "$PG_TEST_RECE
                        input="int main(void) { return 18; }", text=True, check=True)
 
     def assert_library_path(self, extra=None):
-        subprocess.run([self.launcher, "--version"], env=self.env, check=True, timeout=10)
         host = self.env["LD_LIBRARY_PATH"]
         expected = [str(self.app / "usr/lib"), str(self.app / "usr/lib/putgd"), host]
         if extra:
             expected.append(str(extra))
-        self.assertEqual(self.receipt.read_text().splitlines(), [":".join(expected), host])
+        shells = [["/bin/sh"]]
+        if bash := shutil.which("bash"):
+            shells.append([bash, "--posix"])
+        for shell in shells:
+            with self.subTest(shell=shell):
+                subprocess.run([*shell, self.launcher, "--version"], env=self.env, check=True, timeout=10)
+                self.assertEqual(self.receipt.read_text().splitlines(), [":".join(expected), host])
 
+    @unittest.skipUnless(shutil.which("cc"), "requires cc for ELF fixtures")
     def test_loader_finds_libva_outside_the_cache(self):
         # RUNPATH gives this fixture the same loader result as NIX_LD_LIBRARY_PATH
         # gives nix-ld on NixOS, without depending on that interpreter in Ubuntu CI.
@@ -372,14 +378,16 @@ printf '%s\\n' "$LD_LIBRARY_PATH" "$PUTGD_HOST_LD_LIBRARY_PATH" > "$PG_TEST_RECE
         self.build_recorder(nix_lib, runpath=nix_lib)
         self.assert_library_path()
 
+    @unittest.skipUnless(shutil.which("cc"), "requires cc for ELF fixtures")
     def test_graphics_driver_directory_resolves_both_libraries(self):
         self.prepare_va_launcher()
         self.build_recorder(self.graphics)
         self.assert_library_path(self.graphics)
-        # An incomplete host pair must still use the bundled fallback.
-        (self.graphics / self.sonames[1]).unlink()
+        # Even with both files present, a failed probe must leave the directory out.
+        (self.graphics / self.sonames[1]).write_bytes(b"invalid ELF fixture")
         self.assert_library_path(self.fallback)
 
+    @unittest.skipUnless(shutil.which("cc"), "requires cc for ELF fixtures")
     def test_missing_host_libva_uses_the_fallback(self):
         self.prepare_va_launcher()
         self.build_recorder(self.fallback / "build-inputs")
@@ -387,9 +395,12 @@ printf '%s\\n' "$LD_LIBRARY_PATH" "$PUTGD_HOST_LD_LIBRARY_PATH" > "$PG_TEST_RECE
 
     def test_distro_libva_in_the_cache_keeps_the_existing_search_path(self):
         self.prepare_va_launcher()
-        self.write(self.root / "bin/ldconfig",
-                   f"#!/bin/sh\necho ' {self.sonames[0]} (libc6,x86-64) => /lib/{self.sonames[0]}'\n")
+        entries = [f"echo ' {name} (libc6,x86-64) => /lib/{name}'\n" for name in self.sonames]
+        self.write(self.root / "bin/ldconfig", "#!/bin/sh\n" + "".join(entries))
         self.assert_library_path()
+        # libva and libva-drm are separately installed on Debian and Ubuntu.
+        self.write(self.root / "bin/ldconfig", "#!/bin/sh\n" + entries[0])
+        self.assert_library_path(self.fallback)
 
 
 class DeploymentRejectionTest(unittest.TestCase):
