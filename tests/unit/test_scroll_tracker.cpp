@@ -9084,6 +9084,58 @@ void testStickySideColumnThinBorders() {
   }
 }
 
+// #3759: a new message moves the list between two wheel turns. The heading
+// and input stay put. Neither may be separated from the messages.
+void testLiveChatSnapshot() {
+  constexpr int W = 960, left = 640;
+  const auto chat = [](Buf& f, int H, int offset) {
+    fillBox(f, left, 0, W, f.h, 0x1b1b21);
+    fillBox(f, left, 0, W, 40, 0x2b2b31);
+    fillBox(f, left + 12, H - 54, W - 12, H - 12, 0x37373f);
+    for (int j = 0; j < (H - 112) / 32; ++j) {
+      const int y = 56 + j * 32;
+      const unsigned id = unsigned(j + offset);
+      fillBox(f, left + 12, y, left + 28, y + 16, id % 2 ? 0x9147ff : 0x50cd88);
+      drawLetters(f, left + 40, y, std::to_string(2654435761u * (id + 1)), 0xeeeeee, 16, 16);
+    }
+  };
+  struct Case { int height, stride, jump; bool varyPadding = false; };
+  constexpr Case cases[] = {
+      {560, 61, 1}, {560, 61, 17},
+      {560, 61, 6},  // A message can look like a moving overlay at Done.
+      {560, 64, 2},  // Two messages arrive on a turn of exactly two message heights.
+      {560, 22, 6},  // Without the final restoration, #3844 warns on this panel.
+      {1280, 61, 1}, {560, 61, 1, true}};
+  for (const auto& [H, stride, jump, varyPadding] : cases) {
+    const int steps = jump == 6 ? 24 : 12;
+    const Buf page = makePage(W, H + steps * stride);
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    Buf frame;
+    for (int k = 0; k <= steps; ++k) {
+      frame = cropFrame(page, k * stride, H);
+      chat(frame, H, jump == 6 ? k / 4 : (k < 6 ? 0 : jump));
+      const auto result = tracker.addFrame(frame.view(), {}, k * 200);
+      check("live chat follows the article", result.status == TrackStatus::Placed && result.position == k * stride);
+    }
+    if (varyPadding)
+      for (int y = 0; y < H; ++y)
+        for (int x = left; x < W; ++x) frame.px[(size_t(y) * W + x) * 4 + 3] = 0;
+    const auto screen = frame.view();
+    const auto t = tracker.finish(&screen);
+    if (jump == 2) {
+      check("a chat update in step with one turn warns", t.mismatched > 0);
+    } else if (jump <= 6) {
+      Buf expected = page;
+      chat(expected, H, 0);
+      check("live chat keeps one snapshot and its own background", canvas.image(t.top, t.bottom) == expected.px);
+      check("restored chat stays quiet", !t.mismatched);
+    } else {
+      check("no shared messages warns even after one update", t.mismatched > 0);
+    }
+  }
+}
+
 void testSidebars() {
   testLivePanelWarning();
   testStickySideColumnThinBorders();
@@ -9113,6 +9165,7 @@ void testSidebars() {
   testChatBars(24, {2, 6, 12, 14, 16, 16, 14, 12, 6, 2});
   // A longer first step carries the topic edge into the next block.
   testChatBars(12, {11, 3, 14, 16, 16, 14, 12, 8, 6});
+  testLiveChatSnapshot();
 }
 
 // #3037: after a fast drag of the scrollbar Firefox shows the page with its
