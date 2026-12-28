@@ -2406,6 +2406,33 @@ private slots:
   QCOMPARE(found(page(8),QStringList{"phone"}),QStringList{});
   QCOMPARE(found(page(300),QStringList{"phone"}),QStringList{"phone: 202 5550143"});
  }
+ // #2921: how small type reads an IPv6 address: zeros and colons misread, or the address in pieces. "~" stands for a gap of
+ // 3 px in a line 20 px high, "_" for one of 5 px, a space for one of 10 px.
+ void anIpv6AddressInSmallType_data() {
+  QTest::addColumn<QString>("line");QTest::addColumn<QStringList>("expected");
+  const auto covered=[](const char* line){QTest::newRow(line)<<QString(line)<<QStringList{"ip: "+QString(line).replace('~',' ').replace('_',' ')};};
+  // One word.
+  for(const auto* line:{"fdo0:90ea::e6/64","fe80.:7c03:b167:a6c6:5afc,","fdo0:ac57.:54","fd00:2040:42","fe80:7c03:b167:a6c6:5afc","2001:db8..f5","2001:db8:1a53:77al:9d3f:20ab:7b01:c40d,","fdo0:30fd.::29(preferred)","[fdo0:90ea::e6]:443"})covered(line);
+  // Cut at a colon, with nothing, a prefix length or a note behind it.
+  for(const auto* line:{"2001:db8:~:42","2001:db8:~:42(expires","2001:db8:_:c6/64","2001:db8:e3~::~dc/64","fe80:_:5ce2:4698:2be1:a090/64","fe80: :5ce2:4698:2be1:a090/64","2001:db8:5cd6:8db2: 70b2:3168:d9b8:8f76/64","2001:db8:~c1(expires","fd00:~7c03:~:e6,"})covered(line);
+  // Cut inside a group, and in more than two pieces.
+  for(const auto* line:{"2001:db8:c2~01:e93f:505c:55ac:9b6d:6cd9","2001:db8:~e18a:1a1b:~:~61/64","2001:db8:a1~1~f:ab00::22","2001~:db8:658a:1~cbb:5bc6:4f27:1~cee:dd99","fe80:~:7f0b:8fce:7b7\u03b8:6df5(static)","fe80::1d14:1183:2e57:e1~5f"})covered(line);
+  // What only stands beside a whole address.
+  for(const auto* next:{"_12:30","~12:30:45","_64","~64","_add","~a","~be","~3c:52:82:0a:1b:2c","_3c:52:82:0a:1b:2c","_fe:","~(static)","~-","~at"})
+   {const auto line="2001:db8::7f"+QString(next);QTest::newRow(qPrintable(line))<<line<<QStringList{"ip: 2001:db8::7f"};}
+  QTest::newRow("two addresses")<<"fe80::1a~fe80::2b"<<QStringList{"ip: fe80::1a","ip: fe80::2b"};
+  // No address at all.
+  for(const auto* line:{"2026:~12:30","2026~:12:30:45","2026:_12:28_12:30:45","2001:~a","fade:~add","fdo0:~42","fc00:~12","fd12:34","feed:~12:30","2000:~3000:~4000","fdab:cd","2001:db8:~and~more","2001:db8:zz:~:1g"})
+   QTest::newRow(line)<<QString(line)<<QStringList{};
+ }
+ void anIpv6AddressInSmallType() {
+  QFETCH(QString,line);QFETCH(QStringList,expected);
+  QList<RecognizedWord> row;int x=20;QString word;
+  const auto put=[&](int gap){row.append({word,QRect(x,0,int(word.size())*8,20),90,0});x+=int(word.size())*8+gap;word.clear();};
+  for(const auto c:std::as_const(line)){if(c=='~')put(3);else if(c=='_')put(5);else if(c==' ')put(10);else word+=c;}
+  put(0);
+  QCOMPARE(found(row,all),expected);
+ }
  // #2921: an address in small type whose domain was read in pieces. "~" stands for a gap of 3 px in a line 20 px high,
  // a space for one of 8 px.
  void aDomainReadInPieces_data() {

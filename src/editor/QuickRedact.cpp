@@ -65,11 +65,30 @@ QString digitView(const QString& original,bool ids=false,bool afterGroup=false,c
  for(qsizetype i=1;i+1<out.size();++i)if(out.at(i)=='@'&&(out.at(i-1).isDigit()||out.at(i-1)=='.')&&(out.at(i+1).isDigit()||out.at(i+1)=='.'))out[i]='0';
  return out;
 }
+// #2921: a word that opens as a public, private or link-local address does. Small type misreads its zeros
+// and its double colon ("fdo0:90ea::e6", "fe80.:7c03:b167:a6c6:5afc", "2001:db8..f5"), and what follows the address in its
+// word ("…:c40d,", "…::29(preferred)") is no group of it. 1: what stands before it, 2: the address, 3: what follows.
+const QRegularExpression& openedIpv6() {
+ static const QRegularExpression shape(QStringLiteral("^((?:[(\\[<\"'\\x{201c}]|[A-Za-z]{2,}[:=])*)"
+  "((?:[23][0-9OolIi][0-9OolIiA-Fa-f]{2}|[Ff][CcDd][0-9OolIiA-Fa-f]{2}|[Ff][Ee]8[0Oo])[.-]?:[0-9A-Fa-fOolIiS@\\x{3b8}:.-]*+)((?![\\p{L}\\p{N}]).*)$"));
+ return shape;
+}
+QString mendedIpv6(QString address) {
+ static const QHash<QChar,QChar> confused{{'O','0'},{'o','0'},{'@','0'},{QChar(0x3b8),'0'},{'l','1'},{'I','1'},{'i','1'},{'S','5'}};
+ for(auto& c:address)c=confused.value(c,c);
+ // A dot or dash beside a colon or another dot is one of the two colons, or a stray one beside both.
+ static const QRegularExpression colons(QStringLiteral("[.-]*:[:.-]*|\\.\\.+(?=[0-9A-Fa-f])"));
+ for(auto m=colons.match(address);m.hasMatch();m=colons.match(address,m.capturedStart()+2)){
+  if(m.capturedLength()>1)address.replace(m.capturedStart(),m.capturedLength(),QStringLiteral("::"));
+ }
+ return address;
+}
 // Inside an IPv6 address the alphabet is hex: O, l, I, i and S read as 0, 1, 1, 1 and 5, and @ as 0
 // (fe8@::…, fe80::4fic:…; #1913).
 QString hexView(const QString& original) {
  static const QHash<QChar,QChar> confused{{'O','0'},{'l','1'},{'I','1'},{'i','1'},{'S','5'},{'@','0'}};
  if(!original.contains(':'))return original;
+ if(const auto opened=openedIpv6().match(original);opened.hasMatch())return opened.captured(1)+mendedIpv6(opened.captured(2))+opened.captured(3);
  auto word=original;
  // #2921: a stray stroke after a full opening group (2001l:db8::42).
  // Only take it out when the remaining groups already look like a compressed address.
@@ -752,6 +771,49 @@ QList<bool> domainJoins(const QList<QString>& words,const QList<RecognizedWord>&
  }
  return joins;
 }
+bool validIpv6(const QString& text);
+// #2921: small type can be read with an IPv6 address in pieces, at a colon or inside a group ("2001:db8:" ":c6/64",
+// "2001:db8:" "e18a:1a1b:" ":" "61/64", "2001:db8:c2" "01:e93f:505c:55ac:9b6d:6cd9"). The words after one that opens as an
+// address (openedIpv6, or its first group alone before a colon) go on with it, each at most 0.3 line heights away, or 0.7
+// where one colon of a cut "::" or a colon between two groups is at the cut. A real space can be that wide too, so nothing
+// joins unless the pieces together are a whole address, and what could be a word of its own after a whole one stays out:
+// a time, a MAC address, a number or a word ("2001:db8::1 12:30", "fe80::1 64", "fe80::1 add"). What follows the
+// address in its last piece ends it (":42(expires"). Entry i is true when word i joins word i - 1.
+QList<bool> ipv6Joins(QList<QString>& words,const QList<RecognizedWord>& candidates) {
+ static const QRegularExpression piece(QStringLiteral("^([0-9A-Fa-fOolIiS@\\x{3b8}:.-]++)((?![\\p{L}\\p{N}]).*)$")),hex(QStringLiteral("^[0-9A-Fa-f:]+$")),
+  whole(QStringLiteral("^(?:[0-9A-Fa-f]{0,4}:){2,7}(?:[0-9A-Fa-f]{1,4}|(?<=::))$")),first(QStringLiteral("^(?:[23][0-9A-Fa-f]{3}|[Ff][CcDd][0-9A-Fa-f]{2}|[Ff][Ee]80)$")),
+  time(QStringLiteral("^\\d{1,2}:\\d{2}(?::\\d{2})?$")),mac(QStringLiteral("^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$"));
+ const auto valid=[&](const QString& text){return whole.match(text).hasMatch()&&validIpv6(text);};
+ QList<bool> joins(words.size(),false);
+ for(int i=0;i+1<words.size();++i){
+  const auto opened=openedIpv6().match(words.at(i));
+  auto text=words.at(i+1).startsWith(':')&&first.match(words.at(i)).hasMatch()?words.at(i):opened.capturedLength(3)>0?QString():opened.captured(2);
+  if(!hex.match(text).hasMatch())continue;
+  int last=i;QList<QString> mended;qsizetype kept=0;
+  for(int k=i+1;k<words.size()&&k<=i+8;++k){
+   const auto& a=candidates.at(k-1);const auto& b=candidates.at(k);
+   const int height=qMax(a.rect.height(),b.rect.height()),gap=b.rect.left()-a.rect.right()-1;
+   const auto found=piece.match(words.at(k));
+   if(!sameEmailRow(a,b)||gap*10>7*height||!found.hasMatch())break;
+   // Letters that only look like digits count in a piece that has a digit or a colon ("feel::7e/64").
+   auto part=found.captured(1);
+   if(hasDigit(part)||part.contains(':'))part=mendedIpv6(part);
+   if(!hex.match(part).hasMatch())break;
+   const bool close=gap*20<=3*height,ended=text.endsWith(':'),done=valid(text),plain=!part.contains(':');
+   const bool letters=!hasDigit(part),number=plain&&std::all_of(part.cbegin(),part.cend(),[](QChar c){return c.isDigit();});
+   if(gap*10>3*height&&(done||plain||!(ended||part.startsWith(':'))||time.match(part).hasMatch()))break;
+   if(done&&(mac.match(part).hasMatch()||(time.match(part).hasMatch()&&!(ended&&close))))break;
+   if(done&&plain&&(ended?letters&&!close:!close||letters))break;
+   text+=part;mended.append(part+found.captured(2));
+   // A number after a whole address only counts when more of the address follows ("2001:db8:a1" "1" "f:ab00::22").
+   if(valid(text)&&!(done&&!ended&&number)){last=k;kept=mended.size();}
+   if(found.capturedLength(2)>0)break;
+  }
+  for(qsizetype n=0;n<kept;++n){words[i+1+n]=mended.at(n);joins[i+1+n]=true;}
+  i=last;
+ }
+ return joins;
+}
 // Every character keeps its word owner. Both views retain an unsupported
 // line boundary; only the wrapped view removes a supported boundary entirely. columns: the words as wide as their
 // boxes, to stop at a column gap (columnGap), or null to join across.
@@ -799,13 +861,13 @@ LineEnd lineEnd(const QList<QString>& words,const QList<RecognizedWord>& candida
  for(int k=i;k>=0&&k>i-3&&candidates.at(k).line==line&&is(date,k);--k)if(columnGap(words,candidates,k))return LineEnd::Date;
  return LineEnd::Text;
 }
-Joined join(const QList<QString>& words,const QList<RecognizedWord>& candidates,bool wrapped,const QString& category,const QSet<int>& full,bool splits=true,const QList<QString>* columns=nullptr) {
+Joined join(QList<QString> words,const QList<RecognizedWord>& candidates,bool wrapped,const QString& category,const QSet<int>& full,bool splits=true,const QList<QString>* columns=nullptr) {
  Joined joined;
  // A recovered address on one row must not pull in the last word of a
  // different row when the wrapped pass joins full-width lines.
  const bool smallSplits=splits&&!wrapped;
  const auto local=category=="email"?localJoins(words,candidates,smallSplits):QList<bool>(words.size()+1,false);
- const auto pieces=category=="email"&&splits?domainJoins(words,candidates,smallSplits):QList<bool>(words.size(),false);
+ const auto pieces=category=="email"&&splits?domainJoins(words,candidates,smallSplits):category=="ip"?ipv6Joins(words,candidates):QList<bool>(words.size(),false);
  for(int i=0;i<words.size();++i){
   const bool boundary=i>0&&candidates.at(i).line!=candidates.at(i-1).line;
   const auto end=boundary&&category=="email"?lineEnd(words,candidates,i-1):LineEnd::Text;
@@ -854,6 +916,9 @@ bool validIpv6(const QString& text) {
  // address and hold a letter after that are one with a colon lost (2001:db8:42), not a time or a ratio.
  static const QRegularExpression lost(QStringLiteral("^(?:[23][0-9A-Fa-f]{3}|[Ff][CcDd][0-9A-Fa-f]{2}|[Ff][Ee]80)(?=[0-9:]*:[0-9]{0,3}[A-Fa-f])(?::[0-9A-Fa-f]{1,4}){2,6}$"));
  if(lost.match(text).hasMatch())return true;
+ // #2921: a private or link-local address has its letter in front, and no time starts like it (fd00:2040:42).
+ static const QRegularExpression lostPrivate(QStringLiteral("^(?:[Ff][CcDd][0-9A-Fa-f]{2}|[Ff][Ee]80)(?::[0-9A-Fa-f]{1,4}){2,6}$"));
+ if(hasDigit(text.left(4))&&lostPrivate.match(text).hasMatch())return true;
  const bool compressed=text.contains("::");
  QStringList groups;for(const auto& part:text.split(':'))if(!part.isEmpty())groups.append(part);
  static const QRegularExpression hex("^[0-9A-Fa-f]{1,4}$");
