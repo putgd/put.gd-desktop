@@ -617,6 +617,10 @@ private slots:
   ops.retry(retried,[&](Error e,QJsonObject){retryError=e;retryAnswered=true;});
   ops.cleanup([&](Error e,QJsonObject r){QVERIFY(!e);manual=r;manualAnswered=true;});
   QVERIFY(!retryAnswered);QVERIFY(!manualAnswered);
+  const auto waiting=ops.diagnostics();
+  QCOMPARE(waiting["activeOperations"].toInt(),0);
+  const auto cleanup=waiting["artifactCleanup"].toObject();
+  QVERIFY(cleanup["running"].toBool());QVERIFY(cleanup["automatic"].toBool());
   release.release();unblock.dismiss();
   PUTGD_TRY_VERIFY(retryAnswered);QVERIFY2(!retryError,qPrintable(retryError.message));PUTGD_TRY_VERIFY(manualAnswered);
   // The automatic pass removed the operation it was visiting, the manual pass removed
