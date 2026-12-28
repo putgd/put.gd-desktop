@@ -194,6 +194,8 @@ private:
     QElapsedTimer microphoneQuiet_;
     void loseMicrophone(const QString& reason);
     static GstPadProbeReturn restoreEncodedTime(GstPad*, GstPadProbeInfo*, gpointer);
+    static bool aboveUhd30(const GstCaps*);
+    static GstPadProbeReturn configureVaReferences(GstPad*, GstPadProbeInfo*, gpointer);
     static GstPadProbeReturn stampFrame(GstPad*, GstPadProbeInfo*, gpointer);
     static GstPadProbeReturn gateFrame(GstPad*, GstPadProbeInfo*, gpointer);
     // reopenableSource: the source's own EOS (sent after its error) must not

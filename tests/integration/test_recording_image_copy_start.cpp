@@ -239,6 +239,26 @@ private slots:
         QCOMPARE(RecordingPipeline::gpuConverterFor(QStringLiteral("x264enc")), QString());
         QCOMPARE(RecordingPipeline::gpuConverterFor(QStringLiteral("openh264enc")), QString());
     }
+    void vaReferenceFrameBudgetUsesEncoderCaps_data() {
+        QTest::addColumn<QSize>("pixels");
+        QTest::addColumn<int>("fps");
+        QTest::addColumn<bool>("aboveUhd30");
+        QTest::newRow("1080p60") << QSize(1920, 1080) << 60 << false;
+        QTest::newRow("4K30 boundary") << QSize(3840, 2160) << 30 << false;
+        QTest::newRow("near-4K60") << QSize(3600, 2000) << 60 << true;
+        QTest::newRow("4K60") << QSize(3840, 2160) << 60 << true;
+        QTest::newRow("very large canvas") << QSize(8192, 8192) << 60 << true;
+    }
+    void vaReferenceFrameBudgetUsesEncoderCaps() {
+        QFETCH(QSize, pixels);
+        QFETCH(int, fps);
+        QFETCH(bool, aboveUhd30);
+        GstCaps* caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "NV12",
+                                            "width", G_TYPE_INT, pixels.width(), "height", G_TYPE_INT, pixels.height(),
+                                            "framerate", GST_TYPE_FRACTION, fps, 1, nullptr);
+        const QScopeGuard cleanup([caps] { gst_caps_unref(caps); });
+        QCOMPARE(RecordingPipeline::aboveUhd30(caps), aboveUhd30);
+    }
     // #3519: when the GPU converter refuses the stream's format (not-negotiated), the pipeline
     // falls back to CPU videoconvert on the same encoder rather than failing or skipping it.
     void refusedGpuConverterFallsBackToCpuVideoconvert() {

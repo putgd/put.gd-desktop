@@ -540,6 +540,30 @@ QString RecordingPipeline::resolveGpuConverter(const QString& encoder) const {
     return hasGstElement(name) ? name : QString{};
 }
 
+bool RecordingPipeline::aboveUhd30(const GstCaps* caps) {
+    const GstStructure* format = gst_caps_get_structure(caps, 0);
+    int width, height, fps, divisor;
+    if (!gst_structure_get_int(format, "width", &width) || !gst_structure_get_int(format, "height", &height)
+        || !gst_structure_get_fraction(format, "framerate", &fps, &divisor)) return false;
+    constexpr double uhd30 = 3840.0 * 2160 * 30;
+    return double(width) * height * fps > uhd30 * divisor;
+}
+
+GstPadProbeReturn RecordingPipeline::configureVaReferences(GstPad*, GstPadProbeInfo* info, gpointer user) {
+    GstEvent* event = GST_PAD_PROBE_INFO_EVENT(info);
+    if (GST_EVENT_TYPE(event) != GST_EVENT_CAPS) return GST_PAD_PROBE_OK;
+    GstCaps* caps = nullptr;
+    gst_event_parse_caps(event, &caps);
+    // Mutter and portals may describe the target in logical pixels. Use the
+    // encoder's physical dimensions after cropping, before it opens VA-API.
+    // Above 4K30, searching several references can stall AMD VCN (#3519).
+    if (aboveUhd30(caps)) {
+        g_object_set(user, "ref-frames", guint{1}, nullptr);
+        debugLog(QStringLiteral("VA-API encoder: using one reference frame"));
+    }
+    return GST_PAD_PROBE_REMOVE;
+}
+
 bool RecordingPipeline::launch(const Options& options, const QString& encoder, const QString& audioEncoder, bool unthrottled, const QString& gpuConverter, QString& failure, QString* failedElement) {
     const QSize encoded = options.canvas.isValid() ? options.canvas : options.crop.isValid() ? options.crop.size() : options.rect.size();
     const int kbps = bitrateKbps(encoded, options.fps);
@@ -712,13 +736,16 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
     sourceLost_ = false;
     debugLog("pipeline: " + description);
     auto attach = [&](const char* element, Rebase& rebase) {
-        GstElement* queue = gst_bin_get_by_name(GST_BIN(pipeline), element);
-        if (!queue) return false;
-        GstPad* pad = gst_element_get_static_pad(queue, "sink");
+        GstElement* sink = gst_bin_get_by_name(GST_BIN(pipeline), element);
+        if (!sink) return false;
+        GstPad* pad = gst_element_get_static_pad(sink, "sink");
         auto* context = new ProbeContext{&timeline_, &rebase, &rebase == &audio_, &rebase == &audio_ ? nullptr : &repeatSkip_, &rebase == &audio_ ? nullptr : this};
         gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, &RecordingPipeline::probe, context, [](gpointer data) { delete static_cast<ProbeContext*>(data); });
+        if (&rebase == &video_ && options.pipewireNode && repeatSkip_.restamps
+            && g_object_class_find_property(G_OBJECT_GET_CLASS(sink), "ref-frames"))
+            gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, &RecordingPipeline::configureVaReferences, sink, nullptr);
         gst_object_unref(pad);
-        gst_object_unref(queue);
+        gst_object_unref(sink);
         return true;
     };
     if (!attach("venc", video_) || ((options.audio || options.microphone) && !audioEncoder.isEmpty() && !attach("aenc", audio_))) { failure = putgd::strings::record::recording_pipeline::probe_attach_failed(); gst_object_unref(pipeline); return false; }
