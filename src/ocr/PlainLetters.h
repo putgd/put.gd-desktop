@@ -10,5 +10,6 @@ namespace putgd::ocr {
 // on the page, twice for a sign and three times for a letter, at the same height on its line. The accent of a real "ü"
 // is ink that no "u" has. Neither the word nor the model's confidence decides: both fail on real names (#3783).
 // When `stopped` says so, the search ends and what was found by then stays. Returns how many characters changed.
-int restorePlainLetters(QList<Word>& words,const GreyView& image,const std::function<bool()>& stopped={});
+// `comparisons` receives how often two drawings were compared, for tests.
+int restorePlainLetters(QList<Word>& words,const GreyView& image,const std::function<bool()>& stopped={},int* comparisons=nullptr);
 }
