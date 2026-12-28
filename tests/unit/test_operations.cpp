@@ -8,6 +8,7 @@
 #include <utility>
 #include <QSignalSpy>
 #include <QRegularExpression>
+#include <QSqlError>
 #include <QSqlQuery>
 #include <optional>
 #include <QSqlDatabase>
@@ -496,28 +497,48 @@ private slots:
  // recorded. A Retry in that gap is answered operation_settling (try again in a moment), the operation reports
  // settling meanwhile, and the same Retry succeeds once the slot is free. A running operation stays operation_busy (#1578).
  void retryWhileTheOutcomeSettlesIsAnsweredSettlingThenSucceeds() {
-  QTemporaryDir d;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();provider->dispatcher=this;provider->deferUploads=true;registry.add("opaque",provider);
-  SettingsService settings(d.filePath("config.json"),[&](auto id,auto doc){return registry.validate(id,doc);});QVERIFY(settings.save(configuration(d.path()),{}));DeferredClipboardSource source;
+  QTemporaryDir d;QObject dispatcher;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();provider->dispatcher=&dispatcher;provider->deferUploads=true;registry.add("opaque",provider);
+  SettingsService settings(d.filePath("config.json"),[&](auto id,auto doc){return registry.validate(id,doc);});
+  auto document=configuration(d.path());auto preferences=document["preferences"].toObject();
+  // A list copy starts after the batch outcome is published. A per-file copy can start during the transfer.
+  preferences["uploadClipboardBehavior"]="list";document["preferences"]=preferences;QVERIFY(settings.save(document,{}));
+  DeferredClipboardSource source;
   source.payload.kind="files";for(int i=0;i<2;++i)source.payload.files.append(fixture(d.path(),QString("settle-%1.txt").arg(i),"synthetic batch"));
   OperationService operations(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(operations.ready());HistoryStore journal(operations.databasePath());
-  auto drain=qScopeGuard([&]{provider->deferUploads=false;for(auto complete:provider->completions)complete();provider->completions.clear();if(source.pending)source.acknowledge();});
-  QString id;operations.invoke("clipboard",[&](Error e,QJsonObject r){QVERIFY(!e);id=r["operationId"].toString();});
-  PUTGD_TRY_COMPARE(provider->completions.size(),1);provider->completions.takeFirst()();                         // the first file is uploaded
+  QString id;Error running,early,again;bool answered=false;
+  // A completion can already be queued when an assertion fails.
+  auto drain=qScopeGuard([&]{
+   provider->deferUploads=false;
+   (void)waitFor([&]{
+    while(!provider->completions.isEmpty())provider->completions.takeFirst()();
+    if(source.pending)source.acknowledge();
+    return operations.diagnostics()["activeOperations"].toInt()==0;
+   });
+  });
+  operations.invoke("clipboard",[&](Error e,QJsonObject r){QVERIFY(!e);id=r["operationId"].toString();});
+  PUTGD_TRY_COMPARE(provider->completions.size(),1);
+  // The first transfer is held by the provider, so a Retry here sees a running operation.
+  operations.retry(id,[&](Error e,QJsonObject){running=e;answered=true;});
+  QVERIFY(answered);QCOMPARE(running.code,QString("operation_busy"));QCOMPARE(provider->uploads.load(),1);
+  provider->completions.takeFirst()();
   PUTGD_TRY_COMPARE(provider->completions.size(),1);provider->failUpload=true;provider->completions.takeFirst()();  // the second fails
   // The outcome is stored and visible; the link copy still waits, so the operation holds its slot.
   PUTGD_TRY_COMPARE(journal.operation(id).stateName(),QString("partial"));PUTGD_TRY_VERIFY(source.pending);
   provider->failUpload=false;provider->deferUploads=false;
-  const auto inspect=[&]{QJsonObject op;bool done=false;operations.inspect(id,[&](Error,QJsonObject r){op=r;done=true;});return putgd::test::waitFor([&]{return done;})?op:QJsonObject{};};
-  QVERIFY(inspect()["settling"].toBool());
-  Error early;bool answered=false;operations.retry(id,[&](Error e,QJsonObject){early=e;answered=true;});
+  const auto inspect=[&]{
+   auto result=std::make_shared<std::optional<QJsonObject>>();
+   operations.inspect(id,[result](Error e,QJsonObject r){QVERIFY2(!e,qPrintable(e.code));result->emplace(std::move(r));});
+   (void)waitFor([&]{return result->has_value();});
+   return *result;
+  };
+  const auto settling=inspect();QVERIFY(settling);QVERIFY(settling->value("settling").toBool());
+  answered=false;operations.retry(id,[&](Error e,QJsonObject){early=e;answered=true;});
   PUTGD_TRY_VERIFY(answered);QCOMPARE(early.code,QString("operation_settling"));QCOMPARE(provider->uploads.load(),2);
-  source.acknowledge();PUTGD_TRY_COMPARE(operations.diagnostics()["activeOperations"].toInt(),0);QVERIFY(!inspect().contains("settling"));
-  Error again;answered=false;operations.retry(id,[&](Error e,QJsonObject){again=e;answered=true;});PUTGD_TRY_VERIFY(answered);QVERIFY2(!again,qPrintable(again.code));
+  source.acknowledge();PUTGD_TRY_COMPARE(operations.diagnostics()["activeOperations"].toInt(),0);
+  const auto settled=inspect();QVERIFY(settled);QVERIFY(!settled->contains("settling"));
+  answered=false;operations.retry(id,[&](Error e,QJsonObject){again=e;answered=true;});PUTGD_TRY_VERIFY(answered);QVERIFY2(!again,qPrintable(again.code));
   PUTGD_TRY_COMPARE(journal.operation(id).stateName(),QString("completed"));QCOMPARE(provider->uploads.load(),3);
   PUTGD_TRY_VERIFY([&]{if(source.pending)source.acknowledge();return operations.diagnostics()["activeOperations"].toInt()==0;}());
-  // A Retry of an operation that is genuinely running is still operation_busy.
-  provider->deferUploads=true;operations.invoke("clipboard",[&](Error e,QJsonObject r){QVERIFY(!e);id=r["operationId"].toString();});PUTGD_TRY_COMPARE(provider->completions.size(),1);
-  Error running;answered=false;operations.retry(id,[&](Error e,QJsonObject){running=e;answered=true;});PUTGD_TRY_VERIFY(answered);QCOMPARE(running.code,QString("operation_busy"));
  }
  // A Retry of a settling operation is answered by that operation's own state before anything else: not queue_full when
  // the slots are full, and never queued behind an artifact cleanup to run later without a second request (#1578).
@@ -552,8 +573,11 @@ private slots:
   QTemporaryDir d;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();provider->journalThenFail=true;registry.add("opaque",provider);
   SettingsService settings(d.filePath("config.json"),[&](auto id,auto value){return registry.validate(id,value);});QVERIFY(settings.save(configuration(d.path()),{}));
   QCOMPARE(settings.snapshot().failedArtifactDays,7);
-  Source source;source.payload=textPayload();OperationService ops(d.filePath("data"),settings,registry,source);
-  auto now=QDateTime::currentDateTimeUtc();ops.setClockForTesting([&]{return now;});ops.setCleanupScheduleForTesting({0,60*60*1000,60*1000,50});
+  Source source;source.payload=textPayload();
+  auto now=QDateTime::currentDateTimeUtc();
+  QSemaphore entered,release;QString visiting;
+  OperationService ops(d.filePath("data"),settings,registry,source);
+  ops.setClockForTesting([&]{return now;});ops.setCleanupScheduleForTesting({0,60*60*1000,60*1000,50});
   const auto last=[&]{return ops.diagnostics()["artifactCleanup"].toObject()["last"].toObject();};
   const auto passAt=[&](const QDateTime& at){return last()["finished"].toString()==at.toString(Qt::ISODateWithMs)&&!ops.diagnostics()["artifactCleanup"].toObject()["running"].toBool();};
   // A pass runs after journal recovery (a minute later by default), with nobody asking.
@@ -578,20 +602,37 @@ private slots:
   // A Retry during a pass stops it at the next operation and runs once it ends,
   // and a manual cleanup waits for it too instead of failing.
   ops.setCleanupScheduleForTesting({0,60*60*1000,60*60*1000,50});
-  QSemaphore entered,release;std::atomic_bool block{true};provider->beforeAbandon=[&]{if(block.exchange(false)){entered.release();release.acquire();}};
+  QStringList remaining;for(int i=0;i<ids.size();++i)if(QFile::exists(spools[i]))remaining<<ids[i];QCOMPARE(remaining.size(),3);
+  ops.setCleanupVisitForTesting([&](const QString& id){
+   if(!visiting.isEmpty())return;
+   visiting=id;
+   entered.release();
+   release.acquire();
+  });
   auto unblock=qScopeGuard([&]{release.release();});
-  now=now.addSecs(60);ops.cleanupExpired();QVERIFY(entered.tryAcquire(1,10000));
-  QStringList remaining;for(int i=0;i<ids.size();++i)if(QFile::exists(spools[i]))remaining<<ids[i];QCOMPARE(remaining.size(),3);std::sort(remaining.begin(),remaining.end());
-  const auto retried=remaining.last();Error retryError;bool retryAnswered=false,manualAnswered=false;QJsonObject manual;
+  now=now.addSecs(60);ops.cleanupExpired();QVERIFY(entered.tryAcquire(1,scaled(defaultWaitMs)));
+  // The cleanup worker tells us which operation it reached. Keep the Retry on another one.
+  QVERIFY(remaining.removeOne(visiting));
+  const auto retried=remaining.takeLast();Error retryError;bool retryAnswered=false,manualAnswered=false;QJsonObject manual;
   ops.retry(retried,[&](Error e,QJsonObject){retryError=e;retryAnswered=true;});
   ops.cleanup([&](Error e,QJsonObject r){QVERIFY(!e);manual=r;manualAnswered=true;});
-  putgd::test::settle(100);PUTGD_TRY_VERIFY(!retryAnswered);PUTGD_TRY_VERIFY(!manualAnswered);
+  QVERIFY(!retryAnswered);QVERIFY(!manualAnswered);
+  const auto waiting=ops.diagnostics();
+  QCOMPARE(waiting["activeOperations"].toInt(),0);
+  const auto cleanup=waiting["artifactCleanup"].toObject();
+  QVERIFY(cleanup["running"].toBool());QVERIFY(cleanup["automatic"].toBool());
   release.release();unblock.dismiss();
   PUTGD_TRY_VERIFY(retryAnswered);QVERIFY2(!retryError,qPrintable(retryError.message));PUTGD_TRY_VERIFY(manualAnswered);
-  // The pass ended after the operation it was on; the Retry kept its own artifact.
-  QCOMPARE(QFile::exists(spools[ids.indexOf(remaining.first())]),false);QVERIFY(QFile::exists(spools[ids.indexOf(retried)]));
-  QCOMPARE(manual["trigger"].toString(),QString("manual"));QVERIFY(!QFile::exists(preview));QVERIFY(QFile::exists(thumbnail));
-  PUTGD_TRY_VERIFY(ops.activeObservations().isEmpty());ops.shutdown();provider->beforeAbandon={};
+  // The automatic pass removed the operation it was visiting, the manual pass removed
+  // the other expired one, and the queued Retry kept its own artifact.
+  QVERIFY(!QFile::exists(spools[ids.indexOf(visiting)]));
+  QVERIFY(!QFile::exists(spools[ids.indexOf(remaining.first())]));
+  QVERIFY(QFile::exists(spools[ids.indexOf(retried)]));
+  QCOMPARE(manual["trigger"].toString(),QString("manual"));
+  QCOMPARE(manual["removedOperations"].toInt(),1);QCOMPARE(manual["abortedUploads"].toInt(),1);
+  QVERIFY(!QFile::exists(preview));QVERIFY(QFile::exists(thumbnail));
+  PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(),0);
+  QCOMPARE(provider->uploads.load(),5);
  }
  // One request with several files (a file manager selection, a folder uploaded file by file) follows the
  // user's setting (#2289): each_link copies every file's link on its own as that file finishes, one link
@@ -662,6 +703,40 @@ private slots:
   QVERIFY(page(false));auto restore=qScopeGuard([&]{page(true);});
   Error error;bool answered=false;ops.retryLocalSave(id,[&](Error e,QJsonObject){error=e;answered=true;});PUTGD_TRY_VERIFY(answered);QCOMPARE(error.code,QString("history_io"));
   PUTGD_COMPARE_STEADY(ops.diagnostics()["unsavedHistoryResults"].toInt(),0,200);
+ }
+ // Refusing only the automatic copy outcome leaves the completed upload record stale.
+ // The resident must report that write failure and refuse Retry (#1579).
+ void refusedCopyOutcomeWriteIsRemembered() {
+  QTemporaryDir d;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();registry.add("opaque",provider);
+  SettingsService settings(d.filePath("config.json"),[&](auto id,auto doc){return registry.validate(id,doc);});
+  QVERIFY(settings.save(configuration(d.path()),{}));DeferredClipboardSource source;
+  OperationService ops(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(ops.ready());
+  QSignalSpy notified(&ops,&OperationService::historyResultsUnsaved);HistoryStore journal(ops.databasePath());
+
+  // Install the fault before the upload. SQLite applies it only to the copy acknowledgement,
+  // even if the upload result and copy overlap or the rollback journal already exists.
+  const auto connection=QUuid::createUuid().toString();
+  {
+   const auto close=qScopeGuard([&]{QSqlDatabase::removeDatabase(connection);});
+   auto db=QSqlDatabase::addDatabase("QSQLITE",connection);
+   db.setDatabaseName(ops.databasePath());QVERIFY(db.open());
+   QSqlQuery query(db);
+   QVERIFY2(query.exec("CREATE TRIGGER refuse_copied_outcome BEFORE UPDATE OF data ON operations "
+                       "WHEN json_extract(NEW.data, '$.copyStatus') = 'copied' "
+                       "BEGIN SELECT RAISE(ABORT, 'synthetic copy outcome refusal'); END"),
+            qPrintable(query.lastError().text()));
+  }
+
+  QString id;ops.invoke("clipboard",[&](Error e,QJsonObject r){QVERIFY(!e);id=r["operationId"].toString();});
+  PUTGD_TRY_VERIFY(source.pending);PUTGD_TRY_COMPARE(journal.operation(id).stateName(),QString("completed"));
+  QCOMPARE(journal.operation(id).copyStatus,QString("pending"));
+  QCOMPARE(ops.diagnostics()["unsavedHistoryResults"].toInt(),0);
+  source.acknowledge();
+  PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(),0);
+  QCOMPARE(ops.diagnostics()["unsavedHistoryResults"].toInt(),1);QCOMPARE(notified.count(),1);
+  QCOMPARE(journal.operation(id).copyStatus,QString("pending"));
+  Error retried;bool answered=false;ops.retry(id,[&](Error e,QJsonObject){retried=e;answered=true;});
+  QVERIFY(answered);QCOMPARE(retried.code,QString("history_io"));QCOMPARE(provider->uploads.load(),1);
  }
  // A Retry local save whose outcome write is refused still reports the operation as it was, so the tray can name the
  // files that failed; the write failure is carried apart from it (#1579).
