@@ -2786,7 +2786,7 @@ Label labelKind(QStringList words,bool* isTranslated=nullptr) {
 //    password-shaped continuations onto the line(s) below within the same column (#3789).
 QList<QList<int>> labelledMatches(const QList<int>& line,const QList<int>& below,const QList<QString>& plain,const QList<RecognizedWord>& candidates,bool whole=true,const QList<QList<int>>& following={}) {
  QList<QList<int>> out;
- QHash<int,int> inlineValues;
+ QHash<int,QPair<int,int>> inlineValues;
  const int n=int(line.size());
  // A row of windows side by side (tiled, or a form beside a terminal) is read whole, for a label and its
  // value a column apart, and also window by window: its parts six characters or more apart, each with
@@ -2806,7 +2806,7 @@ QList<QList<int>> labelledMatches(const QList<int>& line,const QList<int>& below
  };
  const auto boxOf=[&](const QList<int>& ws){QRect r;for(const int w:ws)r=r.united(candidates.at(w).rect);return r;};
  const QList<QList<int>> nextRows=!following.isEmpty()?following:(!below.isEmpty()?QList<QList<int>>{below}:QList<QList<int>>{});
- const auto valueLike=[](const QString& value){const auto words=value.split(' ',Qt::SkipEmptyParts);return hasDigit(value)||strongValue(value)||std::any_of(words.cbegin(),words.cend(),[](const QString& word){return strongValue(word);});};
+ const auto valueLike=[](const QString& value){const auto words=value.split(' ',Qt::SkipEmptyParts);return hasDigit(value)||strongValue(words.join(QString()))||std::any_of(words.cbegin(),words.cend(),[](const QString& word){return strongValue(word);});};
  const auto rowText=[&](const QList<int>& ws){QStringList text;for(const int w:ws)text.append(plain.at(w));return text.join(' ');};
  const auto columnMatches=[&]{
  if(whole){
@@ -2830,11 +2830,12 @@ QList<QList<int>> labelledMatches(const QList<int>& line,const QList<int>& below
      if(left<head.left()-3*glyph||left>head.left()+4*glyph)continue;
      bool table=false;
      if(inlineValue!=inlineValues.cend()&&!valueLike(rowText(u))){
-      const int w=inlineValue.value();const auto& value=candidates.at(w).rect;
-      const double width=qMax(1.0,double(value.width())/qMax<qsizetype>(1,plain.at(w).size()));
+      const int w=inlineValue->first;const auto& first=candidates.at(w).rect;
+      const QRect value=first.united(candidates.at(inlineValue->second).rect);
+      const double width=qMax(1.0,double(first.width())/qMax<qsizetype>(1,plain.at(w).size()));
       for(const auto& v:under)if(v.first()!=u.first()){
-       const int x=candidates.at(v.first()).rect.left();
-       if(x>=value.left()-3*width&&x<=value.left()+4*width){table=true;break;}
+       const QRect next=boxOf(v);const int x=next.left(),right=next.right();
+       if((x>=value.left()-3*width&&x<=value.left()+4*width)||(right>=value.right()-4*width&&right<=value.right()+3*width)){table=true;break;}
       }
      }
      if(!table)beneath=u;
@@ -2867,7 +2868,7 @@ QList<QList<int>> labelledMatches(const QList<int>& line,const QList<int>& below
  const auto rememberInline=[&](int labelFirst,int labelLast,int valueFirst,int valueLast,bool quoted=false,bool leadingColon=false){
   static const QRegularExpression padded(QStringLiteral("^[A-Za-z0-9+/_-]{8,}={1,2}$"));
   if(!quoted)for(int w=valueFirst;w<=valueLast;++w){auto t=text(w);if(leadingColon&&w==valueFirst)t.remove(0,1);if(!plainWord(t)&&!(hasDigit(t)&&padded.match(t).hasMatch()))return;}
-  for(int w=labelFirst;w<=labelLast;++w)inlineValues.insert(line.at(w),line.at(valueFirst));
+  for(int w=labelFirst;w<=labelLast;++w)inlineValues.insert(line.at(w),{line.at(valueFirst),line.at(valueLast)});
  };
  // #3789: when an inline labelled password/secret ends its column chunk with a hyphen ("Mot de passe :
  // Lumiere-" / "Lyon2026!"), follow the hyphen-wrapped continuation onto the aligned line(s) below.

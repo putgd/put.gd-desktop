@@ -1633,15 +1633,15 @@ private slots:
   const auto placed=[](const QList<QPair<QString,int>>& row,int line){QList<RecognizedWord> out;for(const auto& [text,x]:row)out.append({text,QRect(x,line*40,int(text.size())*8,20),90,line});return out;};
   const QStringList keys{"key"},all{"email","phone","ip","card","key"};
   for(const auto& categories:{keys,all}){
-   for(const auto& label:QStringList{"Router address","Printer name"}){
+   for(const auto& label:QStringList{"Router address","Printer name","DNS server","MAC address","Router IP address","Local Network Name"}){
     const auto parts=label.split(' ');
-    const auto table=placed({{"Wi-Fi",24},{"password",72},{password,280}},0)
-     +placed({{parts.first(),24},{parts.last(),24+int(parts.first().size()+1)*8},{"198.51.100.143",280}},1);
+    auto table=placed({{"Wi-Fi",24},{"password",72},{password,280}},0);int x=24;
+    for(const auto& word:parts){table+=placed({{word,x}},1);x+=int(word.size()+1)*8;}
+    table+=placed({{"198.51.100.143",280}},1);
     const auto matches=quickRedact::find(table,categories);
     QCOMPARE(found(table,categories),(categories==keys?QStringList{"key: "+password}:QStringList{"key: "+password,"ip: 198.51.100.143"}));
     for(const auto& match:matches)for(const auto& box:quickRedact::markBoxes(table,match,QRect(0,0,600,120))){
-     QVERIFY(!box.mark.intersects(table.at(3).rect));
-     QVERIFY(!box.mark.intersects(table.at(4).rect));
+     for(int w=3;w<3+parts.size();++w)QVERIFY(!box.mark.intersects(table.at(w).rect));
     }
    }
    // The Wi-Fi label takes a plain next-row label on baseline, with either OCR colon form.
@@ -1659,6 +1659,14 @@ private slots:
     row+=placed({{"Router",24},{"address",80},{"198.51.100.143",280}},1);
     QStringList expected{"key: "+value};if(categories==all)expected.append("ip: 198.51.100.143");
     QCOMPARE(found(row,categories),expected);
+   }
+   // Right-aligned value cells share their right edge even when their widths differ greatly.
+   for(const auto& value:QStringList{password,"correct horse battery staple"}){
+    auto table=placed({{"Wi-Fi",24},{"password",72}},0);int x=600-int(value.size())*8;
+    for(const auto& word:value.split(' ')){table+=placed({{word,x}},0);x+=int(word.size()+1)*8;}
+    table+=placed({{"Router",24},{"address",80},{"198.51.100.143",488}},1);
+    QStringList expected{"key: "+value};if(categories==all)expected.append("ip: 198.51.100.143");
+    QCOMPARE(found(table,categories),expected);
    }
    // An independent secret in the next row remains covered.
    const auto secrets=placed({{"Wi-Fi",24},{"password",72},{password,280}},0)
