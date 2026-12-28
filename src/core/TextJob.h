@@ -52,6 +52,10 @@ public:
  // as 8-bit grey and as 8-bit RGB. On failure the result is empty and error
  // holds one code of textjob::parentErrorCodes(), a child code or `cancelled`.
  TextResult recognize(QImage image,const Options&,Error&,Cancel={}) const;
+ // A bounded second Tesseract read for Quick redact. Returns the candidate
+ // words and the source-pixel regions where a spelling line was removed.
+ struct SpellingRead {QList<TextWord> candidates;QList<QRect> lines;};
+ SpellingRead readWithoutSpellingLines(QImage,const Options&,Cancel={}) const;
 private:
  QString helperPath_;
  int timeoutMs_;

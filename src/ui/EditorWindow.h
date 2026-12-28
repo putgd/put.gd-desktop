@@ -38,9 +38,10 @@ class EditorTextRecognition final:public QObject {
 public:
  // How a job runs: TextJob in production, a fake in tests.
  using Runner=std::function<TextResult(QImage image,const textjob::Options&,Error&,TextJob::Cancel)>;
+ using SpellingRunner=std::function<TextJob::SpellingRead(QImage,const textjob::Options&,TextJob::Cancel,int timeoutMs)>;
  explicit EditorTextRecognition(editor::EditDocument&,QObject* parent=nullptr);
  ~EditorTextRecognition() override;
- void setRunner(Runner);
+ void setRunner(Runner,SpellingRunner={});
  void setLanguages(QStringList languages) {languages_=std::move(languages);}
  // Recognition engine selection (#2364): "tesseract" or "paddle" (default) + optional modelDirectory.
  void setEngine(QString engine,QString modelDirectory={}) {engine_=engine.isEmpty()?QStringLiteral("paddle"):std::move(engine);modelDirectory_=std::move(modelDirectory);}
@@ -61,6 +62,7 @@ public:
  const editor::TextLayer& layer() const {return layer_;}
  // Every recognized word, unfiltered, with what touches a Redact mark dropped (Quick redact).
  const QList<editor::RecognizedWord>& candidates() const {return candidates_;}
+ const QList<editor::RecognizedWord>& spellingEmails() const {return spellingEmails_;}
  // #1941, #3777: all non-binary decoded codes from the current recognition result, read before codes
  // under a Redact mark are dropped from the Copy text layer: such a code can still decode through its
  // error correction. Kept in memory for Quick redact only; never saved, logged or sent to inspect().
@@ -101,15 +103,18 @@ signals:
  void changed();
 private:
  void run();
- void finished(quint64 revision,Error,std::shared_ptr<TextResult>,const QStringList& kinds);
+ void finished(quint64 revision,Error,std::shared_ptr<TextResult>,const QStringList& kinds,QList<editor::RecognizedWord> candidates,
+               QList<editor::RecognizedWord> spellingEmails);
  void fail(const Error&);
  editor::EditDocument& doc_;
  Runner runner_;
+ SpellingRunner spellingRunner_;
  QStringList languages_;
  QString engine_=QStringLiteral("paddle"),modelDirectory_,localeOverride_;
  bool allCores_=false;
  editor::TextLayer layer_;
  QList<editor::RecognizedWord> candidates_;
+ QList<editor::RecognizedWord> spellingEmails_;
  QList<DecodedCode> decodedCodes_;
  QString text_;QList<int> lineTops_;QList<TextResult::Sides> lineSides_;  // text_: the result's own text, empty when the words left no longer make it up
  bool truncated_=false,active_=false,restart_=false;QStringList languagesSkipped_;

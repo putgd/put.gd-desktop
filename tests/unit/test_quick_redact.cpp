@@ -2316,6 +2316,71 @@ private slots:
    {".muir@larchwood.it",QRect(62,100,107,14),90,0}};
   QCOMPARE(found(dot,{"email"}),QStringList{"email: thomas .muir@larchwood.it"});
  }
+ void aCleanEmailConfirmsOnlyTheUnderlinedToken_data() {
+  QTest::addColumn<QString>("raw");
+  QTest::addColumn<QString>("clean");
+  QTest::addColumn<QRect>("line");
+  QTest::addColumn<bool>("confirmed");
+  const QRect underline(20,28,180,4);
+  QTest::newRow("net garbled")<<"lena@ravenmarkexamplevet"<<"lena@ravenmark.example.net"<<underline<<true;
+  QTest::newRow("org garbled")<<"ivo@papermoonexampleorq"<<"ivo@papermoon.example.org"<<underline<<true;
+  QTest::newRow("fr lost its dot")<<"mei@amberpostfr"<<"mei@amberpost.fr"<<underline<<true;
+  QTest::newRow("wrapped address")<<"(mei@amberpostfr)"<<"(mei@amberpost.fr)"<<underline<<true;
+  QTest::newRow("trailing comma")<<"mei@amberpostfr,"<<"mei@amberpost.fr,"<<underline<<true;
+  QTest::newRow("line spans adjacent misspelled words")<<"mei@amberpostfr"<<"mei@amberpost.fr"<<underline.adjusted(-4,0,80,0)<<true;
+  QTest::newRow("spelling line on a different row")<<"mei@amberpostfr"<<"mei@amberpost.fr"<<underline.translated(0,20)<<false;
+  QTest::newRow("spelling line only below the host")<<"mei@amberpostfr"<<"mei@amberpost.fr"<<QRect(90,28,110,4)<<false;
+  QTest::newRow("login at the bare host")<<"mei@amberpost"<<"mei@amberpost.fr"<<underline<<false;
+  QTest::newRow("mention")<<"@milo.falcon"<<"mia@milo.falcon.org"<<underline<<false;
+  QTest::newRow("host whose suffix looks like a node")<<"mei@amberpost-nas"<<"mei@amberpost.net"<<underline<<false;
+ }
+ void aCleanEmailConfirmsOnlyTheUnderlinedToken() {
+  QFETCH(QString,raw);QFETCH(QString,clean);QFETCH(QRect,line);QFETCH(bool,confirmed);
+  const QRect word(20,16,180,14);
+  QList<RecognizedWord> reading{{raw,word,90,0}};
+  quickRedact::confirmUnderlinedEmails(reading,{{clean,word,90,0}},{line});
+  QCOMPARE(reading.first().text,raw);
+  QCOMPARE(reading.first().underlinedEmail,confirmed);
+  if(confirmed)QCOMPARE(found(reading,{"email"}),QStringList{"email: "+raw});
+  QCOMPARE(found(reading,{"phone","key"}),found(QList<RecognizedWord>{{raw,word,90,0}},{"phone","key"}));
+ }
+ void aCleanEmailCanHaveASmallerRawBox() {
+  QList<RecognizedWord> reading{{"mei@amberpostfr",QRect(22,14,90,19),90,0}};
+  const QRect clean(20,14,98,13),paddedLine(17,26,104,4);
+  QVERIFY(found(reading,{"email"}).isEmpty());
+  quickRedact::confirmUnderlinedEmails(reading,{{"mei@amberpost.fr",clean,90,0}},{paddedLine});
+  QCOMPARE(found(reading,{"email"}),QStringList{"email: mei@amberpostfr"});
+ }
+ void wholeCleanAddressesCanConfirmAnUnderlinedColumn() {
+  QList<RecognizedWord> raw;
+  const QList<RecognizedWord> cleaned{
+   {"mei@amberpost.fr",QRect(20,10,110,14),95,0},
+   {"ada@amberpost.fr",QRect(20,40,110,14),95,1},
+   {"ivo@amberpost.fr",QRect(21,70,108,14),95,2}
+  };
+  const QList<QRect> lines{{18,22,114,4},{18,52,114,4},{19,82,112,4}};
+  QCOMPARE(quickRedact::confirmUnderlinedEmails(raw,cleaned,lines).size(),3);
+  QVERIFY(quickRedact::confirmUnderlinedEmails(raw,cleaned,lines.first(2)).isEmpty());
+  auto edited=cleaned;
+  edited.last().text=QStringLiteral("mei@amberpost.fr");
+  QVERIFY(quickRedact::confirmUnderlinedEmails(raw,edited,lines).isEmpty());
+  edited.last().text=QStringLiteral("ivo@amberpost");
+  QVERIFY(quickRedact::confirmUnderlinedEmails(raw,edited,lines).isEmpty());
+  edited.last()=cleaned.last();edited.last().rect.translate(40,0);
+  auto shifted=lines;shifted.last().translate(40,0);
+  QVERIFY(quickRedact::confirmUnderlinedEmails(raw,edited,shifted).isEmpty());
+  edited=cleaned;auto duplicate=edited.first();duplicate.rect.adjust(-2,0,2,0);duplicate.second=true;edited.append(duplicate);
+  QCOMPARE(quickRedact::confirmUnderlinedEmails(raw,edited,lines).size(),3);
+  duplicate.second=false;edited.last()=duplicate;
+  QCOMPARE(quickRedact::confirmUnderlinedEmails(raw,edited,lines).size(),3);
+  edited=cleaned;edited.last().rect.translate(0,-30);
+  QVERIFY(quickRedact::confirmUnderlinedEmails(raw,edited,lines).isEmpty());
+ }
+ void aColumnEmailMarkStaysInsideTheImage() {
+  const QRect bounds(10,12,120,40);
+  QCOMPARE(quickRedact::columnEmailMark({"mei@amberpost.fr",QRect(10,13,90,12)},bounds),QRect(10,12,91,16));
+  QVERIFY(quickRedact::columnEmailMark({"mei@amberpost.fr",QRect(30,20,0,12)},bounds).isEmpty());
+ }
  // #3002: a short word after a host, with the sentence going on, is no country's ending that lost its dot.
  void aHostBeforeAShortWord() {
   for(const auto* line:{"ask mei@thinkpad to restart it","eslint@canary is broken","ASK MEI@THINKPAD TO RESTART IT","run react@next in the shop","is kai@nas on or off","run vite@latest test again","RUN VITE@LATEST TEST AGAIN","mei@laptop at @milo","mei@laptop at 14:00"})

@@ -46,6 +46,7 @@
 #include <QActionGroup>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QRegion>
 #include <QSaveFile>
 #include <QThread>
 #include <memory>
@@ -1581,6 +1582,7 @@ void EditorWindow::quickRedact(const QStringList& categories,TextDone done,QStri
   // Matching runs off the UI thread: a pattern can be slow. The document may change meanwhile.
   const auto revision=g->text_->revision();
   const auto candidates=g->text_->candidates();
+  const auto spellingEmails=categories.contains("email")?g->text_->spellingEmails():QList<editor::RecognizedWord>{};
   // #1941, #3777: the codes recognition decoded on the same page; one whose content matches a chosen
   // category is covered with a solid Redact mark over the whole symbol. Its content is read only on the
   // worker thread to decide, never kept in applyFound, the document, or logs.
@@ -1588,12 +1590,12 @@ void EditorWindow::quickRedact(const QStringList& categories,TextDone done,QStri
   QStringList codeTexts;QList<QPolygon> codeQuads;
   codeTexts.reserve(decoded.size());codeQuads.reserve(decoded.size());
   for(const auto& code:decoded){codeTexts.append(code.text);codeQuads.append(code.quad);}
-  const std::function<void(editor::quickRedact::Result)> applyFound=[g=QPointer<EditorWindow>(g),candidates,codeQuads,categories,revision,done,dragWait](editor::quickRedact::Result found){
+  const std::function<void(editor::quickRedact::Result)> applyFound=[g=QPointer<EditorWindow>(g),candidates,spellingEmails,codeQuads,categories,first,revision,done,dragWait](editor::quickRedact::Result found){
    if(!g)return;
    // The marks join the document as one undo step of their own, so they wait for a drag in progress to end.
    // The revision is checked then, not now: a drag can add a Redact mark, and an edit that was undone is still a new revision.
    auto apply=std::make_shared<std::function<void()>>();
-   *apply=[g,candidates,codeQuads,categories,revision,done,dragWait,found,self=std::weak_ptr<std::function<void()>>(apply)]{
+   *apply=[g,candidates,spellingEmails,codeQuads,categories,first,revision,done,dragWait,found,self=std::weak_ptr<std::function<void()>>(apply)]{
     if(!g)return;
     // A drag that outlasts the wait ends it: the agent supervisor has answered editor_timeout by then, and marks added later
     // would be ones nobody asked for.
@@ -1607,16 +1609,73 @@ void EditorWindow::quickRedact(const QStringList& categories,TextDone done,QStri
     QJsonObject counts;for(const auto& category:categories)counts[category]=0;QJsonArray created;
     g->doc_.beginGesture();
     QList<QList<QRect>> placedByMatch;
-    for(const auto& match:found.matches){
-     bool any=false;placedByMatch.append(QList<QRect>{});
-     // Each padded mark comes with the recognized words' own box it was built from: that, never the padded mark, is what a
-    // deleted suggestion is remembered by (padding makes two neighbouring one-character words look like one suggestion).
-    for(const auto& [rect,words]:markedWords(candidates,match,g->doc_.imageRect(),g->doc_.base())){
-      if(g->doc_.dismissed(words,match.category))continue;
-      editor::Shape shape;shape.kind=editor::Shape::Kind::Redact;shape.rect=rect;shape.suggested=match.category;shape.suggestedAt=words;created.append(double(g->doc_.add(shape)));any=true;placedByMatch.last().append(rect);
+    QRegion covered;
+    // When some categories auto-cover, each warning category is independent.
+    const bool warnEmail=!first.contains("email")&&std::any_of(categories.cbegin(),categories.cend(),
+     [&](const QString& category){return first.contains(category);});
+    const auto place=[&](const QRect& rect,const QRect& words,const QString& category){
+     if(g->doc_.dismissed(words,category))return false;
+     editor::Shape shape;shape.kind=editor::Shape::Kind::Redact;shape.rect=rect;shape.suggested=category;shape.suggestedAt=words;
+     created.append(double(g->doc_.add(shape)));
+     if(!spellingEmails.isEmpty()&&(!warnEmail||first.contains(category)||category==QLatin1String("email")))covered|=rect;
+     return true;
+    };
+    auto reportedWords=candidates;
+    QList<editor::quickRedact::Match> reportedMatches;
+    auto ordered=found.matches;
+    auto pendingEmails=spellingEmails;
+    QList<QRect> recoveredMarks;
+    const auto bounds=g->doc_.imageRect();
+    const auto priority=[&](const QString& category){
+     static const QStringList kinds{"key","email","card","ip","phone","name","list"};
+     return (first.contains(category)?0:kinds.size())+kinds.indexOf(category);
+    };
+    if(!pendingEmails.isEmpty())std::stable_sort(ordered.begin(),ordered.end(),[&](const auto& a,const auto& b){
+     return priority(a.category)<priority(b.category);
+    });
+    const auto placeRecovered=[&]{
+     for(const auto& word:std::as_const(pendingEmails)){
+      const auto rect=editor::quickRedact::columnEmailMark(word,bounds);
+      if(rect.isEmpty()||QRegion(word.rect).subtracted(covered).isEmpty()||!place(rect,word.rect,"email"))continue;
+      reportedMatches.append(editor::quickRedact::Match{"email",{int(reportedWords.size())},"email"});
+      reportedWords.append(word);placedByMatch.append(QList<QRect>{rect});recoveredMarks.append(rect);
+      counts["email"]=counts["email"].toInt()+1;
+     }
+     pendingEmails.clear();
+    };
+    for(const auto& match:std::as_const(ordered)){
+     const bool afterEmail=!spellingEmails.isEmpty()&&priority(match.category)>priority(QStringLiteral("email"));
+     if(afterEmail&&!pendingEmails.isEmpty())placeRecovered();
+     const auto boxes=markedWords(candidates,match,bounds,g->doc_.base());
+     // Match the auto-cover and category order even when a lower priority
+     // match used raw words that the clean read covered as an email.
+     if(afterEmail&&!warnEmail&&!recoveredMarks.isEmpty()&&std::all_of(boxes.cbegin(),boxes.cend(),[&](const auto& box){
+      return std::any_of(recoveredMarks.cbegin(),recoveredMarks.cend(),[&](const QRect& email){
+       return box.second.left()>=email.left()&&box.second.right()<=email.right()&&
+              std::abs(box.second.center().y()-email.center().y())<=box.second.height()/2;
+      });
+     }))continue;
+     bool any=false;reportedMatches.append(match);placedByMatch.append(QList<QRect>{});
+     for(const auto& [rect,words]:boxes){
+      QRect area=rect;QList<QRect> extended;
+      if(match.category==QLatin1String("email"))pendingEmails.removeIf([&](const editor::RecognizedWord& word){
+       const auto shared=words.intersected(word.rect);
+       if(shared.isEmpty()||shared.width()*2<std::min(words.width(),word.rect.width())||
+          std::abs(word.rect.center().y()-words.center().y())>words.height()/2)return false;
+       if(!g->doc_.dismissed(word.rect,match.category)){
+        const auto recovery=editor::quickRedact::columnEmailMark(word,bounds);
+        area|=recovery;extended.append(recovery);
+       }
+       return true;
+      });
+      if(place(area,words,match.category)){
+       any=true;placedByMatch.last().append(area);
+       recoveredMarks+=extended;
+      }
      }
      if(any)counts[match.category]=counts[match.category].toInt()+1;
     }
+    if(!pendingEmails.isEmpty())placeRecovered();
     // #1941, #3777: a matched code gets one solid mark over the whole symbol, finder patterns and all,
     // and a fifth of its size around it (at least 4 px), so what is shared cannot be scanned: a code
     // decodes through damage to part of it. Only its kind is reported, never its content.
@@ -1634,7 +1693,7 @@ void EditorWindow::quickRedact(const QStringList& categories,TextDone done,QStri
     }
     g->doc_.commitGesture();
     // #2134: what this run matched and covered, kept for a false-alarm report.
-    {QuickRedactRun run;run.candidates=candidates;run.matches=found.matches;run.categories=categories;run.recognition=g->text_->details();run.valid=true;
+    {QuickRedactRun run;run.candidates=std::move(reportedWords);run.matches=std::move(reportedMatches);run.categories=categories;run.recognition=g->text_->details();run.valid=true;
      run.marks=std::move(placedByMatch);
      run.codes=std::move(appliedCodes);
      g->lastQuickRedact_=std::move(run);}

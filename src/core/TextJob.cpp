@@ -90,8 +90,8 @@ TextResult TextJob::recognize(QImage image,const Options& options,Error& error,C
  Descriptor input{memfd("putgd-text-input",true)},output{memfd("putgd-text-output",false)};
  if(input.fd<0||output.fd<0||!writeAt(input.fd,textjob::encodeInputHeader(header).constData(),textjob::inputHeaderBytes,0)){error=textjob::failure("text_job_failed");return {};}
  const QString effectiveEngine=!options.engine.isEmpty()?options.engine:engine_;
- // #3220: PaddleOCR reads letters better without a red spelling line through them. Tesseract doesn't: in small type the
- // line holds a word together, and without it the word is read in pieces ("dovecote@hol lowoak .de").
+ // #3220: the normal Tesseract read keeps its spelling lines. Quick redact
+ // can use a separate read to confirm an address without replacing this result.
  const bool spellingLinesOut=effectiveEngine.isEmpty()||effectiveEngine==QLatin1String("paddle");
  // In strips of 256 rows, so the parent never holds a second full copy: each
  // strip is flattened onto white, then written as packed grey rows and packed
@@ -249,5 +249,45 @@ TextResult TextJob::recognize(QImage image,const Options& options,Error& error,C
  decoded.spawnMs=spawnMs;decoded.totalMs=clock.elapsed();
  return decoded;
 #endif
+}
+TextJob::SpellingRead TextJob::readWithoutSpellingLines(QImage image,const Options& options,Cancel cancelled) const {
+ QElapsedTimer clock;clock.start();
+ const auto stopped=[&]{return (cancelled&&cancelled->load())||clock.hasExpired(timeoutMs_);};
+ const QString& engine=options.engine.isEmpty()?engine_:options.engine;
+ if(engine!=QLatin1String("tesseract")||
+    image.width()>textjob::maximumEdge||
+    !textjob::admitted(image.width(),image.height(),image.width(),3*image.width()))return {};
+ SpellingLines lines(image.height());
+ constexpr int strip=256;
+ for(int y=0;y<image.height();y+=strip){
+  if(stopped())return {};
+  const QRect source(0,y,image.width(),std::min(strip,image.height()-y));
+  QImage flat(source.size(),QImage::Format_RGB32);if(flat.isNull())return {};
+  flat.fill(Qt::white);
+  {QPainter painter(&flat);painter.drawImage(flat.rect(),image,source);}
+  lines.add(flat);
+ }
+ const auto patches=lines.clean(stopped);
+ if(patches.isEmpty()||stopped())return {};
+ SpellingRead read;
+ {
+  image=std::move(image).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+  image.setDevicePixelRatio(1);
+  QPainter painter(&image);
+  if(!painter.isActive())return {};
+  painter.setCompositionMode(QPainter::CompositionMode_Source);
+  for(const auto& [at,pixels]:patches){
+   const QRect area(at,pixels.size());painter.drawImage(area,pixels);
+   read.lines.append(area);
+  }
+ }
+ const auto remaining=timeoutMs_-clock.elapsed();
+ if(remaining<100||stopped())return {};
+ auto retry=*this;retry.timeoutMs_=int(remaining);
+ auto request=options;request.words=false;request.candidates=true;request.detectScript=false;
+ Error error;auto result=retry.recognize(std::move(image),request,error,cancelled);
+ if(error||result.truncated)return {};
+ read.candidates=std::move(result.candidates);
+ return read;
 }
 }

@@ -67,9 +67,9 @@ private slots:
  }
  // Runs Quick redact on the terminal page in `window` and returns its answer.
  // #1618: name and list get the account, the saved list and the agent's terms and patterns.
- static QJsonObject run(EditorWindow& window,const QStringList& categories,QStringList terms={},QStringList patterns={}) {
+ static QJsonObject run(EditorWindow& window,const QStringList& categories,QStringList terms={},QStringList patterns={},QStringList first={}) {
   Error error;QJsonObject result;bool answered=false;
-  window.quickRedact(categories,[&](Error e,QJsonObject r){error=e;result=r;answered=true;},terms,patterns);
+  window.quickRedact(categories,[&](Error e,QJsonObject r){error=e;result=r;answered=true;},terms,patterns,first);
   // A failed wait or a refusal fails the test and answers with nothing.
   if(!QTest::qVerify(putgd::test::waitFor([&]{return answered;}),"answered","Quick redact did not answer",__FILE__,__LINE__))return {};
   if(!QTest::qVerify(!error,"!error",qPrintable(error.code+": "+error.message),__FILE__,__LINE__))return {};
@@ -78,6 +78,39 @@ private slots:
  static void useTerminal(EditorWindow& window) {
   const auto login=ui::currentAccount().login;
   window.text().setRunner([login](const QImage&,const textjob::Options&,Error&,TextJob::Cancel){auto result=found();result.candidates=terminal(login.isEmpty()?QStringLiteral("someone"):login);return result;});
+ }
+ void anUnderlinedEmailKeepsItsAutoCoverCategoryAndUndoStep() {
+  editor::EditDocument doc(capture());QVERIFY(doc.setCrop(QRect(25,15,300,130)));
+  EditorWindow window(doc);window.text().setEngine(QStringLiteral("tesseract"));
+  window.text().setRunner(
+   [](QImage,const textjob::Options&,Error&,TextJob::Cancel){
+    TextResult raw;
+    raw.candidates={{"mei",QRect(20,10,90,14),95},{"ada@amberpost.fr",QRect(20,40,90,14),95},{"ivo",QRect(20,70,90,14),95}};
+    return raw;
+   },
+   [](QImage,const textjob::Options&,TextJob::Cancel,int){
+    TextJob::SpellingRead clean;
+    clean.candidates={{"mei@amberpost.fr",QRect(20,10,110,14),95},{"ada@amberpost.fr",QRect(20,40,110,14),95},
+                      {"ivo@amberpost.fr",QRect(20,70,110,14),95}};
+    clean.lines={{18,22,114,4},{18,52,114,4},{18,82,114,4}};
+    return clean;
+   });
+  const auto result=run(window,{"email","list"},{"mei"},{},{"email"});
+  QCOMPARE(result["counts"].toObject()["email"].toInt(),3);
+  QCOMPARE(result["counts"].toObject()["list"].toInt(),0);
+  QCOMPARE(doc.shapes().size(),3);
+  for(const auto& mark:doc.shapes()){
+   QCOMPARE(mark.suggested,QStringLiteral("email"));
+   QVERIFY(mark.rect.right()>=154);
+   QVERIFY(doc.crop().contains(mark.suggestedAt));
+  }
+  QVERIFY(doc.undo());QVERIFY(doc.shapes().isEmpty());
+  const auto warnings=run(window,{"key","email","list"},{"mei"},{},{"key"});
+  QCOMPARE(warnings["counts"].toObject()["email"].toInt(),3);
+  QCOMPARE(warnings["counts"].toObject()["list"].toInt(),1);
+  QVERIFY(doc.undo());QVERIFY(doc.shapes().isEmpty());
+  QCOMPARE(run(window,{"list"},{"mei"})["counts"].toObject()["list"].toInt(),1);
+  QCOMPARE(doc.shapes().size(),1);
  }
  // Each mark Quick redact adds names the category that suggested it, never the
  // text; moving or resizing, and an agent's update, keep it; a mark drawn by
