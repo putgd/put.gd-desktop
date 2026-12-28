@@ -2469,6 +2469,13 @@ other tool active it does not. The user's side is in the
     `post.example`) stays as read, a host right before a domain name with only such a narrow space
     between them is joined, and pieces left of the `@` are not joined unless their boxes overlap or an
     underscore, a hyphen, a dot that starts the second piece or a tag's `+` stands at the split.
+  - An address and its full stop can end a sentence (`Write to corin@example.org.` `Reply by Friday`,
+    #4087). The next word, on the same line or the next, stays readable once the address has a known ending
+    (the ASCII IANA list and reserved or private ones such as `example` and `local`). It stays covered when
+    it could be more of the address: an ending (`jane@mail.example.` `com`, `alice@example.co.` `uk`), a
+    word with a dot in it, or an ending cut in pieces at most 0.28 line heights apart (`or` `g`, only the
+    first piece is covered). Limits: a first word that is an ending too is still covered (`It works`, `No
+    thanks`, `My cat`), and so is the word after an address without a known ending (`mei@laptop.` `Then`).
   - A cut at the `+` of a tag joins (`milo` `+lists@…`, `corin+` `shop@…`, `tomas` `+` `news@…`, #2921): at
     most 0.3 line heights before the `+` and 0.15 after it, where the name must be in small letters, so
     `Disney+ help@…` stays two words. An opening mark may stand before the name (`<elena` `+lists@…>`).
