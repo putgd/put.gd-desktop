@@ -170,6 +170,8 @@ Error checkTransition(RecordingState state, const QString& command) {
         {"audio", {S::Ready}}};
     if (!allowed.contains(command)) return {"unknown_method", putgd::strings::core::recording_model::unknown_recording_command(), {}};
     const auto name = stateName(state);
+    if (command=="askDiscard" && !allowed[command].contains(state))
+        return {"recording_state", putgd::strings::core::recording_model::discard_unavailable(), {{"state",name}}};
     if (!allowed[command].contains(state)) return {"recording_state", command == QLatin1String("audio") ? putgd::strings::core::recording_model::audio_sources_can_only_be(name)
                                                                                                          : putgd::strings::core::recording_model::cannot_command_a_recording_that(command, name), {{"state", name}, {"command", command}}};
     return {};
@@ -230,6 +232,8 @@ Error checkHelperCommand(HelperPhase phase, const QString& command) {
         {"notice", prepared},
         {"click", prepared}};
     if (!accepted.contains(command)) return {"unknown_method", putgd::strings::core::recording_model::unknown_recording_helper_command(), {}};
+    if (command=="askDiscard" && !accepted[command].contains(phase))
+        return {"recording_state", putgd::strings::core::recording_model::discard_unavailable(), {{"phase",phaseName(phase)}}};
     if (!accepted[command].contains(phase)) return {"recording_state", putgd::strings::core::recording_model::the_recording_helper_cannot_command(command, phaseName(phase)), {{"phase", phaseName(phase)}, {"command", command}}};
     return {};
 }

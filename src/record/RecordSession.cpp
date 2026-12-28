@@ -232,14 +232,14 @@ void RecordSession::command(const QString& command, const QJsonObject& params, R
     if (command == "stop") { stop(std::move(reply)); return; }
     if (command == "cancel") { cancelLocal(); reply({}, {}); return; }
     if (command == "askDiscard") {
+        const auto token = params["activationToken"].toString();
         if (phase_ == HelperPhase::Recorded && review_) {
-            putgd::activateWindow(review_);
-            const auto result = review_->drive({{"action", "discard"}});
-            reply({result.code, result.message, {}}, {});
+            const auto error = review_->requestDiscard(token);
+            if (!error) raised_.watch();
+            reply(error, {});
         } else if (phase_ != HelperPhase::Recorded && bar_) {
             barHidden_ = false;
-            bar_->show();
-            bar_->raise();
+            putgd::activateWindow(bar_, token);
             bar_->askDiscard();
             reply({}, {});
         } else {

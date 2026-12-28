@@ -3790,7 +3790,7 @@ void OperationService::inspect(const QString& id,JsonReply reply) {
  // A Copy image operation is never journaled (#2178): it is answered from memory.
  if(QJsonObject record;inspectImageCopy(id,record)){reply({},record);return;}
  const auto path=databasePath();background([path,id](Error& e) {HistoryStore store(path);return store.operation(id,&e).publicJson();},[this,reply](Error e,QJsonObject data){reply(e,currentObservation(data));});}
-void OperationService::cancel(const QString& id,JsonReply reply,const QString& itemId) {
+void OperationService::cancel(const QString& id,JsonReply reply,const QString& itemId,const QString& activationToken) {
  if(!itemId.isEmpty()) {
   // One file of an active batch: waiting stops at once, a running transfer is
   // cancelled like an operation's, and the other files continue.
@@ -3807,9 +3807,9 @@ void OperationService::cancel(const QString& id,JsonReply reply,const QString& i
  if(QJsonObject record;inspectImageCopy(id,record)){reply({"operation_inactive",putgd::strings::resident::operation_service::copy_image_operation_has_already(),{{"state",record.value("state")}}},{});return;}
  if(text_&&text_->activeId()==id){text_->cancel(id,[](Error,QJsonObject){});reply({},{{"operationId",id},{"cancellationRequested",true},{"effect",putgd::strings::resident::operation_service::text_recognition_stops_nothing_is()}});return;}
  if(recording_&&recording_->activeId()==id){
-  recording_->command("askDiscard",{{"id",id}},[reply,id](Error error,QJsonObject result){
+  recording_->command("askDiscard",{{"id",id},{"activationToken",activationToken}},[reply,id](Error error,QJsonObject result){
    if(error){reply(error,{});return;}
-   if(result["confirmationRequired"].toBool()){reply({},{{"operationId",id},{"cancellationRequested",false},{"confirmationRequired",true}});return;}
+   if(result["confirmationRequired"].toBool()){reply({},{{"operationId",id},{"cancellationRequested",false},{"confirmationRequired",true},{"effect",putgd::strings::resident::operation_service::recording_discard_confirmation_opened()}});return;}
    reply({},{{"operationId",id},{"cancellationRequested",true},{"effect",putgd::strings::resident::operation_service::the_recording_its_working_clip()}});
   });
   return;

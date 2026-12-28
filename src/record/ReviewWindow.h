@@ -327,6 +327,7 @@ public:
     // {code, message, revision, proposal} names the last one the resident refused.
     struct DriveResult { QString code, message; QJsonObject state; };
     DriveResult drive(const QJsonObject& params);
+    Error requestDiscard(const QString& activationToken);
     QJsonObject inspect() const;
     // 1440×900 (#1613: the 1366×768 rule is lifted for this window), bounded by
     // the work area when the window first shows.

@@ -121,7 +121,6 @@ QString uploadTally(const QString& state,int count){
 QString filterValue(const QObject* window,const QString& key){const auto* edit=window->findChild<QLineEdit*>("historyFilter"+key);return edit?edit->text():QString();}
 // Whether a label still shows the text this window put there: identity of that note, not a reading of its words.
 bool statusShows(const QLabel* label,const QString& shown){const auto current=label->text();return current==shown;}
-bool privateRecording(const QJsonObject& op){return op["state"]=="recording"&&op["phase"]!="encoding";}
 QColor toneColor(const Fact& fact,const QColor& neutral){const auto& t=Theme::current();return fact.tone==HistoryModel::Tone::Danger?t.danger:fact.tone==HistoryModel::Tone::Success?t.success:neutral;}
 QString originalDestination(const QJsonObject& receipt,const QJsonArray& profiles);
 Qt::TextElideMode titleElision(const QString& name){return QFileInfo(name).suffix().isEmpty()?Qt::ElideRight:Qt::ElideMiddle;}
@@ -1299,7 +1298,11 @@ HistoryWindow::HistoryWindow(UiSession& session,QWidget* parent):RetainedWindow(
  activeBanner_=new QWidget(this);activeBanner_->setObjectName("historyActiveBanner");auto* activeLayout=new QGridLayout(activeBanner_);activeLayout->setContentsMargins(space(Space::xxl),space(Space::s),space(Space::l),space(Space::s));activeLayout->setSpacing(space(Space::m));activeLabel_=new Ui::ElidedLabel(this);activeLabel_->setTextFormat(Qt::PlainText);activeLabel_->setWordWrap(false);activeLabel_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);activeLabel_->setObjectName("historyActiveSummary");activeLayout->addWidget(activeLabel_,0,0);activeLayout->setColumnStretch(0,1);progress_=new QProgressBar(this);progress_->setAccessibleName(strings::history::window::active_upload_progress());progress_->setTextVisible(false);progress_->setFixedHeight(Ui::scaled(4));progress_->setMaximumWidth(180);activeLayout->addWidget(progress_,0,1);auto* moreActive=new QPushButton(this);moreActive->setObjectName("historyMoreActive");Ui::role(moreActive,"textAction");activeLayout->addWidget(moreActive,0,2);connect(moreActive,&QPushButton::clicked,this,[this]{clearFilters(true);findChild<QLineEdit*>("historyFilteruploadStatus")->setText("uploading");applyFilters();table_->scrollToTop();(filmMode_?static_cast<QListView*>(strip_):table_)->setFocus();});auto* activeCancel=new QPushButton(strings::history::window::cancel_upload(),this);activeCancel->setObjectName("cancelBannerOperation");activeCancel->setAccessibleName(strings::history::window::cancel_active_capture_upload());activeLayout->addWidget(activeCancel,0,3);auto* cancelAll=new QPushButton(this);cancelAll->setObjectName("cancelAllBannerOperations");activeLayout->addWidget(cancelAll,0,4);connect(cancelAll,&QPushButton::clicked,this,&HistoryWindow::prepareCancelAll);
  connect(activeCancel,&QPushButton::clicked,this,[this]{
   if(activeId_.isEmpty())return;
-  session_.request("operation.cancel",{{"id",activeId_}},this,[g=QPointer<HistoryWindow>(this)](Error e,QJsonObject result){
+  QJsonObject params{{"id",activeId_}};
+  const auto active=model_->activeOperations();
+  if(!active.isEmpty()&&HistoryModel::privateRecording(active.first().toObject()))
+   if(const auto token=Ui::clickActivationToken();!token.isEmpty())params["activationToken"]=token;
+  session_.request("operation.cancel",params,this,[g=QPointer<HistoryWindow>(this)](Error e,QJsonObject result){
    if(!g)return;
    g->notify(e,result["confirmationRequired"].toBool()?QString{}:strings::history::window::cancellation_requested());
    g->refresh();
@@ -1845,7 +1848,7 @@ void HistoryWindow::prepareCancelAll(){
  QStringList ids;
  for(const auto& value:model_->activeOperations()){
   const auto op=value.toObject();
-  if(privateRecording(op))continue;
+  if(HistoryModel::privateRecording(op))continue;
   const auto id=op["id"].toString();
   if(!id.isEmpty()&&!ids.contains(id))ids.append(id);
  }
@@ -1869,7 +1872,7 @@ void HistoryWindow::confirmCancelAll(){
 void HistoryWindow::cancelUploads(const QStringList& ids){
  // An upload that finished after the dialog opened answers operation_inactive: it is
  // not a failure, and History shows it finished. Only real cancellations are counted.
- auto remaining=std::make_shared<int>(ids.size());auto requested=std::make_shared<int>(0);auto failures=std::make_shared<QStringList>();auto recorded=std::make_shared<QString>();for(const auto& id:ids)session_.request("operation.cancel",{{"id",id}},this,[g=QPointer<HistoryWindow>(this),remaining,requested,failures,recorded](Error e,QJsonObject){if(!e)++*requested;else if(e.code!="operation_inactive"){failures->append(e.message);if(recorded->isEmpty())*recorded=e.details["errorLogId"].toString();}if(--*remaining||!g)return;if(!failures->isEmpty())g->showError(strings::history::window::cancel_some_failed(failures->join(" ")),recorded->isEmpty()?QJsonObject{}:QJsonObject{{"id",*recorded}});else Ui::feedback(g->status_,*requested==0?strings::history::window::those_uploads_had_already_finished():strings::history::window::cancel_requested(*requested));g->refresh();});
+ auto remaining=std::make_shared<int>(ids.size());auto requested=std::make_shared<int>(0);auto failures=std::make_shared<QStringList>();auto recorded=std::make_shared<QString>();for(const auto& id:ids)session_.request("operation.cancel",{{"id",id}},this,[g=QPointer<HistoryWindow>(this),remaining,requested,failures,recorded](Error e,QJsonObject result){if(!e&&!result["confirmationRequired"].toBool())++*requested;else if(e&&e.code!="operation_inactive"){failures->append(e.message);if(recorded->isEmpty())*recorded=e.details["errorLogId"].toString();}if(--*remaining||!g)return;if(!failures->isEmpty())g->showError(strings::history::window::cancel_some_failed(failures->join(" ")),recorded->isEmpty()?QJsonObject{}:QJsonObject{{"id",*recorded}});else Ui::feedback(g->status_,*requested==0?strings::history::window::those_uploads_had_already_finished():strings::history::window::cancel_requested(*requested));g->refresh();});
 }
 void HistoryWindow::updateSelectionBar(){if(!selectionBar_)return;
  const int rows=table_->selectionModel()->selectedRows().size();const bool several=rows>1;
@@ -2014,7 +2017,7 @@ void HistoryWindow::showRowActions(const QModelIndex& index,const QJsonObject& g
  const auto pageRecovery=HistoryModel::pageRecovery(group);const bool pageRow=HistoryModel::isPage(group);
  retry_->setText(!pageRecovery.isEmpty()?pageRecovery:HistoryModel::retryUpload(group)?HistoryModel::retryUploadLabel(group):HistoryModel::finishShareLink(group)?HistoryModel::finishShareLabel(group):strings::history::window::retry_local_save());retry_->setAccessibleName(retry_->text());
  // #2287: a Retry that sends other files of the same upload names them.
- {const auto scope=HistoryModel::pageRecoveryAction(group)==HistoryModel::RowAction::EditAlbum?editAlbumTip():pageRecovery.isEmpty()&&HistoryModel::retryUpload(group)?HistoryModel::retryScope(group):QString();retry_->setToolTip(scope);retry_->setAccessibleDescription(scope);}saveDiagnostics_->setVisible(diagnosticsAvailable(index.row()));retry_->setVisible(pageRow?!pageRecovery.isEmpty():HistoryModel::retryUpload(group)||HistoryModel::finishShareLink(group)||HistoryModel::retryLocalSave(group));cancel_->setVisible(model_->data(index,HistoryModel::ActiveRole).toBool());cancel_->setText(HistoryModel::cancelLabel(group,false));cancel_->setAccessibleName(cancel_->text());
+ {const auto scope=HistoryModel::pageRecoveryAction(group)==HistoryModel::RowAction::EditAlbum?editAlbumTip():pageRecovery.isEmpty()&&HistoryModel::retryUpload(group)?HistoryModel::retryScope(group):QString();retry_->setToolTip(scope);retry_->setAccessibleDescription(scope);}saveDiagnostics_->setVisible(diagnosticsAvailable(index.row()));retry_->setVisible(pageRow?!pageRecovery.isEmpty():HistoryModel::retryUpload(group)||HistoryModel::finishShareLink(group)||HistoryModel::retryLocalSave(group));cancel_->setVisible(model_->data(index,HistoryModel::ActiveRole).toBool());cancel_->setEnabled(HistoryModel::cancellable(group));cancel_->setText(HistoryModel::cancelLabel(group,false));cancel_->setAccessibleName(cancel_->text());
 }
 // What an unfinished deletion offers for the file. A reload of the file keeps it until the deletion answers.
 void HistoryWindow::clearSelectedDeletion(){
@@ -2111,7 +2114,7 @@ void HistoryWindow::updateActivity(){
  activeId_=op["id"].toString();
  if(activeId_.isEmpty()){activeBanner_->hide();return;}
 
- const bool recording=privateRecording(op);
+ const bool recording=HistoryModel::privateRecording(op);
  const auto items=op["items"].toArray();
  QString name;
  if(recording)name=strings::history::window::banner_recording();
@@ -2135,19 +2138,19 @@ void HistoryWindow::updateActivity(){
  auto* cancel=activeBanner_->findChild<QPushButton*>("cancelBannerOperation");
  const auto phase=op["phase"].toString();
  const bool beforeRecord=phase=="preparing"||phase=="ready";
- cancel->setEnabled(!recording||beforeRecord||phase=="recording"||phase=="paused"||phase=="reviewing");
+ const QJsonObject row{{"operation",op}};
+ cancel->setEnabled(HistoryModel::cancellable(row));
+ cancel->setText(HistoryModel::cancelLabel(row,false));
  if(recording){
   const auto action=beforeRecord?strings::record::overlays::cancel_recording():strings::history::window::discard_recording();
-  cancel->setText(beforeRecord?action:strings::record::overlays::discard());
   cancel->setToolTip(action);
   cancel->setAccessibleName(action);
  }else{
-  cancel->setText(strings::history::window::cancel_upload());
   cancel->setToolTip(strings::history::window::cancel_named(line));
   cancel->setAccessibleName(strings::history::window::cancel_this_named(line));
  }
 
- const auto uploads=std::count_if(active.cbegin(),active.cend(),[](const QJsonValue& value){return !privateRecording(value.toObject());});
+ const auto uploads=std::count_if(active.cbegin(),active.cend(),[](const QJsonValue& value){return !HistoryModel::privateRecording(value.toObject());});
  const auto moreUploads=uploads-(recording?0:1);
  auto* more=activeBanner_->findChild<QPushButton*>("historyMoreActive");
  more->setText(strings::history::window::size_more_active(moreUploads));
@@ -2193,7 +2196,11 @@ void HistoryWindow::openBrowser(const QString& url){
 }
 void HistoryWindow::operationAction(const QString& method,const QJsonObject& extra){if(model_->busy())return;const auto rows=table_->selectionModel()->selectedRows();if(rows.size()!=1)return;const auto selected=model_->record(rows.first().row());const auto id=selected["operationId"].toString();if(id.isEmpty())return;auto params=extra;params["id"]=id;
  // #2287: Cancel on one file of a running batch stops only that file; the others go on.
- if(method=="operation.cancel"&&selected.value("item").isObject())params["itemId"]=selected["id"].toString();
+ if(method=="operation.cancel"){
+  if(selected.value("item").isObject())params["itemId"]=selected["id"].toString();
+  else if(HistoryModel::privateRecording(selected["operation"].toObject()))
+   if(const auto token=Ui::clickActivationToken();!token.isEmpty())params["activationToken"]=token;
+ }
  const bool oneFile=params.contains("itemId");const bool links=extra["scope"]=="sharing";session_.request(method,params,this,[g=QPointer<HistoryWindow>(this),method,links,id,oneFile](Error e,QJsonObject result){if(g&&method=="operation.cancel"&&e.code=="operation_inactive"){Ui::feedback(g->status_,strings::history::window::that_upload_had_already_finished(),false);g->refresh();return;}if(g){const auto message=method=="operation.cancel"?HistoryModel::cancelFeedback(oneFile):method=="operation.retry"&&links?strings::history::window::finish_link_requested():method=="operation.retry"?strings::history::window::upload_retry_requested():method=="operation.retryLocalSave"?strings::history::window::local_save_retry_requested():strings::history::window::copied_to_clipboard();const bool copyFailed=method=="operation.copy"&&result["copyStatus"]!="copied";const auto reason=result["error"].toObject()["message"].toString();const auto copyFailure=reason.isEmpty()?strings::history::window::nothing_was_copied():strings::history::window::nothing_was_copied_because(reason);if(e)g->notify(e);else if(copyFailed&&QStringList{"failed","partial"}.contains(result["copyStatus"].toString()))g->showError(copyFailure,QJsonObject{{"operationId",id},{"kind","copy"}});else if(copyFailed)g->notice(copyFailure);else if(method=="operation.copy")Ui::feedback(g->status_,message);
  // Retry and cancellation are requests. The row and inspector own their outcome.
  g->refresh();}});}
@@ -2331,7 +2338,7 @@ void HistoryWindow::showRowMenu(const QModelIndex& i,const QPoint& point,bool ov
  QMenu menu(this);menu.setObjectName("historyRowMenu");
  const bool inspector=!inspectorScroll_->isHidden();using enum HistoryModel::RowAction;const auto primary=HistoryModel::RowAction(i.data(HistoryModel::PrimaryKindRole).toInt());auto remaining=[&](HistoryModel::RowAction action){return !overflow||action!=primary;};
  // A running row has no primary action, so its Cancel is always in the menu.
- if(i.data(HistoryModel::ActiveRole).toBool())menu.addAction(HistoryModel::cancelLabel(row,true),this,[this]{operationAction("operation.cancel");});
+ if(i.data(HistoryModel::ActiveRole).toBool())menu.addAction(HistoryModel::cancelLabel(row,true),this,[this]{operationAction("operation.cancel");})->setEnabled(HistoryModel::cancellable(row));
  // #2179: a failed page offers Edit page beside Retry upload (Retry builds again from the same sources) and a
  // cancelled one Edit page; a page shared again as a new page offers neither, and only an uploaded page starts a
  // new one with Edit as new page.

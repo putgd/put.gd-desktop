@@ -991,7 +991,7 @@ void RecordingService::commandSession(const QString& command, const QJsonObject&
     if (auto error = recording::checkTransition(s.state, command)) { reply(error, {}); return; }
     if (command == "cancel") { cancelActive(reply); return; }
     if (command == "askDiscard") {
-        backend_->control(id, command, {}, marshal(s.generation, [reply](Error error, QJsonObject) {
+        backend_->control(id, command, {{"activationToken",params["activationToken"]}}, marshal(s.generation, [reply](Error error, QJsonObject) {
             reply(error, error ? QJsonObject{} : QJsonObject{{"confirmationRequired", true}});
         }));
         return;
