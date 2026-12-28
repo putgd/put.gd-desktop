@@ -881,6 +881,8 @@ public:
   out.recognition.parts = taskCount;
   out.recognition.threads = 1 + extraEngines;
   out.recognition.panels = int(panelList.size());
+  if (panelList.size() > 1)
+   for (const auto& p : std::as_const(panelList)) out.copyPanels.append(p.rect);
   out.recognition.engineTasks.fill(0, 1 + extraEngines);
   for (const auto& outcome : std::as_const(outcomes)) if (outcome.done && outcome.engine <= extraEngines) ++out.recognition.engineTasks[outcome.engine];
 
@@ -1418,9 +1420,10 @@ JobResult recognizeImage(const GreyView& image, const JobOptions& options, Recog
    if (!w.emoji && w.confidence < backendOut.minCopyConfidence) w.kept = false;
   }
  }
- // #2852: PaddleOCR reads a screen in rows across its columns. Only the copied text and its words are put in
- // panel order, from a copy: the candidates, and with them Quick redact and the check before uploading, keep the engine's order.
- QList<QRect> columns;
+ // #2852: PaddleOCR reads a screen in rows across its columns. Tesseract already has panel bounds
+ // and needs only the wide-table correction. Do both on a copy so the candidates keep engine order.
+ const bool enginePanelOrder = !backendOut.copyPanels.isEmpty();
+ QList<QRect> columns = std::move(backendOut.copyPanels);
  if (options.panels && activeBackend->name() == QLatin1String("paddle") && result.recognition.panels == 1 &&
      !result.recognition.lines.isEmpty() && qint64(image.width) * image.height >= options.limits.largeInputPixels) {
   QList<int> heights;
@@ -1428,10 +1431,11 @@ JobResult recognizeImage(const GreyView& image, const JobOptions& options, Recog
   std::nth_element(heights.begin(), heights.begin() + heights.size() / 2, heights.end());
   columns = panels(image, areas, heights[heights.size() / 2]);
  }
- if (columns.size() > 1) {
-  auto ordered = inPanelOrder(result.recognition, columns, image);
+ if (columns.size() > 1 && (!enginePanelOrder || !backendOut.truncated)) {
+  const auto order = enginePanelOrder ? CopyOrder::TablesOnly : CopyOrder::PanelsAndTables;
+  auto ordered = inPanelOrder(result.recognition, columns, image, order);
   result.text = copiedText(ordered, &result.lineTops, &result.lineSides);
-  result.ordered = std::move(ordered.words);
+  if (!ordered.words.isSharedWith(result.recognition.words)) result.ordered = std::move(ordered.words);
  } else {
   result.text = copiedText(result.recognition, &result.lineTops, &result.lineSides);
  }

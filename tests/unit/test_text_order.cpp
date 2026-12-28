@@ -148,6 +148,50 @@ private slots:
   QCOMPARE(now.result.text,before.result.text);QCOMPARE(now.result.lineTops,before.result.lineTops);
   QCOMPARE(plain(now.result.words),plain(before.result.words));QCOMPARE(plain(now.result.candidates),plain(before.result.candidates));
  }
+ void plainTableOrder_data() {
+  QTest::addColumn<QString>("layout");
+  QTest::addColumn<bool>("across");
+  QTest::newRow("padded single-line cells")<<"plain"<<true;
+  QTest::newRow("continued prose in aligned columns")<<"prose"<<false;
+  QTest::newRow("independent columns with a vertical rule")<<"rule"<<false;
+  QTest::newRow("independent columns with a softly shaded panel")<<"panel"<<false;
+ }
+ void plainTableOrder() {
+  QFETCH(QString,layout);
+  QFETCH(bool,across);
+  QImage page(2200,1900,QImage::Format_Grayscale8);
+  page.fill(255);
+  if(layout=="rule"||layout=="panel"){
+   QPainter painter(&page);
+   if(layout=="rule")painter.fillRect(535,30,1,1000,Qt::gray);
+   else painter.fillRect(25,30,535,1000,QColor(248,248,248));
+  }
+  const QList<int> starts{60,750,1460};
+  QList<QRect> panels;
+  QList<Cell> columnMajor,rowMajor;
+  QStringList columns,table;
+  for(int col=0;col<starts.size();++col){
+   panels.append(QRect(starts[col]-5,48,420,970));
+   for(int row=0;row<20;++row){
+    QString text=QStringLiteral("Section %1 row %2 has sample text").arg(col).arg(row);
+    if(layout!="prose"||row%4==3)text+='.';
+    columnMajor.append({starts[col],52+row*44,text});
+    columns.append(text);
+   }
+  }
+  for(int row=0;row<20;++row)for(int col=0;col<starts.size();++col){
+   const auto& cell=columnMajor[col*20+row];
+   rowMajor.append(cell);table.append(cell.text);
+  }
+  const GreyView image{page.constBits(),page.width(),page.height(),int(page.bytesPerLine())};
+  const QFontMetrics metrics(font());
+  for(const auto order:{CopyOrder::PanelsAndTables,CopyOrder::TablesOnly}){
+   RowEngine backend(order==CopyOrder::TablesOnly?columnMajor:rowMajor,metrics);
+   const auto original=backend.recognize({}).recognition;
+   const auto ordered=inPanelOrder(original,panels,image,order);
+   QCOMPARE(copiedText(ordered).split('\n',Qt::SkipEmptyParts),across?table:columns);
+  }
+ }
  // #2940: PaddleOCR's box around a line has a margin, so letters 3 px high arrive in a box of 11 px. The letters decide.
  void aLineTooSmallToReadIsNotCopied_data() {
   QTest::addColumn<QString>("text");QTest::addColumn<int>("ink");QTest::addColumn<bool>("copied");
