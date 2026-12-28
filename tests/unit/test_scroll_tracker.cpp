@@ -9737,6 +9737,8 @@ struct LitList {
   int by = 8;         // grey levels between the lit row and the page
   int fade = 0;       // more of them with every row of pixels
   bool other = false;  // a lit row shows other letters
+  int changed = -1;    // this row shows other letters now
+  bool name = true;    // ... in its name too, not only at its end
   // The list scrolled by `pos`, with these rows lit.
   Buf at(double pos, const std::vector<int>& lit, int height = h) const {
     Buf f{w, height, std::vector<uint8_t>(size_t(w) * size_t(height) * 4, 255)};
@@ -9752,14 +9754,58 @@ struct LitList {
         const int ly = k - (tall - text) / 2;
         if (ly < 0 || ly >= text) continue;
         const uint32_t part = seed ^ uint32_t(ly / 7) * 1315423911u;  // no two rows of a name are the same
-        drawSparseText(row, w, ly % 7, 0, 70, 260 + int(seed >> 24), part, 40, 30, 20);
-        drawSparseText(row, w, ly % 7, 0, 760, 900, part ^ 0x55555555u, 90, 90, 90);
+        const uint32_t now = i == changed ? part ^ 0x0f1e2d3cu : part;
+        drawSparseText(row, w, ly % 7, 0, 70, 260 + int(seed >> 24), name ? now : part, 40, 30, 20);
+        drawSparseText(row, w, ly % 7, 0, 760, 900, now ^ 0x55555555u, 90, 90, 90);
       }
     }
     return f;
   }
   int under(double pos) const { return int((pos + 420) / pitch); }  // the row the pointer is on
 };
+
+// A row that really changes its text when the highlight reaches it is not taken for an
+// unchanged one: the image shows it as it was or as it is, and no mixture without a warning.
+void testChangingRow(const char* name, bool whole) {
+  LitList list;
+  list.name = whole;
+  const double step = 310.0 / 3;
+  const int row = list.under(4 * step);
+  MemoryCanvas canvas(LitList::w);
+  ScrollTracker tracker(canvas);
+  long long time = 0, last = 0;
+  for (int i = 0; i <= 12; ++i) {
+    if (i) tracker.addFrame(list.at(i * step, {list.under((i - 1) * step)}).view(), {}, time += 50);
+    if (i == 4) list.changed = row;
+    const Buf now = list.at(i * step, {list.under(i * step)});
+    for (int n = 0; n < 2; ++n) last = tracker.addFrame(now.view(), {}, time += 50).position;
+  }
+  const TrackTotals totals = tracker.finish();
+  const bool warned = tracker.state() == TrackState::Lost || totals.mismatched;
+  check((std::string(name) + ": the place doesn't drift without a warning").c_str(), warned || std::llabs(last - std::lround(12 * step)) <= 1);
+  const std::vector<uint8_t> got = canvas.image(0, totals.bottom);
+  const auto off = [&](int changed) {
+    LitList shown = list;
+    shown.changed = changed;
+    const Buf page = shown.at(0, {}, int(totals.bottom) + 2);
+    const auto near = [&](const std::vector<uint8_t>& px, int x, int y) {
+      for (int k = y - 1; k <= y + 1; ++k)
+        if (px[(size_t(k) * size_t(LitList::w) + size_t(x)) * 4] < 200) return true;
+      return false;
+    };
+    int strokes = 0, wrong = 0;
+    for (int y = int(std::lround(row * LitList::pitch)) + 8, end = y + 72; y < end; ++y)
+      for (size_t x = 0; x < size_t(LitList::w); ++x) {
+        const size_t at = (size_t(y) * size_t(LitList::w) + x) * 4;
+        const bool want = page.px[at] < 200, has = got[at] < 200;
+        strokes += want;
+        wrong += (want && !near(got, int(x), y)) || (has && !near(page.px, int(x), y));
+      }
+    return double(wrong) / strokes;
+  };
+  const double before = off(-1), after = off(row);
+  check((std::string(name) + ": the row is whole, as it was or as it is").c_str(), warned || std::min(before, after) < 0.10);
+}
 
 // The lit row moves with the page, then the one now under the pointer is lit.
 void testLitList(const char* name, double step, int steps) {
@@ -10132,6 +10178,8 @@ void testUnevenLines() {
     check(name, !shift.has_value());
     if (shift) std::fprintf(stderr, "  %s: unexpectedly straightened offset=%d\n", name, shift->offset);
   };
+  testChangingRow("a list's row that changes under the highlight", true);
+  testChangingRow("a list's row whose end changes under the highlight", false);
   testLitList("a file list at 167%, a notch at a time", 310.0 / 3, 30);
   testLitList("a file list at 167%, two notches at a time", 620.0 / 3, 15);
   {
