@@ -2394,7 +2394,12 @@ private slots:
   for(const auto& reading:QStringList{"thanks @milo.falcon, see you","thanks @john.doe, see you",
       "import flask | @app.route(\"/orders\")","import pytest | @pytest.mark.parametrize",
       "import flask | @app.post(\"/orders\")", "import click | @click.group()",
-      "import flask | @app.run(debug=True)", "thanks @milo.falcon", "@john.doe", "thanks @milo"})
+      "import flask | @app.run(debug=True)",
+      "return orders | @app.post(\"/orders\") | def create_order():",
+      "# create order | @click.group() | def main():",
+      "TIMEOUT = 30 | @app.run(config) | async def main():",
+      "1 import flask | 2 @app.post(\"/orders\") | 3 def main():",
+      "+import flask | +@click.group() | +def main():", "thanks @milo.falcon", "@john.doe", "thanks @milo"})
    QTest::newRow(qPrintable(reading))<<reading;
  }
  void detachedMentionsStayReadable() {
@@ -2421,6 +2426,8 @@ private slots:
   QCOMPARE(found(words("liv14 @tidewater.com(primary)"),{"email"}),QStringList{"email: liv14 @tidewater.com(primary)"});
   QCOMPARE(found(words("liv14@tidewater.com(\"primary\")"),{"email"}),QStringList{"email: liv14@tidewater.com(\"primary\")"});
   QCOMPARE(found(words("liv14 @tidewater.com(\"primary\")"),{"email"}),QStringList{"email: liv14 @tidewater.com(\"primary\")"});
+  QCOMPARE(found(words("from liv14 @tidewater.com(\"primary\")"),{"email"}),QStringList{"email: liv14 @tidewater.com(\"primary\")"});
+  QCOMPARE(found(words("from liv14 | @tidewater.com(\"primary\")"),{"email"}),QStringList{"email: liv14 @tidewater.com(\"primary\")"});
   // A whole address with a private ending never needs this join heuristic.
   QCOMPARE(found(words("liv14@tidewater.falcon"),{"email"}),QStringList{"email: liv14@tidewater.falcon"});
  }

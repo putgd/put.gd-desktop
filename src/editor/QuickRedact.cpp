@@ -7148,19 +7148,32 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
       const int owner=joined.owner.at(at);
       // A sign at the start of an OCR word has borrowed its local part from
       // another word or row. A dotted handle is not enough evidence for that.
-      if(owner>=0&&plain.at(owner).startsWith('@')){
-       // Some Python call names are also domain endings (.post, .group).
-       // Empty, quoted or named arguments show a call; an email followed by
-       // an ordinary parenthesized note ("@host.com(primary)") stays covered.
-       static const QRegularExpression call(QStringLiteral("^\\((?:\\s*\\)|\\s*[\"']|\\s*[A-Za-z_]\\w*\\s*=)"));
-       // Require Python context too: a real split email may have a quoted
-       // parenthetical note. The borrowed word's row must be an import.
-       int row=words.first();
-       while(row>0&&candidates.at(row-1).line==candidates.at(words.first()).line)--row;
-       static const QRegularExpression importLine(QStringLiteral("^(?:import|from)(?:\\s|$)"));
-       const bool python=importLine.match(plain.at(row)).hasMatch();
-       if(!detachedEmailDomain(joined.text.mid(at+1,start+length-at-1))||
-          (python&&call.match(joined.text.mid(start+length)).hasMatch()))continue;
+      if(owner>=0&&(plain.at(owner).startsWith('@')||plain.at(owner).startsWith(QLatin1String("+@"))||plain.at(owner).startsWith(QLatin1String("-@")))){
+       // A Python decorator starts a row and calls a function; an email's
+       // parenthesized note can look like a call too, so require Python syntax
+       // on a neighbouring row (an import or the decorated definition).
+       const auto rowText=[&](int word){
+        const int line=candidates.at(word).line;
+        while(word>0&&candidates.at(word-1).line==line)--word;
+        QStringList text;
+        while(word<plain.size()&&candidates.at(word).line==line)text.append(plain.at(word++));
+        auto row=text.join(' ');
+        static const QRegularExpression prefix(QStringLiteral("^(?:\\d+\\s+)?[+-]?\\s*"));
+        row.remove(0,prefix.match(row).capturedLength());return row;
+       };
+       int first=owner;while(first>0&&candidates.at(first-1).line==candidates.at(owner).line)--first;
+       QStringList leading;for(int w=first;w<owner;++w)leading.append(plain.at(w));
+       static const QRegularExpression margin(QStringLiteral("^(?:\\d+\\s*)?[+-]?$")),
+        importLine(QStringLiteral("^(?:import\\s+[\\w.]+(?:\\s|$)|from\\s+[\\w.]+\\s+import\\s)")),
+        definition(QStringLiteral("^(?:(?:async\\s+)?def\\s+|class\\s+|@)"));
+       const bool marginOnly=margin.match(leading.join(' ')).hasMatch();
+       const bool newRow=marginOnly&&(candidates.at(owner).line!=candidates.at(words.first()).line||
+        (first==words.first()&&first<owner));
+       int next=owner+1;while(next<plain.size()&&candidates.at(next).line==candidates.at(owner).line)++next;
+       const bool python=(first>0&&importLine.match(rowText(first-1)).hasMatch())||
+        (next<plain.size()&&definition.match(rowText(next)).hasMatch());
+       const bool call=start+length<joined.text.size()&&joined.text.at(start+length)=='(';
+       if(!detachedEmailDomain(joined.text.mid(at+1,start+length-at-1))||(newRow&&python&&call))continue;
       }
      }
      const auto header=identifiers.constFind(candidates.at(words.first()).line);
