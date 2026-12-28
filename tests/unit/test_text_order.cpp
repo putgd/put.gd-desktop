@@ -728,6 +728,65 @@ private slots:
   QCOMPARE(words.first().text,expected);
   QCOMPARE(words.first().symbols.size(),expected.size());
  }
+ // #3812: a plain character read as a sign or an accented letter gets its own back when the same pixels were read as that
+ // plain character elsewhere on the page. What really is on the page stays, whatever the model read elsewhere.
+ void plainLettersComeBackOnlyWithProof_data() {
+  QTest::addColumn<QStringList>("drawn");QTest::addColumn<QStringList>("engine");QTest::addColumn<QString>("copied");
+  const auto row=[](const char* name,const QStringList& drawn,const QStringList& engine,const QString& copied){QTest::newRow(name)<<drawn<<engine<<copied;};
+  const QStringList urls{"clone","gitlab","local"};
+  row("a plain letter read with an accent",urls+QStringList{"gitlab"},urls+QStringList{QStringLiteral("gitíab")},"gitlab");
+  row("a digit read as a letter",{"60.6","libqt6core6t64"},{"60.6",QStringLiteral("libqtécore6t64")},"libqt6core6t64");
+  row("a sign for a letter",{"xorg","next","x86_64"},{"xorg","next",QStringLiteral("×86_64")},"x86_64");
+  row("a hexadecimal number",{"xorg","next","at:0x14b"},{"xorg","next",QStringLiteral("at:0×14b")},"at:0x14b");
+  row("an accent on the page",{"uuid","usual","user",QStringLiteral("müller@mail.example")},{"uuid","usual","user",QStringLiteral("müller@mail.example")},QStringLiteral("müller@mail.example"));
+  row("a stroke on the page",{"local","file","all",QStringLiteral("/wiki/Łódź/łuk")},{"local","file","all",QStringLiteral("/wiki/Łódź/łuk")},QStringLiteral("/wiki/Łódź/łuk"));
+  // The model lost the accent of the same letter three times, and "i" has its own shape.
+  row("a real letter misread elsewhere",{QStringLiteral("kız"),QStringLiteral("ılık"),"infinite","limit",QStringLiteral("ışık")},{"kiz","ilik","infinite","limit",QStringLiteral("ışık")},QStringLiteral("ışık"));
+  row("only two copies are no proof for a letter",{"clone","local","gitlab"},{"cione","iocal",QStringLiteral("gitíab")},QStringLiteral("gitíab"));
+  row("one copy is no proof for a sign",{"xorg","x86_64"},{"xorg",QStringLiteral("×86_64")},QStringLiteral("×86_64"));
+  row("a size stays as the engine read it",{"xorg","next","1920x1080"},{"xorg","next",QStringLiteral("1920×1080")},QStringLiteral("1920×1080"));
+  row("a dash in an identifier",{"a-b","c-d","6c1d-79af"},{"a-b","c-d",QStringLiteral("6c1d–79af")},"6c1d-79af");
+  row("a range of numbers stays as the engine read it",{"a-b","c-d","10-95"},{"a-b","c-d",QStringLiteral("10–95")},QStringLiteral("10–95"));
+  row("a times sign on the page",{"xorg","next",QStringLiteral("w×h")},{"xorg","next",QStringLiteral("w×h")},QStringLiteral("w×h"));
+  row("a middle dot is not a full stop",{"a.b.c.d",QStringLiteral("a·b")},{"a.b.c.d",QStringLiteral("a·b")},QStringLiteral("a·b"));
+  row("Chinese text",{"a-b-c-d",QStringLiteral("一二三")},{"a-b-c-d",QStringLiteral("一二三")},QStringLiteral("一二三"));
+ }
+ void plainLettersComeBackOnlyWithProof() {
+  QFETCH(QStringList,drawn);QFETCH(QStringList,engine);QFETCH(QString,copied);
+  class Fixed final:public RecognitionBackend {
+  public:
+   Fixed(Recognition job,const QString& name):job_(std::move(job)),name_(name) {}
+   QString name() const override {return name_;}
+   bool needsProfile() const override {return false;}
+   BackendOutput recognize(const BackendInput&) override {BackendOutput out;out.recognition=job_;return out;}
+  private:
+   Recognition job_;QString name_;
+  };
+  for(const bool dark:{false,true}){
+   const QFontMetrics metrics(font());const int height=metrics.height();
+   QImage page(600,20+int(drawn.size())*2*height,QImage::Format_Grayscale8);page.fill(dark?30:255);Recognition job;
+   QPainter painter(&page);painter.setFont(font());painter.setPen(dark?QColor(220,220,220):QColor(0,0,0));
+   for(int l=0;l<drawn.size();++l){
+    QCOMPARE(drawn[l].size(),engine[l].size());
+    const int y=10+l*2*height;int x=20;Word word;word.text=engine[l];word.line=l;word.lineHeight=height;word.confidence=95;
+    for(const QChar c:std::as_const(drawn[l])){
+     const int advance=metrics.horizontalAdvance(c)+4;painter.drawText(x,y+metrics.ascent(),QString(c));
+     word.symbols.append({QRect(x,y,advance-4,height),95,1});x+=advance;
+    }
+    word.rect=QRect(20,y,x-24,height);job.words.append(word);job.lines.append({word.rect,l});
+   }
+   painter.end();
+   const auto run=[&](const QString& name){
+    Fixed backend(job,name);JobOptions options;options.words=options.candidates=true;
+    return toTextResult(recognizeImage({page.constBits(),page.width(),page.height(),int(page.bytesPerLine())},options,&backend),options);
+   };
+   const auto now=run(QStringLiteral("paddle"));
+   QCOMPARE(now.text.split('\n',Qt::SkipEmptyParts).last(),copied);QCOMPARE(now.words.last().text,copied);
+   // Quick redact and the check before uploading go on with what the engine read.
+   QCOMPARE(now.candidates.size(),engine.size());for(int i=0;i<engine.size();++i)QCOMPARE(now.candidates[i].text,engine[i]);
+   QCOMPARE(run(QStringLiteral("tesseract")).words.last().text,engine.last());
+  }
+ }
  // #3116: when the time runs out on a large page, the result is its text from the top, without holes.
  void aCutLargePageKeepsItsTop() {
   if(!OrtRuntime::shared().available()){if(qEnvironmentVariableIntValue("PUTGD_REQUIRE_ORT")==1)QFAIL("ONNX Runtime is required here");QSKIP("no compatible ONNX Runtime on this host");}
