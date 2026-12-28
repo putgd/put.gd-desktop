@@ -622,14 +622,15 @@ private slots:
             "    sys.stdout.flush()\n"
             "    fault = msg.get('fault', '')\n"
             "    if fault == 'hang':\n"
+            "        print(json.dumps({'event':'progress','nonce':boot['nonce'],'seq':seq,'phase':'uploading'}), flush=True)\n"
             "        time.sleep(30)\n"
             "        sys.exit(0)\n"
             "    sys.stdout.write(json.dumps({'nonce':boot['nonce'],'seq':seq,'ok':True,'result':{'pid':os.getpid(),'seq':seq}}) + '\\n')\n"
             "    sys.stdout.flush()\n"
-            "    if fault == 'exit_before_idle':\n"
-            "        sys.exit(0)\n"
             "    ack = json.loads(sys.stdin.readline())\n"
             "    if ack.get('event') == 'resultAck':\n"
+            "        if fault == 'exit_before_idle':\n"
+            "            sys.exit(0)\n"
             "        sys.stdout.write(json.dumps({'event':'idle','nonce':boot['nonce'],'seq':seq}) + '\\n')\n"
             "        sys.stdout.flush()\n";
         const auto goodHelper = writeHelper("good_helper", script);
@@ -664,7 +665,8 @@ private slots:
             QCOMPARE(pool.retainedWorkers(), 0);
         }
 
-        // 2. Result without idle is discarded (no silent wrong outcome); wrong nonce on activated rejected.
+        // 2. The helper reads resultAck before exiting without idle. Discard that result
+        // and reject a wrong nonce on activated.
         {
             const auto session = pool.openSession("scope-fault");
             Error e;
@@ -709,16 +711,15 @@ private slots:
             QVERIFY(!uncertain);
             QCOMPARE(pool.retainedWorkers(), 0);
 
+            // Progress is delivered only after the supervisor accepts activation.
             auto lateCancel = std::make_shared<std::atomic_bool>(false);
-            std::thread trigger([lateCancel] {
-                std::this_thread::sleep_for(std::chrono::milliseconds(80));
-                lateCancel->store(true);
-            });
             e = {};
             uncertain = false;
-            QVERIFY(pool.exchange(goodHelper, "upload", {{"schemaVersion", 1}, {"method", "upload"}, {"fault", "hang"}},
-                                  1000, policy, stopping, e, &uncertain, "scope-hang", "id-1", "ev-1", true, lateCancel).isEmpty());
-            trigger.join();
+            const auto cancelled = pool.exchange(goodHelper, "upload",
+                {{"schemaVersion", 1}, {"method", "upload"}, {"fault", "hang"}},
+                1000, policy, stopping, e, &uncertain, "scope-hang", "id-1", "ev-1", true,
+                lateCancel, [lateCancel](const UploadProgress&) { lateCancel->store(true); });
+            QVERIFY(cancelled.isEmpty());
             QCOMPARE(e.code, QString("test_transport_unknown"));
             QCOMPARE(e.details["reason"].toString(), QString("cancelled"));
             QVERIFY(uncertain);
