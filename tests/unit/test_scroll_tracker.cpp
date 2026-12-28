@@ -8102,21 +8102,23 @@ void testEditorWindows() {
 void testLivePanelWarning() {
   constexpr int W = 960, H = 560, step = 64, count = 18;
   const Buf page = makePage(W, H + (count - 1) * step);
-  enum Scene { Article, Fixed, Blink, Video, Chat };
-  for (Scene scene : {Article, Fixed, Blink, Video, Chat}) {
+  enum Scene { Article, Fixed, Blink, Video, Chat, TallChat, InsideBar };
+  for (Scene scene : {Article, Fixed, Blink, Video, Chat, TallChat, InsideBar}) {
     MemoryCanvas canvas(W);
     ScrollTracker tracker(canvas);
+    if (scene == InsideBar) tracker.setExcluded({680, H - 32, 200, 32});
     bool followed = true;
     for (int k = 0; k < count; ++k) {
       Buf f = cropFrame(page, k * step, H);
       if (scene != Article) {
         fillBox(f, 640, 0, W, H, 0x10151e);
-        for (int j = 0; j < 12; ++j) {
-          const int y = 24 + j * 28;
-          const int n = j + (scene == Chat ? k / 2 : 0);
+        for (int j = 0; j < (scene == TallChat ? 16 : 12); ++j) {
+          const int y = (scene == TallChat ? 56 : 24) + j * 28;
+          const int n = j + (scene >= Chat ? k / 2 : 0);
           fillBox(f, 672, y, 696, y + 16, 0xac65fe);
           drawLetters(f, 704, y, std::to_string(2654435761u * unsigned(n + 1)), 0xeeeeee, 12, 16);
         }
+        if (scene == InsideBar) fillBox(f, 680, H - 32, 880, H, k % 2 ? 0xffffff : 0);
         if (scene == Blink && k % 2) fillBox(f, 664, 24, 666, 40, 0xffffff);
         if (scene == Video)
           for (int x = 656; x < 760; x += 4)
@@ -8131,7 +8133,7 @@ void testLivePanelWarning() {
     const auto t = tracker.finish();
     check("live panel: article positions stay exact", followed && t.bottom == page.h && !t.orderUnsure);
     if (scene == Video) check("moving panel warns", t.mismatched == 1);
-    else if (scene == Chat) check("updating chat warns", t.mismatched == 1);
+    else if (scene >= Chat) check("updating chat warns", t.mismatched == 1);
     else check("article, fixed panel and blinking caret stay quiet", !t.mismatched);
   }
 }
@@ -8316,6 +8318,7 @@ void testInPageVideoNotBrokenBySideColumnGuard() {
     followed &= r.status == TrackStatus::Placed && r.position == pos;
   }
   const TrackTotals t = tracker.finish();
+  check("in-page side video: no warning", !t.mismatched);
   check("in-page side video: followed every frame", followed && t.top == 0 && t.bottom == pageH);
   if (t.bottom - t.top != pageH) return;
   const auto image = canvas.image(t.top, t.bottom);

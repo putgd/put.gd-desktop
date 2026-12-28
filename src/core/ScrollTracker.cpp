@@ -5154,30 +5154,6 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
     for (size_t i = 0; i < blocks; ++i)
       for (size_t k = 0; k < all.size() && moved[i % size_t(C)] <= 0; ++k) (*all[k])[i] += apart[k][i];
   }
-  // A chat can advance between steps and stand still for the next few.
-  // Count updates by column, even if different letters change each time.
-  // Require at least six textured rows that fit neither the page nor the
-  // screen, and more of those than rows that followed the page.
-  for (int c = 0; c < C; ++c) {
-    if (liveSteps_[size_t(c)] >= kLivePanelUpdates) continue;
-    int independent = 0, scrolling = 0;
-    for (int r = 0; r < blockRowCount_; ++r) {
-      const size_t i = size_t(r) * C + c;
-      if (excl_[i] || ghost_[i]) continue;
-      independent += astray[i];
-      scrolling += move[i];
-    }
-    if (independent < 6 || independent <= scrolling) continue;
-    // A second pane scrolling at its own pace also disagrees with both
-    // positions. Look for a fixed stretch above or below the updates,
-    // including rows that have no counterpart at the page's offset.
-    const auto fixed = [&](int first) {
-      for (int y = first; y < first + H / 4; ++y)
-        if (absDiff(cur.cellRow(y)[c], ref.cellRow(y)[c]) > tol) return false;
-      return true;
-    };
-    if (fixed(0) || fixed(H - H / 4)) ++liveSteps_[size_t(c)];
-  }
   bool changed = false;
   // Record textured page motion first so this step's moving text also
   // establishes confirmed page columns immediately (#1537). Requiring `move`
@@ -5347,6 +5323,35 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
     }
     return totalRows > 0 && 2 * dynRows >= totalRows;
   };
+  // A chat may update only between some steps. Count changes by column,
+  // excluding video that belongs to the scrolling page and our own bar.
+  for (int c = 0; !viewMoved_ && c < C; ++c) {
+    if (liveSteps_[size_t(c)] >= kLivePanelUpdates) continue;
+    int independent = 0, scrolling = 0;
+    for (int r = 0; r < blockRowCount_; ++r) {
+      const size_t i = size_t(r) * C + c;
+      if (excl_[i] || exclRef_[i] || ghost_[i]) continue;
+      scrolling += move[i];
+      if (astray[i] && !blockOnDynPage(i) && (!confirmedPage[i] || fixedOverlay[i]))
+        independent += astray[i];
+    }
+    if (independent < 6 || independent <= scrolling) continue;
+    // A second text pane scrolling at its own pace disagrees with both
+    // positions too. Look for a stationary header or foot, unless changes
+    // are dense enough to cover a full-height animation.
+    const int edge = std::max(1, H / 12);
+    const auto fixed = [&](int first) {
+      int visible = 0;
+      for (int y = first; y < first + edge; ++y) {
+        const size_t i = size_t(std::min(y / R, blockRowCount_ - 1)) * C + c;
+        if (excl_[i] || exclRef_[i]) continue;
+        if (absDiff(cur.cellRow(y)[c], ref.cellRow(y)[c]) > tol) return false;
+        ++visible;
+      }
+      return visible > 0;
+    };
+    if (independent >= H / 4 || fixed(0) || fixed(H - edge)) ++liveSteps_[size_t(c)];
+  }
   std::vector<uint8_t> weak(stay.size(), 0);
   for (size_t i = 0; i < stay.size(); ++i) {
     if (excl_[i] || ghost_[i]) {  // the excluded rectangle and a loose part learn nothing
