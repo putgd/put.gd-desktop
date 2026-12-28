@@ -830,6 +830,82 @@ private slots:
   QCOMPARE(promptState["choices"].toArray(),QJsonArray({"saveCopy","cancel"}));
   prompt.close();
  }
+ // #4100: on default settings (no saved photo annotation defaults), selecting or editing an existing mark
+ // changes only that mark and never hijacks the active tool's drawing color, width, font size, or blur style.
+ void selectingOrEditingMarkKeepsToolStyleOnDefaultSettings(){
+  EditDocument doc(canvasImage());EditorWindow window(doc);
+  // 1. Draw a red rectangle, switch to Highlight (yellow), select the red rectangle, then draw a highlight: stays yellow.
+  window.selectTool(Tool::Rectangle);
+  const quint64 rectId=window.canvas().placeMark();QVERIFY(rectId);
+  QCOMPARE(doc.find(rectId)->color,QColor("#dc2626"));
+  window.selectTool(Tool::Highlight);
+  QCOMPARE(window.canvas().style().color,QColor("#facc15"));
+  window.canvas().select(rectId);
+  QCOMPARE(window.canvas().style().color,QColor("#dc2626"));
+  const quint64 hlId=window.canvas().placeMark();QVERIFY(hlId);
+  QCOMPARE(doc.find(hlId)->color,QColor("#facc15"));
+  // Deselecting restores the active tool's own controls.
+  window.canvas().select(rectId);
+  window.canvas().select(0);
+  QCOMPARE(window.canvas().style().color,QColor("#facc15"));
+  // 2. Switch to Arrow (red), pick Blue + Thick (8 px) with nothing selected, then select the yellow highlight:
+  //    a new arrow still uses Blue + 8 px, and editing a selected arrow changes only that mark.
+  window.selectTool(Tool::Arrow);
+  window.findChild<QToolButton*>("colorSwatchBlue")->click();
+  auto* widthBox=window.findChild<QComboBox*>("lineWidth");QVERIFY(widthBox);
+  widthBox->setCurrentIndex(widthBox->findData(8));
+  QCOMPARE(window.canvas().style().color,QColor("#3b82f6"));
+  QCOMPARE(window.canvas().style().width,8);
+  window.canvas().select(hlId);
+  QCOMPARE(window.canvas().style().color,QColor("#facc15"));
+  const quint64 arrow1=window.canvas().placeMark();QVERIFY(arrow1);
+  QCOMPARE(doc.find(arrow1)->color,QColor("#3b82f6"));
+  QCOMPARE(doc.find(arrow1)->width,8);
+  // Recoloring & thinning the selected arrow changes only arrow1; drawing arrow2 uses Arrow's Blue + 8 px again.
+  window.canvas().select(arrow1);
+  window.findChild<QToolButton*>("colorSwatchGreen")->click();
+  widthBox->setCurrentIndex(widthBox->findData(2));
+  QCOMPARE(doc.find(arrow1)->color,QColor("#22c55e"));
+  QCOMPARE(doc.find(arrow1)->width,2);
+  const quint64 arrow2=window.canvas().placeMark();QVERIFY(arrow2);
+  QCOMPARE(doc.find(arrow2)->color,QColor("#3b82f6"));
+  QCOMPARE(doc.find(arrow2)->width,8);
+  // 3. Selecting a Redact box never turns the next Arrow black.
+  window.selectTool(Tool::Redact);
+  const quint64 redactId=window.canvas().placeMark();QVERIFY(redactId);
+  window.selectTool(Tool::Arrow);
+  window.canvas().select(redactId);
+  const quint64 arrow3=window.canvas().placeMark();QVERIFY(arrow3);
+  QCOMPARE(doc.find(arrow3)->color,QColor("#3b82f6"));
+  QCOMPARE(doc.find(arrow3)->width,8);
+  // 4. Blur: picking Pixelate + strength 24 with nothing selected stays the tool's choice even after restyling a selected mark.
+  window.selectTool(Tool::Blur);
+  window.findChild<QToolButton*>("blurStylePixelate")->click();
+  window.findChild<QSpinBox*>("blurStrengthValue")->setValue(24);
+  const quint64 blur1=window.canvas().placeMark();QVERIFY(blur1);
+  QVERIFY(doc.find(blur1)->pixelate);
+  QCOMPARE(doc.find(blur1)->strength,24);
+  window.canvas().select(blur1);
+  window.findChild<QToolButton*>("blurStyleBlur")->click();
+  window.findChild<QSpinBox*>("blurStrengthValue")->setValue(6);
+  QVERIFY(!doc.find(blur1)->pixelate);
+  QCOMPARE(doc.find(blur1)->strength,6);
+  const quint64 blur2=window.canvas().placeMark();QVERIFY(blur2);
+  QVERIFY(doc.find(blur2)->pixelate);
+  QCOMPARE(doc.find(blur2)->strength,24);
+  // 5. Text: font size chosen with nothing selected stays Text's choice after resizing/editing a selected label.
+  window.selectTool(Tool::Text);
+  window.findChild<QToolButton*>("colorSwatchOrange")->click();
+  window.findChild<QSpinBox*>("textSize")->setValue(40);
+  Shape existingText;existingText.kind=Shape::Kind::Text;existingText.text=QStringLiteral("Old");existingText.color=QColor("#22c55e");existingText.fontPixels=18;existingText.rect=QRect(20,20,80,24);
+  const quint64 textId=doc.add(existingText);
+  window.canvas().select(textId);
+  window.findChild<QSpinBox*>("textSize")->setValue(64);
+  QCOMPARE(doc.find(textId)->fontPixels,64);
+  window.canvas().select(0);
+  QCOMPARE(window.canvas().style().color,QColor("#f59e0b"));
+  QCOMPARE(window.canvas().style().fontPixels,40);
+ }
 };
 QTEST_MAIN(EditorWindowTest)
 #include "test_editor_window.moc"

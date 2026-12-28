@@ -446,8 +446,7 @@ EditorWindow::EditorWindow(editor::EditDocument& doc,QWidget* parent):QWidget(pa
    width_->blockSignals(false);textSize_->blockSignals(false);font_->blockSignals(false);strength_->blockSignals(false);
    syncStyle(false);return;
   }
-  if(!annotationDefaults_.isEmpty()){restoreDrawingStyle();syncStyle(false);}
-  else refresh();
+  restoreDrawingStyle();syncStyle(false);
  });
  // Only a change to a style control edits the selected shape.
  connect(width_,&QComboBox::currentIndexChanged,this,[this]{syncStyle(true);});
@@ -551,7 +550,7 @@ void EditorWindow::selectTool(Tool tool){
 void EditorWindow::restoreDrawingStyle(){
  const auto tool=canvas_->tool();
  const auto key=tool==Tool::Highlight?QStringLiteral("highlighter"):toolNames.value(int(tool));
- if(!canvas_->selected()&&!annotationDefaults_.isEmpty()&&annotationDefaults::tools.contains(key)){
+ if(!canvas_->selected()&&annotationDefaults::tools.contains(key)){
   const auto fields=annotationDefaults_.value(key).toObject();
   const auto size=fields["size"].toInt(annotationDefaults::initialSize(key,false));
   editor::ToolStyle style;
@@ -783,9 +782,9 @@ void EditorWindow::syncStyle(bool applyToSelection){
  const bool highlight=shape?shape->kind==editor::Shape::Kind::Highlight:canvas_->tool()==Tool::Highlight;
  style.color=highlight?highlightColor_:annotationColor_;style.width=width_->currentData().toInt();style.fontPixels=textSize_->value();style.fontFamily=font_->currentFont().family();style.strength=strength_->value();style.pixelate=pixelateStyle_->isChecked();style.stepPixels=stepPixels_;
  if(shape&&shape->kind==editor::Shape::Kind::Redact)style.color=Qt::black;
- const bool ownTool=!shape||editor::Commands::kindName(shape->kind)==toolNames.value(int(canvas_->tool()));
- if(applyToSelection&&ownTool&&!annotationDefaults_.isEmpty())sessionStyles_.insert(int(canvas_->tool()),style);
- canvas_->setStyle(style,annotationDefaults_.isEmpty()||!shape||(ownTool&&applyToSelection));if(applyToSelection)canvas_->applyStyleToSelection();
+ const auto toolKey=canvas_->tool()==Tool::Highlight?QStringLiteral("highlighter"):toolNames.value(int(canvas_->tool()));
+ if(applyToSelection&&!shape&&annotationDefaults::tools.contains(toolKey))sessionStyles_.insert(int(canvas_->tool()),style);
+ canvas_->setStyle(style,!shape);if(applyToSelection)canvas_->applyStyleToSelection();
  // An exclusive group cannot uncheck everything, which a color off the palette needs.
  swatchGroup_->setExclusive(false);
  for(auto* swatch:swatches_+recentSwatches_){swatch->blockSignals(true);swatch->setChecked(swatch->property("swatchColor").value<QColor>()==style.color);swatch->blockSignals(false);}
