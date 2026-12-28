@@ -68,6 +68,7 @@ struct Fixture {
     }
     // A fixture started with --step=PX scrolls PX further down.
     void step() { process.write("step\n"); }
+    void back() { process.write("back\n"); }
     // The page has settled at this scroll position.
     bool reached(int position) { seen += process.readAllStandardOutput(); return seen.contains(QByteArray("position ") + QByteArray::number(position) + "\n"); }
     ~Fixture() { process.kill(); process.waitForFinished(3000); }
@@ -394,6 +395,34 @@ private slots:
         }
         const QImage image(done.result["path"].toString());
         const auto verdict = ruler::verify(image, 0, 0, 0, 59);
+        QVERIFY2(verdict.problem.isEmpty(), qPrintable(verdict.problem));
+        QVERIFY(capture.leave());
+    }
+    // #3995: someone scrolls too far, scrolls back up and presses Done. The
+    // file ends at the row at the region's bottom edge, as the bar said.
+    void theImageEndsWhereTheUserScrolledBackTo() {
+        Fixture fixture;
+        QVERIFY(fixture.start({"--rows=60", "--step=80"}));
+        Capture capture;
+        capture.prepare({{"rect", rectJson(page)}, {"maxHeight", 30000}, {"autoStart", true}, {"driver", "user"}});
+        QVERIFY(putgd::test::waitFor([&] { return capture.answered; }, 20000));
+        QVERIFY2(!capture.prepareError, qPrintable(capture.prepareError.message));
+        QVERIFY(putgd::test::waitFor([&] { return capture.has("progress") || capture.ended(); }, 20000));
+        for (int i = 1; i <= 14 && !capture.ended(); ++i) {
+            const int position = i <= 10 ? 80 * i : 80 * (20 - i);
+            fixture.seen.clear();
+            i <= 10 ? fixture.step() : fixture.back();
+            QVERIFY(putgd::test::waitFor([&] { return fixture.reached(position); }, 10000));
+            QVERIFY2(putgd::test::waitFor([&] { return capture.last("progress")["height"].toInt() == position + page.height() || capture.ended(); }, 10000),
+                     endOf(capture.last("progress")).constData());
+        }
+        const auto done = capture.control("stop");
+        QVERIFY2(!done.error, qPrintable(done.error.message));
+        QCOMPARE(done.result["endReason"].toString(), QString("done"));
+        QCOMPARE(done.result["height"].toInt(), 480 + page.height());
+        const QImage image(done.result["path"].toString());
+        QCOMPARE(image.height(), 480 + page.height());
+        const auto verdict = ruler::verify(image, 0, 0, 0, (480 + page.height()) / ruler::rowHeight - 1);
         QVERIFY2(verdict.problem.isEmpty(), qPrintable(verdict.problem));
         QVERIFY(capture.leave());
     }
