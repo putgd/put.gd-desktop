@@ -842,8 +842,12 @@ public:
  // Wayland never says where it is. So while open it stays above that window's lower edge.
  // #3311: Hyprland keeps the size an open window has unless its minimum grows past it, so the minimum goes along.
  void fit(bool shrink=false){
-  auto* body=scroll_->widget();body->layout()->activate();const int bodyWidth=scroll_->viewport()->width()>0?scroll_->viewport()->width():width();
-  const int bodyHeight=body->layout()->hasHeightForWidth()?body->layout()->totalHeightForWidth(bodyWidth):body->layout()->totalSizeHint().height();
+  auto* body=scroll_->widget();auto* layout=body->layout();layout->activate();
+  // Measure at the same width throughout opening, even while the preview or upload check temporarily needs a scrollbar.
+  const auto* bar=scroll_->verticalScrollBar();
+  const int reserve=bar->style()->pixelMetric(QStyle::PM_ScrollView_ScrollBarOverlap,nullptr,bar)?0:bar->sizeHint().width();
+  const int bodyWidth=qMax(1,scroll_->maximumViewportSize().width()-reserve);
+  const int bodyHeight=layout->hasHeightForWidth()?layout->totalHeightForWidth(bodyWidth):layout->totalSizeHint().height();
   body->setMinimumHeight(bodyHeight);const int footer=footer_->totalSizeHint().height()+1;
   const auto* screen=windowHandle()&&windowHandle()->screen()?windowHandle()->screen():parentWidget()&&parentWidget()->screen()?parentWidget()->screen():QGuiApplication::primaryScreen();
   // Room for the desktop's title bar and panels around the dialog.
