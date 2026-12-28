@@ -7396,6 +7396,9 @@ void ScrollTracker::latePictures(const FrameView& frame, const Signature& cur, c
       const Signature& seen = visible ? cur : ref;
       const int row = visible ? y - d : y;
       writeCells(p, &latePixels_[size_t(y) * stride], seen.bandRow(row), seen.bandTexRow(row), mask.data(), 2, outside.data());
+      // cutTo can draw the last block of the page again from this copy.
+      if (done && lastCopy_.pos == lastPos_ && !lastCopy_.px.empty())
+        std::memcpy(&lastCopy_.px[size_t(y) * stride + x], frame.row(y) + x, bytes);
       for (int w = 0; w < words; ++w) store_->again[size_t(p - store_->origin) * words + w] &= ~mask[size_t(w)];
     }
   }
@@ -12439,10 +12442,6 @@ long long ScrollTracker::endHere() const {
 void ScrollTracker::cutTo(long long end, const std::vector<uint64_t>& blocked) {
   std::swap(bottomCopy_, lastCopy_);
   bottom_ = end;
-  // Done can still confirm a picture that loaded after the last turn.
-  // Check and repair only the part that belongs to the shortened image.
-  for (auto& box : late_) box.bottom = std::min(box.bottom, int(end - lastPos_));
-  std::erase_if(late_, [](const LatePicture& box) { return box.top >= box.bottom; });
   const int C = cells_, R = blockRowCount_, P = opts_.cellPx, BR = opts_.blockRows, B = int(bandLo_.size()) - 1;
   int pageRow1 = R - 1;
   while (pageRow1 >= 0 && !pageRows_[size_t(pageRow1)]) --pageRow1;
@@ -12504,18 +12503,14 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
     if (screen) clearVeil(*screen, blocked, area);
     flushPending(blocked, area, near, true);
   }
-  // The newest frame against the image, before anything is drawn or filled in
-  // below: also one taken as not moved, whose place is only assumed.
-  if (newest_) {
-    const bool wrong = mismatches(imageFit(*newest_, lastPos_, nullptr, 0));
-    totals_.mismatched += wrong;
-    if (const long long end = endHere(); here && !wrong && end < bottom_) {
-      cutTo(end, blocked);
-      totals_.bottom = bottom_;
-    }
+  // Confirm the retained part of a late picture before comparing the
+  // screen with the image. A large placeholder can look like a bad join.
+  const long long end = newest_ && here ? endHere() : bottom_;
+  if (end < bottom_) {
+    for (auto& box : late_) box.bottom = std::min(box.bottom, int(end - lastPos_));
+    std::erase_if(late_, [](const LatePicture& box) { return box.top >= box.bottom; });
   }
-  // Done takes a fresh screen. It can confirm a picture loaded at rest
-  // even when the user never turns the wheel again.
+  const int before = totals_.mismatched;
   if (!late_.empty() && screen && screen->data && screen->width == width_ && screen->height == height_ &&
       !skipRun_ && !viewMoved_ && !capped_) {
     Signature seen;
@@ -12523,6 +12518,15 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
     latePictures(*screen, seen, *last_, 0, blocked, true);
   }
   if (!late_.empty() && !totals_.mismatched) ++totals_.mismatched;
+  // The newest frame against the image, before anything is drawn or filled in
+  // below: also one taken as not moved, whose place is only assumed.
+  if (newest_) {
+    totals_.mismatched += mismatches(imageFit(*newest_, lastPos_, nullptr, 0));
+    if (end < bottom_ && late_.empty() && totals_.mismatched == before) {
+      cutTo(end, blocked);
+      totals_.bottom = bottom_;
+    }
+  }
   // The cells a frame wrote, or that three frames or more voted one plain
   // colour for where the screen showed the page, before anything is drawn or
   // filled in below (drawStaticColumns). A vote one or two frames gave may be

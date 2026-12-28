@@ -9257,23 +9257,28 @@ void testLatePictureAtRest() {
 
 // #3995: scroll back up, let a picture load, then exclude the bottom of
 // the screen before Done. The part past the cut is still in the canvas.
-void testLatePictureAcrossCut(int cut) {
+void testLatePictureAcrossCut(int cut, int top, int bottom, bool loadedBeforeDone = true) {
   constexpr int W = 960, H = 600, pos = 840;
   Buf page = makeProse(W, 1800);
-  fillBox(page, 0, 1000, W, 1320, 0xFFFFFF);
-  fillBox(page, 144, 1000, 816, 1320, 0xCCCCCC);
+  fillBox(page, 0, top, W, bottom, 0xFFFFFF);
+  fillBox(page, 144, top, 816, bottom, 0xCCCCCC);
   MemoryCanvas canvas(W);
   ScrollTracker tracker(canvas);
-  for (int y = 0; y <= 1200; y += 60) tracker.addFrame(cropFrame(page, y, H).view());
-  for (int y = 1140; y >= pos; y -= 60) tracker.addFrame(cropFrame(page, y, H).view());
-  fillBox(page, 144, 1000, 816, 1320, 0x195A76);
+  int ms = 0;
+  for (int y = 0; y <= 1200; y += 60) tracker.addFrame(cropFrame(page, y, H).view(), {}, ms += 40);
+  for (int y = 1140; y >= pos; y -= 60) tracker.addFrame(cropFrame(page, y, H).view(), {}, ms += 40);
+  fillBox(page, 144, top, 816, bottom, 0x195A76);
   const Buf last = cropFrame(page, pos, H);
   const auto screen = last.view();
-  tracker.addFrame(screen);
-  tracker.setExcluded({0, cut, W, H - cut});
-  tracker.addFrame(screen);
+  if (loadedBeforeDone) tracker.addFrame(screen, {}, ms + 200);
+  if (cut < H) tracker.setExcluded({0, cut, W, H - cut});
+  tracker.addFrame(screen, {}, ms + 1000);
   const auto below = canvas.image(pos + cut, pos + H);
   const auto t = tracker.finish(&screen, true);
+  if (!loadedBeforeDone) {
+    check("a picture first seen on Done cannot justify a cut", t.bottom == page.h && !t.skipped && t.mismatched);
+    return;
+  }
   check("picture at the cut: confirm the retained rows without warning",
         t.top == 0 && t.bottom == pos + cut && !t.skipped && !t.mismatched &&
             samePage(canvas.image(t.top, t.bottom), cropFrame(page, 0, pos + cut)));
@@ -9374,7 +9379,11 @@ void testSidebars() {
   testLateMedia(true);
   testLatePicturesAtEnd();
   testLatePictureAtRest();
-  for (int cut : {160, 176, 400}) testLatePictureAcrossCut(cut);
+  for (int cut : {160, 176, 400}) testLatePictureAcrossCut(cut, 1000, 1320);
+  // After 800 ms the large picture is steady enough to count in the final image comparison.
+  testLatePictureAcrossCut(600, 896, 1408);
+  testLatePictureAcrossCut(600, 896, 1408, false);
+  testLatePictureAcrossCut(400, 896, 1408);
   testLatePictureOnFirstScreen();
   testLatePictureAtExcludedEdge();
   testSmallChangesAtEnd();
