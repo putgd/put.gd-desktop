@@ -548,12 +548,14 @@ void EditorWindow::selectTool(Tool tool){
  syncStyle(false);refresh();canvas_->setFocus();
 }
 void EditorWindow::restoreDrawingStyle(){
+ if(canvas_->selected())return;
  const auto tool=canvas_->tool();
  const auto key=tool==Tool::Highlight?QStringLiteral("highlighter"):toolNames.value(int(tool));
- if(!canvas_->selected()&&annotationDefaults::tools.contains(key)){
+ if(!annotationDefaults::tools.contains(key))return;
+ editor::ToolStyle style;
+ if(!annotationDefaults_.isEmpty()){
   const auto fields=annotationDefaults_.value(key).toObject();
   const auto size=fields["size"].toInt(annotationDefaults::initialSize(key,false));
-  editor::ToolStyle style;
   style.color=QColor(fields["color"].toString(annotationDefaults::initialColor(key)));
   style.fontFamily=fields["font"].toString();
   style.pixelate=fields["pixelate"].toBool();
@@ -562,19 +564,22 @@ void EditorWindow::restoreDrawingStyle(){
   else if(tool==Tool::Step)style.stepPixels=size;
   else style.width=size;
   style=sessionStyles_.value(int(tool),style);
-  const QSignalBlocker width(width_),text(textSize_),font(font_),radius(strength_),value(strengthValue_);
-  if(tool==Tool::Highlight)highlightColor_=style.color;
-  else if(tool==Tool::Blur){
-   strength_->setValue(style.strength);strengthValue_->setValue(style.strength);
-   (style.pixelate?pixelateStyle_:blurStyle_)->setChecked(true);
-  }else{
-   annotationColor_=style.color;
-   if(tool==Tool::Step)stepPixels_=style.stepPixels;
-   else if(tool==Tool::Text){
-    textSize_->setValue(style.fontPixels);
-    font_->setCurrentFont(style.fontFamily.isEmpty()?QFont():QFont(style.fontFamily));
-   }else showWidth(style.width);
-  }
+ }else{
+  style=defaultStyle_;
+  if(tool==Tool::Highlight)style.color=defaultHighlightColor_;
+ }
+ const QSignalBlocker width(width_),text(textSize_),font(font_),radius(strength_),value(strengthValue_);
+ if(tool==Tool::Highlight)highlightColor_=style.color;
+ else if(tool==Tool::Blur){
+  strength_->setValue(style.strength);strengthValue_->setValue(style.strength);
+  (style.pixelate?pixelateStyle_:blurStyle_)->setChecked(true);
+ }else{
+  annotationColor_=style.color;
+  if(tool==Tool::Step)stepPixels_=style.stepPixels;
+  else if(tool==Tool::Text){
+   textSize_->setValue(style.fontPixels);
+   font_->setCurrentFont(style.fontFamily.isEmpty()?QFont():QFont(style.fontFamily));
+  }else showWidth(style.width);
  }
 }
 
@@ -782,9 +787,20 @@ void EditorWindow::syncStyle(bool applyToSelection){
  const bool highlight=shape?shape->kind==editor::Shape::Kind::Highlight:canvas_->tool()==Tool::Highlight;
  style.color=highlight?highlightColor_:annotationColor_;style.width=width_->currentData().toInt();style.fontPixels=textSize_->value();style.fontFamily=font_->currentFont().family();style.strength=strength_->value();style.pixelate=pixelateStyle_->isChecked();style.stepPixels=stepPixels_;
  if(shape&&shape->kind==editor::Shape::Kind::Redact)style.color=Qt::black;
- const auto toolKey=canvas_->tool()==Tool::Highlight?QStringLiteral("highlighter"):toolNames.value(int(canvas_->tool()));
- if(applyToSelection&&!shape&&annotationDefaults::tools.contains(toolKey))sessionStyles_.insert(int(canvas_->tool()),style);
- canvas_->setStyle(style,!shape);if(applyToSelection)canvas_->applyStyleToSelection();
+ const bool ownTool=!shape||editor::Commands::kindName(shape->kind)==toolNames.value(int(canvas_->tool()));
+ if(applyToSelection&&ownTool){
+  const auto tool=canvas_->tool();
+  const auto key=tool==Tool::Highlight?QStringLiteral("highlighter"):toolNames.value(int(tool));
+  if(annotationDefaults::tools.contains(key)){
+   if(!annotationDefaults_.isEmpty())sessionStyles_.insert(int(tool),style);
+   else if(tool==Tool::Highlight)defaultHighlightColor_=style.color;
+   else if(tool==Tool::Blur){defaultStyle_.strength=style.strength;defaultStyle_.pixelate=style.pixelate;}
+   else if(tool==Tool::Text){defaultStyle_.color=style.color;defaultStyle_.fontPixels=style.fontPixels;defaultStyle_.fontFamily=style.fontFamily;}
+   else if(tool==Tool::Step){defaultStyle_.color=style.color;defaultStyle_.stepPixels=style.stepPixels;}
+   else{defaultStyle_.color=style.color;defaultStyle_.width=style.width;}
+  }
+ }
+ canvas_->setStyle(style,!shape||(ownTool&&applyToSelection));if(applyToSelection)canvas_->applyStyleToSelection();
  // An exclusive group cannot uncheck everything, which a color off the palette needs.
  swatchGroup_->setExclusive(false);
  for(auto* swatch:swatches_+recentSwatches_){swatch->blockSignals(true);swatch->setChecked(swatch->property("swatchColor").value<QColor>()==style.color);swatch->blockSignals(false);}

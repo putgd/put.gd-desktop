@@ -318,6 +318,8 @@ private:
  QList<QToolButton*> swatches_,recentSwatches_;
  QJsonObject annotationDefaults_;
  QHash<int,editor::ToolStyle> sessionStyles_;
+ editor::ToolStyle defaultStyle_;
+ QColor defaultHighlightColor_=QColor(250,204,21);
  void showWidth(int pixels);
  void restoreDrawingStyle();
  QStringList recentColors_;
