@@ -75,7 +75,7 @@ private slots:
    QVERIFY(!covered.contains(4));QVERIFY(!covered.contains(7));QVERIFY(covered.contains(5));QVERIFY(covered.contains(8));
    if(categories==all){QVERIFY(covered.contains(6));QVERIFY(covered.contains(9));}
    // A phone label intervening in the order column revokes the heading's context.
-   table.insert(4,placed("Phone",20,25,1));
+   table.insert(4,placed("Phone",20,20,1));
    const auto revoked=quickRedact::find(table,categories);bool phone=false;
    for(const auto& match:revoked)if(match.category=="phone"&&match.words.contains(5))phone=true;
    QVERIFY(phone);
