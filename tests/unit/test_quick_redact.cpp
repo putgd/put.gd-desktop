@@ -2510,16 +2510,21 @@ private slots:
  void aSentenceEndsWithAnEmail_data() {
   QTest::addColumn<QString>("line");QTest::addColumn<QString>("expected");
   const auto row=[](const char* line,const char* expected){QTest::newRow(line)<<QString(line)<<QString(expected);};
-  // The next word stays readable, a capital or not, also when it could be an ending.
-  for(const auto* next:{" Reply by Friday"," reply by Friday"," I will","  It works"," it works"," No thanks"," no thanks"," Me too"," De winkel"," IT works"," Online now"," online now","~Reply~by","~It~works","|Reply by Friday","|reply by Friday","|It works"})
+  // The next word stays readable, a capital or not.
+  for(const auto* next:{" Reply by Friday"," reply by Friday"," I will","  The next"," Thanks","~Reply~by","|Reply by Friday","|reply by Friday"})
    QTest::newRow(next)<<"Write to corin@example.org."+QString(next)<<QString("corin@example.org.");
-  row("Mail kai@firma.it. Il file","kai@firma.it.");
+  // A word that is an ending too stays covered: nothing shows for sure that it is no part of the address.
+  for(const auto* next:{"It","it","No","Me","De","IT","Online","My"})
+   QTest::newRow(next)<<"Write to corin@example.org. "+QString(next)+" works"<<"corin@example.org. "+QString(next);
+  row("Mail kai@example.org.|It works","kai@example.org. It");
+  row("Mail kai@firma.it. Il file","kai@firma.it. Il");
+  row("Mail kai@firma.it. Ecco il","kai@firma.it.");
   row("Mail kai@shop.me. Lunch is","kai@shop.me.");
   row("Mail kai@fjord.no. Thanks","kai@fjord.no.");
   row("MAIL KAI@EXAMPLE.ORG. REPLY NOW","KAI@EXAMPLE.ORG.");
   row("(see kai@example.org.) Reply","kai@example.org.)");
   row("Mail kai@tidewater.museum. reply soon","kai@tidewater.museum.");
-  row("Mail jane@acme.com.tw. My cat","jane@acme.com.tw.");
+  row("Mail jane@acme.com.tw. Your cat","jane@acme.com.tw.");
   // It isn't clear that the address is whole, or that the next word is no part of it, so that word stays covered.
   row("Restart mei@laptop. Then wait","mei@laptop. Then");
   row("sofia+shop@mail. Lantern. example.net","sofia+shop@mail. Lantern.");
@@ -2541,6 +2546,7 @@ private slots:
   row("Write to jane@mail.example. de. Reply","jane@mail.example. de.");
   row("ada@uni.ac. in now","ada@uni.ac. in");
   row("Alice@Example. Co. Uk","Alice@Example. Co.");
+  row("ada@example.org,sofia@mail. Lantern. now","ada@example.org,sofia@mail. Lantern.");
   row("alice@example.co.~Uk now","alice@example.co. Uk");
   row("jane@mail.example.~it now","jane@mail.example. it");
   // An ending that was cut itself: its first piece stays covered.

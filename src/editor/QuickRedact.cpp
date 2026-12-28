@@ -902,8 +902,8 @@ LineEnd lineEnd(const QList<QString>& words,const QList<RecognizedWord>& candida
 // #4087: a full stop after a whole address ends a sentence ("Write to corin@example.org." "Reply by Friday"), so the next
 // word is no part of the address. What could be more of it stays joined, so that no address is left readable: a domain
 // that isn't whole yet ("sofia@mail." "Lantern.example"), and a next word that is an ending or holds one, itself or with
-// the pieces close behind it ("jane@mail.example." "com", "or" "g"). An ending that also starts sentences ("It works") is
-// left out only before another word, and with a capital or at least as far from the address as from that word.
+// the pieces close behind it ("jane@mail.example." "com", "or" "g"). Some endings also start sentences ("It works"); they
+// stay covered too. True when word i starts a new sentence.
 bool sentenceStarts(const QList<QString>& words,const QList<RecognizedWord>& candidates,int i) {
  const auto& left=words.at(i-1);
  // A dot that emailView() put back is no full stop.
@@ -915,7 +915,7 @@ bool sentenceStarts(const QList<QString>& words,const QList<RecognizedWord>& can
   while(!text.isEmpty()&&!text.back().isLetterOrNumber())text.chop(1);
   return text;
  };
- const auto domain=bare(left.mid(left.indexOf('@')+1)),next=bare(words.at(i));
+ const auto domain=bare(left.mid(left.lastIndexOf('@')+1)),next=bare(words.at(i));
  if(!domain.contains('.')||!detachedEmailDomain(domain)||next.isEmpty())return false;
  if(next.contains('@'))return true;
  if(next.contains('.'))return false;
@@ -925,14 +925,7 @@ bool sentenceStarts(const QList<QString>& words,const QList<RecognizedWord>& can
  for(int k=i+1;k<=i+3&&follows(k)&&!words.at(k).contains('@')&&gap(k)*100<=28*qMax(candidates.at(i-1).rect.height(),candidates.at(k).rect.height());++k){
   text+=words.at(k);if(detachedEmailDomain(bare(text)))return false;
  }
- if(!detachedEmailDomain(next))return true;
- static const QSet<QString> starts{"am","app","as","at","be","best","blog","book","buy","by","call","cloud","contact","data","de","do","email","es","free","help","here","home","how","il","in","info","is","it","like","link","live","me","meet","my","new","news","next","no","now","office","one","online","open","page","pay","phone","photos","read","report","review","run","save","se","search","show","si","site","so","social","store","support","talk","team","tech","to","today","us","watch","work","you"};
- // ".co.in" and ".ac.il" are endings of their own, and a mark after the word can close the address ("de>").
- if(!starts.contains(next.toLower())||words.at(i)!=next||
-    (next.size()==2&&(domain.endsWith(QLatin1String(".co"),Qt::CaseInsensitive)||domain.endsWith(QLatin1String(".ac"),Qt::CaseInsensitive)))||
-    !follows(i+1)||words.at(i+1).isEmpty()||!words.at(i+1).front().isLetterOrNumber())return false;
- if(next.front().isUpper()&&next.mid(1)==next.mid(1).toLower()&&domain==domain.toLower())return true;
- return follows(i)&&gap(i)>=gap(i+1);
+ return !detachedEmailDomain(next);
 }
 Joined join(const QList<QString>& words,const QList<RecognizedWord>& candidates,bool wrapped,const QString& category,const QSet<int>& full,bool splits=true,const QList<QString>* columns=nullptr,const QList<bool>* ipv6=nullptr) {
  Joined joined;
