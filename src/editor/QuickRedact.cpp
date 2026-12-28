@@ -6944,7 +6944,7 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
    for(const auto& words:domainColumns(plain,candidates,identifiers,spellingLinesOut))pending.append({words,{}});
    for(int i=0;i<candidates.size();++i)
     if(candidates.at(i).underlinedEmail&&!identifiers.contains(candidates.at(i).line)&&!promptAfter(plain,candidates,i))
-     pending.append({{i},{}});
+     pending.append(Pending{{i},{}});
   }
   for(auto item:pending){
    auto& words=item.words;
