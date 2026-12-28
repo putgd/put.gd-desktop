@@ -732,18 +732,23 @@ private slots:
  // plain character elsewhere on the page. What really is on the page stays, whatever the model read elsewhere.
  void plainLettersComeBackOnlyWithProof_data() {
   QTest::addColumn<QStringList>("drawn");QTest::addColumn<QStringList>("engine");QTest::addColumn<QString>("copied");
-  const auto row=[](const char* name,const QStringList& drawn,const QStringList& engine,const QString& copied){QTest::newRow(name)<<drawn<<engine<<copied;};
+  QTest::addColumn<QString>("pale");QTest::addColumn<int>("unsure");  // letters of the last word in a paler colour; words from the top the engine was not sure of
+  const auto row=[](const char* name,const QStringList& drawn,const QStringList& engine,const QString& copied,const QString& pale={},int unsure=0){QTest::newRow(name)<<drawn<<engine<<copied<<pale<<unsure;};
   const QStringList urls{"clone","gitlab","local"};
   row("a plain letter read with an accent",urls+QStringList{"gitlab"},urls+QStringList{QStringLiteral("gitíab")},"gitlab");
   row("a digit read as a letter",{"60.6","libqt6core6t64"},{"60.6",QStringLiteral("libqtécore6t64")},"libqt6core6t64");
   row("a sign for a letter",{"xorg","next","x86_64"},{"xorg","next",QStringLiteral("×86_64")},"x86_64");
   row("a hexadecimal number",{"xorg","next","at:0x14b"},{"xorg","next",QStringLiteral("at:0×14b")},"at:0x14b");
   row("an accent on the page",{"uuid","usual","user",QStringLiteral("müller@mail.example")},{"uuid","usual","user",QStringLiteral("müller@mail.example")},QStringLiteral("müller@mail.example"));
+  row("an accent paler than the signs around it",{"uuid","usual","user",QStringLiteral("[müller]")},{"uuid","usual","user",QStringLiteral("[müller]")},QStringLiteral("[müller]"),QStringLiteral("müller"));
   row("a stroke on the page",{"local","file","all",QStringLiteral("/wiki/Łódź/łuk")},{"local","file","all",QStringLiteral("/wiki/Łódź/łuk")},QStringLiteral("/wiki/Łódź/łuk"));
   // The model lost the accent of the same letter three times, and "i" has its own shape.
   row("a real letter misread elsewhere",{QStringLiteral("kız"),QStringLiteral("ılık"),"infinite","limit",QStringLiteral("ışık")},{"kiz","ilik","infinite","limit",QStringLiteral("ışık")},QStringLiteral("ışık"));
   row("only two copies are no proof for a letter",{"clone","local","gitlab"},{"cione","iocal",QStringLiteral("gitíab")},QStringLiteral("gitíab"));
   row("one copy is no proof for a sign",{"xorg","x86_64"},{"xorg",QStringLiteral("×86_64")},QStringLiteral("×86_64"));
+  row("words that are not copied are no proof",{"a-b","c-d","6c1d-79af"},{"a-b","c-d",QStringLiteral("6c1d–79af")},QStringLiteral("6c1d–79af"),{},2);
+  row("as many readings as the sign are no proof",{"a-b","c-d","e-f","g-h"},{"a-b","c-d",QStringLiteral("e–f"),QStringLiteral("g–h")},QStringLiteral("g–h"));
+  row("a Greek word",{"vivo","vera","vov",QStringLiteral("vερό")},{"vivo","vera","vov",QStringLiteral("νερό")},QStringLiteral("νερό"));
   row("a size stays as the engine read it",{"xorg","next","1920x1080"},{"xorg","next",QStringLiteral("1920×1080")},QStringLiteral("1920×1080"));
   row("a dash in an identifier",{"a-b","c-d","6c1d-79af"},{"a-b","c-d",QStringLiteral("6c1d–79af")},"6c1d-79af");
   row("a range of numbers stays as the engine read it",{"a-b","c-d","10-95"},{"a-b","c-d",QStringLiteral("10–95")},QStringLiteral("10–95"));
@@ -752,24 +757,25 @@ private slots:
   row("Chinese text",{"a-b-c-d",QStringLiteral("一二三")},{"a-b-c-d",QStringLiteral("一二三")},QStringLiteral("一二三"));
  }
  void plainLettersComeBackOnlyWithProof() {
-  QFETCH(QStringList,drawn);QFETCH(QStringList,engine);QFETCH(QString,copied);
+  QFETCH(QStringList,drawn);QFETCH(QStringList,engine);QFETCH(QString,copied);QFETCH(QString,pale);QFETCH(int,unsure);
   class Fixed final:public RecognitionBackend {
   public:
    Fixed(Recognition job,const QString& name):job_(std::move(job)),name_(name) {}
    QString name() const override {return name_;}
    bool needsProfile() const override {return false;}
-   BackendOutput recognize(const BackendInput&) override {BackendOutput out;out.recognition=job_;return out;}
+   BackendOutput recognize(const BackendInput&) override {BackendOutput out;out.recognition=job_;out.minCopyConfidence=15;return out;}
   private:
    Recognition job_;QString name_;
   };
   for(const bool dark:{false,true}){
    const QFontMetrics metrics(font());const int height=metrics.height();
    QImage page(600,20+int(drawn.size())*2*height,QImage::Format_Grayscale8);page.fill(dark?30:255);Recognition job;
-   QPainter painter(&page);painter.setFont(font());painter.setPen(dark?QColor(220,220,220):QColor(0,0,0));
+   QPainter painter(&page);painter.setFont(font());const QColor strong=dark?QColor(220,220,220):QColor(0,0,0),weak=dark?QColor(72,72,72):QColor(200,200,200);
    for(int l=0;l<drawn.size();++l){
     QCOMPARE(drawn[l].size(),engine[l].size());
-    const int y=10+l*2*height;int x=20;Word word;word.text=engine[l];word.line=l;word.lineHeight=height;word.confidence=95;
+    const int y=10+l*2*height;int x=20;Word word;word.text=engine[l];word.line=l;word.lineHeight=height;word.confidence=l<unsure?5:95;
     for(const QChar c:std::as_const(drawn[l])){
+     painter.setPen(l+1==drawn.size()&&pale.contains(c)?weak:strong);
      const int advance=metrics.horizontalAdvance(c)+4;painter.drawText(x,y+metrics.ascent(),QString(c));
      word.symbols.append({QRect(x,y,advance-4,height),95,1});x+=advance;
     }
