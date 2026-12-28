@@ -9345,6 +9345,217 @@ void testSmallChangesAtEnd() {
   }
 }
 
+// #4092: a picture replaces a flat grey placeholder mid-scroll on a frame the
+// tracker skips. Recover once two moving frames agree with each other and
+// everything outside the placeholder matches strictly, both when scrolling
+// continues right away and after a pause that enters Lost.
+void testLatePictureRecovery(bool withPause) {
+  constexpr int W = 960, H = 560, rows = 2200;
+  Buf page{W, rows, std::vector<uint8_t>(size_t(W) * rows * 4, 255)};
+  fillBox(page, 0, 0, W, rows, 0xFFFFFF);
+  // 40 px rows with a shared left prefix and unique per-row bars, like the
+  // Firefox reproduction page, with a 680 x 300 grey placeholder at y=920..1220.
+  for (int y = 0; y < rows; y += 40) {
+    if (y >= 920 && y < 1220) continue;
+    const int k = y / 40;
+    for (int i = 0; i < 6; ++i) fillBox(page, 140 + i * 28, y + 10, 158 + i * 28, y + 26, 0x263650);
+    for (int j = 0; j < 14; ++j) {
+      const int h = 4 + (k * 53 + j * 97 + k * j) % 26;
+      const uint32_t col = (k + j) % 3 == 0 ? 0x195A76 : ((k + j) % 3 == 1 ? 0x448982 : 0xDD8A54);
+      fillBox(page, 340 + j * 28, y + 18 - h / 2, 360 + j * 28, y + 18 + (h + 1) / 2, col);
+    }
+    for (int b = 0; b < 8; ++b)
+      fillBox(page, 740 + b * 10, y + 4, 748 + b * 10, y + 34, ((k >> b) & 1) ? 0x14345A : 0xD7E4E8);
+  }
+  fillBox(page, 140, 920, 820, 1220, 0xCCCCCC);
+  Buf loaded = page;
+  fillBox(loaded, 140, 920, 820, 1220, 0x195A76);
+  for (int y = 920; y < 1220; ++y) {
+    const int dy = y - 920;
+    const int x1 = 140 + std::min(680, dy * 2);
+    const int x2 = 820 - std::min(680, dy * 2);
+    if (x1 > 140) fillBox(loaded, 140, y, x1, y + 1, 0x469284);
+    if (x2 < 820) fillBox(loaded, x2, y, 820, y + 1, 0x183659);
+    if (dy >= 40 && dy < 160) {
+      const int r = 60, dd = dy - 100;
+      const int dx = int(std::sqrt(std::max(0, r * r - dd * dd)));
+      fillBox(loaded, 520 - dx, y, 520 + dx, y + 1, 0xF5BB59);
+    }
+  }
+  MemoryCanvas canvas(W);
+  ScrollTracker tracker(canvas);
+  long long t = 0;
+  for (int pos = 0; pos <= 720; pos += 20, t += 20) {
+    const auto r = tracker.addFrame(cropFrame(page, pos, H).view(), {}, t);
+    check("late recovery setup placed", r.status == TrackStatus::Placed && r.position == pos);
+  }
+  // Skip one frame (as when the first loaded frame is rejected as ambiguous),
+  // leaving last_ on the grey placeholder while skipRun becomes 1.
+  tracker.addFrame(makePage(W, H).view(), {}, t);
+  t += 20;
+  const auto s1 = tracker.addFrame(cropFrame(loaded, 740, H).view(), {}, t);
+  t += 20;
+  check("late recovery: first loaded frame after skip stays skipped", s1.status == TrackStatus::Skipped);
+  if (withPause) {
+    for (int k = 0; k < 6; ++k, t += 20) {
+      const auto p = tracker.addFrame(cropFrame(loaded, 740, H).view(), {}, t);
+      check("late recovery: stays lost during pause", p.status == TrackStatus::Skipped);
+    }
+    check("late recovery: entered Lost during pause", tracker.state() == TrackState::Lost);
+  }
+  int recoveredPos = -1;
+  for (int pos = 760; pos <= rows - H; pos += 20, t += 20) {
+    const auto r = tracker.addFrame(cropFrame(loaded, pos, H).view(), {}, t);
+    if (recoveredPos < 0 && r.status == TrackStatus::Placed && r.recovered) {
+      recoveredPos = pos;
+      check("late recovery: recovered at exact page row", r.position == pos);
+    } else if (recoveredPos >= 0) {
+      check("late recovery: follows after recovery", r.status == TrackStatus::Placed && r.position == pos);
+    }
+  }
+  const auto end = tracker.finish();
+  const auto img = canvas.image(end.top, end.bottom);
+  check(withPause ? "late recovery after pause: exact page and zero warning"
+                  : "late recovery while moving: exact page and zero warning",
+        (recoveredPos == 760 || recoveredPos == 780) && end.top == 0 && end.bottom == rows && !end.mismatched &&
+            samePage(img, loaded));
+}
+
+// #4092 must-still-refuse cases: repeating tables with a flat box, repeating
+// chat lists, #2696 labels beside a replaced placeholder, and two equal cards
+// with equal placeholders a screen apart.
+void testLatePictureRecoveryRefusals() {
+  constexpr int W = 960, H = 560;
+  // 1. Repeating table with a flat box: never recover onto a repeating row.
+  {
+    constexpr int rows = 2000;
+    Buf page{W, rows, std::vector<uint8_t>(size_t(W) * rows * 4, 255)};
+    fillBox(page, 0, 0, W, rows, 0xFFFFFF);
+    for (int y = 0; y < rows; y += 40) {
+      fillBox(page, 60, y + 10, 260, y + 24, 0x263650);
+      fillBox(page, 320, y + 10, 560, y + 24, 0x448982);
+      fillBox(page, 640, y + 10, 860, y + 24, 0x195A76);
+      fillBox(page, 0, y + 39, W, y + 40, 0xE0E0E0);
+    }
+    fillBox(page, 180, 600, 780, 840, 0xCCCCCC);
+    Buf loaded = page;
+    fillBox(loaded, 180, 600, 780, 840, 0x195A76);
+    fillBox(loaded, 300, 640, 620, 780, 0xF5BB59);
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    long long t = 0;
+    for (int pos = 0; pos <= 440; pos += 40, t += 20)
+      tracker.addFrame(cropFrame(page, pos, H).view(), {}, t);
+    tracker.addFrame(makeProse(W, H, 1).view(), {}, t);
+    t += 20;
+    const auto r1 = tracker.addFrame(cropFrame(loaded, 480, H).view(), {}, t);
+    t += 20;
+    const auto r2 = tracker.addFrame(cropFrame(loaded, 500, H).view(), {}, t);
+    check("repeating table with flat box stays skipped",
+          r1.status == TrackStatus::Skipped && r2.status == TrackStatus::Skipped);
+  }
+  // 2. Repeating chat list with a flat box: never recover onto a repeating chat stretch.
+  {
+    constexpr int rows = 2000;
+    Buf page{W, rows, std::vector<uint8_t>(size_t(W) * rows * 4, 255)};
+    fillBox(page, 0, 0, W, rows, 0xF4F6F8);
+    for (int y = 0; y < rows; y += 64) {
+      fillBox(page, 40, y + 12, 80, y + 52, 0x3A6EA5);
+      fillBox(page, 100, y + 8, 860, y + 56, 0xFFFFFF);
+      fillBox(page, 120, y + 18, 420, y + 30, 0x222222);
+      fillBox(page, 120, y + 36, 680, y + 46, 0x666666);
+    }
+    fillBox(page, 180, 640, 780, 896, 0xCCCCCC);
+    Buf loaded = page;
+    fillBox(loaded, 180, 640, 780, 896, 0x2B5C78);
+    fillBox(loaded, 280, 700, 640, 830, 0xE8B44C);
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    long long t = 0;
+    for (int pos = 0; pos <= 448; pos += 64, t += 20)
+      tracker.addFrame(cropFrame(page, pos, H).view(), {}, t);
+    tracker.addFrame(makeProse(W, H, 1).view(), {}, t);
+    t += 20;
+    const auto r1 = tracker.addFrame(cropFrame(loaded, 480, H).view(), {}, t);
+    t += 20;
+    const auto r2 = tracker.addFrame(cropFrame(loaded, 500, H).view(), {}, t);
+    check("repeating chat list with flat box stays skipped",
+          r1.status == TrackStatus::Skipped && r2.status == TrackStatus::Skipped);
+  }
+  // 3. #2696-style label difference outside the replaced placeholder: must still refuse.
+  {
+    constexpr int rows = 2200;
+    Buf page = makeProse(W, rows);
+    fillBox(page, 140, 920, 820, 1220, 0xCCCCCC);
+    Buf loaded = page;
+    fillBox(loaded, 140, 920, 820, 1220, 0x195A76);
+    fillBox(loaded, 300, 980, 620, 1140, 0xF5BB59);
+    // Replace a label strip above the placeholder (distinct from the saved page).
+    fillBox(loaded, 80, 820, 420, 860, 0x202020);
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    long long t = 0;
+    for (int pos = 0; pos <= 720; pos += 20, t += 20)
+      tracker.addFrame(cropFrame(page, pos, H).view(), {}, t);
+    // Enter Lost first with genuinely foreign frames, then present two moving frames with the changed label.
+    const Buf foreign = makePage(W, H * 2);
+    for (int k = 0; k < 4; ++k, t += 20) tracker.addFrame(cropFrame(foreign, k * 80, H).view(), {}, t);
+    check("label refusal setup entered Lost", tracker.state() == TrackState::Lost);
+    const auto r1 = tracker.addFrame(cropFrame(loaded, 740, H).view(), {}, t);
+    t += 20;
+    const auto r2 = tracker.addFrame(cropFrame(loaded, 760, H).view(), {}, t);
+    check("changed label outside placeholder still vetoes recovery",
+          r1.status == TrackStatus::Skipped && r2.status == TrackStatus::Skipped && tracker.state() == TrackState::Lost);
+  }
+  // 4. Two equal cards with equal placeholders a screen apart:
+  //    (a) both cards already in the saved image (lookAlike vetoes), and
+  //    (b) jumped a screen from card 1 onto unseen card 2 (ref has no placeholder there).
+  {
+    constexpr int rows = 2600;
+    Buf page = makeProse(W, rows);
+    // Card 1 at [200, 840) with placeholder [360, 660).
+    fillBox(page, 140, 360, 820, 660, 0xCCCCCC);
+    // Copy Card 1 verbatim to Card 2 one screen away at [1000, 1640) (placeholder [1160, 1460)).
+    for (int dy = 0; dy < 640; ++dy)
+      std::memcpy(page.px.data() + size_t(1000 + dy) * W * 4, page.px.data() + size_t(200 + dy) * W * 4, size_t(W) * 4);
+    Buf loaded2 = page;
+    fillBox(loaded2, 140, 1160, 820, 1460, 0x195A76);
+    fillBox(loaded2, 300, 1220, 620, 1380, 0xF5BB59);
+
+    // (a) Both equal cards captured, then skip and show Card 2 with loaded picture.
+    {
+      MemoryCanvas canvas(W);
+      ScrollTracker tracker(canvas);
+      long long t = 0;
+      for (int pos = 0; pos <= 1000; pos += 40, t += 20)
+        tracker.addFrame(cropFrame(page, pos, H).view(), {}, t);
+      tracker.addFrame(makePage(W, H).view(), {}, t);
+      t += 20;
+      const auto r1 = tracker.addFrame(cropFrame(loaded2, 1020, H).view(), {}, t);
+      t += 20;
+      const auto r2 = tracker.addFrame(cropFrame(loaded2, 1040, H).view(), {}, t);
+      check("two equal cards in canvas: placeholder recovery refused by lookAlike",
+            r1.status == TrackStatus::Skipped && r2.status == TrackStatus::Skipped);
+    }
+    // (b) Scrolled past Card 1 to unique rows at pos=600, then jumped onto unseen Card 2.
+    {
+      MemoryCanvas canvas(W);
+      ScrollTracker tracker(canvas);
+      long long t = 0;
+      for (int pos = 0; pos <= 600; pos += 40, t += 20)
+        tracker.addFrame(cropFrame(page, pos, H).view(), {}, t);
+      const Buf foreign = makePage(W, H * 2);
+      for (int k = 0; k < 4; ++k, t += 20) tracker.addFrame(cropFrame(foreign, k * 80, H).view(), {}, t);
+      const auto r1 = tracker.addFrame(cropFrame(loaded2, 1020, H).view(), {}, t);
+      t += 20;
+      const auto r2 = tracker.addFrame(cropFrame(loaded2, 1040, H).view(), {}, t);
+      check("equal card a screen away after jump: must not place onto card 1",
+            r1.status == TrackStatus::Skipped && r2.status == TrackStatus::Skipped &&
+                tracker.state() == TrackState::Lost);
+    }
+  }
+}
+
 void testSidebars() {
   testLivePanelWarning();
   testStickySideColumnThinBorders();
@@ -9387,6 +9598,9 @@ void testSidebars() {
   testLatePictureOnFirstScreen();
   testLatePictureAtExcludedEdge();
   testSmallChangesAtEnd();
+  testLatePictureRecovery(false);
+  testLatePictureRecovery(true);
+  testLatePictureRecoveryRefusals();
 }
 
 // #3037: after a fast drag of the scrollbar Firefox shows the page with its

@@ -537,8 +537,14 @@ class ScrollTracker {
   struct LatePicture { int left, right, top, bottom, changedAt; };
   std::vector<LatePicture> late_;
   std::vector<uint8_t> latePixels_;
+  std::vector<LatePicture> findPlaceholders(const Signature& cur, const Signature& ref, int d,
+                                            const std::vector<uint64_t>& blocked,
+                                            const std::vector<LatePicture>* skipA = nullptr, int skipAOff = 0,
+                                            const std::vector<LatePicture>* skipB = nullptr) const;
   void latePictures(const FrameView& frame, const Signature& cur, const Signature& ref, int d,
                     const std::vector<uint64_t>& blocked, bool done = false);
+  bool placeholderRecovery(const Signature& cur, const Signature& ref, long long pos, const Candidate& cand,
+                           bool hadRecovery);
   const Signature* prevSig() const;
   // The frame with its lines on the rows they have in the last placed one, where
   // they moved unevenly (UnevenLines.h); its signature in work_ then is of that.
@@ -584,7 +590,8 @@ class ScrollTracker {
     int rows = 0;
   };
   double storeCells(const Signature& cur, long long pos, int y0, int y1, StoreFit* fit) const;
-  bool recoveryConflict(const Signature& cur, long long at, const Signature* previous = nullptr, int step = 0) const;
+  bool recoveryConflict(const Signature& cur, long long at, const Signature* previous = nullptr, int step = 0,
+                        const LatePicture* ignore = nullptr) const;
   // How a frame agrees with the image's own pixels at pos: the cells that
   // show something, the rows of tiles and the bands that hold them, and of
   // both those off by a tenth of their cells or more.
