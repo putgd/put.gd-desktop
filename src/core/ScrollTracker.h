@@ -898,6 +898,10 @@ class ScrollTracker {
   std::vector<uint8_t> liveSteps_;  // Steps with independent motion, per cell column (#3844).
   // The pinned mask, per block: steps it stayed, steps it moved, pinned.
   std::vector<uint8_t> stayed_, wandering_, everWandering_, pinned_, closed_, stillNow_;
+  // Last changing observation, used only to expire the extra composition veto.
+  std::vector<uint32_t> wanderingAt_;
+  // Current stationary votes, including flat coloured captions, retained for finish().
+  std::vector<uint8_t> stationaryForComposition_;
   // Page position span [min, max] seen while wandering_ > 0, so an in-page
   // playing video scrolled slowly or back and forth through the page's area
   // cannot build up pinning evidence until the page actually moves a full

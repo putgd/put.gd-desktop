@@ -5112,6 +5112,7 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
     return;
   }
   std::fill(stillNow_.begin(), stillNow_.end(), 0);
+  std::fill(stationaryForComposition_.begin(), stationaryForComposition_.end(), 0);
   ++learnedSteps_;
   using Votes = std::vector<uint16_t>;
   const size_t blocks = size_t(blockRowCount_) * C;
@@ -5385,6 +5386,7 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
         wanderingMaxPos_[i] = std::max({wanderingMaxPos_[i], lastPos_, newPos});
       }
       wandering_[i] = uint8_t(std::min(255, wandering_[i] + 1));
+      wanderingAt_[i] = frameSerial_ + 1;
       if (wandering_[i] >= 2 && !wanderingPage_[i]) everWandering_[i] = 1;
       const long long span = wanderingMaxPos_[i] - wanderingMinPos_[i];
       if (wandering_[i] >= 3 && (!wanderingPage_[i] || (compactWand[i] && span >= height_)) && !pinned_[i]) {
@@ -5397,6 +5399,7 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
     }
     const unsigned all = s + stayFlat[i];
     if (all >= 3 && all >= 3 * m) {
+      stationaryForComposition_[i] = 1;
       stayed_[i] = uint8_t(std::min(255, stayed_[i] + 1));
       // A block that stays only flat (the plain inside of a banner) pins
       // after twice the steps: two plain boxes of a page that meet at one
@@ -6171,7 +6174,10 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
       }
       if (unpinned) closeMask();
     }
-    for (size_t i = 0; i < weak.size(); ++i) blocked_[i] |= weak[i];
+    for (size_t i = 0; i < weak.size(); ++i) {
+      blocked_[i] |= weak[i];
+      stationaryForComposition_[i] |= stillNow_[i];
+    }
     if (C < 3) return;
     for (int r = 0; r < blockRowCount_; ++r) {
       uint8_t* o = &blocked_[size_t(r) * C];
@@ -6901,6 +6907,9 @@ void ScrollTracker::followPinned(const Signature& cur, const Signature& ref, int
       for (int br = part.r0; br <= part.r1; ++br)
         for (int c = part.c0; c <= part.c1; ++c) {
           const size_t i = size_t(br) * C + c;
+          // Composition must also forget unpinned changing margins of the
+          // released part. Matching keeps its original per-group evidence.
+          wanderingAt_[i] = 0;
           if (groupOf[i] != g) continue;
           pinned_[i] = stayed_[i] = thinStayed_[i] = weakHold_[i] = wandering_[i] = wanderingPage_[i] =
               wanderingEdge_[i] = 0;
@@ -7136,29 +7145,42 @@ void ScrollTracker::keepCopy(const FrameView& f, const Signature& cur, FrameCopy
 void ScrollTracker::compositionBlockedWords(std::vector<uint64_t>& blocked) const {
   blockedWords(blocked);
   const int C = cells_, R = blockRowCount_, words = store_->words;
+  const auto changingBlock = [&](size_t i) {
+    return wandering_[i] && wanderingAt_[i] && frameSerial_ - wanderingAt_[i] <= 4;
+  };
   if (std::none_of(wandering_.begin(), wandering_.end(), [](uint8_t v) { return v != 0; })) return;
   std::vector<int> moved(size_t(C), 0), pins(size_t(C), 0), changes(size_t(C), 0);
   std::vector<int> first(size_t(C), R), last(size_t(C), -1);
-  std::vector<uint8_t> wideChange(size_t(R), 0);
+  std::vector<uint8_t> wide(size_t(R), 0);
   for (int r = 0; r < R; ++r) {
     int pinCount = 0, changeCount = 0;
     for (int c = 0; c < C; ++c) {
       const size_t i = size_t(r) * C + c;
       pinCount += pinned_[i] != 0;
-      changeCount += wandering_[i] != 0;
+      changeCount += changingBlock(i);
     }
-    wideChange[size_t(r)] = changeCount * 3 >= 2 * C;
+    wide[size_t(r)] = pinCount * 3 >= 2 * C || changeCount * 3 >= 2 * C;
     for (int c = 0; c < C; ++c) {
       const size_t i = size_t(r) * C + c;
       moved[size_t(c)] += pageMoved_[i] != 0;
-      if (pinCount * 3 >= 2 * C || wideChange[size_t(r)] || excl_[i] || ghost_[i]) continue;
-      pins[size_t(c)] += pinned_[i] != 0;
-      changes[size_t(c)] += wandering_[i] != 0;
-      if (pinned_[i] || wandering_[i]) {
-        first[size_t(c)] = std::min(first[size_t(c)], r);
-        last[size_t(c)] = r;
-      }
+      if (wide[size_t(r)] || excl_[i] || ghost_[i] || !changingBlock(i)) continue;
+      ++changes[size_t(c)];
+      first[size_t(c)] = std::min(first[size_t(c)], r);
+      last[size_t(c)] = r;
     }
+  }
+  // Require a current stationary anchor within or below the changing part.
+  // A header above an in-page video supplies no evidence about that video.
+  // Allow the unchanging bottom of a picture plus the gap to its caption.
+  constexpr int gap = 12;
+  const auto pinAt = [&](int r, int c) {
+    const size_t i = size_t(r) * C + c;
+    return !wide[size_t(r)] && !excl_[i] && !ghost_[i] && pinned_[i] && stationaryForComposition_[i];
+  };
+  for (int c = 0; c < C; ++c) {
+    if (!changes[size_t(c)]) continue;
+    for (int r = first[size_t(c)]; r <= std::min(R - 1, last[size_t(c)] + gap); ++r)
+      pins[size_t(c)] += pinAt(r, c);
   }
   const auto changing = [&](int c) {
     return moved[size_t(c)] <= 6 && pins[size_t(c)] >= 2 && changes[size_t(c)] >= 4;
@@ -7168,22 +7190,35 @@ void ScrollTracker::compositionBlockedWords(std::vector<uint64_t>& blocked) cons
     int e = c + 1;
     while (e + 3 < C && changing(e)) ++e;
     if (e - c < 4) { c = e; continue; }
-    int lo = c, hi = e;
-    // A stationary caption connects the columns of one changing picture.
-    while (lo > 0 && pins[size_t(lo - 1)] && moved[size_t(lo - 1)] <= 6) --lo;
-    while (hi + 3 < C && pins[size_t(hi)] && moved[size_t(hi)] <= 6) ++hi;
     int top = R, bottom = -1;
-    for (int k = lo; k < hi; ++k) {
+    for (int k = c; k < e; ++k) {
       top = std::min(top, first[size_t(k)]);
       bottom = std::max(bottom, last[size_t(k)]);
     }
-    // Withhold the part's rectangle, not the page below it: a footer may
-    // enter that same column on the final step.
-    for (int r = top; r <= bottom; ++r)
-      for (int k = lo; k < hi; ++k) blocked[size_t(r) * words + size_t(k >> 6)] |= 1ull << (k & 63);
+    const int pinTop = top, pinBottom = std::min(R - 1, bottom + gap);
+    const auto nearPin = [&](int k) {
+      if (moved[size_t(k)] > 6) return false;
+      for (int r = pinTop; r <= pinBottom; ++r) if (pinAt(r, k)) return true;
+      return false;
+    };
+    int lo = c, hi = e;
+    // A flat caption cell has no stationary texture of its own. Bridge one
+    // such cell only when the same nearby anchor continues on its far side.
+    while (lo > 0 && (nearPin(lo - 1) || (lo > 1 && moved[size_t(lo - 1)] <= 6 && nearPin(lo - 2)))) --lo;
+    while (hi + 3 < C && (nearPin(hi) || (moved[size_t(hi)] <= 6 && nearPin(hi + 1)))) ++hi;
+    // A side part cannot cover most of the page, even if a partial-width
+    // header connects its columns to a sparse main column.
+    if ((hi - lo) * 3 < 2 * C) {
+      for (int r = pinTop; r <= pinBottom; ++r)
+        for (int k = lo; k < hi; ++k) if (pinAt(r, k)) {
+          top = std::min(top, r);
+          bottom = std::max(bottom, r);
+        }
+      for (int r = top; r <= bottom; ++r)
+        for (int k = lo; k < hi; ++k) blocked[size_t(r) * words + size_t(k >> 6)] |= 1ull << (k & 63);
+    }
     c = hi;
   }
-
 }
 
 // Per block row, the cells a frame does not offer (pinned, or stood still in
@@ -8807,6 +8842,8 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
     stayed_.assign(blocks, 0);
     liveSteps_.assign(size_t(cells_), 0);
     wandering_.assign(blocks, 0);
+    wanderingAt_.assign(blocks, 0);
+    stationaryForComposition_.assign(blocks, 0);
     everWandering_.assign(blocks, 0);
     wanderingMinPos_.assign(blocks, 0);
     wanderingMaxPos_.assign(blocks, 0);

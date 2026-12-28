@@ -8264,8 +8264,10 @@ void testSideSlideshowDoesNotOverwriteSavedRows() {
 
 void testLargeStepsBesideStickyPanel() {
   constexpr int W = 960, kFrames = 22;
-  for (const auto [kStep, right] : std::array<std::pair<int, bool>, 5>{{
-           {80, false}, {160, false}, {80, true}, {180, true}, {270, true}}}) {
+  struct Case { int step; bool right; bool flatCaption = false; };
+  const Case cases[] = {{80, false}, {160, false}, {80, true}, {180, true}, {270, true},
+                        {80, false, true}, {160, false, true}, {80, true, true}, {180, true, true}, {270, true, true}};
+  for (const auto [kStep, right, flatCaption] : cases) {
     // Keep a substantial overlap for the 270 px case, as on the reported page.
     const int H = kStep == 270 ? 840 : 560;
     const auto mirror = [](Buf& image) {
@@ -8309,7 +8311,8 @@ void testLargeStepsBesideStickyPanel() {
       else if (k == 11) drawPhoto(f, 24, 48, 336, 420, 4);
       else if (k == 12) drawPhoto(f, 24, 48, 336, 420, 5);
       else drawPhoto(f, 120, 48, 240, 420, 6);
-      drawPhoto(f, 24, 440, 336, 472, 99);
+      if (flatCaption) fillBox(f, 24, 440, 336, 472, 0x556677u);
+      else drawPhoto(f, 24, 440, 336, 472, 99);
       if (right) mirror(f);
       if (k == 0) first = f;
       const auto began = std::chrono::steady_clock::now();
@@ -8320,7 +8323,7 @@ void testLargeStepsBesideStickyPanel() {
     }
     const TrackTotals t = tracker.finish();
     check("side slideshow: followed every frame", followed && t.top == 0 && t.bottom == pageH);
-    if (t.bottom - t.top != pageH) return;
+    if (t.bottom - t.top != pageH) continue;
     const auto image = canvas.image(t.top, t.bottom);
     if (right) mirror(page);
     int mainBad = 0, marginScraps = 0;
@@ -8345,11 +8348,88 @@ void testLargeStepsBesideStickyPanel() {
       }
     check("sticky panel: opening slide is preserved", firstBad == 0);
     check("side slideshow: main text stays identical", mainBad == 0);
-    std::printf("sticky panel step=%d right=%d scrap pixels=%d main differences=%d mismatched=%d max add us=%lld\n",
-                kStep, right, marginScraps, mainBad, t.mismatched, maxAddUs);
+    std::printf("sticky panel step=%d right=%d flat=%d scrap pixels=%d main differences=%d mismatched=%d max add us=%lld\n",
+                kStep, right, flatCaption, marginScraps, mainBad, t.mismatched, maxAddUs);
     std::fflush(stdout);
-    check("large-step slideshow: no torn scraps below initial slide", marginScraps < 2000);
+    check("large-step slideshow: no torn scraps below initial slide", marginScraps == 0);
   }
+}
+
+// A partial white header must not lend its pinning evidence to unrelated
+// video or late-loading pictures in the sparse column below it.
+void testChangingPagePicturesBelowStickyHeader() {
+  constexpr int W = 960, H = 560, step = 32, frames = 28;
+  constexpr int x0 = 624, x1 = 816, y0 = 640;
+  const int pageH = (frames - 1) * step + H;
+  for (bool video : {false, true}) {
+    const int high = video ? 200 : 48;
+    Buf page = makeProse(W, pageH);
+    fillBox(page, 592, 0, W, pageH, 0xFFFFFFu);
+    const auto picture = [&](Buf& dst, int pos, int frame) {
+      Buf photo{x1 - x0, high, std::vector<uint8_t>(size_t(x1 - x0) * high * 4, 255)};
+      fillNoise(photo, 0, 0, photo.w, photo.h, video ? uint32_t(frame + 20) : 20u);
+      for (int py = y0; py < y0 + high; ++py) {
+        const int y = py - pos;
+        if (y >= 0 && y < dst.h)
+          std::memcpy(&dst.px[(size_t(y) * W + x0) * 4], &photo.px[size_t(py - y0) * photo.w * 4], size_t(photo.w) * 4);
+      }
+    };
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    bool followed = true;
+    for (int k = 0; k < frames; ++k) {
+      const int pos = k * step;
+      Buf f = cropFrame(page, pos, H);
+      if (y0 <= pos + H - 100) picture(f, pos, k);
+      fillBox(f, 0, 0, W, 48, 0xFFFFFFu);
+      fillNoise(f, 592, 0, 864, 48, 99u);
+      const auto r = tracker.addFrame(f.view(), {}, k * 100);
+      followed &= r.status == TrackStatus::Placed && r.position == pos;
+    }
+    const auto t = tracker.finish();
+    check("page picture under a white header: every frame follows", followed && t.top == 0 && t.bottom == pageH);
+    if (t.top != 0 || t.bottom != pageH) continue;
+    const auto image = canvas.image(t.top, t.bottom);
+    int best = INT_MAX;
+    for (int k = 0; k < frames; ++k) {
+      Buf ref = page;
+      picture(ref, 0, k);
+      int bad = 0;
+      for (int y = y0 + 8; y < y0 + high - 8; ++y)
+        for (int x = x0 + 8; x < x1 - 8; ++x) {
+          const size_t at = (size_t(y) * W + x) * 4;
+          bad += std::memcmp(&image[at], &ref.px[at], 3) != 0;
+        }
+      best = std::min(best, bad);
+    }
+    check(video ? "video below unrelated header stays whole" : "small late picture below unrelated header stays whole", best == 0);
+  }
+}
+
+// The last step exposes a footer just below the still-pinned picture and
+// caption. Withholding the picture must not withhold that part of its column.
+void testFooterEnteringBelowChangingSidePanel() {
+  constexpr int W = 960, H = 560, step = 160, frames = 22;
+  const int pageH = (frames - 1) * step + H;
+  Buf page = makeProse(W, pageH);
+  fillBox(page, 0, 0, 360, pageH, 0xFFFFFFu);
+  fillBox(page, 0, pageH - 80, W, pageH, 0x1A2030u);
+  MemoryCanvas canvas(W);
+  ScrollTracker tracker(canvas);
+  for (int k = 0; k < frames; ++k) {
+    Buf f = cropFrame(page, k * step, H);
+    const bool wide = k >= 10 && k <= 12;
+    fillNoise(f, wide ? 24 : 120, 48, wide ? 336 : 240, 420, k < 4 ? 1 : k < 10 ? 2 : k < 13 ? k - 7 : 6);
+    fillNoise(f, 24, 440, 336, 472, 99u);
+    tracker.addFrame(f.view(), {}, k * 100);
+  }
+  const auto t = tracker.finish();
+  check("footer below changing panel: full output extent", t.top == 0 && t.bottom == pageH);
+  if (t.top != 0 || t.bottom != pageH) return;
+  const auto image = canvas.image(t.top, t.bottom);
+  const size_t from = size_t(pageH - 80) * W * 4;
+  check("footer below changing panel: every footer pixel survives",
+        std::equal(image.begin() + from, image.end(), page.px.begin() + from));
 }
 
 // #3658 Part 3: a sticky photo advert beside scrolling prose above a fixed
@@ -9007,6 +9087,8 @@ void testSidebars() {
   testStickySideColumnThinBorders();
   testSideSlideshowDoesNotOverwriteSavedRows();
   testLargeStepsBesideStickyPanel();
+  testChangingPagePicturesBelowStickyHeader();
+  testFooterEnteringBelowChangingSidePanel();
   testStickyAdvertDoesNotSmearStripes();
   testInPageVideoNotBrokenBySideColumnGuard();
   testDarkAndColouredSidebarsKeepBackground();
