@@ -10997,11 +10997,12 @@ void ScrollTracker::updateDynamicEdges(const FrameView& f, int d, const std::vec
     // A one-row alignment wobble can spoil both pairs around a frame.
     // Keep the strips already proved on the probe step. New strip rows
     // still need their own pixel match in recordEdgeStrips.
-    if (xf >= xt) {
-      if (++e.badPairs >= 3) continue;
-    } else {
+    if (xf == e.xFrom) {
       e.badPairs = 0;
+    } else if (++e.badPairs >= 3) {
+      if (xf >= xt) continue;
       e.xFrom = xf;
+      e.badPairs = 0;
     }
     hasLeft = true;
     kept.push_back(e);

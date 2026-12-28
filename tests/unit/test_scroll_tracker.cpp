@@ -9101,6 +9101,7 @@ struct UnevenText {
   int prefix = 0;            // repeated timestamp/log prefix width beyond the first digit
   int lines = 400;
   bool probe = false;  // terminal with no empty lines and a scroll highlight
+  bool partial = false;  // only part of the first digit fails the motion check
   // The text from its first line on, with line `first` at the top of `rows` rows.
   Buf at(int first, int rows) const {
     Buf f{w, rows, std::vector<uint8_t>(size_t(w) * size_t(rows) * 4, 255)};
@@ -9135,11 +9136,12 @@ struct UnevenText {
     if (probe) {
       const int markedLines = std::min(first, prefix ? 15 : 12);
       markHeight = !prefix && first == 4 ? h : int(std::lround(markedLines * pitch));
-      // Only the page-facing pixel of cell zero is a row out of step.
+      // Shift the overlap by one row. In the shorter patch the rightmost
+      // stroke still agrees often enough, but the one beside it does not.
       if (prefix && first == 35)
-        for (int y = 85; y < h / 2; ++y) {
-          auto* pixel = &f.px[(size_t(y) * w + 7) * 4];
-          std::memcpy(pixel, pixel + w * 4, 4);
+        for (int y = 85; y < (partial ? 215 : h / 2); ++y) {
+          auto* pixel = &f.px[(size_t(y) * w + 5) * 4];
+          std::memcpy(pixel, pixel + w * 4, 3 * 4);
         }
     }
     for (int y = std::max(0, h - markHeight); y < h && terminal; ++y)
@@ -9338,6 +9340,8 @@ void testUnevenLines() {
   UnevenText logProbe = terminalLog18;
   logProbe.probe = true;
   checkUnevenText("log prefix after a one-row wobble", logProbe, {0, 5, 20, 35, 50, 65, 80});
+  logProbe.partial = true;
+  checkUnevenText("log prefix after partial edge disagreement", logProbe, {0, 5, 20, 35, 50, 65, 80});
   // The highlight covers the first cell on the first move. Its pinned
   // blocks must not turn the leading digit into a full-height static pane.
   UnevenText numbered = terminal18;
