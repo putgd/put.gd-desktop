@@ -46,17 +46,26 @@ QString x264Preset(const QSize& size, int fps) {
 // input PTS said (vaapih264enc, x264enc and openh264enc keep the input PTS),
 // so a capture that drops repeats must restore each output buffer's time.
 bool encoderRestamps(const QString& name) { return name == "vah264lpenc" || name == "vah264enc"; }
-QString encoderDescription(const QString& name, int kbps, int fps, const QSize& size, bool allCores) {
+QString encoderDescription(const QString& name, int kbps, const QSize& size, const RecordingPipeline::Options& options) {
+    const int fps = options.fps;
     const int keyint = std::max(1, fps * 2);
-    if (encoderRestamps(name)) return QStringLiteral("%1 bitrate=%2 key-int-max=%3 b-frames=0").arg(name).arg(kbps).arg(keyint);
+    if (encoderRestamps(name)) {
+        QString description = QStringLiteral("%1 bitrate=%2 key-int-max=%3 b-frames=0").arg(name).arg(kbps).arg(keyint);
+        // Above the pixel rate of 4K30, searching multiple reference pictures
+        // can hold up the whole PipeWire pipeline on AMD VCN (#3519).
+        constexpr qint64 uhd30 = 3840LL * 2160 * 30;
+        if (options.pipewireNode && qint64(size.width()) * size.height() * fps > uhd30)
+            description += QStringLiteral(" ref-frames=1");
+        return description;
+    }
     // Intel's iHD driver refuses CBR and VBR for this element; constant QP is the one mode every VA driver has.
     if (name == "vaapih264enc") return QStringLiteral("vaapih264enc rate-control=cqp init-qp=24 keyframe-period=%1").arg(keyint);
     // A recording has no latency budget: frame threads (one frame in flight
     // per thread) and a short lookahead encode far more frames per second
     // than zerolatency's two sliced threads did, which stalled the capture at
     // 1080p and above and made clips choppy. EOS flushes the frames in flight.
-    if (name == "x264enc") return QStringLiteral("x264enc speed-preset=%1 bitrate=%2 key-int-max=%3 bframes=0 threads=%4 sliced-threads=false rc-lookahead=10 sync-lookahead=0").arg(x264Preset(size, fps)).arg(kbps).arg(keyint).arg(cpuThreads(2, 8, allCores));
-    if (name == "openh264enc") return QStringLiteral("openh264enc bitrate=%1 gop-size=%2 complexity=low multi-thread=%3").arg(qint64(kbps) * 1000).arg(keyint).arg(cpuThreads(2, 4, allCores));
+    if (name == "x264enc") return QStringLiteral("x264enc speed-preset=%1 bitrate=%2 key-int-max=%3 bframes=0 threads=%4 sliced-threads=false rc-lookahead=10 sync-lookahead=0").arg(x264Preset(size, fps)).arg(kbps).arg(keyint).arg(cpuThreads(2, 8, options.allCores));
+    if (name == "openh264enc") return QStringLiteral("openh264enc bitrate=%1 gop-size=%2 complexity=low multi-thread=%3").arg(qint64(kbps) * 1000).arg(keyint).arg(cpuThreads(2, 4, options.allCores));
     return name;
 }
 // Capture and encoding run in their own threads. The capture queue leaks its
@@ -614,7 +623,7 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
                             colorimetry.isEmpty() ? QString() : QStringLiteral(",colorimetry=") + colorimetry,
                             QString::number(options.fps))
                    + encodeQueue() + QStringLiteral(" ! %1 name=venc ! h264parse ! queue name=vq max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! matroskamux name=mux ! filesink name=sink location=%2")
-                         .arg(encoderDescription(encoder, kbps, options.fps, encoded, options.allCores), shellQuote(options.output));
+                         .arg(encoderDescription(encoder, kbps, encoded, options), shellQuote(options.output));
     const bool mixed = options.audio && options.microphone && !audioEncoder.isEmpty();
     if (mixed)
         description += QStringLiteral(" audiomixer name=amix latency=150000000") + audioEncodeBranch(audioEncoder)
