@@ -10345,8 +10345,10 @@ struct OpeningVideoOutcome {
   long long height = 0;
 };
 
+enum class VideoDetail { None, BlankEdge, Scrollbar, HeightCap };
+
 OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int(int64_t)> hand, int sky = 0,
-                                    int panRows = 0, int stopAt = 20000) {
+                                    int panRows = 0, int stopAt = 20000, VideoDetail detail = VideoDetail::None) {
   using namespace putgd::record;
   struct Page : RunFrames, RunClock, RunInjector, SessionCanvas {
     Buf page = makePage(480, 3600), shot, still, next;
@@ -10354,6 +10356,7 @@ OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int
     int64_t time = 0, picture = -1;
     int height = 360, film = 0, sky = 0, offset = 0;  // rows of the film, and of plain sky at its top
     int pan = 0;
+    VideoDetail detail = VideoDetail::None;
     std::function<int(int64_t)> hand;  // where the person has the page
     int64_t nowMs() override { return time; }
     void sleepMs(int ms) override { time += ms; }
@@ -10363,6 +10366,13 @@ OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int
       if (hand) offset = hand(time);
       shot = cropFrame(page, offset, height);
       play();
+      if (detail == VideoDetail::BlankEdge && !offset)
+        std::fill(shot.px.end() - 480 * 4, shot.px.end(), 255);
+      if (detail == VideoDetail::Scrollbar) {
+        const int thumb = 230 + offset / 20;
+        for (int y = 0; y < height; ++y)
+          std::memset(shot.px.data() + size_t(y * 480 + 472) * 4, y >= thumb && y < thumb + 40 ? 80 : 230, 8 * 4);
+      }
       // Cut to footage that pans over a document, without scrolling the page.
       if (pan && time >= 2000) {
         const int y = int((time - 2000) / 33 % 150) * 12;
@@ -10400,10 +10410,14 @@ OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int
   page.film = film;
   page.sky = sky;
   page.pan = panRows;
+  page.detail = detail;
+  if (detail == VideoDetail::BlankEdge)
+    std::fill_n(page.page.px.begin() + 400 * 480 * 4, 480 * 4, 255);
   page.hand = std::move(hand);
   std::atomic<bool> stop{false}, discard{false};
   SessionOptions opts;
   opts.autoScroll = autoScroll;
+  if (detail == VideoDetail::HeightCap) opts.tracker.maxOutputRows = 550;
   OpeningVideoOutcome out;
   opts.onProgress = [&](const SessionProgress& p) {
     if (p.lostToVideo && out.saidAt < 0) out.saidAt = page.time;
@@ -10418,8 +10432,10 @@ OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int
   out.height = session.stats().bottom - session.stats().top;
   if (out.height > film && out.height <= page.page.h && session.stats().top == 0) {
     const auto body = page.canvas.image(film, out.height);
-    out.exact = body.size() == size_t(out.height - film) * 480 * 4 &&
-                std::equal(body.begin(), body.end(), page.page.view().row(film));
+    const size_t bytes = (detail == VideoDetail::Scrollbar ? 472 : 480) * 4;
+    out.exact = body.size() == size_t(out.height - film) * 480 * 4;
+    for (int y = film; out.exact && y < out.height; ++y)
+      out.exact = std::memcmp(body.data() + size_t(y - film) * 480 * 4, page.page.view().row(y), bytes) == 0;
   }
   return out;
 }
@@ -10448,6 +10464,20 @@ void testOpeningVideo() {
     const auto rest = runOpeningVideo(360, false, {}, 0, pan, 3500);
     check("a playing video at rest is not scrolling", rest.height == 360 && rest.lost && rest.ended && !rest.foundAgain);
   }
+  const auto brisk = [](int64_t t) { return int(std::clamp<int64_t>((t - 2000) / 33 * 80, 0, 320)); };
+  const auto fast = runOpeningVideo(360, false, brisk, 0, 0, 3500);
+  check("three steps after the first strip suffice", fast.foundAgain == 1 && fast.height == 680 && fast.exact);
+  for (auto detail : {VideoDetail::BlankEdge, VideoDetail::Scrollbar}) {
+    const auto joined = runOpeningVideo(360, false, slowly, 0, 0, 5000, detail);
+    check("a shared blank line or moving scrollbar does not hide the page", joined.foundAgain == 1 &&
+          joined.height == 1860 && joined.exact);
+  }
+  const auto blank = runOpeningVideo(360, false, {}, 0, 0, 3500, VideoDetail::BlankEdge);
+  check("a blank bottom edge at rest adds nothing", blank.height == 360 && blank.ended && !blank.foundAgain);
+  const auto shortFilm = runOpeningVideo(350, false, slowly, 0, 0, 5000);
+  check("never append text already in the first screen", shortFilm.height == 360 && shortFilm.ended && !shortFilm.foundAgain);
+  const auto capped = runOpeningVideo(360, false, slowly, 0, 0, 5000, VideoDetail::HeightCap);
+  check("a join cannot exceed the height cap", capped.height == 360 && capped.ended && !capped.foundAgain);
 }
 
 void testOpeningVideoFastScroll() {

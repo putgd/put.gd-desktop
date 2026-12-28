@@ -8818,12 +8818,15 @@ FrameView ScrollTracker::straighten(const FrameView& given) {
 // independently above it. Never infer a distance through the video itself.
 int ScrollTracker::pageBelowVideo(const FrameView& frame) {
   const int h = frame.height;
+  // Use the same columns as the tracker. A scrollbar moves separately.
+  const int left = cellLo_ * opts_.cellPx;
+  const size_t bytes = size_t(std::min(frame.width, cellHi_ * opts_.cellPx) - left) * 4;
+  const auto row = [&](int y) { return frame.row(y) + size_t(left) * 4; };
   auto& edge = videoEdge_;
   const auto before = std::move(edge.rows);
   edge.rows.resize(size_t(h));
   for (int y = 0; y < h; ++y)
-    edge.rows[size_t(y)] = std::hash<std::string_view>{}(
-        {reinterpret_cast<const char*>(frame.row(y)), size_t(frame.width) * 4});
+    edge.rows[size_t(y)] = std::hash<std::string_view>{}({reinterpret_cast<const char*>(row(y)), bytes});
   const auto refuse = [&] {
     edge.below = edge.moves = edge.lastSeen = 0;
     return 0;
@@ -8856,15 +8859,26 @@ int ScrollTracker::pageBelowVideo(const FrameView& frame) {
   }
   if (edge.below ? same != edge.below : same > h / 2) return refuse();
   edge.below = same + step;
-  if (edge.lastSeen && edge.below > edge.lastSeen) ++edge.moves;
+  if (edge.lastSeen ? edge.below > edge.lastSeen : step > 0) ++edge.moves;
   edge.lastSeen = edge.below;
   if (edge.moves < 3 || edge.below < 2 * h / 3) return 0;
   // If the opening already showed this page below a shorter video, an
   // append would repeat text. Leave that overlap to ordinary tracking.
-  const size_t bytes = size_t(frame.width) * 4;
   if (start_.pixels.empty()) return refuse();
-  for (int y = h - edge.below; y < h; ++y)
-    if (std::memcmp(frame.row(y), start_.pixels.data() + size_t(h - 1) * bytes, bytes) == 0) return refuse();
+  // A plain border shared with the page background proves nothing. Look
+  // for the start of the strip, including ink, at the end of the opening.
+  const int top = h - edge.below;
+  int plain = 0;
+  if (std::memcmp(row(top), row(top) + 4, bytes - 4) == 0) {
+    while (plain < edge.below && edge.rows[size_t(top + plain)] == edge.rows[size_t(top)]) ++plain;
+  }
+  const size_t stride = size_t(frame.width) * 4;
+  for (int n = plain + 1; n <= edge.below; ++n) {
+    const auto* start = start_.pixels.data() + size_t(h - n) * stride + size_t(left) * 4;
+    int i = 0;
+    while (i < n && std::memcmp(start + size_t(i) * stride, row(top + i), bytes) == 0) ++i;
+    if (i == n) return refuse();
+  }
   return edge.below;
 }
 
