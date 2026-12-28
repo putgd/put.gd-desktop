@@ -155,7 +155,7 @@ public:
  static QSize initialSize(const QSize& image,const QSize& availableScreen);
  // Custom colors picked in the editor, most recent first (#rrggbb). The host
  // seeds them from settings and reports them back when the editor closes.
- void setAnnotationDefaults(const QJsonObject& defaults){annotationDefaults_=defaults;if(!canvas_->selected()){restoreDrawingStyle();syncStyle(false);}}
+ void setAnnotationDefaults(const QJsonObject& defaults){annotationDefaults_=defaults;}
  void setRecentColors(const QStringList&);
  QStringList recentColors() const {return recentColors_;}
  // The output Upload uses, as the resident phrases it, shown in the footer.
