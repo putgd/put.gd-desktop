@@ -2,7 +2,7 @@
 // over most of its area, as one filled by a playing video does (#3674). The
 // tracker finds a page by what stayed the same, so it loses that screen, and
 // scrolling back doesn't help. This tells such a loss from every other one. It
-// only looks at the frames: where they are joined never depends on it.
+// lets the tracker look for the page emerging below a lost opening video.
 #pragma once
 
 #include "ScrollTracker.h"
