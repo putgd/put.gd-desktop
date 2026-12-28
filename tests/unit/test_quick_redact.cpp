@@ -2387,6 +2387,39 @@ private slots:
   put(0);
   QCOMPARE(found(row,QStringList{"email"}),expected);
  }
+ // #2993: a dotted mention cannot borrow the preceding word as its
+ // local part, even with a tight OCR gap or across a line boundary.
+ void detachedMentionsStayReadable_data() {
+  QTest::addColumn<QString>("reading");
+  for(const auto& reading:QStringList{"thanks @milo.falcon, see you","thanks @john.doe, see you",
+      "import flask | @app.route(\"/orders\")","import pytest | @pytest.mark.parametrize",
+      "thanks @milo.falcon", "@john.doe", "thanks @milo"})
+   QTest::newRow(qPrintable(reading))<<reading;
+ }
+ void detachedMentionsStayReadable() {
+  QFETCH(QString,reading);
+  for(const auto& categories:QList<QStringList>{{"email"},all}){
+   auto row=words(reading);
+   QCOMPARE(found(row,categories),QStringList{});
+   // Recognition can put the boxes much closer than an ordinary word space.
+   for(int i=1;i<row.size();++i)if(row.at(i).line==row.at(i-1).line)
+    row[i].rect.moveLeft(row.at(i-1).rect.right()+2);
+   QCOMPARE(found(row,categories),QStringList{});
+  }
+ }
+ void detachedRealEmailsKeepTheirWholeCover() {
+  // Include uncommon root labels: a short common-ending list would expose these.
+  for(const auto* suffix:{"com","org","net","fr","co.uk","museum","photography","travel","zip","example","test"}){
+   const QString address=QStringLiteral("liv14 @tidewater.")+QLatin1String(suffix);
+   for(const auto& categories:QList<QStringList>{{"email"},all}){
+    const auto expected=QStringList{"email: "+address};
+    QCOMPARE(found(words(address),categories),expected);
+    QCOMPARE(found(words(QStringLiteral("liv14 | @tidewater.")+QLatin1String(suffix)),categories),expected);
+   }
+  }
+  // A whole address with a private ending never needs this join heuristic.
+  QCOMPARE(found(words("liv14@tidewater.falcon"),{"email"}),QStringList{"email: liv14@tidewater.falcon"});
+ }
  // #3669: Tesseract can split small type at a hyphen or @, or leave a
  // punctuation fragment apart from the rest of the domain.
  void aSplitSmallEmail_data() {
