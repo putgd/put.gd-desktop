@@ -9136,6 +9136,210 @@ void testLiveChatSnapshot() {
   }
 }
 
+// Compare every visible channel, including the margins. The unused
+// byte of BGRx can differ where the canvas fills a plain background.
+bool samePage(const std::vector<uint8_t>& image, const Buf& page) {
+  if (image.size() != page.px.size()) return false;
+  for (size_t i = 0; i < image.size(); i += 4)
+    if (std::memcmp(&image[i], &page.px[i], 3)) return false;
+  return true;
+}
+
+// #3944: a player opens on a white page, or a picture replaces a grey
+// placeholder. The page itself never changes size.
+void testLateMedia(bool picture) {
+  constexpr int W = 960, H = 600, rows = 2400;
+  Buf page = makeProse(W, rows);
+  fillBox(page, 0, 1000, W, 1320, 0xFFFFFF);
+  if (picture) fillBox(page, 147, 1000, 813, 1320, 0xCCCCCC);
+  Buf loaded = page;
+  if (picture) {
+    fillBox(loaded, 147, 1000, 813, 1155, 0x87CEEB);
+    fillBox(loaded, 147, 1155, 813, 1320, 0x469284);
+    fillBox(loaded, 364, 1023, 547, 1218, 0xF5BB59);
+  } else {
+    fillBox(loaded, 144, 1000, 816, 1320, 0);
+  }
+  for (int at : {440, 180, 84}) {
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    bool followed = true;
+    for (int pos = 0; pos <= rows - H; pos += 60) {
+      const Buf f = cropFrame(1000 - pos <= at ? loaded : page, pos, H);
+      const TrackResult r = tracker.addFrame(f.view(), {}, pos);
+      followed &= r.status == TrackStatus::Placed && r.position == pos;
+      if (at == 180 && pos == 780) {
+        // This time the player opens in the pause between wheel turns.
+        const Buf rested = cropFrame(loaded, pos, H);
+        tracker.addFrame(rested.view(), {}, pos + 30);
+      }
+    }
+    const TrackTotals t = tracker.finish();
+    check("late media: every frame placed", followed && t.top == 0 && t.bottom == rows);
+    check("late media: no false warning", !t.mismatched);
+    const auto image = canvas.image(t.top, t.bottom);
+    check(picture ? "late picture: no grey blocks" : "late player: no white blocks", samePage(image, loaded));
+  }
+}
+
+// Two pictures load together beside the text. Stop while both are still
+// visible, with or without a second look.
+void testLatePicturesAtEnd() {
+  constexpr int W = 1280, H = 600, rows = 1560;
+  Buf page = makeProse(W, rows);
+  fillBox(page, 24, 980, 656, rows, 0xFFFFFF);
+  for (int x : {40, 360}) fillBox(page, x, 1120, x + 280, 1540, 0xCCCCCC);
+  Buf loaded = page;
+  for (int x : {40, 360}) {
+    fillBox(loaded, x, 1120, x + 280, 1540, 0x305678);
+    fillBox(loaded, x + 20, 1180, x + 205, 1390, 0x55A080);
+  }
+  for (int load : {900, 960}) {
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    for (int pos = 0; pos <= rows - H; pos += 60) {
+      const Buf f = cropFrame(pos >= load ? loaded : page, pos, H);
+      const auto r = tracker.addFrame(f.view(), {}, pos);
+      check("two pictures: followed the article", r.position == pos);
+    }
+    const auto t = tracker.finish();
+    const auto image = canvas.image(t.top, t.bottom);
+    if (load == 960)
+      check("two pictures: warn when cut before confirmation", t.mismatched > 0);
+    else
+      check("two pictures: keep both with the text", samePage(image, loaded) && !t.mismatched);
+  }
+}
+
+// Done takes a fresh screen after the wheel stops. A preview and the
+// finished image can also arrive between the same two wheel turns.
+void testLatePictureAtRest() {
+  constexpr int W = 960, H = 600;
+  for (bool resume : {false, true}) {
+    const int rows = resume ? 2400 : 1440;
+    Buf page = makeProse(W, rows);
+    fillBox(page, 0, 1000, W, 1320, 0xFFFFFF);
+    fillBox(page, 144, 1000, 816, 1320, 0xCCCCCC);
+    Buf loaded = page;
+    fillBox(loaded, 144, 1000, 816, 1155, 0x195A76);
+    fillBox(loaded, 144, 1155, 816, 1320, 0x469284);
+    fillBox(loaded, 364, 1023, 547, 1218, 0xF5BB59);
+    for (int preview : {-1, 0, 175, 320}) {
+      if (preview == -1 && resume) continue;
+      MemoryCanvas canvas(W);
+      ScrollTracker tracker(canvas);
+      for (int pos = 0; pos <= rows - H; pos += 60) {
+        tracker.addFrame(cropFrame(pos > 840 ? loaded : page, pos, H).view(), {}, pos);
+        if (pos != 840 || preview == -1) continue;
+        if (preview) {
+          Buf part = cropFrame(page, pos, H);
+          fillBox(part, 144, 160, 816, 160 + preview, 0x658DA1);
+          tracker.addFrame(part.view(), {}, pos + 10);
+        }
+        tracker.addFrame(cropFrame(loaded, pos, H).view(), {}, pos + 25);
+      }
+      const Buf last = cropFrame(loaded, rows - H, H);
+      const FrameView screen = last.view();
+      // ScrollSession feeds the fresh Done grab before passing it to finish.
+      tracker.addFrame(screen, {}, rows);
+      const auto t = tracker.finish(&screen);
+      const auto image = canvas.image(t.top, t.bottom);
+      if (preview == -1) {
+        check("a picture appearing only on Done cannot confirm itself", t.mismatched && !samePage(image, loaded));
+        continue;
+      }
+      const bool exact = samePage(image, loaded);
+      check("picture at rest: complete or warn about the preview",
+            !t.skipped && (preview ? exact || t.mismatched : exact && !t.mismatched));
+    }
+  }
+}
+
+// #3995: scroll back up, let a picture load, then exclude the bottom of
+// the screen before Done. The part past the cut is still in the canvas.
+void testLatePictureAcrossCut(int cut) {
+  constexpr int W = 960, H = 600, pos = 840;
+  Buf page = makeProse(W, 1800);
+  fillBox(page, 0, 1000, W, 1320, 0xFFFFFF);
+  fillBox(page, 144, 1000, 816, 1320, 0xCCCCCC);
+  MemoryCanvas canvas(W);
+  ScrollTracker tracker(canvas);
+  for (int y = 0; y <= 1200; y += 60) tracker.addFrame(cropFrame(page, y, H).view());
+  for (int y = 1140; y >= pos; y -= 60) tracker.addFrame(cropFrame(page, y, H).view());
+  fillBox(page, 144, 1000, 816, 1320, 0x195A76);
+  const Buf last = cropFrame(page, pos, H);
+  const auto screen = last.view();
+  tracker.addFrame(screen);
+  tracker.setExcluded({0, cut, W, H - cut});
+  tracker.addFrame(screen);
+  const auto below = canvas.image(pos + cut, pos + H);
+  const auto t = tracker.finish(&screen, true);
+  check("picture at the cut: confirm the retained rows without warning",
+        t.top == 0 && t.bottom == pos + cut && !t.skipped && !t.mismatched &&
+            samePage(canvas.image(t.top, t.bottom), cropFrame(page, 0, pos + cut)));
+  check("picture at the cut: leave discarded rows untouched", below == canvas.image(pos + cut, pos + H));
+}
+
+void testLatePictureOnFirstScreen() {
+  constexpr int W = 960, H = 600;
+  Buf page = makeProse(W, 1800);
+  fillBox(page, 0, 160, W, 480, 0xFFFFFF);
+  fillBox(page, 144, 160, 816, 480, 0xCCCCCC);
+  Buf loaded = page;
+  fillBox(loaded, 144, 160, 816, 315, 0x195A76);
+  fillBox(loaded, 144, 315, 816, 480, 0x469284);
+  fillBox(loaded, 364, 183, 547, 378, 0xF5BB59);
+  MemoryCanvas canvas(W);
+  ScrollTracker tracker(canvas);
+  for (int pos = 0; pos <= page.h - H; pos += 60) {
+    tracker.addFrame(cropFrame(pos <= 60 ? page : loaded, pos, H).view(), {}, pos);
+    if (pos == 60) tracker.addFrame(cropFrame(loaded, pos, H).view(), {}, pos + 25);
+  }
+  const auto t = tracker.finish();
+  check("a picture on the first screen cannot silently revert to grey",
+        !t.skipped && (samePage(canvas.image(t.top, t.bottom), loaded) || t.mismatched));
+}
+
+void testLatePictureAtExcludedEdge() {
+  constexpr int W = 960, H = 600;
+  Buf page = makeProse(W, H + 120);
+  fillBox(page, 144, 0, 816, 240, 0xCCCCCC);
+  MemoryCanvas canvas(W);
+  ScrollTracker tracker(canvas);
+  tracker.setExcluded({0, 0, W, 48});
+  tracker.addFrame(cropFrame(page, 0, H).view());
+  tracker.setExcluded({});
+  tracker.addFrame(cropFrame(page, 0, H).view());
+  fillBox(page, 144, 0, 816, 240, 0x195A76);
+  tracker.addFrame(cropFrame(page, 0, H).view());
+  tracker.addFrame(cropFrame(page, 120, H).view());
+  const auto t = tracker.finish();
+  check("late picture: leave excluded rows outside the image", t.top >= 48 && t.bottom == H + 120 && t.mismatched);
+}
+
+void testSmallChangesAtEnd() {
+  constexpr int W = 960, H = 600, rows = 1560;
+  Buf page = makeProse(W, rows);
+  fillBox(page, 0, 1000, W, 1320, 0xFFFFFF);
+  // A button lights up, a caret blinks, a clock or a counter changes.
+  for (bool atRest : {false, true}) for (auto [w, h] : {std::pair{180, 40}, {2, 20}, {74, 22}, {48, 20}}) {
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    for (int pos = 0; pos <= rows - H; pos += 60) {
+      Buf f = cropFrame(page, pos, H);
+      if (pos == rows - H && !atRest) fillBox(f, 240, 110, 240 + w, 110 + h, 0x195A76);
+      tracker.addFrame(f.view(), {}, pos);
+      if (pos == rows - H && atRest) {
+        fillBox(f, 240, 110, 240 + w, 110 + h, 0x195A76);
+        tracker.addFrame(f.view(), {}, pos + 10);
+        tracker.addFrame(cropFrame(page, pos, H).view(), {}, pos + 20);
+      }
+    }
+    const auto t = tracker.finish();
+    check("a small change at the cut needs no warning", t.bottom == rows && !t.skipped && !t.mismatched);
+  }
+}
+
 void testSidebars() {
   testLivePanelWarning();
   testStickySideColumnThinBorders();
@@ -9166,6 +9370,14 @@ void testSidebars() {
   // A longer first step carries the topic edge into the next block.
   testChatBars(12, {11, 3, 14, 16, 16, 14, 12, 8, 6});
   testLiveChatSnapshot();
+  testLateMedia(false);
+  testLateMedia(true);
+  testLatePicturesAtEnd();
+  testLatePictureAtRest();
+  for (int cut : {160, 176, 400}) testLatePictureAcrossCut(cut);
+  testLatePictureOnFirstScreen();
+  testLatePictureAtExcludedEdge();
+  testSmallChangesAtEnd();
 }
 
 // #3037: after a fast drag of the scrollbar Firefox shows the page with its
