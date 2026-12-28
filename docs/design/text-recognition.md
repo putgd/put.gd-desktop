@@ -741,10 +741,10 @@ never switch engines. The effective engine appears in `text.status.engine`, alon
       the word's own band, which ends about halfway to the next line. A Latin letter comes back only when every
       character of its word is one separate piece of ink. Lines with fewer than three such characters are skipped.
     - **What stays as read.** East-Asian characters, and the Turkish `ı`, which has no accent to tell it by. A
-      character of another script, such as Greek or Cyrillic, unless plain letters and digits outnumber that script's
+      letter of another script, such as Greek or Cyrillic, unless plain letters and digits outnumber that script's
       letters in the word. `×`, `−`, `–`, `±`, `·` and `→` on their own. A `×` between digits (`1920×1080`), but not
-      after a lone `0`, so `0×14b` can become `0x14b`. A `–` or `−` in a word that is otherwise only digits
-      (`10–95`, but not `(10–95)`).
+      after a lone `0`, so `0×14b` can become `0x14b`. A `–` or `−` between digits in a word that is
+      otherwise only digits (`10–95`, but not `(10–95)` or `−10`).
     - **Reach.** Only the copied text and its words change. Quick redact and the check before uploading keep what the
       engine read.
   - **Fail-closed model checks and metadata.** Production `putgd-ocr` verifies every file's
