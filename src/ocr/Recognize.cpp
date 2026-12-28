@@ -1,5 +1,6 @@
 #include "Recognize.h"
 #include "CodeReader.h"
+#include "PlainLetters.h"
 #include "RecognitionBackend.h"
 #include "Script.h"
 #include <QElapsedTimer>
@@ -1423,6 +1424,13 @@ JobResult recognizeImage(const GreyView& image, const JobOptions& options, Recog
  // #2852: PaddleOCR reads a screen in rows across its columns. Tesseract already has panel bounds
  // and needs only the wide-table correction. Do both on a copy so the candidates keep engine order.
  const bool enginePanelOrder = !backendOut.copyPanels.isEmpty();
+ // #3812: plain characters PaddleOCR read as signs or accented letters. Only the copied text and its words change:
+ // Quick redact and the check before uploading go on with the candidates as the engine read them.
+ Recognition copied = result.recognition;
+ if (activeBackend->name() == QLatin1String("paddle") &&
+     restorePlainLetters(copied.words, image, [&] { return options.budgetMs > 0 && total.elapsed() >= options.budgetMs; }) > 0) {
+  result.ordered = copied.words;
+ }
  QList<QRect> columns = std::move(backendOut.copyPanels);
  if (options.panels && activeBackend->name() == QLatin1String("paddle") && result.recognition.panels == 1 &&
      !result.recognition.lines.isEmpty() && qint64(image.width) * image.height >= options.limits.largeInputPixels) {
@@ -1433,11 +1441,11 @@ JobResult recognizeImage(const GreyView& image, const JobOptions& options, Recog
  }
  if (columns.size() > 1 && (!enginePanelOrder || !backendOut.truncated)) {
   const auto order = enginePanelOrder ? CopyOrder::TablesOnly : CopyOrder::PanelsAndTables;
-  auto ordered = inPanelOrder(result.recognition, columns, image, order);
+  auto ordered = inPanelOrder(copied, columns, image, order);
   result.text = copiedText(ordered, &result.lineTops, &result.lineSides);
-  if (!ordered.words.isSharedWith(result.recognition.words)) result.ordered = std::move(ordered.words);
+  if (!ordered.words.isSharedWith(copied.words)) result.ordered = std::move(ordered.words);
  } else {
-  result.text = copiedText(result.recognition, &result.lineTops, &result.lineSides);
+  result.text = copiedText(copied, &result.lineTops, &result.lineSides);
  }
 
  // Quick-redact-only rereads join after copiedText() so they never enter the
