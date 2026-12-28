@@ -5,11 +5,13 @@
 #include <QThreadPool>
 #include "core/DestinationCheck.h"
 #include "core/EncryptJob.h"
+#include "core/StringsList.h"
 #include <QJsonArray>
 #include <QPointer>
 #include <QUuid>
 #include <optional>
 #include "putgd/strings/resident.h"
+#include "putgd/strings/settings.h"
 
 namespace putgd {
 namespace {
@@ -72,7 +74,7 @@ bool validInput(const QString& kind,const QJsonObject& input) {
  for(auto it=input.begin();it!=input.end();++it)
   if(it.key()!="accessKey"&&it.key()!="secretKey"&&it.key()!="sessionToken")return false;
  for(const auto& key:{"accessKey","secretKey"})
-  if(!input[key].isString()||input[key].toString().isEmpty()||input[key].toString().size()>4096)return false;
+  if(!input[key].isString()||input[key].toString().size()>4096)return false;
  return !input.contains("sessionToken")||(input["sessionToken"].isString()&&input["sessionToken"].toString().size()<=16384);
 }
 // Signing in, signing out, storing credentials, the account inspection that binds them and a Test
@@ -144,6 +146,23 @@ void SetupService::start(const QString& kind,const QString& profileId,const QStr
  const auto profiles=settings_.snapshot().profiles;
  if(!shortening&&!profiles.contains(profileId)) {reply({"profile_not_found",putgd::strings::resident::setup_service::save_the_destination_first(),{}},{});return;}
  const auto profile=profiles[profileId];const auto reference=profile["credentials"].toObject();
+ if(kind=="storeCredentials"&&!input.contains("values")) {
+  const bool accessMissing=input["accessKey"].toString().isEmpty();
+  const bool secretMissing=input["secretKey"].toString().isEmpty();
+  if(accessMissing||secretMissing) {
+   if(!storesKeys(profile)){reply(invalid(),{});return;}
+   namespace labels=strings::settings::settings_window;
+   const auto provider=profile["provider"].toString();
+   QStringList fields;
+   if(accessMissing)fields.append(provider=="backblaze-b2"?labels::application_key_id()
+    :provider=="nextcloud"?labels::login_name():provider=="webdav"?labels::user():labels::access_key_id());
+   if(secretMissing)fields.append(provider=="backblaze-b2"?labels::application_key()
+    :provider=="nextcloud"?labels::app_password():provider=="webdav"?labels::password():labels::secret_access_key());
+   reply({"credential_invalid",strings::resident::setup_service::enter_credential_fields(
+    strings::list(fields,strings::Conjunction::And)),{}},{});
+   return;
+  }
+ }
  if(kind=="inspectAccount"&&!input.isEmpty()&&profile["provider"]!="proton-drive"){reply(invalid(),{});return;}
  if(kind=="createFolder"&&profile["provider"]!="sftp"&&input["name"].toString().size()>255){reply(invalid(),{});return;}
  if(kind=="signOut"&&profile["provider"]!="google-drive"&&profile["provider"]!="dropbox"&&!input.isEmpty()){reply({"invalid_request",putgd::strings::resident::setup_service::only_google_drive_dropbox_destinations(),{}},{});return;}
