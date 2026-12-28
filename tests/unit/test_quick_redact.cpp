@@ -2387,6 +2387,56 @@ private slots:
   put(0);
   QCOMPARE(found(row,QStringList{"email"}),expected);
  }
+ // #2993: a dotted mention cannot borrow the preceding word as its
+ // local part, even with a tight OCR gap or across a line boundary.
+ void detachedMentionsStayReadable_data() {
+  QTest::addColumn<QString>("reading");
+  for(const auto& reading:QStringList{"thanks @milo.falcon, see you","thanks @john.doe, see you",
+      "import flask | @app.route(\"/orders\")","import pytest | @pytest.mark.parametrize",
+      "import flask | @app.post(\"/orders\")", "import click | @click.group()",
+      "import flask | @app.run(debug=True)",
+      "return orders | @app.post(\"/orders\") | def create_order():",
+      "return orders | @app.post(\"/orders\") | def create _order():",
+      "# create order | @click.group() | def main():",
+      "TIMEOUT = 30 | @app.run(config) | async def main():",
+      "1 import flask | 2 @app.post(\"/orders\") | 3 def main():",
+      "+import flask | +@click.group() | +def main():",
+      "import flask, click | @app.post(\"/orders\")",
+      "return orders | @app.post(\"/orders\") | @login_required | def create_order():", "thanks @milo.falcon", "@john.doe", "thanks @milo"})
+   QTest::newRow(qPrintable(reading))<<reading;
+ }
+ void detachedMentionsStayReadable() {
+  QFETCH(QString,reading);
+  for(const auto& categories:QList<QStringList>{{"email"},all}){
+   auto row=words(reading);
+   QCOMPARE(found(row,categories),QStringList{});
+   // Recognition can put the boxes much closer than an ordinary word space.
+   for(int i=1;i<row.size();++i)if(row.at(i).line==row.at(i-1).line)
+    row[i].rect.moveLeft(row.at(i-1).rect.right()+2);
+   QCOMPARE(found(row,categories),QStringList{});
+  }
+ }
+ void detachedRealEmailsKeepTheirWholeCover() {
+  // Include uncommon root labels: a short common-ending list would expose these.
+  for(const auto* suffix:{"com","org","net","fr","co.uk","museum","photography","travel","zip","example","test"}){
+   const QString address=QStringLiteral("liv14 @tidewater.")+QLatin1String(suffix);
+   for(const auto& categories:QList<QStringList>{{"email"},all}){
+    const auto expected=QStringList{"email: "+address};
+    QCOMPARE(found(words(address),categories),expected);
+    QCOMPARE(found(words(QStringLiteral("liv14 | @tidewater.")+QLatin1String(suffix)),categories),expected);
+   }
+  }
+  QCOMPARE(found(words("liv14 @tidewater.com(primary)"),{"email"}),QStringList{"email: liv14 @tidewater.com(primary)"});
+  QCOMPARE(found(words("liv14@tidewater.com(\"primary\")"),{"email"}),QStringList{"email: liv14@tidewater.com(\"primary\")"});
+  QCOMPARE(found(words("liv14 @tidewater.com(\"primary\")"),{"email"}),QStringList{"email: liv14 @tidewater.com(\"primary\")"});
+  QCOMPARE(found(words("from liv14 @tidewater.com(\"primary\")"),{"email"}),QStringList{"email: liv14 @tidewater.com(\"primary\")"});
+  QCOMPARE(found(words("from liv14 | @tidewater.com(\"primary\")"),{"email"}),QStringList{"email: liv14 @tidewater.com(\"primary\")"});
+  for(const auto* after:{"@milo.falcon","@tidewater.org(backup)","class of 2026","class schedule"})
+   QCOMPARE(found(words(QStringLiteral("liv14 | @tidewater.com(primary) | ")+QLatin1String(after)),{"email"}),QStringList{"email: liv14 @tidewater.com(primary)"});
+  QCOMPARE(found(words("import contacts for liv14 | @tidewater.com(primary)"),{"email"}),QStringList{"email: liv14 @tidewater.com(primary)"});
+  // A whole address with a private ending never needs this join heuristic.
+  QCOMPARE(found(words("liv14@tidewater.falcon"),{"email"}),QStringList{"email: liv14@tidewater.falcon"});
+ }
  // #3669: Tesseract can split small type at a hyphen or @, or leave a
  // punctuation fragment apart from the rest of the domain.
  void aSplitSmallEmail_data() {
