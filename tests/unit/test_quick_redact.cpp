@@ -2412,17 +2412,21 @@ private slots:
   QTest::addColumn<QString>("line");QTest::addColumn<QStringList>("expected");
   const auto covered=[](const char* line){QTest::newRow(line)<<QString(line)<<QStringList{"ip: "+QString(line).replace('~',' ').replace('_',' ')};};
   // One word.
-  for(const auto* line:{"fdo0:90ea::e6/64","fe80.:7c03:b167:a6c6:5afc,","fdo0:ac57.:54","fd00:2040:42","fe80:7c03:b167:a6c6:5afc","2001:db8..f5","2001:db8:1a53:77al:9d3f:20ab:7b01:c40d,","fdo0:30fd.::29(preferred)","[fdo0:90ea::e6]:443"})covered(line);
+  for(const auto* line:{"fdo0:90ea::e6/64","fe80.:7c03:b167:a6c6:5afc,","fdo0:ac57.:54","fd00:2040:42","fe80:7c03:b167:a6c6:5afc","2001:db8..f5","2001:db8:1a53:77al:9d3f:20ab:7b01:c40d,","fdo0:30fd.::29(preferred)","[fdo0:90ea::e6]:443","2ao0:1450::1","2a00:1450.::29(preferred)","2001:db8::do","fdo0:deco::fe"})covered(line);
   // Cut at a colon, with nothing, a prefix length or a note behind it.
-  for(const auto* line:{"2001:db8:~:42","2001:db8:~:42(expires","2001:db8:_:c6/64","2001:db8:e3~::~dc/64","fe80:_:5ce2:4698:2be1:a090/64","fe80: :5ce2:4698:2be1:a090/64","2001:db8:5cd6:8db2: 70b2:3168:d9b8:8f76/64","2001:db8:~c1(expires","fd00:~7c03:~:e6,"})covered(line);
+  for(const auto* line:{"2001:db8:~:42","2001:db8:~:42(expires","2001:db8:_:c6/64","2001:db8:e3~::~dc/64","fe80:_:5ce2:4698:2be1:a090/64","fe80: :5ce2:4698:2be1:a090/64","2001:db8:5cd6:8db2: 70b2:3168:d9b8:8f76/64","2001:db8:~c1(expires","fd00:~7c03:~:e6,","2a00:1450:~:42(expires","2c0f:f8f0:~:42","fe80::ee4e:931_1:6732:33f3","2001:db8:e3e8:3555:d1_fe:16b4:9543:4e8f"})covered(line);
   // Cut inside a group, and in more than two pieces.
   for(const auto* line:{"2001:db8:c2~01:e93f:505c:55ac:9b6d:6cd9","2001:db8:~e18a:1a1b:~:~61/64","2001:db8:a1~1~f:ab00::22","2001~:db8:658a:1~cbb:5bc6:4f27:1~cee:dd99","fe80:~:7f0b:8fce:7b7\u03b8:6df5(static)","fe80::1d14:1183:2e57:e1~5f"})covered(line);
   // What only stands beside a whole address.
-  for(const auto* next:{"_12:30","~12:30:45","_64","~64","_add","~a","~be","~3c:52:82:0a:1b:2c","_3c:52:82:0a:1b:2c","_fe:","~(static)","~-","~at"})
+  for(const auto* next:{"_12:30","~12:30:45","_64","~64","_add","~a","~be","~3c:52:82:0a:1b:2c","_3c:52:82:0a:1b:2c","_fe:","~(static)","~-","~at","_80:443","_1:2","_id:42","_ab:cd:ef:01","_fe:_1","_id:_42"})
    {const auto line="2001:db8::7f"+QString(next);QTest::newRow(qPrintable(line))<<line<<QStringList{"ip: 2001:db8::7f"};}
+  QTest::newRow("a range")<<"2001:db8::1..10"<<QStringList{"ip: 2001:db8::1..10"};
+  QTest::newRow("a range of whole addresses")<<"2001:db8::1..2001:db8::2"<<QStringList{"ip: 2001:db8::1..2001:db8::2"};
   QTest::newRow("two addresses")<<"fe80::1a~fe80::2b"<<QStringList{"ip: fe80::1a","ip: fe80::2b"};
   // No address at all.
-  for(const auto* line:{"2026:~12:30","2026~:12:30:45","2026:_12:28_12:30:45","2001:~a","fade:~add","fdo0:~42","fc00:~12","fd12:34","feed:~12:30","2000:~3000:~4000","fdab:cd","2001:db8:~and~more","2001:db8:zz:~:1g"})
+  for(const auto* line:{"2026:~12:30","2026~:12:30:45","2026:_12:28_12:30:45","2001:~a","fade:~add","fdo0:~42","fc00:~12","fd12:34","feed:~12:30","2000:~3000:~4000","fdab:cd","2001:db8:~and~more","2001:db8:zz:~:1g",
+   "2026:1..5","2026:01..12","2026:01:02..05","3000:1..10","2026:-5","2026.:30","3000:./app","2026:../src","2026:-(draft)","port=3000:./app","2026.:(note)","3000~:./app","2026~:-(draft)",
+   "2026:code:404","2026:load:5","2026:off:0","2026:foo:1","3000:io:1","2026:~code:404","2026:_code:404","3000: code:200","2026: foo:1","2026:_off:0","2026:_code:_404"})
    QTest::newRow(line)<<QString(line)<<QStringList{};
  }
  void anIpv6AddressInSmallType() {
