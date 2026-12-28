@@ -12030,6 +12030,99 @@ void ScrollTracker::drawStaticColumns(const std::vector<uint8_t>& anchored, cons
 
 // ------------------------------------------------------------------ finish
 
+// A live chat can advance between wheel turns. Its letters then look static
+// in some columns and like the page in others (#3759). Keep the pane whole
+// only when the same messages demonstrably moved less than the article.
+void ScrollTracker::finishLiveChat(const FrameView& screen, std::vector<uint8_t>& staticCols) {
+  const int W = width_, H = height_, P = opts_.cellPx;
+  const auto& first = topCopy_;
+  if (!screen.data || screen.width != W || screen.height != H || H < 128 || staticOff_ ||
+      first.pos != top_ || lastPos_ <= top_ || bottom_ - top_ < H || staticPairs_ < kStaticMinPairs) return;
+  const auto row = [&](int y) { return first.px.data() + size_t(y) * W * 4; };
+  // Look for a separate right-hand pane with a solid heading and a plain
+  // bottom margin. Neither a page-wide bar nor a scroll bar is a pane.
+  const uint32_t heading = px(row(0) + (W - 1) * 4);
+  const uint32_t ground = px(row(H - 1) + (W - 1) * 4);
+  if (heading == ground) return;
+  int x = W;
+  while (x > 0 && px(row(0) + (x - 1) * 4) == heading) --x;
+  const int width = W - x;
+  if (width < 12 * P || width > W / 2) return;
+  for (int r = 0; r < blockRowCount_; ++r)
+    for (int c = x / P; c < cells_; ++c) {
+      const size_t i = size_t(r) * cells_ + c;
+      // Only the opening frame supplies pixels. Its tags exclude loose
+      // parts there. A later message can itself look loose at the end.
+      if (first.tag[i] != first.serial || excl_[i]) return;
+    }
+  const auto same = [&](int y, int oldY) {
+    const auto* now = screen.row(y);
+    const auto* was = row(oldY);
+    if (!std::memcmp(now + x * 4, was + x * 4, size_t(width) * 4)) return true;
+    for (int j = x; j < W; ++j)
+      if (px(now + j * 4) != px(was + j * 4)) return false;
+    return true;
+  };
+  int start = H, changedRows = 0, blank = 0, foot = 0, messages = 0;
+  const int firstCell = (x + P - 1) / P;
+  bool separated = true;
+  for (int y = 0; y < H; ++y) {
+    int ink = 0;
+    for (int j = x; j < W; ++j) ink += px(row(y) + j * 4) != ground;
+    if (same(y, y)) {
+      if (ink > width / 2) ++foot;
+      if (!ink && y >= H / 8 && y < H - H / 8 && px(row(y) + (x - 1) * 4) != ground) {
+        // Text scrolling at another speed crosses the gaps between lines.
+        const auto* ever = &everChanged_[size_t(y) * cells_];
+        if (std::find(ever + firstCell, ever + cells_, 1) != ever + cells_) continue;
+        ++blank;
+        separated = true;
+      }
+      continue;
+    }
+    // A taller window adds messages without enlarging the heading or input.
+    if (y < std::min(H / 20, 24) || y >= H - std::min(H / 12, 32)) return;
+    foot = 0;  // Only count the unchanged field below the last changed row.
+    start = std::min(start, y);
+    ++changedRows;
+    messages += separated;
+    separated = false;
+  }
+  // Text separated by blank rows, above an unchanged input field. Leave
+  // still lists, cursors and solid moving pictures to their existing rules.
+  if (foot < std::min(H / 48, 12) || messages < 4 || changedRows < H / 8 || blank < H / 8) return;
+  // A scrolling list can have its own fixed heading and footer too.
+  // Leave it alone when the article's step brought its text along.
+  int moved = 0;
+  for (int c = firstCell; c < cells_; ++c) moved += colArrived_[size_t(c)] >= 16;
+  const bool followedPage = moved * P >= width / 4;
+  // Match a strip of complete rows, including the badges and the spaces
+  // between messages. A long capture can run out of shared messages.
+  const int strip = H / 8;
+  for (int d = 1; d < lastPos_ - top_ && start + d + strip <= H; ++d) {
+    if (!same(start, start + d)) continue;
+    int n = 0, changed = 0;
+    while (n < strip && same(start + n, start + d + n)) {
+      changed += !same(start + n, start + n);
+      ++n;
+    }
+    if (n != strip || changed < strip / 4) continue;
+    // One turn can coincide with an update. The strip moved less overall,
+    // but the conflicting evidence rules out replacing the column.
+    if (followedPage) {
+      if (!totals_.mismatched) ++totals_.mismatched;
+      return;
+    }
+    for (int y = 0; y < H; ++y) canvas_.writeSpan(top_ + y, x, W, row(y) + x * 4);
+    std::vector<uint32_t> fill(size_t(width), ground | 0xff000000u);
+    for (long long p = top_ + H; p < bottom_; ++p)
+      canvas_.writeSpan(p, x, W, reinterpret_cast<const uint8_t*>(fill.data()));
+    // Keep the article's share of a boundary cell in the warning checks.
+    std::fill(staticCols.begin() + firstCell, staticCols.end(), 1);
+    return;
+  }
+  if (!followedPage && !totals_.mismatched) ++totals_.mismatched;
+}
 
 // The rows the last movement brought are in one placed frame only, and GTK
 // draws a glow over a page's last lines there that is gone once the page
@@ -13101,6 +13194,7 @@ TrackTotals ScrollTracker::finish(const FrameView* screen) {
       }
     }
   }
+  if (screen) finishLiveChat(*screen, staticCols);
   // A good match on the article says nothing about a live panel beside it
   // (#3844). Ignore isolated changes, narrow marks such as scrollbars, and
   // panes restored entirely from a single snapshot. Even one column left
