@@ -1,4 +1,5 @@
 #pragma once
+#include <QByteArray>
 #include <QColor>
 #include <QJsonObject>
 #include <QObject>
@@ -11,6 +12,7 @@ namespace putgd::Theme {
 // reaches every open window without a restart. Phase 2 (a custom accent and
 // per-token overrides) supplies user values for these same tokens.
 enum class Scheme { Dark, Light };
+enum class Variant { Silver, HannahMontana };
 struct Palette {
  QColor well,bg,surface,surfaceRaised,selected,border,borderStrong;
  QColor text,textSecondary,textMuted,textDisabled;
@@ -30,6 +32,9 @@ struct Palette {
  QColor primary,primaryHover;
 };
 const Palette& palette(Scheme);
+const Palette& palette(Scheme, Variant);
+Variant variantForOsRelease(const QByteArray& contents);
+Variant variant();
 const Palette& current();
 QColor preferencePage();
 QColor preferenceCard();

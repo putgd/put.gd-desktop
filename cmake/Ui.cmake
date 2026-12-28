@@ -61,7 +61,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_sources(putgd_tray PRIVATE src/ui/NativeTray.cpp)
   target_link_libraries(putgd_tray PUBLIC Qt6::DBus)
 endif()
-add_library(putgd_about STATIC src/ui/AboutWindow.cpp)
+add_library(putgd_about STATIC src/ui/AboutWindow.cpp src/ui/about_artwork.qrc)
 target_link_libraries(putgd_about PUBLIC putgd_visual putgd_build_identity PRIVATE putgd_open_link putgd_fonts)
 # The appearance setting resolved against the desktop's preference (#60). The
 # interface and the resident (for putgd-record's overlays, #198) share it.

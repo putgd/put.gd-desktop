@@ -1,4 +1,5 @@
 #include "Theme.h"
+#include <QFile>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -36,6 +37,61 @@ const Palette light{
  QColor(0xEEEEEF),QColor(0x81818A),QColor(0xC8302B),
  QColor(0x202024),QColor(0x3A3A37),
 };
+// Pretty Pink's magenta and plum, with separate tones for text, controls and
+// selection so the light and dark editions keep the same legibility as Silver.
+const Palette hannahDark = [] {
+ auto p = dark;
+ p.well = QColor(0x180F1C);
+ p.bg = QColor(0x221627);
+ p.surface = QColor(0x2B1D30);
+ p.surfaceRaised = QColor(0x36243E);
+ p.selected = QColor(0x4F2354);
+ p.text = QColor(0xFFF1FF);
+ p.textSecondary = QColor(0xE0C3E3);
+ p.textMuted = QColor(0xC3A1C9);
+ p.textDisabled = QColor(0xA17AA8);
+ p.accent = QColor(0xFF96FF);
+ p.accentHover = QColor(0xFFBBFE);
+ p.onAccent = QColor(0x351139);
+ p.link = p.accentHover;
+ p.icon = p.text;
+ p.iconSecondary = QColor(0xA17AA8);
+ p.iconSelected = p.text;
+ p.iconSecondarySelected = p.iconSecondary;
+ p.controlOutline = QColor(0xA383AF);
+ p.borderStrong = p.controlOutline;
+ p.lead = p.surfaceRaised;
+ p.leadOutline = p.controlOutline;
+ p.primary = QColor(0xEFC6F3);
+ p.primaryHover = QColor(0xFFD7FC);
+ return p;
+}();
+const Palette hannahLight = [] {
+ auto p = light;
+ p.well = QColor(0xF3E1F4);
+ p.bg = QColor(0xFFF5FC);
+ p.surface = QColor(0xFFFBFF);
+ p.surfaceRaised = QColor(0xF8EAF8);
+ p.selected = QColor(0xF4D6F3);
+ p.text = QColor(0x301632);
+ p.textSecondary = QColor(0x5E365D);
+ p.textMuted = QColor(0x6E506E);
+ p.textDisabled = QColor(0x856585);
+ p.accent = QColor(0x8D277D);
+ p.accentHover = QColor(0x702063);
+ p.link = p.accentHover;
+ p.icon = QColor(0x38183D);
+ p.iconSecondary = QColor(0x8E708F);
+ p.iconSelected = QColor(0x2C132F);
+ p.iconSecondarySelected = QColor(0x886687);
+ p.controlOutline = QColor(0x87658B);
+ p.borderStrong = p.controlOutline;
+ p.lead = p.surfaceRaised;
+ p.leadOutline = p.controlOutline;
+ p.primary = QColor(0x672360);
+ p.primaryHover = QColor(0x813172);
+ return p;
+}();
 struct Token {const char* name;QColor Palette::* member;};
 constexpr Token table[]{
  {"well",&Palette::well},{"bg",&Palette::bg},{"surface",&Palette::surface},{"surfaceRaised",&Palette::surfaceRaised},{"selected",&Palette::selected},
@@ -55,10 +111,41 @@ QColor tokenColor(const QColor& color,const Palette& values){
 std::atomic<Scheme> active{Scheme::Dark};
 double channel(double c){return c<=0.03928?c/12.92:std::pow((c+0.055)/1.055,2.4);}
 double luminance(const QColor& c){return 0.2126*channel(c.redF())+0.7152*channel(c.greenF())+0.0722*channel(c.blueF());}
+Variant systemVariant(){
+#ifdef Q_OS_LINUX
+ for (const auto* path : {"/etc/os-release", "/usr/lib/os-release"}) {
+  QFile file(QString::fromLatin1(path));
+  if (file.open(QIODevice::ReadOnly)) {
+   const auto contents = file.read(64 * 1024);
+   return file.atEnd() ? variantForOsRelease(contents) : Variant::Silver;
+  }
+ }
+#endif
+ return Variant::Silver;
 }
-const Palette& palette(Scheme scheme){
+}
+Variant variantForOsRelease(const QByteArray& contents){
+ // os-release uses shell-style quoting. Parse the machine ID without evaluating the file.
+ auto variant = Variant::Silver;
+ for (auto line : contents.split('\n')) {
+  line = line.trimmed();
+  if (!line.startsWith("ID=")) continue;
+  auto value = line.mid(3);
+  if (value.size() >= 2 && (value.front() == '"' || value.front() == '\'') && value.front() == value.back())
+   value = value.mid(1, value.size() - 2);
+  variant = value == "hml" ? Variant::HannahMontana : Variant::Silver;
+ }
+ return variant;
+}
+const Palette& palette(Scheme scheme, Variant variant){
+ if (variant == Variant::HannahMontana) return scheme == Scheme::Light ? hannahLight : hannahDark;
  return scheme==Scheme::Light?light:dark;
 }
+Variant variant(){
+ static const auto detected = systemVariant();
+ return detected;
+}
+const Palette& palette(Scheme scheme){return palette(scheme, variant());}
 const Palette& current(){return palette(active.load());}
 Scheme scheme(){return active.load();}
 QColor preferencePage(){return current().bg;}

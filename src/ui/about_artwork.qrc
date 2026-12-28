@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/about">
+    <file alias="hannah-montana.jpg">artwork/hannah-montana.jpg</file>
+  </qresource>
+</RCC>
