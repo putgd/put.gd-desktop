@@ -9734,6 +9734,7 @@ struct LitList {
   static constexpr int w = 1000, h = 890, top = 5, tall = 72, text = 28;
   static constexpr double pitch = 260.0 / 3;
   int rows = 60;
+  int repeat = 60;    // the names come round again after so many
   int by = 8;         // grey levels between the lit row and the page
   int fade = 0;       // more of them with every row of pixels
   bool other = false;  // a lit row shows other letters
@@ -9745,7 +9746,7 @@ struct LitList {
     for (int i = 0; i < rows; ++i) {
       const int y0 = int(std::lround(i * pitch - pos));
       const bool on = std::find(lit.begin(), lit.end(), i) != lit.end();
-      const uint32_t seed = uint32_t(i + 1 + (on && other ? 500 : 0)) * 2654435761u;
+      const uint32_t seed = uint32_t(i % repeat + 1 + (on && other ? 500 : 0)) * 2654435761u;
       for (int k = 0; k < tall; ++k) {
         const int y = y0 + top + k;
         if (y < 0 || y >= height) continue;
@@ -10198,6 +10199,16 @@ void testUnevenLines() {
     list.by = 1;
     list.fade = 1;
     refused("unevenLines refuses rows under a shadow", {4}, {5});
+  }
+  {
+    // Three rows over and over: 241 up and 19 down fit alike, and which one it was can't be told.
+    LitList list;
+    list.repeat = 3;
+    const double was = 114.6, now = was + 722.0 / 3;
+    for (const int height : {460, 540, 640}) {
+      const int first = height == 460 ? 3 : 4;
+      checkUnevenRefused("unevenLines refuses a lit list that repeats", list.at(was, {first}, height), list.at(now, {first + 3}, height));
+    }
   }
   {
     IconGrid same = icons;

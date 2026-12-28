@@ -611,7 +611,7 @@ class ScrollTracker {
   std::optional<LineShift> shift_;
   LineSplit pendingSplit_;
   int skippedInsert_ = 0;
-  long long shiftAt_ = 0;  // where the page was when shift_ was found
+  bool shiftOfLast_ = false;  // shift_ was found against the frame that is still last_
   std::vector<uint8_t> straight_;
   std::vector<uint8_t> goneRow_;  // the pixels of row shift_->gone
   // The cells of last_ as it came.
