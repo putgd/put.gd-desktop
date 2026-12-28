@@ -187,7 +187,8 @@ missing image-copy global or a failed connection, named in the message; `inspect
 later commands on a recording that has ended return it with no reason),
 `disk_space_insufficient`, `recording_disk_full` (capture could not be finalized),
 `recording_unsupported`, `recording_active`, `recording_state`,
-`recording_busy`, `recording_stale`, `recording_config` (the upload's output no longer
+`recording_target_closed` (the recorded window closed, or the desktop ended
+screen sharing, before recording started), `recording_busy`, `recording_stale`, `recording_config` (the upload's output no longer
 matches the window's), `recording_mask_unknown`,
 `recording_cut_unknown` (no cut has that `cutId`), `recording_cut_empty` (the cuts
 and trim would leave less than one frame), `recording_history_empty` (nothing to
