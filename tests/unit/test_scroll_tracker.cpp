@@ -8091,6 +8091,8 @@ void testEditorWindows() {
   testEditorLineNumbers(kEditor125, "by hand", wheel125);
   wheel125.push_back(1733);  // The last two lines come into view on a shorter step.
   testEditorLineNumbers(kEditor125, "independently rounded numbers", wheel125, true);
+  wheel125.back() = 1738;  // The last complete number reaches rows 960–967, just above the fixed border.
+  testEditorLineNumbers(kEditor125, "last number beside the bottom bar", wheel125, true);
   testEditorLineNumbers(kEditor125, "short probe then long steps", {0, 68, 473, 878, 1283, 1688, 1733}, true);
   testEditorLineNumbers(kEditor125, "auto-scroll", {0, 90, 495, 900, 1305, 1710, 1733});
 }

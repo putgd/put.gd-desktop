@@ -6062,6 +6062,7 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
     // overlap is shorter, and the middle blocks have no votes of their own.
     if (!viewMoved_ && beyond.front() && beyond.back()) {
       const int needed = shift_ || !apart[0].empty() ? 12 : 24;
+      bool unpinned = false;
       for (int c = 1; c + 1 < C; ++c) {
         int hits = 0, changes = 0, transitions = 0, previous = -1;
         for (int y = std::max(1, 1 - d); y < std::min(H - 1, H - 1 - d); ++y) {
@@ -6088,10 +6089,11 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
           int beside = 0;
           for (int y = std::max(0, -d); y < std::min(H, H - d); ++y) {
             if (!onPage(y) || !onPage(y + d) || !cur.cellTexRow(y)[c]) continue;
+            if (excl_[size_t(y / R) * C + c] || exclRef_[size_t((y + d) / R) * C + c]) continue;
             for (int k = c + 1; k < std::min(C, c + 5); ++k) {
               if (excl_[size_t(y / R) * C + k] || exclRef_[size_t((y + d) / R) * C + k]) break;
               if (!cur.cellTexRow(y)[k] || cur.cellRow(y)[k] != ref.cellRow(y + d)[k]) break;
-              if (absDiff(cur.cellRow(y)[k], ref.cellRow(y)[k]) > tol) {
+              if (!exclRef_[size_t(y / R) * C + k] && absDiff(cur.cellRow(y)[k], ref.cellRow(y)[k]) > tol) {
                 ++beside;
                 break;
               }
@@ -6125,10 +6127,17 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
           if (hidden || (!movedHere && (pinned_[i] || wandering_[i] || stay[i] || (!repeat && !changedHere)))) continue;
           // Otherwise the finish pass can draw the fixed bar back over
           // a newly exposed digit at the foot of the page.
-          if (movedHere && changedHere && !repeat) pinned_[i] = closed_[i] = stillNow_[i] = 0;
+          if (movedHere && changedHere && !repeat && pinned_[i]) {
+            pinned_[i] = stayed_[i] = thinStayed_[i] = stillNow_[i] = wandering_[i] = everWandering_[i] = 0;
+            wanderingPage_[i] = wanderingEdge_[i] = 0;
+            wanderingMinPos_[i] = wanderingMaxPos_[i] = wanderingEdgePos_[i] = 0;
+            picAt_[i] = 0;
+            unpinned = true;
+          }
           blocked_[i] = weak[i] = 0;
         }
       }
+      if (unpinned) closeMask();
     }
     for (size_t i = 0; i < weak.size(); ++i) blocked_[i] |= weak[i];
     if (C < 3) return;
@@ -7068,7 +7077,9 @@ void ScrollTracker::keepCopy(const FrameView& f, const Signature& cur, FrameCopy
   };
   const auto keepBlk = [&](int r, int c) {
     const size_t bi = size_t(r) * C + size_t(c);
-    return blocked_[bi] && !excl_[bi] && !ghost_[bi] &&
+    // A moving cell can still touch a pinned neighbour. Finish closes
+    // that margin again, so retain its pixels even on a moving step.
+    return (blocked_[bi] || closed_[bi]) && !excl_[bi] && !ghost_[bi] &&
            !(bottomSide && weakHold_[bi] && !closed_[bi] && !stillNow_[bi] && !hasBottomClosed(r, c));
   };
   for (int r = std::max(0, fromRow) / BR; r < R; ++r)
