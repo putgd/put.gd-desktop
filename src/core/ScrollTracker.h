@@ -535,7 +535,7 @@ class ScrollTracker {
   const Signature* prevSig() const;
   // The frame with its lines on the rows they have in the last placed one, where
   // they moved unevenly (UnevenLines.h); its signature in work_ then is of that.
-  FrameView onSameRows(const FrameView& given);
+  FrameView onSameRows(const FrameView& given, LineSplit& split);
   FrameView alignStrip(FrameView frame, Signature& cur, const Signature& ref, int d, std::vector<uint8_t>& pixels) const;
   FrameView straighten(const FrameView& given);  // by shift_, into straight_
   bool contradicted(const Signature& cur, long long pos, double keepShare) const;
@@ -602,6 +602,8 @@ class ScrollTracker {
   // their rows, and the frame that gave. Empty where nothing had to be.
   std::vector<uint16_t> given_;
   std::optional<LineShift> shift_;
+  LineSplit pendingSplit_;
+  int skippedInsert_ = 0;
   std::vector<uint8_t> straight_;
   std::vector<uint8_t> goneRow_;  // the pixels of row shift_->gone
   // The cells of last_ as it came.

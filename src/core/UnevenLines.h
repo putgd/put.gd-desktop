@@ -44,12 +44,18 @@ struct LineFrames {
   const uint16_t* onScreen = nullptr;   // the cells of the last frame as it came: what is the same there may stand still
 };
 
+struct LineSplit {
+  int change = 0;  // Increase in the gap between the two stretches, in rows.
+  int row = -1, lo = 0, hi = 0;  // When present, rule out a bar that just stuck here.
+};
+
 // Cells [lo, hi) are compared. `excluded` and `pinned` mark, for every block of
 // blockRows rows by one cell, row by row, those that never are, in either frame. An
 // excluded one stays where it is, a pinned one where it shows what it showed before.
 // Nothing where one offset explains the frame, no two do, or the two don't take
-// turns line by line.
+// turns line by line. Independently, split reports two successive stretches
+// of text that moved apart or together by several lines.
 std::optional<LineShift> unevenLines(const LineFrames& frames, int lo, int hi, const std::vector<uint8_t>& excluded,
-                                     const std::vector<uint8_t>& pinned, int blockRows);
+                                     const std::vector<uint8_t>& pinned, int blockRows, LineSplit* split = nullptr);
 
 }  // namespace putgd::scroll

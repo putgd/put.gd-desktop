@@ -121,9 +121,68 @@ std::vector<uint64_t> pieces(const CellRows& f, const Rows& r, bool withSkip) {
   return out;
 }
 
+// #3659: an insert changes the distance between paragraphs. Measure each
+// column separately so a scrolling rail beside the article cannot bridge it.
+constexpr int kParagraphRows = 24;  // More than a single line of small text.
+constexpr int kParagraphGap = 96;   // Allow blank space between paragraphs.
+struct Stretch {
+  int first = -1, last = -1, rows = 0;
+  bool enough() const { return rows >= kEachRows && last - first >= kParagraphRows; }
+};
+
+struct Motion {
+  int count = 0;
+  std::vector<Stretch> columns;
+
+  void add(int row, int piece) {
+    if (columns.empty()) columns.resize(kPieces);
+    ++count;
+    Stretch& s = columns[size_t(piece)];
+    if (!s.rows) s.first = row;
+    ++s.rows;
+    s.last = row;
+  }
+};
+
+LineSplit splitArticle(const std::vector<Motion>& spans, const Rows& r) {
+  const auto main = std::max_element(spans.begin(), spans.end(),
+                                     [](const Motion& a, const Motion& b) { return a.count < b.count; });
+  if (!main->count) return {};
+  const auto zero = spans.begin() + r.cur.rows;
+  for (auto it = spans.begin(); it != spans.end(); ++it) {
+    if (!it->count || std::abs(it - main) < kParagraphRows) continue;
+    int above = 0, below = 0;
+    for (int k = 0; k < kPieces; ++k) {
+      const Stretch &a = main->columns[size_t(k)], &b = it->columns[size_t(k)];
+      if (!a.enough() || !b.enough()) continue;
+      const bool first = a.first < b.first;
+      const Stretch &upper = first ? a : b, &lower = first ? b : a;
+      const int up = int((first ? main : it) - zero), down = int((first ? it : main) - zero);
+      // They must stay in order in both frames and meet in one.
+      const int closer = lower.first - upper.last + std::min(0, down - up);
+      if (closer <= 0 || closer > kParagraphGap) continue;
+      // A bar coming loose at the top or bottom can open a gap on
+      // the very first step, before the tracker knows it was pinned.
+      const int edge = r.cur.rows / 6;
+      if (up > down && ((up < 0 && upper.last + up < edge) ||
+                        (down > 0 && lower.first + down >= r.cur.rows - edge))) continue;
+      int& agreeing = first ? above : below;
+      if (++agreeing < 2) continue;
+      // A header or footer catching at an edge also closes a gap.
+      // Keep a textured piece of the slower stretch to check on the next step.
+      if (down > up && (up > 0 || down < 0)) {
+        const int n = r.hi - r.lo;
+        return {up - down, up > 0 ? upper.first : lower.last, r.lo + n * k / kPieces, r.lo + n * (k + 1) / kPieces};
+      }
+      return {up - down};
+    }
+  }
+  return {};
+}
+
 // How many pieces of rows of the frame lie `d` rows further down in the other
 // one, for every d (index d + rows). Pieces that stood still don't count.
-std::vector<int> votes(const Rows& r, const uint16_t* onScreen) {
+std::vector<int> votes(const Rows& r, const uint16_t* onScreen, LineSplit* split) {
   const int H = r.cur.rows;
   const std::vector<uint64_t> a = pieces(r.cur, r, true), b = pieces(r.ref, r, false);
   const int n0 = r.hi - r.lo;
@@ -137,6 +196,7 @@ std::vector<int> votes(const Rows& r, const uint16_t* onScreen) {
     h = int32_t(i);
   }
   std::vector<int> out(size_t(2 * H) + 1, 0);
+  std::vector<Motion> spans(split ? out.size() : 0);
   int rows[kSameMax];
   for (size_t i = size_t(r.top) * kPieces; i < size_t(r.bottom) * kPieces; ++i) {
     if (!a[i]) continue;
@@ -153,8 +213,14 @@ std::vector<int> votes(const Rows& r, const uint16_t* onScreen) {
       }
       rows[n++] = int(size_t(j) / kPieces);
     }
+    if (split && n == 1 && rows[0] != y) {
+      const uint8_t* skip = r.skipRow(rows[0]);
+      if (std::all_of(skip + from, skip + to, [](uint8_t v) { return !v; }))
+        spans[size_t(rows[0] - y + H)].add(y, k0);
+    }
     for (int k = 0; k < n; ++k) ++out[size_t(rows[k] - y + H)];
   }
+  if (split) *split = splitArticle(spans, r);
   return out;
 }
 
@@ -251,7 +317,7 @@ int period(const Fit& f) {
 }  // namespace
 
 std::optional<LineShift> unevenLines(const LineFrames& frames, int lo, int hi, const std::vector<uint8_t>& excluded,
-                                     const std::vector<uint8_t>& pinned, int blockRows) {
+                                     const std::vector<uint8_t>& pinned, int blockRows, LineSplit* split) {
   const CellRows &cur = frames.given, &ref = frames.before;
   const uint16_t* onScreen = frames.onScreen;
   const int H = cur.rows, C = cur.cells;
@@ -259,7 +325,7 @@ std::optional<LineShift> unevenLines(const LineFrames& frames, int lo, int hi, c
   for (size_t i = 0; i < skip.size(); ++i) skip[i] |= pinned[i];
   const auto [top, bottom] = betweenBars(cur, onScreen);
   const Rows rows{cur, ref, frames.beforeGiven, lo, hi, skip, blockRows, top, bottom};
-  const std::vector<int> v = votes(rows, onScreen);
+  const std::vector<int> v = votes(rows, onScreen, split);
   const auto at = [&](int d) { return std::abs(d) < H ? v[size_t(d + H)] : 0; };
   std::vector<int> looks;
   std::vector<uint8_t> taken(v.size() + 2, 0);
