@@ -397,20 +397,20 @@ void CredentialStore::write(const QString& name, const QByteArray& bytes, const 
                             std::optional<quint64> expectedGeneration, bool again, std::function<void(Error)> reply) {
     const bool guardedPrompt = lockedSecretServiceForWrite();
     auto completed = [this, name, bytes, key, erasedBefore, expectedGeneration, again, guardedPrompt,
-                      reply = std::move(reply)](QKeychain::Error error) {
+                      reply = std::move(reply)](QKeychain::Error error, bool prompted) {
         if (guardedPrompt && error == QKeychain::AccessDeniedByUser) {
             reply({"credential_access_denied", putgd::strings::core::credential_store::keychain_save_cancelled(),
                    {{"durableWriteCommitted", false}}});
             return;
         }
         // KWallet answers that it stored the login although it stayed locked and kept nothing (#3123).
-        if (!error && loginKeyringLocked()) {
+        if (!error && (guardedPrompt ? defaultKeyringLocked() : loginKeyringLocked())) {
             reply({"credential_access_denied", putgd::strings::core::credential_store::couldnt_access_the_system_keychain(), {{"locked", true}}});
             return;
         }
         // A denied store is the user's answer: never asked again.
-        // A prompt-aware store already owns a fresh session. A second attempt could ask again.
-        if (!again || guardedPrompt || error != QKeychain::OtherError) {
+        // A failed session before a prompt still gets one retry (#2305).
+        if (!again || prompted || error != QKeychain::OtherError) {
             reply(storeError(error));
             return;
         }
@@ -445,7 +445,7 @@ void CredentialStore::write(const QString& name, const QByteArray& bytes, const 
     job->setKey(name);
     job->setBinaryData(bytes);
     connect(job, &QKeychain::Job::finished, this, [completed = std::move(completed)](QKeychain::Job* base) {
-        completed(base->error());
+        completed(base->error(), false);
     });
     job->start();
 }

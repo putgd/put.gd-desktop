@@ -1,4 +1,5 @@
 #include "secrets/CredentialStore.h"
+#include "secrets/KeyringState.h"
 #include <QTest>
 #include <functional>
 #include <utility>
@@ -61,6 +62,7 @@ public:
     // object-path array where libsecret expects a single path.
     bool promptOnStore = false;
     bool cancelStore = false;
+    QVariant cancelledResult = QVariant::fromValue(QList<QDBusObjectPath>{});
     QString storePrompt;
     std::function<QDBusObjectPath()> acceptStore;
     std::function<void()> completeStorePrompt;
@@ -73,6 +75,7 @@ public:
     QString brokenSession;
     QStringList sessions;
     int lookupsOnBroken = 0, storesOnBroken = 0, searches = 0, unlocks = 0, collectionUnlocks = 0, prompts = 0, sessionsClosed = 0;
+    int creates = 0;
     QMap<QString, QList<QDBusObjectPath>> pendingPrompts;
     struct Item { StringMap attributes; QByteArray value; };
     QMap<QString, Item> items;
@@ -119,7 +122,7 @@ public:
             ++prompts;
             completeStorePrompt = [this, connection, path = std::exchange(storePrompt, {})] {
                 auto accepted = std::exchange(acceptStore, {});
-                const auto result = cancelStore ? QVariant::fromValue(QList<QDBusObjectPath>{}) : QVariant::fromValue(accepted());
+                const auto result = cancelStore ? cancelledResult : QVariant::fromValue(accepted());
                 auto signal = QDBusMessage::createSignal(path, "org.freedesktop.Secret.Prompt", "Completed");
                 signal.setArguments({cancelStore, QVariant::fromValue(QDBusVariant(result))});
                 connection.send(signal);
@@ -176,12 +179,14 @@ public:
             return reply({QVariant::fromValue(secrets)});
         }
         if (call == "org.freedesktop.Secret.Collection.CreateItem") {
+            ++creates;
             const auto secret = argument<SecretValue>(args.value(1));
             if (broken(secret.session)) {
                 ++storesOnBroken;
                 return refuse("org.freedesktop.DBus.Error.Failed", "synthetic decryption failure");
             }
             if (duringStore) std::exchange(duringStore, {})();
+            if (locked && gnomeLocked) return refuse("org.freedesktop.Secret.Error.IsLocked", "locked");
             const auto attributes = argument<StringMap>(argument<QVariantMap>(args.value(0)).value("org.freedesktop.Secret.Item.Attributes"));
             const auto keepItem = [this, attributes, secret, replace = args.value(2).toBool()] {
                 QString path;
@@ -236,6 +241,7 @@ class KeychainLibsecretTest : public QObject {
         service.acceptStore = {};
         service.completeStorePrompt = {};
         service.lookupsOnBroken = service.storesOnBroken = service.searches = service.unlocks = service.collectionUnlocks = service.prompts = service.sessionsClosed = 0;
+        service.creates = 0;
         service.brokenSession = "/org/freedesktop/secrets/session/s" + QString::number(service.sessions.size());
     }
     // Puts an entry in the fixture as another program (or an earlier resident) stored it.
@@ -580,9 +586,16 @@ private slots:
         QCOMPARE(stored["secretKey"].toString(), QString("synthetic-secret"));
         QVERIFY(store.cached("profile", reference));
     }
+    void cancelledCreateItemReleasesSaveAndAllowsRetry_data() {
+        QTest::addColumn<QVariant>("dismissal");
+        QTest::newRow("oo7-cancel") << QVariant::fromValue(QList<QDBusObjectPath>{});
+        QTest::newRow("string-cancel") << QVariant(QString());
+    }
     void cancelledCreateItemReleasesSaveAndAllowsRetry() {
+        QFETCH(QVariant, dismissal);
         reset("healthy");
         service.locked = service.promptOnStore = true;
+        service.cancelledResult = dismissal;
         const auto restore = qScopeGuard([this] { service.locked = service.promptOnStore = false; });
         CredentialStore store;
         int replies = 0;
@@ -621,6 +634,48 @@ private slots:
         QVERIFY2(!error, qPrintable(error.code));
         QVERIFY(store.cached("profile", reference));
         QCOMPARE(store.cached("profile", reference)->secretKey, QString("synthetic-secret"));
+    }
+    void cancelledUnlockDuringSaveDoesNotTryToCreateTheItemAgain() {
+        reset("healthy");
+        service.locked = service.gnomeLocked = true;
+        service.unlockMode = "cancel";
+        const auto restore = qScopeGuard([this] { service.locked = service.gnomeLocked = false; });
+        CredentialStore store;
+        bool done = false;
+        Error error;
+        store.save("profile", reference, {"synthetic-key", "synthetic-secret", {}}, [&](Error result) {
+            error = result;
+            done = true;
+        });
+        PUTGD_TRY_VERIFY(done);
+        QCOMPARE(error.code, QString("credential_access_denied"));
+        QCOMPARE(error.details.value("durableWriteCommitted"), QJsonValue(false));
+        QCOMPARE(service.prompts, 1);
+        QCOMPARE(service.creates, 1);
+        QVERIFY(service.items.isEmpty());
+    }
+    void walletSelectionsKeepTheQtKeychainWritePath() {
+        reset("healthy");
+        service.locked = true;
+        const auto backend = qgetenv("QTKEYCHAIN_BACKEND");
+        const auto session = qgetenv("DESKTOP_SESSION");
+        const auto full = qgetenv("KDE_FULL_SESSION");
+        const auto restore = qScopeGuard([&] {
+            qputenv("QTKEYCHAIN_BACKEND", backend);
+            qputenv("DESKTOP_SESSION", session);
+            qputenv("KDE_FULL_SESSION", full);
+            service.locked = false;
+        });
+        qputenv("QTKEYCHAIN_BACKEND", "kwallet6");
+        QVERIFY(!lockedSecretServiceForWrite());
+        qunsetenv("QTKEYCHAIN_BACKEND");
+        qputenv("DESKTOP_SESSION", "kde4");
+        QVERIFY(!lockedSecretServiceForWrite());
+        qunsetenv("DESKTOP_SESSION");
+        qputenv("KDE_FULL_SESSION", "true");
+        QVERIFY(!lockedSecretServiceForWrite());
+        qunsetenv("KDE_FULL_SESSION");
+        QVERIFY(lockedSecretServiceForWrite());
     }
     // A sign-out that erased the entry while a refused store was in flight is not undone by
     // writing the store again.

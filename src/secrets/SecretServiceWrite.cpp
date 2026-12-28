@@ -12,22 +12,37 @@ namespace {
 // sends an empty array of paths on Cancel, which libsecret may never report to
 // its caller. Let libsecret run the prompt, and validate its result before it
 // reaches the CreateItem callback. Secret values still go through libsecret.
-struct WriteService { SecretService parent; };
+struct WriteService { SecretService parent; bool prompted; };
 struct WriteServiceClass { SecretServiceClass parent; };
 G_DEFINE_TYPE(WriteService, write_service, SECRET_TYPE_SERVICE)
 
+struct PromptObservation {
+    GVariantType* expected;
+    GDBusConnection* connection;
+    guint subscription = 0;
+    gboolean dismissed = false;
+
+    ~PromptObservation() {
+        if (subscription) g_dbus_connection_signal_unsubscribe(connection, subscription);
+        g_object_unref(connection);
+        if (expected) g_variant_type_free(expected);
+    }
+};
+
 void promptCompleted(GObject* source, GAsyncResult* result, gpointer data) {
     auto* task = G_TASK(data);
-    const auto* expected = static_cast<const GVariantType*>(g_task_get_task_data(task));
+    const auto* observed = static_cast<const PromptObservation*>(g_task_get_task_data(task));
     GError* error = nullptr;
     auto* value = secret_prompt_perform_finish(SECRET_PROMPT(source), result, &error);
+    const auto* expected = observed->expected;
+    const bool emptyPaths = value && g_variant_is_of_type(value, G_VARIANT_TYPE("ao")) && g_variant_n_children(value) == 0;
+    const bool emptyPath = value && g_variant_is_of_type(value, G_VARIANT_TYPE_OBJECT_PATH) &&
+                           g_str_equal(g_variant_get_string(value, nullptr), "/");
     if (error) {
         g_task_return_error(task, error);
-    } else if (!value || (g_variant_type_equal(expected, G_VARIANT_TYPE_OBJECT_PATH) &&
-                          ((g_variant_is_of_type(value, G_VARIANT_TYPE("ao")) && g_variant_n_children(value) == 0) ||
-                           (g_variant_is_of_type(value, expected) && g_str_equal(g_variant_get_string(value, nullptr), "/"))))) {
+    } else if (observed->dismissed || !value || emptyPaths || emptyPath) {
         g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "Keyring prompt dismissed");
-    } else if (!g_variant_is_of_type(value, expected)) {
+    } else if (expected && !g_variant_is_of_type(value, expected)) {
         g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "Unexpected keyring prompt result");
     } else {
         g_task_return_pointer(task, std::exchange(value, nullptr), [](gpointer result) {
@@ -40,10 +55,24 @@ void promptCompleted(GObject* source, GAsyncResult* result, gpointer data) {
 
 void requestPrompt(SecretService* service, SecretPrompt* prompt, const GVariantType* expected,
                    GCancellable* cancel, GAsyncReadyCallback callback, gpointer data) {
+    reinterpret_cast<WriteService*>(service)->prompted = true;
     auto* task = g_task_new(service, cancel, callback, data);
-    g_task_set_task_data(task, g_variant_type_copy(expected), [](gpointer type) {
-        g_variant_type_free(static_cast<GVariantType*>(type));
-    });
+    auto* proxy = G_DBUS_PROXY(prompt);
+    auto* connection = g_dbus_proxy_get_connection(proxy);
+    auto* observed = new PromptObservation{expected ? g_variant_type_copy(expected) : nullptr, G_DBUS_CONNECTION(g_object_ref(connection))};
+    g_task_set_task_data(task, observed, [](gpointer value) { delete static_cast<PromptObservation*>(value); });
+    if (auto* owner = g_dbus_proxy_get_name_owner(proxy)) {
+        // libsecret's finish API exposes the variant but can discard the
+        // dismissal flag. Observe that flag on this exact daemon and prompt.
+        observed->subscription = g_dbus_connection_signal_subscribe(
+            connection, owner, "org.freedesktop.Secret.Prompt", "Completed", g_dbus_proxy_get_object_path(proxy),
+            nullptr, G_DBUS_SIGNAL_FLAGS_NONE,
+            [](GDBusConnection*, const gchar*, const gchar*, const gchar*, const gchar*, GVariant* parameters, gpointer data) {
+                if (g_variant_is_of_type(parameters, G_VARIANT_TYPE("(bv)")))
+                    g_variant_get_child(parameters, 0, "b", &static_cast<PromptObservation*>(data)->dismissed);
+            }, observed, nullptr);
+        g_free(owner);
+    }
     secret_prompt_perform(prompt, nullptr, nullptr, cancel, promptCompleted, task);
 }
 
@@ -62,8 +91,16 @@ struct WriteRequest {
     QPointer<QObject> context;
     QByteArray name;
     QByteArray encoded;
-    std::function<void(QKeychain::Error)> done;
-    QByteArray owner;
+    std::function<void(QKeychain::Error, bool)> done;
+    QByteArray owner{};
+    GCancellable* cancel = g_cancellable_new();
+    QMetaObject::Connection destroyed{};
+
+    ~WriteRequest() {
+        QObject::disconnect(destroyed);
+        if (!encoded.isEmpty()) encoded.fill('\0');
+        g_object_unref(cancel);
+    }
 };
 
 void storeCompleted(GObject* source, GAsyncResult* result, gpointer data) {
@@ -83,7 +120,7 @@ void storeCompleted(GObject* source, GAsyncResult* result, gpointer data) {
                                "org.freedesktop.Secret.Session", "Close", nullptr, nullptr,
                                G_DBUS_CALL_FLAGS_NO_AUTO_START, -1, nullptr, nullptr, nullptr);
     }
-    if (request->context) request->done(outcome);
+    if (request->context) request->done(outcome, reinterpret_cast<WriteService*>(service)->prompted);
 }
 
 void serviceOpened(GObject*, GAsyncResult* result, gpointer data) {
@@ -91,7 +128,7 @@ void serviceOpened(GObject*, GAsyncResult* result, gpointer data) {
     auto* service = secret_service_open_finish(result, nullptr);
     if (!service || !request->context) {
         if (service) g_object_unref(service);
-        if (request->context) request->done(QKeychain::OtherError);
+        if (request->context) request->done(QKeychain::OtherError, false);
         return;
     }
     static const SecretSchema schema = {"org.qt.keychain", SECRET_SCHEMA_DONT_MATCH_NAME,
@@ -99,11 +136,13 @@ void serviceOpened(GObject*, GAsyncResult* result, gpointer data) {
     auto* owner = g_dbus_proxy_get_name_owner(G_DBUS_PROXY(service));
     request->owner = QByteArray(owner);
     g_free(owner);
-    const auto label = request->name.isEmpty() ? QByteArray("putgd") : request->name + "@putgd";
     auto* attributes = secret_attributes_build(&schema, "user", request->name.constData(), "server", "putgd", "type", "base64", nullptr);
     auto* value = secret_value_new(request->encoded.constData(), request->encoded.size(), "text/plain");
-    secret_service_store(service, &schema, attributes, SECRET_COLLECTION_DEFAULT, label.constData(), value,
-                         nullptr, storeCompleted, request.release());
+    request->encoded.fill('\0');
+    request->encoded.clear();
+    auto* operation = request.release();
+    secret_service_store(service, &schema, attributes, SECRET_COLLECTION_DEFAULT, "putgd", value,
+                         operation->cancel, storeCompleted, operation);
     secret_value_unref(value);
     g_hash_table_unref(attributes);
     g_object_unref(service);
@@ -111,8 +150,9 @@ void serviceOpened(GObject*, GAsyncResult* result, gpointer data) {
 }
 
 void writeSecretServiceEntry(QObject* context, const QString& name, const QByteArray& bytes,
-                             std::function<void(QKeychain::Error)> done) {
-    auto* request = new WriteRequest{context, name.toUtf8(), bytes.toBase64(), std::move(done), {}};
-    secret_service_open(write_service_get_type(), nullptr, SECRET_SERVICE_NONE, nullptr, serviceOpened, request);
+                             std::function<void(QKeychain::Error, bool prompted)> done) {
+    auto* request = new WriteRequest{context, name.toUtf8(), bytes.toBase64(), std::move(done)};
+    request->destroyed = QObject::connect(context, &QObject::destroyed, [request] { g_cancellable_cancel(request->cancel); });
+    secret_service_open(write_service_get_type(), nullptr, SECRET_SERVICE_NONE, request->cancel, serviceOpened, request);
 }
 }

@@ -416,7 +416,7 @@ text = "The system keychain is locked, so the saved credentials couldn't be dele
 context = "Signing out of a destination: the keychain was locked, so the credentials couldn't be deleted."
 
 [core.credential_store.keychain_save_cancelled]
-text = "Keychain save cancelled. Select Save to keychain to try again."
+text = "Keychain save cancelled. Try again to store the credentials."
 context = "A system keychain password prompt was dismissed while saving credentials."
 
 [core.credential_store.named_values_are_stored_without]

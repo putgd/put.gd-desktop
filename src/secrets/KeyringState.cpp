@@ -173,9 +173,20 @@ bool loginKeyringLocked() {
     return defaultKeyringLocked();
 }
 bool lockedSecretServiceForWrite() {
-    // Leave KDE's choice of wallet to QtKeychain, including when a separate
-    // Secret Service is running alongside KWallet.
-    return !qgetenv("XDG_CURRENT_DESKTOP").split(':').contains("KDE") && defaultKeyringLocked();
+    // Use the same store as QtKeychain reads and deletes. Its KDE fallbacks can
+    // select KWallet even when the desktop's default Secret Service is locked.
+    const auto backend = qgetenv("QTKEYCHAIN_BACKEND");
+    if (!backend.isEmpty()) {
+#ifdef PUTGD_QTKEYCHAIN_BACKEND_OVERRIDE
+        return backend == "libsecret" && defaultKeyringLocked();
+#else
+        return false;
+#endif
+    }
+    const auto session = qgetenv("DESKTOP_SESSION");
+    if (qgetenv("XDG_CURRENT_DESKTOP").split(':').contains("KDE") || session == "kde" || session == "kde4" ||
+        !qgetenv("KDE_FULL_SESSION").isEmpty()) return false;
+    return defaultKeyringLocked();
 }
 void unlockDefaultKeyring(QObject* parent, const QString& entryName, std::function<void(KeyringUnlock)> done) {
     if (!QDBusConnection::sessionBus().isConnected() || kwalletLocked().has_value() || !defaultKeyringLocked()) {
