@@ -5168,7 +5168,7 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
   }
   auto isWand = [&](size_t idx) {
     return !excl_[idx] && !ghost_[idx] && !pinned_[idx] && !closed_[idx] &&
-           (wandering_[idx] > 0 || (astray[idx] >= 1 && 3 * move[idx] < astray[idx] && stay[idx] < astray[idx]));
+           (wandering_[idx] > 0 || (astray[idx] >= 1 && move[idx] == 0 && stay[idx] < astray[idx]));
   };
   // Confirmed page membership carried across changing in-page videos (#1537):
   // down each column, any segment between pinned/excluded/loose parts that has
@@ -5369,7 +5369,7 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
     // playing video (or stacked full-height video feed such as YouTube Shorts)
     // must never pin unless a stationary boundary against moving text proves a
     // fixed floating overlay (#1537, #2510).
-    if (x >= 1 && 3 * m < x && s < x && (fixedOverlay[i] || boxedByPinned[i] || !blockOnDynPage(i))) {
+    if (x >= 3 && m == 0 && s < x && (fixedOverlay[i] || boxedByPinned[i] || !blockOnDynPage(i))) {
       if (fixedOverlay[i] || boxedByPinned[i]) {
         wanderingPage_[i] = 0;
       } else if (wandering_[i] == 0) {
@@ -5391,7 +5391,7 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
         pinned_[i] = 1;
         changed = true;
       }
-    } else if ((m >= 3 && m >= 3 * x) || (!fixedOverlay[i] && !boxedByPinned[i] && blockOnDynPage(i))) {
+    } else if (m >= 3 || (!fixedOverlay[i] && !boxedByPinned[i] && blockOnDynPage(i))) {
       wandering_[i] = wanderingPage_[i] = wanderingEdge_[i] = 0;
       wanderingMinPos_[i] = wanderingMaxPos_[i] = wanderingEdgePos_[i] = 0;
     }
@@ -5408,10 +5408,7 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
       }
       if (s >= 3 && s >= 3 * m) stillNow_[i] = 1;
       else if (s >= 2 && s > m) stillNow_[i] = 1;
-    } else if (m >= 3 && m >= 3 * (all + x)) {
-      // A few accidental row matches in a changing slideshow are not page
-      // motion. Apply the same dominance rule used for pageMoved_ above so
-      // large steps cannot briefly release a pinned changing block (#3725).
+    } else if (m >= 3 && m >= 3 * all) {
       stayed_[i] = 0;
       if (pinned_[i]) {
         pinned_[i] = 0;
@@ -7134,56 +7131,59 @@ void ScrollTracker::keepCopy(const FrameView& f, const Signature& cur, FrameCopy
     }
 }
 
-// Composition also withholds changing non-page blocks while pinning learns.
-void ScrollTracker::compositionBlockedWords(std::vector<uint64_t>& blocked,
-                                            std::vector<uint8_t>* sideColumns) const {
+// Hold changing side parts before their blocks finish pinning. Motion used
+// for matching is unchanged; the extra veto applies only to canvas writes.
+void ScrollTracker::compositionBlockedWords(std::vector<uint64_t>& blocked) const {
   blockedWords(blocked);
-  const int C = cells_, words = store_->words;
-  bool independent = false;
-  for (size_t i = 0; i < wandering_.size() && !independent; ++i)
-    independent = wandering_[i] && !wanderingPage_[i];
-  if (!independent) {
-    if (sideColumns) sideColumns->assign(size_t(C), 0);
-    return;
-  }
-  // A tall changing side panel can include a few accidental page matches.
-  // Hold its neighbouring cells too while learning, before a proved slice or
-  // a pending frame turns that coincidence into permanent page content.
-  std::vector<int> sideMove(size_t(C), 0), sidePin(size_t(C), 0), sideChange(size_t(C), 0);
-  for (int br = 0; br < blockRowCount_; ++br) {
-    int pins = 0;
-    for (int c = 0; c < C; ++c) pins += pinned_[size_t(br) * C + c] != 0;
+  const int C = cells_, R = blockRowCount_, words = store_->words;
+  if (std::none_of(wandering_.begin(), wandering_.end(), [](uint8_t v) { return v != 0; })) return;
+  std::vector<int> moved(size_t(C), 0), pins(size_t(C), 0), changes(size_t(C), 0);
+  std::vector<int> first(size_t(C), R), last(size_t(C), -1);
+  std::vector<uint8_t> wideChange(size_t(R), 0);
+  for (int r = 0; r < R; ++r) {
+    int pinCount = 0, changeCount = 0;
     for (int c = 0; c < C; ++c) {
-      const size_t i = size_t(br) * C + c;
-      sideMove[size_t(c)] += pageMoved_[i] != 0;
-      if (pins * 3 >= 2 * C || excl_[i] || ghost_[i]) continue;
-      sidePin[size_t(c)] += pinned_[i] != 0;
-      sideChange[size_t(c)] += wandering_[i] != 0;
+      const size_t i = size_t(r) * C + c;
+      pinCount += pinned_[i] != 0;
+      changeCount += wandering_[i] != 0;
+    }
+    wideChange[size_t(r)] = changeCount * 3 >= 2 * C;
+    for (int c = 0; c < C; ++c) {
+      const size_t i = size_t(r) * C + c;
+      moved[size_t(c)] += pageMoved_[i] != 0;
+      if (pinCount * 3 >= 2 * C || wideChange[size_t(r)] || excl_[i] || ghost_[i]) continue;
+      pins[size_t(c)] += pinned_[i] != 0;
+      changes[size_t(c)] += wandering_[i] != 0;
+      if (pinned_[i] || wandering_[i]) {
+        first[size_t(c)] = std::min(first[size_t(c)], r);
+        last[size_t(c)] = r;
+      }
     }
   }
-  std::vector<uint8_t> changingSide(size_t(C), 0);
   const auto changing = [&](int c) {
-    return sideMove[size_t(c)] <= 6 && sidePin[size_t(c)] >= 2 &&
-           sideChange[size_t(c)] >= std::max(4, blockRowCount_ / 8);
+    return moved[size_t(c)] <= 6 && pins[size_t(c)] >= 2 && changes[size_t(c)] >= 4;
   };
   for (int c = 0; c + 3 < C;) {
     if (!changing(c)) { ++c; continue; }
     int e = c + 1;
     while (e + 3 < C && changing(e)) ++e;
-    if (e - c >= 4) {
-      int lo = c, hi = e;
-      while (lo > 0 && sidePin[size_t(lo - 1)] && sideMove[size_t(lo - 1)] <= 6) --lo;
-      while (hi + 3 < C && sidePin[size_t(hi)] && sideMove[size_t(hi)] <= 6) ++hi;
-      std::fill(changingSide.begin() + lo, changingSide.begin() + hi, 1);
+    if (e - c < 4) { c = e; continue; }
+    int lo = c, hi = e;
+    // A stationary caption connects the columns of one changing picture.
+    while (lo > 0 && pins[size_t(lo - 1)] && moved[size_t(lo - 1)] <= 6) --lo;
+    while (hi + 3 < C && pins[size_t(hi)] && moved[size_t(hi)] <= 6) ++hi;
+    int top = R, bottom = -1;
+    for (int k = lo; k < hi; ++k) {
+      top = std::min(top, first[size_t(k)]);
+      bottom = std::max(bottom, last[size_t(k)]);
     }
-    c = e;
+    // Withhold the part's rectangle, not the page below it: a footer may
+    // enter that same column on the final step.
+    for (int r = top; r <= bottom; ++r)
+      for (int k = lo; k < hi; ++k) blocked[size_t(r) * words + size_t(k >> 6)] |= 1ull << (k & 63);
+    c = hi;
   }
-  for (size_t i = 0; i < wandering_.size(); ++i) {
-    const size_t c = i % size_t(C), br = i / size_t(C);
-    if ((wandering_[i] && !wanderingPage_[i]) || changingSide[c])
-      blocked[br * size_t(words) + (c >> 6)] |= 1ull << (c & 63);
-  }
-  if (sideColumns) *sideColumns = std::move(changingSide);
+
 }
 
 // Per block row, the cells a frame does not offer (pinned, or stood still in
@@ -12018,7 +12018,6 @@ TrackTotals ScrollTracker::finish(const FrameView* screen) {
   const int C = cells_, R = blockRowCount_, P = opts_.cellPx, BR = opts_.blockRows;
   closeMask();
   std::vector<uint64_t> blocked, area;
-  std::vector<uint8_t> changingSide;
   const bool waits = hasDyn_ && !pending_.empty() && pending_.back().pos == lastPos_;
   {
     // The last frame's cells seen once: as seen, unless pinned or held as a
@@ -12026,7 +12025,7 @@ TrackTotals ScrollTracker::finish(const FrameView* screen) {
     std::fill(stillNow_.begin(), stillNow_.end(), 0);
     blocked_ = closed_;
     for (size_t i = 0; i < blocked_.size() && i < weakHold_.size(); ++i) blocked_[i] |= weakHold_[i];
-    compositionBlockedWords(blocked, &changingSide);
+    compositionBlockedWords(blocked);
     std::vector<uint64_t> near;
     pageArea(area, &near);
     if (screen) clearVeil(*screen, blocked, area);
@@ -12550,7 +12549,6 @@ TrackTotals ScrollTracker::finish(const FrameView* screen) {
         // heading only that screen showed clear.
         auto hole = [&](int cc) {
           const int l = owner[size_t(r) * C + cc];
-          if (!topSide && changingSide[size_t(cc)] && l < 0 && !beyondRow) return false;
           const bool held = copy->tag[size_t(r) * C + cc] == copy->serial ||
                             (beyondRow && copy->beyond[size_t(r) * C + cc] == copy->serial &&
                              !(hasDyn_ && store_->isDyn(p, bandOfCell[size_t(cc)])));
