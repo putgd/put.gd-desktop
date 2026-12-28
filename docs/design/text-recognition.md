@@ -2446,7 +2446,7 @@ other tool active it does not. The user's side is in the
     Limits: an address in three pieces that looks like a host, a word and a domain (`nadia@har` `bor`
     `post.example`) stays as read, a host right before a domain name with only such a narrow space
     between them is joined, and pieces left of the `@` are not joined unless their boxes overlap or an
-    underscore or a tag's `+` stands at the split.
+    underscore, a hyphen, a dot or a tag's `+` stands at the split.
   - A cut at the `+` of a tag joins (`milo` `+lists@…`, `corin+` `shop@…`, `tomas` `+` `news@…`, #2921): at
     most 0.3 line heights before the `+` and 0.15 after it, where the name must be in small letters, so
     `Disney+ help@…` stays two words. An opening mark may stand before the name (`<elena` `+lists@…>`).
