@@ -730,17 +730,23 @@ never switch engines. The effective engine appears in `text.status.engine`, alon
   - **Plain characters read as accents and signs (#3812).** The one model for many languages reads some plain
     characters of code, paths and tokens as accented letters or signs: `gitíab`, `×86_64`, `6c1d–79af`. A screen
     draws a character with the same pixels again and again, so `restorePlainLetters()` gives the plain one back when
-    the page proves it. The pixels must be nearly those of a plain character in the copied text of the same page, at
-    least twice for a sign and three times for a letter, at the same height on its line. Those copies must be more than
-    half of all readings of the shape, the character itself included, and a fair share of all readings of that plain
-    character on the page: half for a letter, a tenth for a sign. The accent of a real `ü` is ink that no `u` has, so
-    real names stay. Each character is measured by its own darkest pixel, so an accent in dim or coloured text counts
-    too. Ink that comes in from the line above or below is taken out first, unless it touches something in the word's
-    own rows. An accented letter comes back only in a word whose characters could all be told apart. East-Asian
-    characters, Greek words and the Turkish `ı`, which has no accent to tell it by, stay as read. So do `×`, `−`, `–`,
-    `±`, `·` and `→` on their own, a `×` between digits (`1920×1080`) and a dash
-    in a number range (`10–95`). Only the copied text and its words change. Quick redact and the check before uploading
-    keep what the engine read.
+    the page proves it. The accent of a real `ü` is ink that no `u` has, so real names stay.
+    - **Proof.** The same pixels, at the same height on the line, were read as that plain character at least twice
+      elsewhere in the copied text, or three times when the misread character is a Latin letter such as `í` or `ø`.
+      Of all places on the page with those pixels, whatever they were read as, more than half say so. And they are at
+      least a tenth of that plain character's uses in the copied text, or half for a Latin letter.
+    - **Finding the pixels.** Each character is cut out and measured by its own darkest pixel, so an accent in dim or
+      coloured text counts too. The cut goes a little past the word's box, because a box can miss an accent. In a
+      terminal, parts of the letters above and below come in that way. They are taken out, unless they touch ink in
+      the word's own band, which ends about halfway to the next line. A Latin letter comes back only when every
+      character of its word is one separate piece of ink. Lines with fewer than three such characters are skipped.
+    - **What stays as read.** East-Asian characters, and the Turkish `ı`, which has no accent to tell it by. A
+      character of another script, such as Greek or Cyrillic, unless plain letters and digits outnumber that script's
+      letters in the word. `×`, `−`, `–`, `±`, `·` and `→` on their own. A `×` between digits (`1920×1080`), but not
+      after a lone `0`, so `0×14b` can become `0x14b`. A `–` or `−` in a word that is otherwise only digits
+      (`10–95`, but not `(10–95)`).
+    - **Reach.** Only the copied text and its words change. Quick redact and the check before uploading keep what the
+      engine read.
   - **Fail-closed model checks and metadata.** Production `putgd-ocr` verifies every file's
     exact byte size and SHA-256 against `src/core/PaddleModelManifest.h`, validates tensor
     input/output shapes (probing the recognizer even when detection finds no boxes so corrupt
@@ -3633,9 +3639,10 @@ and 54 and 56 wrong, and the third 1,268 right.
 - Recognition can misread. Small, unusual or low-contrast type, superscripts and a busy background
   produce errors. Check what you paste.
 - A plain character read as an accent or a sign gets its plain one back only from other copies on the same page
-  (#3812). One short command alone on the screen has none, and letters also stay misread where many fonts share the
-  screen. Where a font draws a real `−` or `·` with the pixels of `-` or `.`, a real one can be copied as the plain
-  one, because the picture shows no difference.
+  (#3812). One short command alone on the screen has none. An accented letter in place of a plain one also stays in a
+  word with touching letters or a `"`, and where two fonts, sizes or weights share the screen, in the one with fewer
+  copies of that character. Where a font draws a real `−` or `·` with the pixels of `-` or `.`, a real one can be
+  copied as the plain one, because the picture shows no difference.
 - A capture with a lot of text is returned cut at the 16 second budget and marked as cut.
 - A rotated Micro QR code at 3 pixels a module is not read. The same code unrotated at 3 pixels, or rotated at
   5 pixels, is read.
