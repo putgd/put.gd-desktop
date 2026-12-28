@@ -2396,6 +2396,7 @@ private slots:
       "import flask | @app.post(\"/orders\")", "import click | @click.group()",
       "import flask | @app.run(debug=True)",
       "return orders | @app.post(\"/orders\") | def create_order():",
+      "return orders | @app.post(\"/orders\") | def create _order():",
       "# create order | @click.group() | def main():",
       "TIMEOUT = 30 | @app.run(config) | async def main():",
       "1 import flask | 2 @app.post(\"/orders\") | 3 def main():",

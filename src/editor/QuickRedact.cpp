@@ -7167,7 +7167,7 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
         importLine(QStringLiteral(
          "^(?:import\\s+[A-Za-z_][\\w.]*(?:\\s+as\\s+[A-Za-z_]\\w*)?(?:\\s*,\\s*[A-Za-z_][\\w.]*(?:\\s+as\\s+[A-Za-z_]\\w*)?)*\\s*(?:#.*)?$"
          "|from\\s+(?:\\.+[A-Za-z_][\\w.]*|\\.+|[A-Za-z_][\\w.]*)\\s+import\\s+(?:\\*\\s*(?:#.*)?$|\\(|[A-Za-z_]\\w*(?:\\s+as\\s+[A-Za-z_]\\w*)?(?:\\s*,\\s*[A-Za-z_]\\w*(?:\\s+as\\s+[A-Za-z_]\\w*)?)*\\s*(?:#.*)?$))")),
-        definition(QStringLiteral("^(?:(?:async\\s+)?def\\s+[A-Za-z_]\\w*\\s*\\(|class\\s+[A-Za-z_]\\w*\\s*(?:\\(|:))"));
+        definition(QStringLiteral("^(?:(?:async\\s+)?def\\s+[A-Za-z_]\\w*(?:\\s+_\\w+)*\\s*\\(|class\\s+[A-Za-z_]\\w*\\s*(?:\\(|:))"));
        const bool marginOnly=margin.match(leading.join(' ')).hasMatch();
        const bool newRow=marginOnly&&(candidates.at(owner).line!=candidates.at(words.first()).line||
         (first==words.first()&&first<owner));
