@@ -178,6 +178,7 @@ constexpr int kEdgeLineCells = 16;
 // failing the acceptance.
 constexpr int kTileRows = 32;
 constexpr int kLivePanelUpdates = 4;  // Repeated changes, not a single redraw (#3844).
+constexpr int kNearStart = 32;        // Rows under the capture's start that still count as it (endHere).
 
 uint32_t px(const uint8_t* p) {
   uint32_t v;
@@ -673,6 +674,13 @@ struct ScrollTracker::Store {
     const uint64_t bit = 1ull << (c & 63);
     if (lvl >= 1) prov[i] |= bit;
     if (lvl >= 2) ver[i] |= bit;
+  }
+  // Nothing written, voted or seen there.
+  void clear(long long r, int c) {
+    const size_t i = size_t(r - origin) * words + size_t(c >> 6);
+    const uint64_t bit = 1ull << (c & 63);
+    for (auto* bits : {&prov, &ver, &once, &again}) (*bits)[i] &= ~bit;
+    plainVotes[size_t(r - origin) * cells + size_t(c)] = 0;
   }
   // Under the excluded rectangle in a placed frame and never outside it:
   // only the rectangle kept it from being seen.
@@ -7089,7 +7097,9 @@ void ScrollTracker::keepCopy(const FrameView& f, const Signature& cur, FrameCopy
     while (g0 < R && !pageRows_[size_t(g0)]) ++g0;
     while (g1 >= 0 && !pageRows_[size_t(g1)]) --g1;
     const bool topSide = &copy == &topCopy_;
-    const bool few = g0 <= g1 && 4 * (topSide ? g0 : R - 1 - g1) <= R;
+    // All of them where the page was scrolled back: cutTo() has nothing else
+    // to put over the page's later rows there.
+    const bool few = g0 <= g1 && (&copy == &lastCopy_ || 4 * (topSide ? g0 : R - 1 - g1) <= R);
     // With the page's own first or last block row where such rows lie beyond
     // it: a bar's first or last rows may be in that block, and get no vote
     // there (strictRows).
@@ -7102,7 +7112,7 @@ void ScrollTracker::keepCopy(const FrameView& f, const Signature& cur, FrameCopy
     }
   }
   copy.bands.clear();
-  const bool bottomSide = &copy == &bottomCopy_;
+  const bool bottomSide = &copy != &topCopy_;
   const auto hasBottomClosed = [&](int r, int c) {
     // Keep a weakHold_ top border in bottomCopy_ when a pinned bar sits at or
     // just below it (a page-coloured bottom composer), never for a sticky
@@ -8378,6 +8388,9 @@ void ScrollTracker::placeFrame(const FrameView& f, Signature& cur, const Signatu
   // frame (see finish).
   if (first || (!viewMoved_ && pos >= bottomCopy_.pos))
     keepCopy(f, cur, bottomCopy_, pos, first || young, height_ / 2 - opts_.blockRows);
+  // Scrolled back up: the image may end at this screen (endHere).
+  else if (!viewMoved_)
+    keepCopy(f, cur, lastCopy_, pos, young, height_ / 2 - opts_.blockRows);
   const int frames = std::max(1, framesSincePlaced_);
   if (!first) velocity_ = double(d) / frames;
   if (!first && d != 0) lastMove_ = d;
@@ -12123,7 +12136,7 @@ void ScrollTracker::clearVeil(const FrameView& f, const std::vector<uint64_t>& b
         mine[c >> 6] &= ~bit;
         continue;
       }
-      for (FrameCopy* copy : {&topCopy_, &bottomCopy_})  // finish() draws from these too
+      for (FrameCopy* copy : {&topCopy_, &bottomCopy_, &lastCopy_})  // finish() draws from these too
         if ((differs || has(mine, c)) && copy->pos == lastPos_ && copy->syncedAt == frameSerial_ && !copy->px.empty())
           std::memcpy(&copy->px[size_t(y) * stride + from], f.row(y) + from, bytes);
       if (!has(mine, c)) continue;
@@ -12141,7 +12154,62 @@ void ScrollTracker::clearVeil(const FrameView& f, const std::vector<uint64_t>& b
   }
 }
 
-TrackTotals ScrollTracker::finish(const FrameView* screen) {
+// The page row the image ends at when the capture is finished where the page
+// is now (#3995): the last row the screen shows, where the person scrolled
+// back up. Everything captured where that place is not known, or where the
+// page is back at the place the capture began at, or above it: rows were added
+// above, or the person went back to the top of the page when they were through.
+// A touchpad seldom stops on the exact row, so a place up to kNearStart rows
+// under it counts as the start. That is two lines of text, less than a wheel
+// notch moves a page: whoever stops a notch below still gets that.
+long long ScrollTracker::endHere() const {
+  const bool back = hasFrame_ && !capped_ && state_ != TrackState::Lost && lastPos_ > kNearStart && lastPos_ < bottomCopy_.pos &&
+                    lastCopy_.pos == lastPos_ && !lastCopy_.px.empty();
+  return back ? std::min(bottom_, lastPos_ + effBottom_) : bottom_;
+}
+
+// Ends the image at `end`, as if the capture had never gone further: this
+// screen is its last one. Under the page's last row of the screen (an input
+// bar, the window's edge) the image has the page's rows that were scrolled
+// into sight later. Those give way to what this screen shows there, or to
+// finish()'s own rules where something is held back.
+void ScrollTracker::cutTo(long long end, const std::vector<uint64_t>& blocked) {
+  std::swap(bottomCopy_, lastCopy_);
+  bottom_ = end;
+  const int C = cells_, R = blockRowCount_, P = opts_.cellPx, BR = opts_.blockRows, B = int(bandLo_.size()) - 1;
+  int pageRow1 = R - 1;
+  while (pageRow1 >= 0 && !pageRows_[size_t(pageRow1)]) --pageRow1;
+  if (pageRow1 < 0 || pageRow1 == R - 1) return;
+  const FrameCopy& copy = bottomCopy_;
+  for (int y = pageRow1 * BR; y < height_; ++y) {
+    const long long p = lastPos_ + y;
+    if (p >= bottom_ || !store_->has(p)) break;
+    const int r = std::min(y / BR, R - 1);
+    // The page's last block row can hold a bar's first rows, which never
+    // changed. What the image has above those is the page's and stays.
+    const bool ofPage = r == pageRow1 && y <= lastChange_;
+    for (int k = 0; k < B; ++k) {
+      if (ofPage && store_->isDyn(p, k)) continue;
+      store_->dyn[size_t(p - store_->origin) * size_t(B) + size_t(k)] = 0;
+      for (int c = k ? bandLo_[size_t(k)] : 0; c < (k == B - 1 ? C : bandLo_[size_t(k) + 1]); ++c) {
+        const size_t i = size_t(r) * C + size_t(c);
+        const bool held = copy.tag[i] == copy.serial || copy.beyond[i] == copy.serial;
+        const bool stays = closed_[i] || (blocked[size_t(r) * size_t(store_->words) + size_t(c >> 6)] >> (c & 63) & 1);
+        const bool shown = held && !stays;
+        if (ofPage && !shown) continue;
+        store_->clear(p, c);
+        if (!shown) continue;
+        const int x0 = c * P, x1 = std::min(width_, x0 + P);
+        canvas_.writeSpan(p, x0, x1, &copy.px[(size_t(y) * width_ + x0) * 4]);
+        store_->set(p, c, 1);
+      }
+    }
+  }
+  const long long under = lastPos_ + std::min((pageRow1 + 1LL) * BR, lastChange_ + 1LL);
+  std::erase_if(seenOnce_, [&](const SeenOnce& s) { return s.pos >= under; });
+}
+
+TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
   if (finished_) return totals_;
   placeWaiting(waitingSince_);
   finished_ = true;
@@ -12171,7 +12239,14 @@ TrackTotals ScrollTracker::finish(const FrameView* screen) {
   }
   // The newest frame against the image, before anything is drawn or filled in
   // below: also one taken as not moved, whose place is only assumed.
-  if (newest_) totals_.mismatched += mismatches(imageFit(*newest_, lastPos_, nullptr, 0));
+  if (newest_) {
+    const bool wrong = mismatches(imageFit(*newest_, lastPos_, nullptr, 0));
+    totals_.mismatched += wrong;
+    if (const long long end = endHere(); here && !wrong && end < bottom_) {
+      cutTo(end, blocked);
+      totals_.bottom = bottom_;
+    }
+  }
   // The cells a frame wrote, or that three frames or more voted one plain
   // colour for where the screen showed the page, before anything is drawn or
   // filled in below (drawStaticColumns). A vote one or two frames gave may be
