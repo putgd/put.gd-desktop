@@ -699,7 +699,11 @@ class ScrollTracker {
     int pageCell = -1;
     int dir = 0;  // +1: right of a left pane, -1: left of a right pane
     bool dynamic = false;  // blocked non-static edge cell (e.g. terminal scroll mark)
-    bool operator==(const PaneEdge&) const = default;
+    int badPairs = 0;  // dynamic edge history, not part of the pane geometry
+    bool operator==(const PaneEdge& other) const {
+      return sharedCell == other.sharedCell && xFrom == other.xFrom && xTo == other.xTo &&
+             pageCell == other.pageCell && dir == other.dir && dynamic == other.dynamic;
+    }
   };
   struct EdgeStrip {
     int cell = -1;

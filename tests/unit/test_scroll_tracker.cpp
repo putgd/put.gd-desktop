@@ -9100,19 +9100,24 @@ struct UnevenText {
   int markW = 4;             // width in pixels of the left-edge terminal scroll mark
   int prefix = 0;            // repeated timestamp/log prefix width beyond the first digit
   int lines = 400;
+  bool probe = false;  // terminal with no empty lines and a scroll highlight
   // The text from its first line on, with line `first` at the top of `rows` rows.
   Buf at(int first, int rows) const {
     Buf f{w, rows, std::vector<uint8_t>(size_t(w) * size_t(rows) * 4, 255)};
     for (int i = first; i < lines; ++i) {
       const int y = int(std::lround((i - first) * pitch));
       if (y >= rows) break;
-      if (i % 7 == 5) continue;  // an empty line
+      if (!probe && i % 7 == 5) continue;  // an empty line
       const uint32_t seed = uint32_t(i + 1) * 2654435761u;
       const int charStart = side + markW + 1;
       const int bodyStart = charStart + std::max(9, prefix);
       for (int k = 0; k < 14 && y + 4 + k < rows; ++k) {
         uint8_t* row = &f.px[size_t(y + 4 + k) * size_t(w) * 4];
-        if (terminal) drawSparseText(row, w, k / 2, 0, charStart, bodyStart - 1, 0xFFFFFFFFu, 40, 30, 20);
+        // A slight shade difference between numbered rows prevents an
+        // exact pixel repeat from ruling out the static pane by itself.
+        const int shadeOffset = probe && !prefix ? i % 3 : 0;
+        if (terminal) drawSparseText(row, w, k / 2, 0, charStart, bodyStart - 1, 0xFFFFFFFFu,
+                                     uint8_t(40 + shadeOffset), 30, 20);
         drawSparseText(row, w, k / 2, 0, bodyStart, bodyStart + 186 + int(seed >> 23), seed, 40, 30, 20);
       }
     }
@@ -9126,7 +9131,18 @@ struct UnevenText {
     drawLines(f, 12, 500, 8, header - 8, 26, 0, 0, 77u);
     for (int y = header; y < h && side; ++y) std::memset(&f.px[size_t(y) * size_t(w) * 4], 240, size_t(side) * 4);
     drawLines(f, 12, side - 12, header + 6, header + 300, 31, 0, 0, 91u);
-    for (int y = h - (first % 4 + 3) * 60; y < h && terminal; ++y)
+    int markHeight = (first % 4 + 3) * 60;
+    if (probe) {
+      const int markedLines = std::min(first, prefix ? 15 : 12);
+      markHeight = !prefix && first == 4 ? h : int(std::lround(markedLines * pitch));
+      // Only the page-facing pixel of cell zero is a row out of step.
+      if (prefix && first == 35)
+        for (int y = 85; y < h / 2; ++y) {
+          auto* pixel = &f.px[(size_t(y) * w + 7) * 4];
+          std::memcpy(pixel, pixel + w * 4, 4);
+        }
+    }
+    for (int y = std::max(0, h - markHeight); y < h && terminal; ++y)
       std::memset(&f.px[(size_t(y) * size_t(w) + size_t(side)) * 4], 120, size_t(markW) * 4);
     for (int y = h - footer; y < h; ++y) std::memset(&f.px[size_t(y) * size_t(w) * 4], 235, size_t(w) * 4);
     drawLines(f, 12, 120, h - footer + 6, h, 16, 0, 0, 55u);
@@ -9317,6 +9333,16 @@ void testUnevenLines() {
   UnevenText terminalLog18 = terminal18;
   terminalLog18.prefix = 80;
   checkUnevenText("lines of 18.75 rows with a repeated log prefix beside a mark, 15 lines at a time", terminalLog18, steps(15, 20));
+  // #3790: five lines on the first notch, then larger steps. A single
+  // misaligned overlap must not discard the strip from the first notch.
+  UnevenText logProbe = terminalLog18;
+  logProbe.probe = true;
+  checkUnevenText("log prefix after a one-row wobble", logProbe, {0, 5, 20, 35, 50, 65, 80});
+  // The highlight covers the first cell on the first move. Its pinned
+  // blocks must not turn the leading digit into a full-height static pane.
+  UnevenText numbered = terminal18;
+  numbered.probe = true;
+  checkUnevenText("numbered lines beside a pinned highlight", numbered, {0, 4, 16, 28, 40, 52, 64, 76});
   checkUnevenText("lines of 22.5 rows above a panel with more lines than the page", panel, steps(3, 60));
   checkUnevenText("lines of 22.5 rows under put.gd's bar", bar, steps(3, 60));
   checkUnevenText("lines of 18.75 rows", quarter, steps(3, 60));

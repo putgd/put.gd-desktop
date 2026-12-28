@@ -10994,8 +10994,15 @@ void ScrollTracker::updateDynamicEdges(const FrameView& f, int d, const std::vec
     int x = xt;
     while (x > xf && stillAgrees(x - 1)) --x;
     xf = x;
-    if (xf >= xt) continue;
-    e.xFrom = xf;
+    // A one-row alignment wobble can spoil both pairs around a frame.
+    // Keep the strips already proved on the probe step. New strip rows
+    // still need their own pixel match in recordEdgeStrips.
+    if (xf >= xt) {
+      if (++e.badPairs >= 3) continue;
+    } else {
+      e.badPairs = 0;
+      e.xFrom = xf;
+    }
     hasLeft = true;
     kept.push_back(e);
   }
@@ -11235,6 +11242,10 @@ void ScrollTracker::drawStaticColumns(const std::vector<uint8_t>& anchored, cons
     return topTex >= 8 && botTex >= 8;
   };
   for (const int c : watchCols_) {
+    // A pinned scroll mark can look like a persistent pane. Painting the
+    // whole cell would also mask the scrolling pixels beside the mark.
+    if (std::any_of(dynamicEdges_.begin(), dynamicEdges_.end(),
+                    [c](const PaneEdge& e) { return e.sharedCell == c; })) continue;
     bool repeating = false;
     for (int x = c * P; !repeating && x < std::min(W, (c + 1) * P); ++x) repeating = repeats(x);
     if (repeating) continue;
