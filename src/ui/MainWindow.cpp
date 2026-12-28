@@ -30,6 +30,7 @@
 #include "ScreenFit.h"
 #include "Ui.h"
 #include <QPainter>
+#include <QResource>
 #include <QMenu>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -50,10 +51,76 @@
 #include "core/CommandText.h"
 #include "putgd/strings/core.h"
 #include "putgd/strings/ui.h"
+static void initializeHmlArtwork() { Q_INIT_RESOURCE(hml_artwork); }
+
 namespace putgd {
 using Ui::Space;
 using Ui::space;
 namespace {
+// Paint on the existing page stack so scroll areas and cards share a fixed backdrop.
+class HannahPages final : public QStackedWidget {
+public:
+ HannahPages() {
+  initializeHmlArtwork();
+  photo_.load(QStringLiteral(":/hml/concert.jpg"));
+  setProperty("hannahBackdrop", true);
+  connect(&Theme::Notifier::instance(), &Theme::Notifier::changed, this, [this] { update(); });
+  connect(this, &QStackedWidget::currentChanged, this, [this] { update(); });
+ }
+protected:
+ void paintEvent(QPaintEvent*) override {
+  const auto& palette = Theme::current();
+  QPainter painter(this);
+  painter.fillRect(rect(), palette.bg);
+  if (currentIndex() != 0 && currentIndex() != 2) return;
+
+  if (photo_.isNull() || rect().isEmpty()) return;
+
+  // Frame Hannah on the right and fade the stage into the area behind the rows.
+  const QRectF crop(840, 225, 550, 975);
+  const qreal artWidth = qMin(width() * 0.62, height() * crop.width() / crop.height());
+  const qreal artHeight = artWidth * crop.height() / crop.width();
+  const QRectF art(width() - artWidth, (height() - artHeight) / 2, artWidth, artHeight);
+  painter.setRenderHint(QPainter::SmoothPixmapTransform);
+  painter.drawPixmap(art, photo_, crop);
+
+  const bool light = Theme::scheme() == Theme::Scheme::Light;
+  const auto tint = [](QColor color, int alpha) { color.setAlpha(alpha); return color; };
+  QLinearGradient wash(art.topLeft(), art.topRight());
+  wash.setColorAt(0, palette.bg);
+  wash.setColorAt(0.16, tint(palette.bg, 211));
+  wash.setColorAt(0.43, tint(light ? QColor(0xF775D0) : QColor(0x7F0B83), light ? 49 : 35));
+  wash.setColorAt(1, tint(light ? QColor(0xE573D4) : QColor(0x670D84), light ? 72 : 51));
+  painter.fillRect(art, wash);
+
+  QLinearGradient edges(art.topLeft(), art.bottomLeft());
+  edges.setColorAt(0, palette.bg);
+  edges.setColorAt(0.17, tint(palette.bg, 0));
+  edges.setColorAt(0.77, tint(palette.bg, 0));
+  edges.setColorAt(1, palette.bg);
+  painter.fillRect(art, edges);
+
+  painter.setRenderHint(QPainter::Antialiasing);
+  painter.setPen(Qt::NoPen);
+  const auto glint = [&](qreal x, qreal y, qreal size, int alpha) {
+   const QPointF center(art.x() + x * art.width(), art.y() + y * art.height());
+   const qreal r = size * qMin<qreal>(1, art.width() / 400);
+   const qreal d = r * 0.21;
+   painter.setBrush(tint(QColor(0xFFD578), alpha));
+   painter.drawPolygon(QPolygonF{center+QPointF(0,-r), center+QPointF(d,-d),
+      center+QPointF(r,0), center+QPointF(d,d), center+QPointF(0,r),
+      center+QPointF(-d,d), center+QPointF(-r,0), center+QPointF(-d,-d)});
+  };
+  glint(0.72, 0.18, 20, 225);
+  glint(0.84, 0.24, 7, 190);
+  glint(0.92, 0.37, 12, 210);
+  glint(0.22, 0.66, 13, 188);
+  glint(0.16, 0.71, 6, 154);
+  glint(0.76, 0.84, 15, 186);
+ }
+private:
+ QPixmap photo_;
+};
 void orderNavigation(Ui::WindowHeader* header,QWidget* tabs_,const QList<QToolButton*>& actionButtons_){
  QWidget* last=header->menuButton();QWidget::setTabOrder(last,tabs_);last=tabs_;for(auto* button:actionButtons_){QWidget::setTabOrder(last,button);last=button;}
  // Preserve each page's internal order, after the persistent commands; chrome is last.
@@ -386,7 +453,7 @@ MainWindow::MainWindow(UiSession& session,QWidget* parent):QMainWindow(parent),s
   auto* retry=new QPushButton(putgd::strings::ui::main_window::again(),chooserFailure_);retry->setObjectName("retryEditImageChooser");row->addWidget(retry);connect(retry,&QPushButton::clicked,this,[this]{if(retryChooser_)retryChooser_();else chooseImageToEdit();});
   auto* dismiss=Ui::toolButton({},{},"quiet",chooserFailure_);dismiss->setObjectName("dismissEditImageChooserFailure");dismiss->setIcon(Ui::chromeIcon("close"));dismiss->setAccessibleName(putgd::strings::ui::main_window::dismiss());dismiss->setToolTip(putgd::strings::ui::main_window::dismiss());row->addWidget(dismiss);connect(dismiss,&QToolButton::clicked,chooserFailure_,&QWidget::hide);}
  layout->addWidget(chooserFailure_);chooserFailure_->hide();
- pages_=new QStackedWidget;pages_->setObjectName("mainPages");layout->addWidget(pages_,1);history_=new HistoryWindow(session_,pages_);pages_->addWidget(history_);
+ pages_=Theme::variant()==Theme::Variant::HannahMontana ? new HannahPages : new QStackedWidget;pages_->setObjectName("mainPages");layout->addWidget(pages_,1);history_=new HistoryWindow(session_,pages_);pages_->addWidget(history_);
  // Keep the navigation indexes stable without constructing hidden Settings and
  // destination controls for a History-only visit (#558).
  pages_->addWidget(new QWidget(pages_));pages_->addWidget(new QWidget(pages_));

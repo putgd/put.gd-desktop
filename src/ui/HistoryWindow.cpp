@@ -684,9 +684,9 @@ public:
   paintSecondary_=Ui::toolButton({}, {},"secondary",view_->viewport());paintSecondary_->setProperty("uiDensity","compact");paintSecondary_->hide();paintQuiet_=Ui::toolButton({}, {},"quiet",view_->viewport());paintQuiet_->setProperty("uiDensity","compact");paintQuiet_->hide();
   primary_=Ui::toolButton({}, {},"secondary",view_->viewport());primary_->setObjectName("historyRowPrimary");primary_->setToolButtonStyle(Qt::ToolButtonTextOnly);primary_->setProperty("uiDensity","compact");primary_->hide();connect(primary_,&QToolButton::clicked,this,[this]{const auto i=grid()?QModelIndex(actionIndex_):view_->currentIndex();if(i.isValid()&&primaryShown(i)&&primary)primary(i);});
   more_=Ui::toolButton({}, {},"quiet",view_->viewport());more_->setObjectName("historyRowMore");more_->setIcon(Ui::chromeIcon("more"));more_->setProperty("uiDensity","compact");more_->hide();view_->viewport()->installEventFilter(this);
-  // Opaque, so scrolling moves the pixels already drawn and paints only the
-  // strip scrolled in; eventFilter fills what the transparent view used to show.
-  view_->viewport()->setAttribute(Qt::WA_OpaquePaintEvent);
+  // Without the photo, scrolling only repaints the strip scrolled in.
+  // The backdrop needs the transparent viewport to repaint as the rows move.
+  view_->viewport()->setAttribute(Qt::WA_OpaquePaintEvent, !Ui::hasHannahBackdrop(view_));
   details_=Ui::toolButton({}, {},"quiet",view_->viewport());details_->setObjectName("historyRowDetails");details_->setIcon(Ui::chromeIcon("chevron-right"));details_->setAccessibleName(strings::history::window::show_details());details_->setAccessibleDescription(strings::history::window::open_selected_item_details_enter());details_->setToolTip(strings::history::window::show_details_enter());details_->setProperty("uiDensity","compact");details_->hide();connect(details_,&QToolButton::clicked,this,[this]{if(details)details(view_->currentIndex());});
   connect(more_,&QToolButton::clicked,this,[this]{const auto i=grid()?QModelIndex(actionIndex_):view_->currentIndex();if(i.isValid()&&menu){menuOpen_=true;menu(i,more_->mapToGlobal(QPoint(0,more_->height())));menuOpen_=false;updateMore();}});
   for(auto* button:{primary_,more_})button->installEventFilter(this);QWidget::setTabOrder(view_,primary_);QWidget::setTabOrder(primary_,more_);
@@ -737,7 +737,7 @@ public:
   if(watched==view_->viewport()&&event->type()==QEvent::MouseMove&&pressed_.isValid()&&(static_cast<QMouseEvent*>(event)->position().toPoint()-pressPosition_).manhattanLength()>QApplication::startDragDistance())cancelPress();
   if(watched==view_->viewport()&&(event->type()==QEvent::Hide||event->type()==QEvent::UngrabMouse))cancelPress();
   if(watched==view_->viewport()&&event->type()==QEvent::Hide)thumbnails_.clear();
-  if(watched==view_->viewport()&&event->type()==QEvent::Paint){QPainter painter(view_->viewport());painter.fillRect(static_cast<QPaintEvent*>(event)->rect(),Theme::current().bg);}
+  if(watched==view_->viewport()&&event->type()==QEvent::Paint&&view_->viewport()->testAttribute(Qt::WA_OpaquePaintEvent)){QPainter painter(view_->viewport());painter.fillRect(static_cast<QPaintEvent*>(event)->rect(),Theme::current().bg);}
   if(watched==view_->viewport()&&(event->type()==QEvent::Resize||event->type()==QEvent::Show||event->type()==QEvent::Paint)){
    updateMore();
   }
@@ -977,7 +977,11 @@ public:
   // Selection is neutral; keyboard focus has its own amber outline.
   if(chosen)Ui::paintSelection(*p,r);
   else if(grid())Ui::paintRoundedBox(p,r,hover?t.surfaceRaised:t.surface,{},Ui::Metric::containerRadius);
-  else Ui::paintRoundedBox(p,r,hover?t.surface:t.bg,{},8);
+  else {
+   auto fill = hover ? t.surface : t.bg;
+   if (Ui::hasHannahBackdrop(view_)) fill.setAlpha(hover ? 246 : 224);
+   Ui::paintRoundedBox(p,r,fill,{},8);
+  }
   // The keyboard-current row carries the sidebar's accent bar, in single and multiple selection.
   if(chosen&&!grid()&&i==view_->currentIndex())p->fillRect(QRectF(r.left(),r.top()+space(Space::s),2,qMax(0,r.height()-2*space(Space::s))),t.accent);
 
