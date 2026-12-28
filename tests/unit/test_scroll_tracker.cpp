@@ -9285,9 +9285,16 @@ void testRepeatedStrip() {
     int strip;  // rows that both screens' far ends show
     TrackerHint hint;
     int placed;  // zero means ambiguous
+    int decoration = 0;  // excluded bar or scrollbar outside the voting columns
   };
   const TrackerHint none;
   const std::vector<Case> cases = {
+      {"down with an excluded bar", &page, 400, 486, 100, none, 86, 1},
+      {"up with an excluded bar", &page, 486, 400, 100, none, -86, 1},
+      {"down with a moving scrollbar", &page, 400, 486, 100, none, 86, 2},
+      {"up with a moving scrollbar", &page, 486, 400, 100, none, -86, 2},
+      {"a shorter first step", &page, 400, 440, 100, none, 40},
+      {"a taller repeat", &page, 400, 486, 150, none, 86},
       {"repeat within new rows", &page, 400, 486, 80, none, 86},
       {"down, the strip reaches into the common rows", &page, 400, 486, 100, none, 86},
       {"up, the strip reaches into the common rows", &page, 486, 400, 100, none, -86},
@@ -9300,7 +9307,7 @@ void testRepeatedStrip() {
       {"up for real on a page that repeats", &rows, 600, 100, 0, none, -500},
   };
   for (const Case& c : cases) {
-    const Buf first = cropFrameFractional(*c.page, c.from, h);
+    Buf first = cropFrameFractional(*c.page, c.from, h);
     Buf second = cropFrameFractional(*c.page, c.to, h);
     const size_t row = size_t(w) * 4;
     const bool down = c.to > c.from;
@@ -9308,6 +9315,17 @@ void testRepeatedStrip() {
       std::memcpy(&second.px[down ? size_t(h - c.strip) * row : 0], &first.px[down ? 0 : size_t(h - c.strip) * row], size_t(c.strip) * row);
     MemoryCanvas canvas(w);
     ScrollTracker tracker(canvas);
+    if (c.decoration) {
+      const int x = c.decoration == 1 ? w - 80 : w - 8;
+      const int width = c.decoration == 1 ? 72 : 8;
+      const int top = c.decoration == 1 ? 400 : 0;
+      const int rows = c.decoration == 1 ? 28 : h;
+      if (c.decoration == 1) tracker.setExcluded({x, top, width, rows});
+      for (int y = top; y < top + rows; ++y) {
+        std::fill_n(first.px.data() + (size_t(y) * w + x) * 4, width * 4, uint8_t(235));
+        std::fill_n(second.px.data() + (size_t(y) * w + x) * 4, width * 4, uint8_t(40));
+      }
+    }
     tracker.addFrame(first.view(), {}, 0);
     const TrackResult r = tracker.addFrame(second.view(), c.hint, 100);
     if (!c.placed) {

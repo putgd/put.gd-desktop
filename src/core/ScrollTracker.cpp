@@ -9792,7 +9792,7 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
       for (size_t i = 0; i < cands.size(); ++i) {
         const Candidate& c = cands[i];
         if (!c.accepted || !c.d || (c.d > 0) == (strip > 0) || 2 * std::abs(c.d) > height_ ||
-            height_ - std::abs(c.d) < kWiderTimes * narrow || c.cells < opts_.recoverCells ||
+            height_ - std::abs(c.d) < kWiderTimes * narrow ||
             c.movingTiles < cands[size_t(pick)].movingTiles || (hinted && !fitsStep(c.d)))
           continue;
         // A blank or periodic stretch beyond a unique header cannot
@@ -9803,7 +9803,7 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
         const int endTile = (y + shared) / kTileRows;
         if (endTile <= firstTile || endTile > int(c.rowVerdicts.size()) ||
             std::count(c.rowVerdicts.begin() + firstTile, c.rowVerdicts.begin() + endTile, 1) <= narrow / kTileRows ||
-            !std::equal(cur.cellRow(y), cur.cellRow(y) + size_t(shared) * cells_, ref.cellRow(y + c.d)) ||
+            !matches(y, y + c.d, shared, true) ||
             cachedRepeats(c.d))
           continue;
         if (wider >= 0) return skip(SkipReason::Ambiguous);
