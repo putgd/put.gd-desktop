@@ -153,28 +153,28 @@ bool detachedEmailDomain(const QString& domain) {
   "lacaixa lamborghini lamer lan land landrover lanxess lasalle lat latino latrobe law lawyer lb lc lds lease "
   "leclerc lefrak legal lego lexus lgbt li lidl life lifeinsurance lifestyle lighting like lilly limited limo "
   "lincoln link live living lk llc llp loan loans local locker locus lol london lotte lotto love lpl lplfinancial "
-  "lr ls lt ltd ltda lu lundbeck luxe luxury lv ly ma madrid maif maison makeup man management mango map market "
-  "marketing markets marriott marshalls mattel mba mc mckinsey md me med media meet melbourne meme memorial men "
-  "menu merck merckmsd mg mh miami microsoft mil mini mint mit mitsubishi mk ml mlb mls mm mma mn mo mobi mobile "
-  "moda moe moi mom monash money monster mormon mortgage moscow moto motorcycles mov movie mp mq mr ms msd mt mtn "
-  "mtr mu museum music mv mw mx my mz na nab nagoya name navy nba nc ne nec net netbank netflix network neustar "
-  "new news next nextdirect nexus nf nfl ng ngo nhk ni nico nike nikon ninja nissan nissay nl no nokia norton now "
-  "nowruz nowtv np nr nra nrw ntt nu nyc nz obi observer office okinawa olayan olayangroup ollo om omega one ong "
-  "onl online ooo open oracle orange org organic origins osaka otsuka ott ovh pa page panasonic paris pars "
-  "partners parts party pay pccw pe pet pf pfizer pg ph pharmacy phd philips phone photo photography photos "
-  "physio pics pictet pictures pid pin ping pink pioneer pizza pk pl place play playstation plumbing plus pm pn "
-  "pnc pohl poker politie porn post pr praxi press prime pro prod productions prof progressive promo properties "
-  "property protection pru prudential ps pt pub pw pwc py qa qpon quebec quest racing radio re read realestate "
-  "realtor realty recipes red redumbrella rehab reise reisen reit reliance ren rent rentals repair report "
-  "republican rest restaurant review reviews rexroth rich richardli ricoh ril rio rip ro rocks rodeo rogers room "
-  "rs rsvp ru rugby ruhr run rw rwe ryukyu sa saarland safe safety sakura sale salon samsclub samsung sandvik "
-  "sandvikcoromant sanofi sap sarl sas save saxo sb sbi sbs sc scb schaeffler schmidt scholarships school schule "
-  "schwarz science scot sd se search seat secure security seek select sener services seven sew sex sexy sfr sg sh "
-  "shangrila sharp shell shia shiksha shoes shop shopping shouji show si silk sina singles site sj sk ski skin "
-  "sky skype sl sling sm smart smile sn sncf so soccer social softbank software sohu solar solutions song sony "
-  "soy spa space sport spot sr srl ss st stada staples star statebank statefarm stc stcgroup stockholm storage "
-  "store stream studio study style su sucks supplies supply support surf surgery suzuki sv swatch swiss sx sy "
-  "sydney systems sz tab taipei talk taobao target tatamotors tatar tattoo tax taxi tc tci td tdk team tech "
+  "lr ls lt ltd ltda lu lundbeck luxe luxury lv ly ma madrid maif mail maison makeup man management mango map "
+  "market marketing markets marriott marshalls mattel mba mc mckinsey md me med media meet melbourne meme "
+  "memorial men menu merck merckmsd mg mh miami microsoft mil mini mint mit mitsubishi mk ml mlb mls mm mma mn mo "
+  "mobi mobile moda moe moi mom monash money monster mormon mortgage moscow moto motorcycles mov movie mp mq mr "
+  "ms msd mt mtn mtr mu museum music mv mw mx my mz na nab nagoya name navy nba nc ne nec net netbank netflix "
+  "network neustar new news next nextdirect nexus nf nfl ng ngo nhk ni nico nike nikon ninja nissan nissay nl no "
+  "nokia norton now nowruz nowtv np nr nra nrw ntt nu nyc nz obi observer office okinawa olayan olayangroup ollo "
+  "om omega one ong onl online ooo open oracle orange org organic origins osaka otsuka ott ovh pa page panasonic "
+  "paris pars partners parts party pay pccw pe pet pf pfizer pg ph pharmacy phd philips phone photo photography "
+  "photos physio pics pictet pictures pid pin ping pink pioneer pizza pk pl place play playstation plumbing plus "
+  "pm pn pnc pohl poker politie porn post pr praxi press prime pro prod productions prof progressive promo "
+  "properties property protection pru prudential ps pt pub pw pwc py qa qpon quebec quest racing radio re read "
+  "realestate realtor realty recipes red redumbrella rehab reise reisen reit reliance ren rent rentals repair "
+  "report republican rest restaurant review reviews rexroth rich richardli ricoh ril rio rip ro rocks rodeo "
+  "rogers room rs rsvp ru rugby ruhr run rw rwe ryukyu sa saarland safe safety sakura sale salon samsclub samsung "
+  "sandvik sandvikcoromant sanofi sap sarl sas save saxo sb sbi sbs sc scb schaeffler schmidt scholarships school "
+  "schule schwarz science scot sd se search seat secure security seek select sener services seven sew sex sexy "
+  "sfr sg sh shangrila sharp shell shia shiksha shoes shop shopping shouji show si silk sina singles site sj sk "
+  "ski skin sky skype sl sling sm smart smile sn sncf so soccer social softbank software sohu solar solutions "
+  "song sony soy spa space sport spot sr srl ss st stada staples star statebank statefarm stc stcgroup stockholm "
+  "storage store stream studio study style su sucks supplies supply support surf surgery suzuki sv swatch swiss "
+  "sx sy sydney systems sz tab taipei talk taobao target tatamotors tatar tattoo tax taxi tc tci td tdk team tech "
   "technology tel temasek tennis test teva tf tg th thd theater theatre tiaa tickets tienda tips tires tirol tj "
   "tjmaxx tjx tk tkmaxx tl tm tmall tn to today tokyo tools top toray toshiba total tours town toyota toys tr "
   "trade trading training travel travelers travelersinsurance trust trv tt tube tui tunes tushu tv tvs tw tz ua "
@@ -185,7 +185,7 @@ bool detachedEmailDomain(const QString& domain) {
   "wine winners wme woodside work works world wow ws wtc wtf xbox xerox xin xxx xyz yachts yahoo yamaxun yandex "
   "ye yodobashi yoga yokohama you youtube yt yun za zappos zara zero zip zm zone zuerich zw "
 ).split(' ',Qt::SkipEmptyParts);
- return endings.contains(domain.section('.',-1).toLower());
+ return std::binary_search(endings.cbegin(),endings.cend(),domain.section('.',-1).toLower());
 }
 bool wholeAddress(const QString& word) {
  static const QRegularExpression whole(QStringLiteral("^[(<\"'\\x{201c}]?(?:[_|\\x{2014}]*[|\\x{2014}])?_{0,2}(?:mailto:)?[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}._%+-]*@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.(?!")+fileEnding()+QStringLiteral("(?![\\w-]))[A-Za-z]{2,}[.,;)>\"'\\x{201d}]*$"));
@@ -7148,8 +7148,14 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
       const int owner=joined.owner.at(at);
       // A sign at the start of an OCR word has borrowed its local part from
       // another word or row. A dotted handle is not enough evidence for that.
-      if(owner>=0&&plain.at(owner).startsWith('@')&&
-         !detachedEmailDomain(joined.text.mid(at+1,start+length-at-1)))continue;
+      if(owner>=0&&plain.at(owner).startsWith('@')){
+       // Some Python call names are also domain endings (.post, .group).
+       // Empty, quoted or named arguments show a call; an email followed by
+       // an ordinary parenthesized note ("@host.com(primary)") stays covered.
+       static const QRegularExpression call(QStringLiteral("^\\((?:\\s*\\)|\\s*[\"']|\\s*[A-Za-z_]\\w*\\s*=)"));
+       if(!detachedEmailDomain(joined.text.mid(at+1,start+length-at-1))||
+          call.match(joined.text.mid(start+length)).hasMatch())continue;
+      }
      }
      const auto header=identifiers.constFind(candidates.at(words.first()).line);
      if(header!=identifiers.cend()&&!words.contains(*header))continue;

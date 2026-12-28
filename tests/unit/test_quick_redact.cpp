@@ -2393,7 +2393,8 @@ private slots:
   QTest::addColumn<QString>("reading");
   for(const auto& reading:QStringList{"thanks @milo.falcon, see you","thanks @john.doe, see you",
       "import flask | @app.route(\"/orders\")","import pytest | @pytest.mark.parametrize",
-      "thanks @milo.falcon", "@john.doe", "thanks @milo"})
+      "import flask | @app.post(\"/orders\")", "import click | @click.group()",
+      "import flask | @app.run(debug=True)", "thanks @milo.falcon", "@john.doe", "thanks @milo"})
    QTest::newRow(qPrintable(reading))<<reading;
  }
  void detachedMentionsStayReadable() {
@@ -2417,6 +2418,8 @@ private slots:
     QCOMPARE(found(words(QStringLiteral("liv14 | @tidewater.")+QLatin1String(suffix)),categories),expected);
    }
   }
+  QCOMPARE(found(words("liv14 @tidewater.com(primary)"),{"email"}),QStringList{"email: liv14 @tidewater.com(primary)"});
+  QCOMPARE(found(words("liv14@tidewater.com(\"primary\")"),{"email"}),QStringList{"email: liv14@tidewater.com(\"primary\")"});
   // A whole address with a private ending never needs this join heuristic.
   QCOMPARE(found(words("liv14@tidewater.falcon"),{"email"}),QStringList{"email: liv14@tidewater.falcon"});
  }
