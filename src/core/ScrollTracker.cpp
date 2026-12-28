@@ -4807,7 +4807,7 @@ void ScrollTracker::snapshotDynamic(const FrameView& frame, long long pos, const
       const long long c0 = std::max({p0, pos, allowLo_}), c1 = std::min({p1, pos + H, allowHi_});
       if (c1 <= c0) continue;
       if (!haveBlocked) {
-        compositionBlockedWords(blocked);
+        compositionBlockedWords(blocked, cur);
         pageArea(area);
         for (uint64_t w : area)
           if (w) {
@@ -7142,7 +7142,7 @@ void ScrollTracker::keepCopy(const FrameView& f, const Signature& cur, FrameCopy
 
 // Hold changing side parts before their blocks finish pinning. Motion used
 // for matching is unchanged; the extra veto applies only to canvas writes.
-void ScrollTracker::compositionBlockedWords(std::vector<uint64_t>& blocked) const {
+void ScrollTracker::compositionBlockedWords(std::vector<uint64_t>& blocked, const Signature& current) const {
   blockedWords(blocked);
   const int C = cells_, R = blockRowCount_, words = store_->words;
   const auto changingBlock = [&](size_t i) {
@@ -7182,6 +7182,16 @@ void ScrollTracker::compositionBlockedWords(std::vector<uint64_t>& blocked) cons
     for (int r = first[size_t(c)]; r <= std::min(R - 1, last[size_t(c)] + gap); ++r)
       pins[size_t(c)] += pinAt(r, c);
   }
+  // Plain page-coloured cells can still establish the page beneath a part.
+  // Only non-page pixels need the additional composition veto.
+  const uint32_t background = pageSwitched_ ? activeBgColour_ : pageColour_;
+  const uint16_t backgroundCell = uint16_t(pageSwitched_ ? activeBgCell_ : pageCell_);
+  const auto pageBackground = [&](int r, int k) {
+    for (int y = r * opts_.blockRows; y < std::min(height_, (r + 1) * opts_.blockRows); ++y)
+      if ((current.sampleRow(y)[k] & 0xFFFFFFu) != background ||
+          absDiff(current.cellRow(y)[k], backgroundCell) > opts_.cellTolerance / 8) return false;
+    return true;
+  };
   const auto changing = [&](int c) {
     return moved[size_t(c)] <= 6 && pins[size_t(c)] >= 2 && changes[size_t(c)] >= 4;
   };
@@ -7215,7 +7225,8 @@ void ScrollTracker::compositionBlockedWords(std::vector<uint64_t>& blocked) cons
           bottom = std::max(bottom, r);
         }
       for (int r = top; r <= bottom; ++r)
-        for (int k = lo; k < hi; ++k) blocked[size_t(r) * words + size_t(k >> 6)] |= 1ull << (k & 63);
+        for (int k = lo; k < hi; ++k)
+          if (!pageBackground(r, k)) blocked[size_t(r) * words + size_t(k >> 6)] |= 1ull << (k & 63);
     }
     c = hi;
   }
@@ -7337,7 +7348,7 @@ void ScrollTracker::compose(const FrameView& f, const Signature& cur, const Sign
   for (long long p = std::max(allowLo_, fTop); p < std::min(allowHi_, fBottom); ++p) store_->shown[size_t(p - store_->origin)] = 1;
   const int words = store_->words;
   std::vector<uint64_t> blocked;
-  compositionBlockedWords(blocked);
+  compositionBlockedWords(blocked, cur);
   const int retBr =
       returningTopRows_ > 0 ? std::min(blockRowCount_, (returningTopRows_ + opts_.blockRows - 1) / opts_.blockRows) : 0;
   // Where no frame proves anything: the excluded rectangle and a loose part.
@@ -12062,7 +12073,7 @@ TrackTotals ScrollTracker::finish(const FrameView* screen) {
     std::fill(stillNow_.begin(), stillNow_.end(), 0);
     blocked_ = closed_;
     for (size_t i = 0; i < blocked_.size() && i < weakHold_.size(); ++i) blocked_[i] |= weakHold_[i];
-    compositionBlockedWords(blocked);
+    compositionBlockedWords(blocked, *last_);
     std::vector<uint64_t> near;
     pageArea(area, &near);
     if (screen) clearVeil(*screen, blocked, area);
