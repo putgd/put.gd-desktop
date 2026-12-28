@@ -380,6 +380,7 @@ private:
     // Why `choice` can't take this upload ({} when it can, or when its size isn't known yet).
     Error uploadProblem(const UploadChoice& choice) const;
     const UploadChoice* activeChoice() const;
+    bool keepsInArchive() const { return options_.sharingMode == QLatin1String("local"); }
     // "Other uploads go to": the destination the clip goes to with nothing chosen, when the recording's own
     // refuses its format (an MP4 on an image host) and the one it links takes it; null otherwise.
     const UploadChoice* followedChoice() const;

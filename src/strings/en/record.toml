@@ -2175,6 +2175,10 @@ context = "Button label in the recording review window."
 text = "Upload already waiting for your last change to be saved."
 context = "Text shown to users in uploading a recording from review."
 
+[record.review_window.archive_waiting_for_change]
+text = "Waiting for your last edit before saving to the archive."
+context = "Review status when Keep in archive is already waiting for an edit."
+
 [record.review_window.upload_edited_clip_ctrl_enter]
 text = "Upload edited clip (Ctrl+Enter). Preview is silent, but video formats keep recorded audio."
 context = "Tooltip in the recording review window."
@@ -2213,6 +2217,11 @@ context = "Short label in the recording review window. count is the number of it
 [record.review_window.not_uploaded]
 text = "Not uploaded"
 context = "Short label in the recording review window."
+
+[record.review_window.estimated_clip_size]
+text = "~%{size}"
+params = {size = "string"}
+context = "Estimated file size in the Local only review footer."
 
 [record.review_window.not_uploaded_estimated_size]
 text = "Not uploaded · ~%{size}"
@@ -3112,6 +3121,11 @@ context = "Review status when the resident refused an edit. reason is the reside
 text = "The upload didn't start because %{reason}. Select Upload again."
 params = {reason = "string"}
 context = "Review status when a waiting upload was cancelled. reason is a lower-case clause such as the_clip_changed."
+
+[record.review_window.archive_save_didnt_start_because]
+text = "Couldn't save to the archive because %{reason}. Select Keep in archive again."
+params = {reason = "string"}
+context = "Review status when a save to the local archive was cancelled. reason is a lower-case clause such as the_clip_changed."
 
 [record.review_window.the_clip_changed]
 text = "the clip changed"

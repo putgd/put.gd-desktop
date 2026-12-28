@@ -18,6 +18,7 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QFileDialog>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
@@ -1720,6 +1721,45 @@ private slots:
         const auto* format = window.findChild<QComboBox*>("format");
         QVERIFY(format->accessibleDescription().startsWith(format->accessibleName() + "\n"));
         QVERIFY(!format->accessibleDescription().contains(format->currentText()));
+    }
+    void localReviewKeepsTheClipInTheArchive() {
+        auto o = options();
+        o.destination = "local";
+        o.sharingMode = "local";
+        o.links = false;
+        o.uploadSummary = "Save to the local archive";
+        o.workingBytes = 1024 * 1024;
+        ReviewWindow window(o, config());
+        window.show();
+        QVERIFY(putgd::test::waitForWindowExposed(&window));
+
+        const auto* button = window.findChild<QPushButton*>("upload");
+        const auto* menu = window.findChild<QToolButton*>("uploadDestinationMenu");
+        const auto* details = window.findChild<QLabel*>("uploadDestinationWrapped");
+        const auto* draft = window.findChild<QLabel*>("draftState");
+        QVERIFY(button && menu && details && draft);
+        QCOMPARE(button->text(), QString("Keep in archive"));
+        QCOMPARE(button->accessibleName(), button->text());
+        QCOMPARE(button->toolTip(), QString("Save to the local archive (Ctrl+Enter)"));
+        const QSize iconSize(20, 20);
+        QCOMPARE(button->icon().pixmap(iconSize).toImage(), Ui::icon("history").pixmap(iconSize).toImage());
+        QCOMPARE(menu->text(), o.uploadSummary);
+        QCOMPARE(menu->accessibleDescription(), details->text());
+        QVERIFY(details->text().startsWith(o.uploadSummary + "\n"));
+        QVERIFY(!details->text().contains("Destination: local"));
+        QVERIFY(!details->text().contains("Sharing:"));
+        QVERIFY(draft->text().startsWith("~"));
+        QVERIFY(!draft->text().contains("uploaded"));
+
+        // The archive action still submits this edit through the recording pipeline.
+        QSignalSpy submitted(&window, &ReviewWindow::uploadRequested);
+        RecordingEdit edit;
+        edit.revision = 1;
+        window.setEdit(edit);
+        ctrlEnter(window);
+        QCOMPARE(submitted.size(), 1);
+        QCOMPARE(submitted.first().at(0).toULongLong(), 1ull);
+        QVERIFY(submitted.first().at(2).toString().isEmpty());
     }
     // Sol R1 S1/S3/S4: exporting disables FormatBox and System audio, exposes
     // cancelExport via drive() while exporting, and opening EditsRail with a
