@@ -405,7 +405,8 @@ class ScrollTracker {
   TrackTotals finish(const FrameView* screen = nullptr, bool here = false);
 
   TrackState state() const { return state_; }
-  int growingPageRows() const { return videoEdge_.moves ? videoEdge_.lastSeen : 0; }
+  // A fixed-height pan can match once. Only a growing strip keeps its top rows.
+  int growingPageRows() const { return videoEdge_.moves >= 2 ? videoEdge_.lastSeen : 0; }
   const TrackTotals& totals() const { return totals_; }
   long long top() const { return top_; }
   long long bottom() const { return bottom_; }

@@ -1236,10 +1236,14 @@ void ScrollSession::settled(int64_t now) {
 bool ScrollSession::probeBelowVideo(int64_t now) {
     // Spend one recovery attempt going forward only for fresh, uniquely
     // matched growth. Leave at least one attempt for the usual step back.
-    if (movedYet_ || stats_.stepsBack || !lostToVideo() || recoverTries_ + 1 >= opts_.recoverTries ||
+    if (movedYet_ || stats_.stepsBack || recoverTries_ + 1 >= opts_.recoverTries ||
         opts_.tracker.maxOutputRows - height_ < 2 * height_ / 3) return false;
     const int rows = tracker_->growingPageRows();
-    if (rows <= videoRowsBefore_) return false;
+    if (rows <= videoRowsBefore_ || rows >= opts_.tracker.maxOutputRows - height_) return false;
+    // At 49 ms per frame the fifth look comes after the first probe's
+    // 1,200 ms. Only a growing strip can wait for that verdict.
+    if (opening_.undecided()) return now - stepSentAt_ < opts_.stepTimeoutMs;
+    if (!lostToVideo()) return false;
     videoRowsBefore_ = rows;
     ++recoverTries_;
     phase_ = Phase::Step;  // planNotches sends one until a movement is placed

@@ -10706,7 +10706,7 @@ enum class VideoDetail { None, BlankEdge, Scrollbar, HeightCap };
 
 OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int(int64_t)> hand, int sky = 0,
                                     int panRows = 0, int stopAt = 20000, VideoDetail detail = VideoDetail::None,
-                                    int smoothNotch = 0, int limit = 3240) {
+                                    int smoothNotch = 0, int limit = 3240, int cadence = 0) {
   using namespace putgd::record;
   struct Page : RunFrames, RunClock, RunInjector, SessionCanvas {
     Buf page = makePage(480, 3600), shot, still, next;
@@ -10714,6 +10714,7 @@ OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int
     int64_t time = 0, picture = -1;
     int height = 360, film = 0, sky = 0, offset = 0;  // rows of the film, and of plain sky at its top
     int smooth = 0, limit = 0, from = 0, to = 0;
+    int cadence = 0;
     int64_t sent = 0;
     std::vector<int> steps;
     std::vector<int64_t> sentAt;
@@ -10770,7 +10771,13 @@ OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int
           shot.px[at - size_t(offset) * 480 * 4] = y < sky ? 228 : uint8_t((still.px[at] * (150 - part) + next.px[at] * part) / 150);
         }
     }
-    std::optional<RunFrame> nextFrame(int ms) override { time += std::min(ms, 33); return frame(); }
+    std::optional<RunFrame> nextFrame(int ms) override {
+      if (cadence) {
+        time += std::min(ms, cadence - int(time % cadence));
+        if (time % cadence) return {};
+      } else time += std::min(ms, 33);
+      return frame();
+    }
     std::optional<RunFrame> freshFrame(int) override { time += 20; return frame(); }
     void clear() override { canvas = MemoryCanvas(480); }
     long long top() const override { return canvas.top(); }
@@ -10784,6 +10791,7 @@ OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int
   page.pan = panRows;
   page.smooth = smoothNotch;
   page.limit = limit;
+  page.cadence = cadence;
   page.detail = detail;
   if (detail == VideoDetail::BlankEdge)
     std::fill_n(page.page.px.begin() + 400 * 480 * 4, 480 * 4, 255);
@@ -10882,6 +10890,14 @@ void testOpeningVideo() {
   check("growth buys one attempt only, within the recovery limit",
         shortPage.steps == std::vector<int>{1, 1, -1, -1, -1, -1} && shortPage.height == 360 &&
         shortPage.ended && !shortPage.foundAgain && !shortPage.reachedEnd);
+  for (int rows : {60, 160}) {
+    const auto credits = runOpeningVideo(360, true, {}, 0, rows, 2100, VideoDetail::None, 108, 0, 33);
+    check("a fixed strip of moving credits does not grow",
+          credits.steps == std::vector<int>{1, -1} && credits.height == 360 && !credits.foundAgain);
+  }
+  const auto delayed = runOpeningVideo(360, true, {}, 0, 0, 20000, VideoDetail::None, 108, 3240, 49);
+  check("a growing strip can wait for the fifth look on a slow desktop",
+        delayed.height == 3600 && delayed.exact && delayed.reachedEnd && delayed.foundAgain == 1);
 }
 
 void testOpeningVideoFastScroll() {
