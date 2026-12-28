@@ -2406,6 +2406,29 @@ private slots:
   QCOMPARE(found(page(8),QStringList{"phone"}),QStringList{});
   QCOMPARE(found(page(300),QStringList{"phone"}),QStringList{"phone: 202 5550143"});
  }
+ // #2921: an address cut at its "@", or at the "+" of a tag, with more of it in pieces behind. "~" stands for a gap of 3 px in
+ // a line 20 px high, a space for one of 12 px, "_" for one of 16 px.
+ void anEmailCutAtItsMarks_data() {
+  QTest::addColumn<QString>("line");QTest::addColumn<QStringList>("expected");
+  for(const auto* line:{"corpus~@gra~nite.example.com","corpus~@example~.invalid","nadia+news~@tidewat~er.example.net","<ines.larkspur~@foxglove.~inval~id>","jobs~@la~ntern.org,",
+    "yuki-hollis@ mx.copperleaf.example","<fmensah@ mail.papermoon.org>","milo~+lists@tidewater.example.com","<elena~+lists@example.invalid>","corin+~shop@starling.example.com","tomas~+~news@papermoon.example.com","tomas~+lists@redwood.exa~mple.net","<agnes~-mensah@wexley.example.com>"})
+   QTest::newRow(line)<<QString(line)<<QStringList{"email: "+QString(line).replace('~',' ')};
+  // Beside an address or a mention, but no part of an address.
+  QTest::newRow("a product's name")<<"Disney+~help@example.com"<<QStringList{"email: help@example.com"};
+  QTest::newRow("a plus sign and an address")<<"notes + help@example.com"<<QStringList{"email: help@example.com"};
+  QTest::newRow("a language")<<"c++~help@example.com"<<QStringList{"email: help@example.com"};
+  QTest::newRow("a name and a wide gap")<<"yuki@_mx.copperleaf.example"<<QStringList{};
+  for(const auto* line:{"Ask~@petra~about~it.","or~@tomas~then~example.com","Ask~@petra~or~studio.dev","ping~@milo~first.~At~noon","20@ 5120","3@ days)","deploy@ main.cpp","Ask~@petra later"})
+   QTest::newRow(line)<<QString(line)<<QStringList{};
+ }
+ void anEmailCutAtItsMarks() {
+  QFETCH(QString,line);QFETCH(QStringList,expected);
+  QList<RecognizedWord> row;int x=20;QString word;
+  const auto put=[&](int gap){row.append({word,QRect(x,0,int(word.size())*8,20),90,0});x+=int(word.size())*8+gap;word.clear();};
+  for(const auto c:std::as_const(line)){if(c=='~')put(3);else if(c==' ')put(12);else if(c=='_')put(16);else word+=c;}
+  put(0);
+  QCOMPARE(found(row,QStringList{"email"}),expected);
+ }
  // #2921: an address in small type whose domain was read in pieces. "~" stands for a gap of 3 px in a line 20 px high,
  // a space for one of 8 px.
  void aDomainReadInPieces_data() {

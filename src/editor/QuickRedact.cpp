@@ -620,8 +620,18 @@ bool wrapEvidence(const QString& left,const QString& right,const QString& catego
 // a letter or digit, as the email rule needs. Entry i is true when word i joins
 // word i - 1.
 bool splitAddress(const QString& left,const QString& right,const QRect& a,const QRect& b);
+// What may follow an address in its word.
+const QString kAfterAddress=QStringLiteral("[.,;:)>\"'\\x{201d}]*$");
+// An "@" and a domain with a known ending.
+const QRegularExpression& endedDomain() {
+ static const QRegularExpression ended(QStringLiteral("@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\\.(?:com|net|org|edu|gov|mil|int|info|biz|io|ai|app|dev|co|eu|uk|de|fr|nl|es|it|pl|se|ch|at|be|ca|au|us|example|invalid"
+  "|me|tv|cc|fm|gd|xyz|cloud|tech|online|site|store|blog|page|email|social|jp|br|in|nz|ie|no|dk|fi|cz|pt|gr|hu|ro|ru|ua|tr|cn|kr|hk|sg|za|mx|ar|cl|il|ae|sk|si|hr|lt|lv|ee|lu)")+kAfterAddress,QRegularExpression::CaseInsensitiveOption);
+ return ended;
+}
 QList<bool> localJoins(const QList<QString>& words,const QList<RecognizedWord>& candidates,bool smallSplits) {
  static const QRegularExpression part(QStringLiteral("^[\\p{L}\\p{M}\\p{N}._%+-]+$")),address(QStringLiteral("^[\\p{L}\\p{M}\\p{N}._%+-]+@"));
+ // #2921: a mail header opens an address with a mark ("<elena" "+lists@…>").
+ const auto named=[](const QString& t){return t.size()>1&&QStringLiteral("(<\"'\u201c").contains(t.front())?t.mid(1):t;};
  QList<bool> local(words.size()+1,false);
  for(int i=int(words.size())-1;i>0;--i){
   const auto& before=candidates.at(i-1);const auto& after=candidates.at(i);
@@ -637,8 +647,13 @@ QList<bool> localJoins(const QList<QString>& words,const QList<RecognizedWord>& 
    const bool trailing=left.size()>1&&left.back()=='-'&&left.at(left.size()-2).isLetterOrNumber();
    punctuation=(leading&&left.back().isLetterOrNumber()&&gap*100<=28*height)||
     (trailing&&right.front().isLetterOrNumber()&&gap*5<=height);
+   // #2921: or at the "+" of a tag ("milo" "+lists@…", "corin+" "shop@…", "tomas" "+" "news@…"). A product's name can
+   // end in one too ("Disney+ help@…"), so a name before it is in small letters and closer.
+   static const QRegularExpression tagged(QStringLiteral("^(?=.*\\p{L})[\\p{Ll}\\p{M}\\p{N}._%-]*[\\p{Ll}\\p{N}]{2}\\+$"));
+   punctuation=punctuation||(right.front()=='+'&&left.back().isLetterOrNumber()&&gap*10<=3*height)||
+    (right.front().isLetterOrNumber()&&(left==QLatin1String("+")||tagged.match(left).hasMatch())&&gap*20<=3*height);
   }
-  if(after.line!=before.line||!(gap<0||(underscore&&(gap+1)*5<=height)||punctuation)||!part.match(left).hasMatch())continue;
+  if(after.line!=before.line||!(gap<0||(underscore&&(gap+1)*5<=height)||punctuation)||!part.match(named(left)).hasMatch())continue;
   // The last label of a domain whose dot was restored ("alice@example." "com") starts no address.
   static const QRegularExpression restored(QStringLiteral("^[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}._%+-]*@[A-Za-z0-9-]+\\.$"));
   if(i>1&&candidates.at(i-2).line==before.line&&restored.match(words.at(i-2)).hasMatch())continue;
@@ -646,7 +661,7 @@ QList<bool> localJoins(const QList<QString>& words,const QList<RecognizedWord>& 
   local[i]=address.match(words.at(i)).hasMatch()||(part.match(words.at(i)).hasMatch()&&(local.at(i+1)
    ||(i+1<words.size()&&words.at(i+1).startsWith('@')&&candidates.at(i+1).line==after.line&&splitAddress(words.at(i),words.at(i+1),after.rect,candidates.at(i+1).rect))));
  }
- for(int i=1;i<words.size();++i)if(local.at(i)&&!local.at(i-1)&&!words.at(i-1).front().isLetterOrNumber())local[i]=false;
+ for(int i=1;i<words.size();++i)if(local.at(i)&&!local.at(i-1)&&!named(words.at(i-1)).front().isLetterOrNumber())local[i]=false;
  return local;
 }
 // #1942: recognition splits an address at its "@" or before a dot of its domain
@@ -655,7 +670,12 @@ QList<bool> localJoins(const QList<QString>& words,const QList<RecognizedWord>& 
 // a word before an @-mention stands at least half a line's height off (0.53 in 95%).
 // Two words on a line split so, at most 0.45 line heights apart, read as one.
 bool splitAddress(const QString& left,const QString& right,const QRect& a,const QRect& b) {
- if(left.isEmpty()||right.size()<2||b.left()-(a.right()+1)>0.45*qMax(a.height(),b.height()))return false;
+ if(left.isEmpty()||right.size()<2)return false;
+ const int gap=b.left()-(a.right()+1),height=qMax(a.height(),b.height());
+ // #2921: a name that ends in "@" goes on up to 0.7 line heights away when a whole domain with a known ending follows
+ // ("yuki-hollis@" "mx.copperleaf.example"). A name has a letter: "0" can be read as "@" ("20@").
+ static const QRegularExpression named(QStringLiteral("^[(<\"'\\x{201c}]?(?:mailto:)?(?=[^@]*\\p{L})[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}._%+-]*@$"));
+ if(gap*20>9*height)return gap*10<=7*height&&named.match(left).hasMatch()&&endedDomain().match('@'+right).hasMatch();
  // As the email rule reads them: a local part's tail after any opening punctuation ("<jane", "jane+"),
  // and a domain's first label.
  static const QRegularExpression local(QStringLiteral("[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}._%+-]*$")),domain(QStringLiteral("^[A-Za-z0-9][A-Za-z0-9-]*\\.[A-Za-z0-9]")),
@@ -675,11 +695,8 @@ bool splitAddress(const QString& left,const QString& right,const QRect& a,const 
 // studio.dev"). That leaves some domains in three pieces as read ("nadia@har" "bor" "post.example"). The pieces are taken
 // as recognition read them, before emailView() put a dot back. Entry i is true when word i joins word i - 1.
 QList<bool> domainJoins(const QList<QString>& words,const QList<RecognizedWord>& candidates,bool smallSplits) {
- // What may follow an address in its word.
- static const QString after=QStringLiteral("[.,;:)>\"'\\x{201d}]*$");
- static const QRegularExpression start(QStringLiteral("^[(<\"'\\x{201c}]?(?:mailto:)?[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}._%+-]*@[A-Za-z0-9.-]*$")),piece(QStringLiteral("^[A-Za-z0-9.-]+")+after),
-  ended(QStringLiteral("@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\\.(?:com|net|org|edu|gov|mil|int|info|biz|io|ai|app|dev|co|eu|uk|de|fr|nl|es|it|pl|se|ch|at|be|ca|au|us|example|invalid"
-   "|me|tv|cc|fm|gd|xyz|cloud|tech|online|site|store|blog|page|email|social|jp|br|in|nz|ie|no|dk|fi|cz|pt|gr|hu|ro|ru|ua|tr|cn|kr|hk|sg|za|mx|ar|cl|il|ae|sk|si|hr|lt|lv|ee|lu)")+after,QRegularExpression::CaseInsensitiveOption),
+ const auto& after=kAfterAddress;const auto& ended=endedDomain();
+ static const QRegularExpression start(QStringLiteral("^[(<\"'\\x{201c}]?(?:mailto:)?\\+?[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}._%+-]*@[A-Za-z0-9.-]*$")),piece(QStringLiteral("^[A-Za-z0-9.-]+")+after),
   // The rest of an ending in two pieces: ".co" ".uk", ".co." "uk", ".co" "m", ".in" "fo".
   country(QStringLiteral("^\\.[A-Za-z]{2}")+after),second(QStringLiteral("^[A-Za-z]{2}")+after),bare(QStringLiteral("^[A-Za-z]+")+after),
   // A word of its own or a version, but no piece that a hyphen cuts ("le-" "post.com", "ern" "-post.com").
@@ -708,11 +725,19 @@ QList<bool> domainJoins(const QList<QString>& words,const QList<RecognizedWord>&
     joins[i+1]=joins[i+2]=true;i+=2;continue;
    }
   }
-  if(!words.at(i).contains('@'))continue;
-  auto text=read.contains(QLatin1String("(@"))?words.at(i):read;
+  // The word that holds the "@": this one, or the next where the address is cut in front of it too ("corpus" "@gra"
+  // "nite.example"). A mention stands as close to the word before it, so this needs a domain that is not whole yet.
+  int at=i;auto text=read.contains(QLatin1String("(@"))?words.at(i):read;
+  if(!words.at(i).contains('@')){
+   const auto& name=candidates.at(i);const auto& sign=candidates.at(i+1);
+   if(!smallSplits||sign.text.size()<2||sign.text.front()!='@'||!sameEmailRow(name,sign)||
+      (sign.rect.left()-name.rect.right()-1)*100>28*qMax(name.rect.height(),sign.rect.height()))continue;
+   text+=sign.text;at=i+1;
+   if(ended.match(text).hasMatch())continue;
+  }
   if(text.count('@')!=1||!start.match(text).hasMatch())continue;
-  bool whole=ended.match(text).hasMatch();int last=i;bool needsDetachedDot=false;
-  for(int k=i+1;k<words.size()&&k<=i+8;++k){
+  bool whole=ended.match(text).hasMatch();int last=at;bool needsDetachedDot=false;
+  for(int k=at+1;k<words.size()&&k<=at+8;++k){
    const auto& a=candidates.at(k-1).rect;const auto& b=candidates.at(k).rect;const auto& before=words.at(k-1);const auto& next=words.at(k);
    const int height=qMax(a.height(),b.height());
    if(!sameEmailRow(candidates.at(k-1),candidates.at(k))||!piece.match(next).hasMatch())break;
@@ -739,14 +764,14 @@ QList<bool> domainJoins(const QList<QString>& words,const QList<RecognizedWord>&
   }
   // The word after a bare "@" is the domain's first piece, not a word after a host ("jonas@" "ex" "ample.net").
   bool apart=false;QString tail;
-  for(int j=last;j>i+(read.endsWith('@')?2:1)&&!apart;--j){
+  for(int j=last;j>at+(candidates.at(at).text.endsWith('@')?2:1)&&!apart;--j){
    tail.prepend(words.at(j));const auto& word=words.at(j-1);
    // An abbreviation is a word of its own before anything ("e.g." "in docs"), and so is a word with a full stop before
    // an ending that is a word ("first." "it works").
    static const QSet<QString> endingWords{"at","be","in","it","me","no","us"};
    apart=abbreviation.match(word).hasMatch()||(between.match(word).hasMatch()&&(domain.match(tail).hasMatch()||((small.contains(word.toLower())||word.chopped(1).contains('.'))&&brief.match(tail).hasMatch())
     ||(word.endsWith('.')&&endingWords.contains(tail.left(2).toLower())&&second.match(tail).hasMatch())));}
-  if(apart)continue;
+  if(apart||last==at)continue;
   for(int j=i+1;j<=last;++j)joins[j]=true;
   i=last;
  }
