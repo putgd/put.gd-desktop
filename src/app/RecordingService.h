@@ -6,6 +6,7 @@
 #include <QMap>
 #include <QObject>
 #include <QPointer>
+#include <QThreadPool>
 #include <QTimer>
 #include <functional>
 #include <memory>
@@ -99,6 +100,10 @@ signals:
     // #3156: the review window was asked for (invoke) and the desktop kept it behind another one, or it came forward since.
     void reviewBehind(const QString& operationId, bool behind);
 private:
+    struct DiagnosticCopy {
+        bool finished = false;
+        QList<std::function<void()>> replies;
+    };
     struct Session {
         Operation op;
         RecordingState state = RecordingState::Preparing;
@@ -146,6 +151,7 @@ private:
         QString stopReason;
         // Finalization survives later review/edit/export state transitions.
         bool captureStopped = false;
+        std::shared_ptr<DiagnosticCopy> diagnosticCopy;
         // Capture capability survives silent export formats during review.
         bool capturedSystemAudio = false;
         // #1364: the track also (or only) holds the microphone.
@@ -176,6 +182,8 @@ private:
     void fail(Error);
     void cancelActive(JsonReply);
     void handleEvent(const QJsonObject&);
+    void keepDiagnosticClip(Session&);
+    void replyToStop(const Session&, JsonReply);
     void stoppedOnBudget(Session&, const QJsonObject& observed = {});
     // `remembered`: the tray, dashboard and shortcut entry, whose microphone
     // and click-highlight choices are preferences, not requests: where one is
@@ -224,6 +232,7 @@ private:
     // the daemon hung up, source_failed otherwise; `error` when nothing failed first.
     static Error stalledStart(const Session&, Error error);
     QTimer silence_;
+    QThreadPool diagnosticCopies_{this};
     QString stagingRoot_;
     Host host_;
     std::unique_ptr<RecordingBackend> backend_;

@@ -88,6 +88,7 @@ private:
     QJsonObject capabilities_, reviewOptions_;
     bool allCores_ = false; // Unhinged mode (#1937), from prepare
     QString staging_, workingClip_;
+    bool residentKeepsWorkingClip_ = false;
     qint64 durationUs_ = 0;
     bool audioCaptured_ = false;
     // #1364: what the clip's audio track holds, the input the session resolved

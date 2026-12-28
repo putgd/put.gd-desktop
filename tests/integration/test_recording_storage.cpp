@@ -3,6 +3,7 @@
 #include "record/Overlays.h"
 #include "fixtures/Waits.h"
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -91,6 +92,30 @@ private slots:
         g_error_free(error);
         PUTGD_TRY_COMPARE(terminal(events)["event"].toString(), QString("failed"));
         QVERIFY(!pipeline.running()); QCOMPARE(session.portalFd_, -1); QVERIFY(readerClosed(share[1]));
+    }
+    void discardLeavesTheFinalizedDiagnosticSourceForTheResident() {
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const auto previous = qgetenv("PUTGD_RECORD_KEEP_WORKING");
+        const auto restore = qScopeGuard([&] {
+            if (previous.isNull()) qunsetenv("PUTGD_RECORD_KEEP_WORKING");
+            else qputenv("PUTGD_RECORD_KEEP_WORKING", previous);
+        });
+        QVERIFY(qputenv("PUTGD_RECORD_KEEP_WORKING", QFile::encodeName(dir.path())));
+        {
+            RecordSession session; setup(session, dir);
+            session.pipeline_.storageProbe_ = [] { return healthy(); };
+            const auto started = start(session); QVERIFY2(!started, qPrintable(started.message));
+            PUTGD_TRY_VERIFY(session.pipeline_.retainedUs() > 100000);
+            bool stopped = false;
+            session.stop([&](Error error, QJsonObject) {
+                QVERIFY2(!error, qPrintable(error.message));
+                stopped = true;
+            });
+            PUTGD_TRY_VERIFY(stopped);
+            session.cancelLocal();
+            QVERIFY(QFileInfo::exists(session.workingClip_));
+        }
+        QVERIFY(QFileInfo::exists(dir.filePath("working.mkv")));
     }
     void automaticStop_data() {
         QTest::addColumn<bool>("paused");

@@ -189,7 +189,7 @@ void RecordSession::endCapture(const QString& reason) {
 RecordSession::~RecordSession() {
     if (exportCancel_) exportCancel_->store(true);
     if (exportThread_) { exportThread_->wait(); delete exportThread_; }
-    pipeline_.cancel();
+    if (!residentKeepsWorkingClip_) pipeline_.cancel();
     delete review_;
     delete bar_;
     delete selection_;
@@ -418,12 +418,12 @@ void RecordSession::cancelLocal() {
 #ifdef PUTGD_RECORD_LAYER_SHELL
     if (kdeSelection_) { kdeSelection_->disconnect(this); kdeSelection_->cancel(); kdeSelection_->deleteLater(); kdeSelection_ = nullptr; }
 #endif
-    pipeline_.cancel();
+    if (!residentKeepsWorkingClip_) pipeline_.cancel();
     releaseAcquisition();
     bounds_.hideAll();
     if (bar_) bar_->hide();
     if (review_) review_->hide();
-    QFile::remove(workingClip_);
+    if (!residentKeepsWorkingClip_) QFile::remove(workingClip_);
 }
 void RecordSession::releaseAcquisition() {
     // A Stop refused during the drain lands here with frames still flowing.
@@ -974,8 +974,9 @@ void RecordSession::stop(Reply reply) {
         guard->durationUs_ = durationUs;
         guard->enterPhase(HelperPhase::Recorded);
         guard->noteCaptured();
-        // Lab diagnostics only: keep a private copy of the working clip for inspection.
-        if (const auto keep = qEnvironmentVariable("PUTGD_RECORD_KEEP_WORKING"); !keep.isEmpty()) QFile::copy(guard->workingClip_, keep + "/" + guard->id_ + ".mkv");
+        // With lab retention enabled, the resident pins the source when it
+        // handles our Stop reply. Only the resident removes it after Discard.
+        guard->residentKeepsWorkingClip_ = !qEnvironmentVariableIsEmpty("PUTGD_RECORD_KEEP_WORKING");
         guard->openReview();
         QJsonObject result{{"durationUs", double(durationUs)}, {"canvas", sizeJson(guard->resolved_.canvas)}, {"bytes", double(QFileInfo(guard->workingClip_).size())}, {"encoder", guard->pipeline_.encoder()}, {"audioEncoder", guard->pipeline_.audioEncoder()}, {"audioSources", guard->audioSources()}};
         if (guard->pipeline_.microphoneLost()) result["microphoneLost"] = guard->pipeline_.microphoneLostReason();

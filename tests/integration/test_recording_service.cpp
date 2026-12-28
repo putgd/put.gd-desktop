@@ -5,10 +5,15 @@
 #include "app/ScrollHelperBackend.h"
 #include "putgd/strings/resident.h"
 #include "fixtures/FakeRecordingBackend.h"
+#include <QCoreApplication>
 #include <QDir>
+#include <QEvent>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QScopeGuard>
+#include <QSemaphore>
 #include "fixtures/Waits.h"
 using namespace putgd;using namespace putgd::test;
 
@@ -194,6 +199,74 @@ private slots:
   PUTGD_TRY_VERIFY(!QDir(h.backend->staging).exists());
   QCOMPARE(h.provider->uploads.load(),0);QCOMPARE(h.source.reads,0);
   QVERIFY(h.rec("capabilities").result["active"].isNull());
+ }
+ void diagnosticClipSurvivesClosingReview_data(){
+  QTest::addColumn<QString>("path");
+  QTest::newRow("duplicate-cli-stop")<<QString("cli");
+  QTest::newRow("discard-after-bar-stop")<<QString("bar");
+  QTest::newRow("shutdown-before-completion-delivery")<<QString("shutdown");
+ }
+ void diagnosticClipSurvivesClosingReview(){
+  QFETCH(QString,path);
+  Harness h;PUTGD_TRY_VERIFY(h.operations->ready());
+  const auto id=h.prepareReady();QVERIFY(!id.isEmpty());
+  QVERIFY(!h.rec("start",{{"id",id}}).error);
+  QTemporaryDir diagnostics;QVERIFY(diagnostics.isValid());
+  const auto previous=qgetenv("PUTGD_RECORD_KEEP_WORKING");
+  const auto restore=qScopeGuard([&]{
+   if(previous.isNull())qunsetenv("PUTGD_RECORD_KEEP_WORKING");
+   else qputenv("PUTGD_RECORD_KEEP_WORKING",previous);
+  });
+  QVERIFY(qputenv("PUTGD_RECORD_KEEP_WORKING",QFile::encodeName(diagnostics.path())));
+  const QByteArray contents("synthetic finalized recording");
+  QFile working(h.backend->staging+"/working.mkv");
+  QVERIFY(working.open(QIODevice::WriteOnly));
+  QCOMPARE(working.write(contents),qint64(contents.size()));
+  working.close();
+  QVERIFY(working.setPermissions(QFileDevice::ReadOwner));
+  QFile kept(diagnostics.filePath(id+".mkv"));
+  auto& recording=h.operations->recording();
+  auto* pool=recording.findChild<QThreadPool*>();
+  QVERIFY(pool);
+  Call first, duplicate;
+  QSemaphore allowCopy;
+  bool released=false;
+  const auto unblock=qScopeGuard([&]{
+   if(!released)allowCopy.release();
+   pool->waitForDone();
+  });
+  pool->start([&]{allowCopy.acquire();});
+  const auto stop=[&](Call& outcome){
+   recording.command("stop",{{"id",id}},[&outcome](Error error,QJsonObject result){outcome={error,result,true};});
+  };
+  if(path=="bar"){
+   h.backend->sink({{"id",id},{"event","stopped"},{"reason","user"},{"durationUs",12000000}});
+   PUTGD_TRY_COMPARE(h.state(id),QString("reviewing"));
+  }
+  stop(first);
+  PUTGD_TRY_COMPARE(h.state(id),QString("reviewing"));
+  stop(duplicate);
+  QVERIFY(!first.done && !duplicate.done);
+  QVERIFY(!kept.exists());
+  if(path=="bar"){
+   QVERIFY(!h.rec("cancel",{{"id",id}}).error);
+   QVERIFY(!working.exists());
+  }
+  released=true;
+  allowCopy.release();
+  QVERIFY(pool->waitForDone(10000));
+  if(path=="shutdown"){
+   recording.shutdown();
+   QCoreApplication::sendPostedEvents(&recording,QEvent::MetaCall);
+   QVERIFY(!first.done && !duplicate.done);
+  }else{
+   PUTGD_TRY_VERIFY(first.done && duplicate.done);
+   QVERIFY(!first.error && !duplicate.error);
+   QCOMPARE(first.result["state"].toString(),QString("reviewing"));
+   QCOMPARE(duplicate.result["state"].toString(),QString("reviewing"));
+  }
+  QVERIFY(kept.open(QIODevice::ReadOnly));
+  QCOMPARE(kept.readAll(),contents);
  }
  // #1613: preview reports a cut as not kept and maps output time through the cuts.
  void cancelAndFailureNeverAdmitBytes(){
