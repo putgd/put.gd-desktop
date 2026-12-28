@@ -6088,6 +6088,7 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
           for (int y = r * R; y < std::min(H, (r + 1) * R); ++y) {
             changedHere |= cur.cellRow(y)[c] != ref.cellRow(y)[c];
             for (int sign : {-1, 1}) {
+              if (sign < 0 && exclRef_[i]) continue;
               const int z = y + sign * d;
               if (z < 1 || z >= H - 1 || !onPage(z)) continue;
               const size_t other = size_t(z / R) * C + c;
@@ -6101,7 +6102,7 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
               movedHere |= fit && a.cellTexRow(y)[c];
             }
           }
-          if (!movedHere && (!changedHere || pinned_[i] || wandering_[i] || stay[i] || hidden)) continue;
+          if (hidden || (!movedHere && (!changedHere || pinned_[i] || wandering_[i] || stay[i]))) continue;
           blocked_[i] = weak[i] = 0;
         }
       }
