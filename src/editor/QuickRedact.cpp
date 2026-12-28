@@ -7023,7 +7023,13 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
       static const QRegularExpression order(QStringLiteral("(?:^|\\b)(?:order|invoice)(?:\\s+number)?\\s*[:#]?\\s*$"),QRegularExpression::CaseInsensitiveOption);
       static const QRegularExpression phoneLabel(QStringLiteral("\\b(?:phone|ph|tel|tele|telefon|telefone|telephone|telefono|tlf|mobile|mobil|mob|movil|cell|cel|celular|handy|fax|msisdn|whatsapp|call|contact|kontakt)\\b"),QRegularExpression::CaseInsensitiveOption);
       if(shortNumber.match(number).hasMatch()){
-       const auto prefix=joined.text.left(start);
+       qsizetype contextStart=start;
+       while(contextStart>0){
+        const int owner=joined.owner.at(contextStart-1);
+        if(joined.text.at(contextStart-1)=='\n'||(owner>=0&&candidates.at(owner).line!=line))break;
+        --contextStart;
+       }
+       const auto prefix=joined.text.mid(contextStart,start-contextStart);
        // The same OCR word may hold a complete label and its number.
        bool orderContext=order.match(prefix).hasMatch()&&!phoneLabel.match(prefix).hasMatch();
        if(orderContext&&first>0&&candidates.at(first-1).line==line&&candidates.at(first-1).rect.right()<candidates.at(first).rect.left()-2*candidates.at(first).rect.height())orderContext=false;
@@ -7049,7 +7055,7 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
          bool neighbour=false,blocked=false;
          for(int k=qMax(0,h-32);k<first;++k){
           const auto& w=candidates.at(k);
-          if(w.line==heading.line&&w.rect.left()>box.right()+height)neighbour=true;
+          if(w.line==heading.line&&(w.rect.left()>box.right()+height||w.rect.right()<box.left()-height))neighbour=true;
           if(w.line==heading.line&&phoneLabel.match(normalized(w.text)).hasMatch()&&w.rect.intersects(box))blocked=true;
           if(w.rect.top()>box.bottom()&&w.rect.bottom()<value.rect.top()&&aligned(w.rect)&&!shortNumber.match(normalized(w.text)).hasMatch())blocked=true;
          }

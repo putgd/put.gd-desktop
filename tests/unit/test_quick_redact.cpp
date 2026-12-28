@@ -74,6 +74,13 @@ private slots:
    for(const auto& match:matches)for(int w:match.words)covered.insert(w);
    QVERIFY(!covered.contains(4));QVERIFY(!covered.contains(7));QVERIFY(covered.contains(5));QVERIFY(covered.contains(8));
    if(categories==all){QVERIFY(covered.contains(6));QVERIFY(covered.contains(9));}
+   auto preceded=words("Phone 23456789 | Order 15395177");
+   QCOMPARE(found(preceded,categories),QStringList{"phone: 23456789"});
+   // A table's order column may be its last column.
+   auto lastColumn=table;
+   for(auto& word:lastColumn)if(word.rect.x()<200)word.rect.translate(800,0);
+   const auto lastMatches=quickRedact::find(lastColumn,categories);
+   for(const auto& match:lastMatches){QVERIFY(!match.words.contains(4));QVERIFY(!match.words.contains(7));}
    // A phone label inside an order cell takes precedence over the column heading.
    for(const auto& label:QStringList{"Call","Tel","Phone","Mobile","Fax"}){
     auto labelled=table;labelled.insert(4,placed(label,0,40,1));
