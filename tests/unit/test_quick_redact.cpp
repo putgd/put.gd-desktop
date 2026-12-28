@@ -2453,7 +2453,7 @@ private slots:
  // a line 20 px high, a space for one of 12 px, "_" for one of 16 px.
  void anEmailCutAtItsMarks_data() {
   QTest::addColumn<QString>("line");QTest::addColumn<QStringList>("expected");
-  for(const auto* line:{"corpus~@gra~nite.example.com","corpus~@example~.invalid","nadia+news~@tidewat~er.example.net","<ines.larkspur~@foxglove.~inval~id>","jobs~@la~ntern.org,",
+  for(const auto* line:{"corpus~@gra~nite.example.com","corpus~@example~.invalid","nadia+news~@tidewat~er.example.net","<ines.larkspur~@foxglove.~inval~id>","<ines.larkspur~@foxglove.~in~valid>","corpus~@harbor.~in~fo","jobs~@la~ntern.org,",
     "yuki-hollis@ mx.copperleaf.example","<fmensah@ mail.papermoon.org>","milo~+lists@tidewater.example.com","<elena~+lists@example.invalid>","corin+~shop@starling.example.com","<corin+~shop@starling.example.com>","tomas~+~news@papermoon.example.com","tomas~+lists@redwood.exa~mple.net","<agnes~-mensah@wexley.example.com>"})
    QTest::newRow(line)<<QString(line)<<QStringList{"email: "+QString(line).replace('~',' ')};
   // Beside an address or a mention, but no part of an address.
@@ -2464,7 +2464,7 @@ private slots:
   QTest::newRow("a name before an address")<<"yuki@ ada@example.com"<<QStringList{"email: ada@example.com"};
   QTest::newRow("a name before an address with a dot")<<"yuki@ ada.smith@example.com"<<QStringList{"email: ada.smith@example.com"};
   QTest::newRow("a name and a wide gap")<<"yuki@_mx.copperleaf.example"<<QStringList{};
-  for(const auto* line:{"Ask~@petra~about~it.","or~@tomas~then~example.com","Ask~@petra~or~studio.dev","ping~@milo~first.~At~noon","ask~@petra.~it~works","ping~@milo.~at~noon","thanks~@milo.falcon.~in~chat","ask~@petra.~email~works","20@ 5120","3@ days)","deploy@ main.cpp","Ask~@petra later"})
+  for(const auto* line:{"Ask~@petra~about~it.","or~@tomas~then~example.com","Ask~@petra~or~studio.dev","ping~@milo~first.~At~noon","ask~@petra.~it~works","ping~@milo.~at~noon","thanks~@milo.falcon.~in~chat","ask~@petra.~email~works","ping~@milo~first.~email~works","ASK~@PETRA.~IT~WORKS","frag~@petra.~es~geht","merci~@petra.~de~rien","Ask~@petra.~studio.dev~is~down","20@ 5120","3@ days)","deploy@ main.cpp","Ask~@petra later"})
    QTest::newRow(line)<<QString(line)<<QStringList{};
  }
  void anEmailCutAtItsMarks() {

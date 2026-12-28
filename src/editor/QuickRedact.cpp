@@ -764,9 +764,9 @@ QList<bool> domainJoins(const QList<QString>& words,const QList<RecognizedWord>&
    if(!needsDetachedDot&&ended.match(text).hasMatch()){last=k;whole=true;}else if(whole)break;
   }
   // The word after a bare "@" is the domain's first piece, not a word after a host ("jonas@" "ex" "ample.net").
-  // A mention that ends a sentence starts no address when the next word is one of its own ("ask" "@petra." "it works").
-  static const QRegularExpression wordEnding(QStringLiteral("^(?:at|be|in|it|me|no|us|app|blog|cloud|email|info|online|page|site|social|store|tech)")+after);
-  bool apart=at>i&&last>at&&candidates.at(at).text.endsWith('.')&&wordEnding.match(words.at(at+1)).hasMatch();QString tail;
+  // A mention stands apart from the word before it too, and a sentence can end at it or after it ("ask" "@petra." "it works",
+  // "ping" "@milo" "first." "email me"). So no full stop goes before the last piece of such an address.
+  bool apart=at>i&&last>at&&candidates.at(last-1).text.endsWith('.');QString tail;
   for(int j=last;j>at+(candidates.at(at).text.endsWith('@')?2:1)&&!apart;--j){
    tail.prepend(words.at(j));const auto& word=words.at(j-1);
    // An abbreviation is a word of its own before anything ("e.g." "in docs"), and so is a word with a full stop before
