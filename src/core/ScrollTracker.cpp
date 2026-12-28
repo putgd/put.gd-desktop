@@ -6056,6 +6056,89 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
   };
   const auto lastly = [&] {
     bars();
+    // A strip of text between fixed bars may share the bars' background.
+    // Do not widen the bars over it when every textured row in the overlap
+    // follows the page (allowing independent rounding). On a long step the
+    // overlap is shorter, and the middle blocks have no votes of their own.
+    if (!viewMoved_ && beyond.front() && beyond.back()) {
+      const int needed = shift_ || !apart[0].empty() ? 12 : 24;
+      bool unpinned = false;
+      for (int c = 1; c + 1 < C; ++c) {
+        int hits = 0, changes = 0, transitions = 0, previous = -1;
+        for (int y = std::max(1, 1 - d); y < std::min(H - 1, H - 1 - d); ++y) {
+          const int z = y + d;
+          if (!onPage(y) || !onPage(z) || !cur.cellTexRow(y)[c]) continue;
+          if (excl_[size_t(y / R) * C + c] || exclRef_[size_t(z / R) * C + c]) continue;
+          const auto a = cur.cellRow(y)[c];
+          if (a != ref.cellRow(z)[c] && a != ref.cellRow(z - 1)[c] && a != ref.cellRow(z + 1)[c]) {
+            hits = 0;
+            break;
+          }
+          ++hits;
+          transitions += previous != a;
+          previous = a;
+          changes += absDiff(a, ref.cellRow(y)[c]) > tol;
+        }
+        if (transitions < 12 || hits < 24) continue;
+        // A whole number of lines can put the same leading zero in
+        // exactly the same place. Require moving text on those same
+        // rows beside it before bridging a long step in that column.
+        const bool repeat = changes < needed;
+        if (repeat) {
+          if (apart[0].empty()) continue;
+          int beside = 0;
+          for (int y = std::max(0, -d); y < std::min(H, H - d); ++y) {
+            if (!onPage(y) || !onPage(y + d) || !cur.cellTexRow(y)[c]) continue;
+            if (excl_[size_t(y / R) * C + c] || exclRef_[size_t((y + d) / R) * C + c]) continue;
+            for (int k = c + 1; k < std::min(C, c + 5); ++k) {
+              if (excl_[size_t(y / R) * C + k] || exclRef_[size_t((y + d) / R) * C + k]) break;
+              if (!cur.cellTexRow(y)[k] || cur.cellRow(y)[k] != ref.cellRow(y + d)[k]) break;
+              if (!exclRef_[size_t(y / R) * C + k] && absDiff(cur.cellRow(y)[k], ref.cellRow(y)[k]) > tol) {
+                ++beside;
+                break;
+              }
+            }
+          }
+          if (beside < 24) continue;
+        }
+        for (int r = 0; r < blockRowCount_; ++r) {
+          const size_t i = size_t(r) * C + c;
+          if (beyond[size_t(r)] || ghost_[i] || excl_[i]) continue;
+          if (weakHold_[i]) continue;
+          // Check both ends of the step before overriding stationary votes.
+          bool movedHere = false, hidden = false, changedHere = false;
+          for (int y = r * R; y < std::min(H, (r + 1) * R); ++y) {
+            changedHere |= !exclRef_[i] && cur.cellRow(y)[c] != ref.cellRow(y)[c];
+            for (int sign : {-1, 1}) {
+              if (sign < 0 && exclRef_[i]) continue;
+              const int z = y + sign * d;
+              if (z < 1 || z >= H - 1 || !onPage(z)) continue;
+              const size_t other = size_t(z / R) * C + c;
+              if (excl_[other] || exclRef_[other] || ghost_[other]) continue;
+              const auto& a = sign > 0 ? cur : ref;
+              const auto& b = sign > 0 ? ref : cur;
+              if (!a.cellTexRow(y)[c] && !b.cellTexRow(z)[c]) continue;
+              const auto v = a.cellRow(y)[c];
+              const bool fit = v == b.cellRow(z)[c] || v == b.cellRow(z - 1)[c] || v == b.cellRow(z + 1)[c];
+              hidden |= !fit;
+              movedHere |= fit && a.cellTexRow(y)[c];
+            }
+          }
+          if (hidden || (!movedHere && (pinned_[i] || wandering_[i] || stay[i] || (!repeat && !changedHere)))) continue;
+          // Otherwise the finish pass can draw the fixed bar back over
+          // a newly exposed digit at the foot of the page.
+          if (movedHere && changedHere && !repeat && pinned_[i]) {
+            pinned_[i] = stayed_[i] = thinStayed_[i] = stillNow_[i] = wandering_[i] = everWandering_[i] = 0;
+            wanderingPage_[i] = wanderingEdge_[i] = 0;
+            wanderingMinPos_[i] = wanderingMaxPos_[i] = wanderingEdgePos_[i] = 0;
+            picAt_[i] = 0;
+            unpinned = true;
+          }
+          blocked_[i] = weak[i] = 0;
+        }
+      }
+      if (unpinned) closeMask();
+    }
     for (size_t i = 0; i < weak.size(); ++i) blocked_[i] |= weak[i];
     if (C < 3) return;
     for (int r = 0; r < blockRowCount_; ++r) {
@@ -6994,7 +7077,9 @@ void ScrollTracker::keepCopy(const FrameView& f, const Signature& cur, FrameCopy
   };
   const auto keepBlk = [&](int r, int c) {
     const size_t bi = size_t(r) * C + size_t(c);
-    return blocked_[bi] && !excl_[bi] && !ghost_[bi] &&
+    // A moving cell can still touch a pinned neighbour. Finish closes
+    // that margin again, so retain its pixels even on a moving step.
+    return (blocked_[bi] || closed_[bi]) && !excl_[bi] && !ghost_[bi] &&
            !(bottomSide && weakHold_[bi] && !closed_[bi] && !stillNow_[bi] && !hasBottomClosed(r, c));
   };
   for (int r = std::max(0, fromRow) / BR; r < R; ++r)
@@ -8449,6 +8534,81 @@ void ScrollTracker::placeWaiting(long long atMs) {
   waited_ = place({frame.data(), width_, height_, std::ptrdiff_t(width_) * 4}, {}, atMs, false);
 }
 
+// Some editors round the line numbers independently of the text. Only
+// straighten a strip if one adjacent offset explains its entire overlap
+// and the chosen page offset disagrees repeatedly. This never picks a
+// different page position.
+FrameView ScrollTracker::alignStrip(FrameView frame, Signature& cur, const Signature& ref, int d,
+                                    std::vector<uint8_t>& pixels) const {
+  const int H = height_, P = opts_.cellPx;
+  const size_t bytes = size_t(width_) * 4;
+  const auto visible = [&](int c) {
+    for (int r = 0; r < blockRowCount_; ++r) {
+      const size_t i = size_t(r) * cells_ + c;
+      if (excl_[i] || exclRef_[i] || ghost_[i]) return false;
+    }
+    return true;
+  };
+  for (int c = 0; c < cells_; ++c) {
+    if (!visible(c)) continue;
+    int lo = H, hi = -1, changed = 0;
+    for (int y = 1; y < H - 1; ++y) {
+      if (cur.cellRow(y)[c] == ref.cellRow(y)[c]) continue;
+      lo = std::min(lo, y);
+      hi = y;
+      ++changed;
+    }
+    const int first = lo + std::max(0, -d) + 2, last = hi - std::max(0, d) - 2;
+    if (changed < 8 || last - first < 24) continue;
+    for (int shift : {-1, 1}) {
+      const auto fit = [&](int column) {
+        int different = 0;
+        for (int y = first; y <= last; ++y) {
+          if (cur.cellRow(y + shift)[column] != ref.cellRow(y + d)[column]) return -1;
+          different += cur.cellRow(y)[column] != ref.cellRow(y + d)[column];
+        }
+        return different;
+      };
+      if (fit(c) < 6) continue;
+      // A higher digit may first appear below the overlap (99 to 100).
+      // Include a matching prefix up to three cells wide.
+      int left = c;
+      while (left > 0 && c - left < 3 && visible(left - 1) && fit(left - 1) >= 0) {
+        bool fixed = false, changedPrefix = false;
+        for (int y = lo; y <= hi; ++y) {
+          const size_t i = size_t(y / opts_.blockRows) * cells_ + left - 1;
+          changedPrefix |= cur.cellRow(y)[left - 1] != ref.cellRow(y)[left - 1];
+          if (pinned_[i] && cur.cellTexRow(y)[left - 1] && cur.cellRow(y)[left - 1] == ref.cellRow(y)[left - 1]) {
+            fixed = true;
+            break;
+          }
+        }
+        if (fixed || !changedPrefix) break;
+        --left;
+      }
+      if (pixels.empty()) {
+        pixels.resize(bytes * H);
+        for (int y = 0; y < H; ++y) std::memcpy(&pixels[size_t(y) * bytes], frame.row(y), bytes);
+      }
+      const size_t x = size_t(left * P) * 4, span = size_t(std::min(width_, (c + 1) * P)) * 4 - x;
+      for (int y = lo; y <= hi; ++y) {
+        int from = y + shift;
+        if (from < lo || from > hi) {
+          from = y;
+          while (from >= lo && from <= hi && cur.cellTexRow(from)[c]) from -= shift;
+          if (from < lo || from > hi) continue;
+        }
+        std::memcpy(&pixels[size_t(y) * bytes + x], frame.row(from) + x, span);
+      }
+      break;
+    }
+  }
+  if (pixels.empty()) return frame;
+  frame = {pixels.data(), width_, height_, std::ptrdiff_t(bytes)};
+  computeSignature(frame, opts_.cellPx, bandLo_, opts_.cellTexture, opts_.bandTexture, cur);
+  return frame;
+}
+
 FrameView ScrollTracker::onSameRows(const FrameView& given) {
   const Signature& cur = *work_;
   const size_t bytes = size_t(width_) * 4;
@@ -8613,6 +8773,10 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
   }
   frame = onSameRows(given);
   Signature& cur = *work_;
+  std::vector<uint8_t> aligned;
+  // A duplicate of the raw frame must not replace the aligned reference.
+  if (hasFrame_ && stripAligned_ && given_ == lastGiven_ && cur.cell != last_->cell)
+    cur = *last_;
   noteSteady(cur);
   r.texturedRows = texturedRowCount(cur);
   ++framesSincePlaced_;
@@ -10265,6 +10429,9 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
   if (!r.onHint && !redrawPick && !hintSays(d) && !(framesSincePlaced_ == 1 && std::abs(d - expected) <= uncertainty))
     totals_.orderUnsure += orderUnsure(cur, ref, recovered ? pairCands : cands, cands[size_t(pick)]);
   followPinned(cur, ref, d);
+  if (!viewMoved_ && !r.onHint && std::abs(d) >= 16) frame = alignStrip(frame, cur, ref, d, aligned);
+  stripAligned_ = !aligned.empty();
+  if (shift_ && stripAligned_) straight_.swap(aligned);
   learn(cur, ref, d);
   returningTopRows_ = viewMoved_ ? 0 : returningTopBarRows(cur, pos);
   const bool exact = body.step && body.step == d && !viewMoved_ && !r.onHint;
@@ -11448,6 +11615,12 @@ void ScrollTracker::drawStaticColumns(const std::vector<uint8_t>& anchored, cons
       const long long y = from == &top ? yt : yb;
       if (!from || y < 0 || y >= H) {
         canvas_.writeSpan(p, x0, x1, bgRow.data());
+        // A pane may end partway through a cell shared with the page.
+        // Its plain fill must not erase the fixed border under the numbers.
+        if (x1 % P && yb >= 0 && yb < H && yb > lastChange_ && fixedEdgeRow(int(yb)) && !hid(bot, x1 - 1, int(yb))) {
+          const int start = std::max(x0, x1 - x1 % P);
+          canvas_.writeSpan(p, start, x1, &bot.px[(size_t(yb) * W + start) * 4]);
+        }
         continue;
       }
       std::memcpy(buf.data(), &from->px[(size_t(y) * W + size_t(x0)) * 4], size_t(n) * 4);
