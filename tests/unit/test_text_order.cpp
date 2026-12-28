@@ -813,25 +813,28 @@ private slots:
   private:
    Recognition job_;
   };
-  const QList<std::pair<QString,QString>> letters{{"ÅÄÂ","A"},{"ÉÊË","E"},{"ÑŃ","N"},{"ÖÓ","O"},{"ŻŹ","Z"},{"ÜÚ","U"},{"ŞŚ","S"},{"Ç","C"},{"åäą","a"},{"éę","e"},{"ñ","n"},{"öó","o"},{"żź","z"},{"üú","u"},{"şś","s"},{"ç","c"}};
-  for(const auto& family:{QStringLiteral("DejaVu Sans"),QStringLiteral("DejaVu Sans Mono")})for(const int size:{10,12,13,16})for(const int closer:{0,1,2,3})for(const int missed:{0,1,2,3})for(const bool dark:{false,true}){
+  const QList<std::pair<QString,QString>> letters{{"ÅÄÂ","A"},{"ÉÊË","E"},{"ÑŃ","N"},{"ÖÓ","O"},{"ŻŹ","Z"},{"ÜÚ","U"},{"ŞŚ","S"},{"Ç","C"},{"åäąạ","a"},{"éęẹ","e"},{"ñ","n"},{"öó","o"},{"żź","z"},{"üú","u"},{"şśș","s"},{"ç","c"}};
+  for(const auto& family:{QStringLiteral("DejaVu Sans"),QStringLiteral("DejaVu Sans Mono")})for(const int size:{10,13,16,22})for(const int closer:{0,1,2,3})for(const int missed:{0,1,2,3})for(const bool tight:{false,true})for(const bool dark:{false,true}){
    QFont type(family);type.setPixelSize(size);const QFontMetrics metrics(type);const int height=metrics.height(),pitch=height-closer,above=missed*height/12,below=missed==1?height/6:0;  // the box misses up to a quarter of the line
-   QStringList text;for(const auto& [accents,bare]:letters){text<<bare+"x"+bare+"o"+bare<<"gjgjgjgj";for(const QChar c:accents)text<<QString(c)+"x"+c+"o"+c<<"gjgjgjgj";text<<"bdbdbdbd";}
+   QStringList text;for(const auto& [accents,bare]:letters){text<<"gpqygpqy"<<bare+"x"+bare+"o"+bare<<"bdbdbdbd";for(const QChar c:accents)text<<"gpqygpqy"<<QString(c)+"x"+c+"o"+c<<"bdbdbdbd";}
    QImage page(300,40+int(text.size())*pitch,QImage::Format_Grayscale8);page.fill(dark?30:255);Recognition job;
    QPainter painter(&page);painter.setFont(type);painter.setPen(dark?QColor(220,220,220):QColor(0,0,0));
    for(int l=0;l<text.size();++l){
     const int y=20+l*pitch;int x=20;Word word;word.text=text[l];word.line=l;word.lineHeight=height;word.confidence=95;
+    // The boxes of the lines around can be as low as their letters, while the word's own is not.
+    const QRect inked=metrics.tightBoundingRect(text[l]);const bool around=l%3!=1;
+    const int top=tight&&around?y+metrics.ascent()+inked.top():y+above,tall=tight&&around?inked.height():height-above-below;
     for(const QChar c:std::as_const(text[l])){
      const int advance=metrics.horizontalAdvance(c)+2;painter.drawText(x,y+metrics.ascent(),QString(c));
-     word.symbols.append({QRect(x,y+above,advance-2,height-above-below),95,1});x+=advance;
+     word.symbols.append({QRect(x,top,advance-2,tall),95,1});x+=advance;
     }
-    word.rect=QRect(20,y+above,x-22,height-above-below);job.words.append(word);job.lines.append({word.rect,l});
+    word.rect=QRect(20,top,x-22,tall);job.words.append(word);job.lines.append({word.rect,l});
    }
    painter.end();
    Fixed backend(job);JobOptions options;options.words=true;
    const auto result=toTextResult(recognizeImage({page.constBits(),page.width(),page.height(),int(page.bytesPerLine())},options,&backend),options);
    QCOMPARE(result.words.size(),text.size());
-   for(const auto& word:result.words)QVERIFY2(text.contains(word.text),qPrintable(QStringLiteral("%1 %2 px, %3 closer, box short by %4 and %5: %6").arg(family).arg(size).arg(closer).arg(above).arg(below).arg(word.text)));
+   for(const auto& word:result.words)QVERIFY2(text.contains(word.text),qPrintable(QStringLiteral("%1 %2 px, %3 closer, box short by %4 and %5%6: %7").arg(family).arg(size).arg(closer).arg(above).arg(below).arg(tight?QStringLiteral(", low boxes around"):QString(),word.text)));
   }
  }
  void accentsStayInEveryColour_data() {

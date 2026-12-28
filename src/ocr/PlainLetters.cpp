@@ -57,16 +57,18 @@ bool otherScript(const QString& word,QChar letter) {
  return other>=ours;
 }
 
-// The rows from halfway to the line above a word to halfway to the line below it, and a little more: a box can miss a part
-// of its line, and then halfway is not exactly between the lines. What is outside belongs to another line.
+// The rows from the middle of the gap to the line above a word to the middle of the gap to the line below it, and a little
+// more, because a box can miss a part of its line. Boxes of close lines overlap: then it is the middle of what they share.
+// What is outside belongs to another line.
 struct Rows {int first=0,last=0;};
 Rows ownRows(const Word& word,const QHash<int,QRect>& lines,int height) {
  Rows rows{0,height-1};const int middle=2*word.rect.y()+word.rect.height(),little=std::max(1,word.rect.height()/10);
- for(const auto& line:lines){
-  if(line.right()<word.rect.left()||line.left()>word.rect.right())continue;
+ for(auto it=lines.cbegin();it!=lines.cend();++it){
+  const QRect& line=it.value();
+  if(it.key()==word.line||line.right()<word.rect.left()||line.left()>word.rect.right())continue;
   const int other=2*line.y()+line.height();
-  if(middle-other>word.rect.height())rows.first=std::max(rows.first,(middle+other+3)/4-little);
-  else if(other-middle>word.rect.height())rows.last=std::min(rows.last,(middle+other)/4-1+little);
+  if(middle-other>word.rect.height())rows.first=std::max(rows.first,(word.rect.top()+line.bottom()+2)/2-little);
+  else if(other-middle>word.rect.height())rows.last=std::min(rows.last,(word.rect.bottom()+line.top())/2+little);
  }
  return rows;
 }
@@ -90,16 +92,17 @@ void cutGlyphs(const Word& word,int index,const GreyView& image,const Rows& own,
  if(contrast<minimumContrast)return;
  // In a terminal the lines stand so close that the lowest and highest parts of their letters reach into the word's area.
  // Such a part goes on past the edge of the area. It is taken out, unless it touches something in the word's own rows,
- // where it can be joined to an accent.
+ // where it can be joined to an accent. Ink that ends at the edge is no such part.
  enum:uint8_t {Unseen,Seen,Foreign};
  std::vector<uint8_t> marks(size_t(area.width())*size_t(area.height()),Unseen);
  const auto mark=[&](int x,int y)->uint8_t&{return marks[size_t(y-area.top())*size_t(area.width())+size_t(x-area.left())];};
  const auto ink=[&](int x,int y){return mark(x,y)==Foreign?0:std::abs(int(image.row(y)[x])-background)*255/contrast;};
  std::vector<QPoint> part;
  for(const int edge:{area.top(),area.bottom()}){
-  if(edge>=own.first&&edge<=own.last)continue;
+  const int past=edge==area.top()?edge-1:edge+1;
+  if((edge>=own.first&&edge<=own.last)||past<0||past>=image.height)continue;
   for(int seed=area.left();seed<=area.right();++seed){
-   if(mark(seed,edge)!=Unseen||ink(seed,edge)<=joinLevel)continue;
+   if(mark(seed,edge)!=Unseen||ink(seed,edge)<=joinLevel||std::abs(int(image.row(past)[seed])-background)*255/contrast<=joinLevel)continue;
    bool joined=false;part.assign(1,QPoint(seed,edge));mark(seed,edge)=Seen;
    for(size_t i=0;i<part.size();++i)for(int y=std::max(area.top(),part[i].y()-1);y<=std::min(area.bottom(),part[i].y()+1);++y)for(int x=std::max(area.left(),part[i].x()-1);x<=std::min(area.right(),part[i].x()+1);++x){
     if(mark(x,y)!=Unseen||ink(x,y)<=joinLevel)continue;
