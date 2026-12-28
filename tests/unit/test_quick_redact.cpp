@@ -620,6 +620,12 @@ private slots:
   QTest::newRow("times and ratios are no address with a colon lost")<<"2026:12:30 16:10:5 2001:42 a::b"<<all<<QStringList{};
   QTest::newRow("IPv6 split at the double colon before a comma")<<"Peer 2001:db8: :42, up"<<all<<QStringList{"ip: 2001:db8: :42,"};
   QTest::newRow("IPv6 split at the double colon")<<"Peer 2001:db8: :42 up"<<all<<QStringList{"ip: 2001:db8: :42"};
+  QTest::newRow("IPv6 with a stray stroke after a full group")<<"Peer 2001l:db8::42, up | Peer fe80l::42, up"<<all<<QStringList{"ip: 2001l:db8::42,","ip: fe80l::42,"};
+  QTest::newRow("an overlong hex group or a long integer suffix stays visible")<<"Peer 2001a:db8::42, up | int n=0x2001l:db8::42"<<QStringList{"ip"}<<QStringList{};
+  QTest::newRow("a country code misread before a full phone")<<"Phone +l 202 555 0142,"<<all<<QStringList{"phone: +l 202 555 0142,"};
+  QTest::newRow("a flag before a different phone grouping stays visible")<<"cmd +l 020 7946 0958"<<QStringList{"phone"}<<QStringList{"phone: 020 7946 0958"};
+  QTest::newRow("a flag before a trunk code stays visible")<<"cmd +l 030 123 4567"<<QStringList{"phone"}<<QStringList{"phone: 030 123 4567"};
+  QTest::newRow("a flag in the preceding column stays visible")<<"cmd +l ~~~~ 202 555 0142,"<<QStringList{"phone"}<<QStringList{"phone: 202 555 0142,"};
   QTest::newRow("IPv6 with a dash read beside the double colon")<<"Route 2001:db8::-4? up"<<all<<QStringList{"ip: 2001:db8::-4?"};
   QTest::newRow("email with its last dot lost")<<"Write corpus@example invalid"<<all<<QStringList{"email: corpus@example invalid"};
   // #1942: any letter in a local part; no address in a systemd unit, an image name, a git remote,

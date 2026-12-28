@@ -67,9 +67,15 @@ QString digitView(const QString& original,bool ids=false,bool afterGroup=false,c
 }
 // Inside an IPv6 address the alphabet is hex: O, l, I, i and S read as 0, 1, 1, 1 and 5, and @ as 0
 // (fe8@::…, fe80::4fic:…; #1913).
-QString hexView(const QString& word) {
+QString hexView(const QString& original) {
  static const QHash<QChar,QChar> confused{{'O','0'},{'l','1'},{'I','1'},{'i','1'},{'S','5'},{'@','0'}};
- if(!word.contains(':'))return word;
+ if(!original.contains(':'))return original;
+ auto word=original;
+ // #2921: a stray stroke after a full opening group (2001l:db8::42).
+ // Only take it out when the remaining groups already look like a compressed address.
+ static const QRegularExpression extraStroke(
+  QStringLiteral("^(?:[23][0-9A-Fa-f]{3}|[Ff](?:[CcDd][0-9A-Fa-f]{2}|[Ee]80))(l)(?=(?::[0-9A-Fa-f]{1,4})?::[0-9A-Fa-f]{1,4}[,;.)]?$)"));
+ if(const auto extra=extraStroke.match(word);extra.hasMatch())word.remove(extra.capturedStart(1),1);
  for(const auto c:word)if(c.isLetter()&&!confused.contains(c)&&!QStringLiteral("abcdefABCDEF").contains(c))return word;
  QString out=word;for(auto& c:out)c=confused.value(c,c);
  // ...and only where every group stays a group of four or fewer: "alice@2001:db8::1" is a name, then
@@ -6992,6 +6998,19 @@ QList<Match> findOrdered(const QList<RecognizedWord>& candidates,const QStringLi
    auto& words=item.words;
    QList<int> joined;
    if(rule.category=="email")for(const int w:std::as_const(words))if(local.value(w+1)&&words.contains(w+1))joined.append(w);
+   // #2921: recover a country code OCR read as "+l" only after the existing
+   // phone rule accepted the complete three-group national number.
+   if(rule.category=="phone"&&words.size()==3){
+    const int first=words.first();
+    if(first>0&&words.last()==first+2&&plain.at(first-1)==QLatin1String("+l")){
+     static const QRegularExpression national(QStringLiteral("^[2-9]\\d{2} [2-9]\\d{2} \\d{4}[,.;)]?$"));
+     const auto& prefix=candidates.at(first-1);const auto& next=candidates.at(first);
+     const int gap=next.rect.left()-prefix.rect.right()-1;
+     if(sameEmailRow(prefix,next)&&gap*2<=qMax(prefix.rect.height(),next.rect.height())&&
+        candidates.at(words.last()).line==next.line&&national.match(plain.at(first)+' '+plain.at(first+1)+' '+plain.at(first+2)).hasMatch())
+      joined.append(first-1);
+    }
+   }
    words.erase(std::remove_if(words.begin(),words.end(),[&](int w){return joined.contains(w);}),words.end());
    // #3779: if this match touches a word only partially covered by a key span, check whether every
    // hit on that word already lies inside the key's span (e.g. a numeric passcode matching phone);
