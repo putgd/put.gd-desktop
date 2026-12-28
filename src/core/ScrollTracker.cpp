@@ -54,6 +54,7 @@
 #include <tuple>
 #include <map>
 #include <set>
+#include <string_view>
 #include <unordered_map>
 
 #if defined(__SSE2__)
@@ -8812,6 +8813,61 @@ FrameView ScrollTracker::straighten(const FrameView& given) {
   return {straight_.data(), width_, height_, std::ptrdiff_t(bytes)};
 }
 
+// #3674. A camera pan can move even a whole screen exactly like scrolling.
+// Look instead for a growing strip at the foot, with something changing
+// independently above it. Never infer a distance through the video itself.
+int ScrollTracker::pageBelowVideo(const FrameView& frame) {
+  const int h = frame.height;
+  auto& edge = videoEdge_;
+  const auto before = std::move(edge.rows);
+  edge.rows.resize(size_t(h));
+  for (int y = 0; y < h; ++y)
+    edge.rows[size_t(y)] = std::hash<std::string_view>{}(
+        {reinterpret_cast<const char*>(frame.row(y)), size_t(frame.width) * 4});
+  const auto refuse = [&] {
+    edge.below = edge.moves = edge.lastSeen = 0;
+    return 0;
+  };
+  if (before.empty() || before == edge.rows) return 0;
+
+  // Every row of the previous strip must recur, all the way across, at
+  // exactly one offset. A short or uniform tail cannot establish a step.
+  const int need = std::max({32, h / 10, edge.below});
+  if (need >= h) return refuse();
+  int changes = 0;
+  for (int y = h - need + 1; y < h; ++y) changes += before[size_t(y)] != before[size_t(y - 1)];
+  if (changes < 8) return refuse();
+  int step = -1;
+  for (int d = 0; d <= h - need; ++d) {
+    if (!std::equal(before.end() - need, before.end(), edge.rows.end() - need - d)) continue;
+    if (step >= 0 || d > h / 3) return refuse();
+    step = d;
+  }
+  if (step < 0) return refuse();
+
+  int same = need;
+  while (same < h - step && before[size_t(h - same - 1)] == edge.rows[size_t(h - same - step - 1)]) ++same;
+  // While the video holds a frame, carry the known boundary forward.
+  // A full-width pan alone never starts or confirms a strip.
+  if (same == h - step) {
+    if (!edge.below) return refuse();
+    edge.below += step;
+    return 0;
+  }
+  if (edge.below ? same != edge.below : same > h / 2) return refuse();
+  edge.below = same + step;
+  if (edge.lastSeen && edge.below > edge.lastSeen) ++edge.moves;
+  edge.lastSeen = edge.below;
+  if (edge.moves < 3 || edge.below < 2 * h / 3) return 0;
+  // If the opening already showed this page below a shorter video, an
+  // append would repeat text. Leave that overlap to ordinary tracking.
+  const size_t bytes = size_t(frame.width) * 4;
+  if (start_.pixels.empty()) return refuse();
+  for (int y = h - edge.below; y < h; ++y)
+    if (std::memcmp(frame.row(y), start_.pixels.data() + size_t(h - 1) * bytes, bytes) == 0) return refuse();
+  return edge.below;
+}
+
 TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long long atMs, bool mayWait) {
   FrameView frame = given;
   TrackResult r;
@@ -8978,6 +9034,26 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
     return marked;
   };
   const bool lostManual = state_ == TrackState::Lost && !hinted;
+  if (lostManual && hint.openingVideo && !hint.driven && !shift_ && excludedRect_.empty() &&
+      lastPos_ == 0 && height() == height_) {
+    if (const int rows = pageBelowVideo(frame); rows && rows <= opts_.maxOutputRows - height_) {
+      // The first screen and the strip have no proved overlap. Do not
+      // teach the pinned mask or mark any video pixels as matching.
+      placeFrame(frame, cur, nullptr, rows, rows, r);
+      prevIsLast_ = prevHasPos_ = prevPlaceKnown_ = true;
+      prevPos_ = rows;
+      prevViewMoved_ = false;
+      skipRun_ = 0;
+      settledAt_ = frameAt_;
+      r.recovered = true;
+      ++totals_.recovered;
+      r.state = state_ = TrackState::Following;
+      videoEdge_ = {};
+      return r;
+    }
+  } else if (!videoEdge_.rows.empty()) {
+    videoEdge_ = {};
+  }
   const auto skip = [&](SkipReason reason) {
     r.status = TrackStatus::Skipped;
     r.reason = reason;

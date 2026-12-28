@@ -244,6 +244,8 @@ struct TrackerHint {
   int sentNotches = 0;
   // The driver turns the wheel, also where it doesn't know how far the page goes.
   bool driven = false;
+  // Lost on a playing video before the first manual movement (#3674).
+  bool openingVideo = false;
 };
 
 // A rectangle of the frame in frame pixels: x, y its top left corner. Empty
@@ -865,6 +867,11 @@ class ScrollTracker {
   // The skip run lasted long enough to be Lost (lostAfterSkips, lostAfterMs).
   bool skipRunLost() const;
   TrackResult place(const FrameView&, TrackerHint, long long atMs, bool mayWait);
+  struct VideoEdge {
+    std::vector<size_t> rows;
+    int below = 0, moves = 0, lastSeen = 0;
+  } videoEdge_;
+  int pageBelowVideo(const FrameView&);
   // The blank rows a frame begins or ends with (without a header or footer that
   // stays), their colour, and the drawn row next to them.
   struct Blank {

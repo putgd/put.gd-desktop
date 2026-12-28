@@ -142,6 +142,7 @@ private slots:
         QTest::newRow("refused lostBy, not lost") << lostBy({}, "video") << QStringLiteral("refused") << QString();
         QTest::newRow("height cap") << QJsonObject{{"mismatched", 1}, {"endReason", "height_cap"}, {"truncated", true}} << cap + ' ' + check << QStringLiteral("height_cap");
         QTest::newRow("found again") << QJsonObject{{"mismatched", 1}, {"foundAgain", 1}} << again << QStringLiteral("found_again");
+        QTest::newRow("found below video") << QJsonObject{{"framesSkipped", 20}, {"foundAgain", 1}} << again << QStringLiteral("found_again");
         // Screens that may be in the wrong order (#2804): the note says that, and not that rows are missing.
         const QString order = QStringLiteral("Parts of this image may be in the wrong order, so check it against the page.");
         QTest::newRow("no order") << QJsonObject{{"orderUnsure", 0}} << QString() << QString();

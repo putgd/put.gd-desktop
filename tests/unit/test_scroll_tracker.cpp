@@ -10339,17 +10339,21 @@ void testLostWheelStepsToTop() {
 // the page there, so the session says why it is lost. No other loss is called that.
 struct OpeningVideoOutcome {
   bool lost = false, ended = false;
+  int foundAgain = 0;
+  bool exact = false;
   int64_t saidAt = -1;
   long long height = 0;
 };
 
-OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int(int64_t)> hand, int sky = 0) {
+OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int(int64_t)> hand, int sky = 0,
+                                    int panRows = 0, int stopAt = 20000) {
   using namespace putgd::record;
   struct Page : RunFrames, RunClock, RunInjector, SessionCanvas {
     Buf page = makePage(480, 3600), shot, still, next;
     MemoryCanvas canvas{480};
     int64_t time = 0, picture = -1;
     int height = 360, film = 0, sky = 0, offset = 0;  // rows of the film, and of plain sky at its top
+    int pan = 0;
     std::function<int(int64_t)> hand;  // where the person has the page
     int64_t nowMs() override { return time; }
     void sleepMs(int ms) override { time += ms; }
@@ -10359,6 +10363,13 @@ OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int
       if (hand) offset = hand(time);
       shot = cropFrame(page, offset, height);
       play();
+      // Cut to footage that pans over a document, without scrolling the page.
+      if (pan && time >= 2000) {
+        const int y = int((time - 2000) / 33 % 150) * 12;
+        const int rows = std::abs(pan);
+        std::memcpy(shot.px.data() + size_t(height - rows) * 480 * 4,
+                    page.view().row(pan > 0 ? y : 2000 - y), size_t(rows) * 480 * 4);
+      }
       return {shot.view(), time};
     }
     // One still picture fades into the next within 150 ms.
@@ -10388,6 +10399,7 @@ OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int
   Page page;
   page.film = film;
   page.sky = sky;
+  page.pan = panRows;
   page.hand = std::move(hand);
   std::atomic<bool> stop{false}, discard{false};
   SessionOptions opts;
@@ -10397,27 +10409,45 @@ OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int
     if (p.lostToVideo && out.saidAt < 0) out.saidAt = page.time;
     if (p.lostToVideo) check("only a lost page is lost to a video", p.state == SessionState::Lost);
   };
-  opts.onFrame = [&](const TrackResult&, const TrackerHint&, int64_t t) { if (t > 20000) stop = true; };
+  opts.onFrame = [&](const TrackResult&, const TrackerHint&, int64_t t) { if (t > stopAt) stop = true; };
   ScrollSession session(page, page, page, page, opts);
   session.run(stop, discard);
   out.lost = session.stats().endedLost;
   out.ended = session.stats().lostToVideo;
+  out.foundAgain = session.stats().foundAgain;
   out.height = session.stats().bottom - session.stats().top;
+  if (out.height > film && out.height <= page.page.h && session.stats().top == 0) {
+    const auto body = page.canvas.image(film, out.height);
+    out.exact = body.size() == size_t(out.height - film) * 480 * 4 &&
+                std::equal(body.begin(), body.end(), page.page.view().row(film));
+  }
   return out;
 }
 
 void testOpeningVideo() {
   // Two seconds at the top, then down in steps the tracker follows on any page.
   const auto slowly = [](int64_t t) { return int(std::clamp<int64_t>((t - 2000) / 33 * 20, 0, 1500)); };
-  const OpeningVideoOutcome byHand = runOpeningVideo(360, false, slowly);
+  // Only the first third of the page appears. Still too little to rejoin.
+  const auto partial = [&](int64_t t) { return std::min(120, slowly(t)); };
+  const OpeningVideoOutcome byHand = runOpeningVideo(360, false, partial);
   check("a video that fills the screen is said by hand", byHand.lost && byHand.ended && byHand.saidAt > 0 && byHand.saidAt < 1500);
   check("and the image is the first screen", byHand.height == 360);
   const OpeningVideoOutcome byItself = runOpeningVideo(360, true, {});
   check("and with auto-scroll", byItself.lost && byItself.ended && byItself.saidAt > 0);
-  const OpeningVideoOutcome lowerHalf = runOpeningVideo(360, false, slowly, 190);
+  const OpeningVideoOutcome lowerHalf = runOpeningVideo(360, false, partial, 190);
   check("and where only the lower half of the video moves", lowerHalf.lost && lowerHalf.ended && lowerHalf.saidAt > 0);
   const OpeningVideoOutcome below = runOpeningVideo(360, false, [&](int64_t t) { return 360 + slowly(t); });
   check("a capture that starts below the video is whole", !below.lost && !below.ended && below.height == 360 + 1500);
+  for (int sky : {0, 190}) {
+    const auto joined = runOpeningVideo(360, false, slowly, sky);
+    check("warn while lost, then report a gap", joined.saidAt > 0 && joined.saidAt < 1500 &&
+          !joined.lost && !joined.ended && joined.foundAgain == 1);
+    check("every row below the video, once and in order", joined.height == 1860 && joined.exact);
+  }
+  for (int pan : {0, 360, -360, 240, -240, 160, -160, 60}) {
+    const auto rest = runOpeningVideo(360, false, {}, 0, pan, 3500);
+    check("a playing video at rest is not scrolling", rest.height == 360 && rest.lost && rest.ended && !rest.foundAgain);
+  }
 }
 
 void testOpeningVideoFastScroll() {
