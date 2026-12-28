@@ -7311,6 +7311,167 @@ void ScrollTracker::writeCells(long long p, const uint8_t* row, const uint16_t* 
   }
 }
 
+// A single change cannot establish a playing video. But voting separately
+// for every plain cell mixes a late player or picture with its placeholder
+// (#3944). Wait for a placed pair to show the new picture moving as a unit.
+void ScrollTracker::latePictures(const FrameView& frame, const Signature& cur, const Signature& ref, int d,
+                                 const std::vector<uint64_t>& blocked, bool done) {
+  const int C = cells_, H = height_, words = store_->words;
+  const int first = std::max(0, -d), end = std::min(H, H - d);
+  const auto clear = [&](int y, int c) {
+    const int br = y / opts_.blockRows;
+    return y >= returningTopRows_ && !exclRef_[size_t(br) * C + c] &&
+           !(blocked[size_t(br) * words + (c >> 6)] & (1ull << (c & 63)));
+  };
+  const size_t stride = size_t(width_) * 4;
+  std::vector<uint64_t> veil;
+  for (auto& box : late_) {
+    const size_t x = size_t(box.left) * opts_.cellPx * 4;
+    const size_t bytes = size_t(box.right - box.left) * opts_.cellPx * 4;
+    const auto same = [&](int y) {
+      // The fourth byte in BGRx is not a colour channel.
+      const auto* kept = &latePixels_[size_t(y + d) * stride + x];
+      for (size_t i = 0; i < bytes; i += 4)
+        if (std::memcmp(frame.row(y) + x + i, kept + i, 3)) return false;
+      return true;
+    };
+    // A preview may sharpen before the next wheel turn. Keep the latest
+    // view, and look for other pictures loading alongside it below.
+    if (!d && !done) {
+      for (int y = box.top; y < box.bottom; ++y)
+        if (!same(y)) {
+          box.changedAt = totals_.frames;
+          std::memcpy(&latePixels_[size_t(y) * stride + x], frame.row(y) + x, bytes);
+        }
+      continue;
+    }
+    // A fixed overlay agrees in its flat middle. Require a moving edge
+    // too. Anything still changing belongs to snapshotDynamic.
+    const int lo = std::max(first, box.top - d), hi = std::min(end, box.bottom - d);
+    // Done can leave less than a tile after cutTo. It needs an earlier
+    // matching frame, since ScrollSession also feeds that grab to addFrame.
+    if (done ? box.changedAt == totals_.frames : hi - lo < kTileRows) {
+      ++totals_.mismatched;
+      continue;
+    }
+    bool fits = true, moves = done;
+    for (int y = lo; fits && y < hi; ++y) {
+      fits = same(y);
+      int moved = 0;
+      for (int c = box.left; c < box.right; ++c) {
+        if (!clear(y, c) || !clear(y + d, c)) {
+          fits = false;
+          break;
+        }
+        moved += absDiff(cur.cellRow(y)[c], ref.cellRow(y)[c]) > unsigned(opts_.cellTolerance) ||
+                 !plainSameColour(cur.sampleRow(y)[c], ref.sampleRow(y)[c]);
+      }
+      moves |= 2 * moved >= box.right - box.left;
+    }
+    std::vector<uint64_t> mask(size_t(words), 0);
+    for (int c = box.left; c < box.right; ++c) mask[size_t(c >> 6)] |= 1ull << (c & 63);
+    // Do not override a dynamic snapshot, a translucent bar or a row
+    // outside the image (the excluded rectangle can change between frames).
+    for (int y = box.top; fits && y < box.bottom; ++y) {
+      const long long p = lastPos_ + y;
+      fits = store_->has(p) && p >= top_ && p < bottom_ && p >= allowLo_ && p < allowHi_;
+      if (veiledCells(y, veil))
+        for (int w = 0; w < words; ++w) fits &= !(mask[size_t(w)] & veil[size_t(w)]);
+      for (int c = box.left; fits && c < box.right; ++c) fits = clear(y, c);
+      if (hasDyn_)
+        for (int k = 0; k < cur.bands; ++k)
+          if (bandLo_[size_t(k)] < box.right && bandLo_[size_t(k + 1)] > box.left && store_->isDyn(p, k)) fits = false;
+    }
+    if (!fits || !moves) {
+      ++totals_.mismatched;
+      continue;
+    }
+    // Only the box was checked clear. Leave every other band's
+    // signature alone, even if the rest of this row is unobscured.
+    std::vector<uint64_t> outside(size_t(words), 0);
+    for (int w = 0; w < words; ++w) outside[size_t(w)] = ~mask[size_t(w)];
+    for (int y = box.top; y < box.bottom; ++y) {
+      const long long p = lastPos_ + y;
+      const bool visible = y - d >= lo && y - d < hi;
+      const Signature& seen = visible ? cur : ref;
+      const int row = visible ? y - d : y;
+      writeCells(p, &latePixels_[size_t(y) * stride], seen.bandRow(row), seen.bandTexRow(row), mask.data(), 2, outside.data());
+      // cutTo can draw the last block of the page again from this copy.
+      if (done && lastCopy_.pos == lastPos_ && !lastCopy_.px.empty())
+        std::memcpy(&lastCopy_.px[size_t(y) * stride + x], frame.row(y) + x, bytes);
+      for (int w = 0; w < words; ++w) store_->again[size_t(p - store_->origin) * words + w] &= ~mask[size_t(w)];
+    }
+  }
+  // An unproved frame at rest does not replace ref. Don't detect its
+  // picture again on the very step which just confirmed it.
+  std::vector<LatePicture> previous;
+  if (d || done) previous.swap(late_);
+  if (done) return;
+
+  // Sample across the overlap. Bound each change by unchanged margins
+  // and a flat, light rectangle in the previous frame. Text alongside
+  // the picture need not be flat. The outer cells can straddle a margin.
+  // Leave small changes like a lit button or counter to the normal vote.
+  const int minWidth = std::max(8, std::min(C / 4, 256 / opts_.cellPx));
+  const int minHeight = std::max(kTileRows, H / 12);
+  const auto changed = [&](int y, int c) {
+    return cur.cellRow(y)[c] != ref.cellRow(y + d)[c] || cur.sampleRow(y)[c] != ref.sampleRow(y + d)[c];
+  };
+  for (int probe = minWidth / 2; probe < C; probe += minWidth / 2) {
+    for (int y = first; y + minHeight <= end; ++y) {
+      const auto* old = ref.cellRow(y + d);
+      if (old[probe] < 160 * 64 || !changed(y, probe) || old[probe] != ref.cellRow(y + d + minHeight - 1)[probe])
+        continue;
+      const auto known = [&](const std::vector<LatePicture>& boxes, int offset) {
+        for (const auto& b : boxes)
+          if (probe >= b.left && probe < b.right && y + offset >= b.top && y + offset < b.bottom) {
+            y = b.bottom - offset - 1;
+            return true;
+          }
+        return false;
+      };
+      if (known(previous, d) || known(late_, 0)) continue;
+      int left = probe, right = probe + 1;
+      while (left && changed(y, left - 1)) --left;
+      while (right < C && changed(y, right)) ++right;
+      if (!left || right == C || right - left < minWidth || probe == left) continue;
+      const uint32_t blank = ref.sampleRow(y + d)[probe];
+      int bottom = y;
+      for (; bottom < end; ++bottom) {
+        const auto* was = ref.cellRow(bottom + d);
+        const auto* row = cur.cellRow(bottom);
+        int different = 0;
+        for (int c = left; c < right; ++c) {
+          const bool edge = c == left || c == right - 1;
+          if (!clear(bottom, c) || !clear(bottom + d, c) || was[c] != old[edge ? c : probe] ||
+              ref.sampleRow(bottom + d)[c] != (edge ? ref.sampleRow(y + d)[c] : blank)) {
+            different = 0;
+            break;
+          }
+          different += absDiff(was[c], row[c]) > unsigned(opts_.cellTolerance) ||
+                       !plainSameColour(cur.sampleRow(bottom)[c], ref.sampleRow(bottom + d)[c]);
+        }
+        if (2 * different < right - left) break;
+      }
+      if (bottom - y >= minHeight) {
+        // An opening-screen snapshot can still restore the placeholder
+        // after a redraw at rest. Don't promise a repair in that region.
+        if (!d && lastPos_ + y < top_ + H) {
+          if (!totals_.mismatched) ++totals_.mismatched;
+          y = bottom - 1;
+          continue;
+        }
+        late_.push_back({left, right, y, bottom, totals_.frames});
+        latePixels_.resize(size_t(H) * stride);
+        for (int r = y; r < bottom; ++r)
+          std::memcpy(&latePixels_[size_t(r) * stride], frame.row(r), stride);
+      }
+      if (bottom > y) y = bottom - 1;
+    }
+  }
+  if (late_.empty()) std::vector<uint8_t>().swap(latePixels_);
+}
+
 // What the frame shows goes into the image only where it is the page (#1538):
 // a cell proved to move with the page is written at once (verified); a cell
 // seen once waits for the next placed frame and is written as seen
@@ -7582,6 +7743,13 @@ void ScrollTracker::compose(const FrameView& f, const Signature& cur, const Sign
           proofAt_[size_t(bref) * C + c] = frameSerial_;
         }
     }
+  }
+  if (ref && d != 0 && !viewMoved_ && !r.onHint && std::abs(d) < H)
+    latePictures(f, cur, *ref, d, blocked);
+  else if (!late_.empty() && (d || viewMoved_ || r.onHint)) {
+    ++totals_.mismatched;
+    late_.clear();
+    std::vector<uint8_t>().swap(latePixels_);
   }
   // 2. The last frame's cells that nothing proved, where this pair did not
   // find them standing still (flushPending): one seen once with texture (a
@@ -9166,6 +9334,11 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
     // placed against the last placed one, never off by this frame's movement.
     if (prevHasPos_ && prevPos_ == lastPos_ && prevSig())
       observeOnce(cur, *prevSig(), lastPos_, lastPos_, nullptr, -1, !still || redrawn);
+    if (share < 1.0 && !viewMoved_ && !hinted) {
+      std::vector<uint64_t> blocked;
+      compositionBlockedWords(blocked, cur);
+      latePictures(frame, cur, ref, 0, blocked);
+    }
     if (still) {
       std::swap(last_, work_);
       lastGiven_ = given_;
@@ -12344,12 +12517,26 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
     if (screen) clearVeil(*screen, blocked, area);
     flushPending(blocked, area, near, true);
   }
+  // Confirm the retained part of a late picture before comparing the
+  // screen with the image. A large placeholder can look like a bad join.
+  const long long end = newest_ && here ? endHere() : bottom_;
+  if (end < bottom_) {
+    for (auto& box : late_) box.bottom = std::min(box.bottom, int(end - lastPos_));
+    std::erase_if(late_, [](const LatePicture& box) { return box.top >= box.bottom; });
+  }
+  const int before = totals_.mismatched;
+  if (!late_.empty() && screen && screen->data && screen->width == width_ && screen->height == height_ &&
+      !skipRun_ && !viewMoved_ && !capped_) {
+    Signature seen;
+    computeSignature(*screen, opts_.cellPx, bandLo_, opts_.cellTexture, opts_.bandTexture, seen);
+    latePictures(*screen, seen, *last_, 0, blocked, true);
+  }
+  if (!late_.empty() && !totals_.mismatched) ++totals_.mismatched;
   // The newest frame against the image, before anything is drawn or filled in
   // below: also one taken as not moved, whose place is only assumed.
   if (newest_) {
-    const bool wrong = mismatches(imageFit(*newest_, lastPos_, nullptr, 0));
-    totals_.mismatched += wrong;
-    if (const long long end = endHere(); here && !wrong && end < bottom_) {
+    totals_.mismatched += mismatches(imageFit(*newest_, lastPos_, nullptr, 0));
+    if (end < bottom_ && late_.empty() && totals_.mismatched == before) {
       cutTo(end, blocked);
       totals_.bottom = bottom_;
     }

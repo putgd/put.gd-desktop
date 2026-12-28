@@ -532,6 +532,13 @@ class ScrollTracker {
   Veiled underVeil(int k, int from, int to) const;
   bool veiledCells(int y, std::vector<uint64_t>& out) const;
   void snapshotDynamic(const FrameView& frame, long long pos, const Signature& cur, const Signature& ref, int d);
+  // A wide picture that replaced a plain placeholder. Keep it for one
+  // step: its first rows may have left the screen by the time it moves.
+  struct LatePicture { int left, right, top, bottom, changedAt; };
+  std::vector<LatePicture> late_;
+  std::vector<uint8_t> latePixels_;
+  void latePictures(const FrameView& frame, const Signature& cur, const Signature& ref, int d,
+                    const std::vector<uint64_t>& blocked, bool done = false);
   const Signature* prevSig() const;
   // The frame with its lines on the rows they have in the last placed one, where
   // they moved unevenly (UnevenLines.h); its signature in work_ then is of that.
