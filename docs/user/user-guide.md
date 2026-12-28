@@ -8,6 +8,31 @@ The tray menu keeps 16 rows when idle in four groups, with depth-1 submenus for 
 
 Each command starts after finished settings edits are saved. Screen captures close this window to keep it out of the capture. Clipboard imports keep it open. A save failure keeps the window open; retry saving and start the action again. Store or clear unfinished credential entry before a screen capture. Region capture supports Escape to cancel. Window capture targets the focused external app where supported; monitor capture takes the one monitor the pointer is on, at its full size; desktop capture includes enabled monitors and panels. See [One monitor, a delay, or the same region again](#one-monitor-a-delay-or-the-same-region-again). Clipboard import prefers copied local files, then an image, then plain text. Text URLs are imported as text. **Capture region & edit** selects a region and opens a small editor first; see [Edit before uploading](#edit-before-uploading). Each button's tooltip names its hotkey (when one is assigned) and its output (**Copy text** has no output line, because nothing is saved or uploaded), and **How capture actions work** in the window's menu lists every action, and opening the output summary from the main capture arrow shows each action's output. Results and recovery actions appear in **History**. Capture is also available through hotkeys and the CLI.
 
+## Install on Hannah Montana Linux v26
+
+Use the Debian 13 `.deb` or the AppImage. To install with your package installer
+and get updates through apt, [download the Debian 13 `.deb`](https://app.put.gd/dl/stable/debian13).
+
+The live ISO does not come with `curl`. If you want to use the one-line installer,
+install `curl` first.
+
+```sh
+sudo apt-get update && sudo apt-get install curl
+```
+
+With Hannah Montana Linux detection, the [one-line installer](../../README.md#install)
+selects the Debian 13 `.deb` automatically. If the hosted script still defaults to
+the AppImage, use the direct download for the DEB. To choose the AppImage, run the
+installer with `--appimage`.
+
+```sh
+curl -fsSL https://app.put.gd/install | sh -s -- --appimage
+```
+
+Builds with Hannah Montana Linux theming automatically use a PrettyPink-inspired
+palette in both light and dark modes on this distro. **About put.gd** shows a
+concert photo of Miley Cyrus performing as Hannah Montana.
+
 ## Install on NixOS
 
 On x86_64 NixOS, use the flake for a Nix-managed install. Choose the
