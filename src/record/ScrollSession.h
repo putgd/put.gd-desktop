@@ -340,7 +340,10 @@ private:
     bool interrupted() const { return stopping() || !auto_ || (opts_.request && opts_.request().first != seenSerial_); }
     bool pausedNow() const { return opts_.paused && opts_.paused(); }
     bool stopping() const { return (stop_ && stop_->load()) || (discard_ && discard_->load()); }
-    void finishTracker();
+    bool endsHere() const;
+    void sentOwn(int notches);
+    void followOwn(long long moved, int64_t t);
+    void finishTracker(bool mayEndHere);
     void takeScreenAtDone();
 
     RunInjector& injector_;
@@ -385,6 +388,18 @@ private:
     long long lastStepMove_ = 0;  // how far the last placed frame of this step moved
     double upSinceStep_ = 0;     // how far the page went up since auto-scroll's last step
     bool upPending_ = false;     // it went up far enough to be the user's, if the next frame agrees
+    long long at_ = 0;           // the page row the last placed frame began at
+    // Auto-scroll's own step up (a way back, or the look back at the page's
+    // end), until the page is down again where it began or the person scrolls.
+    // It is answered over several frames, some after the person took over.
+    struct OwnStep {
+        bool on = false;
+        bool down = false;       // a step down again followed it
+        bool unseen = false;     // a frame showed its answer, and the tracker did not get that frame
+        long long from = 0;      // where the page was before it
+        double left = 0;         // how many rows up may still be its doing
+        int64_t sentAt = 0, movedAt = -1;
+    } own_;
     bool lostSincePlaced_ = false;  // the tracker was lost and has not found the page since (stats_.foundAgain)
     bool lastSkipped_ = false;   // the tracker's latest result was a skipped frame (dropOwed)
     bool lastStill_ = false;

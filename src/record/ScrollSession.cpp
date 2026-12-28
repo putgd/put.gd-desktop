@@ -284,7 +284,8 @@ SessionEnd ScrollSession::run(const std::atomic<bool>& stop, const std::atomic<b
         stats_.elapsedMs = clock_.nowMs() - start_;
         if (end != SessionEnd::Discarded) {
             if (landing_) beginImage();
-            finishTracker();
+            // At the end of the page and at the cap the image is all there is.
+            finishTracker(end != SessionEnd::PageEnd && end != SessionEnd::Capped);
         }
         return end;
     };
@@ -398,12 +399,60 @@ void ScrollSession::takeScreenAtDone() {
     if (framesSinceStep_ != given) screen_ = fresh->view;  // feed() passed it on
 }
 
-void ScrollSession::finishTracker() {
+// Whether the image ends where the page is now (#3995). Not while auto-scroll
+// looks back over what it took: that step up is put.gd's, and it goes on down.
+bool ScrollSession::endsHere() const {
+    return !own_.on || upSinceStep_ > 0;
+}
+
+// The wheel was turned by auto-scroll. A step up takes the page away from
+// where the image goes on, and what follows brings it back.
+void ScrollSession::sentOwn(int notches) {
+    const bool up = notches < 0 && (phase_ == Phase::Recover || phase_ == Phase::Prove);
+    if (!up && !own_.on) return;
+    if (up) {
+        if (!own_.on) {
+            own_ = {};
+            own_.on = own_.down = true;
+            own_.from = at_;
+        }
+        // Half a notch more than was asked for: a notch more is the person's.
+        const double px = stats_.pxPerNotch;
+        if (own_.down || own_.movedAt >= 0) own_.left = 0.5 * px;
+        own_.left = px > 0 ? own_.left - notches * px : height_;
+        upSinceStep_ = 0;
+    }
+    own_.down = !up;
+    if (own_.movedAt >= 0) own_.unseen = false;
+    own_.sentAt = clock_.nowMs();
+    own_.movedAt = -1;
+}
+
+// A frame showed the page `moved` rows further down than the one before it.
+// Auto-scroll off, that is still its own step where it goes the step's way, no
+// further than the step, and the page has not come to rest since.
+void ScrollSession::followOwn(long long moved, int64_t t) {
+    if (!own_.on) return;
+    if (moved != 0) {
+        const int rest = std::clamp(2 * stats_.maxResponseMs, opts_.settleMs, opts_.responseMs);
+        const bool over = own_.movedAt >= 0 ? t - own_.movedAt >= rest : !own_.unseen && t - own_.sentAt >= opts_.responseMaxMs;
+        // Up after the step down only where that shows the step up at last.
+        const bool upToo = !own_.down || (own_.unseen && own_.movedAt < 0);
+        const bool itsWay = moved > 0 ? own_.down : upToo && double(-moved) <= own_.left;
+        if (!auto_ && (over || !itsWay)) own_.on = false;
+        if (moved < 0) own_.left += double(moved);
+        own_.movedAt = t;
+    }
+    // Back where it was, and not only because the step is still to be answered.
+    if (at_ >= own_.from && (own_.movedAt >= 0 || t - own_.sentAt >= opts_.responseMaxMs)) own_.on = false;
+}
+
+void ScrollSession::finishTracker(bool mayEndHere) {
     // No frame comes after this one: skipped frames still pending are Lost.
     expireSkips(LLONG_MAX);
     stats_.endedLost = tracker_->state() == TrackState::Lost;
     stats_.lostToVideo = lostToVideo();
-    const auto totals = tracker_->finish(screen_ ? &*screen_ : nullptr);
+    const auto totals = tracker_->finish(screen_ ? &*screen_ : nullptr, mayEndHere && endsHere());
     stats_.frames = totals.frames;
     stats_.placed = totals.placed;
     stats_.noMovement = totals.noMovement;
@@ -442,6 +491,7 @@ void ScrollSession::feed(const RunFrame& frame) {
     if (blindUntil_ >= 0 && frame.timestampMs <= blindUntil_ &&
         (tracker_->totals().placed > 0 || ((phase_ == Phase::ToTop || landing_) && !lastPixels_.empty()))) {
         leftOutAt_ = frame.timestampMs;
+        own_.unseen = own_.on;
         return;
     }
     leftOutAt_ = -1;
@@ -463,6 +513,7 @@ void ScrollSession::feed(const RunFrame& frame) {
     if (staying_ || phase_ == Phase::Prove) {
         const bool first = watched_.empty();
         observe(view);
+        if (phase_ == Phase::Prove) own_.unseen = own_.on && differingRows(watched_, endDigest_) > samePictureRows;
         // The page as it was, perhaps with a tooltip under the resting pointer.
         if (phase_ == Phase::Prove || (!first && changedAt_ < 0)) return;
     }
@@ -628,6 +679,8 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                 lastStill_ = true;
                 ++stillRun_;
             }
+            at_ = r.position;
+            followOwn(d, t);
             break;
         }
         case TrackStatus::NoMovement:
@@ -640,6 +693,7 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
             if (!r.hintsKept) {
                 if (chainHinted_) pending_ += attributed_;
                 resetChain();
+                followOwn(0, t);
             }
             lastStill_ = true;
             ++stillRun_;
@@ -810,6 +864,8 @@ void ScrollSession::handBack(HandBack why) {
     auto_ = false;
     phase_ = Phase::Off;
     pausedBy_ = why;
+    // The person has scrolled up, or finds the lost page again.
+    if (why == HandBack::Scrolled || why == HandBack::Lost) own_ = {};
     handBackAt_ = clock_.nowMs();
     ++stats_.handBacks;
     pending_ = 0;
@@ -949,6 +1005,7 @@ bool ScrollSession::visit(int notches) {
     // What the pointer lit up on its way in is no movement either.
     toTopChanged_ = toTopMaskScrolled_ = false;
     if (!injected(injector_.scroll(notches))) return finishVisit(false);
+    sentOwn(notches);
     toTopTurned_ = phase_ == Phase::ToTop;
     // A late frame can arrive during the next pointer approach, before
     // that visit sends anything. Remember only the last successful send,
@@ -1276,6 +1333,8 @@ void ScrollSession::lookAtEnd() {
         else { phase_ = Phase::Step; nextStepAt_ = clock_.nowMs(); }
         return;
     }
+    // The step up went unanswered, or the page is back from it.
+    if (lastProvedStill_ && at_ >= own_.from) own_ = {};
     // A fallback NoMovement keeps the reference because the new
     // picture could not be placed. Further wheel steps risk losing
     // more of the page. Leave Done and Cancel to the user (#2626).
@@ -1707,6 +1766,8 @@ void ScrollSession::resetTracker() {
     if (!opts_.excluded.empty()) tracker_->setExcluded(opts_.excluded);
     opening_ = {};
     movedYet_ = false;
+    at_ = 0;
+    own_ = {};
     // Known to move the page under the wheel only where a step of the way did.
     movedDown_ = toTopMoved_ && !digest_.empty();
     pending_ = 0;
@@ -1740,7 +1801,7 @@ void ScrollSession::progress(bool force) {
     p.driver = auto_ ? Driver::Putgd : Driver::User;
     p.pausedBy = pausedBy_;
     p.lostToVideo = p.state == SessionState::Lost && lostToVideo();
-    p.height = tracker_->height();
+    p.height = endsHere() ? tracker_->heightHere() : tracker_->height();
     p.placed = totals.placed;
     p.skipped = totals.skipped;
     p.steps = stats_.steps;
