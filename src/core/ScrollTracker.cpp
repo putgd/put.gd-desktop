@@ -4020,7 +4020,7 @@ bool ScrollTracker::orderUnsure(const Signature& cur, const Signature& ref, cons
 // agrees. Drawn between two rows, a cell lies between what those rows showed.
 // Whether one of the two screens does so over a wider overlap than the strip that
 // step `d` shares (#2804).
-bool ScrollTracker::fitsBetweenRows(const Signature& cur, const Signature& ref, int strip) const {
+bool ScrollTracker::fitsBetweenRows(const Signature& cur, const Signature& ref, int strip, bool oppositeOnly) const {
   const int H = height_, B = cur.bands, dmax = H - kWiderTimes * (H - std::abs(strip));
   if (dmax < 1) return false;
   const auto lies = [](int v, int a, int b, int tol) { return v >= std::min(a, b) - tol && v <= std::max(a, b) + tol; };
@@ -4034,6 +4034,8 @@ bool ScrollTracker::fitsBetweenRows(const Signature& cur, const Signature& ref, 
     };
     std::vector<std::pair<double, int>> steps;
     for (int d = -dmax; d < dmax; ++d) {
+      // A strip at the bottom (first > 0) suggests a negative step.
+      if (oppositeOnly && (d >= 0) != (first > 0)) continue;
       int shown = 0, between = 0;
       for (const int y : anchors_) {
         if (!compared(y, d)) continue;
@@ -9776,6 +9778,44 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
       redrawPick = true;
       byExp = false;
       why = SkipReason::None;
+    }
+  }
+  // On the first move a repeated strip can match perfectly in the wrong
+  // direction (#2804). Trust a unique, much longer match only if the entire
+  // screen outside that strip agrees, even in columns with no texture.
+  // A real long jump can have a shorter rival in the same direction (#1847).
+  if (pick >= 0 && !redrawPick && !lastMove_ && bottom_ - top_ == height_) {
+    const int strip = cands[size_t(pick)].d;
+    const int narrow = height_ - std::abs(strip);
+    if (narrow > 0 && 2 * narrow < height_ && !(hinted && fitsStep(strip))) {
+      int wider = -1;
+      for (size_t i = 0; i < cands.size(); ++i) {
+        const Candidate& c = cands[i];
+        if (!c.accepted || !c.d || (c.d > 0) == (strip > 0) || 2 * std::abs(c.d) > height_ ||
+            height_ - std::abs(c.d) < kWiderTimes * narrow || c.cells < opts_.recoverCells ||
+            c.movingTiles < cands[size_t(pick)].movingTiles || (hinted && !fitsStep(c.d)))
+          continue;
+        // A blank or periodic stretch beyond a unique header cannot
+        // outweigh the header. Require texture away from the strip itself.
+        const int shared = height_ - std::max(narrow, std::abs(c.d));
+        const int y = strip < 0 ? 0 : height_ - shared;
+        const int firstTile = (y + kTileRows - 1) / kTileRows;
+        const int endTile = (y + shared) / kTileRows;
+        if (endTile <= firstTile || endTile > int(c.rowVerdicts.size()) ||
+            std::count(c.rowVerdicts.begin() + firstTile, c.rowVerdicts.begin() + endTile, 1) <= narrow / kTileRows ||
+            !std::equal(cur.cellRow(y), cur.cellRow(y) + size_t(shared) * cells_, ref.cellRow(y + c.d)) ||
+            cachedRepeats(c.d))
+          continue;
+        if (wider >= 0) return skip(SkipReason::Ambiguous);
+        wider = int(i);
+      }
+      if (wider >= 0) {
+        pick = wider;
+        byExp = false;
+      } else if (fitsBetweenRows(cur, ref, strip, true)) {
+        // A subpixel move explains the page, but no whole row can place it.
+        return skip(SkipReason::Ambiguous);
+      }
     }
   }
   // Without a wheel hint while following, a direction reversal that jumps over
