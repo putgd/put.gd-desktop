@@ -899,29 +899,33 @@ LineEnd lineEnd(const QList<QString>& words,const QList<RecognizedWord>& candida
  for(int k=i;k>=0&&k>i-3&&candidates.at(k).line==line&&is(date,k);--k)if(columnGap(words,candidates,k))return LineEnd::Date;
  return LineEnd::Text;
 }
-// #4087: a full stop after a whole address ends a sentence ("Write to corin@example.org." "Reply by Friday"). The next word
-// is more of the address only when it holds or completes a known ending ("jane@mail.example." "com", "alice@example.co."
-// "uk", "nadia@mail.example." "or" "g"). An ending that is a word too ("it works") must also stand closer than the word after
-// it does. What stays unclear is joined, so that no address is left readable. True when word i starts a new sentence.
+// #4087: a full stop after a whole address ends a sentence ("Write to corin@example.org." "Reply by Friday"), so the next
+// word is no part of the address. What could be more of it stays joined, so that no address is left readable: a domain
+// that isn't whole yet ("sofia@mail." "Lantern.example"), and a next word that is an ending or holds one, itself or with
+// the pieces close behind it ("jane@mail.example." "com", "or" "g"). An ending that also starts sentences ("It works") is
+// left out only before another word, and with a capital or at least as far from the address as from that word.
 bool sentenceStarts(const QList<QString>& words,const QList<RecognizedWord>& candidates,int i) {
- const auto& left=words.at(i-1);const auto& next=words.at(i);
+ const auto& left=words.at(i-1);
  // A dot that emailView() put back is no full stop.
- if(left.indexOf('@')<=0||next.isEmpty()||!left.endsWith('.')||!candidates.at(i-1).text.endsWith('.'))return false;
- static const QRegularExpression name(QStringLiteral("^(?:com|net|org|edu|gov|mil|biz|example|invalid)")+kAfterAddress,QRegularExpression::CaseInsensitiveOption),
-  word(QStringLiteral("^(?:at|be|de|es|il|in|it|me|no|se|si|us|app|blog|cloud|email|info|online|page|site|social|store|tech)")+kAfterAddress,QRegularExpression::CaseInsensitiveOption);
- if(name.match(next).hasMatch())return false;
- const auto ends=[](const QString& domain){return endedDomain().match(domain,0,QRegularExpression::NormalMatch,QRegularExpression::AnchorAtOffsetMatchOption).hasMatch();};
+ if(left.indexOf('@')<=0||!left.endsWith('.')||!candidates.at(i-1).text.endsWith('.'))return false;
+ const auto bare=[](QString text){while(!text.isEmpty()&&!text.back().isLetterOrNumber())text.chop(1);return text;};
+ const auto domain=bare(left.mid(left.indexOf('@')+1)),next=bare(words.at(i));
+ if(!domain.contains('.')||!detachedEmailDomain(domain)||next.isEmpty())return false;
+ if(next.contains('@'))return true;
+ if(next.contains('.'))return false;
  const auto gap=[&](int k){return candidates.at(k).rect.left()-candidates.at(k-1).rect.right()-1;};
  const auto follows=[&](int k){return k<words.size()&&sameEmailRow(candidates.at(k-1),candidates.at(k));};
- const bool capital=next.front().isUpper()&&left!=left.toUpper();
- const bool goesOn=ends("@a."+next);
- if(capital&&!next.chopped(1).contains('.')&&(!goesOn||word.match(next).hasMatch()||(next.size()>1&&next.at(1).isLower())))return true;
- if(!ends(left.mid(left.indexOf('@'))))return false;
- // The ending itself in pieces ("in" "fo").
- auto text=next;
- for(int k=i+1;k<=i+2&&follows(k)&&gap(k)*100<=28*candidates.at(k).rect.height();++k){text+=words.at(k);if(ends("@a."+text))return false;}
- if(!goesOn)return true;
- return word.match(next).hasMatch()&&follows(i)&&follows(i+1)&&words.at(i+1).front().isLetterOrNumber()&&gap(i)>=gap(i+1);
+ auto text=words.at(i);
+ for(int k=i+1;k<=i+3&&follows(k)&&!words.at(k).contains('@')&&gap(k)*100<=28*qMax(candidates.at(i-1).rect.height(),candidates.at(k).rect.height());++k){
+  text+=words.at(k);if(detachedEmailDomain(bare(text)))return false;
+ }
+ if(!detachedEmailDomain(next))return true;
+ static const QSet<QString> starts{"all","am","app","as","at","be","best","blog","book","buy","by","call","cloud","contact","data","de","do","email","es","for","free","help","here","home","how","il","in","info","is","it","like","link","live","me","meet","my","new","news","next","no","now","office","one","online","open","page","pay","phone","photos","read","report","review","run","save","se","search","show","si","site","so","social","store","support","talk","team","tech","to","today","us","watch","work","you"};
+ // ".co.in" and ".co.it" are endings of their own.
+ if(!starts.contains(next.toLower())||(next.size()==2&&domain.endsWith(QLatin1String(".co"),Qt::CaseInsensitive))||
+    !follows(i+1)||words.at(i+1).isEmpty()||!words.at(i+1).front().isLetterOrNumber())return false;
+ if(next.front().isUpper()&&next.mid(1)==next.mid(1).toLower()&&domain==domain.toLower())return true;
+ return follows(i)&&gap(i)>=gap(i+1);
 }
 Joined join(const QList<QString>& words,const QList<RecognizedWord>& candidates,bool wrapped,const QString& category,const QSet<int>& full,bool splits=true,const QList<QString>* columns=nullptr,const QList<bool>* ipv6=nullptr) {
  Joined joined;

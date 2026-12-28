@@ -2516,15 +2516,26 @@ private slots:
   row("Mail kai@firma.it. Il file","kai@firma.it.");
   row("Mail kai@shop.me. Lunch is","kai@shop.me.");
   row("Mail kai@fjord.no. Thanks","kai@fjord.no.");
-  row("Mail kai@tidewater.museum. Reply soon","kai@tidewater.museum.");
   row("MAIL KAI@EXAMPLE.ORG. REPLY NOW","KAI@EXAMPLE.ORG.");
-  row("Restart mei@laptop. Then wait","");
   row("(see kai@example.org.) Reply","kai@example.org.)");
+  row("Mail kai@tidewater.museum. reply soon","kai@tidewater.museum.");
+  row("Mail jane@acme.com.tw. My cat","jane@acme.com.tw.");
+  // It isn't clear that the address is whole, or that the next word is no part of it, so that word stays covered.
+  row("Restart mei@laptop. Then wait","mei@laptop. Then");
+  row("sofia+shop@mail. Lantern. example.net","sofia+shop@mail. Lantern.");
+  row("Mail ops@example.co. It works","ops@example.co. It");
+  row("Mail kai@example.org.|it works","kai@example.org. it");
+  row("jane@mail.example. com?","jane@mail.example. com?");
+  row("[alice@example.co. uk]","[alice@example.co. uk]");
+  row("Alice@Example. Co. Uk","Alice@Example. Co.");
+  row("alice@example.co.~Uk now","alice@example.co. Uk");
+  row("jane@mail.example.~it now","jane@mail.example. it");
   // An ending that was cut itself: its first piece stays covered.
+  row("jane@mail.example.~ed~u","jane@mail.example. ed");
   row("jane@mail.example.~or~g","jane@mail.example. or");
   row("jane@mail.example.~in~fo","jane@mail.example. in");
   // An address that goes on after the dot stays covered whole.
-  for(const auto* line:{"jane@mail.example.~com","jane@mail.example. com","alice@example.co.~uk","alice@example.co. uk","alice@example.co. UK","kai@shop.example.~it","kai@shop.example. it","kai@shop.example.~it now","jane@mx.~tidewater.org","jane@mail.example.~tidewater.org","jane@mail.example.|com","jane@mail.example.|tidewater.org","JANE@MAIL.EXAMPLE.~IT"})
+  for(const auto* line:{"jane@mail.example.~com","jane@mail.example. com","alice@example.co.~uk","alice@example.co. uk","alice@example.co. UK","kai@shop.example.~it","kai@shop.example. it","kai@shop.example.~it now","jane@mx.~tidewater.org","jane@mail.example.~tidewater.org","jane@mail.example.|com","jane@mail.example.|tidewater.org","JANE@MAIL.EXAMPLE.~IT","Alice@Example. De","alice@example. DE","alice@example.|INFO","alice@example.co. Uk","alice@example.co. IN","jane@mail.example. Info","jane@acme.com. tw","jane@acme.com.|my","alice@example.co. th","jane@ops.cloud. acme.local","jane@mail.example. tidewater.museum"})
    QTest::newRow(line)<<QString(line)<<QString(line).replace('~',' ').replace('|',' ').remove(QStringLiteral(" now"));
  }
  void aSentenceEndsWithAnEmail() {
@@ -2537,6 +2548,7 @@ private slots:
  }
  // A list or a table: nothing after an address in its own cell or row is taken.
  void emailsInAListEndWithAFullStop() {
+  QCOMPARE(found(words("Mail kai@example.org. mei@example.net"),{"email"}),(QStringList{"email: kai@example.org.","email: mei@example.net"}));
   QCOMPARE(found(words("kai@example.org. | mei@example.net. | Tomas"),{"email"}),(QStringList{"email: kai@example.org.","email: mei@example.net."}));
   QCOMPARE(found(words("Kai kai@example.org. Active | Mei mei@example.net. on leave"),{"email"}),(QStringList{"email: kai@example.org.","email: mei@example.net."}));
  }
