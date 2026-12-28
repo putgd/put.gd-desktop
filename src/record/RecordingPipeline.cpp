@@ -46,26 +46,17 @@ QString x264Preset(const QSize& size, int fps) {
 // input PTS said (vaapih264enc, x264enc and openh264enc keep the input PTS),
 // so a capture that drops repeats must restore each output buffer's time.
 bool encoderRestamps(const QString& name) { return name == "vah264lpenc" || name == "vah264enc"; }
-QString encoderDescription(const QString& name, int kbps, const QSize& size, const RecordingPipeline::Options& options) {
-    const int fps = options.fps;
+QString encoderDescription(const QString& name, int kbps, int fps, const QSize& size, bool allCores) {
     const int keyint = std::max(1, fps * 2);
-    if (encoderRestamps(name)) {
-        QString description = QStringLiteral("%1 bitrate=%2 key-int-max=%3 b-frames=0").arg(name).arg(kbps).arg(keyint);
-        // Above the pixel rate of 4K30, searching multiple reference pictures
-        // can hold up the whole PipeWire pipeline on AMD VCN (#3519).
-        constexpr qint64 uhd30 = 3840LL * 2160 * 30;
-        if (options.pipewireNode && qint64(size.width()) * size.height() * fps > uhd30)
-            description += QStringLiteral(" ref-frames=1");
-        return description;
-    }
+    if (encoderRestamps(name)) return QStringLiteral("%1 bitrate=%2 key-int-max=%3 b-frames=0").arg(name).arg(kbps).arg(keyint);
     // Intel's iHD driver refuses CBR and VBR for this element; constant QP is the one mode every VA driver has.
     if (name == "vaapih264enc") return QStringLiteral("vaapih264enc rate-control=cqp init-qp=24 keyframe-period=%1").arg(keyint);
     // A recording has no latency budget: frame threads (one frame in flight
     // per thread) and a short lookahead encode far more frames per second
     // than zerolatency's two sliced threads did, which stalled the capture at
     // 1080p and above and made clips choppy. EOS flushes the frames in flight.
-    if (name == "x264enc") return QStringLiteral("x264enc speed-preset=%1 bitrate=%2 key-int-max=%3 bframes=0 threads=%4 sliced-threads=false rc-lookahead=10 sync-lookahead=0").arg(x264Preset(size, fps)).arg(kbps).arg(keyint).arg(cpuThreads(2, 8, options.allCores));
-    if (name == "openh264enc") return QStringLiteral("openh264enc bitrate=%1 gop-size=%2 complexity=low multi-thread=%3").arg(qint64(kbps) * 1000).arg(keyint).arg(cpuThreads(2, 4, options.allCores));
+    if (name == "x264enc") return QStringLiteral("x264enc speed-preset=%1 bitrate=%2 key-int-max=%3 bframes=0 threads=%4 sliced-threads=false rc-lookahead=10 sync-lookahead=0").arg(x264Preset(size, fps)).arg(kbps).arg(keyint).arg(cpuThreads(2, 8, allCores));
+    if (name == "openh264enc") return QStringLiteral("openh264enc bitrate=%1 gop-size=%2 complexity=low multi-thread=%3").arg(qint64(kbps) * 1000).arg(keyint).arg(cpuThreads(2, 4, allCores));
     return name;
 }
 // Capture and encoding run in their own threads. The capture queue leaks its
@@ -549,6 +540,30 @@ QString RecordingPipeline::resolveGpuConverter(const QString& encoder) const {
     return hasGstElement(name) ? name : QString{};
 }
 
+bool RecordingPipeline::aboveUhd30(const GstCaps* caps) {
+    const GstStructure* format = gst_caps_get_structure(caps, 0);
+    int width, height, fps, divisor;
+    if (!gst_structure_get_int(format, "width", &width) || !gst_structure_get_int(format, "height", &height)
+        || !gst_structure_get_fraction(format, "framerate", &fps, &divisor)) return false;
+    constexpr double uhd30 = 3840.0 * 2160 * 30;
+    return double(width) * height * fps > uhd30 * divisor;
+}
+
+GstPadProbeReturn RecordingPipeline::configureVaReferences(GstPad*, GstPadProbeInfo* info, gpointer user) {
+    GstEvent* event = GST_PAD_PROBE_INFO_EVENT(info);
+    if (GST_EVENT_TYPE(event) != GST_EVENT_CAPS) return GST_PAD_PROBE_OK;
+    GstCaps* caps = nullptr;
+    gst_event_parse_caps(event, &caps);
+    // Mutter and portals may describe the target in logical pixels. Use the
+    // encoder's physical dimensions after cropping, before it opens VA-API.
+    // Above 4K30, searching several references can stall AMD VCN (#3519).
+    if (aboveUhd30(caps)) {
+        g_object_set(user, "ref-frames", guint{1}, nullptr);
+        debugLog(QStringLiteral("VA-API encoder: using one reference frame"));
+    }
+    return GST_PAD_PROBE_REMOVE;
+}
+
 bool RecordingPipeline::launch(const Options& options, const QString& encoder, const QString& audioEncoder, bool unthrottled, const QString& gpuConverter, QString& failure, QString* failedElement) {
     const QSize encoded = options.canvas.isValid() ? options.canvas : options.crop.isValid() ? options.crop.size() : options.rect.size();
     const int kbps = bitrateKbps(encoded, options.fps);
@@ -623,7 +638,7 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
                             colorimetry.isEmpty() ? QString() : QStringLiteral(",colorimetry=") + colorimetry,
                             QString::number(options.fps))
                    + encodeQueue() + QStringLiteral(" ! %1 name=venc ! h264parse ! queue name=vq max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! matroskamux name=mux ! filesink name=sink location=%2")
-                         .arg(encoderDescription(encoder, kbps, encoded, options), shellQuote(options.output));
+                         .arg(encoderDescription(encoder, kbps, options.fps, encoded, options.allCores), shellQuote(options.output));
     const bool mixed = options.audio && options.microphone && !audioEncoder.isEmpty();
     if (mixed)
         description += QStringLiteral(" audiomixer name=amix latency=150000000") + audioEncodeBranch(audioEncoder)
@@ -721,13 +736,16 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
     sourceLost_ = false;
     debugLog("pipeline: " + description);
     auto attach = [&](const char* element, Rebase& rebase) {
-        GstElement* queue = gst_bin_get_by_name(GST_BIN(pipeline), element);
-        if (!queue) return false;
-        GstPad* pad = gst_element_get_static_pad(queue, "sink");
+        GstElement* sink = gst_bin_get_by_name(GST_BIN(pipeline), element);
+        if (!sink) return false;
+        GstPad* pad = gst_element_get_static_pad(sink, "sink");
         auto* context = new ProbeContext{&timeline_, &rebase, &rebase == &audio_, &rebase == &audio_ ? nullptr : &repeatSkip_, &rebase == &audio_ ? nullptr : this};
         gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, &RecordingPipeline::probe, context, [](gpointer data) { delete static_cast<ProbeContext*>(data); });
+        if (&rebase == &video_ && options.pipewireNode && repeatSkip_.restamps
+            && g_object_class_find_property(G_OBJECT_GET_CLASS(sink), "ref-frames"))
+            gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, &RecordingPipeline::configureVaReferences, sink, nullptr);
         gst_object_unref(pad);
-        gst_object_unref(queue);
+        gst_object_unref(sink);
         return true;
     };
     if (!attach("venc", video_) || ((options.audio || options.microphone) && !audioEncoder.isEmpty() && !attach("aenc", audio_))) { failure = putgd::strings::record::recording_pipeline::probe_attach_failed(); gst_object_unref(pipeline); return false; }
