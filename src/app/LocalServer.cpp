@@ -768,7 +768,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   if(!validFields||!string(p,"profileId")||!p["expectedRevision"].isString()||(hasInput&&!p["input"].isObject())||!validInput||
      (p.contains("passive")&&!p["passive"].isBool())){reply(invalid(),{});return;}
   if(!setup_){reply({"setup_unavailable",putgd::strings::resident::local_server::resident_has_no_setup_service(),{}},{});return;}
-  auto input=p["input"].toObject();if(p["passive"].toBool())input["passive"]=true;
+  auto input=p["input"].toObject();if(p.contains("passive"))input["passive"]=p["passive"];
   setup_->start(method.mid(6),p["profileId"].toString(),p["expectedRevision"].toString(),input,std::move(reply));return;
  }
  if(method=="setup.storeCredentials"||method=="setup.unlockCredentials"||method=="setup.testDestination") {

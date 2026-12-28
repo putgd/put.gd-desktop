@@ -82,6 +82,13 @@ public:
                   [this](const QDBusMessage& s) {
                 if (!qdbus_cast<QList<QDBusObjectPath>>(s.arguments().value(0)).isEmpty()) return finish(KeyringUnlock::Unlocked);
                 if (!qdbus_cast<QList<QDBusObjectPath>>(s.arguments().value(1)).isEmpty()) return finish(KeyringUnlock::Skipped);
+                // Readers with different schemas check their own matches before sharing the collection prompt.
+                static QPointer<DefaultKeyringUnlocker> active;
+                if (active && !active->finished_ && active->parent() == this->parent() && active->collection_ == collection_) {
+                    active->waiters_.append(std::exchange(waiters_, {}));
+                    return finish(KeyringUnlock::Skipped);
+                }
+                active = this;
                 // oo7 0.7.0~beta looks up the caller's graphical session via OpenSession before choosing its prompter.
                 async("OpenSession", {QStringLiteral("plain"), QVariant::fromValue(QDBusVariant(QString()))},
                       [this](const QDBusMessage& o) {
@@ -110,8 +117,6 @@ public:
         });
     }
     ~DefaultKeyringUnlocker() override { if (!finished_) cleanup(true); }
-    bool finished() const { return finished_; }
-    void addWaiter(std::function<void(KeyringUnlock)> done) { waiters_.append(std::move(done)); }
 private slots:
     void onCompleted(bool dismissed, const QDBusVariant&) { finish(dismissed ? KeyringUnlock::Dismissed : KeyringUnlock::Unlocked); }
 private:
@@ -196,12 +201,7 @@ void unlockDefaultKeyring(QObject* parent, const QMap<QString, QString>& attribu
         done(KeyringUnlock::Skipped);
         return;
     }
-    static QPointer<DefaultKeyringUnlocker> active;
-    if (active && !active->finished() && active->parent() == parent) {
-        active->addWaiter(std::move(done));
-        return;
-    }
-    active = new DefaultKeyringUnlocker(parent, attributes, std::move(done));
+    new DefaultKeyringUnlocker(parent, attributes, std::move(done));
 }
 }
 #include "KeyringState.moc"

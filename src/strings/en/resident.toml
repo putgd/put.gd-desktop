@@ -1006,6 +1006,10 @@ context = "User feedback and command results for app startup and destination tes
 text = "The destination test recorded too many steps and stopped."
 context = "User feedback and command results for app startup and destination tests."
 
+[resident.main.proton_account_check_cancelled]
+text = "Proton account check cancelled."
+context = "Result of cancelling a Proton Drive folder refresh or destination check while its system keychain is being unlocked."
+
 [resident.main.the_destination_test_was_cancelled]
 text = "The destination test was cancelled before every check finished."
 context = "User feedback and command results for app startup and destination tests."

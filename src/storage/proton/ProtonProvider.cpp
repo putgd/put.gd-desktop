@@ -767,9 +767,11 @@ void ProtonProvider::share(const ShareRequest& req,DurableCheckpoint checkpoint,
  reply(result);
 }
 void ProtonProvider::unlockSession(QObject* parent,const Destination& destination,std::function<void(bool)> done){
+ const auto reference=destination.credentialReference["reference"].toString();
+ if(destination.credentialReference["mode"]!="keychain"||reference.isEmpty()){done(false);return;}
  // Match Bun.secrets' Linux lookup so libsecret backends that found a locked item don't prompt twice.
  unlockDefaultKeyring(parent,{{"xdg:schema","com.oven-sh.bun.Secret"},{"service","ch.proton.drive/putgd"},
-                             {"account",destination.credentialReference["reference"].toString()}},
+                             {"account",reference}},
                       [done=std::move(done)](KeyringUnlock result){done(result==KeyringUnlock::Unlocked);});
 }
 QJsonObject ProtonProvider::setup(const QString& method,const Destination& d,const QJsonObject& input,Error& e,SetupEvent event){

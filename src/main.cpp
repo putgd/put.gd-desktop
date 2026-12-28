@@ -1034,12 +1034,15 @@ int main(int argc,char* argv[]) {
    operations.background(work,std::move(reply));return;
   }
   const auto cancelled=setup.cancellation(destination.profileId,kind);
-  operations.background(work,[&operations,&setup,destination,work,cancelled,reply=std::move(reply)](putgd::Error error,QJsonObject result){
+  operations.background(work,[&operations,&credentials,destination,work,cancelled,reply=std::move(reply)](putgd::Error error,QJsonObject result){
    if(error.code!="keychain_unavailable"||!error.details["locked"].toBool()||cancelled->load()){
     reply(error,result);return;
    }
-   putgd::ProtonProvider::unlockSession(&setup,destination,[&operations,work,cancelled,reply,error,result](bool unlocked){
-    if(unlocked&&!cancelled->load())operations.background(work,reply);
+   // Use the same prompt owner as the credential store for overlapping unlocks.
+   putgd::ProtonProvider::unlockSession(&credentials,destination,[worker=QPointer<putgd::OperationService>(&operations),work,cancelled,reply,error,result](bool unlocked){
+    if(!worker)return;
+    if(unlocked&&cancelled->load())reply({"cancelled",putgd::strings::resident::main::proton_account_check_cancelled(),{}},{});
+    else if(unlocked)worker->background(work,reply);
     else reply(error,result);
    });
   });

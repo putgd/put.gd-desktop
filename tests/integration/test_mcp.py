@@ -30,6 +30,16 @@ def synthetic_png() -> bytes:
 
 
 class AdapterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_refresh_proton_folders(self):
+        from unittest.mock import AsyncMock
+        adapter = CliAdapter('/does/not/exist')
+        adapter.call = AsyncMock(return_value={'ok': True, 'result': {'setupId': 'synthetic'}})
+        server = create_server(adapter)
+        await server.call_tool('refresh_proton_folders', {'profile_id': '', 'expected_revision': 'revision'})
+        adapter.call.assert_not_awaited()
+        await server.call_tool('refresh_proton_folders', {'profile_id': 'proton', 'expected_revision': 'revision'})
+        adapter.call.assert_awaited_once_with('setup.inspectAccount', {'profileId': 'proton', 'expectedRevision': 'revision'})
+
     async def test_history_preview_consent(self):
         from unittest.mock import AsyncMock
         adapter = CliAdapter('/does/not/exist')

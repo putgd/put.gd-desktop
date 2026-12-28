@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+class QObject;
 namespace putgd {
 class ProtonProvider final : public StorageProvider {
 public:
