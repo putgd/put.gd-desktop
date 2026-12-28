@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+class QObject;
 namespace putgd {
 class ProtonProvider final : public StorageProvider {
 public:
@@ -62,6 +63,8 @@ public:
  static QProcessEnvironment helperEnvironment(const QProcessEnvironment& host,const QString& dataDirectory);
  // Explicit account actions run on the application worker, never during validation.
  QJsonObject setup(const QString&,const Destination&,const QJsonObject&,Error&,SetupEvent={});
+ // Called on the resident thread after an interactive account check finds a locked keychain.
+ static void unlockSession(QObject* parent,const Destination&,std::function<void(bool)> done);
 private:
  struct Helper;
  // One account's helper, kept between the requests its owning thread makes.

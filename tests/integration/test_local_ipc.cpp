@@ -240,6 +240,47 @@ private slots:
   QCOMPARE(startedInputs.last()["localOnly"].toBool(),true);
   QCOMPARE(startedInputs.last()["eraseAll"].toBool(),false);
  }
+ void passiveAccountInspectionOnlyAcceptsProtonAndBooleans() {
+  QTemporaryDir d;
+  ProviderRegistry providers;
+  SettingsService settings(d.filePath("config.json"),[](const QString&,const QJsonObject&){return Error{};});
+  auto doc=Settings::defaults();
+  const QJsonObject ref{{"mode","keychain"},{"reference","putgd/proton/synthetic"}};
+  doc["profiles"]=QJsonArray{
+   QJsonObject{{"id","pd"},{"label","Proton"},{"provider","proton-drive"},{"settings",QJsonObject{}},{"credentials",ref}},
+   QJsonObject{{"id","wd"},{"label","WebDAV"},{"provider","webdav"},{"settings",QJsonObject{}},{"credentials",ref}}
+  };
+  QVERIFY(!settings.save(doc,{}).error);
+  Source source;
+  OperationService operations(d.filePath("data"),settings,providers,source);
+  HistoryService history(operations);
+  CredentialStore credentials;
+  SetupService setup(settings,credentials,{});
+  QList<QJsonObject> inputs;
+  setup.setProviderSetup([&](const QString&,const Destination&,const QJsonObject& input,JsonReply finish,auto){
+   inputs.append(input);
+   finish({},{});
+  });
+  LocalServer server(settings,operations,history);
+  server.setSetupService(&setup);
+  QVERIFY(server.listen(d.filePath("runtime")));
+  const auto inspect=[&](const QString& profile,const QJsonValue& passive)->QJsonObject {
+   const QJsonObject params{{"profileId",profile},{"expectedRevision",settings.revision()},{"passive",passive}};
+   const auto request=QJsonDocument(QJsonObject{{"schemaVersion",1},{"requestId","inspect-fixture"},{"session",server.socketPath()},
+                                               {"method","setup.inspectAccount"},{"params",params}}).toJson(QJsonDocument::Compact)+'\n';
+   QLocalSocket client;client.connectToServer(server.socketPath());
+   if(!client.waitForConnected(1000))return {};
+   client.write(request);
+   return QJsonDocument::fromJson(receive(client)).object();
+  };
+  for(const auto& reply:{inspect("pd","true"),inspect("wd",true),inspect("wd",false)})
+   QCOMPARE(reply["error"].toObject()["code"].toString(),QString("invalid_request"));
+  QVERIFY(inputs.isEmpty());
+  QVERIFY(inspect("pd",true)["ok"].toBool());
+  QCoreApplication::processEvents();
+  QVERIFY(inspect("pd",false)["ok"].toBool());
+  QCOMPARE(inputs,(QList<QJsonObject>{{{"passive",true}},{{"passive",false}}}));
+ }
 #endif
 };
 QTEST_GUILESS_MAIN(LocalIpcContract)

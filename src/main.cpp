@@ -1027,7 +1027,25 @@ int main(int argc,char* argv[]) {
   }
   if(destination.providerId!="proton-drive"){reply({"setup_unsupported",putgd::strings::resident::main::provider_has_no_account_setup(),{}},{});return;}
   const auto method=kind=="connectAccount"?QString("connect"):kind=="storeSharePassword"?QString("storeSharePassword"):kind;
-  operations.background([proton,method,destination,input,event](putgd::Error& error){return proton->setup(method,destination,input,error,event);},std::move(reply));
+  const auto work=[proton,method,destination,input,event](putgd::Error& error){
+   return proton->setup(method,destination,method=="inspectAccount"?QJsonObject{}:input,error,event);
+  };
+  if((method!="inspectAccount"&&method!="testDestination")||input["passive"].toBool()){
+   operations.background(work,std::move(reply));return;
+  }
+  const auto cancelled=setup.cancellation(destination.profileId,kind);
+  operations.background(work,[&operations,&credentials,destination,work,cancelled,reply=std::move(reply)](putgd::Error error,QJsonObject result){
+   if(error.code!="keychain_unavailable"||!error.details["locked"].toBool()||cancelled->load()){
+    reply(error,result);return;
+   }
+   // Use the same prompt owner as the credential store for overlapping unlocks.
+   putgd::ProtonProvider::unlockSession(&credentials,destination,[worker=QPointer<putgd::OperationService>(&operations),work,cancelled,reply,error,result](bool unlocked){
+    if(!worker)return;
+    if(unlocked&&cancelled->load())reply({"cancelled",putgd::strings::resident::main::proton_account_check_cancelled(),{}},{});
+    else if(unlocked)worker->background(work,reply);
+    else reply(error,result);
+   });
+  });
  };
  setup.setProviderSetup(providerSetup);
  // Encrypted links (#2079): a passed Test also checks the destination serves an encrypted page as a

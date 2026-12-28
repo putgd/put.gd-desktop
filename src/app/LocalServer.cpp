@@ -752,6 +752,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   const bool optionalInput=method=="setup.signOut"||method=="setup.testShortener";
   const bool validFields=optionalInput
       ? fields(p,{"profileId","expectedRevision"},{"input"})
+      : method=="setup.inspectAccount"?fields(p,{"profileId","expectedRevision"},{"passive"})
       : fields(p,hasInput?QStringList{"profileId","expectedRevision","input"}:QStringList{"profileId","expectedRevision"});
   bool validInput=true;
   if(p.contains("input")) {
@@ -764,9 +765,11 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
      if((it.key()!="localOnly"&&it.key()!="eraseAll")||!it.value().isBool()){validInput=false;break;}
    }
   }
-  if(!validFields||!string(p,"profileId")||!p["expectedRevision"].isString()||(hasInput&&!p["input"].isObject())||!validInput){reply(invalid(),{});return;}
+  if(!validFields||!string(p,"profileId")||!p["expectedRevision"].isString()||(hasInput&&!p["input"].isObject())||!validInput||
+     (p.contains("passive")&&!p["passive"].isBool())){reply(invalid(),{});return;}
   if(!setup_){reply({"setup_unavailable",putgd::strings::resident::local_server::resident_has_no_setup_service(),{}},{});return;}
-  setup_->start(method.mid(6),p["profileId"].toString(),p["expectedRevision"].toString(),p["input"].toObject(),std::move(reply));return;
+  auto input=p["input"].toObject();if(p.contains("passive"))input["passive"]=p["passive"];
+  setup_->start(method.mid(6),p["profileId"].toString(),p["expectedRevision"].toString(),input,std::move(reply));return;
  }
  if(method=="setup.storeCredentials"||method=="setup.unlockCredentials"||method=="setup.testDestination") {
   const bool store=method=="setup.storeCredentials";
