@@ -11943,7 +11943,7 @@ void ScrollTracker::drawStaticColumns(const std::vector<uint8_t>& anchored, cons
 // A live chat can advance between wheel turns. Its letters then look static
 // in some columns and like the page in others (#3759). Keep the pane whole
 // only when the same messages demonstrably moved less than the article.
-void ScrollTracker::finishLiveChat(const FrameView& screen) {
+void ScrollTracker::finishLiveChat(const FrameView& screen, std::vector<uint8_t>& staticCols) {
   const int W = width_, H = height_, P = opts_.cellPx;
   const auto& first = topCopy_;
   if (!screen.data || screen.width != W || screen.height != H || H < 128 || staticOff_ ||
@@ -11966,7 +11966,12 @@ void ScrollTracker::finishLiveChat(const FrameView& screen) {
       if (first.tag[i] != first.serial || excl_[i]) return;
     }
   const auto same = [&](int y, int oldY) {
-    return std::memcmp(screen.row(y) + x * 4, row(oldY) + x * 4, size_t(width) * 4) == 0;
+    const auto* now = screen.row(y);
+    const auto* was = row(oldY);
+    if (!std::memcmp(now + x * 4, was + x * 4, size_t(width) * 4)) return true;
+    for (int j = x; j < W; ++j)
+      if (px(now + j * 4) != px(was + j * 4)) return false;
+    return true;
   };
   int start = H, changedRows = 0, blank = 0, foot = 0, messages = 0;
   const int firstCell = (x + P - 1) / P;
@@ -11974,8 +11979,8 @@ void ScrollTracker::finishLiveChat(const FrameView& screen) {
   for (int y = 0; y < H; ++y) {
     int ink = 0;
     for (int j = x; j < W; ++j) ink += px(row(y) + j * 4) != ground;
-    if (y >= H - H / 12 && ink > width / 2) ++foot;
     if (same(y, y)) {
+      if (ink > width / 2) ++foot;
       if (!ink && y >= H / 8 && y < H - H / 8 && px(row(y) + (x - 1) * 4) != ground) {
         // Text scrolling at another speed crosses the gaps between lines.
         const auto* ever = &everChanged_[size_t(y) * cells_];
@@ -11985,7 +11990,9 @@ void ScrollTracker::finishLiveChat(const FrameView& screen) {
       }
       continue;
     }
-    if (y < H / 20 || y >= H - H / 12) return;
+    // A taller window adds messages without enlarging the heading or input.
+    if (y < std::min(H / 20, 24) || y >= H - std::min(H / 12, 32)) return;
+    foot = 0;  // Only count the unchanged field below the last changed row.
     start = std::min(start, y);
     ++changedRows;
     messages += separated;
@@ -11993,7 +12000,7 @@ void ScrollTracker::finishLiveChat(const FrameView& screen) {
   }
   // Text separated by blank rows, above an unchanged input field. Leave
   // still lists, cursors and solid moving pictures to their existing rules.
-  if (foot < H / 48 || messages < 4 || changedRows < H / 8 || blank < H / 8) return;
+  if (foot < std::min(H / 48, 12) || messages < 4 || changedRows < H / 8 || blank < H / 8) return;
   // A scrolling list can have its own fixed heading and footer too.
   // Leave it alone when the article's step brought its text along.
   int moved = 0;
@@ -12020,6 +12027,8 @@ void ScrollTracker::finishLiveChat(const FrameView& screen) {
     std::vector<uint32_t> fill(size_t(width), ground | 0xff000000u);
     for (long long p = top_ + H; p < bottom_; ++p)
       canvas_.writeSpan(p, x, W, reinterpret_cast<const uint8_t*>(fill.data()));
+    // Keep the article's share of a boundary cell in the warning checks.
+    std::fill(staticCols.begin() + firstCell, staticCols.end(), 1);
     return;
   }
   if (!followedPage && !totals_.mismatched) ++totals_.mismatched;
@@ -13095,6 +13104,7 @@ TrackTotals ScrollTracker::finish(const FrameView* screen) {
       }
     }
   }
+  if (screen) finishLiveChat(*screen, staticCols);
   // A good match on the article says nothing about a live panel beside it
   // (#3844). Ignore isolated changes, narrow marks such as scrollbars, and
   // panes restored entirely from a single snapshot. Even one column left
@@ -13116,7 +13126,6 @@ TrackTotals ScrollTracker::finish(const FrameView* screen) {
     }
   }
   if (totals_.mismatched == 0 && wrongColourFill(unwritten, staticCols)) ++totals_.mismatched;
-  if (screen) finishLiveChat(*screen);
   return totals_;
 }
 

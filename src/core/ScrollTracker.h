@@ -660,7 +660,7 @@ class ScrollTracker {
   // and is told from a pane only by looking like itself a step away
   // (drawStaticColumns).
   void noteStatic(const FrameView& frame, int d, const FrameView* raw = nullptr);
-  void finishLiveChat(const FrameView& screen);
+  void finishLiveChat(const FrameView& screen, std::vector<uint8_t>& staticCols);
   uint32_t printAt(const uint8_t* row, int c) const;
   // anchored: per block of a pinned part, 1 where its rules draw it at the image's top, 2 at its end.
   // fromFrames: per row of the image and cell (words per row), the cells a
