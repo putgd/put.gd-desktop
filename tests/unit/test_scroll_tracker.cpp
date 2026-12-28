@@ -7379,6 +7379,10 @@ void testEditorLineNumbers(const EditorWindow& e, const char* how, const std::ve
     }
     const TrackResult r = tracker.addFrame(window.view(), {}, at += 100);
     followed &= r.status == TrackStatus::Placed && r.position == offset;
+    if (roundStrip) {
+      const TrackResult duplicate = tracker.addFrame(window.view(), {}, at += 30);
+      followed &= duplicate.status == TrackStatus::NoMovement && duplicate.position == offset;
+    }
   }
   tracker.finish();
   const std::string name = std::string("a text editor's window at ") + e.name + ", " + how + ": ";
@@ -7406,6 +7410,9 @@ void testEditorLineNumbers(const EditorWindow& e, const char* how, const std::ve
   const auto from = [](int x) { return [x](int) { return x; }; };
   const auto number = [&](int n) { return e.numbersRight - int(std::to_string(n).size()) * e.letter; };
   if (roundStrip) {
+    for (int x = e.stripLeft; x < e.stripRight; ++x)
+      check((name + "bottom border").c_str(),
+            std::memcmp(&image[at4(x, offsets.back() + e.pageBottom)], &window.px[at4(x, e.pageBottom)], 3) == 0);
     // Either raster position is valid, but all the digits must be present.
     for (int n = 0; ; ++n) {
       const int y = int(std::lround(n * e.lineHeight)) + e.letterRow;

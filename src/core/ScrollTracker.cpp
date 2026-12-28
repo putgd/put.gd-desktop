@@ -6082,6 +6082,26 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
         for (int r = 0; r < blockRowCount_; ++r) {
           const size_t i = size_t(r) * C + c;
           if (beyond[size_t(r)] || ghost_[i] || excl_[i]) continue;
+          if (weakHold_[i]) continue;
+          // Check both ends of the step before overriding stationary votes.
+          bool movedHere = false, hidden = false, changedHere = false;
+          for (int y = r * R; y < std::min(H, (r + 1) * R); ++y) {
+            changedHere |= cur.cellRow(y)[c] != ref.cellRow(y)[c];
+            for (int sign : {-1, 1}) {
+              const int z = y + sign * d;
+              if (z < 1 || z >= H - 1 || !onPage(z)) continue;
+              const size_t other = size_t(z / R) * C + c;
+              if (excl_[other] || exclRef_[other] || ghost_[other]) continue;
+              const auto& a = sign > 0 ? cur : ref;
+              const auto& b = sign > 0 ? ref : cur;
+              if (!a.cellTexRow(y)[c] && !b.cellTexRow(z)[c]) continue;
+              const auto v = a.cellRow(y)[c];
+              const bool fit = v == b.cellRow(z)[c] || v == b.cellRow(z - 1)[c] || v == b.cellRow(z + 1)[c];
+              hidden |= !fit;
+              movedHere |= fit && a.cellTexRow(y)[c];
+            }
+          }
+          if (!movedHere && (!changedHere || pinned_[i] || wandering_[i] || stay[i] || hidden)) continue;
           blocked_[i] = weak[i] = 0;
         }
       }
@@ -8518,14 +8538,33 @@ FrameView ScrollTracker::alignStrip(FrameView frame, Signature& cur, const Signa
       // A higher digit may first appear below the overlap (99 to 100).
       // Include a matching prefix up to three cells wide.
       int left = c;
-      while (left > 0 && c - left < 3 && visible(left - 1) && fit(left - 1) >= 0) --left;
+      while (left > 0 && c - left < 3 && visible(left - 1) && fit(left - 1) >= 0) {
+        bool fixed = false, changedPrefix = false;
+        for (int y = lo; y <= hi; ++y) {
+          const size_t i = size_t(y / opts_.blockRows) * cells_ + left - 1;
+          changedPrefix |= cur.cellRow(y)[left - 1] != ref.cellRow(y)[left - 1];
+          if (pinned_[i] && cur.cellTexRow(y)[left - 1] && cur.cellRow(y)[left - 1] == ref.cellRow(y)[left - 1]) {
+            fixed = true;
+            break;
+          }
+        }
+        if (fixed || !changedPrefix) break;
+        --left;
+      }
       if (pixels.empty()) {
         pixels.resize(bytes * H);
         for (int y = 0; y < H; ++y) std::memcpy(&pixels[size_t(y) * bytes], frame.row(y), bytes);
       }
       const size_t x = size_t(left * P) * 4, span = size_t(std::min(width_, (c + 1) * P)) * 4 - x;
-      for (int y = lo - 1; y <= hi + 1; ++y)
-        std::memcpy(&pixels[size_t(y) * bytes + x], frame.row(std::clamp(y + shift, 0, H - 1)) + x, span);
+      for (int y = lo; y <= hi; ++y) {
+        int from = y + shift;
+        if (from < lo || from > hi) {
+          from = y;
+          while (from >= lo && from <= hi && cur.cellTexRow(from)[c]) from -= shift;
+          if (from < lo || from > hi) continue;
+        }
+        std::memcpy(&pixels[size_t(y) * bytes + x], frame.row(from) + x, span);
+      }
       break;
     }
   }
@@ -8699,6 +8738,10 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
   }
   frame = onSameRows(given);
   Signature& cur = *work_;
+  std::vector<uint8_t> aligned;
+  // A duplicate of the raw frame must not replace the aligned reference.
+  if (hasFrame_ && stripAligned_ && given_ == lastGiven_ && cur.cell != last_->cell)
+    cur = *last_;
   noteSteady(cur);
   r.texturedRows = texturedRowCount(cur);
   ++framesSincePlaced_;
@@ -10350,9 +10393,10 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
   totals_.mismatched += wrong;
   if (!r.onHint && !redrawPick && !hintSays(d) && !(framesSincePlaced_ == 1 && std::abs(d - expected) <= uncertainty))
     totals_.orderUnsure += orderUnsure(cur, ref, recovered ? pairCands : cands, cands[size_t(pick)]);
-  std::vector<uint8_t> aligned;
-  if (!viewMoved_ && !r.onHint && std::abs(d) >= 16) frame = alignStrip(frame, cur, ref, d, aligned);
   followPinned(cur, ref, d);
+  if (!viewMoved_ && !r.onHint && std::abs(d) >= 16) frame = alignStrip(frame, cur, ref, d, aligned);
+  stripAligned_ = !aligned.empty();
+  if (shift_ && stripAligned_) straight_.swap(aligned);
   learn(cur, ref, d);
   returningTopRows_ = viewMoved_ ? 0 : returningTopBarRows(cur, pos);
   const bool exact = body.step && body.step == d && !viewMoved_ && !r.onHint;
@@ -11536,6 +11580,12 @@ void ScrollTracker::drawStaticColumns(const std::vector<uint8_t>& anchored, cons
       const long long y = from == &top ? yt : yb;
       if (!from || y < 0 || y >= H) {
         canvas_.writeSpan(p, x0, x1, bgRow.data());
+        // A pane may end partway through a cell shared with the page.
+        // Its plain fill must not erase the fixed border under the numbers.
+        if (x1 % P && yb >= 0 && yb < H && yb > lastChange_ && fixedEdgeRow(int(yb)) && !hid(bot, x1 - 1, int(yb))) {
+          const int start = std::max(x0, x1 - x1 % P);
+          canvas_.writeSpan(p, start, x1, &bot.px[(size_t(yb) * W + start) * 4]);
+        }
         continue;
       }
       std::memcpy(buf.data(), &from->px[(size_t(y) * W + size_t(x0)) * 4], size_t(n) * 4);

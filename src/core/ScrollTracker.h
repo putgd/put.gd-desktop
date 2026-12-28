@@ -599,6 +599,7 @@ class ScrollTracker {
   std::vector<uint8_t> goneRow_;  // the pixels of row shift_->gone
   // The cells of last_ as it came.
   std::vector<uint16_t> lastGiven_;
+  bool stripAligned_ = false;
   // The last frame placed, as it was taken, and where: kept once lines moved
   // unevenly, for the row that such a frame loses at its edge.
   std::vector<uint8_t> taken_;
