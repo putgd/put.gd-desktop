@@ -6024,6 +6024,21 @@ Result findRead(const QList<RecognizedWord>& candidates,const QStringList& chose
     if(!taken.contains(w)&&(same(found.captured(3))||(slash&&editDistance(literalView(found.captured(3)),login)<=1)))claim("name",{w},taken,result.matches,QStringLiteral("name.home"),&spannedKey);
    }
   }
+  // #3841: in a home path, recognition can put a look-alike before an otherwise intact three-character login.
+  if(name&&!cancelled()&&points(sources.login)==3){
+   const auto login=literalView(sources.login);
+   if(!login.isEmpty()&&confusion(login.front())=='l'){
+    static const QRegularExpression home(QStringLiteral("/(?:home|Users)/[l1I|]([^/]+)(?=/|$)"));
+    for(int w=0;w<ordered.size();++w){
+     if(taken.contains(w))continue;
+     for(auto it=home.globalMatch(plain.at(w));it.hasNext();){
+      if(literalView(it.next().captured(1))!=login)continue;
+      claim("name",{w},taken,result.matches,QStringLiteral("name.home"),&spannedKey);
+      break;
+     }
+    }
+   }
+  }
   if(list&&!cancelled()){
    // A list entry matches only whole, with the variations above.
    const auto joined=join(literal,ordered,false,QStringLiteral("list"),full);

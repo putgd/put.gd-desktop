@@ -1981,6 +1981,17 @@ private slots:
   QTest::newRow("name: the second piece of a home folder is covered already")<<"ls /home/alexa nder/smith | PATH=/home/alexamder:/home/ale xander/x"<<name<<account("alexander","Alex Smith")
    <<QStringList{"name: /home/alexa","name: nder/smith","name: PATH=/home/alexamder:/home/ale","name: xander/x"};
   QTest::newRow("name: near the login, but no home folder of it")<<"lvates wrote | /home/shared/lvates | /home/yeats/x | /srv/lvates | /homeMlvates | /home/ly atcs/x"<<name<<account("lyates",{})<<QStringList{};
+  // #3841: the same three characters follow one added look-alike in the home directory segment.
+  QTest::newRow("name: a leading look-alike on a three-letter home login")
+   <<"/home/lLee/notes /home/1lee/notes /Users/Ilee/notes /Users/|lee/notes /home/llee"
+   <<name<<account("lee",{})<<QStringList{"name: /home/lLee/notes","name: /home/1lee/notes","name: /Users/Ilee/notes","name: /Users/|lee/notes","name: /home/llee"};
+  QTest::newRow("name: a leading digit on a three-letter home login")
+   <<"/home/1liz/notes"<<name<<account("liz",{})<<QStringList{"name: /home/1liz/notes"};
+  QTest::newRow("name: a different short directory stays visible")
+   <<"/home/lea/notes /home/lib/notes /home/log/notes /home/llea/notes /home/xlee/notes /home/lllee/notes /home/lleeland/notes /home/llee.old/notes /home/llee+build/notes /srv/llee/notes /home/shared/llee/notes /homelLee/notes llee"
+   <<name<<account("lee",{})<<QStringList{};
+  QTest::newRow("name: the added stroke must resemble the login's first letter")
+   <<"/home/lsam/notes /Users/1sam/notes"<<name<<account("sam",{})<<QStringList{};
   QTest::newRow("name: a login and a real name the same")<<"patrick wrote"<<name<<account("patrick","patrick")<<QStringList{"name: patrick"};
   QTest::newRow("name: a part of two letters is skipped")<<"Al went home with Smith and Al Smith"<<name<<account("asmith","Al Smith")<<QStringList{"name: Smith","name: Al Smith"};
   QTest::newRow("name: no account")<<"Patrick Hudson"<<name<<account({},{})<<QStringList{};
