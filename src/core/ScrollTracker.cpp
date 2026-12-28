@@ -9562,11 +9562,15 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
     // and every later row was off by it (#3036).
     // Ahead of the timing the rows were lost the same way: with 100 ms or more
     // between two frames the wheel step was called over while the page still
-    // moved (#3071). Accepted only if the page moved in the very last frame,
-    // and by no more than one wheel step of auto-scroll.
+    // moved (#3071). Allow one more step after a frame that moved.
+    // At the end of the page a single measured notch can also land early
+    // and short (#3121). The final 160 px of a 208 px turn arrived with a
+    // hint of 12 ± 8. Only a boxed winner gets this allowance, never a tie.
     const bool movesOn = velocity_ > 0 && framesSincePlaced_ == 1 && expected >= 0;
+    const bool shortNotch = hint.driven && hint.sentNotches == 1 && expected >= 0 && d > expected &&
+                            d < hint.notchPixels && hint.notchPixels <= kWheelStepShare * height_;
     const bool offTiming =
-        includeMargins && (d < expected || (movesOn && d - expected <= kWheelStepShare * height_));
+        includeMargins && (d < expected || shortNotch || (movesOn && d - expected <= kWheelStepShare * height_));
     if (d <= 0 || !(fitsStep(d) || offTiming)) return false;
     for (const Candidate& other : cands) {
       if (other.d == d) continue;
@@ -9651,14 +9655,30 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
       first = std::min(first, column);
       last = std::max(last, column);
     }
-    return 4 * (last - first) >= 3 * bands;
+    if (4 * (last - first) >= 3 * bands) return true;
+    // A striped list can change only in its number columns after a whole
+    // number of stripes (#3121). Count the unchanged part towards the width
+    // only when the same background changes run across the entire page.
+    // Plain gutters and independently striped side panes cannot supply them.
+    if (2 * (last - first) <= bands || !fitsStep(c.d)) return false;
+    int boundaries = 0;
+    for (int y = 1; y < height_ - c.d; ++y) {
+      const auto* before = cur.sampleRow(y - 1);
+      const auto* after = cur.sampleRow(y);
+      if (*before == *after) continue;
+      if (std::all_of(before, before + cells_, [&](auto v) { return v == *before; }) &&
+          std::all_of(after, after + cells_, [&](auto v) { return v == *after; }) &&
+          cur.sameRow(y - 1, ref, y - 1 + c.d) && cur.sameRow(y, ref, y + c.d) && ++boundaries >= 3)
+        return true;
+    }
+    return false;
   };
   // Among rows that look alike the search may not list the exact step, only one
   // a row beside it, or a wrong one wins on the few tiles that moved with it.
   // Either way the frame was taken as still although the page moved just as far
   // as the wheel asked (#3063). The frame's first rows find the exact step in
   // the reference. It needs the proof of a boxed match: side margins included,
-  // and three quarters of the width. Only where most of the frame looks still:
+  // and evidence across the page. Only where most of the frame looks still:
   // elsewhere a weak pick is refused, not taken for a page at rest.
   if (hinted && !wholeMove && share >= opts_.stillFallback && share < kWholeCells &&
       (pick < 0 || wholeCells(cur, ref, cands[size_t(pick)].d) < kWholeShare)) {
@@ -9811,9 +9831,8 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
   if (pick >= 0 && !wholeMove && share >= opts_.stillFallback && boxed(cands[size_t(pick)]) && !wholeAgrees(cands[size_t(pick)].d) &&
       cands[size_t(pick)].coverage < (share >= opts_.stillMostly ? opts_.stillCoverageMostly : opts_.stillCoverage)) {
     // A repeating page can look boxed even when the changing columns
-    // span the frame (#2649). Require motion across three quarters of
-    // the voting bands: a narrower pane between blank or repeating
-    // margins can also match exactly. A fixed margin detail vetoes it.
+    // span the frame (#2649). Check the width here too. A narrower pane
+    // between blank or repeating margins can also match exactly.
     const Candidate& c = cands[size_t(pick)];
     if (!hinted || c.d <= 0 || 2 * c.d > height_ || c.cells != 1.0 || c.bands != 1.0 ||
         !spansPage(c) || !resolvesWeakMatches(c.d, true))
