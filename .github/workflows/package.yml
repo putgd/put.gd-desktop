@@ -481,7 +481,7 @@ jobs:
         with:
           persist-credentials: ${{ inputs.package_target == '' }}
           # Every commit, which the version counts, but only this one's files.
-          # The files come after the fetch, in git checkout, which gives up on a silent connection but has no second try.
+          # The files come after the fetch, in git checkout.
           fetch-depth: 0
           filter: tree:0
           ref: ${{ inputs.release_tag || github.sha }}

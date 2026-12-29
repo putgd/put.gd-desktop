@@ -304,12 +304,12 @@ exit "$STATUS"
             temp = Path(temp)
             tools = temp / 'tools'
             tools.mkdir()
-            # The first download hangs with a child of its own; the next is slow, but works.
+            # The first download hangs with a child of its own; the next is slow, but works. A third is quick.
             # The limits run 45 times faster here.
             scripts = {
                 'git': ['case " $* " in *" fetch "*|*" checkout "*) ;; *) echo "git $*"; exit ;; esac',
                         f'if [ ! -e {temp}/tried ]; then : > {temp}/tried; sleep 600; fi',
-                        'sleep 3', 'echo "git $*"'],
+                        f'[ -e {temp}/quick ] || sleep 3', 'echo "git $*"'],
                 'timeout': ['limit=$1; shift', 'echo "limit $limit"',
                             f'exec {shutil.which("timeout")} "$((limit / 45))" "$@"']}
             for name, lines in scripts.items():
@@ -336,6 +336,10 @@ exit "$STATUS"
                     (temp / 'tried').unlink()
                     # The second try is slower than the limit too, and not cut off.
                     self.assertEqual(run(*command.split(), **step), (0, 'limit 45\n' + works))
+                    # One that works the first time isn't done twice.
+                    (temp / 'quick').touch()
+                    self.assertEqual(run(*command.split(), **step), (0, 'limit 45\n' + works))
+                    (temp / 'quick').unlink()
 
     def test_a_push_to_nightly_never_cancels_the_one_before_it(self):
         # Seven merges in a row cancelled each other's runs, so none saved a compiler cache.
