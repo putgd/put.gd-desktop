@@ -393,15 +393,19 @@ jobs:
 
   sanitizers:
     # Its steps are .github/actions/sanitizers, which nightly.yml also runs on every test.
-    name: sanitizers (clang ASan/UBSan)
+    name: sanitizers (clang ASan/UBSan, ${{ matrix.part }})
     needs: [changes, images]
     if: needs.changes.outputs.sanitizers == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(inputs.full_sanitizers && '["all"]' || '["core","scroll-1","scroll-2","scroll-3","scroll-4","scroll-5"]') }}
     permissions:
       contents: read
       packages: read  # the CI image
       issues: write  # the flaky-test tracker (tools/ci/flake_ledger.py)
     runs-on: ubuntu-24.04
-    # Normally 5-10 minutes, more when the instrumented QtCore is rebuilt (#467).
+    # Leave time for a cold build, including instrumented QtCore (#467).
     timeout-minutes: 90
     container:
       image: ${{ fromJSON(needs.images.outputs.images).sanitizers }}
@@ -422,8 +426,9 @@ jobs:
           # The core contracts; a manual run with full_sanitizers runs every test
           # and files its failures, as nightly.yml's daily run does (#2065).
           scope: ${{ inputs.full_sanitizers && 'all' || 'contracts' }}
+          part: ${{ matrix.part }}
           track-failures: ${{ inputs.full_sanitizers && 'true' || 'false' }}
-          job: sanitizers (clang ASan/UBSan)
+          job: sanitizers (clang ASan/UBSan, ${{ matrix.part }})
           head-sha: ${{ github.event.pull_request.head.sha || github.sha }}
           token: ${{ github.token }}
 
