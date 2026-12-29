@@ -2,6 +2,7 @@
 #include "storage/s3/S3WorkerProtocol.h"
 #include "ipc/UiControl.h"
 #include "core/BuildInfo.h"
+#include "core/Settings.h"
 #include <QUuid>
 #include "fixtures/S3Fixture.h"
 #include "storage/s3/S3ProcessDriver.h"

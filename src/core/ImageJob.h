@@ -1,9 +1,10 @@
 #pragma once
 #include "CaptureStyle.h"
 #include "Error.h"
-#include "Settings.h"
+#include "ResourceLimits.h"
 #include <QByteArray>
 #include <QImage>
+#include <QJsonObject>
 #include <QList>
 #include <QString>
 #include <atomic>

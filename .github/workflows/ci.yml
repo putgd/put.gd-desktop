@@ -65,6 +65,27 @@ jobs:
       pipewire: ${{ steps.select.outputs.pipewire }}
       defer: ${{ steps.select.outputs.defer }}
     steps:
+      - &quick-fetch
+        name: Limit a checkout's first downloads to 45 seconds
+        # Now and then a connection hangs for minutes while it is set up, and a new one works at once.
+        # So a checkout's downloads get 45 seconds, then a second try with only the step's own limit,
+        # for a day when GitHub is slow. git fetch brings the commits, and git checkout the files where
+        # the fetch left them out; the action never repeats that one. Only the checkout step sets
+        # GIT_HTTP_LOW_SPEED_TIME; every other git command passes through unchanged.
+        run: |
+          dir="$RUNNER_TEMP/quick-fetch" git=$(command -v git)
+          mkdir "$dir"
+          cat > "$dir/git" <<EOF
+          #!/bin/sh
+          case "\$GIT_HTTP_LOW_SPEED_TIME: \$* " in
+            30:*' fetch '*|30:*' checkout '*)
+              timeout 45 $git "\$@" && exit
+              echo "Trying again, without the 45 second limit" >&2 ;;
+          esac
+          exec $git "\$@"
+          EOF
+          chmod +x "$dir/git"
+          echo "$dir" >> "$GITHUB_PATH"
       # git waits forever on a silent connection. Give up after 30 seconds, and the action tries again.
       # A connection that never completes takes git five minutes to give up, so 12 leaves time for two more tries.
       # Only here: other git downloads in this file may have no second try.
@@ -107,6 +128,7 @@ jobs:
     # Every step runs after an earlier failure, but never after a cancellation: with always(),
     # GitHub waited five minutes for this job, and the push that cancelled it waited too.
     steps:
+      - *quick-fetch
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
@@ -119,7 +141,19 @@ jobs:
       - name: Install QEMU disk utilities and dwz for the contracts
         env:
           PUTGD_PKG_LABEL: contracts
-        run: sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_LABEL bash tools/ci/install-packages.sh --no-install-recommends qemu-utils dwz nodejs psmisc ffmpeg fontconfig fonts-noto-core python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr
+          PUTGD_PKG_TIMEOUT: '120'
+          PUTGD_PKG_ATTEMPTS: '3'
+          PUTGD_PKG_BACKOFF: '5'
+          PUTGD_APT_LAST_RESORT_MIRRORS: tools/ci/apt-last-resort-mirrors.txt
+          PUTGD_PKG_LAST_RESORT_TIMEOUT: '600'
+        run: |
+          # The runner names one Ubuntu mirror, and a slow one held this step for 23 minutes. Start on the
+          # fastest of four, and go to the next after 2 minutes, when the download normally takes seconds.
+          # The packages a slow mirror did deliver are kept for the next try.
+          sudo python3 tools/ci/hosted_apt_mirrors.py
+          sudo bash tools/ci/ubuntu-mirrors.sh
+          sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_LABEL,PUTGD_PKG_TIMEOUT,PUTGD_PKG_ATTEMPTS,PUTGD_PKG_BACKOFF,PUTGD_APT_LAST_RESORT_MIRRORS,PUTGD_PKG_LAST_RESORT_TIMEOUT \
+            bash tools/ci/install-packages.sh --no-install-recommends qemu-utils dwz nodejs psmisc ffmpeg fontconfig fonts-noto-core python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr
       - name: Release, packaging and CI tool contracts
         if: ${{ !cancelled() }}
         run: python3 tools/ci/contracts.py release
@@ -194,6 +228,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - *quick-fetch
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
@@ -204,7 +239,17 @@ jobs:
       - name: Install the packages of the contracts job, so no suite skips for a missing tool
         env:
           PUTGD_PKG_LABEL: contracts
-        run: sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_LABEL bash tools/ci/install-packages.sh --no-install-recommends qemu-utils dwz nodejs psmisc ffmpeg fontconfig fonts-noto-core python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr
+          PUTGD_PKG_TIMEOUT: '120'
+          PUTGD_PKG_ATTEMPTS: '3'
+          PUTGD_PKG_BACKOFF: '5'
+          PUTGD_APT_LAST_RESORT_MIRRORS: tools/ci/apt-last-resort-mirrors.txt
+          PUTGD_PKG_LAST_RESORT_TIMEOUT: '600'
+        run: |
+          # The fastest of four mirrors, and the next one after 2 minutes, as in the contracts job.
+          sudo python3 tools/ci/hosted_apt_mirrors.py
+          sudo bash tools/ci/ubuntu-mirrors.sh
+          sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_LABEL,PUTGD_PKG_TIMEOUT,PUTGD_PKG_ATTEMPTS,PUTGD_PKG_BACKOFF,PUTGD_APT_LAST_RESORT_MIRRORS,PUTGD_PKG_LAST_RESORT_TIMEOUT \
+            bash tools/ci/install-packages.sh --no-install-recommends qemu-utils dwz nodejs psmisc ffmpeg fontconfig fonts-noto-core python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr
       - name: Check out the map's pinned test harness
         id: harness
         run: python3 tools/maintenance/harness.py "$RUNNER_TEMP/test-harness"
@@ -274,6 +319,7 @@ jobs:
         distribution: ['24.04', '26.04']
         part: [build, 1, 2, 3, 4]
     steps:
+      - *quick-fetch
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
@@ -499,6 +545,7 @@ jobs:
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
     steps:
+      - *quick-fetch
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
@@ -693,6 +740,7 @@ jobs:
       contents: read
       packages: read  # the CI image
     steps:
+      - *quick-fetch
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
@@ -758,10 +806,12 @@ jobs:
           sys.exit(1 if failed else 0)
           PY
       # The cache report only informs: neither of its steps can fail the required check.
+      # A cancelled run skips both, so the push that waits for it starts sooner. This job
+      # only starts after the cancellation, so the jobs before it have to tell.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 12
+        timeout-minutes: 1  # `CI` waits for this report, and passes without it
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
-        if: always()
+        if: ${{ !cancelled() && !contains(needs.*.result, 'cancelled') }}
         continue-on-error: true
         with:
           ref: ${{ inputs.release_tag || github.sha }}
@@ -770,7 +820,7 @@ jobs:
           sparse-checkout-cone-mode: false
       - name: Report caches that did not save or restore
         # actions/cache only warns when a save fails, and the job passes (#2161).
-        if: always()
+        if: ${{ !cancelled() && !contains(needs.*.result, 'cancelled') }}
         continue-on-error: true
         timeout-minutes: 5
         env:
@@ -787,6 +837,7 @@ jobs:
     permissions:
       contents: read
     steps:
+      - *quick-fetch
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}

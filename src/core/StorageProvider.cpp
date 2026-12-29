@@ -35,6 +35,22 @@ bool shareResultMatchesReceipt(const ShareResult& result,const StorageReceipt& o
   &&result.receipt.publicationId==original.publicationId&&QStringList{"shared","revoked","private","changed","unknown","failed"}.contains(result.status);
 }
 
+QString ProviderCapabilities::noEncryptedLinks() { return strings::core::storage_provider::destination_type_doesnt_support_encrypted(); }
+QString ProviderCapabilities::noPages() { return strings::core::storage_provider::destination_type_cant_show_put(); }
+
+Error StorageProvider::downloadPreviewSource(const StorageReceipt&,const Artifact&,std::shared_ptr<std::atomic_bool>) {
+ return {"unsupported_capability",strings::core::storage_provider::preview_download_unavailable(),{}};
+}
+void StorageProvider::unlockLinkCredentials(const StorageReceipt&,std::function<void(Error)> reply) {
+ reply({"link_refresh_unsupported",strings::core::storage_provider::no_saved_link_credentials_are(),{}});
+}
+void StorageProvider::refreshLink(const StorageReceipt& receipt,std::function<void(StatResult)> reply) {
+ reply({"unknown",receipt,{"link_refresh_unsupported",strings::core::storage_provider::provider_cannot_refresh_an_expiring(),{}}});
+}
+void StorageProvider::share(const ShareRequest& request,DurableCheckpoint,std::function<void(ShareResult)> reply) {
+ reply({"unsupported",request.receipt,{}, {"sharing_unsupported",strings::core::storage_provider::provider_cannot_create_revoke_share(),{}}});
+}
+
 QJsonObject ProviderCapabilities::toJson() const {
  QJsonObject value{{"conditionalCreate",conditionalCreate},{"conditionalReplace",conditionalReplace},{"conditionalDelete",conditionalDelete},{"versionAddressing",versionAddressing},{"stat",stat},{"previewDownload",previewDownload},{"delete",remove},{"urls",urls},{"maximumNameBytes",maximumNameBytes},{"maximumObjectBytes",maximumObjectBytes>0?QJsonValue(double(maximumObjectBytes)):QJsonValue(QJsonValue::Null)},{"deletionEffect",deletionEffect},{"sharing",sharing},{"privateUploads",privateUploads},{"serverNamesObjects",serverNamesObjects},{"referenceDelete",referenceDelete}};
  if(!removeUnavailable.isEmpty())value["removeUnavailable"]=removeUnavailable;

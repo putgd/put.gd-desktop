@@ -64,6 +64,27 @@ jobs:
       matrix:
         name: ${{ fromJSON(inputs.package_target != '' && inputs.package_target != 'all' && format('["{0}"]', inputs.package_target) || '["ubuntu24.04","ubuntu26.04","debian13","fedora44","fedora45"]') }}
     steps:
+      - &quick-fetch
+        name: Limit a checkout's first downloads to 45 seconds
+        # Now and then a connection hangs for minutes while it is set up, and a new one works at once.
+        # So a checkout's downloads get 45 seconds, then a second try with only the step's own limit,
+        # for a day when GitHub is slow. git fetch brings the commits, and git checkout the files where
+        # the fetch left them out; the action never repeats that one. Only the checkout step sets
+        # GIT_HTTP_LOW_SPEED_TIME; every other git command passes through unchanged.
+        run: |
+          dir="$RUNNER_TEMP/quick-fetch" git=$(command -v git)
+          mkdir "$dir"
+          cat > "$dir/git" <<EOF
+          #!/bin/sh
+          case "\$GIT_HTTP_LOW_SPEED_TIME: \$* " in
+            30:*' fetch '*|30:*' checkout '*)
+              timeout 45 $git "\$@" && exit
+              echo "Trying again, without the 45 second limit" >&2 ;;
+          esac
+          exec $git "\$@"
+          EOF
+          chmod +x "$dir/git"
+          echo "$dir" >> "$GITHUB_PATH"
       # git waits forever on a silent connection. Give up after 30 seconds, and the action tries again.
       # A connection that never completes takes git five minutes to give up, so 12 leaves time for two more tries.
       # Only here: other git downloads in this file may have no second try.
@@ -101,7 +122,7 @@ jobs:
           # npm's own per-request retries for registry errors (#368); #332's exit 152 is a CPU-time kill, not this.
           npm_config_fetch_retries: '5'
         run: |
-          python3 tools/ci/side_by_side.py 'python3 tools/proton/provision_runtime.py' 'bash tools/ci/sdk-source.sh'
+          python3 tools/ci/side_by_side.py 'python3 tools/proton/provision_runtime.py' 'bash tools/ci/download-sdk-source.sh'
       - name: Verify restored prefix
         if: steps.sdk-cache.outputs.cache-hit == 'true'
         run: python3 tools/ci/sdk_cache.py verify --key '${{ steps.sdk-key.outputs.key }}'
@@ -239,6 +260,7 @@ jobs:
         password: ${{ github.token }}
     timeout-minutes: 90
     steps:
+      - *quick-fetch
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
@@ -273,7 +295,7 @@ jobs:
         env:
           npm_config_fetch_retries: '5'
         run: |
-          python3 tools/ci/side_by_side.py 'python3 tools/proton/provision_runtime.py' 'bash tools/ci/sdk-source.sh'
+          python3 tools/ci/side_by_side.py 'python3 tools/proton/provision_runtime.py' 'bash tools/ci/download-sdk-source.sh'
       - name: Verify restored prefix
         if: steps.sdk-cache.outputs.cache-hit == 'true'
         run: python3 tools/ci/sdk_cache.py verify --key '${{ steps.sdk-key.outputs.key }}'
@@ -334,6 +356,7 @@ jobs:
         password: ${{ github.token }}
     timeout-minutes: 90
     steps:
+      - *quick-fetch
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
@@ -423,6 +446,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - run: pacman -Syu --noconfirm --needed git ca-certificates python
+      - *quick-fetch
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
@@ -450,13 +474,14 @@ jobs:
         password: ${{ github.token }}
     timeout-minutes: 180
     steps:
+      - *quick-fetch
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: ${{ inputs.package_target == '' }}
           # Every commit, which the version counts, but only this one's files.
-          # The files come after the fetch, in git checkout, which gives up on a silent connection but has no second try.
+          # The files come after the fetch, in git checkout.
           fetch-depth: 0
           filter: tree:0
           ref: ${{ inputs.release_tag || github.sha }}
@@ -493,7 +518,7 @@ jobs:
           # npm's own per-request retries for registry errors (#368); #332's exit 152 is a CPU-time kill, not this.
           npm_config_fetch_retries: '5'
         run: |
-          python3 tools/ci/side_by_side.py 'python3 tools/proton/provision_runtime.py' 'bash tools/ci/sdk-source.sh'
+          python3 tools/ci/side_by_side.py 'python3 tools/proton/provision_runtime.py' 'bash tools/ci/download-sdk-source.sh'
       - name: Standard upstream dependency builds
         if: steps.sdk-cache.outputs.cache-hit != 'true'
         run: |
@@ -578,6 +603,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
+      - *quick-fetch
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
@@ -647,6 +673,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - *quick-fetch
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
@@ -680,6 +707,7 @@ jobs:
     # Normally 3 minutes, most of it importing the Grype database.
     timeout-minutes: 30
     steps:
+      - *quick-fetch
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
@@ -696,7 +724,14 @@ jobs:
           pattern: 'release-{native-*,appimage}'
           path: build/downloaded
       - name: RPM extraction tools
-        run: sudo --preserve-env=GITHUB_STEP_SUMMARY bash tools/ci/install-packages.sh --no-install-recommends rpm2cpio cpio
+        # The runner has both. Installing them again only waits for an Ubuntu mirror.
+        run: |
+          if ! command -v rpm2cpio || ! command -v cpio; then
+            sudo --preserve-env=GITHUB_STEP_SUMMARY bash tools/ci/install-packages.sh --no-install-recommends rpm2cpio cpio
+          fi
+          for tool in rpm2cpio cpio; do
+            command -v "$tool" > /dev/null || { echo "::error::$tool is missing, so the RPM packages can't be scanned"; exit 1; }
+          done
       - name: Pinned Syft and Grype
         run: python3 tools/releases/sbom.py tools --output "$RUNNER_TEMP/sbom-tools"
       - name: Identify the current Grype database
@@ -752,6 +787,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
+      - *quick-fetch
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}

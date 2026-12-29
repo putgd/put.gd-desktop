@@ -512,6 +512,10 @@ def test_pinned_registry_moves_the_update_checks_without_losing_claims(pin, monk
     # The standalone launcher check replaces a blocked declaration in the guest registry.
     assert "history.launcher_background" not in offline
     offline["history.launcher_background"] = {"cli.launcher-background"}
+    # Checks written after the desktop's own driver retired exist only in the pinned harness.
+    for check in ('done_back_up', 'done_after_auto', 'late_picture_mid_scroll', 'late_picture_at_rest', 'chat_sidebar'):
+        assert 'scroll.' + check not in offline
+        offline['scroll.' + check] = {'scroll.' + check.replace('_', '-')}
     assert claims == offline
     # Private trials can have no interactions and disappear from claims even
     # if a decorator accidentally registers them. Check both inventories.

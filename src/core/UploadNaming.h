@@ -1,5 +1,6 @@
 #pragma once
 #include "ArtifactStore.h"
+#include "Settings.h"
 #include <QDateTime>
 namespace putgd {
 struct NamedItem { QString name,status="pending"; };

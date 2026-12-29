@@ -1,8 +1,10 @@
 """Run the complete lab and surface inventories from the staged pin."""
+import io
 import json
 from pathlib import Path
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 
@@ -103,10 +105,10 @@ class RunGroup(unittest.TestCase):
             return {'command': command[1:], 'exitCode': 0, 'seconds': 1}, ''
         with patch.object(contracts, 'run_suite', side_effect=run_suite):
             self.assertEqual(contracts.run_tests(
-                'some', ['tests/desktop/test_surface_a.py::One', 'tests/desktop/test_surface_a.py::Two::test_x[1.5]',
+                'some', ['tests/desktop/test_surface_a.py::One', 'tests/desktop/test_surface_a.py::Two::test_x[1]',
                          'tests/desktop/test_surface_[bc].py'], self.root, self.root), 0)
         self.assertCountEqual([command[-1] for command in commands], [
-            'tests/desktop/test_surface_a.py::One', 'tests/desktop/test_surface_a.py::Two::test_x[1.5]',
+            'tests/desktop/test_surface_a.py::One', 'tests/desktop/test_surface_a.py::Two::test_x[1]',
             'tests/desktop/test_surface_b.py', 'tests/desktop/test_surface_c.py'])
         self.assertEqual(len({command[-2] for command in commands}), 4, 'two processes write the same report')
         for command in commands:
@@ -115,6 +117,46 @@ class RunGroup(unittest.TestCase):
         for wrong in ('tests/desktop/test_gone_*.py', 'tests/desktop/test_gone.py::Case', 'tests/desktop', '', '::Case'):
             with self.subTest(wrong), self.assertRaisesRegex(ValueError, 'No test file matches'):
                 contracts.run_tests('some', [wrong], self.root, self.root)
+
+    def test_a_long_suite_is_dealt_out_and_every_test_runs_once(self):
+        suite = 'tests/desktop/test_surface_a.py'
+        (self.root / 'pytest.ini').write_text('[pytest]\n')
+        # What only pytest knows about: parameters, a class, and tests that no `def test_` in the file shows.
+        (self.root / suite).write_text(textwrap.dedent("""
+            import pathlib, unittest, pytest
+            def ran(name):
+                with pathlib.Path('ran.txt').open('a') as out:
+                    out.write(name + '\\n')
+            @pytest.mark.parametrize('n', ['1', 'two words', '3.5'])
+            def test_parameters(n):
+                ran(n)
+            class Case(unittest.TestCase):
+                def test_in_a_class(self):
+                    ran('class')
+            test_made = lambda: ran('made')
+            def test_fails():
+                ran('fails')
+                assert False
+        """))
+        with patch.dict(contracts.PARTS, {suite: 4}, clear=True), patch.object(contracts, 'suites', return_value=[suite]), \
+                patch.object(sys, 'stderr', io.StringIO()) as errors:
+            self.assertEqual(contracts.run_group('lab', self.root, self.root), 1)
+        self.assertCountEqual((self.root / 'ran.txt').read_text().splitlines(),
+                              ['1', 'two words', '3.5', 'class', 'made', 'fails'])
+        self.assertRegex(errors.getvalue(), r'(?m)^Failed: tests/desktop/test_surface_a\.py \(part \d of 4\)$')
+        self.assertEqual(len(json.loads((self.root / 'lab-contracts.json').read_text())['suites']), 4)
+
+    def test_a_suite_whose_tests_cannot_be_listed_runs_whole(self):
+        suite = 'tests/desktop/test_surface_a.py'
+        for code, text in ((2, f'{suite}::test_a\n1 error in 0.1s\n'), (0, f'{suite}::test_a\n2 tests collected in 0.1s\n')):
+            with self.subTest(text), patch.dict(contracts.PARTS, {suite: 4}, clear=True), \
+                    patch.object(contracts, 'run_suite', return_value=({'exitCode': code}, text)):
+                self.assertEqual(contracts.suite_commands(suite, self.root),
+                                 [(suite, contracts.suite_command(suite, self.root))])
+
+    def test_the_dealt_out_suites_exist(self):
+        inventory = (contracts.ROOT / 'tests/ci/lab-suites.txt').read_text().splitlines()
+        self.assertLessEqual(set(contracts.PARTS), set(inventory))
 
     def test_only_named_tests_take_names_and_a_root(self):
         for wrong in (['release', 'extra'], ['release', '--name', 'some'], ['release', '--root', '/'],

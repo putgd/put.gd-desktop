@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -273,11 +274,72 @@ exit "$STATUS"
         for name in ('ci.yml', 'package.yml', 'ci-images.yml', 'ui-catalog.yml', 'nightly.yml', 'nightly-publish.yml',
                      'nix.yml', 'sanitizer-build.yml'):
             text = workflow(name)
+            if name == 'ci.yml':  # `CI` doesn't wait 12 minutes for a report it can pass without.
+                text, short = re.subn(r'timeout-minutes: 1  #.*', 'timeout-minutes: 12', text)
+                self.assertEqual(short, 1)
             with self.subTest(workflow=name):
                 checkouts = re.findall(r'\n      - uses: actions/checkout@[^\n]*' + re.escape(limits), text)
                 self.assertTrue(checkouts)
                 self.assertEqual(len(checkouts), text.count('actions/checkout@'))
-                self.assertEqual(len(checkouts), text.count('GIT_HTTP_LOW_SPEED_TIME'))
+                self.assertEqual(len(checkouts), text.count('env: {GIT_HTTP_LOW_SPEED_LIMIT'))
+
+    def test_a_hanging_checkout_is_stopped_once_and_a_slow_one_may_finish(self):
+        steps = []
+        for name, jobs in {
+                'ci.yml': ('changes', 'contracts', 'contracts-surface', 'linux', 'sanitizers', 'pipewire', 'nix'),
+                'package.yml': ('native', 'source-build', 'arch', 'arch-install', 'appimage', 'appimage-sources',
+                                'appimage-pipewire', 'sbom', 'collect'),
+                'ci-images.yml': ('plan', 'build'),
+                'nightly.yml': ('plan', 'sanitizers'),
+                'nightly-publish.yml': ('plan', 'publish')}.items():
+            text = workflow(name)
+            for wanted in jobs:
+                with self.subTest(workflow=name, job=wanted):
+                    before = job(text, wanted).split('- uses: actions/checkout@', 1)[0]
+                    self.assertRegex(before, r'\n      - [&*]quick-fetch\n')
+            steps.append(textwrap.dedent(re.search(
+                r'      - &quick-fetch\n.*?        run: \|\n(.*?)(?=^      \S)', text, re.S | re.M)[1]))
+        self.assertEqual(len(set(steps)), 1, 'the copies of the step differ')
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            tools = temp / 'tools'
+            tools.mkdir()
+            # The first download hangs with a child of its own; the next is slow, but works. A third is quick.
+            # The limits run 45 times faster here.
+            scripts = {
+                'git': ['case " $* " in *" fetch "*|*" checkout "*) ;; *) echo "git $*"; exit ;; esac',
+                        f'if [ ! -e {temp}/tried ]; then : > {temp}/tried; sleep 600; fi',
+                        f'[ -e {temp}/quick ] || sleep 3', 'echo "git $*"'],
+                'timeout': ['limit=$1; shift', 'echo "limit $limit"',
+                            f'exec {shutil.which("timeout")} "$((limit / 45))" "$@"']}
+            for name, lines in scripts.items():
+                (tools / name).write_text('\n'.join(['#!/bin/sh', *lines, '']))
+                (tools / name).chmod(0o755)
+            env = {'PATH': f'{tools}:/usr/bin:/bin', 'RUNNER_TEMP': str(temp), 'GITHUB_PATH': str(temp / 'path')}
+            subprocess.run(['sh', '-e', '-c', steps[0]], env=env, check=True)
+            # As on the runner, the new git comes first. It must still start the real one, not itself.
+            env['PATH'] = (temp / 'path').read_text().strip() + ':' + env['PATH']
+
+            def run(*arguments, **extra):
+                done = subprocess.run(['git', *arguments], env=env | extra, capture_output=True, text=True, timeout=60)
+                return done.returncode, done.stdout
+
+            step = {'GIT_HTTP_LOW_SPEED_TIME': '30'}
+            self.assertEqual(run('version', **step), (0, 'git version\n'))
+            # `git checkout` downloads the files where the fetch left them out.
+            for command in ('-c protocol.version=2 fetch origin', 'checkout --progress --force refs/remotes/pull/1/merge'):
+                with self.subTest(command=command):
+                    works = f'git {command}\n'
+                    # A slow download outside a checkout has no limit.
+                    (temp / 'tried').touch()
+                    self.assertEqual(run(*command.split()), (0, works))
+                    (temp / 'tried').unlink()
+                    # The second try is slower than the limit too, and not cut off.
+                    self.assertEqual(run(*command.split(), **step), (0, 'limit 45\n' + works))
+                    # One that works the first time isn't done twice.
+                    (temp / 'quick').touch()
+                    self.assertEqual(run(*command.split(), **step), (0, 'limit 45\n' + works))
+                    (temp / 'quick').unlink()
 
     def test_a_push_to_nightly_never_cancels_the_one_before_it(self):
         # Seven merges in a row cancelled each other's runs, so none saved a compiler cache.
@@ -303,7 +365,7 @@ exit "$STATUS"
         for name in ('native', 'source-build', 'appimage'):
             self.assertIn("if: inputs.release_tag != '' || inputs.planned_nightly\n"
                           '        run: python3 tools/releases/verify_tag.py', job(packages, name))
-            self.assertIn('bash tools/ci/sdk-source.sh', job(packages, name))
+            self.assertIn('bash tools/ci/download-sdk-source.sh', job(packages, name))
         self.assertIn('bash tools/releases/build-arch.sh', job(packages, 'arch'))
         install = job(packages, 'arch-install')
         self.assertIn('needs: arch', install)
@@ -387,10 +449,10 @@ exit "$STATUS"
                       publish)
         self.assertIn('publish.py --tag "$TAG" --directory build/publish --nightly', publish)
         self.assertIn('collect.py --tag "$TAG" --inputs build/downloaded --output build/publish --installers-only', publish)
-        self.assertEqual(publish.count('run-id: ${{ env.REUSED_RUN }}'), 2)
+        self.assertEqual(publish.count('run-id: ${{ env.REUSED_RUN }}'), 1)
         # Exactly the artifacts `plan` checked, never the newest of a name.
-        self.assertIn('artifact-ids: ${{ needs.plan.outputs.package_artifact_ids }}', publish)
-        self.assertIn('artifact-ids: ${{ needs.plan.outputs.sources_artifact_id }}', publish)
+        self.assertIn('artifact-ids: ${{ needs.plan.outputs.sources_artifact_id }},${{ needs.plan.outputs.package_artifact_ids }}\n', publish)
+        self.assertNotIn('merge-multiple: true', publish)
         self.assertNotIn('pattern:', publish.split('Download the push-CI run', 1)[1])
         self.assertIn('published_tag: ${{ steps.summary.outputs.published_tag }}', publish)
         self.assertLess(publish.index('publish.py --tag'), publish.index('echo "published_tag=$TAG" >> "$GITHUB_OUTPUT"'))
@@ -415,6 +477,32 @@ exit "$STATUS"
         self.assertNotIn('/dispatches', workflow('release.yml'))
         self.assertIn('contents: write', job(locked, 'plan'))
         self.assertIn('contents: read', ci)
+
+    def test_only_the_downloaded_source_pair_can_be_collected_beside_the_appimage(self):
+        publish = job(workflow('nightly-publish.yml'), 'publish')
+        step = publish.split('- name: Verify and collect exact release assets', 1)[1]
+        script = textwrap.dedent(step.split('run: |\n', 1)[1].split('          python3 tools/releases/collect.py', 1)[0])
+        tag = 'v26.1229.12-nightly'
+        names = ('appimage-complete-source.json', f'putgd-{tag[1:]}-appimage-complete-source.tar.gz')
+        for missing in (None, *names):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / 'build/downloaded'
+                sources, image = root / 'appimage-sources', root / 'release-appimage'
+                sources.mkdir(parents=True)
+                image.mkdir()
+                for name in names:
+                    if name != missing:
+                        (sources / name).write_text(name)
+                (sources / 'appimage-build.json').write_text('not the build receipt')
+                def stage():
+                    return subprocess.run(['bash', '-ec', script], cwd=tmp, env=dict(os.environ, TAG=tag),
+                                          capture_output=True).returncode
+                self.assertEqual(stage() == 0, missing is None)
+                self.assertFalse((image / 'appimage-build.json').exists())
+                if not missing:
+                    for name in names:
+                        self.assertEqual((image / name).read_text(), name)
+                    self.assertNotEqual(stage(), 0)
 
     def test_a_late_catalog_cannot_overwrite_a_newer_nightly_map(self):
         surface = job(workflow('nightly.yml'), 'surface-map')
@@ -656,7 +744,7 @@ exit "$STATUS"
         # Native workflow step and helper packaging scripts scrub all vars right after CMake configure.
         self.assertIn('unset PUTGD_GDRIVE_OAUTH_CLIENT_ID PUTGD_GDRIVE_OAUTH_CLIENT_SECRET PUTGD_DROPBOX_APP_KEY', job(packages, 'native'))
         build_arch = (ROOT / 'tools/releases/build-arch.sh').read_text()
-        for cmd in ('sdk-source.sh', 'provision-sdk.sh', 'provision_runtime.py'):
+        for cmd in ('download-sdk-source.sh', 'provision-sdk.sh', 'provision_runtime.py'):
             self.assertRegex(build_arch, rf'env -u PUTGD_GDRIVE_OAUTH_CLIENT_ID -u PUTGD_GDRIVE_OAUTH_CLIENT_SECRET -u PUTGD_DROPBOX_APP_KEY [^\n]*{re.escape(cmd)}')
         self.assertIn('unset PUTGD_GDRIVE_OAUTH_CLIENT_ID PUTGD_GDRIVE_OAUTH_CLIENT_SECRET PUTGD_DROPBOX_APP_KEY', build_arch)
         self.assertIn('unset PUTGD_GDRIVE_OAUTH_CLIENT_ID PUTGD_GDRIVE_OAUTH_CLIENT_SECRET PUTGD_DROPBOX_APP_KEY',

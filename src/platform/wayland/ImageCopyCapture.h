@@ -1,6 +1,6 @@
 #pragma once
 #include "core/Error.h"
-#include "core/Settings.h"
+#include "core/ResourceLimits.h"
 #include "ToplevelMatch.h"
 #include <QImage>
 #include <QJsonObject>

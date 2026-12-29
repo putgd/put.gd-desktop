@@ -15,6 +15,7 @@
 #include <QThread>
 #include <QUuid>
 #include <cstring>
+#include "putgd/strings/core.h"
 #include "putgd/strings/resident.h"
 
 namespace putgd {
@@ -85,7 +86,7 @@ Error OperationService::imageCopySourceError(const QString& action) const {
 
 void OperationService::copyRegionImage(const QJsonObject& options,JsonReply reply,const QString& action) {
  const bool tool=Settings::screenTool(action);
- if(tool&&!options.isEmpty()){reply({"invalid_request",screen::labels::no_options(),{}},{});return;}
+ if(tool&&!options.isEmpty()){reply({"invalid_request",strings::core::screen_tools::no_options(),{}},{});return;}
  const bool pin=action=="pin";
  const auto delayValue=options.value("delaySeconds");
  if((!options.isEmpty()&&!(options.size()==1&&options.contains("delaySeconds")))||(!delayValue.isUndefined()&&(!delayValue.isDouble()||delayValue.toDouble()!=delayValue.toInt()||!Settings::captureDelayChoices().contains(delayValue.toInt())))){reply({"invalid_request",pin?strings::core::pins::bad_options():putgd::strings::resident::operation_image_copy::the_copyimage_action_takes_delayseconds(),{}},{});return;}
@@ -176,7 +177,7 @@ void OperationService::imageCopyAcquired(const QString& id,PayloadResult result)
   const auto mode=imageCopy_->op.action=="ruler"?QStringLiteral("ruler"):imageCopy_->op.settings.colorPickerFormat;
   const auto reading=QJsonDocument::fromJson(result.payload.bytes).object();
   if(result.payload.kind!="screen"||!screen::valid(reading,mode)){
-   endImageCopy(id,"failed",{"capture_protocol",screen::labels::failed(),{}},"not_copied");return;
+   endImageCopy(id,"failed",{"capture_protocol",strings::core::screen_tools::failed(),{}},"not_copied");return;
   }
   const auto facts=screen::details(reading,mode);
   CopyPayload copy;copy.kind="text";copy.text=facts["value"].toString();

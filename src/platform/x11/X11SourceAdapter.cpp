@@ -4,6 +4,7 @@
 #include "NativeRegionOverlay.h"
 #include "ui/RegionOverlay.h"
 #include "ui/CountdownPill.h"
+#include "core/ScreenReading.h"
 #include "platform/SessionLock.h"
 #include <QCursor>
 #include <QTimer>
@@ -12,6 +13,7 @@
 #include <QJsonArray>
 #include <QGuiApplication>
 #include <cmath>
+#include "putgd/strings/core.h"
 #include "putgd/strings/platform.h"
 namespace putgd {
 namespace {
@@ -226,7 +228,7 @@ void X11SourceAdapter::acquireSelectedRegionFrozen(const X11Target& target,const
  if(!target.tool.isEmpty()){
   Error changed;
   if(!capture_.unchanged(target,changed)){cb({{},changed});return;}
-  if(!screen::valid(selection.reading,target.tool)){cb({{},{"capture_protocol",screen::labels::failed(),{}}});return;}
+  if(!screen::valid(selection.reading,target.tool)){cb({{},{"capture_protocol",strings::core::screen_tools::failed(),{}}});return;}
   cb(screen::payload(selection.reading));return;
  }
  const auto error=selectionError(target,selection.rectangle,limits);if(error){cb({{},error});return;}

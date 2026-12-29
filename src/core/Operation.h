@@ -1,6 +1,7 @@
 #pragma once
 #include "ArtifactStore.h"
 #include "LocalArchive.h"
+#include "Settings.h"
 #include "StorageProvider.h"
 #include <QJsonArray>
 namespace putgd {

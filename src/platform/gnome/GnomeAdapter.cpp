@@ -11,6 +11,7 @@
 #include "core/ImageJob.h"
 #include "core/RecordingModel.h"
 #include "core/Log.h"
+#include "core/Settings.h"
 #include <QThread>
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
@@ -352,7 +353,7 @@ void GnomeAdapter::requestTransfer(const std::shared_ptr<Transfer>& transfer,con
   if(!transfer->tool.isEmpty()){
    transfers_.remove(transfer->id);release(transfer->id);
    const auto reading=metadata["reading"].toObject();
-   if(bytes!=0||!screen::valid(reading,transfer->tool))transfer->reply({{},{"bridge_protocol",screen::labels::failed(),{}}});
+   if(bytes!=0||!screen::valid(reading,transfer->tool))transfer->reply({{},{"bridge_protocol",strings::core::screen_tools::failed(),{}}});
    else transfer->reply(screen::payload(reading));
    return;
   }

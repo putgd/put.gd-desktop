@@ -3,9 +3,11 @@
 #include <QSpinBox>
 #include "Announcements.h"
 #include "SettingsGuiFixture.h"
+#include "fixtures/Parts.h"
 #include "ui/Theme.h"
 #include "app/DiagnosticsBundle.h"
 #include "app/UpdateService.h"
+#include "core/ByteSize.h"
 #include "core/Log.h"
 #include "core/SystemUpdates.h"
 #include "storage/b2/B2Provider.h"
@@ -855,5 +857,5 @@ private slots:
   PUTGD_TRY_VERIFY(notice->isHidden());QCOMPARE(inspectNote(),QString());
  }
 };
-QTEST_MAIN(SettingsGui)
+PUTGD_TEST_MAIN_IN_PARTS(SettingsGui)
 #include "test_settings_general.moc"

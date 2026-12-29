@@ -273,9 +273,11 @@ def publish_nightly(args, release, listed):
         receipt.update(published=True, unchanged=True, verifiedPublishedNightly=public)
     else:
         notes = args.directory / 'release-notes.md'
-        notes.write_text(f'Nightly {parse_tag(args.tag).base_version}: a build-tested development '
+        # Both layouts need the same release history and pull request metadata.
+        changes = changes_section(args.tag, producer)
+        body = (f'Nightly {parse_tag(args.tag).base_version}: a build-tested development '
             f'release of commit {release["gitCommit"]}.\n\n'
-            + changes_section(args.tag, producer) +
+            + changes +
             'Automated coverage: Linux test suites, '
             'Ubuntu 24.04/26.04 DEB and Fedora 44/45 RPM audits, AppImage packaging, '
             'and production compilation of the exact curated source tarball. '
@@ -300,8 +302,8 @@ def publish_nightly(args, release, listed):
             + 'Channel/source and automated producer evidence:\n\n```json\n'
             + json.dumps(receipt, indent=2) + '\n```\n')
         if layout in support_assets.LAYOUTS:
-            notes.write_text(f'Nightly {release["version"]} from commit {release["gitCommit"]}.\n\n'
-                + changes_section(args.tag, producer) + installer_notes(args.directory, release, builder)
+            body = (f'Nightly {release["version"]} from commit {release["gitCommit"]}.\n\n'
+                + changes + installer_notes(args.directory, release, builder)
                 + 'Automated coverage: tagged native package audits, AppImage start/recording checks, '
                   'PipeWire compatibility and component vulnerability scans. Source tests pass either '
                   'in this run or in a verified CI run of this exact commit recorded by this run. '
@@ -310,6 +312,7 @@ def publish_nightly(args, release, listed):
                 + ('\n' if builder is producer else
                    ', the nightly branch\'s CI run of this commit; verified against the tag and published by '
                    + producer['url'] + '\n'))
+        notes.write_text(body)
         if rehearse:
             # Everything above only reads GitHub; staging is the first write.
             receipt.update(rehearsal=True, published=False)

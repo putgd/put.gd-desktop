@@ -1,5 +1,6 @@
 #include "core/ArtifactStore.h"
 #include "core/FolderZip.h"
+#include "core/Settings.h"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>

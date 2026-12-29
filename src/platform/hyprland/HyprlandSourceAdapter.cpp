@@ -1,5 +1,6 @@
 #include "platform/ProcessStat.h"
 #include "HyprlandSourceAdapter.h"
+#include "core/Settings.h"
 #include "platform/SessionLock.h"
 #include "platform/wayland/CaptureCompose.h"
 #include "platform/wayland/ToplevelMatch.h"
