@@ -1245,8 +1245,27 @@ private slots:
         QCOMPARE(summary.tray, QString("Output: Local only"));
         QCOMPARE(summary.band, QString("Captures save locally"));
     }
+    void screenToolsAreOptionalAndFormatIsValidated() {
+        auto doc = putgd::Settings::defaults();
+        auto prefs = doc["preferences"].toObject();
+        QCOMPARE(putgd::Settings::fromValidated(doc).colorPickerFormat, QString("hex"));
+        for (const auto& action : QStringList{"pickcolor", "ruler"}) {
+            QVERIFY(putgd::Settings::invocableActionNames().contains(action));
+            QVERIFY(putgd::Settings::fromValidated(doc).actions.value(action).shortcut.isEmpty());
+            QVERIFY(!putgd::Settings::presentationOrder().contains(action));
+        }
+        for (const auto& format : QStringList{"hex", "rgb", "hsl"}) {
+            prefs["colorPickerFormat"] = format;
+            doc["preferences"] = prefs;
+            QVERIFY(!putgd::Settings::validate(doc));
+            QCOMPARE(putgd::Settings::fromValidated(doc).colorPickerFormat, format);
+        }
+        prefs["colorPickerFormat"] = "other";
+        doc["preferences"] = prefs;
+        QCOMPARE(putgd::Settings::validate(doc).details["path"].toString(), QString("/preferences/colorPickerFormat"));
+    }
     void extraHotkeyActionsAndBareKeyRules() {
-        QCOMPARE(putgd::Settings::shortcutOrder().size(), 18);
+        QCOMPARE(putgd::Settings::shortcutOrder().size(), 20);
         QCOMPARE(putgd::Settings::hotkeyGroups().size(), 4);
         auto doc = putgd::Settings::defaults();
         for (const auto& extra : putgd::Settings::extraShortcutActionNames()) {

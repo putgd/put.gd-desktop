@@ -10,7 +10,7 @@ def stage(build, output, kind, *, packages_only=False):
     selected = [build / 'release-tag.json', build / 'ci-sdk-environment.json']
     if kind == 'native':
         packages = build / 'release-packages'
-        selected += [packages / name for name in ('native-audit.json', 'build-info.json', 'cpack.log')]
+        selected += [packages / name for name in ('native-audit.json', 'build-info.json', 'cpack.log', 'arch-builder.json')]
         selected += list(packages.glob('*.deb')) + list(packages.glob('*.rpm')) + list(packages.glob('*.pkg.tar.zst'))
         selected += [build / 'source-export/source-archive.json']
         selected += list((build / 'source-export').glob('*-source.tar.gz'))

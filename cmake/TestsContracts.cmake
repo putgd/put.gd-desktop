@@ -14,7 +14,8 @@
   # Generic image previews use the production transient GUI worker even under
   # a Core-only test parent; this remains a widget/dependency contract.
   add_dependencies(test_payload putgd-ui)
-  add_dependencies(test_operations putgd-ui)
+  # The crash recovery test also starts the production encryption helper.
+  add_dependencies(test_operations putgd-ui putgd-cli)
   set_tests_properties(payload_contract PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   if(PUTGD_SANITIZER STREQUAL "thread")
     # The 10,000-row contract instruments SQLite and Qt as well as the app.
