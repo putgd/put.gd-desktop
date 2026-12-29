@@ -1,4 +1,5 @@
 """Hosted workflow boundaries. actionlint in the contracts job parses the syntax."""
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / '.github/workflows'
@@ -28,7 +30,7 @@ def job(text, name):
 class Workflows(unittest.TestCase):
     def test_known_workflows_and_no_tag_or_cross_workflow_triggers(self):
         self.assertEqual(sorted(path.name for path in WORKFLOWS.glob('*.yml')),
-                         ['ci-images.yml', 'ci.yml', 'map-redraw.yml', 'nightly.yml', 'nix.yml', 'package.yml',
+                         ['ci-images.yml', 'ci.yml', 'map-redraw.yml', 'nightly-publish.yml', 'nightly.yml', 'nix.yml', 'package.yml',
                           'release.yml', 'renovate.yml', 'ui-catalog.yml'])
         for path in WORKFLOWS.glob('*.yml'):
             text = path.read_text()
@@ -157,11 +159,13 @@ exit "$STATUS"
         summary = job(workflow('ci.yml'), 'ci')
         script = textwrap.dedent(summary.split("python3 - <<'PY'\n", 1)[1].rsplit('          PY', 1)[0])
         # A push to nightly builds its packages beside the summary: `packages` must be skipped there.
-        for build, sanitizers, packages, pipewire, beside in (
-                (False, False, False, False, False), (True, False, False, False, False),
-                (True, True, False, False, False), (False, False, False, True, False),
-                (True, True, True, True, False), (True, True, True, True, True)):
+        for build, sanitizers, packages, pipewire, beside, full in (
+                (False, False, False, False, False, False), (True, False, False, False, False, False),
+                (True, True, False, False, False, False), (False, False, False, True, False, False),
+                (True, True, True, True, False, False), (True, True, True, True, True, False),
+                (False, True, False, False, False, True)):
             expected = {'changes': 'success', 'contracts': 'success', 'contracts-surface': 'success',
+                        'sanitizer-report': 'success' if full else 'skipped',
                         'linux': 'success' if build else 'skipped',
                         'sanitizers': 'success' if sanitizers else 'skipped',
                         'packages': 'success' if packages and not beside else 'skipped',
@@ -175,7 +179,7 @@ exit "$STATUS"
             def run():
                 return subprocess.run([sys.executable, '-c', script], capture_output=True, text=True,
                                       env=dict(os.environ, NEEDS=json.dumps(needs),
-                                               PACKAGES_BESIDE=str(beside).lower()))
+                                               FULL_SANITIZERS=str(full).lower(), PACKAGES_BESIDE=str(beside).lower()))
 
             result = run()
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -191,7 +195,7 @@ exit "$STATUS"
                 needs[name]['result'] = want
 
     def test_nightly_publishes_push_ci_packages_only_from_a_verified_nightly_push(self):
-        plan = job(workflow('nightly.yml'), 'plan')
+        plan = job(workflow('nightly-publish.yml'), 'plan')
         self.assertIn('python3 tools/ci/reuse_ci.py packages --commit "$SOURCE_SHA" --wait-for-completion', plan)
         self.assertIn('timeout-minutes: 240', plan)
         self.assertIn('actions: read', plan)
@@ -234,7 +238,7 @@ exit "$STATUS"
         self.assertNotIn('contents: write', packages)
 
     def test_only_nightly_callers_opt_into_exact_source_ci_reuse(self):
-        self.assertIn('reuse_source_ci: true', job(workflow('nightly.yml'), 'ci'))
+        self.assertIn('reuse_source_ci: true', job(workflow('nightly-publish.yml'), 'ci'))
         self.assertNotIn('reuse_source_ci: true', job(workflow('release.yml'), 'ci'))
         changes = job(workflow('ci.yml'), 'changes')
         self.assertIn('--reuse-source-ci', changes)
@@ -266,7 +270,7 @@ exit "$STATUS"
         # minutes ended the step just before that, so the second try never came.
         limits = ('\n        timeout-minutes: 12\n'
                   '        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}\n')
-        for name in ('ci.yml', 'package.yml', 'ci-images.yml', 'ui-catalog.yml', 'nightly.yml', 'nix.yml'):
+        for name in ('ci.yml', 'package.yml', 'ci-images.yml', 'ui-catalog.yml', 'nightly.yml', 'nightly-publish.yml', 'nix.yml'):
             text = workflow(name)
             with self.subTest(workflow=name):
                 checkouts = re.findall(r'\n      - uses: actions/checkout@[^\n]*' + re.escape(limits), text)
@@ -353,12 +357,28 @@ exit "$STATUS"
         self.assertIn("schedule:\n    - cron: '23 10 * * *'", nightly)
         self.assertIn('  workflow_dispatch:\n', nightly)
         self.assertNotIn('  push:', nightly)
-        self.assertIn('group: nightly-publication\n  cancel-in-progress: false', nightly)
-        self.assertIn('python3 tools/releases/nightly.py plan', job(nightly, 'plan'))
-        ci = job(nightly, 'ci')
+        self.assertNotIn('\nconcurrency:', nightly)
+        self.assertEqual(nightly.count('group: nightly-publication'), 1)
+        plan = job(nightly, 'plan')
+        self.assertIn('python3 tools/releases/nightly.py preview', plan)
+        self.assertIn('ref: ${{ github.sha }}', plan)
+        self.assertIn('persist-credentials: false', plan)
+        self.assertNotIn(': write', plan)
+        call = job(nightly, 'publish')
+        self.assertIn("needs: plan\n    if: needs.plan.outputs.skip == 'false'", call)
+        self.assertIn('concurrency:\n      group: nightly-publication\n      cancel-in-progress: false', call)
+        self.assertIn('uses: ./.github/workflows/nightly-publish.yml', call)
+        self.assertNotIn('secrets: inherit', call)
+        self.assertIn('SITE_DISPATCH_TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}', call)
+        locked = workflow('nightly-publish.yml')
+        self.assertEqual(re.findall(r'^  ([\w-]+):$', locked.split('\npermissions:', 1)[0], re.M), ['workflow_call'])
+        self.assertIn('python3 tools/releases/nightly.py plan', job(locked, 'plan'))
+        self.assertIn('ref: ${{ github.sha }}', job(locked, 'plan'))
+        self.assertIn('value: ${{ jobs.publish.outputs.published_tag }}', locked)
+        ci = job(locked, 'ci')
         self.assertIn("if: needs.plan.outputs.skip == 'false' && needs.plan.outputs.reused_run == ''", ci)
         self.assertIn('uses: ./.github/workflows/ci.yml', ci)
-        publish = job(nightly, 'publish')
+        publish = job(locked, 'publish')
         self.assertIn('needs: [plan, ci]', publish)
         # Publication follows a successful `ci` here, or a reused push-CI run with `ci` skipped; never a failure.
         self.assertIn("!cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip == 'false' &&\n"
@@ -371,9 +391,18 @@ exit "$STATUS"
         self.assertIn('artifact-ids: ${{ needs.plan.outputs.package_artifact_ids }}', publish)
         self.assertIn('artifact-ids: ${{ needs.plan.outputs.sources_artifact_id }}', publish)
         self.assertNotIn('pattern:', publish.split('Download the push-CI run', 1)[1])
-        self.assertIn("if: ${{ !cancelled() && needs.publish.result == 'success' && needs.ui-catalog.result == 'success' }}",
-                      job(nightly, 'surface-map'))
+        self.assertIn('published_tag: ${{ steps.summary.outputs.published_tag }}', publish)
+        self.assertLess(publish.index('publish.py --tag'), publish.index('echo "published_tag=$TAG" >> "$GITHUB_OUTPUT"'))
+        for name in ('surface-map', 'nix-cache'):
+            gate = job(nightly, name).split('runs-on:', 1)[0]
+            self.assertIn("!cancelled() && needs.publish.result == 'success'", gate)
+            self.assertIn("needs.plan.outputs.skip == 'false' && needs.publish.outputs.published_tag == needs.plan.outputs.tag", gate)
+        self.assertIn("needs.ui-catalog.result == 'success'", job(nightly, 'surface-map'))
         self.assertIn("if: needs.plan.outputs.skip == 'false'", job(nightly, 'ui-catalog'))
+        for name in ('ui-catalog', 'images', 'sanitizers', 'sanitizer-report'):
+            ref = 'needs.plan.outputs.source_sha' + (' || github.sha' if name == 'sanitizer-report' else '')
+            self.assertIn('ref: ${{ ' + ref + ' }}', job(nightly, name))
+            self.assertNotIn('publish', job(nightly, name).split('needs: ', 1)[1].splitlines()[0])
         self.assertNotIn('ui-catalog', publish.split('runs-on:', 1)[0])
         notify = publish.split('- name: Notify put.gd-site\n', 1)[1].split('      - name:', 1)[0]
         self.assertIn('SITE_DISPATCH_TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}', notify)
@@ -383,8 +412,26 @@ exit "$STATUS"
         self.assertIn('-f "client_payload[tag]=$TAG"', notify)
         self.assertIn('-F "client_payload[prerelease]=true"', notify)
         self.assertNotIn('/dispatches', workflow('release.yml'))
-        self.assertIn('contents: write', job(nightly, 'plan'))
+        self.assertIn('contents: write', job(locked, 'plan'))
         self.assertIn('contents: read', ci)
+
+    def test_a_late_catalog_cannot_overwrite_a_newer_nightly_map(self):
+        surface = job(workflow('nightly.yml'), 'surface-map')
+        self.assertIn('group: nightly-surface-map\n      cancel-in-progress: false', surface)
+        check = 'python3 -I -B -S tools/ci/redraw.py current "$TAG" --output "$GITHUB_OUTPUT"'
+        self.assertIn("if: vars.MAP_PUBLISH_ROLE_ARN != ''", surface.split(check)[0])
+        self.assertEqual(surface.split(check)[1].count("if: steps.current.outputs.clear == 'true'"), 2)
+        spec = importlib.util.spec_from_file_location('redraw', ROOT / 'tools/ci/redraw.py')
+        redraw = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(redraw)
+        tag = 'v26.1229.12-nightly'
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / 'output'
+            for latest, expected in ((tag, 'true'), ('v26.1229.13-nightly', 'false'), (None, 'false')):
+                output.write_text('')
+                with patch.object(redraw, 'newest', return_value=latest):
+                    redraw.main(['current', tag, '--output', str(output)])
+                self.assertEqual(output.read_text(), f'clear={expected}\n')
 
     def test_scroll_tracker_groups_all_run_in_dev_and_sanitizer_ci(self):
         source = (ROOT / 'tests/unit/test_scroll_tracker.cpp').read_text()
@@ -406,7 +453,7 @@ exit "$STATUS"
         full, pull_request, regular = re.search(
             r"fromJSON\(inputs.full_sanitizers && '([^']+)' \|\|\s+"
             r"github.event_name == 'pull_request' && '([^']+)' \|\|\s+'([^']+)'\)", ci).groups()
-        self.assertEqual(json.loads(full), ['all'])
+        self.assertEqual(json.loads(full), ['all-build', *(f'all-{i}' for i in range(1, 6))])
         parts = json.loads(regular)
         self.assertCountEqual(parts, ['core', *(f'scroll-{i}' for i in range(1, 6))])
         self.assertCountEqual(json.loads(pull_request), [*parts, 'resident'])
@@ -429,7 +476,7 @@ exit "$STATUS"
         self.assertIn('TEST storage_locations_integration APPEND PROPERTY LABELS asan-resident', contracts)
         self.assertIn('--preset "$PUTGD_SANITIZER_PRESET" --parallel 4 --no-tests=error "${selection[@]}"', action)
         self.assertIn("if: inputs.part == 'core' && github.event_name == 'push'", action)
-        self.assertEqual(action.count("(inputs.part == 'core' || inputs.part == 'all')"), 2)
+        self.assertEqual(action.count("(inputs.part == 'core' || inputs.part == 'all-build')"), 2)
         self.assertIn('targets=(--target test_scroll_tracker)', action)
         self.assertIn('if [[ "$GITHUB_EVENT_NAME" == pull_request && ( "$PART" == core || "$PART" == resident ) ]]; then', action)
         self.assertIn('--shard 1/1 --only-test-programs', action)
@@ -442,10 +489,12 @@ exit "$STATUS"
         sanitizers = job(nightly, 'sanitizers')
         self.assertIn('needs: [plan, images]', sanitizers)
         self.assertIn("if: needs.plan.outputs.skip == 'false'", sanitizers)
-        self.assertIn('ref: ${{ needs.plan.outputs.tag }}', sanitizers)
+        self.assertIn('ref: ${{ needs.plan.outputs.source_sha }}', sanitizers)
         self.assertIn('issues: write', sanitizers)
         self.assertIn('uses: ./.github/actions/sanitizers', sanitizers)
-        self.assertIn("scope: all\n          track-failures: 'true'", sanitizers)
+        self.assertIn("scope: all\n          part: ${{ matrix.part }}", sanitizers)
+        self.assertIn("part: [all-build, all-1, all-2, all-3, all-4, all-5]", sanitizers)
+        self.assertIn('fail-fast: false', sanitizers)
         self.assertNotIn('continue-on-error', sanitizers)
         for name in ('publish', 'surface-map'):
             self.assertNotIn('sanitizers', job(nightly, name).split('runs-on:', 1)[0])
@@ -456,7 +505,26 @@ exit "$STATUS"
         action = (ROOT / '.github/actions/sanitizers/action.yml').read_text()
         self.assertIn('all) echo "PUTGD_SANITIZER_PRESET=clang-asan-all"', action)
         self.assertIn('contracts) echo "PUTGD_SANITIZER_PRESET=clang-asan"', action)
-        self.assertIn('flake_ledger.py failures', action)
+        self.assertIn('ctest_shard.py --build build/clang-asan', action)
+        self.assertIn('--output build/clang-asan/shard -- --preset "$PUTGD_SANITIZER_PRESET"', action)
+        self.assertIn('tests=(--tests build/clang-asan/shard/tests.txt)', action)
+        self.assertIn('ctest --preset "$PUTGD_SANITIZER_PRESET" --show-only=json-v1', action)
+        for workflow_name in ('ci.yml', 'nightly.yml'):
+            report = job(workflow(workflow_name), 'sanitizer-report')
+            self.assertIn('!cancelled()', report)
+            self.assertIn('issues: write', report)
+            self.assertIn('uses: ./.github/actions/sanitizers/report', report)
+            self.assertIn('suite-result: ${{ needs.sanitizers.result }}', report)
+            self.assertNotIn('continue-on-error', report)
+        self.assertIn('inputs.full_sanitizers', job(workflow('ci.yml'), 'sanitizer-report'))
+        self.assertIn("(!inputs.package_only || inputs.package_only == 'off')", job(workflow('ci.yml'), 'sanitizer-report'))
+        self.assertIn("if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' }}", job(nightly, 'sanitizer-report'))
+        self.assertIn('sanitizer-report', job(workflow('ci.yml'), 'ci').split('runs-on:', 1)[0])
+        report_action = (ROOT / '.github/actions/sanitizers/report/action.yml').read_text()
+        self.assertIn("if: inputs.suite-result != 'skipped'\n      uses: actions/download-artifact@", report_action)
+        self.assertIn('SUITE_RESULT: ${{ inputs.suite-result }}', report_action)
+        self.assertIn('--suite-result "$SUITE_RESULT"', report_action)
+        self.assertIn('flake_ledger.py failures build/reports --shards 5', report_action)
         # clang-asan-all is the whole set but the two uninstrumented binaries; clang-asan keeps its subset.
         presets = {preset['name']: preset for preset in json.loads((ROOT / 'CMakePresets.json').read_text())['testPresets']}
         self.assertEqual(presets['clang-asan-all'].get('filter'),
@@ -490,10 +558,11 @@ exit "$STATUS"
         packages = workflow('package.yml')
         ci = workflow('ci.yml')
         nightly = workflow('nightly.yml')
+        locked = workflow('nightly-publish.yml')
         release = workflow('release.yml')
 
         # Reusable workflows declare all built-in OAuth secrets as optional so fork PRs build cleanly without them.
-        for wf_name, wf_text in (('package.yml', packages), ('ci.yml', ci)):
+        for wf_name, wf_text in (('package.yml', packages), ('ci.yml', ci), ('nightly-publish.yml', locked)):
             header = wf_text.split('\npermissions:\n', 1)[0]
             with self.subTest(workflow=wf_name):
                 for name in secret_names:
@@ -507,12 +576,13 @@ exit "$STATUS"
         # Callers forward all OAuth secrets explicitly into ci.yml -> package.yml, and nowhere else.
         for caller, block in (('ci.yml:packages', job(ci, 'packages')),
                               ('ci.yml:nightly-packages', job(ci, 'nightly-packages')),
-                              ('nightly.yml:ci', job(nightly, 'ci')),
+                              ('nightly.yml:publish', job(nightly, 'publish')),
+                              ('nightly-publish.yml:ci', job(locked, 'ci')),
                               ('release.yml:ci', job(release, 'ci'))):
             with self.subTest(caller=caller):
                 for name in secret_names:
                     self.assertIn(f'{name}: ${{{{ secrets.{name} }}}}', block)
-        for non_package_job in ('changes', 'images', 'contracts', 'contracts-surface', 'linux', 'sanitizers', 'stale-caches', 'caches', 'pipewire', 'ci',
+        for non_package_job in ('changes', 'images', 'contracts', 'contracts-surface', 'linux', 'sanitizers', 'sanitizer-report', 'stale-caches', 'caches', 'pipewire', 'ci',
                                 'branch-images', 'branch-packages', 'branch-catalog'):
             block = job(ci, non_package_job)
             for name in secret_names:
