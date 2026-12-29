@@ -96,6 +96,61 @@ class NightlyPlan(Fixture):
     def tag(self):
         return 'v26.1012.1-nightly'
 
+    def local_origin(self):
+        """Use real Git pushes to a disposable bare repository. Read its tags through the fixture API."""
+        origin = self.root.parent / 'origin.git'
+        self.git('init', '-q', '--bare', str(origin))
+        self.git('remote', 'add', 'origin', str(origin))
+        read = self.api.json
+
+        def local(path, **kwargs):
+            self.assertNotIn('method', kwargs)
+            refs = self.git('ls-remote', '--tags', 'origin')
+            self.api.tags = {ref.removeprefix('refs/tags/'): sha for sha, ref in
+                             (line.split() for line in refs.splitlines())}
+            return read(path, **kwargs)
+
+        self.api.json = local
+        return origin
+
+    def test_failed_cut_can_resume_and_does_not_block_the_next_commit(self):
+        self.local_origin()
+        for count in (1, 2):
+            tag = f'v26.1012.{count}-nightly'
+            sha = self.git('rev-parse', 'HEAD')
+            for _ in range(2):  # No release was made after the first plan.
+                result = nightly.plan(self.api, self.root, nightly.NIGHTLY_REF)
+                self.assertFalse(result['skip'])
+                self.assertEqual(result['tag'], tag)
+                self.assertEqual(self.api.tags[tag], sha)
+                self.assertEqual(self.api.tags['sources-' + tag + '-files'], sha)
+            if count == 1:
+                subprocess.run(['git', '-C', str(self.root), 'commit', '--allow-empty', '-qm', 'Next cut'],
+                               check=True, env=dict(os.environ, GIT_COMMITTER_DATE='2026-10-12T04:04:05Z'))
+        self.assertEqual(self.api.tags[self.tag()], self.sha)
+        self.assertEqual(self.api.tags['sources-' + self.tag() + '-files'], self.sha)
+
+    def test_previous_installer_only_tag_can_be_completed(self):
+        self.local_origin()
+        self.git('push', 'origin', self.sha + ':refs/tags/' + self.tag())
+        self.assertFalse(nightly.plan(self.api, self.root, nightly.NIGHTLY_REF)['skip'])
+        self.assertEqual(self.api.tags, {self.tag(): self.sha, 'sources-' + self.tag() + '-files': self.sha})
+
+    def test_refusal_of_one_tag_leaves_neither_tag(self):
+        origin = self.local_origin()
+        hook = origin / 'hooks/update'
+        hook.write_text('#!/bin/sh\ncase "$1" in refs/tags/sources-*) exit 1 ;; esac\n')
+        hook.chmod(0o755)
+        with self.assertRaises(subprocess.CalledProcessError):
+            nightly.plan(self.api, self.root, nightly.NIGHTLY_REF)
+        self.assertEqual(self.git('ls-remote', '--tags', 'origin'), '')
+
+    def test_existing_source_tag_on_another_commit_stops_before_creating_the_installer_tag(self):
+        self.api.tags['sources-' + self.tag() + '-files'] = 'b' * 40
+        with self.assertRaisesRegex(ValueError, 'source tag identifies another commit'):
+            nightly.plan(self.api, self.root, nightly.NIGHTLY_REF)
+        self.assertEqual(self.api.created, [])
+
 
     def test_dirty_or_shallow_source_is_rejected(self):
         (self.root / 'untracked.txt').write_text('dirty\n')
