@@ -371,6 +371,7 @@ private slots:
   QVERIFY(banner);
   window.refresh();
   PUTGD_TRY_VERIFY(banner->isVisible()&&banner->isEnabled());
+  PUTGD_TRY_COMPARE(banner->text(),QString("Discard…"));
   QTest::mouseClick(banner,Qt::LeftButton);
   PUTGD_TRY_VERIFY(recorder->log.contains("askDiscard")||recorder->cancels);
   QCOMPARE(recorder->cancels,0);
