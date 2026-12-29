@@ -404,7 +404,7 @@ TrayController::TrayController(OperationService& operations,
   if(record["state"]=="failed") {
    const auto error=record["error"].toObject();const Error failure{error["code"].toString(),error["message"].toString(),error["details"].toObject()};
    latchFailure(failure,{{"id",id},{"action",record["action"]},{"state","failed"},{"error",error}});
-   if(notify)notifyMessage("operation_failed",Settings::screenTool(record["action"].toString())?Settings::actionLabel(record["action"].toString()):putgd::strings::tray::tray_controller::copy_image_failed(),failure.message,true);
+   if(notify)notifyMessage("operation_failed",Settings::screenTool(record["action"].toString())?Settings::actionLabel(record["action"].toString()):record["action"]=="pin"?strings::core::pins::failed():putgd::strings::tray::tray_controller::copy_image_failed(),failure.message,true);
    return;
   }
   if(record["state"]!="completed"||!notify)return;
@@ -533,7 +533,7 @@ QString TrayController::diagnosticsActionText(const QJsonObject& operation) {
  if(uploaded)return putgd::strings::tray::tray_controller::save_diagnostics_upload();
  // #2427: it names what the person did, never "operation" (voice rule 2).
  const auto action=operation["action"].toString();
- if(Settings::screenTool(action)||QStringList{"region","window","desktop","edit","monitor","scroll","scrolledit","regionencrypted","repeat"}.contains(action))return putgd::strings::tray::tray_controller::save_diagnostics_capture();
+ if(Settings::screenTool(action)||QStringList{"region","window","desktop","edit","monitor","scroll","scrolledit","regionencrypted","repeat","pin"}.contains(action))return putgd::strings::tray::tray_controller::save_diagnostics_capture();
  if(action=="record")return putgd::strings::tray::tray_controller::save_diagnostics_recording();
  if(action=="text")return putgd::strings::tray::tray_controller::save_diagnostics_text_recognition();
  if(action=="copyimage")return putgd::strings::tray::tray_controller::save_diagnostics_image_copy();
@@ -906,7 +906,7 @@ void TrayController::retintMenu() {
  const auto tint=Theme::trayTints(panel_.light()).idle;
  // Menu entry IDs name actions, not glyphs: map each one, so an ID without its
  // own IconArt glyph never falls back to the generic file.
- static const QHash<QString,QString> glyphs{{"region","region"},{"other-captures","desktop"},{"trayRegionEncrypted","lock"},{"repeat","refresh"},{"edit","edit"},{"edit-sources","edit"},{"window","window"},{"monitor","monitor"},{"desktop","desktop"},{"scroll","scroll"},{"scrolledit","scroll"},{"copy-sources","copy"},{"text","copy-text"},{"copyimage","copy-image"},{"pickcolor","copy"},{"ruler","region"},{"record","record"},{"trayShowRecording","record"},{"clipboard","clipboard"},{"files-and-albums","upload"},{"preferences","preferences"},{"history","history"},{"update","download"},{"trayShortenClipboard","open-external"},{"trayUploadFiles","upload"},{"trayUploadEncryptedFiles","lock"},{"trayAlbum","page-stack"},{"trayAlbumImages","images"},{"trayAlbumHost","preferences"}};
+ static const QHash<QString,QString> glyphs{{"region","region"},{"other-captures","desktop"},{"trayRegionEncrypted","lock"},{"repeat","refresh"},{"edit","edit"},{"edit-sources","edit"},{"window","window"},{"monitor","monitor"},{"desktop","desktop"},{"scroll","scroll"},{"scrolledit","scroll"},{"copy-sources","copy"},{"text","copy-text"},{"copyimage","copy-image"},{"pickcolor","copy"},{"ruler","region"},{"pin","pin"},{"close-pins","close"},{"record","record"},{"trayShowRecording","record"},{"clipboard","clipboard"},{"files-and-albums","upload"},{"preferences","preferences"},{"history","history"},{"update","download"},{"trayShortenClipboard","open-external"},{"trayUploadFiles","upload"},{"trayUploadEncryptedFiles","lock"},{"trayAlbum","page-stack"},{"trayAlbumImages","images"},{"trayAlbumHost","preferences"}};
  for(auto* action:std::as_const(menuRows_))if(const auto glyph=glyphs.value(action->data().toString());!glyph.isEmpty())action->setIcon(Ui::icon(glyph,tint));
 }
 QJsonObject TrayController::trayTint()const {
@@ -1170,7 +1170,8 @@ void TrayController::runMenuCommand(const QString& action,const QString& token) 
  }
 }
 void TrayController::runCommand(const QString& action) {
- if (Settings::invocableActionNames().contains(action)) invokeAction(action);
+ if (action=="close-pins") operations_.closePins();
+ else if (Settings::invocableActionNames().contains(action)) invokeAction(action);
  else if (action.startsWith("delay-")) operations_.setCaptureDelayPreference(action.mid(6).toInt());
  // Raises the recording's bar or review window; with none running (it ended
  // while the menu was open) it does nothing rather than start one.
@@ -1305,7 +1306,7 @@ void TrayController::invokeAction(const QString& action, bool fromShortcut, cons
    if (error.code != "busy_selecting") guard->logError(ErrorLog::kindForAction(action),error,"action.invoke:"+action,action);
    // A second Copy text press while one runs: say so and change nothing else.
    if (error.code == "text_busy") { if (guard->operations_.settingsSnapshot().notifications) guard->notifyMessage("text_busy", putgd::strings::tray::tray_controller::copy_text(), error.message, false); return; }
-   if (error.code == "copy_image_busy") { if (guard->operations_.settingsSnapshot().notifications) guard->notifyMessage("copy_image_busy", putgd::strings::tray::tray_controller::copy_image(), error.message, false); return; }
+   if (error.code == "copy_image_busy") { if (guard->operations_.settingsSnapshot().notifications) guard->notifyMessage("copy_image_busy", Settings::actionLabel(action), error.message, false); return; }
    if (fromShortcut) {
     // Re-entry must not map a view over selection or startup recovery.
     if (error.code == "busy_selecting" || error.code == "initializing") return;
@@ -1340,7 +1341,7 @@ QList<uint> TrayController::openNotificationIds() const {
 }
 void TrayController::beginOwnBannerDismissal(const QString& source) {
 #ifdef Q_OS_LINUX
- static const QStringList screenSources{"region","region-encrypted","repeat","monitor","desktop","edit","text","copyimage","pickcolor","ruler"};
+ static const QStringList screenSources{"region","region-encrypted","repeat","monitor","desktop","edit","text","copyimage","pickcolor","ruler","pin"};
  // Cinnamon's window capture reads the pixels on screen inside the window's bounds.
  const bool window=source=="window"&&cinnamonCoreSessionEnvironment();
  if((!window&&!screenSources.contains(source))||!operations_.hasBannerGate()||operations_.sourceHidesOwnBanners()||!native_)return;

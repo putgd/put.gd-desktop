@@ -169,6 +169,27 @@ class Packages(unittest.TestCase):
         self.assertEqual(proof['runId'], 77)
         self.assertEqual(len(self.slept), 2)
 
+    def test_nightly_follows_a_slow_push_to_its_verdict(self):
+        # On Dec 28 the exact push passed 37 minutes after nightly started.
+        real = self.api
+        def api(path):
+            if '/workflows/' in path and self.now >= 37 * 60:
+                self.run.update(status='completed', conclusion=outcome)
+            return real(path)
+        self.api = api
+        for outcome in ('success', 'cancelled', 'failure'):
+            with self.subTest(outcome=outcome):
+                self.now = 0
+                self.run.update(status='in_progress', conclusion=None)
+                proof, reason = self.find(wait=None)
+                self.assertLess(self.now, 37 * 60 + 16)
+                if outcome == 'success':
+                    self.assertEqual(proof['runId'], 77)
+                    self.assertEqual(set(proof['artifacts']), set(reuse_ci.PACKAGE_ARTIFACTS))
+                else:
+                    self.assertIsNone(proof)
+                    self.assertIn(outcome, reason)
+
     def test_a_run_cancelled_while_waited_for_or_still_running_at_the_deadline_means_a_rebuild(self):
         self.run.update(status='in_progress', conclusion=None)
         proof, reason = self.find(wait=600)

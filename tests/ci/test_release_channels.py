@@ -179,7 +179,8 @@ exit "$STATUS"
 
     def test_nightly_publishes_push_ci_packages_only_from_a_verified_nightly_push(self):
         plan = job(workflow('nightly.yml'), 'plan')
-        self.assertIn('python3 tools/ci/reuse_ci.py packages --commit "$SOURCE_SHA" --wait-minutes 25', plan)
+        self.assertIn('python3 tools/ci/reuse_ci.py packages --commit "$SOURCE_SHA" --wait-for-completion', plan)
+        self.assertIn('timeout-minutes: 240', plan)
         self.assertIn('actions: read', plan)
         self.assertIn("if: steps.reuse.outputs.run_id != ''", plan.split('name: source-ci-provenance', 1)[0])
         # Push CI on nightly, and manual runs as a test, build under the planned nightly name; callers with a

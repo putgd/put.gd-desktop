@@ -1,6 +1,7 @@
 #pragma once
 #include "Settings.h"
 #include <QImage>
+#include <QRectF>
 #include <QMimeData>
 namespace putgd {
 struct PayloadResult;
@@ -16,6 +17,8 @@ struct ClipboardPayload {
  QString mime;
  // kind "files": a selected folder becomes one "<folder>.zip" artifact (#1105).
  bool zipFolders=false;
+ // Desktop coordinates of a selected region, independent of the PNG pixel density.
+ QRectF selection{};
  static PayloadResult fromMime(const QMimeData&, const ResourceLimits&);
 };
 struct PayloadResult { ClipboardPayload payload; Error error; };

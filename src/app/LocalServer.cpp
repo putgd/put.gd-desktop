@@ -476,6 +476,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   if(!uiCommand_){reply({"ui_unavailable",putgd::strings::resident::failure::headless(),{}},{});return;}
   uiCommand_("davDestination",p,std::move(reply));return;
  }
+ if(method.startsWith("pin.")){operations_.pinCommand(method.mid(4),p,reply);return;}
  if(method=="action.invoke") {
   if(!fields(p,{"action"},{"source","path","mode","delaySeconds","sensitiveText","captureStyle","person","encrypt"})||(p.contains("encrypt")&&!p["encrypt"].isBool())||(p.contains("person")&&!string(p,"person",128))||(p.contains("captureStyle")&&(p["action"]!="edit"||!p["captureStyle"].isBool()))||!string(p,"action")||(p.contains("source")&&!string(p,"source",32))||(p.contains("path")&&!string(p,"path",4096))||(p.contains("mode")&&(p["action"]!="record"||!string(p,"mode",16)))){reply(invalid(),{});return;}
   auto options=p;options.remove("action");options.remove("person");operations_.invoke(p["action"].toString(),reply,options,!fromPerson(p));return;
@@ -507,7 +508,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   operations_.invoke("edit",reply,p);return;
  }
  // Agent control of the one open editor; the helper validates each command.
- if(QStringList{"editor.inspect","editor.apply","editor.preview","editor.saveCopy","editor.copy","editor.fileDialog","editor.encrypt","editor.destination","editor.submit","editor.cancel","editor.raise"}.contains(method)) {
+ if(QStringList{"editor.inspect","editor.apply","editor.preview","editor.saveCopy","editor.copy","editor.pin","editor.fileDialog","editor.encrypt","editor.destination","editor.submit","editor.cancel","editor.raise"}.contains(method)) {
   if(!string(p,"id")){reply(invalid(),{});return;}
   auto params=p;params.remove("id");operations_.editorCommand(p["id"].toString(),method.mid(7),params,reply);return;
  }
@@ -596,6 +597,10 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
  if(method=="editor.copyCode"||method=="editor.openCode") {
   if(!fields(p,{"id","result","index"})||!string(p,"id")||!wholeNumber("result",1,2147483647)||!wholeNumber("index",0,textjob::maximumCodes-1)){reply(invalid(),{});return;}
   {auto params=p;params.remove("id");operations_.editorCommand(p["id"].toString(),method.mid(7),params,reply);}return;
+ }
+ if(method=="history.pin"){
+  if(!fields(p,{"id"})||!string(p,"id")){reply(invalid(),{});return;}
+  operations_.pinHistoryImage(p["id"].toString(),reply);return;
  }
  if(method=="history.copyText") {
   if(!fields(p,{"id"},{"keepResult","person"})||!string(p,"id")||(p.contains("keepResult")&&!p["keepResult"].isBool())||(p.contains("person")&&!string(p,"person",128))){reply(invalid(),{});return;}

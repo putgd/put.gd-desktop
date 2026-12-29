@@ -22,15 +22,19 @@ class SourceAdapter {
 public:
  using PreparedAcquisition=std::function<void(const ResourceLimits&,std::function<void(PayloadResult)>)>;
  virtual ~SourceAdapter()=default;
- // Clipboard-only actions use a region ticket without changing Repeat.
+ // Pins and clipboard-only actions use a region ticket without changing Repeat.
  // The screen tools always freeze first, so skip the live crosshair and pointer hold.
- static bool regionOnly(const QString& action) { return action==Settings::textActionName()||action==Settings::imageCopyActionName()||Settings::screenTool(action); }
+ static bool regionOnly(const QString& action) { return action=="pin"||action==Settings::textActionName()||action==Settings::imageCopyActionName()||Settings::screenTool(action); }
  // The hotkeys that open the region selector: a region, Edit & upload's default
  // source, Copy text and Copy image.
  static bool selectsRegion(const QString& action) { return action=="region"||action=="edit"||(regionOnly(action)&&!Settings::screenTool(action)); }
  // The resident supervisor sets the one live UI helper before it can show a
  // window, and clears it on exit. Native adapters exclude it at invocation.
  virtual void setUiProcess(qint64) {}
+ // Only GNOME delegates pinned window placement to the desktop shell.
+ virtual void placePin(const QJsonObject&,std::function<void(Error,QJsonObject)> done) {
+  done({"pin_unsupported",strings::core::pins::unsupported(),{}},{});
+ }
  void setCaptureAppearance(const QJsonObject& appearance) { captureAppearance_=appearance; }
  void setColorPickerFormat(const QString& format) { pickerFormat_=format; }
  QString screenToolMode(const QString& action) const {
