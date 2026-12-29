@@ -49,19 +49,20 @@ inline double timeScale() {
 
 inline int scaled(int ms) { return int(std::lround(ms * timeScale())); }
 
-// Polls like QTRY_*: the predicate is checked every 50 ms (less for short
-// budgets) while QTest::qWait runs the event loop in between, so a chain of
-// queued events completes within one step. The wait ends when both the
-// scaled budget has elapsed and the steps add up to it, so it is never
-// stricter than the QTRY_* loop it replaces, only longer when scaled.
+// Polls like QTRY_*, while QTest::qWait runs the event loop in between. Most
+// outcomes are there within a few milliseconds, so the first checks come after
+// 1, 2, 4 ... ms and only later ones every 50 ms (less for short budgets).
+// The wait ends when both the scaled budget has elapsed and the steps add up
+// to it, so it is never stricter than the QTRY_* loop it replaces, only longer
+// when scaled.
 template <class Predicate>
 [[nodiscard]] bool waitFor(Predicate&& predicate, int ms = defaultWaitMs) {
  if (predicate()) return true;
  const int budget = scaled(ms);
- const int step = budget < 350 ? budget / 7 + 1 : 50;
+ const int longest = budget < 350 ? budget / 7 + 1 : 50;
  QDeadlineTimer deadline(budget, Qt::PreciseTimer);
  QTest::qWait(0);
- for (int waited = 0; !predicate(); waited += step) {
+ for (int waited = 0, step = 1; !predicate(); waited += step, step = std::min(step * 2, longest)) {
   if (waited >= budget && deadline.hasExpired()) return predicate();
   QTest::qWait(step);
  }
