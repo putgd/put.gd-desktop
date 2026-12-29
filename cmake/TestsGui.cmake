@@ -85,8 +85,7 @@
   set_tests_properties(gui_editor_window PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
   add_executable(test_gui_application tests/gui/test_ui_application.cpp)
   target_link_libraries(test_gui_application PRIVATE putgd_ui_application putgd_app Qt6::Test)
-  add_test(NAME gui_application COMMAND test_gui_application)
-  set_tests_properties(gui_application PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+  putgd_add_test_parts(gui_application test_gui_application 2 TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   # put.gd's dialogs keep the safe choice on Enter and Escape and draw as put.gd's panel.
   add_executable(test_gui_dialogs tests/gui/test_dialogs.cpp)
   target_include_directories(test_gui_dialogs PRIVATE tests src)
@@ -98,7 +97,7 @@
   # name and platform theme; without them the desktop's colour scheme cannot decide these results.
   set(putgd_no_desktop_scheme "DBUS_SESSION_BUS_ADDRESS=set:unix:path=/nonexistent/putgd-test-no-session-bus"
     "XDG_CURRENT_DESKTOP=unset:" "QT_QPA_PLATFORMTHEME=unset:")
-  set_tests_properties(gui_application PROPERTIES ENVIRONMENT_MODIFICATION "${putgd_no_desktop_scheme}")
+  set_tests_properties(gui_application_part_a gui_application_part_b PROPERTIES ENVIRONMENT_MODIFICATION "${putgd_no_desktop_scheme}")
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(test_parent_death tests/integration/test_parent_death.cpp)
     target_include_directories(test_parent_death PRIVATE src)
