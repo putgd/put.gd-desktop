@@ -1,6 +1,7 @@
 // #3761: the desktop portal decides System appearance before Qt's libqgtk3 style hint.
 #include "ui/Appearance.h"
 #include "fixtures/Waits.h"
+#include <QElapsedTimer>
 #include <QScopeGuard>
 #include <QTest>
 #ifdef Q_OS_LINUX
@@ -36,7 +37,8 @@ public:
         gtkTheme_ = gtkTheme;
     }
 
-    bool start() {
+    bool start(int replyDelayMs = 0) {
+        replyDelayMs_ = replyDelayMs;
         thread_.start();
         moveToThread(&thread_);
         bool ok = false;
@@ -99,13 +101,18 @@ public:
                           {{QStringLiteral("color-scheme"), gnomeScheme_},
                            {QStringLiteral("gtk-theme"), gtkTheme_}});
         }
-        return connection.send(message.createReply(QVariantList{QVariant::fromValue(values)}));
+        const auto reply = message.createReply(QVariantList{QVariant::fromValue(values)});
+        if (!replyDelayMs_)
+            return connection.send(reply);
+        QTimer::singleShot(replyDelayMs_, this, [connection, reply] { connection.send(reply); });
+        return true;
     }
 
 private:
     QThread thread_;
     QDBusConnection bus_{QString()};
     QMutex mutex_;
+    int replyDelayMs_ = 0;
     quint32 portalScheme_ = 0;
     QString gnomeScheme_;
     QString gtkTheme_;
@@ -350,6 +357,41 @@ private slots:
         QCOMPARE(Theme::scheme(), Theme::Scheme::Light);
 #endif
     }
+
+#ifdef Q_OS_LINUX
+    void residentRecoversLatePortalSettings_data() {
+        QTest::addColumn<bool>("startPortalLate");
+        QTest::newRow("reply after one second") << false;
+        QTest::newRow("service appears after startup") << true;
+    }
+
+    void residentRecoversLatePortalSettings() {
+        QFETCH(bool, startPortalLate);
+        PortalFixture portal;
+        portal.setInitial(2u, QStringLiteral("default"), QStringLiteral("Mint-Y-Aqua"));
+        const auto stop = qScopeGuard([&] { portal.stop(); });
+        if (!startPortalLate)
+            QVERIFY(portal.start(1000));
+
+        QElapsedTimer startup;
+        startup.start();
+        Appearance appearance(nullptr, Appearance::Role::Resolver);
+        QVERIFY2(startup.elapsed() < 750, "Resident startup waited for the slow portal");
+        QVERIFY(appearance.state()["desktopSource"] != "portal");
+        appearance.setPreference(QStringLiteral("dark"));
+        if (startPortalLate) {
+            bool started = false;
+            QTimer::singleShot(350, &appearance, [&] { started = portal.start(); });
+            PUTGD_TRY_VERIFY(started);
+        }
+
+        PUTGD_TRY_COMPARE(appearance.state()["desktopSource"].toString(), QStringLiteral("portal"));
+        QCOMPARE(appearance.state()["desktop"].toString(), QStringLiteral("light"));
+        QCOMPARE(appearance.scheme(), Theme::Scheme::Dark);
+        appearance.setPreference(QStringLiteral("system"));
+        QCOMPARE(appearance.scheme(), Theme::Scheme::Light);
+    }
+#endif
 };
 
 QTEST_MAIN(AppearanceTest)
