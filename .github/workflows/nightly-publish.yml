@@ -212,7 +212,9 @@ jobs:
           retention-days: 90
       - name: Prune older nightly releases and unreferenced paired sources
         run: |
-          sudo bash tools/ci/install-packages.sh --no-install-recommends zstd
+          # Check and use the same Ubuntu zstd for the RPM repository indexes.
+          export PATH="/usr/bin:$PATH"
+          bash tools/ci/ensure-zstd.sh
           python3 tools/releases/prune_nightlies.py --output build/publish/nightly-retention.json
       - name: Retain nightly retention plan
         if: always()
