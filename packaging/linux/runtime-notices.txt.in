@@ -136,7 +136,8 @@ The scrolling capture tracker in putgd-record ports the band matcher from
 wayscrollshot and mark-shot's shot-stitch crate. The source files in src/core
 include ScrollTracker.h, ScrollTracker.cpp, ScrollFrame.h, ScrollSignature.cpp,
 ScrollScores.h, ScrollScores.cpp, ScrollSearch.cpp, ScrollChoice.cpp,
-ScrollRedraw.cpp, ScrollAlignment.cpp, ScrollLists.cpp and ScrollStore.h.
+ScrollRedraw.cpp, ScrollAlignment.cpp, ScrollLists.cpp, ScrollRepeats.cpp and
+ScrollStore.h.
 
 wayscrollshot, https://github.com/jswysnemc/wayscrollshot
 commit 703474ad7b94a504306d7a93d21668ee162ebf1c
