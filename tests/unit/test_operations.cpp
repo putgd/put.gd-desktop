@@ -775,10 +775,11 @@ private slots:
   QString id;ops.invoke("clipboard",[&](Error e,QJsonObject r){QVERIFY(!e);id=r["operationId"].toString();});PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(),0);
   QSignalSpy failures(&ops,&OperationService::operationError);
   // Another connection holds the write lock: the Retry local save can read the operation, and its write is refused
-  // once the bounded 25 s write retry window ends.
+  // once the bounded write retry window ends: 25 s in the app, 1.2 s here.
+  auto restore=qScopeGuard([]{HistoryStore::setBusyHandlingForTesting(-1,-1);});HistoryStore::setBusyHandlingForTesting(120,1200);
   const auto name=QUuid::createUuid().toString();auto release=qScopeGuard([&]{QSqlDatabase::removeDatabase(name);});
   {auto holder=QSqlDatabase::addDatabase("QSQLITE",name);holder.setDatabaseName(ops.databasePath());QVERIFY(holder.open());QVERIFY(QSqlQuery(holder).exec("BEGIN IMMEDIATE"));}
-  Error error;bool answered=false;ops.retryLocalSave(id,[&](Error e,QJsonObject){error=e;answered=true;});PUTGD_TRY_VERIFY_WITH_TIMEOUT(answered,30000);QCOMPARE(error.code,QString("history_io"));
+  Error error;bool answered=false;ops.retryLocalSave(id,[&](Error e,QJsonObject){error=e;answered=true;});PUTGD_TRY_VERIFY(answered);QCOMPARE(error.code,QString("history_io"));
   {auto holder=QSqlDatabase::database(name,false);QSqlQuery(holder).exec("ROLLBACK");holder.close();}
   QCOMPARE(failures.count(),1);const auto snapshot=failures.first().at(1).toJsonObject();
   QCOMPARE(snapshot["id"].toString(),id);QCOMPARE(snapshot["items"].toArray().size(),1);QVERIFY(!snapshot.contains("writeFailed"));
