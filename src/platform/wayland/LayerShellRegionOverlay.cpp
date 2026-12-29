@@ -60,9 +60,16 @@ public:
  // Damage only the outline rings and pills of the previous and next state;
  // the frozen backdrop is blitted for those pixels alone and Qt Wayland
  // commits that region, not a monitor-sized buffer, per pointer event (#6).
- void updateSelection(){describeRegion(this,owner_.selection_,owner_.recording_,putgd::strings::platform::layer_shell_region_overlay::display_active_screen(activeScreen()+1),owner_.frames_[activeScreen()].logicalRect,owner_.frames_,owner_.dragging_,owner_.outcome_);const auto next=chromeArea();update(painted_|next);painted_=next;}
+ void updateSelection(){
+  if(owner_.tool_.active()){
+   setAccessibleDescription(owner_.tool_.description());
+   const auto next=chromeArea();update(painted_|next);painted_=next;return;
+  }
+  describeRegion(this,owner_.selection_,owner_.recording_,putgd::strings::platform::layer_shell_region_overlay::display_active_screen(activeScreen()+1),owner_.frames_[activeScreen()].logicalRect,owner_.frames_,owner_.dragging_,owner_.outcome_);const auto next=chromeArea();update(painted_|next);painted_=next;}
  // The outline never waits for the fonts, only the pills do.
- QRegion chromeArea()const{if(!pillsReady())return selectionOutlineArea(owner_.selection_.translated(-logicalRect_.topLeft())).intersected(rect());const int own=ownScreen();QList<QRectF> displays;for(const auto& frame:std::as_const(owner_.frames_))displays.append(frame.logicalRect);return regionChromeArea(rect(),QFontMetrics(font()),owner_.selection_.translated(-logicalRect_.topLeft()),regionSizeLabel(owner_.selection_,owner_.frames_),own==owner_.hintScreen_&&owner_.hint_.visible(),regionLabelDisplay(displays,owner_.selection_)==own);}
+ QRegion chromeArea()const{
+  if(owner_.tool_.active())return owner_.tool_.draw(ownScreen(),rect(),QFontMetrics(font()));
+  if(!pillsReady())return selectionOutlineArea(owner_.selection_.translated(-logicalRect_.topLeft())).intersected(rect());const int own=ownScreen();QList<QRectF> displays;for(const auto& frame:std::as_const(owner_.frames_))displays.append(frame.logicalRect);return regionChromeArea(rect(),QFontMetrics(font()),owner_.selection_.translated(-logicalRect_.topLeft()),regionSizeLabel(owner_.selection_,owner_.frames_),own==owner_.hintScreen_&&owner_.hint_.visible(),regionLabelDisplay(displays,owner_.selection_)==own);}
 protected:
  void paintEvent(QPaintEvent* e) override{
   QElapsedTimer work;work.start();
@@ -76,6 +83,12 @@ protected:
   const int own=ownScreen();
   if(owner_.frozen_&&!owner_.frames_[own].pixels.isNull())p.drawImage(rect(),owner_.frames_[own].pixels);
   // No scrim on any display (#629): the outline, a fading hint and the size.
+  if(owner_.tool_.active()){
+   if(painted_.isEmpty())painted_=chromeArea();
+   owner_.tool_.draw(own,rect(),QFontMetrics(font()),&p);
+   owner_.surfacePainted(this);
+   return;
+  }
   const auto clipped=owner_.selection_.intersected(logicalRect_);
   if(!clipped.isEmpty())paintSelectionOutline(p,clipped.translated(-logicalRect_.topLeft()));
   QList<QRectF> displays;for(const auto& frame:std::as_const(owner_.frames_))displays.append(frame.logicalRect);
@@ -92,7 +105,7 @@ protected:
  void enterEvent(QEnterEvent* e) override{
   // Hyprland can enter another output's surface as they map, with a position
   // outside it (#1487); the pointer isn't there.
-  if(QRectF(rect()).contains(e->position()))owner_.pointerEntered(ownScreen());
+  if(QRectF(rect()).contains(e->position())){owner_.pointerEntered(ownScreen());if(owner_.tool_.active())owner_.move(logicalRect_.topLeft()+e->position());}
  }
  void mousePressEvent(QMouseEvent* e) override{if(e->button()==Qt::RightButton)owner_.cancel();else if(e->button()==Qt::LeftButton)owner_.press(logicalRect_.topLeft()+e->position());}
  void mouseMoveEvent(QMouseEvent* e) override{owner_.move(logicalRect_.topLeft()+e->position());}
@@ -102,6 +115,15 @@ protected:
  void keyPressEvent(QKeyEvent* e) override {
   if(owner_.finished_)return;
   owner_.inputReceived();
+  if(owner_.tool_.active()){
+   switch(owner_.tool_.key(*e)){
+   case RegionKeyAction::Cancel:owner_.cancel();break;
+   case RegionKeyAction::Accept:owner_.accept();break;
+   case RegionKeyAction::Change:owner_.repaint();break;
+   case RegionKeyAction::Ignore:break;
+   }
+   return;
+  }
   const auto previous=owner_.selection_;Q_UNUSED(previous);
   int screen=activeScreen();QList<QRectF> screens;for(const auto& frame:std::as_const(owner_.frames_))screens.append(frame.logicalRect);
   const bool switched=switchRegionDisplay(owner_.selection_,screens,screen,e->key(),e->modifiers());
@@ -211,9 +233,9 @@ void LayerShellRegionOverlay::pointerEntered(int screen){
  if(finished_||std::exchange(screenChosen_,true))return;
  keyboardScreen_=hintScreen_=screen;for(auto* surface:surfaces_)surface->updateSelection();
 }
-void LayerShellRegionOverlay::press(QPointF p){if(finished_)return;inputReceived();screenChosen_=true;keyboardScreen_=-1;anchor_=waylandRegionEdge(p);dragging_=true;selection_=QRectF(anchor_,QSizeF{});for(auto* surface:surfaces_)surface->updateSelection();}
-void LayerShellRegionOverlay::move(QPointF p){if(!dragging_||finished_)return;const auto endpoint=waylandRegionEdge(p);selection_=QRectF(anchor_,endpoint).normalized();++stats_.moves;for(auto* surface:surfaces_)surface->updateSelection();}
-void LayerShellRegionOverlay::release(QPointF p){if(!dragging_||finished_)return;move(p);
+void LayerShellRegionOverlay::press(QPointF p){if(finished_)return;if(tool_.active()){tool_.press(p);repaint();return;}inputReceived();screenChosen_=true;keyboardScreen_=-1;anchor_=waylandRegionEdge(p);dragging_=true;selection_=QRectF(anchor_,QSizeF{});for(auto* surface:surfaces_)surface->updateSelection();}
+void LayerShellRegionOverlay::move(QPointF p){if(tool_.active()&&!finished_){if(tool_.move(p))repaint();return;}if(!dragging_||finished_)return;const auto endpoint=waylandRegionEdge(p);selection_=QRectF(anchor_,endpoint).normalized();++stats_.moves;for(auto* surface:surfaces_)surface->updateSelection();}
+void LayerShellRegionOverlay::release(QPointF p){if(tool_.active()&&!finished_){if(tool_.release(p)){accept();}else repaint();return;}if(!dragging_||finished_)return;move(p);
  // A recording takes 4 px as put.gd's own picker does: less is a slip of the hand. A still image can be one pixel.
  const int smallest=recording_?4:1;if(selection_.width()<smallest||selection_.height()<smallest){cancel();return;}accept();
 }

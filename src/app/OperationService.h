@@ -110,7 +110,7 @@ public:
  // listed in History, and no sensitive text check runs, because nothing is shared.
  // Answers {operationId, state: "accepted"}; operation.inspect and operation.cancel
  // follow it from memory (the last 32 are kept, nothing on disk).
- void copyRegionImage(const QJsonObject& options,JsonReply);
+ void copyRegionImage(const QJsonObject& options,JsonReply,const QString& action=Settings::imageCopyActionName());
  // The live or terminal record of a Copy image operation; false when the ID is not one.
  bool inspectImageCopy(const QString& id,QJsonObject& record) const;
  // The internal action of a diagnostics package upload (#123), outside the
@@ -713,8 +713,9 @@ private:
  // Copy image from region (#2178): one at a time, in memory only.
  struct ImageCopy {Operation op;std::shared_ptr<std::atomic_bool> cancel;bool delivered=false,nativeCopy=false;};
  std::optional<ImageCopy> imageCopy_;QHash<QString,QJsonObject> imageCopyRecords_;QStringList imageCopyOrder_;
- Error imageCopySourceError() const;
+ Error imageCopySourceError(const QString& action) const;
  Error desktopLoginRefusal() const;
+ void copySelection(const QString& id,CopyPayload copy,const QJsonObject& facts);
  void imageCopyAcquired(const QString& id,PayloadResult result);
  void endImageCopy(const QString& id,const QString& state,Error error,const QString& copyStatus,QJsonObject facts={});
  QSet<QString> preparedOwners_,finishedPrepared_;

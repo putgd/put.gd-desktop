@@ -2,6 +2,7 @@
 #include <QDirIterator>
 #include "fixtures/U2Fixtures.h"
 #include "core/LinkFormat.h"
+#include "core/ScreenReading.h"
 #include "core/Log.h"
 #include "core/SanitizedPng.h"
 #include <QScopeGuard>
@@ -238,6 +239,33 @@ private slots:
   {HistoryStore journal(operations.databasePath());Error missing;journal.operation(id,&missing);QVERIFY(missing);}
   QDirIterator files(d.path(),QDir::Files|QDir::Hidden,QDirIterator::Subdirectories);
   while(files.hasNext()){QFile file(files.next());QVERIFY(file.open(QIODevice::ReadOnly));QVERIFY2(!file.readAll().contains("\x89PNG"),qPrintable(file.fileName()));}
+ }
+ void screenToolsCopyOnlyTheChosenValue(){
+  QTemporaryDir d;
+  ProviderRegistry registry;
+  auto provider=std::make_shared<OpaqueProvider>();registry.add("opaque",provider);
+  SettingsService settings(d.filePath("config.json"),[&](auto id,auto value){return registry.validate(id,value);});
+  QVERIFY(settings.save(configuration(d.path()),{}));
+  Source source;
+  OperationService operations(d.filePath("data"),settings,registry,source);
+  PUTGD_TRY_VERIFY(operations.ready());
+  for(const auto& action:QStringList{"pickcolor","ruler"}){
+   const bool ruler=action=="ruler";
+   source.payload=screen::payload(ruler?QJsonObject{{"pixels",QJsonArray{1,2,4,6}}}
+                                        :QJsonObject{{"pixels",QJsonArray{1,2}},{"rgb",0x191919}}).payload;
+   QString id;
+   operations.invoke(action,[&](Error error,QJsonObject result){
+    QVERIFY2(!error,qPrintable(error.message));id=result["operationId"].toString();
+   });
+   QJsonObject record;
+   PUTGD_TRY_VERIFY(operations.inspectImageCopy(id,record)&&record["state"]=="completed");
+   QCOMPARE(record["copyStatus"].toString(),QString("copied"));
+   QCOMPARE(source.copied.kind,QString("text"));
+   QCOMPARE(source.copied.text,ruler?QString("3 × 4 px"):QString("#191919"));
+   if(ruler)QCOMPARE(record["pixels"].toObject()["diagonal"].toDouble(),5.);
+   HistoryStore journal(operations.databasePath());Error missing;journal.operation(id,&missing);QVERIFY(missing);
+  }
+  QCOMPARE(source.copies,2);QCOMPARE(provider->uploads.load(),0);
  }
  // Cancel on a finished upload (#1433) is refused and leaves its row as it was:
  // a completed upload read as cancelled is hidden in History while its link is live.

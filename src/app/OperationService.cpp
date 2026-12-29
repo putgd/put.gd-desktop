@@ -507,7 +507,7 @@ void OperationService::invoke(const QString& action,JsonReply reply,const QJsonO
   recognizeText(params,std::move(reply));return;
  }
  // Copy image (#2178) is route-free too: a region, then its PNG on the clipboard only.
- if(action==Settings::imageCopyActionName()){copyRegionImage(options,std::move(reply));return;}
+ if(action==Settings::imageCopyActionName()||Settings::screenTool(action)){copyRegionImage(options,std::move(reply),action);return;}
  return invokeCapture(action,std::move(reply),options,activationToken,sensitiveMode);
 }
 void OperationService::invokeCapture(const QString& requestedAction,JsonReply reply,const QJsonObject& requested,const QString& activationToken,const QString& sensitiveMode) {
@@ -4149,7 +4149,7 @@ QJsonObject OperationService::routes() const {
  };
  const auto profileOf=[&](const QString& action){const auto route=snapshot.actions.value(action);return route.destination=="upload"?route.profileId:QString();};
  for(const auto& action:Settings::shortcutOrder()){
-  if(action==Settings::shortenActionName()||action==Settings::textActionName()||action==Settings::imageCopyActionName()){out[action]=QJsonObject{{"available",true}};continue;}
+  if(action==Settings::shortenActionName()||action==Settings::textActionName()||action==Settings::imageCopyActionName()||Settings::screenTool(action)){out[action]=QJsonObject{{"available",true}};continue;}
   if(action==Settings::regionEncryptedActionName()){
    const auto entry=encryptedRegionEntry();QJsonObject state{{"available",entry.value("available").toBool()||entry.value("checkRequired").toBool()}};
    for(const auto* key:{"profileId","reason","reasonCode"})if(!entry.value(key).toString().isEmpty())state[key]=entry.value(key);

@@ -17,6 +17,11 @@ on:
         description: Test only. Run contracts and every test under ASan/UBSan, as the nightly workflow does daily; nothing else
         type: boolean
         default: false
+      package_only:
+        description: Build packages and a matching desktop catalog for this branch
+        type: choice
+        default: 'off'
+        options: ['off', all, archlinux, appimage, ubuntu24.04, ubuntu26.04, debian13, fedora44, fedora45]
   workflow_call:
     inputs:
       release_tag:
@@ -40,10 +45,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ inputs.release_tag || github.event.pull_request.number || github.ref }}
+  group: ${{ inputs.package_only && inputs.package_only != 'off' && format('ci-packages-{0}', github.run_id) || format('ci-{0}', inputs.release_tag || github.event.pull_request.number || github.ref) }}
   cancel-in-progress: ${{ !inputs.release_tag }}
 jobs:
   changes:
+    if: ${{ !inputs.package_only || inputs.package_only == 'off' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -75,6 +81,7 @@ jobs:
           retention-days: 90
 
   images:
+    if: ${{ !inputs.package_only || inputs.package_only == 'off' }}
     # The prebuilt images the container jobs below and in package.yml run in: no job downloads
     # distro packages (.github/workflows/ci-images.yml).
     permissions:
@@ -86,6 +93,7 @@ jobs:
       ci: true
 
   contracts:
+    if: ${{ !inputs.package_only || inputs.package_only == 'off' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
@@ -440,6 +448,54 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/ci/cache_prune.py --repo "$GITHUB_REPOSITORY"
 
+  branch-images:
+    if: inputs.package_only && inputs.package_only != 'off'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      images: ${{ steps.plan.outputs.images }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Find the existing build images for the requested packages
+        id: plan
+        env:
+          PACKAGE_TARGET: ${{ inputs.package_only }}
+          PLANNED_NIGHTLY: ${{ inputs.planned_nightly }}
+          FULL_SANITIZERS: ${{ inputs.full_sanitizers }}
+          TOKEN: ${{ github.token }}
+        run: |
+          if [[ $PLANNED_NIGHTLY == true || $FULL_SANITIZERS == true ]]; then
+            echo 'Package-only mode cannot be combined with the nightly or sanitizer inputs.'
+            exit 1
+          fi
+          printf '%s' "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          python3 tools/ci/branch_package_images.py "$PACKAGE_TARGET"
+
+  branch-packages:
+    needs: branch-images
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/package.yml
+    with:
+      images: ${{ needs.branch-images.outputs.images }}
+      package_target: ${{ inputs.package_only }}
+
+  branch-catalog:
+    needs: branch-images
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/ui-catalog.yml
+    with:
+      image: ${{ fromJSON(needs.branch-images.outputs.images)['linux-26.04'] }}
+      ref: ${{ github.sha }}
+
   packages:
     needs: [changes, images]
     if: needs.changes.outputs.packages == 'true'
@@ -497,8 +553,8 @@ jobs:
             bash tests/native/pipewire/ci_check.sh build/pipewire/squashfs-root
 
   ci:
-    name: CI
-    if: always()
+    name: ${{ inputs.package_only && inputs.package_only != 'off' && 'Full CI (not selected)' || 'CI' }}
+    if: ${{ always() && (!inputs.package_only || inputs.package_only == 'off') }}
     # sanitizers is not required, only waited for: the cache report reads its annotations too.
     needs: [changes, contracts, linux, sanitizers, packages, pipewire]
     runs-on: ubuntu-24.04

@@ -23,7 +23,7 @@ HyprlandSourceAdapter::HyprlandSourceAdapter(QObject* parent):WaylandCaptureAdap
  catcherUnclaimed_.setSingleShot(true);catcherUnclaimed_.setInterval(3000);
  connect(&catcherUnclaimed_,&QTimer::timeout,this,[this]{if(!region_.busy()){catcher_.stop();region_.disarmPointerRelay();}});
  connect(&shortcuts_,&ShortcutBackend::activated,this,[this](const QString& action){
-  if((action=="region"||SourceAdapter::regionOnly(action))&&!region_.busy()&&!region_.cleanupRequired()){catchEarlyPress(layout());if(catcher_.running())catcherUnclaimed_.start();}
+  if(!Settings::screenTool(action)&&(action=="region"||SourceAdapter::regionOnly(action))&&!region_.busy()&&!region_.cleanupRequired()){catchEarlyPress(layout());if(catcher_.running())catcherUnclaimed_.start();}
   prestartSelector(action);
  });
  connect(&shortcuts_,&ShortcutBackend::activated,this,&HyprlandSourceAdapter::actionRequested);
@@ -155,7 +155,7 @@ QJsonObject HyprlandSourceAdapter::capabilities()const{
  QJsonObject shortcuts{{"holder","hyprland"},{"available",shortcuts_.available()},{"backend",shortcuts_.name()},{"bindings",shortcuts_.status()},{"hyprland",shortcuts_.diagnostics()}};
  if(!shortcuts_.error().isEmpty())shortcuts["error"]=shortcuts_.error();
  return {{"adapter","hyprland-wayland"},{"resident","qt-core"},{"captureHelper",helper},{"outputs",outputs},{"imageCopy",pixels},
-  {"capture",QJsonObject{{"region",region},{"text",region},{"copyimage",region},{"window",window},{"desktop",desktop},{"monitor",monitor},{"repeat",repeat}}},{"delay",delay},{"clipboard",clipboard_.status()},
+  {"capture",QJsonObject{{"region",region},{"text",region},{"copyimage",region},{"pickcolor",region},{"ruler",region},{"window",window},{"desktop",desktop},{"monitor",monitor},{"repeat",repeat}}},{"delay",delay},{"clipboard",clipboard_.status()},
   {"shortcuts",shortcuts}};
 }
 void HyprlandSourceAdapter::captureActiveWindow(const ResourceLimits& limits,quint64 generation,std::function<void(QImage,Error)> complete){

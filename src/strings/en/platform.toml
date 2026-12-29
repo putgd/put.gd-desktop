@@ -2005,3 +2005,7 @@ context = "Error message from src/platform/budgie/BudgieSourceAdapter.cpp: windo
 text = "put.gd: %{action}"
 params = {action = "string"}
 context = "Name of a put.gd hotkey in Budgie Control Center's custom shortcuts, from src/platform/budgie/LabwcBridgeBackend.cpp; action is the action's name (Region capture). Display only: put.gd finds its keybindings by their dconf path."
+
+[platform.gnome_adapter.screen_tools]
+text = "Update the put.gd GNOME extension to pick colors and measure pixels."
+context = "An older extension is still loaded when the user requests a screen tool."
