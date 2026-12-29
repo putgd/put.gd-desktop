@@ -120,19 +120,62 @@ class Selection(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(changes.select([path])['pipewire'])
 
-    def test_nightly_pr_exempts_only_the_stress_driver_and_scroll_test_definition(self):
-        stress = 'tools/ci/stress_weekly.py'
+    def selected(self, paths, target='nightly'):
+        result = changes.select_pr(paths, target)
+        return {job for job in ('build', 'packages', 'sanitizers', 'pipewire') if result[job]}
+
+    def test_nightly_pr_narrows_files_that_packages_never_read(self):
+        everything = {'build', 'packages', 'sanitizers', 'pipewire'}
+        for path in changes.PR_CONTRACT_FILES:
+            with self.subTest(path=path):
+                self.assertTrue((ROOT / path).is_file())
+                self.assertEqual(self.selected([path]), set())
+        for path in changes.PR_TEST_FILES | changes.PR_TEST_CMAKE:
+            with self.subTest(path=path):
+                self.assertTrue((ROOT / path).is_file())
+                self.assertEqual(self.selected([path]), {'build', 'sanitizers'})
+                self.assertTrue(changes.nix_eval_only([path]))
         scroll = 'cmake/TestsScroll.cmake'
-        jobs = ('build', 'packages', 'sanitizers', 'pipewire')
-        def selected(paths, nightly=True):
-            result = changes.select_pr(paths, 'nightly' if nightly else 'main')
-            return {job for job in jobs if result[job]}
-        self.assertEqual(selected([stress]), set())
-        self.assertEqual(selected([stress, scroll]), {'build', 'sanitizers'})
-        self.assertEqual(selected([scroll, 'src/record/ScrollCapture.cpp']), {'build', 'sanitizers', 'pipewire'})
-        for path in (stress, scroll):
-            self.assertEqual(selected([path], False), set(jobs))
-            self.assertEqual(selected([path, 'cmake/Recording.cmake']), set(jobs))
+        self.assertEqual(self.selected([scroll, 'src/record/ScrollCapture.cpp']), {'build', 'sanitizers', 'pipewire'})
+        for path in changes.PR_NARROWED - {'docs/release/build.md', 'docs/user/proton-drive.md'}:
+            with self.subTest(path=path):
+                self.assertIn('packages', self.selected([path], 'main'))
+                self.assertEqual(self.selected([path, 'cmake/Recording.cmake']), everything)
+        for path in ('.github/workflows/ci.yml', '.github/workflows/package.yml', 'tools/ci/sdk_cache.py',
+                     'tools/ci/images/provision.sh', 'tools/ci/new_tool.py', 'cmake/TestPolicy.cmake'):
+            with self.subTest(path=path):
+                self.assertLessEqual({'build', 'packages', 'pipewire'}, self.selected([path]))
+
+    def test_no_build_or_package_job_runs_a_contracts_only_file(self):
+        def text(*names):
+            return '\n'.join((ROOT / name).read_text() for name in names)
+        ci = text('.github/workflows/ci.yml')
+        linux = ci[ci.index('\n  linux:\n'):ci.index('\n  sanitizers:\n')].split('\n      - ')
+        # The catalog steps run for a stable release only.
+        linux = [step for step in linux if "inputs.release_tag != '' && !inputs.reuse_source_ci" not in step]
+        jobs = '\n'.join(linux) + text(
+            '.github/workflows/package.yml', '.github/workflows/ci-images.yml', '.github/actions/sanitizers/action.yml',
+            'tools/ci/images/profiles.json', 'tools/ci/images/provision.sh', 'tools/releases/build-appimage.sh',
+            'tools/releases/build-arch.sh', 'CMakeLists.txt',
+            *(path.relative_to(ROOT) for path in (ROOT / 'cmake').glob('*.cmake')))
+        for path in changes.PR_CONTRACT_FILES:
+            if path.startswith('tools/'):
+                with self.subTest(path=path):
+                    self.assertNotIn(path, jobs)
+
+    def test_narrowed_cmake_files_do_nothing_with_testing_off(self):
+        root = (ROOT / 'CMakeLists.txt').read_text()
+        guarded = root.split('\nif(BUILD_TESTING)\n', 1)[1].split('\nendif()', 1)[0]
+        for path in changes.PR_TEST_CMAKE:
+            if f'include({path})' in guarded:
+                continue
+            lines = (ROOT / path).read_text().splitlines()
+            top = [line for line in lines if line and not line.startswith((' ', '#', 'endif('))]
+            with self.subTest(path=path):
+                self.assertIn(f'include({path})', root)
+                self.assertTrue(top)
+                for line in top:
+                    self.assertRegex(line, r'^if\((BUILD_TESTING( AND .+)?|NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")\)$')
 
     def test_defer_only_known_source_neutral_package_prs(self):
         paths = ['cmake/Recording.cmake', 'src/record/ScrollCapture.cpp', 'tests/unit/test_scroll_tracker.cpp']
@@ -140,17 +183,13 @@ class Selection(unittest.TestCase):
         self.assertFalse(changes.select_pr(paths, 'main').get('defer_sources'))
         for path in ('packaging/appimage/media.json', 'tools/releases/provision-ort.py', 'tools/ci/images/profiles.json',
                      'cmake/dependency-lock.json', 'tools/proton/runtime-lock.json', '.github/workflows/package.yml',
-                     'docs/release/build.md', 'cmake/Unknown.cmake', 'new/path'):
+                     'cmake/Unknown.cmake', 'new/path'):
             with self.subTest(path=path):
                 self.assertFalse(changes.select_pr(paths + [path], 'nightly')['defer_sources'])
 
-    def test_map_pin_runs_contracts_and_staging_code_keeps_full_ci(self):
+    def test_the_map_pin_runs_contracts_only(self):
         self.assertSelects(['tools/maintenance/harness.py', 'tests/desktop/test_surface_harness.py'],
                            False, False)
-        for path in ('tools/ci/harness_tree.py', 'tools/ci/contracts.py', 'tools/ci/redraw.py'):
-            self.assertSelects([path], True, True)
-            self.assertTrue(changes.select([path])['sanitizers'])
-            self.assertFalse(changes.select_pr([path], 'nightly')['defer_sources'])
 
     def test_mixed_change_takes_the_union(self):
         self.assertSelects(['docs/ci.md', 'src/main.cpp'], True, False)
