@@ -702,9 +702,9 @@ job took 520 s with warm caches, 347 s of it testing 170 tests at `--parallel 4`
   counts them, but only the files of the commit they test (`filter: tree:0`).
 - **The AppImage job doesn't wait for notices.** When its dependencies come from the cache,
   `provision-appimage.py --skip-build` downloads their license notices, eight sources at a
-  time, while the app compiles. From ICU, ONNX Runtime, Qt and mimalloc it takes only the
-  files that the notices and checks need. The rebuilt GStreamer codec parser is made while
-  the libraries are collected.
+  time, while the app compiles. From ICU, ONNX Runtime, Qt, mimalloc and Tesseract's
+  language data it takes only the files that the notices and checks need. The rebuilt
+  GStreamer codec parser is made while the libraries are collected.
 - **`side_by_side.py`** runs independent commands of one step together and stops the others
   when one fails. It passes on the step's own environment. Python would otherwise set
   `LC_CTYPE`, and ccache would then find nothing that was compiled without it.
@@ -1320,8 +1320,8 @@ seconds and starts a second one, which has only the checkout step's own limits. 
 `*quick-fetch` to any new job of that kind, and set `GIT_HTTP_LOW_SPEED_TIME: 30` on its
 checkout, which switches the 45 seconds on.
 
-The downloads for the SDK and the Proton helper work the same way: only the first try has a
-limit, and one that hangs or fails starts over once.
+The downloads for the SDK, the Proton helper and the AppImage work the same way: only the
+first try has a limit, and one that hangs or fails starts over once.
 
 - `tools/ci/download-sdk-source.sh` gives the pinned AWS SDK source 90 seconds, in the package
   jobs and `build-arch.sh`. It runs `tools/ci/sdk-source.sh`, which does the download and the
