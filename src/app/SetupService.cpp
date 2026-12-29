@@ -158,7 +158,7 @@ void SetupService::start(const QString& kind,const QString& profileId,const QStr
     :provider=="nextcloud"?labels::login_name():provider=="webdav"?labels::user():labels::access_key_id());
    if(secretMissing)fields.append(provider=="backblaze-b2"?labels::application_key()
     :provider=="nextcloud"?labels::app_password():provider=="webdav"?labels::password():labels::secret_access_key());
-   reply({"credential_invalid",strings::resident::setup_service::enter_credential_fields(
+   reply({"credential_fields_missing",strings::resident::setup_service::enter_credential_fields(
     strings::list(fields,strings::Conjunction::And)),{}},{});
    return;
   }

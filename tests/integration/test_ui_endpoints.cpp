@@ -146,11 +146,15 @@ private slots:
   auto doc=Settings::developmentTemplate();
   auto profile=doc["profiles"].toArray().first().toObject();
   profile["credentials"]=QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}};
-  auto dav=profile;
-  dav["id"]="dav";
-  dav["provider"]="webdav";
-  dav["settings"]=QJsonObject{{"address","http://127.0.0.1:8080/dav/"}};
-  doc["profiles"]=QJsonArray{profile,dav};
+  QJsonArray profiles{profile};
+  for(const auto* provider:{"cloudflare-r2","backblaze-b2","nextcloud","webdav"}) {
+   auto other=profile;
+   other["id"]=provider;
+   other["provider"]=provider;
+   other["settings"]=QJsonObject{};
+   profiles.append(other);
+  }
+  doc["profiles"]=profiles;
   SettingsService settings(f.root.filePath("destinations.json"),[](const QString&,const QJsonObject&){return Error{};});
   QVERIFY(settings.save(doc,{}));
   SetupService setup(settings,credentials,{});
@@ -161,15 +165,19 @@ private slots:
    {s3,{},{},"Enter the Access key ID and Secret access key."},
    {s3,{},"synthetic-secret","Enter the Access key ID."},
    {s3,"synthetic-access",{},"Enter the Secret access key."},
-   {"dav","synthetic-user",{},"Enter the Password."},
+   {"cloudflare-r2",{},"synthetic-secret","Enter the Access key ID."},
+   {"backblaze-b2",{},{},"Enter the Application key ID and Application key."},
+   {"nextcloud",{},"synthetic-password","Enter the Login name."},
+   {"webdav","synthetic-user",{},"Enter the Password."},
   };
   for(const auto& [id,access,secret,message]:cases) {
    bool replied=false;
-   setup.start("storeCredentials",id,revision,{{"accessKey",access},{"secretKey",secret}},
+   setup.start("storeCredentials",id,revision,{{"accessKey",access},{"secretKey",secret},{"sessionToken",QString()}},
     [&](Error error,QJsonObject result){
      replied=true;
-     QCOMPARE(error.code,QString("credential_invalid"));
+     QCOMPARE(error.code,QString("credential_fields_missing"));
      QCOMPARE(error.message,message);
+     QVERIFY(!ErrorLog::userFacing(error));
      QVERIFY(result.isEmpty());
     });
    QVERIFY(replied);
