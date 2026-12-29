@@ -119,7 +119,19 @@ jobs:
       - name: Install QEMU disk utilities and dwz for the contracts
         env:
           PUTGD_PKG_LABEL: contracts
-        run: sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_LABEL bash tools/ci/install-packages.sh --no-install-recommends qemu-utils dwz nodejs psmisc ffmpeg fontconfig fonts-noto-core python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr
+          PUTGD_PKG_TIMEOUT: '120'
+          PUTGD_PKG_ATTEMPTS: '3'
+          PUTGD_PKG_BACKOFF: '5'
+          PUTGD_APT_LAST_RESORT_MIRRORS: tools/ci/apt-last-resort-mirrors.txt
+          PUTGD_PKG_LAST_RESORT_TIMEOUT: '600'
+        run: |
+          # The runner names one Ubuntu mirror, and a slow one held this step for 23 minutes. Start on the
+          # fastest of four, and go to the next after 2 minutes, when the download normally takes seconds.
+          # The packages a slow mirror did deliver are kept for the next try.
+          sudo python3 tools/ci/hosted_apt_mirrors.py
+          sudo bash tools/ci/ubuntu-mirrors.sh
+          sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_LABEL,PUTGD_PKG_TIMEOUT,PUTGD_PKG_ATTEMPTS,PUTGD_PKG_BACKOFF,PUTGD_APT_LAST_RESORT_MIRRORS,PUTGD_PKG_LAST_RESORT_TIMEOUT \
+            bash tools/ci/install-packages.sh --no-install-recommends qemu-utils dwz nodejs psmisc ffmpeg fontconfig fonts-noto-core python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr
       - name: Release, packaging and CI tool contracts
         if: ${{ !cancelled() }}
         run: python3 tools/ci/contracts.py release
@@ -204,7 +216,17 @@ jobs:
       - name: Install the packages of the contracts job, so no suite skips for a missing tool
         env:
           PUTGD_PKG_LABEL: contracts
-        run: sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_LABEL bash tools/ci/install-packages.sh --no-install-recommends qemu-utils dwz nodejs psmisc ffmpeg fontconfig fonts-noto-core python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr
+          PUTGD_PKG_TIMEOUT: '120'
+          PUTGD_PKG_ATTEMPTS: '3'
+          PUTGD_PKG_BACKOFF: '5'
+          PUTGD_APT_LAST_RESORT_MIRRORS: tools/ci/apt-last-resort-mirrors.txt
+          PUTGD_PKG_LAST_RESORT_TIMEOUT: '600'
+        run: |
+          # The fastest of four mirrors, and the next one after 2 minutes, as in the contracts job.
+          sudo python3 tools/ci/hosted_apt_mirrors.py
+          sudo bash tools/ci/ubuntu-mirrors.sh
+          sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_LABEL,PUTGD_PKG_TIMEOUT,PUTGD_PKG_ATTEMPTS,PUTGD_PKG_BACKOFF,PUTGD_APT_LAST_RESORT_MIRRORS,PUTGD_PKG_LAST_RESORT_TIMEOUT \
+            bash tools/ci/install-packages.sh --no-install-recommends qemu-utils dwz nodejs psmisc ffmpeg fontconfig fonts-noto-core python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr
       - name: Check out the map's pinned test harness
         id: harness
         run: python3 tools/maintenance/harness.py "$RUNNER_TEMP/test-harness"
