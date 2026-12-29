@@ -2,6 +2,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -163,22 +164,31 @@ class Selection(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertLessEqual({'build', 'packages', 'pipewire'}, self.selected([path]))
 
-    def test_no_build_or_package_job_runs_a_contracts_only_file(self):
-        def text(*names):
-            return '\n'.join((ROOT / name).read_text() for name in names)
-        ci = text('.github/workflows/ci.yml')
+    def test_no_skipped_job_reads_a_narrowed_file(self):
+        def code(*names):
+            lines = '\n'.join((ROOT / name).read_text() for name in names).splitlines()
+            return '\n'.join(line for line in lines if not line.lstrip().startswith('#'))
+        # publish.py runs in the nightly and release workflows only.
+        releases = [path.relative_to(ROOT) for path in (ROOT / 'tools/releases').iterdir()
+                    if path.suffix in ('.py', '.sh') and path.name != 'publish.py']
+        packages = code('.github/workflows/package.yml', '.github/workflows/ci-images.yml', 'tools/ci/ci_images.py',
+                        'tools/ci/images/profiles.json', 'tools/ci/images/provision.sh', 'packaging/linux/CMakeLists.txt',
+                        'tests/native/pipewire/ci_check.sh', *releases)
+        ci = (ROOT / '.github/workflows/ci.yml').read_text()
         linux = ci[ci.index('\n  linux:\n'):ci.index('\n  sanitizers:\n')].split('\n      - ')
         # The catalog steps run for a stable release only.
         linux = [step for step in linux if "inputs.release_tag != '' && !inputs.reuse_source_ci" not in step]
-        jobs = '\n'.join(linux) + text(
-            '.github/workflows/package.yml', '.github/workflows/ci-images.yml', '.github/actions/sanitizers/action.yml',
-            'tools/ci/images/profiles.json', 'tools/ci/images/provision.sh', 'tools/releases/build-appimage.sh',
-            'tools/releases/build-arch.sh', 'CMakeLists.txt',
-            *(path.relative_to(ROOT) for path in (ROOT / 'cmake').glob('*.cmake')))
-        for path in changes.PR_CONTRACT_FILES:
+        linux = '\n'.join(line for line in '\n'.join(linux).splitlines() if not line.lstrip().startswith('#'))
+        tests = linux + code('.github/actions/sanitizers/action.yml', 'CMakeLists.txt',
+                             *(path.relative_to(ROOT) for path in (ROOT / 'cmake').glob('*.cmake')))
+        self.assertIn('tools/releases/build-appimage.sh', packages)
+        self.assertIn('tools/ci/ctest_retry.py', tests)
+        for path in changes.PR_NARROWED:
             if path.startswith('tools/'):
                 with self.subTest(path=path):
-                    self.assertNotIn(path, jobs)
+                    self.assertNotIn(path, packages)
+                    if path in changes.PR_CONTRACT_FILES:
+                        self.assertNotIn(path, tests)
 
     def test_narrowed_cmake_files_do_nothing_with_testing_off(self):
         root = (ROOT / 'CMakeLists.txt').read_text()
@@ -186,13 +196,19 @@ class Selection(unittest.TestCase):
         for path in changes.PR_TEST_CMAKE:
             if f'include({path})' in guarded:
                 continue
-            lines = (ROOT / path).read_text().splitlines()
-            top = [line for line in lines if line and not line.startswith((' ', '#', 'endif('))]
+            depth = 0
             with self.subTest(path=path):
                 self.assertIn(f'include({path})', root)
-                self.assertTrue(top)
-                for line in top:
-                    self.assertRegex(line, r'^if\((BUILD_TESTING( AND .+)?|NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")\)$')
+                for line in map(str.strip, (ROOT / path).read_text().splitlines()):
+                    if not line or line.startswith('#'):
+                        continue
+                    if depth == 0:
+                        self.assertRegex(line, r'^if\((BUILD_TESTING( AND .+)?|NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")\)$')
+                        self.assertNotIn(' OR ', line)
+                    elif depth == 1:
+                        self.assertNotRegex(line, r'^else(if)?\s*\(')
+                    depth += bool(re.match(r'if\s*\(', line)) - bool(re.match(r'endif\s*\(', line))
+                self.assertEqual(depth, 0)
 
     def test_defer_only_known_source_neutral_package_prs(self):
         paths = ['cmake/Recording.cmake', 'src/record/ScrollCapture.cpp', 'tests/unit/test_scroll_tracker.cpp']
@@ -206,9 +222,13 @@ class Selection(unittest.TestCase):
 
     def test_a_package_pr_defers_only_checks_its_files_cannot_change(self):
         for paths, expected in (
-                (['cmake/Ui.cmake', 'src/ui/Ui.h'], ['sbom', 'pipewire']),
-                (['cmake/Ui.cmake', 'src/record/WaylandAcquisition.cpp'], ['sbom']),
-                (['cmake/Recording.cmake'], ['sources', 'sbom']),
+                (['src/filemanager/plugin.cpp', 'src/ui/Ui.h'], ['sources', 'sbom', 'pipewire']),
+                (['src/filemanager/plugin.cpp', 'src/record/WaylandAcquisition.cpp'], ['sources', 'sbom']),
+                (['src/filemanager/plugin.cpp', 'src/core/Log.cpp'], ['sources', 'sbom']),
+                (['integrations/gnome/extension.js'], ['sbom', 'pipewire']),
+                (['cmake/Recording.cmake'], ['sources']),
+                (['cmake/Core.cmake', 'src/ui/Ui.h'], []), (['src/filemanager/CMakeLists.txt'], []),
+                (['src/filemanager/plugin.cpp', 'src/ocr/ppocrv6-tiny/LICENSE'], []),
                 (['packaging/linux/CMakeLists.txt'], ['pipewire']),
                 (['tools/proton/runtime.ts'], ['pipewire']),
                 (['cmake/dependency-lock.json'], []), (['packaging/sbom/policy.json'], []),

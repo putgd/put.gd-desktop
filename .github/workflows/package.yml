@@ -20,7 +20,7 @@ on:
         type: string
         default: ''
       defer:
-        description: Checks a pull request into nightly leaves to the push, of sources, sbom and pipewire (tools/ci/changes.py)
+        description: Checks a pull request into nightly leaves to the push, of sources, sbom and pipewire
         type: string
         default: ''
       planned_nightly:

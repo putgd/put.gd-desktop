@@ -96,13 +96,17 @@ def _contract_only(path):
     return path.endswith(CONTRACT_SUFFIXES.get(parent, ()))
 
 
+def _source_file(path):
+    return path.startswith(('src/', 'tests/')) and path.endswith(('.cpp', '.h', '.hpp', '.toml', '.py'))
+
+
 # Only these known build inputs can select packages without changing the
 # AppImage component recipes. Unclassified paths keep exact source collection.
 def _source_neutral(path):
     if path == 'cmake/Recording.cmake' or path in PR_NARROWED:
         return True
     if path.startswith(('src/', 'tests/')):
-        return path.endswith(('.cpp', '.h', '.hpp', '.toml', '.py'))
+        return _source_file(path)
     return not _packaging(path) and (_documentation(path) or _contract_only(path))
 
 
@@ -111,17 +115,19 @@ def deferred(paths):
     them before a nightly can be published. An unlisted path defers nothing."""
     known = [path for path in paths if path not in PR_NARROWED
              and not _documentation(path) and not _contract_only(path)]
-    # sbom reads the lock files, notices and packaged components.
-    sbom = ('src/', 'tests/', 'cmake/', 'integrations/')
-    # appimage-pipewire checks the image's GStreamer plugin with src/record's own properties.
-    pipewire = (*sbom, 'packaging/linux/', 'packaging/nix/', 'tools/proton/')
+    # A CMake file can link another library, which the AppImage then bundles and its SBOM lists.
+    sbom = all(_source_file(path) or path.startswith('integrations/') for path in known)
+    # appimage-pipewire checks the image's GStreamer plugin with src/record's own properties, and
+    # compiles that part of the recorder with a few files of src/core.
+    pipewire = all((_source_file(path) or path.startswith(
+                        ('integrations/', 'packaging/linux/', 'packaging/nix/', 'tools/proton/')))
+                   and not path.startswith((*PIPEWIRE_PREFIXES, 'src/core/')) for path in known)
     skip = []
     if all(_source_neutral(path) for path in paths):
         skip.append('sources')
-    if all(path.startswith(sbom) and path != 'cmake/dependency-lock.json' for path in known):
+    if sbom:
         skip.append('sbom')
-    if all(path.startswith(pipewire) and not path.startswith(PIPEWIRE_PREFIXES)
-           and path not in ('cmake/dependency-lock.json', 'cmake/Recording.cmake') for path in known):
+    if pipewire:
         skip.append('pipewire')
     return skip
 
