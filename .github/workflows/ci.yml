@@ -475,10 +475,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Only PRs split the resident out of core. Pushes build every program in core.
+        # PRs, nightly pushes and rehearsals need the same seven test jobs. On pushes,
+        # sanitizer-build.yml also compiles all targets and saves the compiler cache.
+        # Manual and release builds keep their full compile in core.
         part: >-
           ${{ fromJSON(inputs.full_sanitizers && '["all-build","all-1","all-2","all-3","all-4","all-5"]' ||
-              github.event_name == 'pull_request' && '["core","resident","scroll-1","scroll-2","scroll-3","scroll-4","scroll-5"]' ||
+              (inputs.planned_nightly || github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/nightly')) &&
+              '["core","resident","scroll-1","scroll-2","scroll-3","scroll-4","scroll-5"]' ||
               '["core","scroll-1","scroll-2","scroll-3","scroll-4","scroll-5"]') }}
     permissions:
       contents: read
@@ -504,6 +507,8 @@ jobs:
           ref: ${{ inputs.release_tag || github.sha }}
       - name: Build and test under ASan/UBSan
         uses: ./.github/actions/sanitizers
+        env:
+          PUTGD_PLANNED_NIGHTLY: ${{ inputs.planned_nightly == true }}
         with:
           # The core contracts; a manual run with full_sanitizers runs every test
           # and files its failures, as nightly.yml's daily run does (#2065).
@@ -719,7 +724,7 @@ jobs:
   ci:
     name: ${{ inputs.package_only && inputs.package_only != 'off' && 'Full CI (not selected)' || 'CI' }}
     if: ${{ always() && (!inputs.package_only || inputs.package_only == 'off') }}
-    # This needs the whole sanitizer matrix, including the resident job on a PR.
+    # This needs the whole sanitizer matrix, including resident on PRs and nightly pushes.
     # A release checks nightly-packages separately.
     needs: [changes, contracts, contracts-surface, linux, sanitizers, sanitizer-report, packages, pipewire]
     runs-on: ubuntu-24.04
