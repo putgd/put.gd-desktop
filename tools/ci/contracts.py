@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Run one group of hosted Python contract suites and retain a structured report.
 
-Every suite in a group runs even after an earlier failure, one per processor at a time. The report
-records each command and exit code in suite order; the process exits with the first failing code.
+Every suite in a group runs even after an earlier failure, one per processor at a time. The tests
+inside a suite run one after another: some have only seconds to finish, and some search all processes
+for one that another test of the same suite starts too. The report records each command and exit code
+in suite order; the process exits with the first failing code.
 For lab and surface, --harness points to a clean checkout of the map's pin.
 Omitting --harness for lab checks out the pin in a temporary directory.
 No suite can reach the desktop of whoever runs this (tests/__init__.py).
@@ -10,7 +12,6 @@ No suite can reach the desktop of whoever runs this (tests/__init__.py).
 import argparse
 import ast
 from concurrent.futures import ThreadPoolExecutor
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -43,9 +44,6 @@ GROUPS = {
         'scope': 'Surface driver, map, fixture, redact and recipe contracts; no graphical desktop acceptance',
     },
 }
-# Suites that mostly wait, and how many pytest-xdist workers share their tests. Its workers have a
-# second thread, which tests that block signals can't have, so no other suite uses them.
-SPREAD = {'tests/desktop/test_map_suite_proton.py': 8}
 
 
 def suites(group, root=ROOT):
@@ -73,9 +71,8 @@ def suite_command(suite, root=ROOT, report=None):
     pytest and writes its JUnit report into that folder."""
     if report is None and is_script(suite, root):
         return [sys.executable, suite]
-    spread = ['-n', str(SPREAD[suite])] if suite in SPREAD and importlib.util.find_spec('xdist') else []
     junit = [f'--junitxml={report / Path(suite).stem}.xml'] if report else []
-    return [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', *spread, *junit, suite]
+    return [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', *junit, suite]
 
 
 def run_suite(command, root, extra):
