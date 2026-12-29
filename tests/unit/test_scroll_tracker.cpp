@@ -10209,13 +10209,14 @@ struct SidePage {
         const uint32_t h = (seed ^ uint32_t(x / 3) * 2246822519u ^ uint32_t(ly) * 3266489917u) * 2654435761u;
         if (h >> 30 == 0) std::memset(row + (60 + side + x) * 4, 30, 4);
       }
-      for (int x : {30 + side, w - 60 + side}) std::memset(row + x * 4, 90, 4);  // the page's edges
+      for (int x : {30 + side, w - 60 + side})  // the page's edges
+        if (x >= 0 && x < w) std::memset(row + x * 4, 90, 4);
       for (int x = w - scrollBar; x < w; ++x) {
         const int thumb = y0 / 10;
         std::memset(row + x * 4, y >= thumb && y < thumb + 90 ? 120 : 225, 4);
       }
       if (y < border) std::memset(row, 120, size_t(w) * 4);
-      for (int x = bar.x; x < bar.x + bar.w && y >= bar.y && y < bar.y + bar.h; ++x) std::memset(row + x * 4, 60 + y % 16 * 9, 4);
+      for (int x = bar.x; x < bar.x + bar.w && y >= bar.y && y < bar.y + bar.h; ++x) std::memset(row + x * 4, 60 + (x / 9 * 31 + y * 7) % 180, 4);
     }
     return f;
   }
@@ -10286,18 +10287,22 @@ void testSidePage() {
   border.border = 2;
   border.wide = 40;
   checkSidePage("a page a pixel to the right under a thin line that stands still", border, steps, steps.size());
-  // One that is drawn in part waits, and what comes after it is compared on the same columns.
-  for (const bool whole : {true, false}) {
+  SidePage tall = plain;  // over a sixth of the rows put.gd's bar stands still
+  tall.bar = {700, 560, 260, 120};
+  checkSidePage("a page a pixel to the side under a tall bar", tall, steps, steps.size());
+  // One that is drawn in part waits, and what comes after it is compared on the same
+  // columns. What it shows of the page before is whole, so it is known to be to the side.
+  for (const char* next : {"the whole page", "the page before", "nothing for a while"}) {
     MemoryCanvas waits(SidePage::w);
     ScrollTracker tracker(waits);
     for (int i = 0; i < 3; ++i) tracker.addFrame(plain.at(i * 90, SidePage::h, 0).view(), {}, i * 100);
     Buf half = plain.at(450, SidePage::h, 1);
-    std::memset(&half.px[size_t(300) * size_t(half.w) * 4], 255, size_t(half.w) * 4 * size_t(half.h - 300));
-    const TrackResult first = tracker.addFrame(half.view(), {}, 300);
-    check("a page to the side that is drawn in part waits", first.reason == SkipReason::HalfDrawn);
-    const TrackResult next = tracker.addFrame((whole ? plain.at(450, SidePage::h, 1) : plain.at(180, SidePage::h, 0)).view(), {}, 320);
-    check(whole ? "the whole page to the side is placed after it" : "the page as it was before is known after it",
-          next.position == (whole ? 450 : 180) && next.status != TrackStatus::Skipped && next.state != TrackState::Lost);
+    std::memset(&half.px[size_t(450) * size_t(half.w) * 4], 255, size_t(half.w) * 4 * size_t(half.h - 450));
+    check("a page to the side that is drawn in part waits", tracker.addFrame(half.view(), {}, 300).reason == SkipReason::HalfDrawn);
+    const int pos = *next == 'n' ? 540 : next[4] == 'w' ? 450 : 180;
+    const TrackResult r = tracker.addFrame(plain.at(pos, SidePage::h, pos != 180).view(), {}, *next == 'n' ? 600 : 320);
+    check((std::string("a page to the side that is drawn in part, then ") + next).c_str(),
+          r.position == pos && r.status != TrackStatus::Skipped && r.state != TrackState::Lost);
   }
   // A selection a few cells wide has nothing to look a row up by, and no step fits it.
   for (const int narrow : {8, 16, 24, 40}) {

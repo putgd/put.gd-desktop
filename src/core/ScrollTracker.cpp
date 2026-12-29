@@ -9079,12 +9079,12 @@ FrameView ScrollTracker::onSameColumns(const FrameView& given) {
   // to the side goes on.
   for (int side = -1; side <= 1; ++side) {
     if (side == side_.by || !maybe(side)) continue;
-    if (!besideBar_) {
-      besideBar_ = true;
-      applyExcluded();
-    }
     std::vector<uint8_t> hidden = excl_;
     for (size_t i = 0; i < hidden.size(); ++i) hidden[i] |= exclRef_[i];
+    // The page beside put.gd's bar lacks the pixel that was under it.
+    for (int y = std::max(0, excludedRect_.y); y < std::min(height_, excludedRect_.y + excludedRect_.h); ++y)
+      for (int x : {excludedRect_.x - 1, excludedRect_.x + excludedRect_.w})
+        if (x >= 0 && x < cells_ * opts_.cellPx) hidden[size_t(y / opts_.blockRows) * size_t(cells_) + size_t(x / opts_.cellPx)] = 1;
     if (side_.by && !plain.h) computeSignature(given, opts_.cellPx, bandLo_, opts_.cellTexture, opts_.bandTexture, plain);
     FrameView moved = given;
     if (side) {
@@ -9096,6 +9096,10 @@ FrameView ScrollTracker::onSameColumns(const FrameView& given) {
     const auto step = sideStep(rows(back), rows(side_.by ? plain : *work_), before, hidden, opts_.blockRows);
     if (!step) continue;
     side_ = {side, step->stands};
+    if (!besideBar_) {
+      besideBar_ = true;
+      applyExcluded();
+    }
     if (side) moved = toSide(given, side_, sidePixels_);
     computeSignature(moved, opts_.cellPx, bandLo_, opts_.cellTexture, opts_.bandTexture, *work_);
     return moved;

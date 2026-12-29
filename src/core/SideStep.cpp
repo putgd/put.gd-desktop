@@ -9,7 +9,9 @@ namespace putgd::scroll {
 namespace {
 
 // A step fits when it explains more than this share of the rows that show something.
+// Standing still takes more: put.gd's own bar does that over a moving page.
 constexpr double kFits = 0.10;
+constexpr double kStays = 0.50;
 // All that is compared has to fit, but for a caret or a moving scroll bar.
 constexpr double kFitsAll = 0.98;
 // So many rows and cells have to show something.
@@ -22,7 +24,7 @@ constexpr int kAlike = 4;
 // Of a frame that no step fits, so many rows are tried moved to the side first, and
 // so many of them have to be found one step away before all of it is looked at.
 constexpr int kFew = 32;
-constexpr int kFewNeeded = 3;
+constexpr int kFewNeeded = 2;
 
 // Piece k of row y, 0 where it shows nothing. Next to a line of text there is a
 // blank row that has texture, and it is like every other.
@@ -82,8 +84,9 @@ size_t RowTable::find(uint64_t key) const {
 
 bool RowTable::stepFits(const CellRows& cur, std::vector<int>& few) const {
   Votes votes(cur.rows, before_.rows);
-  const int enough = int(kFits * cur.rows) + 1;  // of all rows, so of those that show something too
-  int most = 0;
+  // Of all rows, so of those that show something too.
+  const int enough = int(kFits * cur.rows) + 1, enoughStay = int(kStays * cur.rows) + 1;
+  int most = 0, stay = 0;
   few.clear();
   for (int y = 0; y < cur.rows; ++y) {
     bool shows = false;
@@ -92,14 +95,17 @@ bool RowTable::stepFits(const CellRows& cur, std::vector<int>& few) const {
       if (!key) continue;
       shows = true;
       const Entry& e = entries_[find(key)];
-      for (int i = 0; e.count <= kAlike && i < e.count; ++i) most = std::max(most, votes.add(y, e.row[i]));
+      for (int i = 0; e.count <= kAlike && i < e.count; ++i)
+        if (e.row[i] != y) most = std::max(most, votes.add(y, e.row[i]));
     }
     if (shows) few.push_back(y);
-    if (most >= enough) return true;
+    stay += shows && !std::memcmp(cur.row(y) + lo_, before_.row(y) + lo_, size_t(hi_ - lo_) * sizeof *cur.row(y));
+    if (most >= enough || stay >= enoughStay) return true;
   }
   const int shown = int(few.size());
-  if (shown < kRowsNeeded || most > kFits * shown) return true;
-  for (int i = 0; i < kFew; ++i) few[size_t(i)] = few[size_t(i) * size_t(shown) / kFew];
+  if (shown < kRowsNeeded || most > kFits * shown || stay > kStays * shown) return true;
+  // From the first to the last: with a long step only one end is on both frames.
+  for (int i = 0; i < kFew; ++i) few[size_t(i)] = few[size_t(i) * size_t(shown - 1) / (kFew - 1)];
   few.resize(kFew);
   return false;
 }
@@ -113,7 +119,7 @@ bool RowTable::has(const CellRows& cur, const std::vector<int>& few) const {
       if (!key) continue;
       const Entry& e = entries_[find(key)];
       for (int i = 0; e.count <= kAlike && i < e.count; ++i)
-        if (votes.add(few[n], e.row[i]) >= kFewNeeded) return true;
+        if (e.row[i] != few[n] && votes.add(few[n], e.row[i]) >= kFewNeeded) return true;
     }
   return false;
 }

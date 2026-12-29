@@ -17,11 +17,12 @@ class RowTable {
   // Of the cells [lo, hi) of each row. `before` has to outlive the table.
   RowTable(const CellRows& before, int lo, int hi);
 
-  // Whether some step up or down explains `cur`, be it only in part of its rows.
+  // Whether some step up or down explains `cur`, be it only in part of its rows, or
+  // most of it stands still.
   // Where none does, `few` are some of its rows that show something.
   bool stepFits(const CellRows& cur, std::vector<int>& few) const;
 
-  // Whether rows `few` of a frame, which are all `cur` has, are here one step away.
+  // Whether rows `few` of a frame, which are all `cur` has, are here one step up or down.
   bool has(const CellRows& cur, const std::vector<int>& few) const;
 
   const CellRows& frame() const { return before_; }
