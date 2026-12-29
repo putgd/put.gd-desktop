@@ -709,8 +709,9 @@ job took 520 s with warm caches, 347 s of it testing 170 tests at `--parallel 4`
 - **One Proton helper.** The Linux jobs restore the finished helper from
   `proton-helper-v1-*`, keyed by everything in `tools/proton/`. Any change there builds,
   tests and audits it again. The package builds make their own.
-- **Commits without old files.** The Linux jobs clone every commit, because the version
-  counts them, but only the files of the commit they test (`filter: tree:0`).
+- **Commits without old files.** The Linux and sanitizer jobs clone every commit, because
+  the version counts them, but only the files of the commit they test (`filter: tree:0`).
+  The job selection and the image lookup check out only the files they read.
 - **The AppImage job doesn't wait for notices.** When its dependencies come from the cache,
   `provision-appimage.py --skip-build` downloads their license notices, eight sources at a
   time, while the app compiles. From ICU, ONNX Runtime, Qt, mimalloc and Tesseract's
@@ -1184,9 +1185,9 @@ when the image was built, and the week keeps them at most about a week behind th
 distro's updates.
 
 **Planning.** `ci.yml`'s first job calls `ci-images.yml`, whose `plan` job names this
-week's tag for every profile and checks the registry. A tag that's there is used. When
-this week's tag is missing but one of the previous 4 weeks has an image with the same
-hash, CI uses that one and the profile is *stale*. Only a change to a profile's inputs
+week's tag for every profile and asks the registry about all of them at once. A tag that's
+there is used. When this week's tag is missing but one of the previous 4 weeks has an
+image with the same hash, CI uses that one and the profile is *stale*. Only a change to a profile's inputs
 leaves nothing to fall back to; that profile is *missing*, and CI builds it before the
 jobs that need it start. The plan's job summary lists each image and its state. A
 registry answer other than "present" or "unknown manifest" is a warning, and the
