@@ -351,7 +351,7 @@ push-CI runs reused by `nightly.yml`) into only the `native`, `arch`, and `appim
 packaging build steps (`Build production release and audit native package`, `Build verified
 dependencies and production package`, and `Build and audit AppImage`). Within those build
 steps, `tools/releases/build-arch.sh` explicitly strips all three variables with `env -u` when
-running `verify_tag.py`, `sdk-source.sh`, `provision-sdk.sh`, and `provision_runtime.py`; all
+running `verify_tag.py`, `download-sdk-source.sh`, `provision-sdk.sh`, and `provision_runtime.py`; all
 three packaging paths `unset` all three variables immediately after `cmake --preset release` (and
 `tools/releases/arch.py` also strips them before `makepkg`); and `cmake/GDrive.cmake` /
 `cmake/Dropbox.cmake` clear `CXX_COMPILER_LAUNCHER` on `putgd-gdrive-worker` and
@@ -1311,6 +1311,17 @@ repeats. So in `ci.yml`, `package.yml`, `ci-images.yml`, `nightly.yml` and
 seconds and starts a second one, which has only the checkout step's own limits. Add
 `*quick-fetch` to any new job of that kind, and set `GIT_HTTP_LOW_SPEED_TIME: 30` on its
 checkout, which switches the 45 seconds on.
+
+The downloads for the SDK and the Proton helper work the same way: only the first try has a
+limit, and one that hangs or fails starts over once.
+
+- `tools/ci/download-sdk-source.sh` gives the pinned AWS SDK source 90 seconds, in the package
+  jobs and `build-arch.sh`. It runs `tools/ci/sdk-source.sh`, which does the download and the
+  checks. Keep the limit out of that file: its hash is part of the SDK and compiler cache
+  keys, so an edit there makes the next run build everything again. The Linux and sanitizer
+  jobs still run `sdk-source.sh` itself when they have to build the SDK, without a limit.
+- `tools/proton/provision_runtime.py` gives each git command for its two sources 60 seconds,
+  and `npm ci` 60 seconds. With `--offline` there is no limit and no second try.
 
 The stalled-install demonstration is in [the CI records](../history/ci-records.md#stalled-install-demonstration-467).
 
