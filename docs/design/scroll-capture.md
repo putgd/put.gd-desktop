@@ -223,6 +223,27 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   the last placed one, counts for nothing. The rest of the tracker sees a frame that moved by
   one offset. The last placed frame was straightened the same way, so the half pixels can't add
   up over a long page. Where one offset explains the frame, it is left alone.
+- The highlight under a resting pointer moves to another line at every step, so the lines it
+  leaves and reaches never match. At 167% those are two of the ten lines a Files window shows, and the two
+  offsets stayed below the 90% they need
+  ([#4090](https://github.com/putgd/put.gd-desktop/issues/4090)). `unevenLines()` therefore leaves a
+  highlighted line out of that count when it can tell it is one: the same letters on another flat
+  background, 3 to 24 grey levels lighter or darker, for at least six rows of pixels with the same two
+  colours, and at most two such bands. A line with other letters or a shadow that fades still
+  counts against the pair, and with a third band none is left out. The search for the step always
+  looks at the one found this way too. Highlighted lines keep their say in which offset fits best, and
+  count for another pair that would fit as well. A list whose lines repeat exactly every few lines can
+  still be placed a whole repeat away, as it can when nothing in it is highlighted.
+- Okular at 150% rounds the page's left edge again at every place, so the whole page can be a pixel
+  further left or right than in the last frame, and no step up or down fits
+  ([#4091](https://github.com/putgd/put.gd-desktop/issues/4091)). Only when none explains more than a tenth of
+  the rows that show something, and no more than half of them stand still, `sideStep()`
+  (`src/core/SideStep.h`) tries the frame moved one pixel left or right. A few sample rows are tried
+  first, because a playing video fits no step in any frame. One vertical offset must then explain 98%
+  of what is compared. The frame is moved back before it is used, so the image has no step in it, and
+  what stands still (a scroll bar, put.gd's own bar) isn't moved. The page is never followed further than
+  one pixel from where it was in the first frame: one that really moves sideways is still lost, with the
+  warning.
 - On a page with alternating row stripes, a stripe's edge can line up with the flat inside
   of another stripe of the same colour and outvote the text that really moved, causing
   duplicated, skipped or misplaced rows
@@ -1917,6 +1938,7 @@ the warning rarer there as a rule.
 - [#3674](https://github.com/putgd/put.gd-desktop/issues/3674): a capture that starts on a playing video over the whole region keeps only that first screen. The bar says to [start again below it](#a-video-over-the-first-screen).
 - [#1537](https://github.com/putgd/put.gd-desktop/issues/1537): a playing video can hold a capture you scroll yourself for minutes.
 - [#2708](https://github.com/putgd/put.gd-desktop/issues/2708): at a fractional desktop scale (125%, 150%, 175%) a page that scrolls by whole logical pixels moves by a fraction of a screen row, and the tracker compares whole rows only. A step that does not land on a whole row is often skipped, so the page is lost sooner than at 100%, and a repeating page can be joined at a look-alike row without a warning. Going back to a scroll position the image already used finds the page again. At other positions it is found only where the rows land on the same fraction of a pixel, so scrolling back works less reliably than at 100%, and on a repeating page it can join at the wrong row. A sub-row matcher ([#2747](https://github.com/putgd/put.gd-desktop/pull/2747)) was taken out before it reached a stable release: in 648 simulated captures it saved 121 silently wrong images, against 10 without it ([comparison](https://github.com/putgd/put.gd-desktop/issues/2708#issuecomment-7897884958), [removal](https://github.com/putgd/put.gd-desktop/pull/2805)).
+- [#2708](https://github.com/putgd/put.gd-desktop/issues/2708): in Okular at 125%, 150% and 175%, an image can miss or repeat single rows of pixels, without a warning, mostly when put.gd sees few frames of the scrolling, as on a busy computer. One of four live captures at 150% had one row twice. Replaying real captures with only every third to sixth frame, it was up to 9 of 11,244 rows at 150% and up to 13 of 10,845 at 175%. The text stays readable. At 100% no row was missing.
 - [#3152](https://github.com/putgd/put.gd-desktop/issues/3152): beside a playing video, auto-scroll can still place a frame at a look-alike, mostly without a warning, in three cases. The driver has given no distance yet, as during the first wheel step. No step from the last frame is accepted and the frame is found in the saved image instead, where the second look doesn't run. Or the look-alike explains as much of the frame as the page's own step does. In the simulation that is 13 of 7,146 captures, against 696 before the second look. Under heavy film grain, almost half of the captures (376 of 794, 335 before) lose at least one frame.
 - [#3241](https://github.com/putgd/put.gd-desktop/issues/3241): at 200%, more frames beside a video still land at a look-alike, mostly after a small scroll up beside soft colours. In the simulation that is 38 of 726 short captures, against 202 before the second look.
 - [#3242](https://github.com/putgd/put.gd-desktop/issues/3242): in a 3840×2160 area, a page of rows that look alike can be joined at the wrong rows even without a video, almost always without a warning. This has been seen only in a simulation with the page enlarged four times.
