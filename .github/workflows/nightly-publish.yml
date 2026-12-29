@@ -144,22 +144,14 @@ jobs:
           path: build/publish/sources
       # By the exact artifact IDs `plan` checked: a rerun's same-named uploads are
       # never taken. If a rerun replaced one, it is missing here and collect fails.
-      - name: Download the push-CI run's packages and SBOMs
+      - name: Download the push-CI run's sources, packages and SBOMs together
         if: env.REUSED_RUN != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           run-id: ${{ env.REUSED_RUN }}
           github-token: ${{ github.token }}
-          artifact-ids: ${{ needs.plan.outputs.package_artifact_ids }}
+          artifact-ids: ${{ needs.plan.outputs.sources_artifact_id }},${{ needs.plan.outputs.package_artifact_ids }}
           path: build/downloaded
-      - name: Download the push-CI run's bundled-component sources
-        if: env.REUSED_RUN != ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          run-id: ${{ env.REUSED_RUN }}
-          github-token: ${{ github.token }}
-          artifact-ids: ${{ needs.plan.outputs.sources_artifact_id }}
-          path: build/downloaded/release-appimage
       - name: Download the reused run's provenance
         if: env.REUSED_RUN != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -170,7 +162,12 @@ jobs:
         # package.yml's collect job, run here once instead of in its own job: every
         # package, SBOM and source must carry this tag's commit, tree and version.
         if: env.REUSED_RUN != ''
-        run: python3 tools/releases/collect.py --tag "$TAG" --inputs build/downloaded --output build/publish --installers-only
+        run: |
+          # The parallel download keeps each artifact in its own directory.
+          # Put the two source files beside their image without overwriting anything.
+          ln -t build/downloaded/release-appimage build/downloaded/appimage-sources/appimage-complete-source.json \
+            "build/downloaded/appimage-sources/putgd-${TAG#v}-appimage-complete-source.tar.gz"
+          python3 tools/releases/collect.py --tag "$TAG" --inputs build/downloaded --output build/publish --installers-only
       - name: Publish verified nightly prerelease
         run: python3 tools/releases/publish.py --tag "$TAG" --directory build/publish --nightly ${REUSED_RUN:+--built-by build/provenance/reused-ci.json}
       - name: Summarize
@@ -215,7 +212,9 @@ jobs:
           retention-days: 90
       - name: Prune older nightly releases and unreferenced paired sources
         run: |
-          sudo bash tools/ci/install-packages.sh --no-install-recommends zstd
+          # Check and use the same Ubuntu zstd for the RPM repository indexes.
+          export PATH="/usr/bin:$PATH"
+          bash tools/ci/ensure-zstd.sh
           python3 tools/releases/prune_nightlies.py --output build/publish/nightly-retention.json
       - name: Retain nightly retention plan
         if: always()
