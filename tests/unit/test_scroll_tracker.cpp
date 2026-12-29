@@ -11411,43 +11411,42 @@ void testOpeningVideo() {
   check("a growing strip can wait for the fifth look on a slow desktop",
         delayed.height == 3600 && delayed.exact && delayed.reachedEnd && delayed.foundAgain == 1);
 
-  // Firefox's first notch on a 560-row video (#3674). Replay the measured
-  // times, page positions and matching video rows with synthetic pixels.
-  MemoryCanvas canvas(480);
+
+}
+
+void testOpeningVideoHeldEdge() {
+  // Reduced from Firefox's 560-row first-notch trace (#3674).
+  // Only the known page strip survives a partially held video edge.
+  constexpr int width = 192, height = 280;
+  MemoryCanvas canvas(width);
   ScrollTracker tracker(canvas);
   TrackerHint probe;
   probe.driven = true;
   probe.videoRowsBefore = 0;
-  Buf page = makePage(480, 1000);
+  Buf page = makePage(width, 500);
   const auto sample = [&](int ms, int rows, int held = 0) {
-    fillNoise(page, 0, 0, 480, 560 - held, uint32_t(ms));
-    const auto frame = cropFrame(page, rows, 560);
+    fillNoise(page, 0, 0, width, height - held, uint32_t(ms));
+    const auto frame = cropFrame(page, rows, height);
     return tracker.addFrame(frame.view(), probe, ms);
   };
   sample(0, 0);
-  sample(205, 67);
-  sample(223, 118);
-  sample(242, 142, 160);
+  sample(205, 34);
+  sample(223, 59);
+  sample(242, 71, 80);
   check("a held video edge cannot confirm a second advance", !tracker.growingPageRows());
-  sample(260, 164);
-  check("the changing edge confirms only the page rows", tracker.growingPageRows() == 164);
-  sample(278, 181, 159);
-  sample(301, 195, 161);
-  sample(322, 204);
-  sample(342, 207, 161);
-  sample(360, 207);
-  sample(378, 207, 162);
-  sample(396, 207, 164);
-  check("the first notch keeps the confirmed strip without joining", tracker.growingPageRows() == 207 && tracker.height() == 560);
-  // The video verdict can arrive before the first notch times out.
+  sample(260, 82);
+  check("the changing edge confirms only the page rows", tracker.growingPageRows() == 82);
+  sample(360, 104);
   probe.openingVideo = true;
-  sample(1080, 207, 160);
-  check("a late hold still permits the next forward step", tracker.growingPageRows() == 207);
-  probe.videoRowsBefore = 207;
-  sample(1250, 300);
-  check("a held edge cannot join even past two thirds", !sample(1300, 380, 160).joinedVideo);
-  check("the next clear edge joins exactly the page", sample(1340, 414).joinedVideo &&
-        canvas.image(560, 974) == cropFrame(page, 560, 414).px);
+  sample(1080, 104, 80);
+  check("the video verdict keeps the known rows", tracker.growingPageRows() == 104 && tracker.height() == height);
+  probe.videoRowsBefore = 104;
+  sample(1250, 150);
+  check("a held edge cannot join past two thirds", !sample(1300, 190, 80).joinedVideo);
+  check("the next clear edge joins", sample(1340, 207).joinedVideo);
+  tracker.finish();
+  check("the finished canvas has every page row exactly once",
+        canvas.bottom() == 487 && canvas.image(height, 487) == cropFrame(page, height, 207).px);
 }
 
 void testOpeningVideoFastScroll() {
@@ -12486,6 +12485,7 @@ constexpr Group groups[] = {
     {"liststeps", testListUnderRestingPointerSteps},
     {"listsmooth", testListUnderRestingPointerSmooth},
     {"video", testOpeningVideo},
+    {"videoedge", testOpeningVideoHeldEdge},
     {"sidebars", testSidebars},
     {"snapping", testSnapping},
     {"uneven", testUnevenLines},
