@@ -51,11 +51,11 @@ pull request still cancels that pull request's old run.
 `tools/ci/changes.py` classifies a pull request's changed paths. Pushes, the
 schedule, manual runs and stable release callers select everything by default.
 A manual run with the test-only `full_sanitizers` input selects only contracts and
-`sanitizers`, which then runs every test as the nightly does
+one `sanitizers (clang ASan/UBSan, all)` job, which runs every test as the nightly does
 ([below](#every-test-under-the-sanitizers-nightly)).
 The nightly caller sets `reuse_source_ci: true`: `tools/ci/reuse_ci.py` looks for
 a successful `ci.yml` push run on `nightly` at the exact commit. It requires
-both contracts jobs, both Linux test jobs, sanitizers and `CI` to
+both contracts jobs, both Linux test jobs, all six sanitizer jobs and `CI` to
 have succeeded in that run's successful attempt. Only then are source builds
 and sanitizers skipped. Contracts, tagged packages, AppImage checks, source
 delivery and scans still run. Missing, cancelled, incomplete, unrelated or
@@ -78,11 +78,14 @@ read-only token. Pull requests and release callers never stamp.
 The nightly `plan` job tags HEAD, then runs `tools/ci/reuse_ci.py packages`. It
 accepts only a `ci.yml` run of this repository with event `push`, branch
 `nightly` and exactly this commit, whose successful attempt passed both contracts jobs,
-both Linux test jobs, sanitizers, the five native package builds, `arch`,
+both Linux test jobs, all six sanitizer jobs, the five native package builds, `arch`,
 `arch-install`, `appimage`, `appimage-sources`, `appimage-pipewire`, `sbom` and
 `CI` (`collect` runs only in tagged builds). Each package, SBOM and source
-artifact must exist once, unexpired, in that run, and `plan` records their IDs. A matching run still in progress is waited for,
-for up to 25 minutes. A missing, cancelled, failed, incomplete or expired run, or a
+artifact must exist once, unexpired, in that run, and `plan` records their IDs.
+While a matching push is queued or running, `plan` checks it every 15 seconds.
+If the push stalls until the four-hour job timeout, the nightly stops there.
+It never starts a second build just because the first one is taking a long time.
+A missing, cancelled, failed, incomplete or expired run, or a
 lookup error, leaves the run ID empty, and the `ci` job then builds and checks the
 tagged packages in the nightly run, as before; it reruns the source tests only when
 it cannot reuse passing ones for the commit.
@@ -153,9 +156,9 @@ its own pull request (see `AGENTS.md`): a documentation-only pull request runs
 only the two contracts jobs. Into `main`, `docs/release/build.md` and `docs/user/proton-drive.md` still
 select packages, because the source archive carries them.
 
-The **sanitizers** job runs for changes to `src/core/`, `src/app/`, `src/ipc/`
+The **sanitizers** jobs run for changes to `src/core/`, `src/app/`, `src/ipc/`
 and non-Python files under `tests/unit/`, `tests/integration/`, `tests/fixtures/`,
-`tests/fuzz/` and `tests/sanitizer/`. It also runs for `cmake/`, `tools/ci/`
+`tests/fuzz/` and `tests/sanitizer/`. They also run for `cmake/`, `tools/ci/`
 (except the narrowed files above), `.github/actions/sanitizers/`,
 `CMakeLists.txt`, `CMakePresets.json` and `.github/workflows/ci.yml`.
 
@@ -225,13 +228,32 @@ runs the tests selected by the `clang-asan` preset, including core contracts,
 storage and session integration tests, scroll tracking and fuzz tests.
 Both ASan and UBSan reports are fatal. Waits and test timeouts scale by 5,
 and the same
-[retry policy](#flaky-tests) applies. When the job is selected, `CI` needs it to pass.
+[retry policy](#flaky-tests) applies. When the sanitizer jobs are selected, `CI` needs all of them to pass.
 Both Linux jobs and the sanitizer preset run every `scroll_tracker_contract_`
-group as an independent unit test. CTest can run groups in parallel, and a
+group as an independent unit test. In Debug builds, `test_scroll_tracker`
+compiles its replay fixtures and its own copies of the tracker sources with
+`-O2`. Assertions and debug information stay enabled. The sanitizer build
+also keeps ASan, UBSan and frame pointers. This setting affects only the
+test executable. CTest can run groups in parallel, and a
 failed group is never retried. Running `test_scroll_tracker` without a group
 runs all cases in one process. The contract in `tests/ci/test_release_channels.py`
 compares every group name in the C++ table with the CTest registrations and
 checks that the sanitizer preset selects each one.
+
+The regular sanitizer matrix runs six jobs in parallel. `sanitizers (clang ASan/UBSan, core)`
+builds every target. It runs every test in the contract preset except the
+ones labelled `asan-scroll-1` through `asan-scroll-5`. The five jobs named
+`sanitizers (clang ASan/UBSan, scroll-1)` through `scroll-5` each build
+`test_scroll_tracker` and its dependencies and run one column of the group
+list in `cmake/TestsScroll.cmake`. Each group gets exactly one label in
+rotation. A new unlabelled contract stays in the core job. Each job fails
+if it selects no tests. A failure leaves the other jobs running so their
+reports are still available.
+
+Only the full build on a push to `nightly` saves the sanitizer compiler
+cache. Its 1 GB limit leaves room for the current build until the job drops
+older entries. The partial builds only read caches. On an SDK or QtCore
+cache miss, only the full build can save a replacement.
 
 The sanitizer steps live in the composite action
 `.github/actions/sanitizers`, which the nightly run of every test shares.
@@ -588,17 +610,17 @@ sanitizer run when the report covers `clang-asan-all`. The hosted workflow's
 
 ### Sanitizers job runtime
 
-Caches: the instrumented QtCore is 29 MiB compressed, the SDK prefix 4 MiB and the
-compiler cache 97 MiB. The QtCore key is
-`qt-asan-core-26.04-qt<distro Qt package version>-clang<version>-<recipe hash>`, so a
-new distro Qt or clang package, or an edit to the recipe, rebuilds it once (about
-7:35). Runner image updates don't change it, since the job runs in its own
-container.
+In [the December 29 push](https://github.com/putgd/put.gd-desktop/actions/runs/52431472080),
+the compressed compiler cache was 372 MiB. Instrumented QtCore used 29 MiB.
+Its key is `qt-asan-core-26.04-qt<distro Qt package version>-clang<version>-<recipe hash>`.
+Changing Qt, clang or the recipe triggers a rebuild. Changing the archive format
+in the container also causes a miss, even when the key matches. If several jobs
+miss the same entry, each builds what it needs and the full build saves it.
 
 Measured run times from 2026-10-19 are in [the CI records](../history/ci-records.md#sanitizers-job-runtime-2026-10-19).
 
 The nightly run of every test restores these same caches. It saves no compiler cache,
-and saves the SDK prefix or QtCore only when one is missing, like the per-PR job. On 2026-11-25 its
+and saves the SDK prefix or QtCore only when one is missing, like the regular `core` job. On 2026-11-25 its
 job took 520 s with warm caches, 347 s of it testing 170 tests at `--parallel 4`.
 
 ## Speed measures
@@ -682,6 +704,9 @@ becomes an error annotation on the job that ran the report and a row in its summ
 report never fails the run, so a cache service outage can't block a merge. If it
 can't read the annotations, it leaves a warning instead of the table. A re-run
 reports only its own attempt.
+
+The sanitizer compiler cache now has a 1 GB limit. The table records the
+older 400 MB limit for comparison.
 
 Historical budget per job, measured 2026-10-19 (before non-Linux CI was removed;
 compressed archive sizes; the ceiling is
@@ -927,8 +952,9 @@ requests get a read-only token; their flaky tests still appear in the job
 summary, with a warning that the tracker wasn't updated.
 
 The ledger (`flake-ledger.json`) and the retry's JUnit
-(`ctest-results-retry.xml`) are kept in the `ctest-linux-*` and
-`ctest-clang-asan` artifacts. Nightly publication is unchanged: `publish` still
+(`ctest-results-retry.xml`) are kept in the `ctest-linux-*`,
+`ctest-clang-asan`, `ctest-clang-asan-scroll-*` and `ctest-clang-asan-all`
+artifacts. Nightly publication is unchanged. The `publish` job still
 needs the whole `ci.yml` call to succeed, so a test that fails twice blocks it
 and a test that passed its retry doesn't. Test `TIMEOUT`s are hang guards and
 scale like the waits: `-DPUTGD_TEST_TIMEOUT_SCALE` (3 on `linux`, 5 on
@@ -1143,7 +1169,7 @@ run time and above its worst bounded install path (four stopped attempts plus
 | --- | --- | --- |
 | `images / build` | 3–20 | 100 |
 | `images / plan`, both `prune caches` jobs, release `tag` | under 1 | 10–15 |
-| nightly `plan` | under 1, or up to 25 waiting for push CI of its commit | 40 |
+| nightly `plan` | under 1 plus any wait for the commit’s push CI to finish | 240 |
 | `packages / native` (5 targets), `packages / arch` | 3–7 | 90 |
 | `packages / appimage` | 4–5 with a warm compiler cache, 17 cold | 180 |
 | `packages / appimage-sources` | 4 | 45 |
@@ -1151,7 +1177,8 @@ run time and above its worst bounded install path (four stopped attempts plus
 | `contracts` | 4 | 75 |
 | `contracts (surface)` | 3 | 30 |
 | `linux` (2 releases) | 4–7 | 60 |
-| `sanitizers` | 3–6, more when QtCore is rebuilt | 90 |
+| `sanitizers`, `core` | 18 with 62% compiler cache hits, not yet measured with a full cache; more when QtCore is rebuilt | 90 |
+| `sanitizers`, `scroll-1` to `scroll-5` | 3–5 | 90 |
 | nightly `sanitizers (every test)` | 9–11, about 8 more when QtCore is rebuilt | 60 |
 | `pipewire`, `packages / appimage-pipewire` | 1–2 | 30 |
 | nightly `publish`, release `draft` | 7–8 (including collection when it reuses push CI) / 6 | 60 |
