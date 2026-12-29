@@ -5,6 +5,7 @@
 #include "ScrollTracker.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #if defined(__SSE2__)
@@ -35,6 +36,14 @@ struct ScrollTracker::Signature {
 };
 
 inline unsigned absDiff(unsigned a, unsigned b) { return a > b ? a - b : b - a; }
+
+inline constexpr int kPlainColourTol = 12;
+inline bool plainSameColour(uint32_t a, uint32_t b) {
+  if (a == b) return true;
+  for (int s = 0; s < 24; s += 8)
+    if (std::abs(int((a >> s) & 255u) - int((b >> s) & 255u)) > kPlainColourTol) return false;
+  return true;
+}
 
 inline uint32_t px(const uint8_t* p) {
   uint32_t v;

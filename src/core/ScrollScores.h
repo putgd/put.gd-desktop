@@ -27,6 +27,9 @@ inline constexpr int kBetterTimes = 8;
 inline constexpr int kBetterTimesExpected = 2;
 // Offsets closer than this are the same place.
 inline constexpr int kSamePlaceRows = 8;
+// A frame that repeats itself within this share of bands of how well the
+// pair matches cannot be placed by the pair after skipped frames.
+inline constexpr double kRepeatMargin = 0.05;
 
 inline int sliverRows(const TrackerOptions& o, int h) {
   return std::max(o.minOverlapRows, int(std::ceil(o.minOverlapFraction * h)));
