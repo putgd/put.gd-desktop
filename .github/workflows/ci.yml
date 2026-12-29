@@ -50,11 +50,6 @@ concurrency:
   # the waiting push's place.
   group: ${{ inputs.package_only && inputs.package_only != 'off' && format('ci-packages-{0}', github.run_id) || format('ci-{0}-{1}', github.event_name, inputs.release_tag || github.event.pull_request.number || github.ref) }}
   cancel-in-progress: ${{ !inputs.release_tag && github.ref != 'refs/heads/nightly' }}
-env:
-  # git waits forever on a silent connection. Give up after 30 seconds; actions/checkout then tries again.
-  GIT_HTTP_LOW_SPEED_LIMIT: 1000
-  GIT_HTTP_LOW_SPEED_TIME: 30
-
 jobs:
   changes:
     if: ${{ !inputs.package_only || inputs.package_only == 'off' }}
@@ -70,8 +65,11 @@ jobs:
       pipewire: ${{ steps.select.outputs.pipewire }}
       defer: ${{ steps.select.outputs.defer }}
     steps:
+      # git waits forever on a silent connection. Give up after 30 seconds, and the action tries again.
+      # Only here: other git downloads in this file may have no second try.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           fetch-depth: 2
           ref: ${{ inputs.release_tag || github.sha }}
@@ -110,6 +108,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: false
           # Full history and every branch and tag: the secret scan below reads
@@ -244,6 +243,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -425,6 +425,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           fetch-depth: 0
           ref: ${{ inputs.release_tag || github.sha }}
@@ -453,6 +454,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           ref: ${{ github.sha }}
       - name: Delete superseded caches
@@ -477,6 +479,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           ref: ${{ github.sha }}
       - name: Delete superseded caches
@@ -504,6 +507,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: false
       - name: Find the existing build images for the requested packages
@@ -591,6 +595,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           ref: ${{ inputs.release_tag || github.sha }}
       - name: The latest nightly's AppImage
@@ -651,9 +656,10 @@ jobs:
           PY
       # The cache report only informs: neither of its steps can fail the required check.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         if: always()
         continue-on-error: true
-        timeout-minutes: 5
         with:
           ref: ${{ inputs.release_tag || github.sha }}
           persist-credentials: false
@@ -680,6 +686,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: false
       - uses: ./.github/actions/nix-build

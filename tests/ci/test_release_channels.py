@@ -259,16 +259,17 @@ exit "$STATUS"
         self.assertNotIn('regexTarget = "line"', config)
 
     def test_a_stalled_checkout_gives_up_and_tries_again(self):
-        # One checkout hung for 50 minutes and held its whole run.
+        # One checkout hung for 50 minutes and held its whole run. Only actions/checkout tries again,
+        # so no other git command may get these limits.
+        limits = ('\n        timeout-minutes: 5\n'
+                  '        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}\n')
         for name in ('ci.yml', 'package.yml', 'ci-images.yml', 'ui-catalog.yml', 'nightly.yml', 'nix.yml'):
             text = workflow(name)
             with self.subTest(workflow=name):
-                self.assertRegex(text.split('\njobs:\n', 1)[0],
-                                 r'\n  GIT_HTTP_LOW_SPEED_LIMIT: 1000\n  GIT_HTTP_LOW_SPEED_TIME: 30\n')
-                steps = [step for step in re.split(r'\n      - ', text) if 'uses: actions/checkout@' in step]
-                self.assertTrue(steps)
-                for step in steps:
-                    self.assertIn('timeout-minutes: 5\n', step)
+                checkouts = re.findall(r'\n      - uses: actions/checkout@[^\n]*' + re.escape(limits), text)
+                self.assertTrue(checkouts)
+                self.assertEqual(len(checkouts), text.count('actions/checkout@'))
+                self.assertEqual(len(checkouts), text.count('GIT_HTTP_LOW_SPEED_TIME'))
 
     def test_a_push_to_nightly_never_cancels_the_one_before_it(self):
         # Seven merges in a row cancelled each other's runs, so none saved a compiler cache.
