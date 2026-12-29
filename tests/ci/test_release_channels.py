@@ -156,7 +156,7 @@ exit "$STATUS"
                 (False, False, False, False, False), (True, False, False, False, False),
                 (True, True, False, False, False), (False, False, False, True, False),
                 (True, True, True, True, False), (True, True, True, True, True)):
-            expected = {'changes': 'success', 'contracts': 'success',
+            expected = {'changes': 'success', 'contracts': 'success', 'contracts-surface': 'success',
                         'linux': 'success' if build else 'skipped',
                         'sanitizers': 'success' if sanitizers else 'skipped',
                         'packages': 'success' if packages and not beside else 'skipped',
@@ -254,8 +254,8 @@ exit "$STATUS"
 
     def test_a_cancelled_run_stops_at_once(self):
         # GitHub waits five minutes for a step that runs after a cancellation, and so does the next push.
-        contracts = job(workflow('ci.yml'), 'contracts')
-        self.assertNotRegex(contracts, r'if: .*always\(\)')
+        for name in ('contracts', 'contracts-surface'):
+            self.assertNotRegex(job(workflow('ci.yml'), name), r'if: .*always\(\)')
 
     def test_packages_build_every_format_and_collect_only_tagged_runs(self):
         packages = workflow('package.yml')
@@ -440,7 +440,7 @@ exit "$STATUS"
             with self.subTest(caller=caller):
                 for name in secret_names:
                     self.assertIn(f'{name}: ${{{{ secrets.{name} }}}}', block)
-        for non_package_job in ('changes', 'images', 'contracts', 'linux', 'sanitizers', 'stale-caches', 'caches', 'pipewire', 'ci',
+        for non_package_job in ('changes', 'images', 'contracts', 'contracts-surface', 'linux', 'sanitizers', 'stale-caches', 'caches', 'pipewire', 'ci',
                                 'branch-images', 'branch-packages', 'branch-catalog'):
             block = job(ci, non_package_job)
             for name in secret_names:

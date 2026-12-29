@@ -123,36 +123,6 @@ jobs:
       - name: Lab identity, storage safety and maintenance contracts
         if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
         run: python3 tools/ci/contracts.py lab --harness "$RUNNER_TEMP/test-harness"
-      - name: Surface driver, map, fixture, redact and recipe contracts
-        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
-        timeout-minutes: 6
-        run: python3 tools/ci/contracts.py surface --harness "$RUNNER_TEMP/test-harness"
-      - name: Compare the pin with the desktop driver and check desktop Git provenance
-        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
-        timeout-minutes: 6
-        env:
-          PUTGD_MAP_HARNESS: ${{ runner.temp }}/test-harness
-        run: |
-          python3 -B -m pytest -v tests/desktop/test_surface_harness.py \
-            tests/desktop/test_surface_live_evidence.py::GatePinProvenance \
-            tests/desktop/test_map_suite_round.py::Machines::test_the_nightlys_whole_code_reads_results_from_its_archive \
-            --junitxml=build/contracts/desktop-provenance.xml
-      - name: Run the recipe contracts from the pinned checkout
-        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
-        shell: bash
-        timeout-minutes: 6
-        run: |
-          # Keep the map checkout clean. Test recipes against the current app
-          # sources, strings, isolation guard and text scoring code.
-          suite=$(mktemp -d "$RUNNER_TEMP/recipes.XXXXXX")
-          git -C "$RUNNER_TEMP/test-harness" archive HEAD | tar -x -C "$suite"
-          cp --parents conftest.py pytest.ini tests/__init__.py tests/performance/text/score.py \
-            tests/fixtures/tray/lane-menu.txt config/development.example.json \
-            src/strings/en/{editor,record,tray}.toml \
-            src/record/ReviewWindow.cpp src/ocr/main.cpp "$suite"
-          cd "$suite"
-          python3 -B -m pytest -v tests/desktop/test_surface_recipes_*.py \
-            --junitxml="$GITHUB_WORKSPACE/build/contracts/harness-recipes.xml"
       - name: Encrypted-link viewer in Firefox and Chromium
         # #2079: pin_viewer.py checks the viewer's hash, its CSP hashes and that it names no
         # outside address. The browser vectors encrypt and open the format vectors in both
@@ -203,6 +173,64 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: contracts
+          path: build/contracts/
+          if-no-files-found: warn
+          retention-days: 30
+
+  contracts-surface:
+    # The map's surface suites, beside the other contracts so that neither job runs long.
+    name: contracts (surface)
+    if: ${{ !inputs.package_only || inputs.package_only == 'off' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # provenance checks read the desktop's history
+          ref: ${{ inputs.release_tag || github.sha }}
+      - name: Install the packages of the contracts job, so no suite skips for a missing tool
+        env:
+          PUTGD_PKG_LABEL: contracts
+        run: sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_LABEL bash tools/ci/install-packages.sh --no-install-recommends qemu-utils dwz nodejs psmisc ffmpeg fontconfig fonts-noto-core python3-cryptography python3-dbus python3-pil python3-pytest python3-pytest-xdist tesseract-ocr
+      - name: Check out the map's pinned test harness
+        id: harness
+        run: python3 tools/maintenance/harness.py "$RUNNER_TEMP/test-harness"
+      - name: Surface driver, map, fixture, redact and recipe contracts
+        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
+        timeout-minutes: 6
+        run: python3 tools/ci/contracts.py surface --harness "$RUNNER_TEMP/test-harness"
+      - name: Compare the pin with the desktop driver and check desktop Git provenance
+        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
+        timeout-minutes: 6
+        env:
+          PUTGD_MAP_HARNESS: ${{ runner.temp }}/test-harness
+        run: |
+          python3 -B -m pytest -v -n 4 tests/desktop/test_surface_harness.py \
+            tests/desktop/test_surface_live_evidence.py::GatePinProvenance \
+            tests/desktop/test_map_suite_round.py::Machines::test_the_nightlys_whole_code_reads_results_from_its_archive \
+            --junitxml=build/contracts/desktop-provenance.xml
+      - name: Run the recipe contracts from the pinned checkout
+        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 6
+        run: |
+          # Keep the map checkout clean. Test recipes against the current app
+          # sources, strings, isolation guard and text scoring code.
+          suite=$(mktemp -d "$RUNNER_TEMP/recipes.XXXXXX")
+          git -C "$RUNNER_TEMP/test-harness" archive HEAD | tar -x -C "$suite"
+          cp --parents conftest.py pytest.ini tests/__init__.py tests/performance/text/score.py \
+            tests/fixtures/tray/lane-menu.txt config/development.example.json \
+            src/strings/en/{editor,record,tray}.toml \
+            src/record/ReviewWindow.cpp src/ocr/main.cpp "$suite"
+          cd "$suite"
+          python3 -B -m pytest -v -n 4 tests/desktop/test_surface_recipes_*.py \
+            --junitxml="$GITHUB_WORKSPACE/build/contracts/harness-recipes.xml"
+      - name: Preserve surface contract reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: contracts-surface
           path: build/contracts/
           if-no-files-found: warn
           retention-days: 30
@@ -604,7 +632,7 @@ jobs:
     name: ${{ inputs.package_only && inputs.package_only != 'off' && 'Full CI (not selected)' || 'CI' }}
     if: ${{ always() && (!inputs.package_only || inputs.package_only == 'off') }}
     # Not nightly-packages: a release checks those instead.
-    needs: [changes, contracts, linux, sanitizers, packages, pipewire]
+    needs: [changes, contracts, contracts-surface, linux, sanitizers, packages, pipewire]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -620,7 +648,7 @@ jobs:
           import json, os, sys
           needs = json.loads(os.environ['NEEDS'])
           selected = needs['changes'].get('outputs', {})
-          expected = {'changes': 'success', 'contracts': 'success',
+          expected = {'changes': 'success', 'contracts': 'success', 'contracts-surface': 'success',
                       'linux': 'success' if selected.get('build') == 'true' else 'skipped',
                       'sanitizers': 'success' if selected.get('sanitizers') == 'true' else 'skipped',
                       'packages': 'success' if selected.get('packages') == 'true'
