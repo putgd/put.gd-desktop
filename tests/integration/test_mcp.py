@@ -30,6 +30,15 @@ def synthetic_png() -> bytes:
 
 
 class AdapterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_screen_tools_use_the_selection_action(self):
+        from unittest.mock import AsyncMock
+        adapter = CliAdapter('/does/not/exist')
+        server = create_server(adapter)
+        for name in ('pickcolor', 'ruler'):
+            adapter.call = AsyncMock(return_value={'ok': True, 'result': {'operationId': 'synthetic'}})
+            await server.call_tool('perform_action', {'action': name})
+            adapter.call.assert_awaited_once_with('action.invoke', {'action': name})
+
     async def test_refresh_proton_folders(self):
         from unittest.mock import AsyncMock
         adapter = CliAdapter('/does/not/exist')
@@ -103,6 +112,8 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             ('edit_image', {'id': 'synthetic-operation', 'commands': [{'op': 'redactText', 'categories': ['username']}]}),
             ('edit_image', {'id': 'synthetic-operation', 'commands': [{'op': 'redactText', 'categories': ['email', 'phone', 'ip', 'card', 'key', 'name', 'list', 'email']}]}),
             ('perform_action', {'action': 'shell'}),
+            ('perform_action', {'action': 'pickcolor', 'encrypt': True}),
+            ('perform_action', {'action': 'ruler', 'delay_seconds': 3}),
             # #2180: only the three link formats.
             ('copy_history_link', {'id': 'synthetic-entry', 'format': 'bbcode'}),
             ('copy_history_links', {'ids': ['synthetic-entry'], 'format': 'Markdown'}),

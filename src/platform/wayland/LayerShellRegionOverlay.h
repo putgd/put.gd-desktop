@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/ScreenTool.h"
 #include "platform/Geometry.h"
 #include "ui/RegionSelection.h"
 #include <QObject>
@@ -32,6 +33,8 @@ public:
  // frozen: frames carry the pixels captured before selection (#629), shown as
  // the backdrop; otherwise the layer surfaces are transparent over the live desktop.
  explicit LayerShellRegionOverlay(QList<CaptureFrame>,QObject* parent=nullptr,bool recording=false,QString outcome={},bool frozen=false);
+ void setTool(const QString& mode){tool_.start(mode,QCursor::pos());}
+ QJsonObject reading() const {return tool_.reading();}
  ~LayerShellRegionOverlay() override;
  void start();void cancel(Error={"cancelled",putgd::strings::platform::failure::selection_cancelled(),{}});
  // The first font metrics populate Qt's whole font database. This does it on a
@@ -62,7 +65,7 @@ private:
  // Enter without a selection. A press or a key that came first already chose one.
  void pointerEntered(int screen);
  int keyboardScreen_=-1;bool screenChosen_=false;
- QList<CaptureFrame> frames_;QString outcome_;QList<Surface*> surfaces_;QRectF selection_;QPointF anchor_;bool dragging_=false,finished_=false,clearing_=false,dismissing_=false;QSet<QWindow*> awaitingFrames_;
+ QList<CaptureFrame> frames_;ScreenTool tool_{frames_};QString outcome_;QList<Surface*> surfaces_;QRectF selection_;QPointF anchor_;bool dragging_=false,finished_=false,clearing_=false,dismissing_=false;QSet<QWindow*> awaitingFrames_;
  bool recording_=false,frozen_=false;
  int hintScreen_=0;
  RegionPaintStats stats_;bool logged_=false;

@@ -23,6 +23,62 @@ class WaylandRegionOverlayTest:public QObject {
  }
  struct Paints:QObject {int count=0;bool eventFilter(QObject*,QEvent* event)override{count+=event->type()==QEvent::Paint;return false;}};
 private slots:
+ void screenColorUsesOriginalPixelsAndArrowSteps(){
+  QImage pixels(150,150,QImage::Format_RGB32);pixels.fill(Qt::black);
+  pixels.setPixelColor(16,15,QColor(255,0,128));
+  const QList<CaptureFrame> frames{{"one",QRectF(-100,0,100,100),pixels.rect(),1.5,0,pixels}};
+  ScreenTool tool(frames);tool.start("hex",{-90,10});
+  QCOMPARE(tool.reading()["pixels"].toArray(),(QJsonArray{15,15}));
+  QKeyEvent right(QEvent::KeyPress,Qt::Key_Right,Qt::NoModifier);
+  QCOMPARE(tool.key(right),RegionKeyAction::Change);
+  tool.press({-90,10});QVERIFY(tool.release({-90,10}));
+  const auto reading=tool.reading();
+  QCOMPARE(reading["pixels"].toArray(),(QJsonArray{16,15}));
+  QCOMPARE(screen::details(reading,"hex")["value"].toString(),QString("#FF0080"));
+  QCOMPARE(screen::details(reading,"rgb")["value"].toString(),QString("rgb(255, 0, 128)"));
+  QCOMPARE(screen::details(reading,"hsl")["value"].toString(),QString("hsl(330, 100%, 50%)"));
+  QCOMPARE(screen::colorText(Qt::black,"hsl"),QString("hsl(0, 0%, 0%)"));
+  QVERIFY(!screen::valid(reading,"ruler"));
+  QVERIFY(!screen::valid({{"pixels",QJsonArray{1,2}},{"rgb",-1}},"rgb"));
+  QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);
+  QCOMPARE(tool.key(escape),RegionKeyAction::Cancel);
+ }
+ void arrowsCrossScaledSeamOnePixelAtATime(){
+  QImage a(100,100,QImage::Format_RGB32),b(200,200,QImage::Format_RGB32);
+  a.fill(Qt::red);b.fill(Qt::blue);
+  const QList<CaptureFrame> frames{{"left",QRectF(0,0,100,100),a.rect(),1,0,a},
+                                   {"right",QRectF(100,0,100,100),b.rect(),2,0,b}};
+  ScreenTool tool(frames);tool.start("hex",{99,40});
+  QKeyEvent right(QEvent::KeyPress,Qt::Key_Right,Qt::NoModifier);
+  tool.key(right);
+  tool.press({99,40});QVERIFY(tool.release({99,40}));
+  QCOMPARE(tool.reading()["pixels"].toArray(),(QJsonArray{0,81}));
+  QCOMPARE(screen::details(tool.reading(),"hex")["value"].toString(),QString("#0000FF"));
+ }
+ void rulerMatchesSelectionAndLabelsMixedScales(){
+  QImage a(150,150,QImage::Format_RGB32),b(100,100,QImage::Format_RGB32);
+  const QList<CaptureFrame> frames{{"one",QRectF(0,0,100,100),a.rect(),1.5,0,a},
+                                   {"two",QRectF(100,0,100,100),b.rect(),1,0,b}};
+  ScreenTool tool(frames);tool.start("ruler",{10,10});
+  tool.press({41,51});QVERIFY(!tool.release({11,11}));
+  const auto result=screen::details(tool.reading(),"ruler");
+  QCOMPARE(result["value"].toString(),QString("46 × 61 px"));
+  QCOMPARE(result["logical"].toObject()["diagonal"].toDouble(),50.);
+  QCOMPARE(regionOutputSize({11,11,30,40},frames),QSize(46,61));
+  QVERIFY(!tool.move({50,60}));
+  tool.press({90,20});tool.release({120,20});
+  QVERIFY(!tool.reading().contains("pixels"));
+  QCOMPARE(screen::details(tool.reading(),"ruler")["value"].toString(),QString("30 × 0 logical px"));
+  tool.press({10,10});tool.move({20,20});tool.release({220,20});
+  const auto held=tool.reading();
+  QCOMPARE(held["logical"].toArray(),(QJsonArray{10,10,20,20}));
+  QVERIFY(!tool.move({30,30}));
+  tool.press({220,20});QVERIFY(!tool.move({40,40}));
+  QCOMPARE(tool.reading(),held);
+  tool.press({1,1});tool.release({1,9});
+  QCOMPARE(screen::details(tool.reading(),"ruler")["value"].toString(),QString("0 × 13 px"));
+ }
+
  // The offscreen platform has a pointer of its own on the first monitor and would report it there.
  void init(){QCursor::setPos(9000,9000);}
  // #2860: a compositor says where the pointer is only once the surfaces are up.

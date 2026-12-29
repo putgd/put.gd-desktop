@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/ScreenTool.h"
 #include "RegionSelector.h"
 #include "RegionSelection.h"
 #include <QObject>
@@ -11,6 +12,8 @@ public:
  // frozen: every frame carries the pixels captured before selection (#629),
  // drawn as the backdrop; otherwise the surfaces are transparent over a live desktop.
  explicit RegionOverlay(QList<CaptureFrame>,QObject* parent=nullptr,QString outcome={},bool frozen=false);
+ void setTool(const QString& mode){tool_.start(mode,QCursor::pos());}
+ QJsonObject reading() const {return tool_.reading();}
  ~RegionOverlay() override;
  void start() override;
  void cancel(Error error={"cancelled",putgd::strings::ui::region_overlay::region_selection_cancelled(),{}}) override;
@@ -24,7 +27,7 @@ private:
  int keyboardScreen_=-1,hintScreen_=0;
  bool frozen_=false;
  RegionHintFade hint_{[this]{repaint();}};
- QList<CaptureFrame> frames_;
+ QList<CaptureFrame> frames_;ScreenTool tool_{frames_};
  QString outcome_;
  QList<Surface*> surfaces_;
  RegionPaintStats stats_;

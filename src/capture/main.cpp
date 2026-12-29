@@ -12,6 +12,7 @@
 #include "core/BuildInfo.h"
 #include "core/ImageFormat.h"
 #include <QApplication>
+#include "core/ScreenReading.h"
 #include <QWindow>
 #include <QScreen>
 #include <QSurfaceFormat>
@@ -188,6 +189,10 @@ int main(int argc,char** argv){
     if(settled||cancelled)return;
     if(result.error){auto error=result.error;if(!error.details.contains("stage"))error.details["stage"]="acquire";finish(error);return;}
     putgd::Error changed;if(!native.unchanged(frozen,changed)){finish(changed);return;}
+    if(!target.tool.isEmpty()){
+     auto reply=envelope();reply["reading"]=QJsonDocument::fromJson(result.payload.bytes).object();
+     resultSent=true;control.send("result",reply);deadline.start(10000);return;
+    }
     struct Encoded {QString hash; qint64 bytes=0; int width=0,height=0;putgd::Error error;};auto encoded=std::make_shared<Encoded>();
     const auto output=path,dev=device,ino=inode;const auto acceptedLimits=limits;
     encoder=QThread::create([encoded,image=std::move(result.payload.image),output,dev,ino,acceptedLimits]()mutable{
@@ -237,7 +242,7 @@ int main(int argc,char** argv){
  };
  QObject::connect(&control,&putgd::CaptureControl::frame,&app,[&](const QString& type,const QJsonObject& payload){
   if(type=="bootstrap"){
-   if(bootstrapped||payload.size()!=9+int(payload.contains("outcome"))+int(payload.contains("regionMode"))+int(payload.contains("appearance"))+int(payload.contains("delay"))||(payload.contains("regionMode")&&payload["regionMode"]!="screenshot_first")||payload["build"].toObject()!=build||!payload["nonce"].isString()||QUuid(payload["nonce"].toString()).isNull()||!payload["generation"].isString()||!payload["path"].isString()||!payload["device"].isString()||!payload["inode"].isString()||!payload["limits"].isObject()||(payload.contains("outcome")&&(!payload["outcome"].isString()||payload["outcome"].toString().size()>256))){rejectProtocol();return;}
+   if(bootstrapped||payload.size()!=9+int(payload.contains("tool"))+int(payload.contains("outcome"))+int(payload.contains("regionMode"))+int(payload.contains("appearance"))+int(payload.contains("delay"))||(payload.contains("regionMode")&&payload["regionMode"]!="screenshot_first")||payload["build"].toObject()!=build||!payload["nonce"].isString()||QUuid(payload["nonce"].toString()).isNull()||!payload["generation"].isString()||!payload["path"].isString()||!payload["device"].isString()||!payload["inode"].isString()||!payload["limits"].isObject()||(payload.contains("outcome")&&(!payload["outcome"].isString()||payload["outcome"].toString().size()>256))){rejectProtocol();return;}
    if(payload.contains("appearance")&&(!payload["appearance"].isObject()||(!payload["appearance"].toObject().isEmpty()&&payload["appearance"]["scheme"]!="light"&&payload["appearance"]["scheme"]!="dark"))){rejectProtocol();return;}
    putgd::Theme::setScheme(payload["appearance"]["scheme"]=="light"?putgd::Theme::Scheme::Light:putgd::Theme::Scheme::Dark);
    nonce=payload["nonce"].toString();generation=payload["generation"].toString();bool ok=false;const auto g=generation.toULongLong(&ok);if(!ok||!g||QString::number(g)!=generation){rejectProtocol();return;}
@@ -252,6 +257,10 @@ int main(int argc,char** argv){
    bootstrapped=true;putgd::Error error;target=native.resolve(frozen,resolver,error);target.outcome=payload["outcome"].toString();
    // Screenshot first (#629) reads pixels, so its selection waits for BEGIN.
    target.screenshotFirst=target.action=="region"&&payload["regionMode"]=="screenshot_first";
+   if(payload.contains("tool")){
+    target.tool=payload["tool"].toString();
+    if(!target.screenshotFirst||!putgd::screen::validMode(target.tool)){rejectProtocol();return;}
+   }
    // Only a live region counts down here; every other delay ends before this helper starts.
    if(payload.contains("delay")){const auto delay=payload["delay"];if(!delay.isDouble()||delay.toDouble()!=delay.toInt()||delay.toInt()<1||!putgd::Settings::captureDelayChoices().contains(delay.toInt())||frozen["action"]!="region"||target.screenshotFirst){rejectProtocol();return;}delaySeconds=delay.toInt();}
    QJsonObject seed;
