@@ -1,5 +1,6 @@
 #include "core/ClipboardPayload.h"
 #include "core/ArtifactStore.h"
+#include "core/Settings.h"
 #include <QBuffer>
 #include <QCryptographicHash>
 #include <QDir>

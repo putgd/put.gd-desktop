@@ -1,7 +1,7 @@
 #pragma once
 #include "ClipboardPayload.h"
 #include "Error.h"
-#include "Settings.h"
+#include "ResourceLimits.h"
 #include <QByteArray>
 #include <QJsonObject>
 #include <QString>
@@ -23,10 +23,10 @@ public:
  virtual ~SourceAdapter()=default;
  // Pins and clipboard-only actions use a region ticket without changing Repeat.
  // The screen tools always freeze first, so skip the live crosshair and pointer hold.
- static bool regionOnly(const QString& action) { return action=="pin"||action==Settings::textActionName()||action==Settings::imageCopyActionName()||Settings::screenTool(action); }
+ static bool regionOnly(const QString& action);
  // The hotkeys that open the region selector: a region, Edit & upload's default
  // source, Copy text and Copy image.
- static bool selectsRegion(const QString& action) { return action=="region"||action=="edit"||(regionOnly(action)&&!Settings::screenTool(action)); }
+ static bool selectsRegion(const QString& action);
  // The resident supervisor sets the one live UI helper before it can show a
  // window, and clears it on exit. Native adapters exclude it at invocation.
  virtual void setUiProcess(qint64) {}

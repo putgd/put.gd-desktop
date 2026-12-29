@@ -1,5 +1,6 @@
 #pragma once
-#include "core/Settings.h"
+#include "core/Error.h"
+#include "core/ResourceLimits.h"
 #include "platform/wayland/AsyncFdReader.h"
 #include <QObject>
 #include <QImage>

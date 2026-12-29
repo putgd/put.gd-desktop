@@ -1,6 +1,7 @@
 #pragma once
 #include <QElapsedTimer>
 #include "storage/s3/S3Provider.h"
+#include "core/Settings.h"
 #include <QTest>
 #include <QProcess>
 #include <QTemporaryDir>

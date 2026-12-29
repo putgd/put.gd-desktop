@@ -1,8 +1,12 @@
 #pragma once
-#include "Settings.h"
+#include "Error.h"
+#include "ResourceLimits.h"
+#include <QByteArray>
 #include <QImage>
-#include <QRectF>
 #include <QMimeData>
+#include <QRectF>
+#include <QString>
+#include <QStringList>
 namespace putgd {
 struct PayloadResult;
 struct ClipboardPayload {

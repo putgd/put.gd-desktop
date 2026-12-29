@@ -1,4 +1,5 @@
 #include "ArtifactStore.h"
+#include "Settings.h"
 #include "SaveFile.h"
 #include "DiskSpace.h"
 #include "FolderZip.h"
@@ -304,6 +305,9 @@ void ArtifactStore::discardIncomplete() {
 }
 
 Error ArtifactStore::verify(const Artifact& a) const {QFile f(a.path); if(!f.open(QIODevice::ReadOnly)) return {"artifact_missing",putgd::strings::core::artifact_store::put_gds_saved_copy_of(),{}}; QCryptographicHash hash(QCryptographicHash::Sha256); if(!hash.addData(&f)||f.size()!=a.bytes||QString::fromLatin1(hash.result().toHex())!=a.sha256) return {"artifact_changed",putgd::strings::core::artifact_store::saved_copy_changed(),{}}; return {};}
+Acquisition ArtifactStore::acquire(const QString& op,const ClipboardPayload& p,const ResourceLimits& limits,const QString& action) {
+ return acquire(op,p,limits,action,Settings::fromValidated(Settings::defaults()));
+}
 Acquisition ArtifactStore::acquire(const QString& op,const ClipboardPayload& p,const ResourceLimits& limits,
                                    const QString& action,const Settings& settings,const QDateTime& actionTime,const FileRule& destination) {
  Acquisition result; const QString staging=root_+"/."+op+"-"+QUuid::createUuid().toString(QUuid::WithoutBraces), target=root_+"/"+op;
