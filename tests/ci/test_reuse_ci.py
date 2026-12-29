@@ -20,9 +20,10 @@ class Reuse(unittest.TestCase):
                     'path': '.github/workflows/ci.yml', 'repository': {'full_name': 'owner/repo'},
                     'head_repository': {'full_name': 'owner/repo'},
                     'html_url': 'https://github.com/owner/repo/actions/runs/123'}
-        names = ['contracts', *(f'linux ({release}, {part})' for release in ('24.04', '26.04')
-                                for part in ('build', '1', '2', '3', '4')),
-                 'sanitizers (clang ASan/UBSan)', 'CI']
+        names = ['contracts', 'CI', 'sanitizers (clang ASan/UBSan, core)',
+                 *(f'sanitizers (clang ASan/UBSan, scroll-{n})' for n in range(1, 6)),
+                 *(f'linux ({release}, {part})' for release in ('24.04', '26.04')
+                   for part in ('build', '1', '2', '3', '4'))]
         self.jobs = {'total_count': len(names), 'jobs': [
             {'id': i, 'name': name, 'conclusion': 'success'} for i, name in enumerate(names, 1)]}
         self.paths = []
