@@ -286,11 +286,18 @@ private slots:
  void openingSizeFitsASmallScreen_data(){
   QTest::addColumn<QSize>("room");
   for(const auto& room:{QSize(1256,632),QSize(1342,680),QSize(1000,488),QSize(829,392)})QTest::addRow("%dx%d",room.width(),room.height())<<room;
+  QTest::newRow("Ubuntu-150-percent") << Ui::screenRoom({1280,720},{1280,720},true);
+  QTest::newRow("Ubuntu-200-percent") << Ui::screenRoom({960,540},{960,540},true);
  }
  void openingSizeFitsASmallScreen(){
   QFETCH(QSize,room);QTemporaryDir dir;SettingsService settings(dir.filePath("config.json"),[](auto,auto){return Error{};});QVERIFY(settings.save(Settings::developmentTemplate(),{}));CredentialStore secrets;UiSessionFixture fixture(settings,secrets);
   const auto anyScreen=qScopeGuard([]{Ui::setScreenRoomOverride({});});
+  Ui::WindowHeader::setCustomFrameOverride(1);
+  const auto anyFrame=qScopeGuard([]{Ui::WindowHeader::setCustomFrameOverride(0);});
   Ui::setScreenRoomOverride(room);MainWindow window(fixture.session);window.show();QCOMPARE(window.size(),room);
+  auto* close=window.findChild<QToolButton*>("windowClose");
+  QVERIFY(close);
+  PUTGD_TRY_VERIFY(window.rect().contains(QRect(close->mapTo(&window,QPoint()),close->size())));
   for(auto* button:window.findChildren<QToolButton*>("captureActionButton"))PUTGD_TRY_VERIFY(window.rect().contains(QRect(button->mapTo(&window,QPoint()),button->size())));
   // Shown again on the same screen, after a capture say, it keeps the size the person gave it.
   const QSize chosen(room.width()+40,room.height());window.resize(chosen);window.hide();window.show();QCOMPARE(window.size(),chosen);
@@ -300,6 +307,14 @@ private slots:
   large.hide();Ui::setScreenRoomOverride({1896,1032});large.show();QCOMPARE(large.size(),QSize(1700,1000));QCOMPARE(large.minimumSize(),QSize(620,560));
   // The desktop put it on the smaller screen after all.
   Ui::setScreenRoomOverride(room);emit large.windowHandle()->screenChanged(large.screen());QCOMPARE(large.size(),room);
+ }
+ void ubuntuWaylandLeavesRoomForAnUnreportedDock(){
+  const QSize screen(1280,720), workArea(1213,688);
+  const auto room=Ui::screenRoom(screen,screen,true);
+  QVERIFY(room.width()<workArea.width());
+  QVERIFY(room.height()<workArea.height());
+  QCOMPARE(Ui::screenRoom(screen,workArea,true),QSize(1189,640));
+  QCOMPARE(Ui::screenRoom(screen,screen,false),QSize(1256,672));
  }
  // #3042: opened on a laptop, moved to a large monitor and closed there, it fits the laptop once that monitor is gone.
  void aWindowFromAnUnpluggedMonitorFitsTheFirstScreenAgain(){
