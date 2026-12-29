@@ -1,10 +1,13 @@
 #include "fixtures/U2Fixtures.h"
 #include "app/LocalServer.h"
 #include "app/SetupService.h"
+#include "client/SessionProtocol.h"
 #include "secrets/CredentialStore.h"
 #include <QLocalSocket>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QRegularExpression>
+#include <QSet>
 #include <QDir>
 #include <QSignalSpy>
 #include <QTimer>
@@ -31,6 +34,17 @@ class LocalIpcContract : public QObject {
  }
 private slots:
 
+ // A window that gives up first says "put.gd didn't respond in time." about work that then finishes.
+ // The names come from the resident's own source, so a method added there is checked too.
+ void windowsWaitAtLeastAsLongAsTheResident() {
+  QFile source(QStringLiteral(LOCAL_SERVER_SOURCE));QVERIFY(source.open(QIODevice::ReadOnly));
+  const auto text=QString::fromUtf8(source.readAll());
+  static const QRegularExpression name(QStringLiteral("\"([a-z]+(?:\\.[a-zA-Z]+)+)\""));
+  QSet<QString> methods;for(auto it=name.globalMatch(text);it.hasNext();)methods.insert(it.next().captured(1));
+  QVERIFY(methods.contains("history.copyLink")&&methods.contains("history.unlockLinkCredentials")&&methods.contains("update.check"));
+  QStringList early;for(const auto& method:std::as_const(methods))if(SessionProtocol::deadlineMs(method)<LocalServer::replyDeadlineMs(method))early<<method;
+  early.sort();QVERIFY2(early.isEmpty(),qPrintable("The window gives up first: "+early.join(", ")));
+ }
  void slowPeerReceivesCompleteReply() {
   QTemporaryDir d;LocalIpcServer server;QVERIFY(server.listen(d.filePath("session.sock")));
   QByteArray payload(2*1024*1024,'x');payload[12345]='y';payload.back()='z';
