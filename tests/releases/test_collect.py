@@ -83,7 +83,8 @@ class BundledSources(unittest.TestCase):
             receipt = write_source(directory, image)
             path = directory / receipt['file']
             # Looking up a member by name first decompresses the entire archive.
-            with patch.object(tarfile.TarFile, 'getmember', side_effect=AssertionError('second pass')):
+            with patch.object(tarfile.TarFile, 'getmember', side_effect=AssertionError('member lookup')), \
+                    patch.object(tarfile.TarFile, 'getmembers', side_effect=AssertionError('archive scan')):
                 self.assertEqual(sources.verify(directory, receipt, image), path)
             with tarfile.open(path) as packed:
                 entries = [(member.name, packed.extractfile(member).read()) for member in packed]
@@ -92,6 +93,8 @@ class BundledSources(unittest.TestCase):
             for changed, error in (
                     ([(name, b'x' * len(data)), *entries[1:]], 'differs from catalog'),
                     (entries[1:], 'missing from catalog'),
+                    ([entry for entry in entries if entry[0] != 'SOURCES.json'], 'catalog differs from receipt'),
+                    (entries + [('extra/file', data)], 'differs from catalog'),
                     (entries + [entries[0]], 'Unsafe source archive member'),
                     (entries + [('../source', data)], 'Unsafe source archive member')):
                 with self.subTest(error=error):

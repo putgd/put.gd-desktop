@@ -424,10 +424,12 @@ exit "$STATUS"
                 for name in names:
                     if name != missing:
                         (sources / name).write_text(name)
+                (sources / 'appimage-build.json').write_text('not the build receipt')
                 def stage():
                     return subprocess.run(['bash', '-ec', script], cwd=tmp, env=dict(os.environ, TAG=tag),
                                           capture_output=True).returncode
                 self.assertEqual(stage() == 0, missing is None)
+                self.assertFalse((image / 'appimage-build.json').exists())
                 if not missing:
                     for name in names:
                         self.assertEqual((image / name).read_text(), name)
