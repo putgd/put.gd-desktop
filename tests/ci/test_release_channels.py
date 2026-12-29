@@ -304,11 +304,11 @@ exit "$STATUS"
             temp = Path(temp)
             tools = temp / 'tools'
             tools.mkdir()
-            # The first fetch hangs with a child of its own; the next is slow, but works.
+            # The first download hangs with a child of its own; the next is slow, but works.
             # The limits run 45 times faster here.
             scripts = {
-                'git': ['case " $* " in *" fetch "*) ;; *) echo "git $*"; exit ;; esac',
-                        f'if [ ! -e {temp}/fetched ]; then : > {temp}/fetched; sleep 600; fi',
+                'git': ['case " $* " in *" fetch "*|*" checkout "*) ;; *) echo "git $*"; exit ;; esac',
+                        f'if [ ! -e {temp}/tried ]; then : > {temp}/tried; sleep 600; fi',
                         'sleep 3', 'echo "git $*"'],
                 'timeout': ['limit=$1; shift', 'echo "limit $limit"',
                             f'exec {shutil.which("timeout")} "$((limit / 45))" "$@"']}
@@ -324,16 +324,18 @@ exit "$STATUS"
                 done = subprocess.run(['git', *arguments], env=env | extra, capture_output=True, text=True, timeout=60)
                 return done.returncode, done.stdout
 
-            checkout = {'GIT_HTTP_LOW_SPEED_TIME': '30'}
-            fetch = ('-c', 'protocol.version=2', 'fetch', 'origin')
-            self.assertEqual(run('version', **checkout), (0, 'git version\n'))
-            # A slow download outside a checkout has no limit, and the checkout still gets its short first try.
-            (temp / 'fetched').touch()
-            self.assertEqual(run(*fetch), (0, 'git -c protocol.version=2 fetch origin\n'))
-            (temp / 'fetched').unlink()
-            self.assertEqual(run(*fetch, **checkout), (124, 'limit 45\n'))
-            # Slower than the first limit, and still not cut off.
-            self.assertEqual(run(*fetch, **checkout), (0, 'git -c protocol.version=2 fetch origin\n'))
+            step = {'GIT_HTTP_LOW_SPEED_TIME': '30'}
+            self.assertEqual(run('version', **step), (0, 'git version\n'))
+            # `git checkout` downloads the files where the fetch left them out.
+            for command in ('-c protocol.version=2 fetch origin', 'checkout --progress --force refs/remotes/pull/1/merge'):
+                with self.subTest(command=command):
+                    works = f'git {command}\n'
+                    # A slow download outside a checkout has no limit.
+                    (temp / 'tried').touch()
+                    self.assertEqual(run(*command.split()), (0, works))
+                    (temp / 'tried').unlink()
+                    # The second try is slower than the limit too, and not cut off.
+                    self.assertEqual(run(*command.split(), **step), (0, 'limit 45\n' + works))
 
     def test_a_push_to_nightly_never_cancels_the_one_before_it(self):
         # Seven merges in a row cancelled each other's runs, so none saved a compiler cache.

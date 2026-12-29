@@ -40,10 +40,11 @@ jobs:
       sources_artifact_id: ${{ steps.reuse.outputs.sources_artifact_id }}
     steps:
       - &quick-fetch
-        name: Limit the checkout's first download to 45 seconds
+        name: Limit a checkout's first downloads to 45 seconds
         # Now and then a connection hangs for minutes while it is set up, and a new one works at once.
-        # So the first download gets 45 seconds, then the action tries again. Later tries only have the
-        # step's own limit, for a day when GitHub is slow. Only the checkout step sets
+        # So a checkout's downloads get 45 seconds, then a second try with only the step's own limit,
+        # for a day when GitHub is slow. git fetch brings the commits, and git checkout the files where
+        # the fetch left them out; the action never repeats that one. Only the checkout step sets
         # GIT_HTTP_LOW_SPEED_TIME; every other git command passes through unchanged.
         run: |
           dir="$RUNNER_TEMP/quick-fetch" git=$(command -v git)
@@ -51,12 +52,11 @@ jobs:
           cat > "$dir/git" <<EOF
           #!/bin/sh
           case "\$GIT_HTTP_LOW_SPEED_TIME: \$* " in
-            30:*' fetch '*) ;;
-            *) exec $git "\$@" ;;
+            30:*' fetch '*|30:*' checkout '*)
+              timeout 45 $git "\$@" && exit
+              echo "Trying again, without the 45 second limit" >&2 ;;
           esac
-          if [ -e "$dir/tried" ]; then exec $git "\$@"; fi
-          : > "$dir/tried"
-          exec timeout 45 $git "\$@"
+          exec $git "\$@"
           EOF
           chmod +x "$dir/git"
           echo "$dir" >> "$GITHUB_PATH"
