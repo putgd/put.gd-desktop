@@ -1,4 +1,5 @@
 #include "GnomeAdapter.h"
+#include "core/ScreenReading.h"
 #include "platform/SessionLock.h"
 #include <algorithm>
 #include <atomic>
@@ -209,7 +210,7 @@ QJsonObject GnomeAdapter::capabilities()const{
  QJsonObject delay{{"available",monitor["available"].toBool()},{"seconds",QJsonArray{3,5,10}},{"indicator","shell-actor"}};if(!monitor["available"].toBool())delay["error"]=monitor["error"];
  QJsonObject shortcuts{{"holder","gnome"},{"available",ready_},{"bindings",shortcutStatus()}};
  if(!ready_&&!helperError.message.isEmpty())shortcuts["error"]=helperError.message;
- return {{"adapter","gnome-wayland"},{"helper",QJsonObject{{"available",ready_},{"uuid","putgd@put.gd"},{"protocol",gnome::protocolVersion},{"shellMajor",helper_["shellMajor"]},{"extensionVersion",helper_["extensionVersion"]},{"packagedExtensionVersion",gnome::extensionVersion},{"outdated",outdated()},{"recordingVersion",helper_["recordingVersion"].toInt()},{"captureVersion",helper_["captureVersion"].toInt()},{"previewVersion",helper_["previewVersion"].toInt()},{"bannerDismissVersion",helper_["bannerDismissVersion"].toInt()},{"error",helperError.toJson()},{"setup",currentSetup().toJson()}}},{"capture",QJsonObject{{"region",region},{"text",region},{"copyimage",region},{"pin",pin},{"window",capture("window")},{"desktop",capture("desktop")},{"monitor",monitor},{"repeat",repeat}}},{"delay",delay},{"clipboard",clipboard},{"shortcuts",shortcuts}};
+ return {{"adapter","gnome-wayland"},{"helper",QJsonObject{{"available",ready_},{"uuid","putgd@put.gd"},{"protocol",gnome::protocolVersion},{"shellMajor",helper_["shellMajor"]},{"extensionVersion",helper_["extensionVersion"]},{"packagedExtensionVersion",gnome::extensionVersion},{"outdated",outdated()},{"recordingVersion",helper_["recordingVersion"].toInt()},{"captureVersion",helper_["captureVersion"].toInt()},{"previewVersion",helper_["previewVersion"].toInt()},{"bannerDismissVersion",helper_["bannerDismissVersion"].toInt()},{"error",helperError.toJson()},{"setup",currentSetup().toJson()}}},{"capture",QJsonObject{{"region",region},{"text",region},{"copyimage",region},{"pickcolor",capture("pickcolor")},{"ruler",capture("ruler")},{"pin",pin},{"window",capture("window")},{"desktop",capture("desktop")},{"monitor",monitor},{"repeat",repeat}}},{"delay",delay},{"clipboard",clipboard},{"shortcuts",shortcuts}};
 }
 QJsonArray GnomeAdapter::ownNotificationIdsJson()const{
  if(!hidesOwnBanners()||!ownNotificationIds_)return {};
@@ -225,7 +226,7 @@ SourceAdapter::PreparedAcquisition GnomeAdapter::prepareAcquisition(const QStrin
  // Copy text and Copy image use a region ticket without changing Repeat's memory.
  const bool text=SourceAdapter::regionOnly(requested);const QString action=text?QStringLiteral("region"):requested;
  QPointer<GnomeAdapter> guard(this);const bool hotkey=!hotkeyPrepared_[requested].isEmpty();const auto id=hotkey?hotkeyPrepared_[requested].takeFirst():uuid();
- auto error=acquisitionError(action);
+ auto error=acquisitionError(Settings::screenTool(requested)?requested:action);
  if(!error&&action=="repeat"&&!lastRegion_)error=noLastRegion();
  if(error){if(hotkey)release(id);}
  else if(!hotkey){const auto result=sync("Prepare",{id,action},error);if(!error&&(result["version"].toInt()!=gnome::protocolVersion||result["requestId"].toString()!=id))error={"bridge_protocol",putgd::strings::platform::gnome_adapter::invalid_capture_request(),{}};if(!error){prepared_.append(id);QTimer::singleShot(120000,this,[this,id]{if(prepared_.removeOne(id))release(id);});}}
@@ -245,7 +246,7 @@ SourceAdapter::PreparedAcquisition GnomeAdapter::prepareAcquisition(const QStrin
    QMetaObject::invokeMethod(guard,[guard,id]{if(guard&&guard->prepared_.removeOne(id))guard->release(id);},Qt::QueuedConnection);
   });
  }
- return [guard,id,action,error,text,outcome=captureOutcome_,screenshot=action=="region"&&regionScreenshotFirst_,started,preview,delay=action=="region"&&!regionScreenshotFirst_?captureDelay_:0,repeat=action=="repeat"?lastRegion_:std::optional<RegionMemory>{}](const ResourceLimits& limits,std::function<void(PayloadResult)> reply){started->store(true);if(error){reply({{},error});return;}if(!guard){reply({{},{"source_unavailable",putgd::strings::platform::gnome_adapter::gnome_adapter_closed(),{}}});return;}guard->start(id,action,limits,std::move(reply),outcome,screenshot,delay,repeat,!text);};
+ return [guard,id,action,error,text,tool=screenToolMode(requested),outcome=captureOutcome_,screenshot=action=="region"&&regionScreenshotFirst_,started,preview,delay=action=="region"&&!regionScreenshotFirst_?captureDelay_:0,repeat=action=="repeat"?lastRegion_:std::optional<RegionMemory>{}](const ResourceLimits& limits,std::function<void(PayloadResult)> reply){started->store(true);if(error){reply({{},error});return;}if(!guard){reply({{},{"source_unavailable",putgd::strings::platform::gnome_adapter::gnome_adapter_closed(),{}}});return;}guard->start(id,action,limits,std::move(reply),outcome,screenshot,delay,repeat,!text,tool);};
 }
 Error GnomeAdapter::featureError(const QString& feature)const{
  const auto loaded=helper_["extensionVersion"].toInt();
@@ -262,6 +263,10 @@ Error GnomeAdapter::acquisitionError(const QString& action)const{
   if(uiProcess_&&helper_["uiProcessVersion"].toInt()!=1)
    return featureError(strings::platform::gnome_adapter::update_the_put_gd_gnome());
   return uiProcessError_;
+ }
+ if(Settings::screenTool(action)){
+  if(!supportsShortcut(action))return featureError(strings::platform::gnome_adapter::screen_tools());
+  return acquisitionError("region");
  }
  if(action=="monitor"||action=="repeat")return captureVersionError();
  // Both modes pass appearance and outcome. v25 is the oldest verified selector;
@@ -303,11 +308,11 @@ void GnomeAdapter::lockAware(Error error,std::function<void(Error)> reply,int at
 }
 void GnomeAdapter::sessionLocked(std::function<void(bool)> reply){querySessionLocked(this,std::move(reply));}
 void GnomeAdapter::acquire(const QString& action,const ResourceLimits& limits,std::function<void(PayloadResult)> reply){prepareAcquisition(action)(limits,std::move(reply));}
-void GnomeAdapter::start(const QString& id,const QString& action,const ResourceLimits& limits,std::function<void(PayloadResult)> reply,const QString& outcome,bool screenshotFirst,int delaySeconds,const std::optional<RegionMemory>& repeat,bool remember){
+void GnomeAdapter::start(const QString& id,const QString& action,const ResourceLimits& limits,std::function<void(PayloadResult)> reply,const QString& outcome,bool screenshotFirst,int delaySeconds,const std::optional<RegionMemory>& repeat,bool remember,QString tool){
  if(!prepared_.removeOne(id)){reply({{},{"bridge_protocol",putgd::strings::platform::gnome_adapter::gnome_capture_request_expired_was(),{}}});return;}
  // A delayed live region counts down inside Acquire: the same lock question as countdown().
  if(delaySeconds>0){auto inner=std::move(reply);reply=[this,inner=std::move(inner)](PayloadResult result){if(!result.error){inner(std::move(result));return;}lockAware(std::move(result.error),[inner](Error error){inner({{},std::move(error)});});};}
- auto transfer=std::make_shared<Transfer>();transfer->id=id;transfer->outcome=outcome;transfer->action=action;transfer->delaySeconds=delaySeconds;if(repeat){transfer->area=repeat->area;transfer->layoutKey=repeat->layoutKey;}transfer->screenshotFirst=screenshotFirst;transfer->remember=remember;transfer->limits=limits;transfer->reply=std::move(reply);transfer->generation=generation_;transfers_[id]=transfer;
+ auto transfer=std::make_shared<Transfer>();transfer->id=id;transfer->tool=tool;transfer->outcome=outcome;transfer->action=action;transfer->delaySeconds=delaySeconds;if(repeat){transfer->area=repeat->area;transfer->layoutKey=repeat->layoutKey;}transfer->screenshotFirst=screenshotFirst;transfer->remember=remember;transfer->limits=limits;transfer->reply=std::move(reply);transfer->generation=generation_;transfers_[id]=transfer;
  // Only clipboard imports choose among image types; screen captures are PNG.
  // Listing Qt's readers instantiates every installed image plugin (30 plugins,
  // 12 MiB with KDE's kimageformats), so the transient image job lists them,
@@ -331,6 +336,7 @@ void GnomeAdapter::requestTransfer(const std::shared_ptr<Transfer>& transfer,con
  const auto limits=transfer->limits;
  QJsonObject bounds{{"appearance",captureAppearance_},{"outcome",transfer->outcome},{"imageMimes",imageMimes},{"textBytes",double(limits.clipboardTextBytes)},{"imageBytes",double(limits.imageBytes)},{"imagePixels",double(limits.imagePixels)},{"maxFiles",limits.maxFiles}};
  // Screenshot first (#629): the Shell freezes the stage before selecting.
+ if(!transfer->tool.isEmpty())bounds["tool"]=transfer->tool;
  if(transfer->screenshotFirst)bounds["regionMode"]="screenshot_first";
  // Capture version 2 (#1363): a live region's delay, and a repeat's remembered area.
  if(transfer->delaySeconds>0&&!transfer->screenshotFirst)bounds["delaySeconds"]=transfer->delaySeconds;
@@ -343,6 +349,13 @@ void GnomeAdapter::requestTransfer(const std::shared_ptr<Transfer>& transfer,con
   const auto bytes=metadata["bytes"].toDouble(-1);const auto bound=std::max(transfer->limits.clipboardTextBytes,transfer->limits.imageBytes);
   if(!error&&(metadata["version"].toInt()!=gnome::protocolVersion||metadata["requestId"].toString()!=transfer->id||bytes<0||bytes>bound||bytes!=std::floor(bytes)))error={"bridge_protocol",putgd::strings::platform::gnome_adapter::invalid_bounds(),{}};
   if(error){transfers_.remove(transfer->id);release(transfer->id);auto reply=std::move(transfer->reply);reply({{},error});return;}
+  if(!transfer->tool.isEmpty()){
+   transfers_.remove(transfer->id);release(transfer->id);
+   const auto reading=metadata["reading"].toObject();
+   if(bytes!=0||!screen::valid(reading,transfer->tool))transfer->reply({{},{"bridge_protocol",screen::labels::failed(),{}}});
+   else transfer->reply(screen::payload(reading));
+   return;
+  }
   transfer->metadata=metadata;read(transfer);
  },125000);
 }
@@ -528,7 +541,7 @@ void GnomeAdapter::setShortcutRecording(bool active,std::function<void(Error)> r
 }
 bool GnomeAdapter::supportsShortcut(const QString& action)const{
  const int version=helper_["extensionVersion"].toInt();
- if(action=="pin")return version>=34;
+ if(action=="pin"||Settings::screenTool(action))return version>=34;
  if(action==Settings::shortenActionName())return version>=30;
  if(Settings::extraShortcutActionNames().contains(action))return version>=28;
  if(action==Settings::scrollEditActionName())return version>=27;

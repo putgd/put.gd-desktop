@@ -894,7 +894,7 @@ bool ShortcutEditor::captureAvailable() const {
   for (auto it = capture.constBegin(); it != capture.constEnd(); ++it)
    if (check(it.value())) return true;
  } else {
-  for (const auto& kind : {QLatin1String("region"), QLatin1String("window"), QLatin1String("desktop"), QLatin1String("monitor"), QLatin1String("text"), QLatin1String("copyimage"), QLatin1String("pin")})
+  for (const auto& kind : {QLatin1String("region"), QLatin1String("window"), QLatin1String("desktop"), QLatin1String("monitor"), QLatin1String("text"), QLatin1String("copyimage"), QLatin1String("pickcolor"), QLatin1String("ruler"), QLatin1String("pin")})
    if (check(source.value(kind))) return true;
  }
  return !reported;

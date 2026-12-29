@@ -110,7 +110,7 @@ public:
  // listed in History, and no sensitive text check runs, because nothing is shared.
  // Answers {operationId, state: "accepted"}; operation.inspect and operation.cancel
  // follow it from memory (the last 32 are kept, nothing on disk).
- void copyRegionImage(const QJsonObject& options,JsonReply,bool pin=false);
+ void copyRegionImage(const QJsonObject& options,JsonReply,const QString& action=Settings::imageCopyActionName());
  void pinCommand(const QString& command,const QJsonObject& params,JsonReply);
  void closePins();
  // The live or terminal record of a Copy image operation; false when the ID is not one.
@@ -722,6 +722,7 @@ private:
  void readPin(const QString& id);
  void updatePinAppearance();
  Error desktopLoginRefusal() const;
+ void copySelection(const QString& id,CopyPayload copy,const QJsonObject& facts);
  void imageCopyAcquired(const QString& id,PayloadResult result);
  void endImageCopy(const QString& id,const QString& state,Error error,const QString& copyStatus,QJsonObject facts={});
  QSet<QString> preparedOwners_,finishedPrepared_;

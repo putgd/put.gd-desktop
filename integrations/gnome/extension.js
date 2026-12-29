@@ -37,7 +37,7 @@ const SOURCES = ['region', 'window', 'desktop', 'clipboard', 'monitor', 'repeat'
 // the scrolling capture selects its own region. Version 28 adds the five remaining
 // command hotkeys: regionencrypted (prepares a region selection), uploadfiles,
 // uploadencrypted, album and albumimages (relayed to open the picker or composer).
-const ACTIONS = [...SOURCES, 'edit', 'record', 'scroll', 'text', 'copyimage', 'scrolledit', 'regionencrypted', 'uploadfiles', 'uploadencrypted', 'album', 'albumimages', 'shorten', 'pin'];
+const ACTIONS = [...SOURCES, 'edit', 'record', 'scroll', 'text', 'copyimage', 'scrolledit', 'regionencrypted', 'uploadfiles', 'uploadencrypted', 'album', 'albumimages', 'shorten', 'pickcolor', 'ruler', 'pin'];
 const DELAYS = [3, 5, 10];
 const XML = `<node><interface name="${IFACE}">
 <method name="Hello"><arg type="s" direction="out"/></method>
@@ -98,6 +98,8 @@ function limitsFrom(json) {
         'bridge_protocol', str('gnome.bridge.invalid_capture_outcome'));
     check(value.regionMode === undefined || value.regionMode === 'screenshot_first',
         'bridge_protocol', str('gnome.bridge.invalid_region_selection_mode'));
+    check(value.tool === undefined || (value.regionMode === 'screenshot_first' &&
+        ['hex', 'rgb', 'hsl', 'ruler'].includes(value.tool)), 'bridge_protocol', str('gnome.bridge.invalid_region_selection_mode'));
     // Capture version 2 (#1363): a delay for a live region, and a repeat's area.
     check(value.delaySeconds === undefined || DELAYS.includes(value.delaySeconds),
         'bridge_protocol', str('gnome.bridge.invalid_delay'));
@@ -534,6 +536,175 @@ const RegionSelection = {
     },
 };
 
+// Screenshot-first tools share RegionSelector's stage, modal grab and cleanup.
+// The immutable pixel buffer is read once, never from the overlaid stage.
+class ScreenTool {
+    constructor(selector, mode, scale, pixbuf, layout) {
+        this.selector = selector;
+        this.mode = mode;
+        this.scale = scale;
+        this.layout = layout;
+        this.buffer = pixbuf;
+        this.bytes = pixbuf?.get_pixels();
+        selector._hint.hide();
+        this.label = selector._size;
+        // Keep the loupe and swatch visible even on a solid patch matching
+        // the sample. CSS padding scales with the theme, actor sizes do not.
+        const factor = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const inset = pixbuf ? Math.ceil(118 / factor) + 10 : 10;
+        this.label.set_style(this.label.get_style() + ` border-radius: 8px; padding: ${inset}px 10px 10px 10px;`);
+        this.label.show();
+        if (pixbuf) {
+            this.grid = new St.DrawingArea({width: 150, height: 108, reactive: false});
+            this.grid.connect('repaint', actor => this.drawGrid(actor));
+            selector.add_child(this.grid);
+        }
+        const [x, y] = global.get_pointer();
+        if (!this.move(x, y)) {
+            const [ox, oy, w, h] = layout[0].logical;
+            this.move(ox + w / 2, oy + h / 2);
+        }
+    }
+    rgb(x, y) {
+        const i = y * this.buffer.rowstride + x * this.buffer.n_channels;
+        return [this.bytes[i], this.bytes[i + 1], this.bytes[i + 2]];
+    }
+    drawGrid(actor) {
+        const ctx = actor.get_context();
+        for (let j = -4; j <= 4; ++j) {
+            for (let i = -4; i <= 4; ++i) {
+                const x = this.px + i, y = this.py + j;
+                if (x < 0 || y < 0 || x >= this.buffer.width || y >= this.buffer.height)
+                    continue;
+                ctx.setSourceRGB(...this.rgb(x, y).map(n => n / 255));
+                ctx.rectangle(48 + i * 12, 48 + j * 12, 12, 12);
+                ctx.fill();
+            }
+        }
+        ctx.setSourceRGB(...this.rgb(this.px, this.py).map(n => n / 255));
+        ctx.rectangle(116, 0, 34, 108);
+        ctx.fill();
+        for (const v of [0, 1]) {
+            ctx.setSourceRGB(v, v, v);
+            ctx.setLineWidth(v ? 1 : 3);
+            ctx.rectangle(48, 48, 12, 12);
+            ctx.rectangle(116.5, 0.5, 33, 107);
+            ctx.stroke();
+        }
+        ctx.$dispose();
+    }
+    color(r, g, b) {
+        if (this.mode === 'hex')
+            return '#' + [r, g, b].map(n => n.toString(16).padStart(2, '0')).join('').toUpperCase();
+        if (this.mode === 'rgb')
+            return `rgb(${r}, ${g}, ${b})`;
+        const hi = Math.max(r, g, b), lo = Math.min(r, g, b), d = hi - lo;
+        const h = !d ? 0 : hi === r ? (g - b) / d : hi === g ? 2 + (b - r) / d : 4 + (r - g) / d;
+        const s = d ? d / (255 - Math.abs(hi + lo - 255)) : 0;
+        return `hsl(${Math.round(360 + 60 * h) % 360}, ${Math.round(100 * s)}%, ${Math.round((hi + lo) * 100 / 510)}%)`;
+    }
+    move(x, y, finish = false) {
+        if (this.held)
+            return false;
+        const output = this.layout.find(({logical: [ox, oy, w, h]}) => x >= ox && x < ox + w && y >= oy && y < oy + h);
+        if (!output)
+            return false;
+        this.last = [x, y];
+        const [ox, oy, w, h] = output.logical;
+        this.held = finish === true;
+        const lines = [];
+        const word = (key, params) => str('core.screen_tools.' + key, params);
+        const s = this.scale;
+        if (this.buffer) {
+            this.px = Math.min(this.buffer.width - 1, Math.floor(x * s));
+            this.py = Math.min(this.buffer.height - 1, Math.floor(y * s));
+            const [r, g, b] = this.rgb(this.px, this.py);
+            this.reading = {rgb: r * 65536 + g * 256 + b, pixels: [this.px - Math.floor(ox * s), this.py - Math.floor(oy * s)]};
+            lines.push(this.color(r, g, b));
+            this.grid.queue_repaint();
+        }
+        x = Math.floor(x);
+        y = Math.floor(y);
+        if (this.start) {
+            const [a, b] = this.start;
+            const same = this.first === output;
+            this.reading = {};
+            if (same || this.first.density === output.density) {
+                const edge = (v, other, base) => (v > other ? Math.ceil : Math.floor)((v - (same ? base : 0)) * s);
+                this.reading.pixels = [edge(a, x, ox), edge(b, y, oy), edge(x, a, ox), edge(y, b, oy)];
+            }
+            this.selector._outline({x: Math.min(a, x), y: Math.min(b, y),
+                width: Math.max(1, Math.abs(a - x)), height: Math.max(1, Math.abs(b - y))});
+        }
+        if (this.reading && (s !== 1 || this.layout.length > 1))
+            this.reading.logical = [...(this.start ?? []), x, y];
+        for (const [key, unit] of [['pixels', word('pixels')], ['logical', word('logical')]]) {
+            const points = this.reading?.[key];
+            if (!points)
+                continue;
+            const [a, b, endx, endy] = points;
+            if (this.buffer) {
+                lines.push(word('position', {x: a, y: b, unit}));
+            } else {
+                const width = Math.abs(a - endx), height = Math.abs(b - endy);
+                lines.push(word('dimensions', {width, height, unit}),
+                    word('diagonal', {length: Math.hypot(width, height).toFixed(2), unit}),
+                    word('endpoints', {x: a, y: b, endx, endy, unit}));
+            }
+        }
+        lines.push(word(this.buffer ? 'pick_hint' : this.held ? 'copy_hint' : 'drag_hint'));
+        this.label.text = lines.join('\n');
+        this.selector.get_accessible().set_description(this.label.text);
+        const width = this.label.get_preferred_width(-1)[1], height = this.label.get_preferred_height(-1)[1];
+        const left = Math.max(ox, x + width + 20 <= ox + w ? x + 20 : x - width - 20);
+        const top = Math.max(oy, y + height + 20 <= oy + h ? y + 20 : y - height - 20);
+        this.label.set_position(left, top);
+        this.grid?.set_position(left + Math.floor((width - 150) / 2), top + 10);
+        this.output = output;
+        return true;
+    }
+    input(event) {
+        const type = event.type();
+        if (type === Clutter.EventType.KEY_PRESS) {
+            const key = event.get_key_symbol();
+            if (key === Clutter.KEY_Escape)
+                this.selector.cancel();
+            else if (this.reading && (key === Clutter.KEY_Return || key === Clutter.KEY_KP_Enter ||
+                ((key === Clutter.KEY_c || key === Clutter.KEY_C) && event.get_state() & Clutter.ModifierType.CONTROL_MASK)))
+                this.selector._settle(this.reading);
+            else if (this.buffer) {
+                const step = new Map([[Clutter.KEY_Left, [-1, 0]], [Clutter.KEY_Right, [1, 0]],
+                    [Clutter.KEY_Up, [0, -1]], [Clutter.KEY_Down, [0, 1]]]).get(key);
+                if (step)
+                    this.move((this.px + step[0] + 0.5) / this.scale, (this.py + step[1] + 0.5) / this.scale);
+            }
+        } else if (type === Clutter.EventType.MOTION) {
+            this.move(...event.get_coords());
+        } else if (type === Clutter.EventType.BUTTON_PRESS) {
+            if (event.get_button() === Clutter.BUTTON_SECONDARY)
+                this.selector.cancel();
+            else if (event.get_button() === Clutter.BUTTON_PRIMARY && !this.buffer) {
+                const wasHeld = this.held;
+                this.held = false;
+                if (!this.move(...event.get_coords())) {
+                    this.held = wasHeld;
+                    return;
+                }
+                this.start = this.last.map(Math.floor);
+                this.first = this.output;
+                this.move(...this.start);
+            }
+        } else if (type === Clutter.EventType.BUTTON_RELEASE && event.get_button() === Clutter.BUTTON_PRIMARY) {
+            if (this.buffer && this.reading)
+                this.selector._settle(this.reading);
+            else if (this.start) {
+                if (!this.move(...event.get_coords(), true))
+                    this.move(...this.last, true);
+            }
+        }
+    }
+}
+
 const RegionSelector = GObject.registerClass(class RegionSelector extends St.Widget {
     // frozen (#629): the stage screenshot taken before selection, drawn as the
     // backdrop; without it the selector is transparent over the live desktop.
@@ -575,6 +746,10 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
         this._placeInstructions();
     }
     _input(event) {
+        if (this._tool) {
+            this._tool.input(event);
+            return Clutter.EVENT_STOP;
+        }
         const type = event.type();
         if (type === Clutter.EventType.KEY_PRESS) {
             const key = event.get_key_symbol();
@@ -1389,7 +1564,7 @@ export default class PutgdExtension extends Extension {
                 return;
             }
             try {
-                await this._prepare(id, ['edit', 'text', 'copyimage', 'regionencrypted', 'pin'].includes(action) ? 'region' : action, sender);
+                await this._prepare(id, ['edit', 'text', 'copyimage', 'regionencrypted', 'pickcolor', 'ruler', 'pin'].includes(action) ? 'region' : action, sender);
             } catch (error) {
                 const request = this._requests.get(id);
                 if (!request)
@@ -1704,8 +1879,22 @@ export default class PutgdExtension extends Extension {
                     } else {
                         this._dismissOwnBanners(request.sender, limits.ownNotificationIds);
                     }
+                    let pixbuf;
+                    if (limits.tool && limits.tool !== 'ruler') {
+                        const width = frozen.texture.get_width(), height = frozen.texture.get_height();
+                        check(width * height <= limits.imagePixels && width * height * 4 <= limits.imageBytes,
+                            'input_excessive', str('gnome.bridge.monitor_capture_exceeds_image_limits'));
+                        const stream = Gio.MemoryOutputStream.new_resizable();
+                        pixbuf = await Shell.Screenshot.composite_to_stream(frozen.texture, 0, 0, width, height,
+                            1, null, 0, 0, 1, stream);
+                        stream.close(null);
+                        this._alive(request);
+                        check(pixbuf, 'capture_failed', str('gnome.bridge.cannot_freeze_desktop'));
+                    }
                     const selector = new RegionSelector(false, request.layout.map(m => ({x: m.logical[0], y: m.logical[1], width: m.logical[2], height: m.logical[3], density: frozen ? frozen.scale : m.density})), request.limits.outcome, frozen?.content ?? null, request.limits.appearance ?? {});
                     this._selector = request.selector = selector;
+                    if (limits.tool)
+                        selector._tool = new ScreenTool(selector, limits.tool, frozen.scale, pixbuf, request.layout);
                     request.stage = 'region-select';
                     selected = await selector.selectAsync();
                     request.selector = null;
@@ -1713,6 +1902,14 @@ export default class PutgdExtension extends Extension {
                     this._alive(request);
                 }
                 check(selected, 'cancelled', str('gnome.bridge.gnome_region_selection_cancelled'));
+                if (limits.tool) {
+                    check(JSON.stringify(await this._layout(request.cancellable)) === JSON.stringify(request.layout),
+                        'display_changed', str('gnome.bridge.display_layout_changed_during_capture'));
+                    this._alive(request);
+                    request.data = new Uint8Array(0);
+                    request.metadata = {version: 1, requestId: request.id, bytes: 0, reading: selected};
+                    return request.metadata;
+                }
                 selection = rectangle(selected);
                 // Area first, then the countdown, then the pixels (#1363). Screenshot
                 // first never counts down here: its delay ran before the freeze.

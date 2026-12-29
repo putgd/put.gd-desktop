@@ -14,7 +14,7 @@
 namespace putgd::traysettle {
 bool readsScreen(const QString& command) {
  // "edit" is Capture region & edit; the Edit image submenu's clipboard and file rows read no screen.
- return QStringList{"region", "region-encrypted", "repeat", "window", "monitor", "desktop", "scroll", "edit", "scrolledit", "record", "text", "copyimage", "pin"}.contains(command);
+ return QStringList{"region", "region-encrypted", "repeat", "window", "monitor", "desktop", "scroll", "edit", "scrolledit", "record", "text", "copyimage", "pickcolor", "ruler", "pin"}.contains(command);
 }
 }
 

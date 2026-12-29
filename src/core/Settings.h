@@ -87,6 +87,7 @@ struct Settings {
     bool scrollCaptureAutoScroll = false;
     QString mainCaptureAction = "region";
     QString regionSelectionMode = "live";
+    QString colorPickerFormat = "hex";
     // preferences.recordingFrameRate (#984): 30 (default) or 60 frames per
     // second for recordings that don't ask for a rate; the recorder may still
     // lower it while a recording runs when the machine can't keep up.
@@ -199,6 +200,7 @@ struct Settings {
     // Copy image from region (#2178): route-free like Copy text. The selected
     // region's PNG goes to the clipboard only: no file, upload or History entry.
     static QString imageCopyActionName();
+    static bool screenTool(const QString& action) { return action == "pickcolor" || action == "ruler"; }
     // Capture scrolling region & edit (#2183): in settings only its hotkey, on the edit route.
     // The tray, the Capture region & edit ▾ menu and that hotkey start a scrolling capture
     // that opens in the editor (`edit` with source `scroll`).
@@ -212,7 +214,7 @@ struct Settings {
     static QString albumImagesActionName();
     static QString shortenActionName();
     static QStringList extraShortcutActionNames();
-    // Settings → Hotkeys groups (Option A, 2026-12-03): Screen capture (11), Copy to clipboard (3),
+    // Settings → Hotkeys groups (Option A, 2026-12-03): Screen capture (11), Copy to clipboard (5),
     // Upload (3), Albums (2). Used by Settings → Hotkeys only; tray and action bar keep actionTable().
     struct HotkeyGroup { QString title; QStringList actions; };
     static const QList<HotkeyGroup>& hotkeyGroups();
@@ -223,7 +225,7 @@ struct Settings {
     // (empty when the bar has no button for it) and its group. The order is the
     // order every surface uses, in four groups (council 2026-12-02): Capture (region,
     // repeat, window, monitor, desktop, scroll), Edit/Record (edit, scrolledit,
-    // record), Copy (text, copyimage, pin, shorten) and Upload/Make (clipboard, upload-files,
+    // record), Copy (text, copyimage, shorten, pickcolor, ruler, pin) and Upload/Make (clipboard, upload-files,
     // album, album-images). The last three start no action and have no hotkey
     // (hotkey false): they are tray rows and bar entries only, never in
     // shortcutOrder(), invocableActionNames() or action.invoke. Each surface

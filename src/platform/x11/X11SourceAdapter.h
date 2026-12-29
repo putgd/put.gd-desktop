@@ -17,6 +17,7 @@ struct RegionSelectionResult {
  QRectF rectangle;
  quint64 generation=0;
  Error error;
+ QJsonObject reading{};
 };
 class X11SourceAdapter final:public QObject,public SourceAdapter {
  Q_OBJECT

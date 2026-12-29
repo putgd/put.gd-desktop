@@ -1,3 +1,4 @@
+#include "core/ScreenReading.h"
 #include "WaylandCaptureAdapter.h"
 #include "platform/wayland/CaptureCompose.h"
 #include "platform/wayland/CaptureSequence.h"
@@ -75,7 +76,7 @@ SourceAdapter::PreparedAcquisition WaylandCaptureAdapter::prepareAcquisition(con
    guard->captureArea(frozen,revision,selection,limits,std::move(cb));
   };
  }
- return [guard,action,frozen,revision,text,outcome=captureOutcome_,screenshot=action=="region"&&regionScreenshotFirst_,delay=action=="region"&&!regionScreenshotFirst_?captureDelay_:0](const ResourceLimits& limits,std::function<void(PayloadResult)> cb){if(!guard){cb({{},{"source_unavailable",putgd::strings::platform::failure::adapter_closed(),{}}});return;}guard->capture(action,frozen,revision,limits,std::move(cb),outcome,screenshot,delay,!text);};
+ return [guard,action,frozen,revision,text,tool=screenToolMode(requested),outcome=captureOutcome_,screenshot=action=="region"&&regionScreenshotFirst_,delay=action=="region"&&!regionScreenshotFirst_?captureDelay_:0](const ResourceLimits& limits,std::function<void(PayloadResult)> cb){if(!guard){cb({{},{"source_unavailable",putgd::strings::platform::failure::adapter_closed(),{}}});return;}guard->capture(action,frozen,revision,limits,std::move(cb),outcome,screenshot,delay,!text,tool);};
 }
 void WaylandCaptureAdapter::captureArea(QList<CaptureFrame> frozen,quint64 revision,QRectF selection,ResourceLimits limits,std::function<void(PayloadResult)> cb){
  if(region_.cleanupRequired()){cb({{},{"capture_cleanup_pending",cleanupMessage(),{}}});return;}
@@ -141,7 +142,7 @@ SourceAdapter::PreparedAcquisition WaylandCaptureAdapter::prepareAcquisition(con
  return prepareAcquisition(requested);
 }
 void WaylandCaptureAdapter::acquire(const QString& action,const ResourceLimits& limits,std::function<void(PayloadResult)> cb){prepareAcquisition(action)(limits,std::move(cb));}
-void WaylandCaptureAdapter::capture(QString action,QList<CaptureFrame> frozen,quint64 revision,ResourceLimits limits,std::function<void(PayloadResult)> cb,const QString& outcome,bool screenshotFirst,int delay,bool remember){
+void WaylandCaptureAdapter::capture(QString action,QList<CaptureFrame> frozen,quint64 revision,ResourceLimits limits,std::function<void(PayloadResult)> cb,const QString& outcome,bool screenshotFirst,int delay,bool remember,QString tool){
  if(action!="region"&&action!="desktop"){cb({{},{"source_unsupported",putgd::strings::platform::failure::unknown_capture(),{}}});return;}
  // Cancelled on the catcher while this operation was still being accepted.
  if(action=="region"&&takeEarlyCancel()){cb({{},{"cancelled",putgd::strings::platform::failure::selection_cancelled(),{}}});return;}
@@ -151,7 +152,7 @@ void WaylandCaptureAdapter::capture(QString action,QList<CaptureFrame> frozen,qu
 #endif
  if(region_.busy()){cb({{},{"busy_selecting",putgd::strings::platform::failure::selection_active(),{}}});return;}
  if(frozen.isEmpty()||!unchanged(frozen,revision)){cb({{},{"display_changed",putgd::strings::platform::failure::layout_changed_before_capture(),{}}});return;}
- if(action=="region"&&screenshotFirst){selectFrozen(std::move(frozen),revision,limits,std::move(cb),outcome,remember);return;}
+ if(action=="region"&&screenshotFirst){selectFrozen(std::move(frozen),revision,limits,std::move(cb),outcome,remember,tool);return;}
  if(action=="region"){
   const auto generation=generation_;QPointer<WaylandCaptureAdapter> guard(this);
   catchEarlyPress(frozen);
@@ -173,20 +174,23 @@ void WaylandCaptureAdapter::captureScreens(QList<CaptureFrame> frozen,quint64 re
   guard->compose(std::move(frames),std::move(layout),revision,selection,limits,std::move(cb));
  });
 }
-void WaylandCaptureAdapter::selectFrozen(QList<CaptureFrame> frozen,quint64 revision,ResourceLimits limits,std::function<void(PayloadResult)> cb,const QString& outcome,bool remember){
+void WaylandCaptureAdapter::selectFrozen(QList<CaptureFrame> frozen,quint64 revision,ResourceLimits limits,std::function<void(PayloadResult)> cb,const QString& outcome,bool remember,QString tool){
  QPointer<WaylandCaptureAdapter> guard(this);const auto generation=generation_;auto layout=frozen;
  // Read every output before any selector surface maps; open menus stay in frame.
- captureFrames(std::move(frozen),layout,revision,limits,[guard,layout,revision,limits,generation,outcome,remember,cb=std::move(cb)](QList<CaptureFrame> frames,Error error)mutable{
+ captureFrames(std::move(frozen),layout,revision,limits,[guard,layout,revision,limits,generation,outcome,remember,tool,cb=std::move(cb)](QList<CaptureFrame> frames,Error error)mutable{
   if(error){if(!error.details.contains("stage"))error.details["stage"]="freeze";cb({{},error});return;}
   if(!guard||guard->generation_!=generation){cb({{},{"cancelled",putgd::strings::platform::failure::desktop_cancelled(),{}}});return;}
+  auto reading=std::make_shared<QJsonObject>();
   auto pixels=std::make_shared<QList<CaptureFrame>>(std::move(frames));auto reply=std::make_shared<std::function<void(PayloadResult)>>(std::move(cb));
-  guard->catchEarlyPress(layout);
-  guard->region_.start(layout,[guard,layout,revision,limits,generation,pixels,reply,remember](QRectF selection,Error error){
+  if(tool.isEmpty())guard->catchEarlyPress(layout);
+  else guard->region_.setDeferKeyboard(false);
+  guard->region_.start(layout,[guard,layout,revision,limits,generation,pixels,reply,remember,reading,tool](QRectF selection,Error error){
    if(!guard||guard->generation_!=generation){(*reply)({{},{"cancelled",putgd::strings::platform::failure::desktop_cancelled(),{}}});return;}
    if(error){(*reply)({{},std::move(error)});return;}
    if(!guard->unchanged(layout,revision)){(*reply)({{},{"display_changed",putgd::strings::platform::failure::selection_layout_changed(),{}}});return;}
+   if(!tool.isEmpty()){(*reply)(screen::payload(*reading));return;}
    guard->compose(std::move(*pixels),layout,revision,selection,limits,guard->remembering(selection,layout,std::move(*reply),remember));
-  },outcome,*pixels,guard->captureAppearance_);
+  },outcome,*pixels,guard->captureAppearance_,tool,reading);
   if(guard)guard->selectorStarted();
  });
 }
