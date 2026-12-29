@@ -7,7 +7,7 @@ catalog, which names the shared files by name, size and SHA-256.
 
 A set's file names start with the key of what it covers and end with the digest of its manifest, so
 different bytes never share a name and a published file is never replaced. The manifest is uploaded
-after its archive: a set without a manifest does not exist yet.
+after its archive. A partial pair is never used to publish a new nightly.
 """
 import hashlib
 import json
@@ -85,6 +85,7 @@ def load_manifest(path, shared, contents):
         raise ValueError('Shared source manifest differs from its reference')
     if manifest['contents'] != contents:
         raise ValueError('Shared sources cover other components than this image')
+    check_files(manifest)
     return manifest
 
 
@@ -107,14 +108,40 @@ def verify_archive(path, shared, manifest):
         raise ValueError('Shared source archive files differ from its manifest')
 
 
+def ubuntu_directory(key):
+    return 'ubuntu/' + key.split('@', 1)[0] + '-' + hashlib.sha256(key.encode()).hexdigest()[:12]
+
+
+def check_files(manifest):
+    """Check the published inventory before skipping the source downloads."""
+    files = set()
+    for item in manifest['files']:
+        name = item['file']
+        if (not isinstance(name, str) or not name or Path(name).is_absolute() or '..' in Path(name).parts
+                or name in files or type(item['bytes']) is not int or item['bytes'] < 0
+                or not re.fullmatch('[0-9a-f]{64}', item['sha256'])):
+            raise ValueError('Invalid shared source file')
+        files.add(name)
+    contents = manifest['contents']
+    required = {'THIRD-PARTY-SOURCES.json', 'THIRD-PARTY-README.txt', 'runtime/source-lock.json'}
+    required.update('runtime/' + archive['file'] for archive in contents['runtime']['archives'])
+    directories = {'upstream/' + name for name in contents['upstream']}
+    directories.update(ubuntu_directory(key) for key in contents['ubuntu'])
+    directories.update('runtime/' + recipe['id'] for recipe in contents['runtime']['recipes'])
+    if not required.issubset(files) or not directories.issubset({str(Path(name).parent) for name in files}):
+        raise ValueError('Incomplete shared source inventory')
+
+
 def lookup(api, contents):
-    """Return (release exists, (manifest bytes, manifest) or None) for the set covering these contents."""
+    """Return the published pair's manifest, or None if a fresh set can be added."""
     metadata = api.json('releases/tags/' + quote(TAG, safe=''))
     if metadata.get('draft') is not False or metadata.get('prerelease') is not True:
         raise ValueError('The shared source release must be a public prerelease')
     assets = {asset['name']: asset for asset in metadata['assets']}
-    for name in sorted(assets):
-        if not name.startswith(PREFIX + key(contents)[:16] + '-') or not name.endswith('.json'):
+    prefix = PREFIX + key(contents)[:16] + '-'
+    matching = [name for name in assets if name.startswith(prefix)]
+    for name in sorted(matching):
+        if not name.endswith('.json'):
             continue
         if assets[name].get('state') != 'uploaded':
             continue
@@ -122,14 +149,21 @@ def lookup(api, contents):
         manifest = json.loads(data)
         shared = reference(api.repository, data, manifest)
         validate(shared)
-        archive = assets.get(shared['archive'], {})
-        expected = shared['assets'][shared['archive']]
         if (shared['manifest'] != name or manifest['contents'] != contents
-                or manifest.get('format') != FORMAT or not isinstance(manifest.get('files'), list)
-                or archive.get('state') != 'uploaded'
-                or archive.get('size') != expected['bytes'] or archive.get('digest') != 'sha256:' + expected['sha256']):
+                or manifest.get('format') != FORMAT or manifest.get('schemaVersion') != 1
+                or not isinstance(manifest.get('files'), list) or not manifest['files']):
             raise ValueError('Published shared source set is damaged: ' + name)
+        check_files(manifest)
+        for filename, expected in shared['assets'].items():
+            asset = assets.get(filename, {})
+            if (asset.get('state') != 'uploaded' or asset.get('size') != expected['bytes']
+                    or asset.get('digest') != 'sha256:' + expected['sha256']):
+                raise ValueError('Published shared source file is damaged: ' + filename)
         return data, manifest
+    if matching:
+        raise ValueError('Shared source upload is incomplete')
+    if metadata.get('immutable') or len(assets) + 2 > 1000:
+        raise ValueError('Shared source release cannot accept a new pair')
     return None
 
 

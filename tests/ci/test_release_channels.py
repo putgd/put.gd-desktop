@@ -455,6 +455,7 @@ exit "$STATUS"
                       publish)
         self.assertIn('publish.py --tag "$TAG" --directory build/publish --nightly', publish)
         self.assertIn('collect.py --tag "$TAG" --inputs build/downloaded --output build/publish --installers-only', publish)
+        self.assertIn('--installers-only --recover-shared', publish)
         self.assertEqual(publish.count('run-id: ${{ env.REUSED_RUN }}'), 1)
         # Exactly the artifacts `plan` checked, never the newest of a name.
         self.assertIn('artifact-ids: ${{ needs.plan.outputs.sources_artifact_id }},${{ needs.plan.outputs.package_artifact_ids }}\n', publish)

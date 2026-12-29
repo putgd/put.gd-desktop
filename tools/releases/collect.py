@@ -6,14 +6,17 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 from audit_native import PROGRAMS, sha256
+from github_api import GitHub
 from verify_tag import verify
 import proton_sources
 import appimage_complete_sources
 import appimage_update
 import debug_symbols
 import repository_names
+import shared_sources
 import support_assets
 from release_bundle import create_gnome_zip, create_release_bundle
 
@@ -103,7 +106,28 @@ def verified_zsync(directory, receipt, image, name, release, repository):
     return path
 
 
-def collect(root, inputs, output, tag, repository=appimage_update.REPOSITORY, *, installers_only=False):
+def can_share(api, receipt, directory):
+    """Has the exact set survived since push CI, or can we seed it from verified local bytes?"""
+    shared = receipt['shared']
+    contents = appimage_complete_sources.third_party(receipt['components'], receipt['runtime'])
+    usable, published = shared_sources.available(api, contents)
+    if published:
+        return shared_sources.reference(api.repository, *published) == shared
+    return usable and (directory / shared['archive']).is_file()
+
+
+def recover_sources(image, output, timestamp):
+    """Collect just the full source archive from the verified image's pins, never rebuild installers."""
+    print('::warning::Shared sources unavailable since push CI. Collecting full AppImage sources.', flush=True)
+    output.mkdir()
+    env = {k: v for k, v in os.environ.items() if k not in ('GH_TOKEN', 'GITHUB_TOKEN')}
+    subprocess.run(['bash', 'tools/ci/appimage-source-indexes.sh'], env=env, check=True)
+    subprocess.run([sys.executable, 'tools/releases/appimage_complete_sources.py', '--receipt', image,
+                    '--output-dir', output, '--timestamp', str(timestamp)], env=env, check=True)
+
+
+def collect(root, inputs, output, tag, repository=appimage_update.REPOSITORY, *, installers_only=False,
+            recover_shared=False):
     release = verify(root, tag)
     timestamp = int(subprocess.check_output(['git', '-C', str(root), 'show', '-s', '--format=%ct',
                                              release['gitCommit']], text=True).strip())
@@ -150,6 +174,16 @@ def collect(root, inputs, output, tag, repository=appimage_update.REPOSITORY, *,
                                or not repository_names.same(shared.get('repository'), repository)):
         raise ValueError('This release must carry its complete AppImage sources itself')
     media_source = appimage_complete_sources.verify(directory, media_receipt, receipt, shared_directory)
+    if shared is not None and recover_shared and not can_share(GitHub(repository), media_receipt, shared_directory):
+        # Keep the original CI inputs intact. Check the new archive against the same image before
+        # generating the source delivery and all the release checksums from the replacement.
+        full = output.parent / 'appimage-full-sources'
+        recover_sources(directory / 'appimage-build.json', full, timestamp)
+        media_receipt = json.loads((full / appimage_complete_sources.RECEIPT_NAME).read_text())
+        if 'shared' in media_receipt:
+            raise ValueError('Source recovery requires a full archive')
+        media_source = appimage_complete_sources.verify(full, media_receipt, receipt)
+        shared = None
     selected.append((media_source, appimage_complete_sources.archive_name(release['version'])))
     receipts['appimageCompleteSource'] = media_receipt
     source, source_receipt, source_build = verified_source(inputs / 'release-native-ubuntu24.04', release,
@@ -238,11 +272,13 @@ def main():
     parser.add_argument('--root', type=Path, default=Path.cwd())
     parser.add_argument('--installers-only', action='store_true',
                         help='Publish installers/support metadata; link sources and retain debug files in CI')
+    parser.add_argument('--recover-shared', action='store_true',
+                        help='On a hosted nightly runner, recheck shared files and collect full sources if lost')
     parser.add_argument('--repository', default=os.environ.get('GITHUB_REPOSITORY') or appimage_update.REPOSITORY,
                         help='GitHub OWNER/NAME whose release serves the assets')
     args = parser.parse_args()
     print(json.dumps(collect(args.root, args.inputs, args.output, args.tag, args.repository,
-                             installers_only=args.installers_only)))
+                             installers_only=args.installers_only, recover_shared=args.recover_shared)))
 
 
 if __name__ == '__main__':

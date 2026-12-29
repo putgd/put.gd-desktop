@@ -505,6 +505,16 @@ class NightlyPublicationTest(unittest.TestCase):
         self.assertIn(f'[{shared["archive"]}](https://github.com/fixture/putgd/releases/download/'
                       f'{shared["tag"]}/{shared["archive"]})', (self.directory / 'release-notes.md').read_text())
 
+    def test_shared_sources_lost_during_installer_upload_leave_the_draft_private(self):
+        manifest = {'contents': {}, 'archive': {'sha256': 'c' * 64, 'bytes': 1}}
+        self.installer_fixture(publish.shared_sources.reference('fixture/putgd', b'synthetic manifest', manifest))
+        with patch.object(publish.support_assets, 'publish'), patch.object(publish.support_assets, 'verify_proton'), \
+                patch.object(publish.support_assets, 'verify_public', side_effect=ValueError('shared file gone')), \
+                self.assertRaisesRegex(ValueError, 'shared file gone'):
+            self.invoke()
+        self.assertTrue(self.metadata['draft'])
+        self.assertFalse(any(command[:3] == ['gh', 'release', 'edit'] for command in self.commands))
+
     def reused_record(self, **producer):
         record = {'gitCommit': self.commit, 'reused': True, 'packages': True, 'reason': 'fixture',
                   'producer': {'runId': 900, 'runAttempt': 2, 'gitCommit': self.commit,

@@ -323,6 +323,12 @@ def publish_nightly(args, release, listed):
             return
         stage_draft(args.tag, args.directory, listed, release, notes)
         verified = verify_remote_draft(args.tag, args.directory, listed, release['gitCommit'], nightly=True)
+        # Uploading installers can take minutes. If the shared set disappeared in the meantime,
+        # leave the installer draft private rather than publishing a broken link.
+        if layout in support_assets.LAYOUTS:
+            delivery = json.loads((args.directory / 'source-delivery.json').read_text())
+            if 'shared' in delivery:
+                support_assets.verify_public(api, delivery, release)
         final = matching_releases(args.tag)
         if (len(final) != 1 or final[0].get('id') != verified['releaseId']
                 or final[0].get('draft') is not True or final[0].get('prerelease') is not True

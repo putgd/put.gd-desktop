@@ -394,7 +394,7 @@ def component_directory(item):
     """Where a bundled component's source sits in the archive that holds it."""
     if item['id'].startswith('ubuntu:'):
         source = item['source']
-        return 'ubuntu/' + source['sourcePackage'] + '-' + distro_cache_entry(distro_source_key(source))[:12]
+        return shared_sources.ubuntu_directory(distro_source_key(source))
     return 'upstream/' + item['id']
 
 

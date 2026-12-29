@@ -312,6 +312,41 @@ class ReleaseCollection(unittest.TestCase):
                 files = {p.name for p in self.output.iterdir() if p.is_file()}
                 self.assertEqual(files, support_assets.inventory(self.release['version']))
 
+    def test_a_set_lost_since_push_ci_is_replaced_by_full_verified_sources(self):
+        from complete_source_fixture import build_source
+
+        def recover(image, directory, timestamp):
+            build_source(directory, json.loads(image.read_text()), self.root / 'build/cache')
+
+        for failure in ('deleted release', 'missing pair', 'missing archive'):
+            with self.subTest(failure=failure), patch.object(collect, 'GitHub') as github, \
+                    patch.object(collect, 'recover_sources', side_effect=recover) as rebuild:
+                shared = self.shared_nightly(published=True)
+                remote = github.return_value
+                remote.repository = appimage_update.REPOSITORY
+                if failure == 'deleted release':
+                    remote.json.side_effect = subprocess.CalledProcessError(1, 'gh', stderr='HTTP 404')
+                else:
+                    assets = []
+                    if failure == 'missing archive':
+                        name = shared['manifest']
+                        assets.append({'name': name, 'id': 2, 'state': 'uploaded', 'size': shared['assets'][name]['bytes'],
+                                       'digest': 'sha256:' + shared['assets'][name]['sha256']})
+                        remote.asset_bytes.return_value = (self.inputs / 'appimage-sources' / name).read_bytes()
+                    remote.json.return_value = {'draft': False, 'prerelease': True, 'assets': assets}
+                collect.collect(self.root, self.inputs, self.output, TAG, installers_only=True, recover_shared=True)
+                rebuild.assert_called_once()
+                bundle = json.loads((self.output / 'release-builds.json').read_text())
+                delivery = json.loads((self.output / 'source-delivery.json').read_text())
+                self.assertEqual(delivery, bundle['sources'])
+                self.assertEqual(delivery['schemaVersion'], 1)
+                self.assertNotIn('shared', delivery)
+                self.assertFalse((self.output / 'shared-sources').exists())
+                receipts = bundle['receipts']
+                path = collect.appimage_complete_sources.verify(self.output / 'sources',
+                    receipts['appimageCompleteSource'], receipts['appimage'], whole=True)
+                self.assertEqual(collect.sha256(path), delivery['assets'][path.name]['sha256'])
+
     def test_a_shared_set_that_does_not_fit_the_image_is_not_collected(self):
         shared = self.shared_nightly(published=False)
         archive = self.inputs / 'appimage-sources' / shared['archive']

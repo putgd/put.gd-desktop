@@ -189,7 +189,7 @@ jobs:
           # Put the two source files beside their image without overwriting anything.
           ln -t build/downloaded/release-appimage build/downloaded/appimage-sources/appimage-complete-source.json \
             "build/downloaded/appimage-sources/putgd-${TAG#v}-appimage-complete-source.tar.gz"
-          python3 tools/releases/collect.py --tag "$TAG" --inputs build/downloaded --output build/publish --installers-only
+          python3 tools/releases/collect.py --tag "$TAG" --inputs build/downloaded --output build/publish --installers-only --recover-shared
       - name: Publish verified nightly prerelease
         run: python3 tools/releases/publish.py --tag "$TAG" --directory build/publish --nightly ${REUSED_RUN:+--built-by build/provenance/reused-ci.json}
       - name: Summarize

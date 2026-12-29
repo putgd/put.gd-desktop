@@ -127,6 +127,7 @@ class SharedSources(unittest.TestCase):
                 names = shared_sources.names(data, manifest['contents'])
                 api.files[1] = self.root / names[0]
                 api.files[1].write_bytes(data)
+                api.metadata['assets'][0].update(size=len(data), digest='sha256:' + complete.sha256(api.files[1]))
                 for asset, name in zip(api.metadata['assets'], names):
                     asset['name'] = name
             return change
@@ -135,12 +136,16 @@ class SharedSources(unittest.TestCase):
                 ('no release yet', absent, 'none'),
                 ('draft', lambda api: api.metadata.update(draft=True), 'none'),
                 ('empty release', lambda api: api.metadata.update(assets=[]), 'new'),
+                ('cannot seed', lambda api: api.metadata.update(assets=[], immutable=True), 'none'),
+                ('manifest gone', lambda api: api.metadata['assets'].pop(0), 'none'),
                 ('archive gone', lambda api: api.metadata['assets'].pop(), 'none'),
                 ('another manifest for the same sources', republished(note='x'), 'published'),
                 ('manifest in another format', republished(format='other'), 'none'),
                 ('manifest without a file list', republished(files=None), 'none'),
+                ('incomplete inventory', republished(files=[{'file': 'foo', 'bytes': 1, 'sha256': 'a' * 64}]), 'none'),
+                ('manifest replaced', lambda api: api.metadata['assets'][0].update(digest='sha256:' + '0' * 64), 'none'),
                 ('archive replaced', lambda api: api.metadata['assets'][1].update(digest='sha256:' + '0' * 64), 'none'),
-                ('manifest upload unfinished', lambda api: api.metadata['assets'][0].update(state='starter'), 'new')):
+                ('manifest upload unfinished', lambda api: api.metadata['assets'][0].update(state='starter'), 'none')):
             with self.subTest(name):
                 self.assertEqual(state(change), expected)
 
