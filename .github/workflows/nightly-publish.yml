@@ -114,7 +114,7 @@ jobs:
       issues: write
       # ci.yml's images job builds a missing CI image (ci-images.yml).
       packages: write
-      # ci.yml's CI job reads its jobs' annotations for the cache report.
+      # ci.yml's cache report reads its jobs' annotations.
       checks: read
     uses: ./.github/workflows/ci.yml
     with:
