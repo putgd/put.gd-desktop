@@ -45,8 +45,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ inputs.package_only && inputs.package_only != 'off' && format('ci-packages-{0}', github.run_id) || format('ci-{0}', inputs.release_tag || github.event.pull_request.number || github.ref) }}
-  cancel-in-progress: ${{ !inputs.release_tag }}
+  # A new commit cancels a pull request's run. A push to nightly never cancels the one before it:
+  # that one finishes and saves its caches, and only the newest push waits. A manual run never takes
+  # the waiting push's place.
+  group: ${{ inputs.package_only && inputs.package_only != 'off' && format('ci-packages-{0}', github.run_id) || format('ci-{0}-{1}', github.event_name, inputs.release_tag || github.event.pull_request.number || github.ref) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/nightly' && !inputs.release_tag }}
 jobs:
   changes:
     if: ${{ !inputs.package_only || inputs.package_only == 'off' }}
@@ -60,9 +63,13 @@ jobs:
       packages: ${{ steps.select.outputs.packages }}
       sanitizers: ${{ steps.select.outputs.sanitizers }}
       pipewire: ${{ steps.select.outputs.pipewire }}
-      defer_sources: ${{ steps.select.outputs.defer_sources }}
+      defer: ${{ steps.select.outputs.defer }}
     steps:
+      # git waits forever on a silent connection. Give up after 30 seconds, and the action tries again.
+      # Only here: other git downloads in this file may have no second try.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           fetch-depth: 2
           ref: ${{ inputs.release_tag || github.sha }}
@@ -100,6 +107,8 @@ jobs:
     # GitHub waited five minutes for this job, and the push that cancelled it waited too.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: false
           # Full history and every branch and tag: the secret scan below reads
@@ -233,6 +242,8 @@ jobs:
         distribution: ['24.04', '26.04']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -393,15 +404,19 @@ jobs:
 
   sanitizers:
     # Its steps are .github/actions/sanitizers, which nightly.yml also runs on every test.
-    name: sanitizers (clang ASan/UBSan)
+    name: sanitizers (clang ASan/UBSan, ${{ matrix.part }})
     needs: [changes, images]
     if: needs.changes.outputs.sanitizers == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(inputs.full_sanitizers && '["all"]' || '["core","scroll-1","scroll-2","scroll-3","scroll-4","scroll-5"]') }}
     permissions:
       contents: read
       packages: read  # the CI image
       issues: write  # the flaky-test tracker (tools/ci/flake_ledger.py)
     runs-on: ubuntu-24.04
-    # Normally 5-10 minutes, more when the instrumented QtCore is rebuilt (#467).
+    # Leave time for a cold build, including instrumented QtCore (#467).
     timeout-minutes: 90
     container:
       image: ${{ fromJSON(needs.images.outputs.images).sanitizers }}
@@ -413,6 +428,8 @@ jobs:
       LC_ALL: C.UTF-8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           fetch-depth: 0
           ref: ${{ inputs.release_tag || github.sha }}
@@ -422,8 +439,9 @@ jobs:
           # The core contracts; a manual run with full_sanitizers runs every test
           # and files its failures, as nightly.yml's daily run does (#2065).
           scope: ${{ inputs.full_sanitizers && 'all' || 'contracts' }}
+          part: ${{ matrix.part }}
           track-failures: ${{ inputs.full_sanitizers && 'true' || 'false' }}
-          job: sanitizers (clang ASan/UBSan)
+          job: sanitizers (clang ASan/UBSan, ${{ matrix.part }})
           head-sha: ${{ github.event.pull_request.head.sha || github.sha }}
           token: ${{ github.token }}
 
@@ -440,6 +458,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           ref: ${{ github.sha }}
       - name: Delete superseded caches
@@ -463,6 +483,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           ref: ${{ github.sha }}
       - name: Delete superseded caches
@@ -489,6 +511,8 @@ jobs:
       images: ${{ steps.plan.outputs.images }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: false
       - name: Find the existing build images for the requested packages
@@ -537,7 +561,7 @@ jobs:
     with:
       release_tag: ${{ inputs.release_tag || '' }}
       images: ${{ needs.images.outputs.images }}
-      defer_sources: ${{ needs.changes.outputs.defer_sources == 'true' }}
+      defer: ${{ needs.changes.outputs.defer }}
       planned_nightly: ${{ !inputs.release_tag && github.event_name == 'workflow_dispatch' && inputs.planned_nightly == true }}
     secrets:
       PUTGD_GDRIVE_OAUTH_CLIENT_ID: ${{ secrets.PUTGD_GDRIVE_OAUTH_CLIENT_ID }}
@@ -575,6 +599,8 @@ jobs:
       packages: read  # the CI image
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           ref: ${{ inputs.release_tag || github.sha }}
       - name: The latest nightly's AppImage
@@ -635,9 +661,10 @@ jobs:
           PY
       # The cache report only informs: neither of its steps can fail the required check.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         if: always()
         continue-on-error: true
-        timeout-minutes: 5
         with:
           ref: ${{ inputs.release_tag || github.sha }}
           persist-credentials: false
@@ -653,7 +680,8 @@ jobs:
         run: python3 tools/ci/cache_report.py --repo "$GITHUB_REPOSITORY" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
 
   nix:
-    # Separate from the required summary. Release jobs build their own exact tag.
+    # Separate from the required summary. Release jobs build their own exact tag. A pull request into
+    # nightly compiles the package only when it changes something the flake reads (tools/ci/changes.py).
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.build == 'true'
     runs-on: ubuntu-24.04
@@ -662,6 +690,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: false
       - uses: ./.github/actions/nix-build

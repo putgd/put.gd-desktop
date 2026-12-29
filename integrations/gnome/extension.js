@@ -37,10 +37,11 @@ const SOURCES = ['region', 'window', 'desktop', 'clipboard', 'monitor', 'repeat'
 // the scrolling capture selects its own region. Version 28 adds the five remaining
 // command hotkeys: regionencrypted (prepares a region selection), uploadfiles,
 // uploadencrypted, album and albumimages (relayed to open the picker or composer).
-const ACTIONS = [...SOURCES, 'edit', 'record', 'scroll', 'text', 'copyimage', 'scrolledit', 'regionencrypted', 'uploadfiles', 'uploadencrypted', 'album', 'albumimages', 'shorten', 'pickcolor', 'ruler'];
+const ACTIONS = [...SOURCES, 'edit', 'record', 'scroll', 'text', 'copyimage', 'scrolledit', 'regionencrypted', 'uploadfiles', 'uploadencrypted', 'album', 'albumimages', 'shorten', 'pickcolor', 'ruler', 'pin'];
 const DELAYS = [3, 5, 10];
 const XML = `<node><interface name="${IFACE}">
 <method name="Hello"><arg type="s" direction="out"/></method>
+<method name="PlacePin"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
 <method name="SetUiProcess"><arg type="u" direction="in"/><arg type="s" direction="out"/></method>
 <method name="InvalidateCopy"><arg type="s" direction="out"/></method>
 <method name="Revision"><arg type="s" direction="out"/></method>
@@ -1394,7 +1395,7 @@ export default class PutgdExtension extends Extension {
     HelloAsync(_args, invocation) {
         this._run(invocation, () => ({version: 1, shellMajor: Number(Config.PACKAGE_VERSION.split('.')[0]),
             extensionVersion: this.metadata.version, clipboardRevision: this._revision, uiProcessVersion: 1,
-            recordingVersion: 3, previewVersion: 1, captureVersion: 2, pointerWatchVersion: 1, bannerDismissVersion: 1}));
+            recordingVersion: 3, previewVersion: 1, captureVersion: 2, pointerWatchVersion: 1, bannerDismissVersion: 1, pinVersion: 1}));
     }
 
     InvalidateCopyAsync(_args, invocation) {
@@ -1403,6 +1404,65 @@ export default class PutgdExtension extends Extension {
 
     RevisionAsync(_args, invocation) {
         this._run(invocation, () => ({clipboardRevision: this._revision}));
+    }
+
+    // A pin lives in a separate putgd-ui child. Match its exact PID, parent
+    // and title, and stop using the Meta.Window as soon as it unmanages.
+    PlacePinAsync([json], invocation) {
+        this._run(invocation, async sender => {
+            const {pid, marker, x, y, drag, opening} = JSON.parse(json);
+            const missing = {placed: false};
+            if (!Number.isInteger(pid) || pid <= 0 || !marker || !Number.isInteger(x) || !Number.isInteger(y))
+                return missing;
+            const pause = ms => new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+                resolve();
+                return GLib.SOURCE_REMOVE;
+            }));
+            const active = () => this._enabled && !Main.sessionMode.isLocked;
+            let window = this._recordingBar(sender, pid, marker);
+            for (let n = 0; opening && !window && active() && n < 40; n++) {
+                await pause(50);
+                if (active())
+                    window = this._recordingBar(sender, pid, marker);
+            }
+            if (!window || !active())
+                return missing;
+            const pin = new BarWindow(window);
+            try {
+                for (let n = 0; pin.live && active() && window.is_hidden() && n < 20; n++)
+                    await pause(50);
+                if (!pin.live || !active() || window.is_hidden())
+                    return missing;
+                if (!window.is_above())
+                    window.make_above();
+                if (opening && global.display.focus_window === window) {
+                    const previous = global.display.get_tab_list(Meta.TabList.NORMAL_ALL, null)
+                        .find(other => other !== window && !other.minimized);
+                    previous?.focus(global.get_current_time());
+                }
+                if (drag) {
+                    // Surface-local motion is relative to the moving window.
+                    // Shell has the pointer in desktop coordinates instead.
+                    for (let n = 0; pin.live && active() && n < 1800; n++) {
+                        const [px, py, mods] = global.get_pointer();
+                        window.move_frame(true, px - x, py - y);
+                        if (!(mods & Clutter.ModifierType.BUTTON1_MASK))
+                            break;
+                        await pause(16);
+                    }
+                } else {
+                    window.move_frame(true, x, y);
+                    if (opening)
+                        await pause(100);
+                }
+                if (!pin.live || !active() || !window.is_above())
+                    return missing;
+                const rect = window.get_frame_rect();
+                return {placed: true, x: rect.x, y: rect.y};
+            } finally {
+                pin.release();
+            }
+        });
     }
 
     SetUiProcessAsync([pid], invocation) {
@@ -1504,7 +1564,7 @@ export default class PutgdExtension extends Extension {
                 return;
             }
             try {
-                await this._prepare(id, ['edit', 'text', 'copyimage', 'regionencrypted', 'pickcolor', 'ruler'].includes(action) ? 'region' : action, sender);
+                await this._prepare(id, ['edit', 'text', 'copyimage', 'regionencrypted', 'pickcolor', 'ruler', 'pin'].includes(action) ? 'region' : action, sender);
             } catch (error) {
                 const request = this._requests.get(id);
                 if (!request)

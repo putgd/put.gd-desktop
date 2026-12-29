@@ -577,6 +577,7 @@ Every editor capability is available through session methods, the production
 | `editor.apply` | `edit_image` | `id`, `commands` (1–100); atomic: all or nothing |
 | `editor.preview` | `preview_editor` | `id`, optional `maxEdge` 64–1600; sanitized PNG (base64 / MCP image) |
 | `editor.saveCopy` | `save_editor_copy` | `id`, absolute `.png` `path`, optional `overwrite` |
+| `editor.pin` | `manage_pins` | Supply only the editor `id`. For MCP also set `action` to `editor`. The snapshot opens in a separate window, leaving the edit and clipboard unchanged. Returns `pinned`, `pinId`, `bytes`, `sha256`, `width` and `height`. |
 | `editor.copy` | `copy_editor_image` | `id`; Copy image: the sanitized PNG on the clipboard; returns `copied`, `bytes`, `sha256`, `width`, `height` |
 | `editor.destination` | `choose_editor_destination` | `id`, `profileId` (MCP `profile_id`; `""` for the capture's own); the **Upload to** switcher. Answers `upload`: `checked`, `profileId`, `destination`, `chosen`, `bytes`, `warning`, `action`, `switcherShown` and `choices` `[{profileId, label, active, eligible, reason?, maximumBytes?}]`, which `editor.inspect` also reports. A refusal is `destination_unavailable` with the reason |
 | `editor.submit` | `submit_editor` | `id`; same as Upload |

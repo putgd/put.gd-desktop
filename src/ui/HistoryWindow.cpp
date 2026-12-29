@@ -1460,6 +1460,13 @@ bar->addWidget(selectionNote_,1);
  // #2180: the file chosen here, also one file of a batch, as Markdown.
  {auto* markdown=fileMenu->addAction(strings::history::window::copy_as_markdown());markdown->setObjectName("historyInspectorCopyMarkdown");connect(markdown,&QAction::triggered,this,[this]{const auto record=selectedRecord();if(!record.isEmpty())copyHistoryLink(record,"markdown");});connect(fileMenu,&QMenu::aboutToShow,markdown,[this,markdown]{const bool link=currentDetail_.value("linkAvailable").toBool()||currentDetail_.value("linkRefreshable").toBool();markdown->setVisible(link);markdown->setEnabled(link);markdown->setText(currentDetail_.value("linkRefreshable").toBool()?strings::history::window::refresh_copy_as_markdown():strings::history::window::copy_as_markdown());});}
  for(auto* button:{copyImage_,saveAs_}){auto* action=fileMenu->addAction(button->text());action->setObjectName(button->objectName()+"Action");connect(action,&QAction::triggered,button,&QPushButton::click);connect(fileMenu,&QMenu::aboutToShow,action,[button,action]{action->setVisible(button->isEnabled());action->setEnabled(button->isEnabled());});}
+ auto* pin=fileMenu->addAction(Ui::icon("pin"),strings::core::pins::action());
+ pin->setObjectName("pinHistoryImage");
+ connect(fileMenu,&QMenu::aboutToShow,this,[this,pin]{pin->setVisible(copyImage_->isEnabled());});
+ connect(pin,&QAction::triggered,this,[this]{
+  const auto record=selectedRecord();if(record.isEmpty())return;
+  session_.request("history.pin",{{"id",record["id"]}},this,[g=QPointer<HistoryWindow>(this)](Error e,QJsonObject){if(g)g->notify(e,strings::core::pins::pinned());});
+ });
  // #2179: Share as one page (or Add to page draft) for this item, and Forget key… for an encrypted page.
  fileMenu->setToolTipsVisible(true);inspectorPage_=fileMenu->addAction(strings::history::window::make_an_album());inspectorPage_->setObjectName("historyInspectorSharePage");connect(inspectorPage_,&QAction::triggered,this,[this]{sharePage();});
  forgetKey_=fileMenu->addAction(Ui::icon("lock"),strings::history::window::forget_key());forgetKey_->setObjectName("historyInspectorForgetKey");forgetKey_->setVisible(false);connect(forgetKey_,&QAction::triggered,this,[this]{forgetEncryptKey(currentDetail_.value("id").toString());});
