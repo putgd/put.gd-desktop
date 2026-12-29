@@ -17,6 +17,7 @@ class API:
 
     def __init__(self, release, delivery):
         self.release = release
+        self.tag_commit = release['gitCommit']
         self.metadata = {'id': 2, 'tag_name': delivery['tag'], 'draft': False, 'prerelease': True,
                          'assets': [{'id': i, 'name': name, 'size': item['bytes'], 'state': 'uploaded',
                                      'digest': 'sha256:' + item['sha256'], 'updated_at': 'fixed'}
@@ -40,7 +41,7 @@ class API:
         if path.startswith('git/matching-refs/'):
             return [[{'ref': 'refs/tags/' + self.metadata['tag_name']}]] if self.has_tag else [[]]
         if path.startswith('git/ref/'):
-            return {'object': {'type': 'commit', 'sha': self.release['gitCommit']}}
+            return {'object': {'type': 'commit', 'sha': self.tag_commit}}
         if path.startswith('releases?'):
             return [[copy.deepcopy(self.metadata)]] if self.has_release else [[]]
         if path == 'releases/2' and self.after:
@@ -52,13 +53,41 @@ class Sources(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='pg-sources-test-')
         self.addCleanup(self.temp.cleanup)
-        self.directory = Path(self.temp.name)
-        self.release = {'tag': 'v26.1026.7-nightly', 'version': '26.1026.7-nightly', 'gitCommit': 'a' * 40}
+        self.fixture('nightly', '26.1026.7-nightly')
+
+    def fixture(self, channel, version):
+        self.directory = Path(self.temp.name) / channel
+        self.directory.mkdir()
+        self.release = {'tag': 'v' + version, 'version': version, 'gitCommit': 'a' * 40, 'channel': channel}
         for suffix in ('-source.tar.gz', '-appimage-complete-source.tar.gz'):
             (self.directory / ('putgd-' + self.release['version'] + suffix)).write_bytes(b'synthetic source')
         (self.directory / ('putgd-gnome50-' + self.release['version'] + '.zip')).write_bytes(b'synthetic extension')
         self.delivery = sources.describe(self.directory, self.release, 'owner/repo')
         self.api = API(self.release, self.delivery)
+
+    def test_nightly_stages_sources_under_the_planned_tag_without_creating_a_ref(self):
+        self.api.has_release = False
+        sources.publish(self.api, self.delivery, self.release, self.directory)
+        self.assertEqual([path for path, _ in self.api.mutations], ['releases', 'releases/2'])
+        self.assertEqual(self.api.mutations[0][1]['data']['tag_name'], self.delivery['tag'])
+
+    def test_missing_or_changed_nightly_source_tag_blocks_publication_before_any_write(self):
+        self.api.has_release = False
+        self.api.has_tag = False
+        with self.assertRaisesRegex(ValueError, 'Missing planned source tag'):
+            sources.publish(self.api, self.delivery, self.release, self.directory)
+        self.api.has_tag = True
+        self.api.tag_commit = 'b' * 40
+        with self.assertRaisesRegex(ValueError, 'source tag identifies another commit'):
+            sources.publish(self.api, self.delivery, self.release, self.directory)
+        self.assertFalse(self.api.mutations)
+
+    def test_stable_staging_still_creates_its_source_tag(self):
+        self.fixture('stable', '26.1026.7')
+        self.api.has_release = self.api.has_tag = False
+        sources.publish(self.api, self.delivery, self.release, self.directory)
+        self.assertEqual(self.api.mutations[0], ('git/refs', {'method': 'POST',
+            'data': {'ref': 'refs/tags/sources-v26.1026.7-files', 'sha': self.release['gitCommit']}}))
 
     def test_published_sources_are_reused_without_uploads_or_mutation(self):
         with patch.object(sources.subprocess, 'run') as upload:

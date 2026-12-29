@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Run one group of hosted Python contract suites and retain a structured report.
 
-Every suite in a group runs even after an earlier failure. The report records
-each command and exit code; the process exits with the first failing code.
+Every suite in a group runs even after an earlier failure, one per processor at a time. The report
+records each command and exit code in suite order; the process exits with the first failing code.
 For lab and surface, --harness points to a clean checkout of the map's pin.
 Omitting --harness for lab checks out the pin in a temporary directory.
 No suite can reach the desktop of whoever runs this (tests/__init__.py).
 """
 import argparse
 import ast
+from concurrent.futures import ThreadPoolExecutor
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -33,11 +35,17 @@ GROUPS = {
     },
     'lab': {
         'globs': ('tests/desktop/test_*.py', 'tests/maintenance/test_*.py'),
-        # The pytest workflow step owns these suites and their surface-tests.xml report.
         'exclude': SURFACE,
         'scope': 'Host protocol and storage safety contracts only; no graphical desktop acceptance',
     },
+    'surface': {
+        'globs': SURFACE,
+        'scope': 'Surface driver, map, fixture, redact and recipe contracts; no graphical desktop acceptance',
+    },
 }
+# Suites that mostly wait, and how many pytest-xdist workers share their tests. Its workers have a
+# second thread, which tests that block signals can't have, so no other suite uses them.
+SPREAD = {'tests/desktop/test_map_suite_proton.py': 8}
 
 
 def suites(group, root=ROOT):
@@ -58,30 +66,39 @@ def is_script(suite, root=ROOT):
                for node in tree.body)
 
 
-def suite_command(suite, root=ROOT):
+def suite_command(suite, root=ROOT, report=None):
     """A script-style suite runs as a script. Any other suite is written for a test runner and
     runs under pytest, which exits 5 when it collects no test, so a suite cannot pass unrun.
-    Python 3.12's unittest.main() exits 5 the same way."""
-    if is_script(suite, root):
+    Python 3.12's unittest.main() exits 5 the same way. With report, every suite runs under
+    pytest and writes its JUnit report into that folder."""
+    if report is None and is_script(suite, root):
         return [sys.executable, suite]
-    return [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', suite]
+    spread = ['-n', str(SPREAD[suite])] if suite in SPREAD and importlib.util.find_spec('xdist') else []
+    junit = [f'--junitxml={report / Path(suite).stem}.xml'] if report else []
+    return [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', *spread, *junit, suite]
 
 
-def run_group(group, output, root=ROOT):
-    commands = [suite_command(suite, root) for suite in suites(group, root)]
-    results, log = [], []
-    for command in commands:
-        started = time.monotonic()
-        with tempfile.TemporaryDirectory(prefix='putgd-tests-', ignore_cleanup_errors=True) as runtime:
-            environment = without_desktop(os.environ, runtime)
-            result = subprocess.run(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    text=True, env=dict(environment, PYTHONDONTWRITEBYTECODE='1'))
-        name = command[-1]
-        results.append({'command': command[1:], 'exitCode': result.returncode,
-                        'seconds': round(time.monotonic() - started, 2)})
-        log.append('$ python3 ' + ' '.join(command[1:]) + '\n' + result.stdout)
-        print(f"{'ok  ' if result.returncode == 0 else 'FAIL'} {name} "
-              f"({results[-1]['seconds']}s)", flush=True)
+def run_suite(command, root, extra):
+    started = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix='putgd-tests-', ignore_cleanup_errors=True) as runtime:
+        environment = without_desktop(os.environ, runtime)
+        result = subprocess.run(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, env=dict(environment, PYTHONDONTWRITEBYTECODE='1', **extra))
+    seconds = round(time.monotonic() - started, 2)
+    print(f"{'ok  ' if result.returncode == 0 else 'FAIL'} {command[-1]} ({seconds}s)", flush=True)
+    return {'command': command[1:], 'exitCode': result.returncode, 'seconds': seconds}, result.stdout
+
+
+def run_group(group, output, root=ROOT, report=None, **extra):
+    """Run every suite of the group; extra holds more environment variables for them."""
+    commands = [suite_command(suite, root, report) for suite in suites(group, root)]
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
+        # The largest files first, so a long suite doesn't start last and run on alone.
+        running = {command[-1]: pool.submit(run_suite, command, root, extra)
+                   for command in sorted(commands, key=lambda c: -(root / c[-1]).stat().st_size)}
+    done = [running[command[-1]].result() for command in commands]
+    results = [result for result, _ in done]
+    log = ['$ python3 ' + ' '.join(result['command']) + '\n' + text for result, text in done]
     (output / (group + '-contracts.log')).write_text('\n'.join(log))
     (output / (group + '-contracts.json')).write_text(json.dumps(
         {'suites': results, 'scope': GROUPS[group]['scope']}, indent=2) + '\n')
@@ -129,17 +146,16 @@ def run_pinned(group, output, pin):
         if group == 'lab':
             check_inventory(group, [p for p in suites(group, tree) if p.startswith('tests/desktop/')])
             return run_group(group, output, tree)
-        files = [path.relative_to(tree).as_posix() for pattern in SURFACE
-                 for path in sorted(tree.glob(pattern)) if path.is_file()]
-        check_inventory(group, files)
-        command = [sys.executable, '-B', '-m', 'pytest', '-v', *files,
-                   '--junitxml=' + str(output.resolve() / 'surface-tests.xml')]
-        return subprocess.run(command, cwd=tree, env=dict(os.environ, PUTGD_MAP_HARNESS=str(pin))).returncode
+        check_inventory(group, [path.relative_to(tree).as_posix() for pattern in SURFACE
+                                for path in sorted(tree.glob(pattern)) if path.is_file()])
+        report = output.resolve() / 'surface-tests'
+        report.mkdir(parents=True, exist_ok=True)
+        return run_group(group, output, tree, report, PUTGD_MAP_HARNESS=str(pin))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('group', choices=(*GROUPS, 'evidence', 'surface'))
+    parser.add_argument('group', choices=(*GROUPS, 'evidence'))
     parser.add_argument('--harness', type=Path)
     parser.add_argument('--output', type=Path, default=ROOT / 'build/contracts')
     args = parser.parse_args()

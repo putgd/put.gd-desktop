@@ -1,6 +1,8 @@
 """Run the complete lab and surface inventories from the staged pin."""
+import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -41,7 +43,8 @@ class SurfacePin(unittest.TestCase):
         self.inventory = (contracts.ROOT / 'tests/ci/surface-suites.txt').read_text().splitlines()
         self.files = self.inventory.copy()
         self.enterContext(patch.object(harness_tree, 'prepare', side_effect=self.stage))
-        self.pytest = self.enterContext(patch.object(contracts.subprocess, 'run'))
+        self.run_group = self.enterContext(patch.object(contracts, 'run_group', return_value=7))
+        self.output = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def stage(self, pin, tree, *, contracts):
         self.assertTrue(contracts)
@@ -49,21 +52,52 @@ class SurfacePin(unittest.TestCase):
         for name in self.files:
             (tree / name).touch()
 
-    def test_pytest_gets_the_whole_inventory_in_order(self):
-        self.pytest.return_value.returncode = 7
-        self.assertEqual(contracts.run_pinned('surface', Path('output'), Path('pin')), 7)
-        self.pytest.assert_called_once()
-        command, = self.pytest.call_args.args
-        self.assertEqual([arg for arg in command if arg.startswith('tests/')], self.inventory)
+    def test_every_suite_of_the_inventory_runs_and_reports(self):
+        def run_group(group, output, tree, report, **extra):
+            self.assertEqual((group, output, report), ('surface', self.output, self.output / 'surface-tests'))
+            self.assertCountEqual(contracts.suites(group, tree), self.inventory)
+            self.assertEqual(extra, {'PUTGD_MAP_HARNESS': 'pin'})
+            return 7
+        self.run_group.side_effect = run_group
+        self.assertEqual(contracts.run_pinned('surface', self.output, Path('pin')), 7)
+        self.run_group.assert_called_once()
 
-    def test_missing_or_extra_suite_blocks_pytest(self):
+    def test_missing_or_extra_suite_blocks_the_run(self):
         for missing in ('test_surface_editor_input.py', 'test_surface_inflight.py'):
             with self.subTest(missing=missing):
                 self.files = self.inventory.copy()
                 self.files.remove('tests/desktop/' + missing)
                 with self.assertRaisesRegex(ValueError, 'pinned surface suites'):
-                    contracts.run_pinned('surface', Path('output'), Path('pin'))
+                    contracts.run_pinned('surface', self.output, Path('pin'))
         self.files = [*self.inventory, 'tests/desktop/test_surface_extra.py']
         with self.assertRaisesRegex(ValueError, 'pinned surface suites'):
             contracts.run_pinned('surface', Path('output'), Path('pin'))
-        self.pytest.assert_not_called()
+        self.run_group.assert_not_called()
+
+
+class RunGroup(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        folder = self.root / 'tests/desktop'
+        folder.mkdir(parents=True)
+        # The last suite is the largest, so it starts first.
+        for name, text in (('a', ''), ('b', "if __name__ == '__main__':\n    pass\n"), ('c', '#' * 99)):
+            (folder / f'test_surface_{name}.py').write_text(text)
+
+    def test_the_report_keeps_the_suite_order_and_the_first_failure(self):
+        codes = {'a': 0, 'b': 3, 'c': 4}
+
+        def run_suite(command, root, extra):
+            self.assertEqual(extra, {'PUTGD_MAP_HARNESS': 'pin'})
+            return {'command': command[1:], 'exitCode': codes[command[-1][-4]], 'seconds': 1}, 'words\n'
+        with patch.object(contracts, 'run_suite', side_effect=run_suite):
+            self.assertEqual(contracts.run_group('surface', self.root, self.root, PUTGD_MAP_HARNESS='pin'), 3)
+        report = json.loads((self.root / 'surface-contracts.json').read_text())
+        self.assertEqual([suite['command'][-1][-4] for suite in report['suites']], ['a', 'b', 'c'])
+
+    def test_a_reported_suite_always_runs_under_pytest(self):
+        script = 'tests/desktop/test_surface_b.py'
+        self.assertNotIn('pytest', contracts.suite_command(script, self.root))
+        command = contracts.suite_command(script, self.root, Path('/reports'))
+        self.assertIn('pytest', command)
+        self.assertIn('--junitxml=/reports/test_surface_b.xml', command)

@@ -141,6 +141,10 @@ def publish(api, delivery, release, directory):
                 or sha256(path) != item['sha256']):
             raise ValueError('Local source asset differs from collected bytes')
     if not tag_exists(api, tag):
+        # Nightly reserved both tags in plan, before the branch could move.
+        # Only stable builds still create their source tag during staging.
+        if release.get('channel') != 'stable':
+            raise ValueError('Missing planned source tag: ' + tag)
         api.json('git/refs', method='POST', data={'ref': 'refs/tags/' + tag, 'sha': release['gitCommit']})
     if remote_tag_commit(api, tag) != release['gitCommit']:
         raise ValueError('Immutable source tag identifies another commit')
