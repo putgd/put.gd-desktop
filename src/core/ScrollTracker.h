@@ -911,7 +911,7 @@ class ScrollTracker {
     std::vector<size_t> rows;
     int below = 0, moves = 0, lastSeen = 0;
   } videoEdge_;
-  int pageBelowVideo(const FrameView&);
+  int pageBelowVideo(const FrameView&, bool driven);
   // The blank rows a frame begins or ends with (without a header or footer that
   // stays), their colour, and the drawn row next to them.
   struct Blank {

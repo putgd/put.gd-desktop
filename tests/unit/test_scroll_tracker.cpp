@@ -11410,6 +11410,43 @@ void testOpeningVideo() {
   const auto delayed = runOpeningVideo(360, true, {}, 0, 0, 20000, VideoDetail::None, 108, 3240, 49);
   check("a growing strip can wait for the fifth look on a slow desktop",
         delayed.height == 3600 && delayed.exact && delayed.reachedEnd && delayed.foundAgain == 1);
+
+
+}
+
+void testOpeningVideoHeldEdge() {
+  // Reduced from Firefox's 560-row first-notch trace (#3674).
+  // Only the known page strip survives a partially held video edge.
+  constexpr int width = 192, height = 280;
+  MemoryCanvas canvas(width);
+  ScrollTracker tracker(canvas);
+  TrackerHint probe;
+  probe.driven = true;
+  probe.videoRowsBefore = 0;
+  Buf page = makePage(width, 500);
+  const auto sample = [&](int ms, int rows, int held = 0) {
+    fillNoise(page, 0, 0, width, height - held, uint32_t(ms));
+    const auto frame = cropFrame(page, rows, height);
+    return tracker.addFrame(frame.view(), probe, ms);
+  };
+  sample(0, 0);
+  sample(205, 34);
+  sample(223, 59);
+  sample(242, 71, 80);
+  check("a held video edge cannot confirm a second advance", !tracker.growingPageRows());
+  sample(260, 82);
+  check("the changing edge confirms only the page rows", tracker.growingPageRows() == 82);
+  sample(360, 104);
+  probe.openingVideo = true;
+  sample(1080, 104, 80);
+  check("the video verdict keeps the known rows", tracker.growingPageRows() == 104 && tracker.height() == height);
+  probe.videoRowsBefore = 104;
+  sample(1250, 150);
+  check("a held edge cannot join past two thirds", !sample(1300, 190, 80).joinedVideo);
+  check("the next clear edge joins", sample(1340, 207).joinedVideo);
+  tracker.finish();
+  check("the finished canvas has every page row exactly once",
+        canvas.bottom() == 487 && canvas.image(height, 487) == cropFrame(page, height, 207).px);
 }
 
 void testOpeningVideoFastScroll() {
@@ -12448,6 +12485,7 @@ constexpr Group groups[] = {
     {"liststeps", testListUnderRestingPointerSteps},
     {"listsmooth", testListUnderRestingPointerSmooth},
     {"video", testOpeningVideo},
+    {"videoedge", testOpeningVideoHeldEdge},
     {"sidebars", testSidebars},
     {"snapping", testSnapping},
     {"uneven", testUnevenLines},

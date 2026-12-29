@@ -22,16 +22,20 @@ class SourceAdapter {
 public:
  using PreparedAcquisition=std::function<void(const ResourceLimits&,std::function<void(PayloadResult)>)>;
  virtual ~SourceAdapter()=default;
- // Copy text (#1428) and Copy image (#2178) select exactly as a region does, from
- // their own hotkey, and never replace the rectangle Repeat last region remembers.
- static bool regionOnly(const QString& action) { return action==Settings::textActionName()||action==Settings::imageCopyActionName(); }
+ // Clipboard-only actions use a region ticket without changing Repeat.
+ // The screen tools always freeze first, so skip the live crosshair and pointer hold.
+ static bool regionOnly(const QString& action) { return action==Settings::textActionName()||action==Settings::imageCopyActionName()||Settings::screenTool(action); }
  // The hotkeys that open the region selector: a region, Edit & upload's default
  // source, Copy text and Copy image.
- static bool selectsRegion(const QString& action) { return action=="region"||action=="edit"||regionOnly(action); }
+ static bool selectsRegion(const QString& action) { return action=="region"||action=="edit"||(regionOnly(action)&&!Settings::screenTool(action)); }
  // The resident supervisor sets the one live UI helper before it can show a
  // window, and clears it on exit. Native adapters exclude it at invocation.
  virtual void setUiProcess(qint64) {}
  void setCaptureAppearance(const QJsonObject& appearance) { captureAppearance_=appearance; }
+ void setColorPickerFormat(const QString& format) { pickerFormat_=format; }
+ QString screenToolMode(const QString& action) const {
+  return action=="pickcolor"?pickerFormat_:action=="ruler"?action:QString{};
+ }
  void setCaptureOutcome(const QString& outcome) { captureOutcome_=outcome; }
  // Region screenshots only (#629): freeze every monitor before selection and
  // cut the result from those frames. Recording selection always stays live.
@@ -132,6 +136,7 @@ protected:
  void runHeldReads() {for(const auto& read:std::exchange(heldReads_,{}))read();}
  // Non-secret presentation context; adapters copy it when freezing each request.
  QJsonObject captureAppearance_;
+ QString pickerFormat_="hex";
  QString captureOutcome_;
  bool regionScreenshotFirst_=false;
  int captureDelay_=0;
