@@ -210,8 +210,7 @@ class Packages(unittest.TestCase):
     def test_job_and_artifact_names_match_the_workflows(self):
         root = Path(__file__).resolve().parents[2]
         package = (root / '.github/workflows/package.yml').read_text()
-        for name in reuse_ci.NATIVE:
-            self.assertIn('- name: ' + name + '\n', package)
+        self.assertIn(json.dumps(list(reuse_ci.NATIVE), separators=(',', ':')), package)
         for name in ('arch', 'arch-install', 'appimage', 'appimage-sources', 'appimage-pipewire', 'sbom'):
             self.assertIn('\n  ' + name + ':\n', package)
         for name in ('release-appimage', 'appimage-sources', 'release-sbom'):

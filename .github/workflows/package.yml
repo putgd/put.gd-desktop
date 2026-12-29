@@ -15,6 +15,10 @@ on:
         description: JSON object, CI image profile -> image reference (ci-images.yml)
         type: string
         required: true
+      package_target:
+        description: Development packages only, selecting all or one format
+        type: string
+        default: ''
       defer_sources:
         description: Collect unchanged AppImage component sources on the nightly push
         type: boolean
@@ -44,9 +48,10 @@ env:
   CCACHE_MAXSIZE: 1G
 jobs:
   native:
+    if: inputs.package_target != 'archlinux' && inputs.package_target != 'appimage'
     name: native (${{ matrix.name }})
     runs-on: ubuntu-24.04
-    # matrix.image plus the release builder's packages (tools/ci/images/profiles.json); lab tools build from matrix.image.
+    # The native profiles include the release builder's packages (tools/ci/images/profiles.json).
     container:
       image: ${{ fromJSON(inputs.images)[format('native-{0}', matrix.name)] }}
       credentials:
@@ -57,38 +62,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: ubuntu24.04
-            format: DEB
-            image: ubuntu:24.04@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
-            kde: ''
-            # File-manager menu plugins (#1105), required in each package. KIO (#2136) needs KF6, which 24.04 lacks.
-            plugins: -DPUTGD_NAUTILUS_PLUGIN=ON -DPUTGD_CAJA_PLUGIN=ON -DPUTGD_PEONY_PLUGIN=ON -DPUTGD_KIO_PLUGIN=OFF
-          - name: ubuntu26.04
-            format: DEB
-            image: ubuntu:26.04@sha256:f144425ff09be612d6d9ad965196e9cdc23dae1f42110a8a11a3e9a8198759f7
-            kde: --require-kde
-            plugins: -DPUTGD_NAUTILUS_PLUGIN=ON -DPUTGD_CAJA_PLUGIN=ON -DPUTGD_PEONY_PLUGIN=ON -DPUTGD_KIO_PLUGIN=ON
-          - name: debian13
-            format: DEB
-            image: debian:13@sha256:913f6706df59a68922d1dd08f78c2476560a8d367897200a6005b00e5f67c2d5
-            kde: --require-kde
-            plugins: -DPUTGD_NAUTILUS_PLUGIN=ON -DPUTGD_CAJA_PLUGIN=ON -DPUTGD_PEONY_PLUGIN=ON -DPUTGD_KIO_PLUGIN=ON
-          - name: fedora44
-            format: RPM
-            image: fedora:44@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80
-            kde: --require-kde
-            # Fedora has no Peony.
-            plugins: -DPUTGD_NAUTILUS_PLUGIN=ON -DPUTGD_CAJA_PLUGIN=ON -DPUTGD_PEONY_PLUGIN=OFF -DPUTGD_KIO_PLUGIN=ON
-          - name: fedora45
-            # Its own build: Fedora 45's FFmpeg 9 has other sonames than Fedora 44's 8.1.
-            format: RPM
-            image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
-            kde: --require-kde
-            plugins: -DPUTGD_NAUTILUS_PLUGIN=ON -DPUTGD_CAJA_PLUGIN=ON -DPUTGD_PEONY_PLUGIN=OFF -DPUTGD_KIO_PLUGIN=ON
+        name: ${{ fromJSON(inputs.package_target != '' && inputs.package_target != 'all' && format('["{0}"]', inputs.package_target) || '["ubuntu24.04","ubuntu26.04","debian13","fedora44","fedora45"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: ${{ inputs.package_target == '' }}
           fetch-depth: 0
           ref: ${{ inputs.release_tag || github.sha }}
       - name: Trust the container checkout
@@ -123,7 +101,7 @@ jobs:
           PUTGD_SDK_JOBS="$(nproc)" bash tools/releases/provision-sdk.sh
           python3 tools/ci/sdk_cache.py seal --key '${{ steps.sdk-key.outputs.key }}'
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.sdk-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: inputs.package_target == '' && steps.sdk-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         with:
           path: |
             build/sdk
@@ -157,7 +135,7 @@ jobs:
           PUTGD_ORT_JOBS="$(nproc)" python3 tools/releases/provision-ort.py
           python3 tools/ci/sdk_cache.py seal --prefix build/ort --manifest build/ort-cache.json --key '${{ steps.ort-key.outputs.key }}'
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: matrix.name == 'ubuntu24.04' && steps.ort-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: inputs.package_target == '' && matrix.name == 'ubuntu24.04' && steps.ort-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         with:
           path: |
             build/ort
@@ -171,11 +149,11 @@ jobs:
           restore-keys: ccache-package-${{ matrix.name }}-${{ steps.sdk-key.outputs.key }}-
       - name: Build production release and audit native package
         env:
-          FORMAT: ${{ matrix.format }}
+          FORMAT: ${{ startsWith(matrix.name, 'fedora') && 'RPM' || 'DEB' }}
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
-          KDE_REQUIREMENT: ${{ matrix.kde }}
-          FILE_MANAGER_PLUGINS: ${{ matrix.plugins }}
+          KDE_REQUIREMENT: ${{ matrix.name != 'ubuntu24.04' && '--require-kde' || '' }}
+          FILE_MANAGER_PLUGINS: -DPUTGD_NAUTILUS_PLUGIN=ON -DPUTGD_CAJA_PLUGIN=ON -DPUTGD_PEONY_PLUGIN=${{ startsWith(matrix.name, 'fedora') && 'OFF' || 'ON' }} -DPUTGD_KIO_PLUGIN=${{ matrix.name == 'ubuntu24.04' && 'OFF' || 'ON' }}
           # The update check offers this package's own download (#293).
           PACKAGE_TARGET: ${{ matrix.name }}
           PUTGD_GDRIVE_OAUTH_CLIENT_ID: ${{ secrets.PUTGD_GDRIVE_OAUTH_CLIENT_ID }}
@@ -203,7 +181,7 @@ jobs:
           ccache --evict-older-than "$(( $(date +%s) - CCACHE_BUILD_START + 60 ))s"
           ccache --show-stats
       - name: Save release compiler cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/nightly'
+        if: inputs.package_target == '' && github.event_name == 'push' && github.ref == 'refs/heads/nightly'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ccache-package
@@ -223,7 +201,7 @@ jobs:
         if: matrix.name == 'ubuntu24.04' && github.event_name == 'pull_request' && github.base_ref != 'main'
         run: python3 tools/releases/check_source_build.py --inputs-of build/release --receipt build/source-export/source-archive.json --sdk-prefix "$PWD/build/sdk" --sdk-source "$PWD/build/dependencies/aws-sdk-cpp" --output build/source-input-check --bundle-proton --proton-source "$PWD/build/dependencies/proton-runtime/sdk-source" --proton-crypto-source "$PWD/build/dependencies/proton-runtime/crypto-source" --proton-offline
       - name: Restore source-export compiler cache
-        if: matrix.name == 'ubuntu24.04' && (github.event_name != 'pull_request' || github.base_ref == 'main') && (inputs.release_tag == '' || !endsWith(inputs.release_tag, '-nightly'))
+        if: inputs.package_target == '' && matrix.name == 'ubuntu24.04' && (github.event_name != 'pull_request' || github.base_ref == 'main') && (inputs.release_tag == '' || !endsWith(inputs.release_tag, '-nightly'))
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ccache-source-export
@@ -231,7 +209,7 @@ jobs:
           restore-keys: ccache-source-export-${{ steps.sdk-key.outputs.key }}-
       - name: Compile the source export on development and stable builds
         id: source-compile
-        if: matrix.name == 'ubuntu24.04' && (github.event_name != 'pull_request' || github.base_ref == 'main') && (inputs.release_tag == '' || !endsWith(inputs.release_tag, '-nightly'))
+        if: inputs.package_target == '' && matrix.name == 'ubuntu24.04' && (github.event_name != 'pull_request' || github.base_ref == 'main') && (inputs.release_tag == '' || !endsWith(inputs.release_tag, '-nightly'))
         env:
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
@@ -251,7 +229,7 @@ jobs:
           ccache --show-stats
       - name: Save source-export compiler cache
         # Also when a newer push cancels the compile, or busy days never fill this cache.
-        if: always() && (steps.source-compile.outcome == 'success' || steps.source-compile.outcome == 'cancelled') && matrix.name == 'ubuntu24.04' && inputs.release_tag == '' && github.event_name == 'push' && github.ref == 'refs/heads/nightly'
+        if: inputs.package_target == '' && always() && (steps.source-compile.outcome == 'success' || steps.source-compile.outcome == 'cancelled') && matrix.name == 'ubuntu24.04' && inputs.release_tag == '' && github.event_name == 'push' && github.ref == 'refs/heads/nightly'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ccache-source-export
@@ -276,6 +254,7 @@ jobs:
           retention-days: 30
 
   arch:
+    if: inputs.package_target == '' || inputs.package_target == 'all' || inputs.package_target == 'archlinux'
     runs-on: ubuntu-24.04
     container:
       image: ${{ fromJSON(inputs.images)['native-archlinux'] }}
@@ -286,6 +265,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: ${{ inputs.package_target == '' }}
           fetch-depth: 0
           ref: ${{ inputs.release_tag || github.sha }}
       - name: Restore release compiler cache
@@ -324,11 +304,28 @@ jobs:
           runuser -u builder -- ccache --evict-older-than "$(( $(date +%s) - CCACHE_BUILD_START + 60 ))s"
           runuser -u builder -- ccache --show-stats
       - name: Save release compiler cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/nightly'
+        if: inputs.package_target == '' && github.event_name == 'push' && github.ref == 'refs/heads/nightly'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ccache-package
           key: ccache-package-archlinux-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Record the Arch builder's runtime library versions
+        if: inputs.package_target != ''
+        env:
+          BUILDER_IMAGE: ${{ fromJSON(inputs.images)['native-archlinux'] }}
+        run: |
+          python - <<'PY'
+          import json, os, re, subprocess
+          from pathlib import Path
+
+          image = os.environ['BUILDER_IMAGE']
+          if not re.search(r'@sha256:[a-f0-9]{64}$', image):
+              raise SystemExit('Expected an immutable Arch builder image')
+          versions = dict(line.split() for line in subprocess.check_output(
+              ['pacman', '-Q', 'qt6-base', 'layer-shell-qt', 'gstreamer'], text=True).splitlines())
+          Path('build/release-packages/arch-builder.json').write_text(
+              json.dumps(dict(image=image, versions=versions), sort_keys=True) + '\n')
+          PY
       - name: Stage flat native evidence
         if: always()
         run: python tools/releases/stage_artifacts.py --kind native --packages-only
@@ -346,6 +343,7 @@ jobs:
           if-no-files-found: error
 
   arch-install:
+    if: inputs.package_target == ''
     needs: arch
     runs-on: ubuntu-24.04
     container: archlinux:base@sha256:823e937464d1528b306a8e1137ef406b9c56e5fee43c7a19e93684d554af74e1
@@ -367,6 +365,7 @@ jobs:
           if-no-files-found: warn
 
   appimage:
+    if: inputs.package_target == '' || inputs.package_target == 'all' || inputs.package_target == 'appimage'
     runs-on: ubuntu-24.04
     # Ubuntu 24.04 with the build packages and the locked official Qt in $QT_ROOT_DIR (tools/ci/images/provision.sh).
     container:
@@ -378,6 +377,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: ${{ inputs.package_target == '' }}
           fetch-depth: 0
           ref: ${{ inputs.release_tag || github.sha }}
       - name: Trust the container checkout
@@ -418,7 +418,7 @@ jobs:
           python3 tools/ci/sdk_cache.py seal --key '${{ steps.sdk-key.outputs.key }}'
           python3 tools/ci/sdk_cache.py seal --prefix build/appimage-deps --manifest build/appimage-deps-cache.json --key '${{ steps.sdk-key.outputs.key }}'
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.sdk-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: inputs.package_target == '' && steps.sdk-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         with:
           path: |
             build/sdk
@@ -456,7 +456,7 @@ jobs:
           ccache --evict-older-than "$(( $(date +%s) - CCACHE_BUILD_START + 60 ))s"
           ccache --show-stats
       - name: Save release compiler cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/nightly'
+        if: inputs.package_target == '' && github.event_name == 'push' && github.ref == 'refs/heads/nightly'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ccache-package
@@ -490,7 +490,7 @@ jobs:
 
   appimage-sources:
     # Only ordinary PRs to nightly may defer collection. Every publishable run needs it.
-    if: github.event_name != 'pull_request' || github.base_ref != 'nightly' || !inputs.defer_sources || inputs.release_tag != '' || inputs.planned_nightly
+    if: inputs.package_target == '' && (github.event_name != 'pull_request' || github.base_ref != 'nightly' || !inputs.defer_sources || inputs.release_tag != '' || inputs.planned_nightly)
     needs: appimage
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -540,7 +540,7 @@ jobs:
           python3 tools/releases/appimage_complete_sources.py --receipt build/appimage-output/appimage-build.json \
             --output-dir build/appimage-output --timestamp "$(git show -s --format=%ct HEAD)"
       - name: Save authenticated distro source downloads
-        if: github.event_name == 'push' && github.ref == 'refs/heads/nightly'
+        if: inputs.package_target == '' && github.event_name == 'push' && github.ref == 'refs/heads/nightly'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/dependencies/appimage-complete-source/ubuntu
@@ -556,6 +556,7 @@ jobs:
           retention-days: 14
 
   appimage-pipewire:
+    if: inputs.package_target == ''
     # Run against the exact new image while SBOM/source collection proceeds.
     needs: appimage
     runs-on: ubuntu-24.04
@@ -584,6 +585,7 @@ jobs:
             bash tests/native/pipewire/ci_check.sh build/pipewire/squashfs-root
 
   sbom:
+    if: inputs.package_target == ''
     # CycloneDX SBOMs of every package and their Grype report (#420, docs/release/release.md).
     # packaging/sbom/policy.json decides which findings flag and which block this channel.
     needs: [native, arch, arch-install, appimage]
@@ -593,6 +595,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: ${{ inputs.package_target == '' }}
           fetch-depth: 0
           ref: ${{ inputs.release_tag || github.sha }}
       - name: Scan under the nightly this commit will be
@@ -626,7 +629,7 @@ jobs:
           "$RUNNER_TEMP/sbom-tools/grype" db import build/grype-db/vulnerability-db_*.tar.zst
           "$RUNNER_TEMP/sbom-tools/grype" db status
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.grype-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: inputs.package_target == '' && steps.grype-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         with:
           path: build/grype-db
           key: ${{ steps.grype-db.outputs.key }}
@@ -662,6 +665,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: ${{ inputs.package_target == '' }}
           fetch-depth: 0
           ref: ${{ inputs.release_tag }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
