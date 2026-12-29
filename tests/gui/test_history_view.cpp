@@ -445,6 +445,52 @@ private slots:
   fixture.client.failOnce["history.list"]={"history_io","Synthetic read failure",{}};view.refresh();PUTGD_TRY_COMPARE(notice(),QString("Synthetic read failure"));
   PUTGD_TRY_VERIFY(unlock->isVisible()&&unlock->isEnabled());unlock->click();PUTGD_TRY_COMPARE(provider->unlocks.load(),3);PUTGD_TRY_VERIFY(!unlock->isVisible());QCOMPARE(notice(),QString("Synthetic read failure"));
  }
+ // #4208: a slow server can take half a minute to renew an expired link. History says so until the answer.
+ void anExpiredLinkSaysThatItIsRefreshing(){
+  QTemporaryDir d;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();registry.add("opaque",provider);
+  provider->renewLink=[](StorageReceipt receipt){receipt.objectReference["linkExpiresAt"]="2100-01-02T00:00:00.000Z";return receipt;};
+  SettingsService settings(d.filePath("config.json"),[&](auto id,auto doc){return registry.validate(id,doc);});QVERIFY(settings.save(configuration(d.path()),{}));
+  Source source;OperationService operations(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(operations.ready());
+  // The newest is the first row. The last one expires while its row is on screen.
+  enum {First,Second,Working,Expiring};
+  const auto soon=QDateTime::currentDateTimeUtc().addMSecs(1200);
+  const QStringList expiries{"2000-01-02T00:00:00.000Z","2000-01-02T00:00:00.000Z","2100-01-02T00:00:00.000Z",soon.toString(Qt::ISODateWithMs)};
+  for(int row=First;row<=Expiring;++row){
+   const auto id=QString::number(row);
+   Operation op;op.id="capture-"+id;op.created=QString("2020-01-0%1T00:00:00.000Z").arg(9-row);op.restore(OperationState::Completed);op.settings=settings.snapshot();
+   OperationItem item;item.artifact.id="image-"+id;item.artifact.name=id+".png";item.artifact.mime="image/png";item.artifact.category="images";item.uploadStatus="uploaded";item.remoteStatus="present";
+   item.receipt.destination={"opaque","synthetic","revision",{{"workspace","one"}},{{"mode","keychain"},{"reference","synthetic-reference"}}};item.receipt.publicationId="synthetic-"+id;
+   item.receipt.objectReference={{"fileId",id},{"linkExpiresAt",expiries[row]}};item.receipt.directUrl="https://example.invalid/"+id+".png";
+   op.destination=item.receipt.destination;op.items={item};HistoryStore ledger(operations.databasePath());QVERIFY(!ledger.saveOperation(op));
+  }
+  HistoryService history(operations);UiSessionFixture fixture(settings,operations,history);HistoryWindow view(fixture.session);view.resize(1280,800);view.show();
+  int codes=0;fixture.server.setUiCommand([&](const QString&,const QJsonObject&,JsonReply reply){++codes;reply({},{});});
+  auto* list=view.findChild<QListView*>("historyList");auto* copy=view.findChild<QPushButton*>("copyHistoryLink");auto* copies=view.findChild<QPushButton*>("historyCopyLinks");
+  auto* qr=view.findChild<QPushButton*>("showHistoryQrCode");auto* status=view.findChild<QLabel*>("historyStatus");QVERIFY(list&&copy&&copies&&qr&&status);
+  PUTGD_TRY_COMPARE(list->model()->rowCount(),4);
+  auto& client=fixture.client;const QString one("Refreshing link…"),two("Refreshing 2 links…"),three("Refreshing 3 links…");
+  client.hold=[](const QString& method,const QJsonObject&){return QStringList{"history.copyLink","history.copyLinks","history.qr"}.contains(method);};
+  // The actions come back once the row's details are read.
+  const auto select=[&](int row){selectRow(list,row);PUTGD_TRY_VERIFY(copy->isVisible()&&copy->isEnabled());};
+  const auto press=[&](QPushButton* button){const auto waiting=client.held.size();PUTGD_TRY_VERIFY(button->isEnabled());button->click();PUTGD_TRY_COMPARE(client.held.size(),waiting+1);};
+  const auto fail=[&](const char* method){client.failOnce[method]={"synthetic","Synthetic: no answer",{}};QVERIFY(client.release());};
+  // One link asked for twice is still one link, and each answer ends only its own wait.
+  select(First);press(copy);QCOMPARE(status->text(),one);press(copy);QCOMPARE(status->text(),one);
+  select(Second);press(copy);QCOMPARE(status->text(),two);
+  select(Working);fail("history.copyLink");QCOMPARE(status->text(),two);fail("history.copyLink");QCOMPARE(status->text(),one);
+  // A link that still works is neither announced nor ends the message for another.
+  press(qr);QCOMPARE(status->text(),one);QVERIFY(client.release(1));PUTGD_TRY_COMPARE(codes,1);PUTGD_TRY_VERIFY(qr->isEnabled());QCOMPARE(status->text(),one);
+  fail("history.copyLink");QCOMPARE(status->text(),QString());
+  press(copy);QCOMPARE(status->text(),QString());fail("history.copyLink");
+  // The row was loaded before its link expired. Of all four, only three have to be renewed.
+  PUTGD_TRY_VERIFY(QDateTime::currentDateTimeUtc()>soon);
+  select(Expiring);press(copy);QCOMPARE(status->text(),one);fail("history.copyLink");QCOMPARE(status->text(),QString());
+  list->selectAll();press(copies);QCOMPARE(status->text(),three);
+  // Hiding the window ends a message that would go by itself after a few seconds, but not this one.
+  view.hide();QCOMPARE(status->text(),three);view.show();fail("history.copyLinks");QCOMPARE(status->text(),QString());
+  // The QR code opens in its own window, so nothing else replaces the message.
+  select(First);press(qr);QCOMPARE(status->text(),one);QVERIFY(client.release());PUTGD_TRY_COMPARE(codes,2);PUTGD_TRY_COMPARE(status->text(),QString());
+ }
  // #3174: the same for a deletion the credentials stopped; unlocking one destination leaves a notice about another.
  void aDeletionsLockedNoticeGoesOnlyWithItsOwnCredentials(){
   QTemporaryDir d;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();registry.add("opaque",provider);

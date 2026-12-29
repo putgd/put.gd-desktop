@@ -1681,6 +1681,13 @@ context = "Text shown to users in the History toolbar, filters and item list."
 text = "Refresh and copy link"
 context = "Short label in the selected item in History."
 
+[history.window.refreshing_links]
+one = "Refreshing link…"
+other = "Refreshing %{count} links…"
+count = "count"
+params = {count = "int"}
+context = "Status in History while the server is asked for new links in place of expired ones."
+
 [history.window.remote_deletion_not_requested]
 text = "Remote deletion not requested"
 context = "Short label in History item details."
