@@ -286,7 +286,10 @@ jobs:
       - name: Provision pinned Proton helper
         if: steps.proton-cache.outputs.cache-hit != 'true'
         timeout-minutes: 15
-        run: python3 tools/proton/provision_runtime.py
+        run: |
+          # Only this build needs npm, so the image may come without it.
+          command -v npm >/dev/null || bash tools/ci/install-packages.sh --no-install-recommends npm
+          python3 tools/proton/provision_runtime.py
       - name: Reproduce the exact compiled Proton helper
         if: steps.proton-cache.outputs.cache-hit != 'true'
         run: python3 tools/proton/audit_redistribution.py --runtime build/dependencies/proton-runtime --output build/proton-rebuild-audit
