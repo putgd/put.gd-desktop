@@ -31,6 +31,14 @@ inline constexpr int kSamePlaceRows = 8;
 // pair matches cannot be placed by the pair after skipped frames.
 inline constexpr double kRepeatMargin = 0.05;
 
+// A movement whose candidate agrees in kWholeCells of its cells and bands,
+// and the whole overlap in kWholeShare, leaving at most half the disagreement
+// that standing still leaves, is the page's though it covers too little to be
+// accepted (content repeating at the step's distance; a sticky header not
+// quite all pinned leaves the whole overlap at 0.95).
+inline constexpr double kWholeCells = 0.99;
+inline constexpr double kWholeShare = 0.90;
+
 inline int sliverRows(const TrackerOptions& o, int h) {
   return std::max(o.minOverlapRows, int(std::ceil(o.minOverlapFraction * h)));
 }
