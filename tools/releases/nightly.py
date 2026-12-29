@@ -174,8 +174,8 @@ def newest_nightly(api):
     return max(found)[1] if found else None
 
 
-def plan(api, root, ref):
-    """Skip a published source; otherwise tag HEAD, which must sort after every earlier nightly."""
+def plan(api, root, ref, *, preview=False):
+    """Skip verified public source. Only the locked publisher may reserve names."""
     if ref != NIGHTLY_REF:
         raise ValueError('Nightlies are cut from the nightly branch only, not ' + ref)
     prepared = prepare(root)
@@ -201,13 +201,18 @@ def plan(api, root, ref):
         missing.append(sources)
     elif remote_tag_commit(api, sources) != sha:
         raise ValueError('Immutable source tag identifies another commit')
+    # The daily jobs can start at this SHA while the publisher waits for the
+    # lock. The publisher checks again under the lock, including a possible skip.
+    result = {**prepared, 'skip': False, 'publishedNightly': None}
+    if preview:
+        return result
     if missing:
         subprocess.run(['git', '-C', str(root), 'push', '--atomic', '--no-follow-tags', 'origin',
                         *(f'{sha}:refs/tags/{name}' for name in missing)], check=True, timeout=120)
     ensure_tag(api, root, tag, sha, create=False)
     if remote_tag_commit(api, sources) != sha:
         raise ValueError('Immutable source tag identifies another commit')
-    return {**prepared, 'skip': False, 'publishedNightly': None}
+    return result
 
 
 def stamp(root, event, ref):
@@ -251,7 +256,7 @@ def write_outputs(result):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('plan', 'stamp'))
+    parser.add_argument('command', choices=('plan', 'preview', 'stamp'))
     parser.add_argument('--root', type=Path, default=Path.cwd())
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
@@ -267,7 +272,8 @@ def main():
                              'That tag exists only in this job\'s checkout until a nightly cut creates it.\n')
         print(json.dumps(result))
         return
-    result = plan(GitHub(os.environ['GITHUB_REPOSITORY']), args.root, os.environ['GITHUB_REF'])
+    result = plan(GitHub(os.environ['GITHUB_REPOSITORY']), args.root, os.environ['GITHUB_REF'],
+                  preview=args.command == 'preview')
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(result, indent=2) + '\n')

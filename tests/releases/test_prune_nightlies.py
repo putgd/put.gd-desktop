@@ -266,8 +266,8 @@ class Repositories(unittest.TestCase):
 
 class Workflow(unittest.TestCase):
     def test_pruning_runs_only_after_successful_publication_with_existing_write_token(self):
-        text = (Path(__file__).resolve().parents[2] / '.github/workflows/nightly.yml').read_text()
-        publish = text.split('\n  publish:\n')[1].split('\n  surface-map:\n')[0]
+        text = (Path(__file__).resolve().parents[2] / '.github/workflows/nightly-publish.yml').read_text()
+        publish = text.split('\n  publish:\n')[1]
         self.assertLess(publish.index('publish.py --tag'), publish.index('prune_nightlies.py'))
         self.assertIn('GH_TOKEN: ${{ github.token }}', publish)
         self.assertIn('contents: write', publish)

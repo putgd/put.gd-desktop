@@ -113,6 +113,20 @@ class NightlyPlan(Fixture):
         self.api.json = local
         return origin
 
+    def test_preview_reserves_nothing_and_the_locked_plan_rechecks_publication(self):
+        self.local_origin()
+        preview = nightly.plan(self.api, self.root, nightly.NIGHTLY_REF, preview=True)
+        self.assertFalse(preview['skip'])
+        self.assertEqual(preview['sourceSha'], self.sha)
+        self.assertEqual(self.git('ls-remote', '--tags', 'origin'), '')
+        self.assertEqual(nightly.plan(self.api, self.root, nightly.NIGHTLY_REF), preview)
+        self.assertEqual(self.api.tags, {self.tag(): self.sha, 'sources-' + self.tag() + '-files': self.sha})
+        with patch.object(nightly, 'published_nightly', return_value={'tag': self.tag()}) as verify:
+            for read_only in (True, False):
+                result = nightly.plan(self.api, self.root, nightly.NIGHTLY_REF, preview=read_only)
+                self.assertTrue(result['skip'])
+            self.assertEqual(verify.call_count, 2)
+
     def test_failed_cut_can_resume_and_does_not_block_the_next_commit(self):
         self.local_origin()
         for count in (1, 2):
