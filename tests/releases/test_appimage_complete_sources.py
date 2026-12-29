@@ -6,6 +6,7 @@ import http.server
 import io
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
@@ -228,6 +229,25 @@ class GitSource(Directory):
                 self.assertEqual((again, files), (trees, fetched))
                 self.assertIn(f'::warning::Fetching {self.URL} again', warnings)
                 self.assertEqual(self.fetches, number)
+
+    def test_a_large_file_that_fails_to_download_is_tried_again(self):
+        checkout = self.root / 'checkout'
+        sources.checkout_git(self.URL, self.commit, checkout)
+        away = self.server.rename(self.root / 'away')
+        pauses = []
+
+        def answer_again(seconds):
+            pauses.append(seconds)
+            if len(pauses) == 2:
+                away.rename(self.server)
+        with contextlib.redirect_stderr(io.StringIO()) as warnings:
+            sources.download_lfs(checkout, self.commit, sleep=answer_again)
+        self.assertEqual((len(pauses), warnings.getvalue().count('::warning::')), (2, 2))
+        self.server.rename(away)
+        shutil.rmtree(checkout / '.git/lfs')
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(subprocess.CalledProcessError):
+            sources.download_lfs(checkout, self.commit, sleep=pauses.append)
+        self.assertEqual(len(pauses), 2 + sources.GIT_ATTEMPTS - 1)
 
     def test_sources_no_longer_pinned_leave_the_cache(self):
         self.archive('fetched')

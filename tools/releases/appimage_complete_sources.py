@@ -180,10 +180,27 @@ def submodules(repository, commit):
     return found
 
 
+def download_lfs(checkout, commit, *, sleep=time.sleep):
+    """Make Git LFS put every file a commit's archive needs into the checkout's repository.
+
+    It downloads a file when git archive writes it, so a second attempt only gets what is missing.
+    """
+    for attempt in range(1, GIT_ATTEMPTS + 1):
+        try:
+            _run('timeout', '--kill-after=10', str(GIT_COMMAND_SECONDS), 'git', '-C', str(checkout),
+                 'archive', '--format=tar', '--output=/dev/null', commit, env={**os.environ, **GIT_NETWORK})
+            return
+        except subprocess.CalledProcessError as error:
+            if attempt == GIT_ATTEMPTS:
+                raise
+            print(f'::warning::Archiving {commit} again: attempt {attempt} of {GIT_ATTEMPTS} '
+                  f'ended with status {error.returncode}', file=sys.stderr, flush=True)
+            sleep(5 * attempt)
+
+
 def pack_checkout(checkout, commit, packs):
     """Write a fetched commit and its recursive submodules as one git pack each, and their Git LFS files."""
-    # Git LFS downloads a file only when git archive writes it, and keeps it in the repository.
-    _run('git', '-C', str(checkout), 'archive', '--format=tar', '--output=/dev/null', commit)
+    download_lfs(checkout, commit)
     directory = _run('git', '-C', str(checkout), 'rev-parse', '--path-format=absolute', '--git-common-dir')
     for path in (Path(directory.stdout.decode().strip()) / 'lfs/objects').rglob('*'):
         if path.is_file():
