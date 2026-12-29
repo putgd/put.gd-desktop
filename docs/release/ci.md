@@ -437,8 +437,15 @@ pin that selects no Ubuntu source doesn't change it. With no entry for that key 
 restores the newest tree and downloads only what is missing. Each package version has
 its own directory, checked against its `.dsc` on every restore: a copy that fails is
 downloaded again, and versions the image no longer bundles are dropped before saving.
-It runs alongside image checks and SBOM generation.
-Its tarball uses gzip level 1; installers keep their existing compression.
+
+The pinned git sources are downloaded on every run. The first try of a git download gives
+up after 45 seconds, because a connection now and then hangs and a new one works at once. The
+second and third try get four minutes. `aws-sdk-cpp` takes about a minute, so it gets four
+minutes on every try.
+
+The job runs alongside image checks and SBOM generation.
+Its tarball uses gzip level 1 on every core, in blocks of a fixed size, so the number of cores
+doesn't change the file; installers keep their existing compression.
 
 Downstream package checks download installers and receipts only. Debug symbols
 are separate per-build artifacts retained for 90 days. `source-build` compiles the
@@ -715,7 +722,14 @@ cache held 9.78 GB in 101 entries and passed the limit (10.62 GB) when #107's
 `nightly` push saved. 9.0 GB of it was 22 `ccache-linux-*` entries of 350 to 435 MB:
 every `nightly` push, including runs cancelled by the next push, saved a new
 `ccache-linux-<distro>-<run>-<attempt>` entry, although a prefix restore only ever
-reads the newest one on a ref. Three rules keep the total bounded:
+reads the newest one on a ref.
+
+Judge a new cache against the peak during a push, not against the total between runs. The old
+copies are deleted only at the end of a push, so until then every compiler cache exists twice.
+On 2026-12-29 the caches took 5.1 GB before a push and 9.3 GB at its peak. A cache of the
+AppImage's git sources (1.2 GB) brought the peak to 10.5 GB, so it was taken out again.
+
+Three rules keep the total bounded:
 
 - **One saver per compiler cache.** Only a push to `nightly` saves ccache; pull
   requests, manual runs and the nightly and release callers restore the newest
@@ -1351,7 +1365,7 @@ adds Tesseract, Leptonica and ZXing-cpp to what CI builds against.
 - The release contracts check that a package missing the helper fails its audit, that a resident needing an
   engine library fails it, that a changed vendored QR generator source is rejected, and that the helper's
   library closure cannot fall back to host libraries.
-- Editing `packaging/appimage/*.json` changes the AppImage source cache key and rebuilds the 224 MB source
+- Changing a git pin in `packaging/appimage/*.json` doesn't change the key of the AppImage's Ubuntu source
   cache. The engines' prefixes reuse the cache keyed by source, configuration and toolchain.
 - Pull-request CI skips the stable CVE policy and the draft audit. The exact-asset scan of all six
   packages with the three engines was rehearsed on d69 against the integration branch's SBOMs and passed
