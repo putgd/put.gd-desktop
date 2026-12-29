@@ -4,59 +4,42 @@
 When one fails, stop the others with everything they started, and exit with its status.
 A plain `command &` would keep running after the step had failed.
 """
-import ctypes
 import os
 import signal
 import subprocess
 import sys
-
-PR_SET_CHILD_SUBREAPER = 36
-
-
-def stop(groups):
-    for number in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(number, signal.SIG_IGN)
-    for group in groups:
-        try:
-            os.killpg(group, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-    for group in groups:
-        try:
-            while True:
-                os.waitpid(-group, 0)
-        except ChildProcessError:
-            pass
+import time
 
 
 def run(commands):
-    # Orphans of a stopped command become our children, so stop() can wait for them too.
-    if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0):
-        raise OSError(ctypes.get_errno(), 'prctl')
-    # A cancelled step gets a signal; leave through stop().
-    for number in (signal.SIGINT, signal.SIGTERM):
+    signals = (signal.SIGINT, signal.SIGTERM)
+    for number in signals:
         signal.signal(number, lambda received, _: sys.exit(128 + received))
-    running = {}
+    started = []
     try:
         for command in commands:
-            # Its own session, and so its own process group, which stop() ends as a whole.
-            process = subprocess.Popen(['bash', '-ec', command], stdin=subprocess.DEVNULL, start_new_session=True)
-            running[process.pid] = process
-        waiting = set(running)
-        while waiting:
-            pid, status = os.wait()
-            if pid not in waiting:
-                continue
-            waiting.remove(pid)
-            code = os.waitstatus_to_exitcode(status)
-            if code:
-                code = code if code > 0 else 128 - code
-                print(f'Exit status {code}, so the commands beside it are stopped: {running[pid].args[-1]}',
-                      file=sys.stderr, flush=True)
-                return code
-        return 0
+            started.append(subprocess.Popen(['bash', '-ec', command], stdin=subprocess.DEVNULL, start_new_session=True))
+        print(f'Started {len(started)} commands side by side', flush=True)
+        while True:
+            codes = [process.poll() for process in started]
+            for process, code in zip(started, codes):
+                if code:
+                    code = code if code > 0 else 128 - code
+                    print(f'Exit status {code}, so the commands beside it are stopped: {process.args[-1]}',
+                          file=sys.stderr, flush=True)
+                    return code
+            if None not in codes:
+                return 0
+            time.sleep(0.1)
     finally:
-        stop(running)
+        # A signal during Popen can still leave a command: a cancelled run publishes nothing and its machine is thrown away.
+        for number in signals:
+            signal.signal(number, signal.SIG_IGN)
+        running = [process for process in started if process.poll() is None]
+        for process in running:
+            os.killpg(process.pid, signal.SIGKILL)
+        for process in running:
+            process.wait()
 
 
 if __name__ == '__main__':
