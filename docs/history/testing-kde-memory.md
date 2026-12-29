@@ -213,7 +213,7 @@ with a 30-second timeout, working directory equal to the clean source57 checkout
 and `PUTGD_KDE_MEMORY_RUN` pointing to that result directory. Its command was:
 
 ```sh
-python3 -B /home/patrick/work/put.gd/work/kde-native-boundary/evaluate.py \
+python3 -B ~/work/put.gd/work/kde-native-boundary/evaluate.py \
   "${PUTGD_KDE_MEMORY_RUN:?Set result directory}"
 ```
 

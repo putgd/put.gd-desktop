@@ -93,7 +93,7 @@ folder and changes only its two host filesystem paths. Run from the repository:
 
 ```sh
 python3 - <<'PYREPLAY'
-import hashlib, json, pathlib, tempfile
+import hashlib, json, pathlib, re, tempfile
 root = pathlib.Path.cwd().resolve()
 raw = root / 'docs/evidence/2026-10-08-vm-memory-audit-raw'
 manifest = json.loads((raw / 'manifest.json').read_text())
@@ -104,11 +104,12 @@ parent.mkdir(parents=True, exist_ok=True)
 out = pathlib.Path(tempfile.mkdtemp(prefix='run-', dir=parent))
 source = (raw / 'guest-collect-original.py').read_text()
 replacements = {
-    "HOST_ROOT=pathlib.Path('/home/patrick/work/put.gd')":
-        f'HOST_ROOT=pathlib.Path({str(root)!r})',
     "pathlib.Path('/tmp/putgd-vm-memory-audit.json')":
         f'pathlib.Path({str(out / "guest.json")!r})',
 }
+# The recorded script names the checkout it ran in.
+source, count = re.subn(r"HOST_ROOT=pathlib\.Path\('[^']+'\)", lambda _: f'HOST_ROOT=pathlib.Path({str(root)!r})', source)
+assert count == 1
 for old, new in replacements.items():
     assert source.count(old) == 1
     source = source.replace(old, new)
