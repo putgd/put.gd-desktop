@@ -72,10 +72,10 @@ An edit of the clipboard or a file reads no screen, so a delay on one is refused
 - **`action.invoke` and MCP `perform_action`** use the `delaySeconds` they are given
   and never read the preference.
 
-The operation is accepted and journalled first, so its ID is returned at once and
-`operation.cancel` (MCP `cancel_operation`) works for the whole delay. Copy image from
-region is the exception: it is kept in memory only and never journalled, and its ID and
-`operation.cancel` work the same way.
+The app returns an operation ID as soon as it accepts the request. You can use
+`operation.cancel` (MCP `cancel_operation`) throughout the delay. The app keeps
+Copy image from region and Pin to screen in memory and never writes either
+operation to the journal.
 
 ### Order
 
