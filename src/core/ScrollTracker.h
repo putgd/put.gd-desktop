@@ -554,6 +554,14 @@ class ScrollTracker {
   // The frame with its lines on the rows they have in the last placed one, where
   // they moved unevenly (UnevenLines.h); its signature in work_ then is of that.
   FrameView onSameRows(const FrameView& given, LineSplit& split);
+  // The frame with the page on the columns it had in the first one, where it is drawn
+  // a pixel further to the side (SideStep.h); its signature is in work_.
+  FrameView onSameColumns(const FrameView& given);
+  struct Side {
+    int by = 0;                   // how many pixels further right the page is drawn than at first: -1, 0 or 1
+    std::vector<uint8_t> stands;  // cell columns that are where they always are
+  };
+  FrameView toSide(const FrameView& given, const Side& side, std::vector<uint8_t>& pixels) const;
   FrameView alignStrip(FrameView frame, Signature& cur, const Signature& ref, int d, std::vector<uint8_t>& pixels) const;
   FrameView straighten(const FrameView& given);  // by shift_, into straight_
   bool contradicted(const Signature& cur, long long pos, double keepShare) const;
@@ -626,6 +634,9 @@ class ScrollTracker {
   bool shiftOfLast_ = false;  // shift_ was found against the frame that is still last_
   std::vector<uint8_t> straight_;
   std::vector<uint8_t> goneRow_;  // the pixels of row shift_->gone
+  Side side_, lastSide_;  // of the newest frame, which may yet be refused, and of last_
+  bool besideBar_ = false;  // the pixel on either side of put.gd's bar counts as under it
+  std::vector<uint8_t> sidePixels_, sideTry_;
   // The cells of last_ as it came.
   std::vector<uint16_t> lastGiven_;
   bool stripAligned_ = false;
