@@ -2,9 +2,6 @@
 #include "PanelTone.h"
 #ifdef Q_OS_LINUX
 #include "platform/hyprland/HyprlandIpc.h"
-#include <QDBusConnection>
-#include <QDBusReply>
-#include <QDBusVariant>
 #endif
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -81,11 +78,9 @@ Fade windowFade(const FadeInputs& in) {
 Fade notificationFade(const FadeInputs& in, const QString& notificationServer) {
  const auto names = desktops(in.desktop);
  if (names.contains("x-cinnamon") || names.contains("cinnamon")) {
-  if (in.cinnamonAnimations == false) return {frameMarginMs, "cinnamon-animations-off"};
-  // Cinnamon waits for its 200 ms show animation to finish before running the
-  // 200 ms hide animation if CloseNotification arrives while showing (#4118).
-  // A close during the show left visible pixels 250 ms after reply in Mint 22.3.
-  return {2 * 200 + frameMarginMs, "cinnamon-notification-animation"};
+  // CloseNotification destroys the banner actor immediately. Only its empty
+  // container animates, so Mint 22.3 needs one repaint with effects on or off (#4118).
+  return {frameMarginMs, "cinnamon-notification-close"};
  }
  if (names.contains("kde")) {
   // KWin's fadingpopups uses an OutQuart curve ((1 - t)^4) over 600 * factor ms: fast at first,
@@ -128,24 +123,14 @@ void readHyprland(FadeInputs& in, const QByteArray& animations, const QByteArray
  const auto fadeLayersOut = hyprlandMs(list, {"fadeLayersOut", "fadeLayers", "fade", "global"});
  if (layersOut && fadeLayersOut) in.hyprlandLayerMs = qMax(*layersOut, *fadeLayersOut);
 }
-FadeInputs readInputs(bool forNotification) {
+FadeInputs readInputs() {
  FadeInputs in; in.desktop = qEnvironmentVariable("XDG_CURRENT_DESKTOP");
 #ifdef Q_OS_LINUX
- const auto names = desktops(in.desktop);
- if (forNotification && (names.contains("x-cinnamon") || names.contains("cinnamon"))) {
-  auto call = QDBusMessage::createMethodCall("org.Cinnamon", "/org/Cinnamon", "org.freedesktop.DBus.Properties", "Get");
-  call << QStringLiteral("org.Cinnamon") << QStringLiteral("AnimationsEnabled");
-  const QDBusReply<QDBusVariant> reply = QDBusConnection::sessionBus().call(call, QDBus::Block, 100);
-  if (reply.isValid() && reply.value().variant().typeId() == QMetaType::Bool)
-   in.cinnamonAnimations = reply.value().variant().toBool();
- }
- if (names.contains("hyprland")) {
+ if (desktops(in.desktop).contains("hyprland")) {
   // It answers in a millisecond or two; a silent one is not worth more than the wait for an unknown desktop.
   QByteArray animations, enabled;
   if (!HyprlandIpc::requestBlocking("j/animations", &animations, 100) && !HyprlandIpc::requestBlocking("j/getoption animations:enabled", &enabled, 100)) readHyprland(in, animations, enabled);
  }
-#else
- Q_UNUSED(forNotification);
 #endif
  if (desktops(in.desktop).contains("kde")) {
   in.kwinFadingPopups = PanelTone::kdeSetting("kwinrc", "Plugins", "fadingpopupsEnabled");

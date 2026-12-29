@@ -214,9 +214,9 @@ private slots:
   }
   for (const auto* desktop : {"X-Cinnamon", "Cinnamon"}) {
    closingfade::FadeInputs cinnamon;cinnamon.desktop=desktop;
-   QCOMPARE(closingfade::notificationFade(cinnamon,"cinnamon").ms,400+frame);
-   cinnamon.cinnamonAnimations=false;
-   QCOMPARE(closingfade::notificationFade(cinnamon,"cinnamon").ms,frame);
+   const auto fade=closingfade::notificationFade(cinnamon,"cinnamon");
+   QCOMPARE(fade.ms,frame);
+   QCOMPARE(fade.source,QString("cinnamon-notification-close"));
   }
  }
  void silverMainCaptureFollowsTheSavedChoice(){

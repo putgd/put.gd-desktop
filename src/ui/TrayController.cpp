@@ -1346,7 +1346,7 @@ void TrayController::beginOwnBannerDismissal(const QString& source) {
   if(!guard||guard->bannerDismissGeneration_!=generation)return;
   guard->bannerClosing_=false;
   guard->bannerClosedAt_.start();
-  guard->bannerFade_=closingfade::notificationFade(closingfade::readInputs(true),guard->native_?guard->native_->notificationServer():QString{});
+  guard->bannerFade_=closingfade::notificationFade(closingfade::readInputs(),guard->native_?guard->native_->notificationServer():QString{});
   const int rest=closingfade::remainingMs(guard->bannerFade_,guard->bannerClosedAt_.elapsed());
   logging::info(logUi(),"Notification banner fade started before capture",{{"source",source},{"fadeMs",guard->bannerFade_.ms},{"remainingMs",rest},{"fadeSource",guard->bannerFade_.source}});
   auto waiters=std::exchange(guard->bannerWaiters_,{});

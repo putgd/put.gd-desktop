@@ -531,11 +531,11 @@ void NativeTrayPrivate::notify(const QString& title, const QString& message, boo
  // A click on a notification without a link does what its onClick button does.
  if(link.isEmpty())for(const auto& action:actions)if(action.onClick&&action.key!="default"){names<<"default"<<action.label;values.insert("default",action.key+'\n'+action.value);break;}
  const bool hasActions=!values.isEmpty();
- const bool cinnamon=notificationServer_==QLatin1String("cinnamon")&&cinnamonCoreSessionEnvironment();
+ const bool cinnamon=cinnamonCoreSessionEnvironment();
  const bool dismissible=!warning&&(cinnamon?names.isEmpty():!hasActions);
  // Cinnamon reports transient banners closed when they expire. Its notification
  // list can otherwise keep routine notices open after the popup has disappeared.
- if(cinnamon&&dismissible)hints.insert("transient",true);
+ if(cinnamon&&dismissible&&notificationServer_==QLatin1String("cinnamon"))hints.insert("transient",true);
  const int timeout=NativeTray::notificationTimeoutMs(notificationServer_,hasActions);
  // Cinnamon removes an app's non-resident notifications as soon as one of its
  // windows takes focus, buttons and all; a resident one stays until used (#151).
