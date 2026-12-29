@@ -67,7 +67,7 @@ protected:
  QList<CaptureFrame> layout()const{return outputs_.layout();}
  bool unchanged(const QList<CaptureFrame>&,quint64)const;
  // remember=false for a text capture (#1428): Repeat last region keeps its rectangle.
- void capture(QString,QList<CaptureFrame>,quint64,ResourceLimits,std::function<void(PayloadResult)>,const QString& outcome,bool screenshotFirst=false,int delay=0,bool remember=true);
+ void capture(QString,QList<CaptureFrame>,quint64,ResourceLimits,std::function<void(PayloadResult)>,const QString& outcome,bool screenshotFirst=false,int delay=0,bool remember=true,QString tool={});
  // Capture monitor and Repeat last region (#1363): a known logical rectangle, no selector.
  void captureArea(QList<CaptureFrame>,quint64,QRectF,ResourceLimits,std::function<void(PayloadResult)>);
  // Remembers a region once it was captured, for Repeat last region.
@@ -75,7 +75,7 @@ protected:
  // After a delayed live selection: a locked screen captures nothing.
  void lockGate(int delay,std::function<void(Error)>);
  void captureScreens(QList<CaptureFrame>,quint64,QRectF,ResourceLimits,std::function<void(PayloadResult)>);
- void selectFrozen(QList<CaptureFrame>,quint64,ResourceLimits,std::function<void(PayloadResult)>,const QString& outcome,bool remember=true);
+ void selectFrozen(QList<CaptureFrame>,quint64,ResourceLimits,std::function<void(PayloadResult)>,const QString& outcome,bool remember=true,QString tool={});
  void compose(QList<CaptureFrame>,QList<CaptureFrame>,quint64,QRectF,const ResourceLimits&,std::function<void(PayloadResult)>);
  std::optional<RegionMemory> lastRegion_;
  CountdownProcess countdown_{QStringLiteral("putgd-region")};
