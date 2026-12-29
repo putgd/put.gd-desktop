@@ -1,7 +1,7 @@
 """Shared code for the repository's git hooks (#1959).
 
 The pre-push hook scans exactly the commits a push would publish with the
-gitleaks version and configuration the CI contracts job uses, so a token-shaped
+gitleaks version and configuration CI's contracts-secrets job uses, so a token-shaped
 test literal is refused before it reaches any branch CI scans. The other hook
 files here only forward to the hooks directory this one replaced, so a global
 rule such as a commit-msg check keeps running.
@@ -16,7 +16,7 @@ import sys
 import tarfile
 import tempfile
 
-# Keep in step with the contracts job in .github/workflows/ci.yml;
+# Keep in step with the contracts-secrets job in .github/workflows/ci.yml;
 # tests/ci/test_git_hooks.py fails when the two differ.
 GITLEAKS_VERSION = '8.30.1'
 GITLEAKS_URL = ('https://github.com/gitleaks/gitleaks/releases/download/'

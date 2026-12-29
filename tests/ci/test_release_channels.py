@@ -166,6 +166,7 @@ exit "$STATUS"
                 (True, True, True, True, False, False), (True, True, True, True, True, False),
                 (False, True, False, False, False, True)):
             expected = {'changes': 'success', 'contracts': 'success', 'contracts-surface': 'success',
+                        'contracts-secrets': 'success',
                         'sanitizer-report': 'success' if full else 'skipped',
                         'linux': 'success' if build else 'skipped',
                         'sanitizers': 'success' if sanitizers else 'skipped',
@@ -194,6 +195,24 @@ exit "$STATUS"
                         needs[name]['result'] = result
                         self.assertNotEqual(run().returncode, 0)
                 needs[name]['result'] = want
+
+    def test_the_cache_report_neither_delays_nor_fails_a_run(self):
+        ci = workflow('ci.yml')
+        summary, report = job(ci, 'ci'), job(ci, 'cache-report')
+        self.assertEqual(ci.count('cache-report'), 1, 'a job waits for the report')
+        self.assertNotIn('uses:', summary)
+        self.assertIn('    permissions: {}\n', summary)
+        # It reads the jobs that `CI` needs, once they have finished.
+        self.assertEqual(*(re.search(r'\n    needs: (\[.+\])\n', block)[1] for block in (summary, report)))
+        head, *steps = re.split(r'\n      - ', report)
+        self.assertIn('\n    continue-on-error: true\n', head)
+        self.assertEqual(len(steps), 2)
+        for step in steps:
+            self.assertIn('\n        continue-on-error: true\n', step)
+        # A push to nightly waits for a cancelled run to end, so that run starts no report. A job that
+        # ran out of time counts as cancelled too.
+        self.assertIn("\n    if: ${{ !cancelled() && !contains(needs.*.result, 'cancelled') && ", head)
+        self.assertIn('python3 tools/ci/cache_report.py --repo', steps[1])
 
     def test_nightly_publishes_push_ci_packages_only_from_a_verified_nightly_push(self):
         plan = job(workflow('nightly-publish.yml'), 'plan')
@@ -249,8 +268,9 @@ exit "$STATUS"
     def test_contracts_scan_every_ref_for_leaked_secrets(self):
         # A fork receives every public ref, so the scan reads all of them, with
         # the pinned gitleaks release and the repository's narrow allowlist.
-        contracts = job(workflow('ci.yml'), 'contracts')
-        self.assertIn('fetch-depth: 0', contracts.split('- name:', 1)[0])
+        contracts = job(workflow('ci.yml'), 'contracts-secrets')
+        self.assertIn('\n          fetch-depth: 0\n', contracts.split('- name:', 1)[0])
+        self.assertNotIn('filter:', contracts)
         scan = contracts.split('- name: Scan every branch and tag for leaked secrets', 1)[1].split('- name:', 1)[0]
         self.assertIn('if: ${{ !cancelled() }}', scan)
         self.assertRegex(scan, r'gitleaks/releases/download/v8\.\d+\.\d+/gitleaks_8\.\d+\.\d+_linux_x64\.tar\.gz')
@@ -274,7 +294,7 @@ exit "$STATUS"
         for name in ('ci.yml', 'package.yml', 'ci-images.yml', 'ui-catalog.yml', 'nightly.yml', 'nightly-publish.yml',
                      'nix.yml', 'sanitizer-build.yml'):
             text = workflow(name)
-            if name == 'ci.yml':  # `CI` doesn't wait 12 minutes for a report it can pass without.
+            if name == 'ci.yml':  # The next push doesn't wait 12 minutes for a report nothing needs.
                 text, short = re.subn(r'timeout-minutes: 1  #.*', 'timeout-minutes: 12', text)
                 self.assertEqual(short, 1)
             with self.subTest(workflow=name):
@@ -286,7 +306,7 @@ exit "$STATUS"
     def test_a_hanging_checkout_is_stopped_once_and_a_slow_one_may_finish(self):
         steps = []
         for name, jobs in {
-                'ci.yml': ('changes', 'contracts', 'contracts-surface', 'linux', 'sanitizers', 'pipewire', 'nix'),
+                'ci.yml': ('changes', 'contracts', 'contracts-surface', 'contracts-secrets', 'linux', 'sanitizers', 'pipewire', 'nix'),
                 'package.yml': ('native', 'source-build', 'arch', 'arch-install', 'appimage', 'appimage-sources',
                                 'appimage-pipewire', 'sbom', 'collect'),
                 'ci-images.yml': ('plan', 'build'),
@@ -351,7 +371,7 @@ exit "$STATUS"
 
     def test_a_cancelled_run_stops_at_once(self):
         # GitHub waits five minutes for a step that runs after a cancellation, and so does the next push.
-        for name in ('contracts', 'contracts-surface'):
+        for name in ('contracts', 'contracts-surface', 'contracts-secrets'):
             self.assertNotRegex(job(workflow('ci.yml'), name), r'if: .*always\(\)')
 
     def test_packages_build_every_format_and_collect_only_tagged_runs(self):
@@ -722,7 +742,7 @@ exit "$STATUS"
             with self.subTest(caller=caller):
                 for name in secret_names:
                     self.assertIn(f'{name}: ${{{{ secrets.{name} }}}}', block)
-        for non_package_job in ('changes', 'images', 'contracts', 'contracts-surface', 'linux', 'sanitizers', 'sanitizer-report', 'stale-caches', 'caches', 'pipewire', 'ci',
+        for non_package_job in ('changes', 'images', 'contracts', 'contracts-surface', 'contracts-secrets', 'linux', 'sanitizers', 'sanitizer-report', 'stale-caches', 'caches', 'pipewire', 'ci', 'cache-report',
                                 'branch-images', 'branch-packages', 'branch-catalog'):
             block = job(ci, non_package_job)
             for name in secret_names:

@@ -134,9 +134,7 @@ jobs:
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: false
-          # Full history and every branch and tag: the secret scan below reads
-          # them all, since a fork receives every public ref.
-          fetch-depth: 0
+          fetch-depth: 0  # the suites get a full clone, as on a developer's machine
           ref: ${{ inputs.release_tag || github.sha }}
       - name: Install QEMU disk utilities and dwz for the contracts
         env:
@@ -167,19 +165,6 @@ jobs:
       - name: Lab identity, storage safety and maintenance contracts
         if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
         run: python3 tools/ci/contracts.py lab --harness "$RUNNER_TEMP/test-harness"
-      - name: Encrypted-link viewer in Firefox and Chromium
-        # #2079: pin_viewer.py checks the viewer's hash, its CSP hashes and that it names no
-        # outside address. The browser vectors encrypt and open the format vectors in both
-        # browsers; their request log allows only the harness, the page and, for the two-file
-        # form, its same-origin ./NAME.bin. Two browsers at 240 s each leave the harness time to
-        # report a hang inside the step limit.
-        if: ${{ !cancelled() }}
-        timeout-minutes: 10
-        run: |
-          python3 tools/encrypt/pin_viewer.py --check
-          firefox --version
-          google-chrome --version
-          python3 tests/encrypt/browser_vectors.py --timeout 240
       - name: Replay saved live-S3 numeric evidence
         if: ${{ !cancelled() }}
         run: python3 tools/ci/contracts.py evidence
@@ -191,27 +176,6 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum --check --strict
           tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color -shellcheck= -pyflakes=
-      - name: Scan every branch and tag for leaked secrets
-        # Scoped exceptions live in .gitleaks.toml. Only sanitized SARIF enters
-        # the artifact directory, even when a finding fails the scan.
-        if: ${{ !cancelled() }}
-        run: |
-          archive="$RUNNER_TEMP/gitleaks.tar.gz"
-          python3 tools/releases/http_retry.py https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz "$archive"
-          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $archive" | sha256sum --check --strict
-          tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
-          GITLEAKS_BIN="$RUNNER_TEMP/gitleaks" python3 -m unittest discover -s tests/ci -p "test_git*.py" -v
-          mkdir -p build/contracts
-          report_dir=$(mktemp -d "$RUNNER_TEMP/gitleaks-report.XXXXXX")
-          trap 'rm -rf "$report_dir"' EXIT
-          status=0
-          "$RUNNER_TEMP/gitleaks" git . --config .gitleaks.toml --log-opts=--all --redact --no-banner \
-            --exit-code 1 --report-format sarif --report-path "$report_dir/raw.sarif" || status=$?
-          # A sanitizer failure must not hide the scanner's own result.
-          sanitized=0
-          python3 tools/ci/sanitize_gitleaks_sarif.py "$report_dir/raw.sarif" build/contracts/gitleaks.sarif || sanitized=$?
-          if [ "$status" -ne 0 ]; then exit "$status"; fi
-          exit "$sanitized"
       - name: Preserve contract reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -286,6 +250,67 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: contracts-surface
+          path: build/contracts/
+          if-no-files-found: warn
+          retention-days: 30
+
+  contracts-secrets:
+    # Beside the other contracts, so that neither waits for the browsers or for the scan of every commit.
+    # Both steps need only what the runner already has.
+    name: contracts (secrets, viewer)
+    if: ${{ !inputs.package_only || inputs.package_only == 'off' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - *quick-fetch
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 12
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
+        with:
+          persist-credentials: false
+          # Full history and every branch and tag: the secret scan below reads
+          # them all, since a fork receives every public ref.
+          fetch-depth: 0
+          ref: ${{ inputs.release_tag || github.sha }}
+      - name: Scan every branch and tag for leaked secrets
+        # Scoped exceptions live in .gitleaks.toml. Only sanitized SARIF enters
+        # the artifact directory, even when a finding fails the scan.
+        if: ${{ !cancelled() }}
+        run: |
+          archive="$RUNNER_TEMP/gitleaks.tar.gz"
+          python3 tools/releases/http_retry.py https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz "$archive"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
+          GITLEAKS_BIN="$RUNNER_TEMP/gitleaks" python3 -m unittest discover -s tests/ci -p "test_git*.py" -v
+          mkdir -p build/contracts
+          report_dir=$(mktemp -d "$RUNNER_TEMP/gitleaks-report.XXXXXX")
+          trap 'rm -rf "$report_dir"' EXIT
+          status=0
+          "$RUNNER_TEMP/gitleaks" git . --config .gitleaks.toml --log-opts=--all --redact --no-banner \
+            --exit-code 1 --report-format sarif --report-path "$report_dir/raw.sarif" || status=$?
+          # A sanitizer failure must not hide the scanner's own result.
+          sanitized=0
+          python3 tools/ci/sanitize_gitleaks_sarif.py "$report_dir/raw.sarif" build/contracts/gitleaks.sarif || sanitized=$?
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
+          exit "$sanitized"
+      - name: Encrypted-link viewer in Firefox and Chromium
+        # #2079: pin_viewer.py checks the viewer's hash, its CSP hashes and that it names no
+        # outside address. The browser vectors encrypt and open the format vectors in both
+        # browsers; their request log allows only the harness, the page and, for the two-file
+        # form, its same-origin ./NAME.bin. Two browsers at 240 s each leave the harness time to
+        # report a hang inside the step limit.
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: |
+          python3 tools/encrypt/pin_viewer.py --check
+          firefox --version
+          google-chrome --version
+          python3 tests/encrypt/browser_vectors.py --timeout 240
+      - name: Preserve the scan's report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: contracts-secrets
           path: build/contracts/
           if-no-files-found: warn
           retention-days: 30
@@ -774,12 +799,9 @@ jobs:
     if: ${{ always() && (!inputs.package_only || inputs.package_only == 'off') }}
     # This needs the whole sanitizer matrix, including resident on PRs and nightly pushes.
     # A release checks nightly-packages separately.
-    needs: [changes, contracts, contracts-surface, linux, sanitizers, sanitizer-report, packages, pipewire]
+    needs: [changes, contracts, contracts-surface, contracts-secrets, linux, sanitizers, sanitizer-report, packages, pipewire]
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      actions: read  # this run's jobs, for the cache report
-      checks: read  # their annotations
+    permissions: {}
     steps:
       - name: Require every selected job
         env:
@@ -792,6 +814,7 @@ jobs:
           needs = json.loads(os.environ['NEEDS'])
           selected = needs['changes'].get('outputs', {})
           expected = {'changes': 'success', 'contracts': 'success', 'contracts-surface': 'success',
+                      'contracts-secrets': 'success',
                       'sanitizer-report': 'success' if os.environ['FULL_SANITIZERS'] == 'true' else 'skipped',
                       'linux': 'success' if selected.get('build') == 'true' else 'skipped',
                       'sanitizers': 'success' if selected.get('sanitizers') == 'true' else 'skipped',
@@ -805,13 +828,25 @@ jobs:
               failed |= got != want
           sys.exit(1 if failed else 0)
           PY
-      # The cache report only informs: neither of its steps can fail the required check.
-      # A cancelled run skips both, so the push that waits for it starts sooner. This job
-      # only starts after the cancellation, so the jobs before it have to tell.
+
+  cache-report:
+    # actions/cache only warns when a save or restore fails, and the job passes (#2161). This report
+    # only informs: `CI` doesn't wait for it, and neither a failed step nor a failed job fails the run.
+    # A cancelled run skips it, so the push that waits for that run starts sooner.
+    name: cache report
+    needs: [changes, contracts, contracts-surface, contracts-secrets, linux, sanitizers, sanitizer-report, packages, pipewire]
+    if: ${{ !cancelled() && !contains(needs.*.result, 'cancelled') && (!inputs.package_only || inputs.package_only == 'off') }}
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read  # this run's jobs
+      checks: read  # their annotations
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 1  # `CI` waits for this report, and passes without it
+        timeout-minutes: 1  # the next push waits for this run, and nothing needs the report
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
-        if: ${{ !cancelled() && !contains(needs.*.result, 'cancelled') }}
         continue-on-error: true
         with:
           ref: ${{ inputs.release_tag || github.sha }}
@@ -819,8 +854,6 @@ jobs:
           sparse-checkout: tools/ci/cache_report.py
           sparse-checkout-cone-mode: false
       - name: Report caches that did not save or restore
-        # actions/cache only warns when a save fails, and the job passes (#2161).
-        if: ${{ !cancelled() && !contains(needs.*.result, 'cancelled') }}
         continue-on-error: true
         timeout-minutes: 5
         env:

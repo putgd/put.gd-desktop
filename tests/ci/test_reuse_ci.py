@@ -20,7 +20,7 @@ class Reuse(unittest.TestCase):
                     'path': '.github/workflows/ci.yml', 'repository': {'full_name': 'owner/repo'},
                     'head_repository': {'full_name': 'owner/repo'},
                     'html_url': 'https://github.com/owner/repo/actions/runs/123'}
-        names = ['contracts', 'contracts (surface)', 'CI', 'sanitizers (clang ASan/UBSan, core)',
+        names = ['contracts', 'contracts (surface)', 'contracts (secrets, viewer)', 'CI', 'sanitizers (clang ASan/UBSan, core)',
                  'sanitizers (clang ASan/UBSan, resident)',
                  *(f'sanitizers (clang ASan/UBSan, scroll-{n})' for n in range(1, 6)),
                  *(f'linux ({release}, {part})' for release in ('24.04', '26.04')
@@ -267,8 +267,9 @@ class Packages(unittest.TestCase):
             self.assertIn('name: ' + name + '\n', package)
         self.assertIn('name: release-native-${{ matrix.name }}', package)
         ci = (root / '.github/workflows/ci.yml').read_text()
-        self.assertIn('contracts (surface)', reuse_ci.SOURCE_JOBS)
-        self.assertIn('\n    name: contracts (surface)\n', ci)
+        for name in ('contracts (surface)', 'contracts (secrets, viewer)'):
+            self.assertIn(name, reuse_ci.SOURCE_JOBS)
+            self.assertIn('\n    name: ' + name + '\n', ci)
         sys.path.insert(0, str(root / 'tools/releases'))
         import collect
         self.assertEqual(tuple(name for name, _, _ in collect.NATIVE_TARGETS), (*reuse_ci.NATIVE, 'archlinux'))
