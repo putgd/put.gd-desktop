@@ -1,8 +1,10 @@
 """Run the complete lab and surface inventories from the staged pin."""
+import io
 import json
 from pathlib import Path
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 
@@ -118,21 +120,43 @@ class RunGroup(unittest.TestCase):
 
     def test_a_long_suite_is_dealt_out_and_every_test_runs_once(self):
         suite = 'tests/desktop/test_surface_a.py'
-        names = [f'test_{number}' for number in range(7)]
-        text = 'import pytest\nclass Drive:\n    pass\n@pytest.fixture\ndef start():\n    pass\n'
-        text += ''.join(f'@pytest.mark.parametrize("n", [1, 2])\ndef {name}(n):\n    pass\n' for name in names)
-        (self.root / suite).write_text(text)
-        with patch.dict(contracts.PARTS, {suite: 3}, clear=True):
-            commands = contracts.suite_commands(suite, self.root)
-            self.assertEqual(len(commands), 3)
-            self.assertCountEqual([word for command in commands for word in command if '::' in word],
-                                  [f'{suite}::{name}' for name in names])
-            self.assertFalse(any(suite in command for command in commands), 'a part also runs the whole file')
-            for wrong in ('class TestMore:\n    pass\n', 'class More(unittest.TestCase):\n    pass\n'):
-                (self.root / suite).write_text(text + wrong)
-                with self.assertRaisesRegex(ValueError, 'has a test class'):
-                    contracts.suite_commands(suite, self.root)
-        self.assertEqual(len(contracts.suite_commands('tests/desktop/test_surface_b.py', self.root)), 1)
+        (self.root / 'pytest.ini').write_text('[pytest]\n')
+        # What only pytest knows about: parameters, a class, and tests that no `def test_` in the file shows.
+        (self.root / suite).write_text(textwrap.dedent("""
+            import pathlib, unittest, pytest
+            def ran(name):
+                with pathlib.Path('ran.txt').open('a') as out:
+                    out.write(name + '\\n')
+            @pytest.mark.parametrize('n', ['1', 'two words', '3.5'])
+            def test_parameters(n):
+                ran(n)
+            class Case(unittest.TestCase):
+                def test_in_a_class(self):
+                    ran('class')
+            test_made = lambda: ran('made')
+            def test_fails():
+                ran('fails')
+                assert False
+        """))
+        with patch.dict(contracts.PARTS, {suite: 4}, clear=True), patch.object(contracts, 'suites', return_value=[suite]), \
+                patch.object(sys, 'stderr', io.StringIO()) as errors:
+            self.assertEqual(contracts.run_group('lab', self.root, self.root), 1)
+        self.assertCountEqual((self.root / 'ran.txt').read_text().splitlines(),
+                              ['1', 'two words', '3.5', 'class', 'made', 'fails'])
+        self.assertRegex(errors.getvalue(), r'(?m)^Failed: tests/desktop/test_surface_a\.py \(part \d of 4\)$')
+        self.assertEqual(len(json.loads((self.root / 'lab-contracts.json').read_text())['suites']), 4)
+
+    def test_a_suite_whose_tests_cannot_be_listed_runs_whole(self):
+        suite = 'tests/desktop/test_surface_a.py'
+        for code, text in ((2, f'{suite}::test_a\n1 error in 0.1s\n'), (0, f'{suite}::test_a\n2 tests collected in 0.1s\n')):
+            with self.subTest(text), patch.dict(contracts.PARTS, {suite: 4}, clear=True), \
+                    patch.object(contracts, 'run_suite', return_value=({'exitCode': code}, text)):
+                self.assertEqual(contracts.suite_commands(suite, self.root),
+                                 [(suite, contracts.suite_command(suite, self.root))])
+
+    def test_the_dealt_out_suites_exist(self):
+        inventory = (contracts.ROOT / 'tests/ci/lab-suites.txt').read_text().splitlines()
+        self.assertLessEqual(set(contracts.PARTS), set(inventory))
 
     def test_only_named_tests_take_names_and_a_root(self):
         for wrong in (['release', 'extra'], ['release', '--name', 'some'], ['release', '--root', '/'],
