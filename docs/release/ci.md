@@ -6,7 +6,7 @@ use disposable Kubernetes containers in the lab.
 Use the [lab guide](https://github.com/putgd/lab/blob/main/docs/bug-checks.md) and check
 [workload coverage](https://github.com/putgd/lab/blob/main/docs/workloads.md) before claiming a result.
 
-Ten workflows cover every event. Jobs that gate one another run in the same
+Eleven workflows cover every event. Jobs that gate one another run in the same
 workflow run and are linked with `needs:`. Nightlies can reuse completed source
 checks, or the whole push-CI run with its packages, for their exact commit; an
 absent or failed lookup runs the tests again. The only wait on another workflow
@@ -20,11 +20,12 @@ dropped on 2026-10-31; CI no longer compiles or provisions Windows.
 | --- | --- | --- |
 | `ci.yml` | every pull request, pushes to `nightly`, manual runs; called by nightly and release | contracts, Linux tests, clang ASan/UBSan core tests, packages, the AppImage's pipewiresrc on PipeWire 1.6; on `nightly` pushes, cache pruning |
 | `nix.yml` | pushes to `nightly` | build the flake and check the installed package independently of CI and publication |
-| `ci-images.yml` | called first by `ci.yml`; 00:17 UTC daily and manual | check the prebuilt images the container jobs run in and build any whose inputs changed; daily, build the new week's images ([CI images](#ci-images)) |
+| `ci-images.yml` | called first by `ci.yml`, `nightly.yml` and `sanitizer-build.yml`; 00:17 UTC daily and manual | check the prebuilt images the container jobs run in and build any whose inputs changed; daily, build the new week's images ([CI images](#ci-images)) |
 | `package.yml` | called by `ci.yml` | five native packages, AppImage, their SBOMs and vulnerability scan, and with a tag the collected `release-assets` |
 | `nightly.yml` | 10:23 UTC daily and manual | skip unchanged source, or tag the commit and publish the packages push CI built for it (testing and packaging here when it can't), then notify put.gd-site; run every test under clang ASan/UBSan; re-scan the latest stable release's SBOMs |
 | `nightly-publish.yml` | called by `nightly.yml` | hold the `nightly-publication` lock while it tags, publishes and prunes, one nightly at a time |
 | `sanitizer-build.yml` | pushes to `nightly` | compile all targets with Clang, ASan and UBSan, save the compiler cache and report failures in a tracking issue |
+| `ui-catalog.yml` | called by `nightly.yml`, and by a manual `ci.yml` run with the `package_only` input | render the [UI catalog](../design/ui-catalog.md) |
 | `map-redraw.yml` | manual, or started by `tools/lab/surface_map/evidence_results.py publish` | draw [map.put.gd](https://map.put.gd) again for the newest published nightly, with the automated test results recorded in put.gd-evidence since; it does nothing while a nightly is running, and `-f dry_run=true` uploads nothing. Like the nightly, it writes the front page as `index.html` and the detailed map as `details.html`. If the front page can't be drawn or its numbers don't match the data, the run warns and the detailed map is published as both |
 | `release.yml` | pushes to `main` and manual | tag the stable merge commit, test, package and stage a draft |
 | `renovate.yml` | 04:17 UTC Mondays and manual; pull requests that change it | open dependency-update pull requests against `nightly`; on pull requests, a read-only lookup ([dependency updates](#dependency-updates)) |
@@ -105,7 +106,7 @@ and the bundled sources must match the AppImage receipt) and publishes them with
 `publish.py --nightly --built-by`. The release notes name the push-CI run as the
 build and its debug symbols' home, and the nightly run as the publisher; the
 publication receipt records both. The run's record is the nightly run's
-`source-ci-provenance` artifact, which `surface-map` also reads for the UI catalog.
+`source-ci-provenance` artifact.
 
 A green PR run that deferred `appimage-sources` cannot supply the job and
 artifact required by `--rehearse-run`. For a complete rehearsal, use a
@@ -145,7 +146,7 @@ push if its files can't change their result (`deferred()`):
 | --- | --- |
 | `appimage-sources` | anything but ordinary source and test files, `cmake/Recording.cmake` and the narrowed files |
 | `sbom` | anything but ordinary source and test files, the GNOME extension and the narrowed files |
-| `appimage-pipewire` | anything but ordinary source and test files outside `src/record/` and `src/core/`, the GNOME extension, `packaging/linux/`, `packaging/nix/`, `tools/proton/` and the narrowed files |
+| `appimage-pipewire` | anything but ordinary source and test files outside `src/record/`, `src/core/` and `tests/native/pipewire/`, the GNOME extension, `packaging/linux/`, `packaging/nix/`, `tools/proton/` and the narrowed files |
 
 Pushes, planned nightlies, releases and pull requests into `main` never skip them.
 
@@ -164,7 +165,7 @@ select packages, because the source archive carries them.
 The **sanitizers** jobs run for changes to `src/core/`, `src/app/`, `src/ipc/`
 and non-Python files under `tests/unit/`, `tests/integration/`, `tests/fixtures/`,
 `tests/fuzz/` and `tests/sanitizer/`. They also run for `cmake/`, `tools/ci/`
-(except the narrowed files above), `.github/actions/sanitizers/`,
+(except the files above that select only contracts), `.github/actions/sanitizers/`,
 `CMakeLists.txt`, `CMakePresets.json` and `.github/workflows/ci.yml`.
 
 The **pipewire** check runs whenever packages are selected or a change touches
@@ -656,7 +657,7 @@ the compressed compiler cache was 372 MiB. Instrumented QtCore used 29 MiB.
 Its key is `qt-asan-core-26.04-qt<distro Qt package version>-clang<version>-<recipe hash>`.
 Changing Qt, clang or the recipe triggers a rebuild. Changing the archive format
 in the container also causes a miss, even when the key matches. If several jobs
-miss the same entry, each builds what it needs and the full build saves it.
+miss the same entry, each builds what it needs. On `nightly` the full build saves it, elsewhere `core` does.
 
 Measured run times from 2026-10-19 are in [the CI records](../history/ci-records.md#sanitizers-job-runtime-2026-10-19).
 
@@ -718,7 +719,7 @@ reads the newest one on a ref. Three rules keep the total bounded:
 
 - **One saver per compiler cache.** Only a push to `nightly` saves ccache; pull
   requests, manual runs and the nightly and release callers restore the newest
-  `nightly` entry. A cancelled run doesn't save.
+  `nightly` entry. A cancelled run doesn't save, except the source export's compile.
 - **Trimmed and capped.** The build step records its start time, and afterwards
   `ccache --evict-older-than` drops every entry the build neither hit nor stored,
   so the saved cache is one build's working set, not every object since the first
@@ -726,8 +727,8 @@ reads the newest one on a ref. Three rules keep the total bounded:
   `CCACHE_MAXSIZE` caps each job in case the working set grows. The Linux,
   sanitizer and package jobs and the source-export compile all trim this way.
 - **Pruning on every `nightly` push.** The `prune caches` job in `ci.yml` runs
-  `tools/ci/cache_prune.py` after the Linux, sanitizer and package jobs. A push that a
-  newer one cancels never gets that far, so `prune caches left by earlier pushes` runs
+  `tools/ci/cache_prune.py` after the Linux, sanitizer and package jobs. A run that
+  fails or is cancelled may never get that far, so `prune caches left by earlier pushes` runs
   the same script at the start of every push. Both use the run's
   `GITHUB_TOKEN` (`actions: write`, `pull-requests: read`; the nightly and release
   callers grant them, and the jobs run only on `nightly` pushes). The script deletes, by id:
@@ -1165,7 +1166,7 @@ and the paths under it).
 ## Package installs
 
 `tools/ci/install-packages.sh` (dnf or apt-get; Arch uses pacman directly) installs the profiles'
-packages at image build time. Both contracts jobs, `appimage-sources` and `sbom`
+packages at image build time. Both contracts jobs, `appimage-sources`, `sbom` and the nightly's `publish`
 still call it directly on the hosted runner for their few packages. It works in three
 layers:
 
@@ -1248,8 +1249,8 @@ run time and above its worst bounded install path (four stopped attempts plus
 | Job | Normal run (min) | `timeout-minutes` |
 | --- | --- | --- |
 | `images / build` | 3–20 | 100 |
-| `images / plan`, both `prune caches` jobs, release `tag` | under 1 | 10–15 |
-| nightly read-only `plan` | under 1 | 15 |
+| `images / plan`, both `prune caches` jobs, release `tag` | under 1 | 15–25 |
+| nightly read-only `plan` | under 1 | 25 |
 | `nightly-publish.yml` `plan` | under 1 plus any wait for the commit’s push CI to finish | 240 |
 | `packages / native` (5 targets), `packages / arch` | 3–5, or up to 7 when much must be compiled again | 90 |
 | `packages / appimage` | 5–6 with a warm compiler cache, 17 cold | 180 |
@@ -1263,7 +1264,7 @@ run time and above its worst bounded install path (four stopped attempts plus
 | `sanitizers`, `core` and `resident` | 2–7, by how much must be compiled again | 90 |
 | `sanitizers`, `scroll-1` to `scroll-5` | 3–5 | 90 |
 | nightly `sanitizers`, `all-build` and `all-1` through `all-5` | 14–16 for the full build and first group with 70–74% compiler cache hits in [the daily trial](https://github.com/putgd/put.gd-desktop/actions/runs/52452950171) | 60 |
-| `sanitizer-report` | under 1 | 10 |
+| `sanitizer-report` | under 1 | 20 |
 | `pipewire`, `packages / appimage-pipewire` | 1–2 | 30 |
 | nightly `publish`, release `draft` | 7–8 (including collection when it reuses push CI) / 6 | 60 |
 
@@ -1272,10 +1273,10 @@ have run for a while.
 
 Steps that clone or download outside the helper have step limits:
 the package jobs' SDK source and Proton helper step 20 minutes, "Provision pinned Proton
-helper" in the `linux` jobs 15, "Provision pinned AWS SDK" 30. The actionlint download uses `curl --retry 3
---connect-timeout 30 --max-time 300`, and `portable_appimage.py` downloads the
+helper" in the `linux` jobs 15, "Provision pinned AWS SDK" 30. The actionlint and gitleaks downloads
+use `tools/releases/http_retry.py`, which gives up after seven minutes, and `portable_appimage.py` downloads the
 AppImage tools with a 120 s socket timeout. Each `actions/checkout` step in the
-pull request, package, image, UI catalog, nightly and Nix workflows may take 12
+pull request, package, image, UI catalog, nightly, full sanitizer build and Nix workflows may take 12
 minutes. In that step only, git gives up after 30 seconds of silence, and the action
 tries twice more. That limit doesn't cover a connection that hangs while it is set up, which
 now and then lasts minutes although a new one works at once. The remaining gap is

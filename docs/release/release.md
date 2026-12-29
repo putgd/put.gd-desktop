@@ -877,7 +877,8 @@ The retained `exact-asset-audit-TAG` artifact includes failures and raw findings
 See [the runbook](release-runbook.md#4-run-acceptance-on-the-stable-draft) for the
 builder command and the separate manual review/acceptance boundary.
 
-Every `package.yml` run, tagged or not, ends with an `sbom` job (#420). It
+Every `package.yml` run, tagged or not, ends with an `sbom` job (#420), except on pull
+requests that [leave it to the push](ci.md#job-selection). It
 downloads the seven packages, pins Syft and Grype by version and SHA-256
 (`packaging/sbom/tools.lock.json`), and runs `tools/releases/sbom.py`:
 
