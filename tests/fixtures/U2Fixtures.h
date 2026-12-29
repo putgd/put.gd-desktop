@@ -36,6 +36,9 @@ public:
  // Unlocking the saved credentials an item's receipt names (#3174) always succeeds here.
  std::atomic_int unlocks{0};
  void unlockLinkCredentials(const StorageReceipt&,std::function<void(Error)> reply) override {++unlocks;reply({});}
+ // The link a renewal answers with; without it this destination cannot renew one.
+ std::function<StorageReceipt(StorageReceipt)> renewLink;
+ void refreshLink(const StorageReceipt& receipt,std::function<void(StatResult)> reply) override {if(renewLink)reply({"own",renewLink(receipt),{}});else StorageProvider::refreshLink(receipt,std::move(reply));}
  bool prepareUploads=false,deferChecks=false;QList<std::function<void()>> checkCompletions;
  // Read on upload worker threads and set by tests: atomic.
  std::atomic_bool deferUploads{false};QList<std::function<void()>> completions;QList<UploadRequest> requests;

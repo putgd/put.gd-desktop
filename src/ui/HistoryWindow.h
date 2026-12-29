@@ -92,8 +92,8 @@ private:
  // The status line's notes put.gd clears later carry a kind, so clearing one never reads its words.
  enum class StatusNote { None, DeletionProgress, DeletionAccepted, LinkRefresh };
  void setStatus(const QString& text,StatusNote note);StatusNote statusNote()const;StatusNote statusNote_=StatusNote::None;QString statusNoteText_;
- // While the server is asked about expired links, which can take half a minute each.
- void linksRefreshing(int count);void linksRefreshed();
+ // While the server is asked about expired links, which can take half a minute each. An id is listed once for each request that waits for it.
+ QStringList refreshingLinks_;void linksRefreshing(const QStringList& ids);void linksRefreshed(const QStringList& ids);void showRefreshingLinks();
  void notify(const Error&,const QString& success={},StatusNote note=StatusNote::None);void showError(const QString& text,const QJsonObject& target);void notice(const QString& text);void dismissNotice();void notifyLocked(const Error&,const QString& entry);void credentialsUnlocked(const QString& entry);static QString keychainEntry(const QJsonObject& item);
  void localError(const QString& kind,const QString& code,const QString& text,const QString& historyId={},const QString& operationId={});
  static QJsonObject errorTarget(const Error&,const QString& historyId={},const QString& kind={});
