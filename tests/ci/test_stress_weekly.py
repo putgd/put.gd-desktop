@@ -240,7 +240,7 @@ class StatusReporting(unittest.TestCase):
             'commit': 'abcdef1234567890',
             'results': '/home/alice/work/flake-stress/weekly-2026-12-27',
             'reason': ('failed on lab-box-72.lan at /home/alice/work/put.gd-stress/build '
-                       f'from 192.168.68.72 for alice with {marker}'),
+                       f'from 192.168.1.72 for alice with {marker}'),
         }
         with patch.object(stress_weekly.socket, 'gethostname', return_value='lab-box-72.lan'), \
                 patch.dict(os.environ, {'USER': 'alice', 'LOGNAME': 'alice'}):
@@ -248,7 +248,7 @@ class StatusReporting(unittest.TestCase):
                 status, token=marker, home=Path('/home/alice'), host='lab-box-72.lan', user='alice')
         first_line = body.splitlines()[0]
         self.assertTrue(first_line.startswith("The weekly stress test didn't finish: "))
-        for forbidden in ('lab-box-72', 'alice', '/home/alice', 'flake-stress', '192.168.68.72', marker):
+        for forbidden in ('lab-box-72', 'alice', '/home/alice', 'flake-stress', '192.168.1.72', marker):
             self.assertNotIn(forbidden, body)
         self.assertIn('2026-12-27', body)
         self.assertIn('`build-failed`', body)

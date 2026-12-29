@@ -667,7 +667,7 @@ private slots:
         QCOMPARE(secretKeys(settings), QStringList({"data"}));
         // Plain HTTP beyond loopback needs the destination's own switch.
         settings = defaults();
-        settings["requestUrl"] = "http://192.168.68.71:18361/api/upload";
+        settings["requestUrl"] = "http://192.0.2.71:18361/api/upload";
         QCOMPARE(validateSettings(settings).code, QString("http_insecure_url"));
         settings["allowInsecureHttp"] = true;
         QVERIFY(!validateSettings(settings));
