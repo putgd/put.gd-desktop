@@ -419,7 +419,7 @@ class ScrollTracker {
   // the frame (blockRows x cellPx), row-major, 1 where pinned.
   std::vector<uint8_t> pinnedMask(int& blockCols, int& blockRowsOut) const;
 
-  struct Signature;  // per-frame row signatures (ScrollTracker.cpp)
+  struct Signature;  // per-frame row signatures (ScrollFrame.h)
   struct Store;      // per page row: what is written, and its band signature
 
  private:

@@ -43,6 +43,7 @@
 //   last one is looked up in the image already built, which grows at both
 //   ends (searchStore, Store).
 #include "ScrollTracker.h"
+#include "ScrollFrame.h"
 #include "SideStep.h"
 
 #include <algorithm>
@@ -57,10 +58,6 @@
 #include <set>
 #include <string_view>
 #include <unordered_map>
-
-#if defined(__SSE2__)
-#include <emmintrin.h>
-#endif
 
 namespace putgd::scroll {
 
@@ -145,32 +142,8 @@ std::vector<uint8_t> MemoryCanvas::image(long long from, long long to) const {
   return out;
 }
 
-// ------------------------------------------------------------------ signatures
-
-// Per frame: the mean of R+2G+B over each cell (cellPx columns of one row) and
-// each voting band, in sixteenths (0..16320), and whether it is textured.
-struct ScrollTracker::Signature {
-  int h = 0, cells = 0, bands = 0;
-  std::vector<uint16_t> cell, cellTex;  // h * cells
-  std::vector<uint16_t> band, bandTex;  // h * bands
-  std::vector<int> bandLo;              // bands + 1 cell boundaries
-  // h * cells: each cell's middle pixel, its colour where its brightness says
-  // too little (plain cells; see cellSample). Read while the row is at hand.
-  std::vector<uint32_t> sample;
-  const uint32_t* sampleRow(int y) const { return &sample[size_t(y) * cells]; }
-  const uint16_t* cellRow(int y) const { return &cell[size_t(y) * cells]; }
-  const uint16_t* cellTexRow(int y) const { return &cellTex[size_t(y) * cells]; }
-  const uint16_t* bandRow(int y) const { return &band[size_t(y) * bands]; }
-  const uint16_t* bandTexRow(int y) const { return &bandTex[size_t(y) * bands]; }
-  bool sameRow(int y, const Signature& other, int r) const {
-    return std::equal(cellRow(y), cellRow(y) + cells, other.cellRow(r)) &&
-           std::equal(sampleRow(y), sampleRow(y) + cells, other.sampleRow(r));
-  }
-};
-
 namespace {
 
-inline unsigned absDiff(unsigned a, unsigned b) { return a > b ? a - b : b - a; }
 // Cells with texture a row needs to be taken for a line along the frame's edge (#1796).
 constexpr int kEdgeLineCells = 16;
 
@@ -181,52 +154,9 @@ constexpr int kTileRows = 32;
 constexpr int kLivePanelUpdates = 4;  // Repeated changes, not a single redraw (#3844).
 constexpr int kNearStart = 32;        // Rows under the capture's start that still count as it (endHere).
 
-uint32_t px(const uint8_t* p) {
-  uint32_t v;
-  std::memcpy(&v, p, 4);
-  return v & 0x00FFFFFFu;
-}
-
 // Two pixels are one colour (defined with the static columns' rules below).
 bool sameColour(uint32_t a, uint32_t b);
 bool nearRgb(uint32_t a, uint32_t b, int lim);
-
-// A cell's colour where its brightness says too little: its middle pixel. A
-// plain cell (one that does not differ from the rows above and below it) is
-// nearly always one colour across, and where it is not (a border down it) its
-// brightness, the mean of all its pixels, is compared as well.
-inline uint32_t cellSample(const uint8_t* row, int c, int cellPx, int width) {
-  return px(row + size_t(std::min(width - 1, c * cellPx + cellPx / 2)) * 4);
-}
-
-// The loops over a row's lanes, eight at a time with SSE2 and one at a time
-// without. Lanes are 16 bits; masks are 0 or 1.
-#if defined(__SSE2__)
-inline __m128i ld(const uint16_t* p) { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(p)); }
-inline void st(uint16_t* p, __m128i v) { _mm_storeu_si128(reinterpret_cast<__m128i*>(p), v); }
-inline __m128i absd(__m128i a, __m128i b) { return _mm_or_si128(_mm_subs_epu16(a, b), _mm_subs_epu16(b, a)); }
-// 0xFFFF where a <= t
-inline __m128i le(__m128i a, __m128i t) { return _mm_cmpeq_epi16(_mm_subs_epu16(a, t), _mm_setzero_si128()); }
-inline unsigned hsum(__m128i v) {
-  alignas(16) uint16_t x[8];
-  _mm_store_si128(reinterpret_cast<__m128i*>(x), v);
-  return unsigned(x[0]) + x[1] + x[2] + x[3] + x[4] + x[5] + x[6] + x[7];
-}
-#endif
-
-// out = 1 where the cell differs from the row above or below by thr or more.
-void textureMask(const uint16_t* r, const uint16_t* up, const uint16_t* dn, int n, unsigned thr, uint16_t* out) {
-  int k = 0;
-#if defined(__SSE2__)
-  const __m128i t = _mm_set1_epi16(short(thr - 1)), one = _mm_set1_epi16(1);
-  for (; k + 8 <= n; k += 8) {
-    const __m128i v = ld(r + k);
-    const __m128i flat = _mm_and_si128(le(absd(v, ld(up + k)), t), le(absd(v, ld(dn + k)), t));
-    st(out + k, _mm_andnot_si128(flat, one));
-  }
-#endif
-  for (; k < n; ++k) out[k] = uint16_t(absDiff(r[k], up[k]) >= thr || absDiff(r[k], dn[k]) >= thr);
-}
 
 // out = 1 where the lane votes: not pinned, and not where it was.
 void inclusion(const uint16_t* a, const uint16_t* b, const uint16_t* pin, int n, unsigned tol, uint16_t* out) {
@@ -392,111 +322,6 @@ void stillCounts(const uint16_t* a, const uint16_t* b, const uint16_t* ta, const
     if (!(ta[k] | tb[k])) continue;
     ++inf;
     agree += same;
-  }
-}
-
-#if defined(__SSE2__)
-// R+2G+B over each 8-pixel cell of a row, times two (sixteenths of the mean).
-void cellSums8(const uint8_t* p, int cells, uint16_t* out) {
-  const __m128i bgr = _mm_set1_epi32(0x00FFFFFF), green = _mm_set1_epi32(0x0000FF00), zero = _mm_setzero_si128();
-  int c = 0;
-  for (; c + 2 <= cells; c += 2) {
-    const uint8_t* q = p + size_t(c) * 32;
-    const __m128i v0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(q));
-    const __m128i v1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(q + 16));
-    const __m128i v2 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(q + 32));
-    const __m128i v3 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(q + 48));
-    // Each SAD gives two 64-bit sums; green is added once more.
-    const __m128i s0 = _mm_add_epi64(_mm_add_epi64(_mm_sad_epu8(_mm_and_si128(v0, bgr), zero), _mm_sad_epu8(_mm_and_si128(v1, bgr), zero)),
-                                     _mm_add_epi64(_mm_sad_epu8(_mm_and_si128(v0, green), zero), _mm_sad_epu8(_mm_and_si128(v1, green), zero)));
-    const __m128i s1 = _mm_add_epi64(_mm_add_epi64(_mm_sad_epu8(_mm_and_si128(v2, bgr), zero), _mm_sad_epu8(_mm_and_si128(v3, bgr), zero)),
-                                     _mm_add_epi64(_mm_sad_epu8(_mm_and_si128(v2, green), zero), _mm_sad_epu8(_mm_and_si128(v3, green), zero)));
-    // [s0.lo + s0.hi, s1.lo + s1.hi] in the two 64-bit lanes.
-    const __m128i both = _mm_add_epi64(_mm_unpacklo_epi64(s0, s1), _mm_unpackhi_epi64(s0, s1));
-    out[c] = uint16_t(unsigned(_mm_cvtsi128_si32(both)) * 2u);
-    out[c + 1] = uint16_t(unsigned(_mm_cvtsi128_si32(_mm_srli_si128(both, 8))) * 2u);
-  }
-  for (; c < cells; ++c) {
-    const __m128i v0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + size_t(c) * 32));
-    const __m128i v1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + size_t(c) * 32 + 16));
-    __m128i sum = _mm_add_epi64(_mm_sad_epu8(_mm_and_si128(v0, bgr), zero), _mm_sad_epu8(_mm_and_si128(v1, bgr), zero));
-    sum = _mm_add_epi64(sum, _mm_add_epi64(_mm_sad_epu8(_mm_and_si128(v0, green), zero),
-                                           _mm_sad_epu8(_mm_and_si128(v1, green), zero)));
-    const unsigned total = unsigned(_mm_cvtsi128_si32(sum)) + unsigned(_mm_cvtsi128_si32(_mm_srli_si128(sum, 8)));
-    out[c] = uint16_t(total * 2u);
-  }
-}
-#endif
-
-
-void computeSignature(const FrameView& f, int cellPx, const std::vector<int>& bandLo, int cellTexture,
-                      int bandTexture, ScrollTracker::Signature& s) {
-  const int w = f.width, h = f.height, cells = (w + cellPx - 1) / cellPx, bands = int(bandLo.size()) - 1;
-  s.h = h;
-  s.cells = cells;
-  s.bands = bands;
-  s.bandLo = bandLo;
-  s.cell.resize(size_t(h) * cells);
-  s.cellTex.resize(size_t(h) * cells);
-  s.band.resize(size_t(h) * bands);
-  s.bandTex.resize(size_t(h) * bands);
-  s.sample.resize(size_t(h) * cells);
-
-  const int full = w / cellPx;
-  // The mean of a band's cells by a multiplication (2^32 / cells, rounded up).
-  std::vector<uint64_t> recip(static_cast<size_t>(bands));
-  for (int b = 0; b < bands; ++b) {
-    const uint64_t n = uint64_t(bandLo[b + 1] - bandLo[b]);
-    recip[size_t(b)] = ((uint64_t(1) << 32) + n - 1) / n;
-  }
-  for (int y = 0; y < h; ++y) {
-    const uint8_t* p = f.row(y);
-    uint16_t* out = &s.cell[size_t(y) * cells];
-    // R+2G+B over a cell from 32-bit loads: blue and red add up in two
-    // 16-bit halves at once, green beside them.
-    int c0 = 0;
-#if defined(__SSE2__)
-    if (cellPx == 8) {
-      cellSums8(p, full, out);
-      c0 = full;
-    }
-#endif
-    for (int c = c0; c < full; ++c) {
-      const uint8_t* q = p + size_t(c) * cellPx * 4;
-      uint32_t br = 0, g = 0;
-      for (int x = 0; x < cellPx; ++x) {
-        uint32_t v;
-        std::memcpy(&v, q + 4 * x, 4);
-        br += v & 0x00FF00FFu;
-        g += (v >> 8) & 0xFFu;
-      }
-      out[c] = uint16_t(((br & 0xFFFFu) + (br >> 16) + 2u * g) * 16u / unsigned(cellPx));
-    }
-    if (full < cells) {
-      unsigned sum = 0;
-      const int n = w - full * cellPx;
-      for (int x = full * cellPx; x < w; ++x) sum += unsigned(p[4 * x]) + 2u * p[4 * x + 1] + p[4 * x + 2];
-      out[full] = uint16_t(sum * 16u / unsigned(n));
-    }
-    uint16_t* bo = &s.band[size_t(y) * bands];
-    for (int b = 0; b < bands; ++b) {
-      unsigned sum = 0;
-      for (int c = bandLo[b]; c < bandLo[b + 1]; ++c) sum += out[c];
-      bo[b] = uint16_t((uint64_t(sum) * recip[size_t(b)]) >> 32);
-    }
-    uint32_t* so = &s.sample[size_t(y) * cells];
-    for (int c = 0; c < cells; ++c) so[c] = cellSample(p, c, cellPx, w);
-  }
-  for (int y = 0; y < h; ++y) {
-    const uint16_t* r = s.cellRow(y);
-    const uint16_t* up = y > 0 ? s.cellRow(y - 1) : r;
-    const uint16_t* dn = y + 1 < h ? s.cellRow(y + 1) : r;
-    textureMask(r, up, dn, cells, unsigned(cellTexture), &s.cellTex[size_t(y) * cells]);
-    const uint16_t* br = s.bandRow(y);
-    const uint16_t* bu = y > 0 ? s.bandRow(y - 1) : br;
-    const uint16_t* bd = y + 1 < h ? s.bandRow(y + 1) : br;
-    textureMask(br, bu, bd, bands, unsigned(bandTexture), &s.bandTex[size_t(y) * bands]);
-
   }
 }
 
