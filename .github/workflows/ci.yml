@@ -384,8 +384,7 @@ jobs:
           retention-days: 30
 
   sanitizers:
-    # Not in the required `CI` summary until it has proven stable (#90). Its steps
-    # are .github/actions/sanitizers, which nightly.yml also runs on every test.
+    # Its steps are .github/actions/sanitizers, which nightly.yml also runs on every test.
     name: sanitizers (clang ASan/UBSan)
     needs: [changes, images]
     if: needs.changes.outputs.sanitizers == 'true'
@@ -548,8 +547,7 @@ jobs:
   ci:
     name: CI
     if: always()
-    # sanitizers is not required, only waited for: the cache report reads its annotations too.
-    # nightly-packages is neither: a release checks it instead.
+    # Not nightly-packages: a release checks those instead.
     needs: [changes, contracts, linux, sanitizers, packages, pipewire]
     runs-on: ubuntu-24.04
     permissions:
@@ -568,6 +566,7 @@ jobs:
           selected = needs['changes'].get('outputs', {})
           expected = {'changes': 'success', 'contracts': 'success',
                       'linux': 'success' if selected.get('build') == 'true' else 'skipped',
+                      'sanitizers': 'success' if selected.get('sanitizers') == 'true' else 'skipped',
                       'packages': 'success' if selected.get('packages') == 'true'
                                   and os.environ['PACKAGES_BESIDE'] != 'true' else 'skipped',
                       'pipewire': 'success' if selected.get('pipewire') == 'true' and selected.get('packages') != 'true' else 'skipped'}

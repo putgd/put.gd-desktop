@@ -152,16 +152,19 @@ exit "$STATUS"
         summary = job(workflow('ci.yml'), 'ci')
         script = textwrap.dedent(summary.split("python3 - <<'PY'\n", 1)[1].rsplit('          PY', 1)[0])
         # A push to nightly builds its packages beside the summary: `packages` must be skipped there.
-        for build, packages, pipewire, beside in ((False, False, False, False), (True, False, False, False),
-                                                  (False, False, True, False), (True, True, True, False),
-                                                  (True, True, True, True)):
+        for build, sanitizers, packages, pipewire, beside in (
+                (False, False, False, False, False), (True, False, False, False, False),
+                (True, True, False, False, False), (False, False, False, True, False),
+                (True, True, True, True, False), (True, True, True, True, True)):
             expected = {'changes': 'success', 'contracts': 'success',
                         'linux': 'success' if build else 'skipped',
+                        'sanitizers': 'success' if sanitizers else 'skipped',
                         'packages': 'success' if packages and not beside else 'skipped',
                         'pipewire': 'success' if pipewire and not packages else 'skipped'}
             needs = {name: {'result': result} for name, result in expected.items()}
             needs['changes']['outputs'] = {name: str(value).lower() for name, value in
-                                           (('build', build), ('packages', packages), ('pipewire', pipewire))}
+                                           (('build', build), ('sanitizers', sanitizers), ('packages', packages),
+                                            ('pipewire', pipewire))}
 
             def run():
                 return subprocess.run([sys.executable, '-c', script], capture_output=True, text=True,
@@ -174,7 +177,8 @@ exit "$STATUS"
                 for result in ('failure', 'cancelled', 'skipped', 'success'):
                     if result == want:
                         continue
-                    with self.subTest(build=build, packages=packages, pipewire=pipewire, beside=beside,
+                    with self.subTest(build=build, sanitizers=sanitizers, packages=packages,
+                                      pipewire=pipewire, beside=beside,
                                       job=name, result=result):
                         needs[name]['result'] = result
                         self.assertNotEqual(run().returncode, 0)
