@@ -70,6 +70,14 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
+          # Every container job waits for this one. It reads only the inputs of the images;
+          # test_ci_images.py checks that all of them are here.
+          sparse-checkout: |
+            /tools/ci/
+            /tools/releases/install-native-deps.sh
+            /packaging/appimage/tools.lock.json
+            /tests/native/pipewire/ci_check.sh
+          sparse-checkout-cone-mode: false
       - name: Log in to the registry
         env:
           TOKEN: ${{ github.token }}
