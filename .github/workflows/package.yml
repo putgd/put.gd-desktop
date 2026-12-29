@@ -174,7 +174,10 @@ jobs:
         with:
           path: build/ccache-package
           key: ccache-package-${{ matrix.name }}-${{ steps.sdk-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ccache-package-${{ matrix.name }}-${{ steps.sdk-key.outputs.key }}-
+          # ccache checks every entry itself, so after a dependency change the older cache still helps.
+          restore-keys: |
+            ccache-package-${{ matrix.name }}-${{ steps.sdk-key.outputs.key }}-
+            ccache-package-${{ matrix.name }}-
       - name: Build production release and audit native package
         env:
           FORMAT: ${{ matrix.format }}
@@ -453,7 +456,10 @@ jobs:
         with:
           path: build/ccache-package
           key: ccache-package-appimage-${{ steps.sdk-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ccache-package-appimage-${{ steps.sdk-key.outputs.key }}-
+          # ccache checks every entry itself, so after a dependency change the older cache still helps.
+          restore-keys: |
+            ccache-package-appimage-${{ steps.sdk-key.outputs.key }}-
+            ccache-package-appimage-
       - name: Build and audit AppImage
         env:
           CMAKE_C_COMPILER_LAUNCHER: ccache
