@@ -2598,7 +2598,7 @@ other tool active it does not. The user's side is in the
       "Last, first" takes a comma with an optional space on either side.
       Every occurrence is found, overlapping ones too, and a word belongs to one match.
     - **Edges.** A term starts and ends at a word edge or beside a character that is not a letter
-      or digit. `patrick` matches `/home/patrick/x`, `patrick@d69:~$`, `Patrick's` and
+      or digit. `patrick` matches `/home/patrick/x`, `patrick@laptop:~$`, `Patrick's` and
       `Patrick,`, but not `patricks` or `pattern`.
     - **Misreads.** A term with 6 letters or more also reads `I`, `l`, `1` and `|` as one
       character, `O` and `0` as one, and `rn` as `m`, on both sides. A shorter term must match

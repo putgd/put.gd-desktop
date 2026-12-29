@@ -109,9 +109,9 @@ The implementation is built locally against distro Qt 6.4.2 (dynamic), C++20 and
 
 ```sh
 cmake --preset dev \
-  -DCMAKE_PREFIX_PATH=/home/patrick/work/put.gd/build/sdk \
-  -DPUTGD_AWS_RUNTIME_DIR=/home/patrick/work/put.gd/build/sdk/lib \
-  -DPUTGD_AWS_SOURCE_DIR=/home/patrick/work/put.gd/build/dependencies/aws-sdk-cpp
+  -DCMAKE_PREFIX_PATH=$HOME/work/put.gd/build/sdk \
+  -DPUTGD_AWS_RUNTIME_DIR=$HOME/work/put.gd/build/sdk/lib \
+  -DPUTGD_AWS_SOURCE_DIR=$HOME/work/put.gd/build/dependencies/aws-sdk-cpp
 cmake --build --preset dev
 ```
 

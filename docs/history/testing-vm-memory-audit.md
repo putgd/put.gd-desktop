@@ -104,7 +104,7 @@ parent.mkdir(parents=True, exist_ok=True)
 out = pathlib.Path(tempfile.mkdtemp(prefix='run-', dir=parent))
 source = (raw / 'guest-collect-original.py').read_text()
 replacements = {
-    "HOST_ROOT=pathlib.Path('/home/patrick/work/put.gd')":
+    "HOST_ROOT=pathlib.Path.home()/'work/put.gd'":
         f'HOST_ROOT=pathlib.Path({str(root)!r})',
     "pathlib.Path('/tmp/putgd-vm-memory-audit.json')":
         f'pathlib.Path({str(out / "guest.json")!r})',

@@ -43,20 +43,21 @@ without Patrick's approval and two other verified copies.
 
 For a workstation fallback, restore the whole bundle into a fresh staging
 directory, verify it, then rename it into place. Never restore part of a bundle.
-From Fedora (Debian: `.69` and `d69/known_hosts`):
+With `BUILDER` set to the Fedora builder's `USER@ADDRESS` and `KEY` to your SSH key file (Debian: its address and
+`d69/known_hosts`):
 
 ```sh
 set -euo pipefail
 name=windows11
-dest=/home/patrick/work/put.gd/work/windows/bases/$name
+dest=$HOME/work/put.gd/work/windows/bases/$name
 test ! -e "$dest"
 mkdir -p "$(dirname "$dest")"
-stage=$(mktemp -d /home/patrick/work/put.gd/work/windows/.restore-XXXXXX)
+stage=$(mktemp -d $HOME/work/put.gd/work/windows/.restore-XXXXXX)
 rsync -aS --protect-args \
-  -e 'ssh -i /home/patrick/.ssh/awskey_110724 -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/home/patrick/work/put.gd/work/remote-builders/f44/known_hosts' \
-  "patrick@192.168.68.70:/home/patrick/work/put.gd/work/windows/bases/$name" "$stage/"
+  -e "ssh -i $KEY -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/work/put.gd/work/remote-builders/f44/known_hosts" \
+  "$BUILDER:work/put.gd/work/windows/bases/$name" "$stage/"
 # Expected listing: the bundle's transfer receipt (or S3 windows/$name/files.txt)
-cp "/home/patrick/work/put.gd/work/verification/windows-base-transfer-ac7e257b9e53/source-files.txt" "$stage/files.txt"
+cp "$HOME/work/put.gd/work/verification/windows-base-transfer-ac7e257b9e53/source-files.txt" "$stage/files.txt"
 ```
 
 The receipt above is for `windows11`; for `windows10` use
