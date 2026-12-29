@@ -9,6 +9,7 @@ namespace putgd {
 struct HistoryQuery {
  int limit=50,offset=0;
  QString search,category,mime,profileId,uploadStatus,localStatus,remoteStatus,from,to;
+ bool includeCancelled=true;
  // Keyset cursor: only records after this one (its created and id) in list order. A scan that pages with it
  // can't skip a record when another request removes one it already passed, as OFFSET can.
  QString afterCreated,afterId;

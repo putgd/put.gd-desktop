@@ -1087,6 +1087,143 @@ private slots:
    QCOMPARE(dialog->property("forgetIds").toJsonArray(),QJsonArray{"free-1"});
   }
  }
+ // #4115: quit-interrupted uploads (single file, batch, and legacy records written with op.cancelled=true
+ // + uploadStatus=failed) show in History with Retry upload and exact Failed/Today counts, while an upload
+ // cancelled by hand stays hidden by default and never counts as Failed.
+ void quitInterruptedAndManualCancelCountsMatchRows() {
+  QTemporaryDir d;
+  SettingsService settings(d.filePath("config.json"));
+  QVERIFY(settings.save(configuration(d.path(), true), {}));
+  ProviderRegistry registry;
+  Source source;
+  OperationService operations(d.filePath("data"), settings, registry, source);
+  PUTGD_TRY_VERIFY(operations.ready());
+  const auto today = QDate::currentDate();
+  const auto stamp = [](const QDate& day, const QTime& time) { return QDateTime(day, time).toUTC().toString(Qt::ISODateWithMs); };
+  {
+   HistoryStore ledger(operations.databasePath());
+   auto makeItem = [](const QString& id, const QString& name, const QString& status, Error err = {}) {
+    OperationItem item;
+    item.artifact.id = id; item.artifact.name = name; item.artifact.mime = "image/png";
+    item.artifact.category = "images"; item.artifact.bytes = 128;
+    item.uploadStatus = status; item.phase = status; item.error = err;
+    if (status == "uploaded") item.receipt.directUrl = "https://example.invalid/" + name;
+    return item;
+   };
+   const auto quitErr = recoveryError("operation_interrupted", "put.gd quit during this upload.", "Select Retry upload in History.");
+
+   // 1) Uploaded file.
+   Operation ok; ok.id = "op-ok"; ok.action = "region"; ok.created = stamp(today, QTime(10, 0));
+   ok.restore(OperationState::Completed); ok.settings = settings.snapshot();
+   ok.items.append(makeItem("item-ok", "ok.png", "uploaded"));
+   QVERIFY(!ledger.saveOperation(ok));
+
+   // 2) Single-file upload interrupted by quit.
+   Operation intr; intr.id = "op-intr"; intr.action = "region"; intr.created = stamp(today, QTime(10, 5));
+   intr.restore(OperationState::Interrupted); intr.settings = settings.snapshot(); intr.error = quitErr;
+   intr.items.append(makeItem("item-intr", "interrupted-shot.png", "failed", quitErr));
+   QVERIFY(!ledger.saveOperation(intr));
+
+   // 3) Multi-file batch interrupted by quit (1 uploaded, 1 failed).
+   Operation batch; batch.id = "op-batch"; batch.action = "files"; batch.created = stamp(today, QTime(10, 10));
+   batch.restore(OperationState::Interrupted); batch.settings = settings.snapshot(); batch.error = quitErr;
+   batch.items.append(makeItem("item-batch-1", "batch-ok.png", "uploaded"));
+   batch.items.append(makeItem("item-batch-2", "batch-cut.png", "failed", quitErr));
+   QVERIFY(!ledger.saveOperation(batch));
+
+   // 4) Upload cancelled by hand: must stay hidden by default and never count as Failed.
+   Operation manual; manual.id = "op-manual"; manual.action = "region"; manual.created = stamp(today, QTime(10, 15));
+   manual.restore(OperationState::Cancelled); manual.cancelled = true; manual.settings = settings.snapshot();
+   manual.items.append(makeItem("item-manual", "manual-cancel.png", "cancelled", {"cancelled", "Upload cancelled.", {}}));
+   QVERIFY(!ledger.saveOperation(manual));
+
+   // 5) Legacy quit-interrupted entry already in SQLite (op.cancelled=true + uploadStatus=failed).
+   Operation legacy; legacy.id = "op-legacy"; legacy.action = "region"; legacy.created = stamp(today, QTime(10, 20));
+   legacy.restore(OperationState::Cancelled); legacy.cancelled = true; legacy.settings = settings.snapshot();
+   legacy.items.append(makeItem("item-legacy", "legacy-quit.png", "failed", {"cancelled", "Upload cancelled. Requests already sent to the server cannot be recalled.", {}}));
+   QVERIFY(!ledger.saveOperation(legacy));
+
+   // 6) Legacy cancelled batch with an unstarted 'stored' file (pre-#4115 break/lease-cancel shape):
+   //    startup recover() normalizes it to 'cancelled' so it stays hidden by default and never counts as Failed.
+   Operation legacyStored; legacyStored.id = "op-legacy-stored"; legacyStored.action = "files"; legacyStored.created = stamp(today, QTime(10, 25));
+   legacyStored.restore(OperationState::Cancelled); legacyStored.cancelled = true; legacyStored.settings = settings.snapshot();
+   legacyStored.items.append(makeItem("item-legacy-stored", "legacy-unstarted.png", "stored"));
+   QVERIFY(!ledger.saveOperation(legacyStored));
+   Error recoverErr;
+   ledger.recover(&recoverErr);
+   QVERIFY(!recoverErr);
+  }
+
+  HistoryService history(operations);
+  UiSessionFixture fixture(settings, operations, history);
+  HistoryWindow view(fixture.session);
+  view.resize(1280, 720);
+  view.show();
+  auto* list = view.findChild<QListView*>("historyList");
+  auto* count = view.findChild<QLabel*>("historyCount");
+  auto* model = qobject_cast<HistoryModel*>(list->model());
+  QVERIFY(list && count && model);
+  auto inspect = [&]() -> QJsonObject {
+   bool done = false; Error err; QJsonObject state;
+   view.command({{"action", "inspect"}}, [&](Error e, QJsonObject s) { err = e; state = s; done = true; });
+   return done && !err ? state : QJsonObject{};
+  };
+
+  // Default All items: 5 rows (manual-cancel and legacy-unstarted both hidden), Today = 5 items, Failed = 3.
+  PUTGD_TRY_COMPARE(model->rowCount(), 5);
+  PUTGD_TRY_COMPARE(count->text(), strings::history::window::items(5));
+  PUTGD_TRY_COMPARE(model->index(0).data(HistoryModel::DayCountRole).toString(), strings::history::model::items(5));
+  PUTGD_TRY_COMPARE(inspect()["categoryTotals"].toObject()["all"].toInt(), 5);
+  QCOMPARE(inspect()["categoryTotals"].toObject()["failed"].toInt(), 3);
+  QCOMPARE(inspect()["days"].toArray()[0].toObject()["files"].toInt(), 5);
+
+  bool sawInterrupted = false, sawLegacy = false;
+  for (int row = 0; row < model->rowCount(); ++row) {
+   const auto rec = model->record(row);
+   QVERIFY(rec["id"].toString() != "item-manual");
+   QVERIFY(rec["id"].toString() != "item-legacy-stored");
+   if (rec["id"].toString() == "item-intr") {
+    sawInterrupted = true;
+    const auto subtitle = model->index(row).data(HistoryModel::SubtitleRole).toString();
+    QVERIFY2(subtitle.contains("put.gd quit during this upload."), qPrintable(subtitle));
+    QVERIFY(HistoryModel::failed(rec));
+    QVERIFY(HistoryModel::retryUpload(rec));
+    QCOMPARE(model->index(row).data(HistoryModel::PrimaryKindRole).toInt(), int(HistoryModel::RowAction::RetryUpload));
+   }
+   if (rec["id"].toString() == "item-legacy") {
+    sawLegacy = true;
+    QVERIFY(HistoryModel::failed(rec));
+    QVERIFY(HistoryModel::retryUpload(rec));
+    QCOMPARE(model->index(row).data(HistoryModel::PrimaryKindRole).toInt(), int(HistoryModel::RowAction::RetryUpload));
+   }
+  }
+  QVERIFY(sawInterrupted);
+  QVERIFY(sawLegacy);
+
+  // Failed uploads view: exactly 3 rows matching Failed (3).
+  view.command({{"action", "showCategory"}, {"category", "failed"}}, [](Error e, QJsonObject) { QVERIFY(!e); });
+  PUTGD_TRY_COMPARE(model->rowCount(), 3);
+  PUTGD_TRY_COMPARE(count->text(), strings::history::window::items(3));
+  QCOMPARE(inspect()["categoryTotals"].toObject()["failed"].toInt(), 3);
+
+  // Back to All items, toggle Include cancelled ON -> 7 rows (manual-cancel + legacy-unstarted shown), Today = 7 items, Failed STILL 3.
+  view.command({{"action", "showCategory"}, {"category", ""}}, [](Error e, QJsonObject) { QVERIFY(!e); });
+  PUTGD_TRY_COMPARE(model->rowCount(), 5);
+  view.command({{"action", "setFilter"}, {"key", "includeCanceled"}, {"value", "true"}}, [](Error e, QJsonObject) { QVERIFY(!e); });
+  PUTGD_TRY_COMPARE(model->rowCount(), 7);
+  PUTGD_TRY_COMPARE(count->text(), strings::history::window::items(7));
+  PUTGD_TRY_COMPARE(model->index(0).data(HistoryModel::DayCountRole).toString(), strings::history::model::items(7));
+  PUTGD_TRY_COMPARE(inspect()["categoryTotals"].toObject()["all"].toInt(), 7);
+  QCOMPARE(inspect()["categoryTotals"].toObject()["failed"].toInt(), 3);
+  QCOMPARE(inspect()["days"].toArray()[0].toObject()["files"].toInt(), 7);
+
+  // Toggle Include cancelled OFF -> back to 5 rows, Today = 5 items, Failed = 3.
+  view.command({{"action", "removeFilter"}, {"key", "includeCanceled"}}, [](Error e, QJsonObject) { QVERIFY(!e); });
+  PUTGD_TRY_COMPARE(model->rowCount(), 5);
+  PUTGD_TRY_COMPARE(count->text(), strings::history::window::items(5));
+  PUTGD_TRY_COMPARE(model->index(0).data(HistoryModel::DayCountRole).toString(), strings::history::model::items(5));
+  PUTGD_TRY_COMPARE(inspect()["categoryTotals"].toObject()["failed"].toInt(), 3);
+ }
  // #4101: gallery cards elide long status lines (such as "Saved previously · Local file unavailable"
  // or a long scrolling note) before the right-aligned timestamp so status and time never overlap,
  // at both 100% and 150% text scale.
