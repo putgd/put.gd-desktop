@@ -9181,7 +9181,7 @@ FrameView ScrollTracker::straighten(const FrameView& given) {
 // #3674. A camera pan can move even a whole screen exactly like scrolling.
 // Look instead for a growing strip at the foot, with something changing
 // independently above it. Never infer a distance through the video itself.
-int ScrollTracker::pageBelowVideo(const FrameView& frame) {
+int ScrollTracker::pageBelowVideo(const FrameView& frame, bool probing) {
   const int h = frame.height;
   // Use the same columns as the tracker. A scrollbar moves separately.
   const int left = cellLo_ * opts_.cellPx;
@@ -9216,8 +9216,9 @@ int ScrollTracker::pageBelowVideo(const FrameView& frame) {
   int same = need;
   while (same < h - step && before[size_t(h - same - 1)] == edge.rows[size_t(h - same - step - 1)]) ++same;
   // While the video holds a frame, carry the known boundary forward.
-  // A full-width pan alone never starts or confirms a strip.
-  if (same == h - step) {
+  // During the first auto-scroll probe, part of the video can hold too.
+  // Keep only the known page rows. Neither case confirms an advance.
+  if (same == h - step || (probing && edge.below && same > edge.below)) {
     if (!edge.below) return refuse();
     edge.below += step;
     return 0;
@@ -9440,7 +9441,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   const auto skip = [&](SkipReason reason) {
     // A notch finishes before the first second tells us this is a video.
     // Keep its evidence on skipped frames only. No wait on a normal page.
-    if (watchEdge && !hint.openingVideo) pageBelowVideo(frame);
+    if (watchEdge && !hint.openingVideo) pageBelowVideo(frame, true);
     if (hinted && split.change > 0) skippedInsert_ = split.change;
     r.status = TrackStatus::Skipped;
     r.reason = reason;

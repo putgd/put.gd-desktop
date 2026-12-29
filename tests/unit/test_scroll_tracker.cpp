@@ -11410,6 +11410,35 @@ void testOpeningVideo() {
   const auto delayed = runOpeningVideo(360, true, {}, 0, 0, 20000, VideoDetail::None, 108, 3240, 49);
   check("a growing strip can wait for the fifth look on a slow desktop",
         delayed.height == 3600 && delayed.exact && delayed.reachedEnd && delayed.foundAgain == 1);
+
+  // Firefox's first notch on a 560-row video (#3674). Replay the measured
+  // times, page positions and matching video rows with synthetic pixels.
+  MemoryCanvas canvas(480);
+  ScrollTracker tracker(canvas);
+  TrackerHint probe;
+  probe.driven = true;
+  probe.videoRowsBefore = 0;
+  Buf page = makePage(480, 800);
+  const auto sample = [&](int ms, int rows, int held = 0) {
+    fillNoise(page, 0, 0, 480, 560 - held, uint32_t(ms));
+    const auto frame = cropFrame(page, rows, 560);
+    tracker.addFrame(frame.view(), probe, ms);
+  };
+  sample(0, 0);
+  sample(205, 67);
+  sample(223, 118);
+  sample(242, 142, 160);
+  check("a held video edge cannot confirm a second advance", !tracker.growingPageRows());
+  sample(260, 164);
+  check("the changing edge confirms only the page rows", tracker.growingPageRows() == 164);
+  sample(278, 181, 159);
+  sample(301, 195, 161);
+  sample(322, 204);
+  sample(342, 207, 161);
+  sample(360, 207);
+  sample(378, 207, 162);
+  sample(396, 207, 164);
+  check("the first notch keeps the confirmed strip without joining", tracker.growingPageRows() == 207 && tracker.height() == 560);
 }
 
 void testOpeningVideoFastScroll() {
