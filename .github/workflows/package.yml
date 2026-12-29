@@ -93,10 +93,15 @@ jobs:
             build/sdk
             build/sdk-cache.json
           key: ${{ steps.sdk-key.outputs.key }}
-      - name: Verify pinned SDK source
+      - name: Verify pinned SDK source and provision pinned Proton helper
         # Packages ship the SDK licenses and the source export rebuilds against this tree.
+        # Neither needs the other, so they download and build side by side.
         timeout-minutes: 20
-        run: bash tools/ci/sdk-source.sh
+        env:
+          # npm's own per-request retries for registry errors (#368); #332's exit 152 is a CPU-time kill, not this.
+          npm_config_fetch_retries: '5'
+        run: |
+          python3 tools/ci/side_by_side.py 'python3 tools/proton/provision_runtime.py' 'bash tools/ci/sdk-source.sh'
       - name: Verify restored prefix
         if: steps.sdk-cache.outputs.cache-hit == 'true'
         run: python3 tools/ci/sdk_cache.py verify --key '${{ steps.sdk-key.outputs.key }}'
@@ -112,12 +117,6 @@ jobs:
             build/sdk
             build/sdk-cache.json
           key: ${{ steps.sdk-key.outputs.key }}
-      - name: Provision pinned Proton helper
-        timeout-minutes: 15
-        env:
-          # npm's own per-request retries for registry errors (#368); #332's exit 152 is a CPU-time kill, not this.
-          npm_config_fetch_retries: '5'
-        run: python3 tools/proton/provision_runtime.py
       - name: Identify ONNX Runtime build environment
         if: matrix.name == 'ubuntu24.04'
         id: ort-key
@@ -151,7 +150,10 @@ jobs:
         with:
           path: build/ccache-package
           key: ccache-package-${{ matrix.name }}-${{ steps.sdk-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ccache-package-${{ matrix.name }}-${{ steps.sdk-key.outputs.key }}-
+          # ccache checks every entry itself, so after a dependency change the older cache still helps.
+          restore-keys: |
+            ccache-package-${{ matrix.name }}-${{ steps.sdk-key.outputs.key }}-
+            ccache-package-${{ matrix.name }}-
       - name: Build production release and audit native package
         env:
           FORMAT: ${{ startsWith(matrix.name, 'fedora') && 'RPM' || 'DEB' }}
@@ -389,7 +391,10 @@ jobs:
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: ${{ inputs.package_target == '' }}
+          # Every commit, which the version counts, but only this one's files.
+          # The files come after the fetch, in git checkout, which gives up on a silent connection but has no second try.
           fetch-depth: 0
+          filter: tree:0
           ref: ${{ inputs.release_tag || github.sha }}
       - name: Trust the container checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -400,9 +405,6 @@ jobs:
       - name: Validate exact release source
         if: inputs.release_tag != '' || inputs.planned_nightly
         run: python3 tools/releases/verify_tag.py --tag "$RELEASE_TAG"
-      - name: Verify pinned SDK source
-        timeout-minutes: 20
-        run: bash tools/ci/sdk-source.sh
       - name: Identify AppImage dependency environment
         id: sdk-key
         run: python3 tools/ci/sdk_cache.py key --contract tools/releases/provision-appimage.py --contract tools/releases/provision-ort.py --contract packaging/appimage/tools.lock.json --contract packaging/appimage/media.json
@@ -415,12 +417,24 @@ jobs:
             build/appimage-deps
             build/appimage-deps-cache.json
           key: ${{ steps.sdk-key.outputs.key }}
-      - name: Verify restored AppImage dependencies and fresh notices
+      - name: Verify restored AppImage dependencies
         if: steps.sdk-cache.outputs.cache-hit == 'true'
         run: |
           python3 tools/ci/sdk_cache.py verify --key '${{ steps.sdk-key.outputs.key }}'
           python3 tools/ci/sdk_cache.py verify --prefix build/appimage-deps --manifest build/appimage-deps-cache.json --key '${{ steps.sdk-key.outputs.key }}'
-          python3 tools/releases/provision-appimage.py --qt-root "$QT_ROOT_DIR" --skip-build
+      - name: Verify pinned SDK source, provision pinned Proton helper and fetch fresh notices
+        # None needs the others, so they download and build side by side.
+        timeout-minutes: 20
+        env:
+          DEPENDENCIES_RESTORED: ${{ steps.sdk-cache.outputs.cache-hit }}
+          # npm's own per-request retries for registry errors (#368); #332's exit 152 is a CPU-time kill, not this.
+          npm_config_fetch_retries: '5'
+        run: |
+          set -- 'python3 tools/proton/provision_runtime.py' 'bash tools/ci/sdk-source.sh'
+          if [ "$DEPENDENCIES_RESTORED" = true ]; then
+            set -- "$@" 'python3 tools/releases/provision-appimage.py --qt-root "$QT_ROOT_DIR" --skip-build'
+          fi
+          python3 tools/ci/side_by_side.py "$@"
       - name: Standard upstream dependency builds
         if: steps.sdk-cache.outputs.cache-hit != 'true'
         run: |
@@ -437,18 +451,15 @@ jobs:
             build/appimage-deps
             build/appimage-deps-cache.json
           key: ${{ steps.sdk-key.outputs.key }}
-      - name: Provision pinned Proton helper
-        timeout-minutes: 15
-        env:
-          # npm's own per-request retries for registry errors (#368); #332's exit 152 is a CPU-time kill, not this.
-          npm_config_fetch_retries: '5'
-        run: python3 tools/proton/provision_runtime.py
       - name: Restore release compiler cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ccache-package
           key: ccache-package-appimage-${{ steps.sdk-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ccache-package-appimage-${{ steps.sdk-key.outputs.key }}-
+          # ccache checks every entry itself, so after a dependency change the older cache still helps.
+          restore-keys: |
+            ccache-package-appimage-${{ steps.sdk-key.outputs.key }}-
+            ccache-package-appimage-
       - name: Build and audit AppImage
         env:
           CMAKE_C_COMPILER_LAUNCHER: ccache
@@ -637,23 +648,23 @@ jobs:
         with:
           path: build/grype-db
           key: ${{ steps.grype-db.outputs.key }}
-      - name: Download, verify and import the Grype database
+      - name: Download, verify and import the Grype database, and generate the packages' SBOMs
+        # The SBOMs don't need the database, so they are made while it is imported.
         env:
           GRYPE_DB_CACHE_DIR: ${{ runner.temp }}/grype-db
           GRYPE_CHECK_FOR_APP_UPDATE: 'false'
         run: |
           python3 tools/releases/sbom.py database --listing build/grype-db.json --output build/grype-db
-          "$RUNNER_TEMP/sbom-tools/grype" db import build/grype-db/vulnerability-db_*.tar.zst
+          python3 tools/ci/side_by_side.py \
+            '"$RUNNER_TEMP/sbom-tools/grype" db import build/grype-db/vulnerability-db_*.tar.zst' \
+            'python3 tools/releases/sbom.py generate --inputs build/downloaded --syft "$RUNNER_TEMP/sbom-tools/syft" \
+              --output build/release-sbom --timestamp "$(git show -s --format=%ct HEAD)"'
           "$RUNNER_TEMP/sbom-tools/grype" db status
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: inputs.package_target == '' && steps.grype-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         with:
           path: build/grype-db
           key: ${{ steps.grype-db.outputs.key }}
-      - name: Generate the packages' SBOMs
-        run: |
-          python3 tools/releases/sbom.py generate --inputs build/downloaded --syft "$RUNNER_TEMP/sbom-tools/syft" \
-            --output build/release-sbom --timestamp "$(git show -s --format=%ct HEAD)"
       - name: Scan the SBOMs and apply the vulnerability policy
         env:
           GRYPE_DB_CACHE_DIR: ${{ runner.temp }}/grype-db
