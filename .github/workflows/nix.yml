@@ -5,12 +5,40 @@ on:
     branches: [nightly]
 permissions:
   contents: read
+concurrency:
+  # One build at a time. Only the newest push waits for it; it contains the pushes it replaces.
+  group: nix-nightly
+  cancel-in-progress: false
 jobs:
   nix:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    permissions:
+      contents: read
+      issues: write  # the tracking issue below
     steps:
+      # git waits forever on a silent connection. Give up after 30 seconds, and the action tries again.
+      # Only here: other git downloads in this file may have no second try.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: false
       - uses: ./.github/actions/nix-build
+      - name: Report a failed build in its tracking issue
+        # Most pull requests only evaluate the flake, and nothing waits for this run.
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title='The Nix package does not build on nightly'
+          body="The Nix build of \`$GITHUB_SHA\` failed: $RUN_URL. Close this issue when a later push to \`nightly\` builds."
+          issue=$(gh issue list --state open --search "in:title \"$title\"" --json number,title \
+            --jq "map(select(.title == \"$title\"))[0].number // empty")
+          if [[ -n "$issue" ]]; then
+            gh issue comment "$issue" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi

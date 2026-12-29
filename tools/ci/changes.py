@@ -30,6 +30,33 @@ CONTRACT_SUFFIXES = {'tests/desktop': ('.py', '.yaml'), 'tests/performance': ('.
 # Dependency-bot settings and the contracts job's secret-scan allowlist.
 CONTRACT_FILES = frozenset({'.github/renovate.json', '.github/dependabot.yml', '.gitleaks.toml'})
 
+# On pull requests into nightly these select less than their folder does; every push runs everything.
+# No linux, sanitizer or package job reads the first group: only contracts, the workflows that never
+# run on a pull request, and CI's own bookkeeping do. test_changes.py checks that.
+PR_CONTRACT_FILES = frozenset({
+    '.github/workflows/map-redraw.yml', '.github/workflows/nightly.yml', '.github/workflows/nix.yml',
+    '.github/workflows/release.yml', '.github/workflows/ui-catalog.yml', 'tools/ci/branch_package_images.py',
+    'tools/ci/cache_prune.py', 'tools/ci/cache_report.py', 'tools/ci/catalog-policy.json',
+    'tools/ci/catalog_policy.py', 'tools/ci/changes.py', 'tools/ci/check_catalog_inventory.py',
+    'tools/ci/check_catalog_render.py', 'tools/ci/check_docs.py', 'tools/ci/check_layers.py',
+    'tools/ci/check_test_waits.py', 'tools/ci/contracts.py', 'tools/ci/harness_tree.py', 'tools/ci/redraw.py',
+    'tools/ci/reuse_ci.py', 'tools/ci/sanitize_gitleaks_sarif.py', 'tools/ci/stress_suite.py',
+    'tools/ci/stress_weekly.py', 'tools/ci/test-waits-allowlist.json',
+    # Prose that the source archive also carries.
+    'docs/release/build.md', 'docs/user/proton-drive.md'})
+# How the test jobs run CTest and build their own SDK.
+PR_TEST_FILES = frozenset({
+    'tools/ci/ctest-resources.json', 'tools/ci/ctest_cpu_profile.py', 'tools/ci/ctest_preflight.py',
+    'tools/ci/ctest_retry.py', 'tools/ci/flake_ledger.py', 'tools/ci/provision-linux-sdk.sh',
+    'tools/ci/provision-qt-asan.sh'})
+# These do nothing on Linux unless BUILD_TESTING is on, and the packages and the flake turn it off.
+PR_TEST_CMAKE = frozenset('cmake/' + name + '.cmake' for name in (
+    'TestsPlatform', 'TestsHelpers', 'TestsGui', 'TestsUpdate', 'TestsNativeSession', 'TestsS3',
+    'TestsContracts', 'TestsGnome', 'TestsRecordingService', 'TestsDiagnostics', 'TestsScroll',
+    'TestsHistoryUploads', 'B2Tests', 'HttpTests', 'DavTests', 'SftpTests', 'GcsTests', 'GDriveTests',
+    'DropboxTests', 'UguuTests', 'CatboxTests', 'ImgurTests'))
+PR_NARROWED = PR_CONTRACT_FILES | PR_TEST_FILES | PR_TEST_CMAKE
+
 # Inputs to the package builders, the curated source archive or CI itself.
 # The file-manager plugins are checked only in the package builds (#1105).
 PACKAGING_PREFIXES = ('packaging/', 'tools/releases/', 'tools/proton/', 'tools/ci/',
@@ -69,14 +96,40 @@ def _contract_only(path):
     return path.endswith(CONTRACT_SUFFIXES.get(parent, ()))
 
 
+def _source_file(path):
+    return path.startswith(('src/', 'tests/')) and path.endswith(('.cpp', '.h', '.hpp', '.toml', '.py'))
+
+
 # Only these known build inputs can select packages without changing the
 # AppImage component recipes. Unclassified paths keep exact source collection.
 def _source_neutral(path):
-    if path in ('cmake/Recording.cmake', 'cmake/TestsScroll.cmake', 'tools/ci/stress_weekly.py'):
+    if path == 'cmake/Recording.cmake' or path in PR_NARROWED:
         return True
     if path.startswith(('src/', 'tests/')):
-        return path.endswith(('.cpp', '.h', '.hpp', '.toml', '.py'))
+        return _source_file(path)
     return not _packaging(path) and (_documentation(path) or _contract_only(path))
+
+
+def deferred(paths):
+    """The package checks that a pull request into nightly leaves to its push, which runs every one of
+    them before a nightly can be published. An unlisted path defers nothing."""
+    known = [path for path in paths if path not in PR_NARROWED
+             and not _documentation(path) and not _contract_only(path)]
+    # A CMake file can link another library, which the AppImage then bundles and its SBOM lists.
+    sbom = all(_source_file(path) or path.startswith('integrations/') for path in known)
+    # appimage-pipewire checks the image's GStreamer plugin with src/record's own properties, and
+    # compiles that part of the recorder with a few files of src/core.
+    pipewire = all((_source_file(path) or path.startswith(
+                        ('integrations/', 'packaging/linux/', 'packaging/nix/', 'tools/proton/')))
+                   and not path.startswith((*PIPEWIRE_PREFIXES, 'src/core/')) for path in known)
+    skip = []
+    if all(_source_neutral(path) for path in paths):
+        skip.append('sources')
+    if sbom:
+        skip.append('sbom')
+    if pipewire:
+        skip.append('pipewire')
+    return skip
 
 
 def _packaging(path):
@@ -90,13 +143,17 @@ def _sanitized(path):
     return path.startswith(SANITIZER_PREFIXES) and not (path.startswith('tests/') and path.endswith('.py'))
 
 
+# The flake build reads neither CI's own files nor any workflow. test_changes.py checks that.
+NIX_UNREAD_PREFIXES = ('tools/ci/', '.github/workflows/', '.github/actions/sanitizers/')
+
+
 def nix_eval_only(paths):
-    """Only known ordinary source and test edits can defer compilation to push CI."""
+    """Whether a pull request into nightly only evaluates the flake and leaves the compile to the push."""
     if not paths:
         return False
     for path in paths:
         # The flake sets BUILD_TESTING=OFF and only smoke-tests the installed package.
-        if path == 'cmake/TestsScroll.cmake':
+        if path in PR_NARROWED or path.startswith(NIX_UNREAD_PREFIXES):
             continue
         if _packaging(path):
             return False
@@ -126,14 +183,13 @@ def select(paths):
 def select_pr(paths, target):
     if target != 'nightly' or paths is None:
         return select(paths)
-    # Keep the full diff for reporting. The stress driver only needs contracts.
-    # TestsScroll is included by the root build, but defines only test targets.
+    # Keep the full diff for reporting.
     paths = sorted(set(paths))
-    result = select([p for p in paths if p not in ('tools/ci/stress_weekly.py', 'cmake/TestsScroll.cmake')])
+    result = select([p for p in paths if p not in PR_NARROWED])
     result['paths'] = paths
-    if 'cmake/TestsScroll.cmake' in paths:
+    if any(p in PR_TEST_FILES | PR_TEST_CMAKE for p in paths):
         result.update(build=True, sanitizers=True)
-    result['defer_sources'] = result['packages'] and all(_source_neutral(path) for path in paths)
+    result['defer'] = deferred(paths) if result['packages'] else []
     return result
 
 
@@ -166,8 +222,8 @@ def main():
     result['event'] = args.event
     if os.environ.get('GITHUB_OUTPUT'):
         with open(os.environ['GITHUB_OUTPUT'], 'a') as stream:
-            if result.get('defer_sources'):
-                stream.write('defer_sources=true\n')
+            if result.get('defer'):
+                stream.write(f"defer={' '.join(result['defer'])}\n")
             stream.write(f"build={str(result['build']).lower()}\n")
             stream.write(f"packages={str(result['packages']).lower()}\n")
             stream.write(f"sanitizers={str(result['sanitizers']).lower()}\n")
