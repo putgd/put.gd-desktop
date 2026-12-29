@@ -2428,6 +2428,11 @@ context = "User feedback and command results when setup.testDestination receives
 text = "Only Amazon S3 destinations accept a session token."
 context = "User feedback and command results when setup.testDestination receives a session token for a non-S3 destination."
 
+[resident.setup_service.enter_credential_fields]
+text = "Enter the %{fields}."
+params = {fields = "string"}
+context = "Destinations footer and session error when saving credentials with a missing field. Fields contains one or both form labels, such as Access key ID and Secret access key."
+
 [resident.setup_service.test_missing_s3_access_key]
 text = "Enter the access key ID to test this destination."
 context = "User feedback and command results when testing an S3 or R2 destination with a typed secret key and no access key ID."
