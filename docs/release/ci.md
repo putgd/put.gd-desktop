@@ -1097,7 +1097,7 @@ run time and above its worst bounded install path (four stopped attempts plus
 | --- | --- | --- |
 | `images / build` | 3–20 | 100 |
 | `images / plan`, `prune caches`, release `tag` | under 1 | 10–15 |
-| nightly `plan` | under 1, or up to 25 waiting for push CI of its commit | 40 |
+| nightly `plan` | under 1 plus any wait for the commit’s push CI to finish | 240 |
 | `packages / native` (5 targets), `packages / arch` | 3–7 | 90 |
 | `packages / appimage` | 4–5 with a warm compiler cache, 17 cold | 180 |
 | `packages / appimage-sources` | 4 | 45 |
