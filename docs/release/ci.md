@@ -144,7 +144,7 @@ push if its files can't change their result (`deferred()`):
 
 | Job | Still runs for |
 | --- | --- |
-| `appimage-sources` | anything but ordinary source and test files, the GNOME extension's two files, `cmake/Recording.cmake` and the narrowed files |
+| `appimage-sources` | anything but ordinary source and test files, `integrations/gnome/extension.js` and `metadata.json`, `cmake/Recording.cmake` and the narrowed files |
 | `sbom` | anything but ordinary source and test files, the GNOME extension and the narrowed files |
 | `appimage-pipewire` | anything but ordinary source and test files outside `src/record/`, `src/core/` and `tests/native/pipewire/`, the GNOME extension, `packaging/linux/`, `packaging/nix/`, `tools/proton/` and the narrowed files |
 
@@ -712,8 +712,8 @@ job took 520 s with warm caches, 347 s of it testing 170 tests at `--parallel 4`
 - **`side_by_side.py`** runs independent commands of one step together and stops the others
   when one fails. It passes on the step's own environment. Python would otherwise set
   `LC_CTYPE`, and ccache would then find nothing that was compiled without it.
-- **Two contracts jobs.** Python suites that previously ran in eight jobs run once, split so
-  that neither job runs long.
+- **Three contracts jobs.** Python suites that previously ran in eight jobs run once, in two
+  jobs, so that neither runs long. The browsers and the secret scan have the third.
 
 Cache hits are dependency reuse, never application acceptance evidence.
 Application binaries, build identities, test results, credentials and desktop runs
@@ -761,11 +761,10 @@ job still passes, which is how #2161 went unnoticed. The `cache report` job runs
 push to `nightly` the packages can finish after `CI`, so `prune caches` runs it again.
 Each `Failed to save:` or `Failed to restore:` warning in the current run attempt
 becomes an error annotation on the job that ran the report and a row in its summary. The
-report never fails the run, so a cache service outage can't block a merge. If it
-can't read the annotations, it leaves a warning instead of the table. A re-run
-reports only its own attempt. `CI` doesn't wait
-for it. When a job before it was cancelled or ran out of time, GitHub skips it, so the next
-push to `nightly` starts sooner.
+report never fails the run and `CI` doesn't wait for it, so a cache service outage can't
+block a merge. If it can't read the annotations, it leaves a warning instead of the table.
+A re-run reports only its own attempt. When a job before it was cancelled or ran out of
+time, `cache report` is skipped, so the next push to `nightly` starts sooner.
 
 The sanitizer compiler cache now has a 1 GB limit. The table records the
 older 400 MB limit for comparison.
@@ -1199,7 +1198,7 @@ and the paths under it).
 ## Package installs
 
 `tools/ci/install-packages.sh` (dnf or apt-get; Arch uses pacman directly) installs the profiles'
-packages at image build time. Both contracts jobs, `appimage-sources`, `sbom` and the nightly's `publish`
+packages at image build time. `contracts`, `contracts (surface)`, `appimage-sources`, `sbom` and the nightly's `publish`
 still call it directly on the hosted runner for their few packages. It works in three
 layers:
 
@@ -1290,7 +1289,7 @@ run time and above its worst bounded install path (four stopped attempts plus
 | `packages / appimage-sources` | 3–4 | 45 |
 | `packages / source-build` | 3–4 with a warm compiler cache, up to 20 after a change to many source files | 90 |
 | `packages / collect` | 5–8 | 75 |
-| `contracts` | 3–4 | 75 |
+| `contracts` | 3–5 | 75 |
 | `contracts (surface)` | 3–4 | 30 |
 | `contracts (secrets, viewer)` | 1–2 | 45 |
 | `linux` (2 releases, 5 jobs each) | 3–5, or 8–13 when a widely used header changed since `nightly` last saved its compiler cache | 60 |
@@ -1298,7 +1297,7 @@ run time and above its worst bounded install path (four stopped attempts plus
 | `sanitizers`, `core` and `resident` | 2–7, by how much must be compiled again | 90 |
 | `sanitizers`, `scroll-1` to `scroll-5` | 3–5 | 90 |
 | nightly `sanitizers`, `all-build` and `all-1` through `all-5` | 14–16 for the full build and first group with 70–74% compiler cache hits in [the daily trial](https://github.com/putgd/put.gd-desktop/actions/runs/52452950171) | 60 |
-| `sanitizer-report` | under 1 | 20 |
+| `sanitizer-report`, `cache report` | under 1 | 20 |
 | `pipewire`, `packages / appimage-pipewire` | 1–2 | 30 |
 | nightly `publish`, release `draft` | 7–8 (including collection when it reuses push CI) / 6 | 60 |
 
@@ -1311,7 +1310,7 @@ helper" in the `linux` jobs 15, "Provision pinned AWS SDK" 30. The actionlint an
 use `tools/releases/http_retry.py`, which gives up after seven minutes, and `portable_appimage.py` downloads the
 AppImage tools with a 120 s socket timeout. Each `actions/checkout` step in the
 pull request, package, image, UI catalog, nightly, full sanitizer build and Nix workflows may take 12
-minutes (the one of `cache report`, one minute). In these checkout steps only, git gives
+minutes (`cache report`'s checkout, one minute). In these checkout steps only, git gives
 up after 30 seconds of silence, and the action repeats a failed `git fetch` twice.
 The remaining gap is `provision-qt-asan.sh`'s curl
 ([#502](https://github.com/putgd/put.gd-desktop/issues/502)).
