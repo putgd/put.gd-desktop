@@ -86,6 +86,25 @@ class Checkout(Directory):
         self.assertEqual(len(failures), 1)
         self.assertEqual(real('git', '-C', str(checkout), 'rev-parse', 'HEAD').stdout.decode().strip(), commit)
 
+    def test_only_the_first_try_of_a_quick_source_has_the_short_limit(self):
+        def limits(repository):
+            seen = []
+
+            def hang(*args, **kwargs):
+                if 'fetch' in args:
+                    self.assertEqual(args[:2], ('timeout', '--kill-after=10'))
+                    seen.append(int(args[2]))
+                    raise subprocess.CalledProcessError(124, args)
+
+            with patch.object(sources, '_run', hang), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    sources.checkout_git(repository, 'a' * 40, self.root / 'checkout', sleep=lambda _: None)
+            return seen
+
+        self.assertEqual(limits('https://github.com/microsoft/onnxruntime.git'), [45, 240, 240])
+        for name in ('aws-sdk-cpp', 'aws-sdk-cpp.git'):
+            self.assertEqual(limits('https://github.com/aws/' + name), [240, 240, 240])
+
     def test_a_server_that_never_answers_ends_every_attempt(self):
         # The kernel accepts the connection and nothing ever replies.
         with socket.create_server(('127.0.0.1', 0)) as server:

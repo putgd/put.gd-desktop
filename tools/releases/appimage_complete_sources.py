@@ -131,18 +131,24 @@ def _run(*args, **kwargs):
 
 GIT_ATTEMPTS = 3
 GIT_COMMAND_SECONDS = 240
+# Now and then a connection hangs before any data arrives, and a new one works at once. So a first try gets
+# 45 seconds. Every source needs less than 30, except this one.
+GIT_FIRST_TRY_SECONDS = 45
+GIT_SLOW_SOURCE = 'https://github.com/aws/aws-sdk-cpp'
 # Git gives up on a transfer that stays under 1000 bytes a second for two minutes.
-# aws-sdk-cpp takes 52 to 63 seconds, and GitHub can be silent while it prepares the data.
+# aws-sdk-cpp takes 52 to 76 seconds, and GitHub can be silent while it prepares the data.
 GIT_NETWORK = {'GIT_HTTP_LOW_SPEED_LIMIT': '1000', 'GIT_HTTP_LOW_SPEED_TIME': '120', 'GIT_TERMINAL_PROMPT': '0'}
 
 
 def checkout_git(repository, commit, checkout, *, sleep=time.sleep):
     """Fetch one pinned commit and its submodules, starting afresh when a transfer fails or stalls."""
     environment = {**os.environ, **GIT_NETWORK}
+    slow = repository.removesuffix('.git') == GIT_SLOW_SOURCE
 
     def git(*args):
+        seconds = GIT_FIRST_TRY_SECONDS if attempt == 1 and not slow else GIT_COMMAND_SECONDS
         # timeout also ends git's transfer helper, which would otherwise keep our pipe open.
-        _run('timeout', '--kill-after=10', str(GIT_COMMAND_SECONDS), 'git', '-C', str(checkout), *args, env=environment)
+        _run('timeout', '--kill-after=10', str(seconds), 'git', '-C', str(checkout), *args, env=environment)
 
     for attempt in range(1, GIT_ATTEMPTS + 1):
         try:
