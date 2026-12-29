@@ -11683,8 +11683,8 @@ void testOpeningVideoBounds() {
   }
 }
 
-// Four two-frame reductions of the Fedora auto-scroll replays. The synthetic
-// page's labels repeat every 160 px. Store the common BGRx page once, then
+// Reduced Fedora auto-scroll replays. The page's labels repeat every
+// 160 px. Store the common BGRx page once, then
 // only the visible 472 px wide part of the playing video for each frame.
 void testVideoBesideRepeatingLines() {
   QFile file(QFileInfo(QString::fromUtf8(__FILE__)).path() + "/../fixtures/scroll-video-step.qz");
@@ -11694,6 +11694,8 @@ void testVideoBesideRepeatingLines() {
   constexpr Step steps[] = {{114, 131, 95, 63}, {248, 287, 11, 8}, {250, 289, 7, 6}, {114, 123, 97, 58}};
   int size = pageRows * w * 4;
   for (auto s : steps) size += (800 - s.from - s.to) * videoWidth * 4;
+  constexpr int uncertain[] = {114, 117, 144};
+  for (int y : uncertain) size += (400 - y) * videoWidth * 4;
   check("the video and list frames loaded", bytes.size() == size);
   if (bytes.size() != size) return;
   const auto* page = reinterpret_cast<const uint8_t*>(bytes.constData());
@@ -11715,6 +11717,17 @@ void testVideoBesideRepeatingLines() {
     check("auto-scroll does not repeat four lines beside a video",
           step.status == TrackStatus::Placed && step.offset == s.to - s.from);
   }
+
+  // At three pixels the changing video makes a jump of 163 look better.
+  // Wait for more movement, then measure from the last good frame.
+  MemoryCanvas canvas(w);
+  ScrollTracker tracker(canvas);
+  tracker.addFrame(frame(uncertain[0]), {}, 0);
+  const auto first = tracker.addFrame(frame(uncertain[1]), {true, 89, 47, 114, 2, true}, 21);
+  const auto next = tracker.addFrame(frame(uncertain[2]), {true, 5, 6, 0, 0, true}, 35);
+  check("auto-scroll waits rather than repeating four lines on a small step",
+        first.status == TrackStatus::Skipped && first.reason == SkipReason::Ambiguous &&
+        next.status == TrackStatus::Placed && next.recovered && next.offset == 30 && next.position == 30);
 }
 
 void testOpeningVideoAutomatic() {
