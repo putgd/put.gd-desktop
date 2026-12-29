@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -273,11 +274,72 @@ exit "$STATUS"
         for name in ('ci.yml', 'package.yml', 'ci-images.yml', 'ui-catalog.yml', 'nightly.yml', 'nightly-publish.yml',
                      'nix.yml', 'sanitizer-build.yml'):
             text = workflow(name)
+            if name == 'ci.yml':  # `CI` doesn't wait 12 minutes for a report it can pass without.
+                text, short = re.subn(r'timeout-minutes: 1  #.*', 'timeout-minutes: 12', text)
+                self.assertEqual(short, 1)
             with self.subTest(workflow=name):
                 checkouts = re.findall(r'\n      - uses: actions/checkout@[^\n]*' + re.escape(limits), text)
                 self.assertTrue(checkouts)
                 self.assertEqual(len(checkouts), text.count('actions/checkout@'))
-                self.assertEqual(len(checkouts), text.count('GIT_HTTP_LOW_SPEED_TIME'))
+                self.assertEqual(len(checkouts), text.count('env: {GIT_HTTP_LOW_SPEED_LIMIT'))
+
+    def test_a_hanging_checkout_is_stopped_once_and_a_slow_one_may_finish(self):
+        steps = []
+        for name, jobs in {
+                'ci.yml': ('changes', 'contracts', 'contracts-surface', 'linux', 'sanitizers', 'pipewire', 'nix'),
+                'package.yml': ('native', 'source-build', 'arch', 'arch-install', 'appimage', 'appimage-sources',
+                                'appimage-pipewire', 'sbom', 'collect'),
+                'ci-images.yml': ('plan', 'build'),
+                'nightly.yml': ('plan', 'sanitizers'),
+                'nightly-publish.yml': ('plan', 'publish')}.items():
+            text = workflow(name)
+            for wanted in jobs:
+                with self.subTest(workflow=name, job=wanted):
+                    before = job(text, wanted).split('- uses: actions/checkout@', 1)[0]
+                    self.assertRegex(before, r'\n      - [&*]quick-fetch\n')
+            steps.append(textwrap.dedent(re.search(
+                r'      - &quick-fetch\n.*?        run: \|\n(.*?)(?=^      \S)', text, re.S | re.M)[1]))
+        self.assertEqual(len(set(steps)), 1, 'the copies of the step differ')
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            tools = temp / 'tools'
+            tools.mkdir()
+            # The first download hangs with a child of its own; the next is slow, but works. A third is quick.
+            # The limits run 45 times faster here.
+            scripts = {
+                'git': ['case " $* " in *" fetch "*|*" checkout "*) ;; *) echo "git $*"; exit ;; esac',
+                        f'if [ ! -e {temp}/tried ]; then : > {temp}/tried; sleep 600; fi',
+                        f'[ -e {temp}/quick ] || sleep 3', 'echo "git $*"'],
+                'timeout': ['limit=$1; shift', 'echo "limit $limit"',
+                            f'exec {shutil.which("timeout")} "$((limit / 45))" "$@"']}
+            for name, lines in scripts.items():
+                (tools / name).write_text('\n'.join(['#!/bin/sh', *lines, '']))
+                (tools / name).chmod(0o755)
+            env = {'PATH': f'{tools}:/usr/bin:/bin', 'RUNNER_TEMP': str(temp), 'GITHUB_PATH': str(temp / 'path')}
+            subprocess.run(['sh', '-e', '-c', steps[0]], env=env, check=True)
+            # As on the runner, the new git comes first. It must still start the real one, not itself.
+            env['PATH'] = (temp / 'path').read_text().strip() + ':' + env['PATH']
+
+            def run(*arguments, **extra):
+                done = subprocess.run(['git', *arguments], env=env | extra, capture_output=True, text=True, timeout=60)
+                return done.returncode, done.stdout
+
+            step = {'GIT_HTTP_LOW_SPEED_TIME': '30'}
+            self.assertEqual(run('version', **step), (0, 'git version\n'))
+            # `git checkout` downloads the files where the fetch left them out.
+            for command in ('-c protocol.version=2 fetch origin', 'checkout --progress --force refs/remotes/pull/1/merge'):
+                with self.subTest(command=command):
+                    works = f'git {command}\n'
+                    # A slow download outside a checkout has no limit.
+                    (temp / 'tried').touch()
+                    self.assertEqual(run(*command.split()), (0, works))
+                    (temp / 'tried').unlink()
+                    # The second try is slower than the limit too, and not cut off.
+                    self.assertEqual(run(*command.split(), **step), (0, 'limit 45\n' + works))
+                    # One that works the first time isn't done twice.
+                    (temp / 'quick').touch()
+                    self.assertEqual(run(*command.split(), **step), (0, 'limit 45\n' + works))
+                    (temp / 'quick').unlink()
 
     def test_a_push_to_nightly_never_cancels_the_one_before_it(self):
         # Seven merges in a row cancelled each other's runs, so none saved a compiler cache.
