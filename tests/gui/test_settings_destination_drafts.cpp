@@ -1,4 +1,5 @@
 #include "SettingsGuiFixture.h"
+#include "fixtures/Parts.h"
 #include "core/Shorteners.h"
 #include "storage/proton/ProtonProvider.h"
 #include "storage/dav/DavCommon.h"
@@ -655,5 +656,5 @@ private slots:
   QCOMPARE(saved()["settings"].toObject()["arguments"].toArray()[1].toObject(),QJsonObject({{"name","token"},{"secret",true}}));
  }
 };
-QTEST_MAIN(SettingsGui)
+PUTGD_TEST_MAIN_IN_PARTS(SettingsGui)
 #include "test_settings_destination_drafts.moc"
