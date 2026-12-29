@@ -111,7 +111,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     ctest_args = args.ctest_args[1:] if args.ctest_args[:1] == ['--'] else args.ctest_args
 
-    selection = args.tests.read_text().split() if args.tests else None
+    selection = [line for line in args.tests.read_text().splitlines() if line] if args.tests else None
     if selection == []:
         raise SystemExit(f'{args.tests} names no test')
     labels = registered(ctest_args, selection=selection)
@@ -119,10 +119,6 @@ def main(argv=None):
         raise SystemExit(f'{args.tests} and CTest disagree on: ' + ', '.join(sorted(set(selection) ^ set(labels))))
     first_code, first_seconds, first_command = run_ctest(ctest_args, args.junit, selection)
     first = junit_results(args.junit)
-    # Selected here but absent from the report: never a silent pass.
-    for name in sorted(set(labels) - set(first)) if selection else []:
-        first[name] = {'outcome': 'failed', 'notRun': True, 'seconds': 0.0, 'message': 'CTest did not report this test',
-                       'details': [], 'sanitizer': []}
     failed = sorted(name for name, result in first.items() if result['outcome'] == 'failed')
     retryable = [] if args.no_retry else [name for name in failed if RETRY_LABEL in labels.get(name, [])]
     blocking = [name for name in failed if name not in retryable]
@@ -166,6 +162,12 @@ def main(argv=None):
     missing += [name for name in waiting if name not in retry]
     for name in missing:
         tests[name]['outcome'] = 'failed'
+    # Selected here but absent from the first report: always a failure, whatever its label, and never retried.
+    unreported = sorted(set(labels) - set(first)) if selection else []
+    for name in unreported:
+        tests[name] = {'labels': labels[name], 'outcome': 'failed', 'attempts': [
+            {'outcome': 'failed', 'notRun': True, 'seconds': 0.0, 'message': 'CTest did not report this test',
+             'details': [], 'sanitizer': []}]}
 
     flaky = sorted(name for name, test in tests.items() if test['outcome'] == 'passed_on_retry')
     still_failing = sorted(name for name, test in tests.items() if test['outcome'] == 'failed')
@@ -193,6 +195,8 @@ def main(argv=None):
               flush=True)
     if blocking:
         print('Not retried (unit tests never retry): ' + ', '.join(blocking), file=sys.stderr)
+    if unreported:
+        print('CTest did not report: ' + ', '.join(unreported), file=sys.stderr)
     if still_failing:
         print('Failed: ' + ', '.join(still_failing), file=sys.stderr)
     if unexplained:

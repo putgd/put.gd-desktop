@@ -49,10 +49,10 @@ def build_targets(build):
 
 
 def app_programs(targets):
-    """The programs put.gd consists of, not its benchmarks, UI catalog and test fixtures."""
+    """The programs put.gd consists of, not its benchmarks, preview tools and test fixtures."""
     programs = {name for name, rule in targets.items()
                 if 'EXECUTABLE_LINKER' in rule and re.fullmatch(r'putgd(-[a-z0-9-]+)?', name)
-                and not re.match(r'putgd-(bench-|ui-catalog$)|.*-fixture$', name)}
+                and not re.match(r'putgd-(bench-|ui-catalog$|preview-walkthrough$)|.*-fixture$', name)}
     if 'putgd' not in programs:
         raise SystemExit('This build makes no putgd program')
     return programs

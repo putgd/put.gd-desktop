@@ -1,4 +1,5 @@
 """The Linux shards together run every registered test once, whatever the seconds file says."""
+import json
 from pathlib import Path
 import re
 import sys
@@ -44,7 +45,8 @@ class Shards(unittest.TestCase):
     def test_every_shard_builds_the_apps_own_programs(self):
         link = 'CXX_EXECUTABLE_LINKER__{}_Debug'.format
         targets = {name: link(name) for name in ('putgd', 'putgd-ui', 'putgd-s3-worker', 'test_x11', 'bench_ocr_method',
-                                                 'putgd-bench-theme-switch', 'putgd-ui-catalog', 'putgd-title-window-fixture')}
+                                                 'putgd-bench-theme-switch', 'putgd-ui-catalog', 'putgd-preview-walkthrough',
+                                                 'putgd-title-window-fixture')}
         targets |= {'putgd-tool': 'phony', 'libputgd_ui.a': 'CXX_STATIC_LIBRARY_LINKER__putgd_ui_Debug'}
         self.assertEqual(ctest_shard.app_programs(targets), {'putgd', 'putgd-ui', 'putgd-s3-worker'})
         with self.assertRaises(SystemExit):
@@ -63,15 +65,23 @@ class Shards(unittest.TestCase):
             tmp = Path(tmp)
             (tmp / 'tests.txt').write_text('one\ntwo\n')
 
-            def run(args, junit, selection=None):
-                self.assertEqual(selection, ['one', 'two'])
-                junit.write_text('<testsuite><testcase name="one" status="run"/></testsuite>')
-                return 0, 1, ['ctest']
+            # `two` never appears in the first report. Test `one` may fail there and pass its retry.
+            for label, status in (('unit', 'run'), ('integration', 'run'), ('integration', 'fail')):
+                calls = []
 
-            with patch.object(ctest_retry, 'registered', return_value={'one': ['unit'], 'two': ['unit']}), \
-                    patch.object(ctest_retry, 'run_ctest', run):
-                self.assertEqual(ctest_retry.main(['--ledger', str(tmp / 'ledger.json'), '--junit', str(tmp / 'first.xml'),
-                                                   '--tests', str(tmp / 'tests.txt')]), 1)
+                def run(args, junit, selection=None):
+                    calls.append(selection)
+                    junit.write_text(f'<testsuite><testcase name="one" status="{"run" if len(calls) > 1 else status}"/></testsuite>')
+                    return int(status == 'fail' and len(calls) == 1), 1, ['ctest']
+
+                with self.subTest(label=label, status=status), \
+                        patch.object(ctest_retry, 'registered', return_value={'one': [label], 'two': [label]}), \
+                        patch.object(ctest_retry, 'run_ctest', run):
+                    self.assertEqual(ctest_retry.main(['--ledger', str(tmp / 'ledger.json'), '--junit', str(tmp / 'first.xml'),
+                                                       '--tests', str(tmp / 'tests.txt')]), 1)
+                    self.assertEqual(calls, [['one', 'two']] + [['one']] * (status == 'fail'))
+                    ledger = json.loads((tmp / 'ledger.json').read_text())
+                    self.assertEqual(ledger['summary']['failed'], ['two'])
 
 
 if __name__ == '__main__':
