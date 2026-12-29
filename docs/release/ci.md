@@ -1199,10 +1199,11 @@ The helper can still restore and save an offline package snapshot
 `putgd-pkgs-v1-*` snapshots. The 2026-10-22 mirror incident behind this design and its
 demonstration are in [the CI records](../history/ci-records.md#fedora-mirror-incident-and-retry-demonstration-368).
 
-In `package.yml`'s native and AppImage jobs, `npm ci` in the Proton helper step runs
-with `npm_config_fetch_retries=5`. `ci.yml`'s `linux` job runs the same step with npm's
-default of 2 retries. All three have a 15-minute step limit. That step's exit-152
-failure ([#332](https://github.com/putgd/put.gd-desktop/issues/332)) is
+In `package.yml`'s native, source build and AppImage jobs, `npm ci` for the Proton helper runs
+with `npm_config_fetch_retries=5`, beside the check of the pinned SDK source. `ci.yml`'s `linux` job runs the same step with npm's
+default of 2 retries. The step limit is 15 minutes there and 20 in
+the package jobs. The helper step's exit-152 failure
+([#332](https://github.com/putgd/put.gd-desktop/issues/332)) is
 128 + 24, SIGXCPU, which points to a CPU-time limit rather than a network error.
 It was last seen on 2026-10-21, and the issue was closed as stale with the cause
 unconfirmed.
@@ -1237,12 +1238,12 @@ run time and above its worst bounded install path (four stopped attempts plus
 | `images / plan`, both `prune caches` jobs, release `tag` | under 1 | 10–15 |
 | nightly read-only `plan` | under 1 | 15 |
 | `nightly-publish.yml` `plan` | under 1 plus any wait for the commit’s push CI to finish | 240 |
-| `packages / native` (5 targets), `packages / arch` | 3–7 | 90 |
-| `packages / appimage` | 4–5 with a warm compiler cache, 17 cold | 180 |
-| `packages / appimage-sources` | 4 | 45 |
-| `packages / source-build` | 5–20, by how much must be compiled again | 90 |
+| `packages / native` (5 targets), `packages / arch` | 3–5, or up to 7 when much must be compiled again | 90 |
+| `packages / appimage` | 5–6 with a warm compiler cache, 17 cold | 180 |
+| `packages / appimage-sources` | 3–4 | 45 |
+| `packages / source-build` | 3–4 with a warm compiler cache, up to 20 after a change to many source files | 90 |
 | `packages / collect` | 5–8 | 75 |
-| `contracts` | 4 | 75 |
+| `contracts` | 6–7 | 75 |
 | `contracts (surface)` | 3 | 30 |
 | `linux` (2 releases, 5 jobs each) | 3–5, or 8–13 when a widely used header changed since `nightly` last saved its compiler cache | 60 |
 | push `sanitizers`, `core` | 5–6 with a full compiler cache, 13–18 after a change to many source files; more when QtCore is rebuilt | 90 |
@@ -1257,16 +1258,14 @@ The job limits still allow for the old installs; most can come down once the ima
 have run for a while.
 
 Steps that clone or download outside the helper have step limits:
-"Verify pinned SDK source" 20 minutes, "Provision pinned Proton helper" 15,
-"Provision pinned AWS SDK" 30. The actionlint download uses `curl --retry 3
+the package jobs' SDK source and Proton helper step 20 minutes, "Provision pinned Proton
+helper" in the `linux` jobs 15, "Provision pinned AWS SDK" 30. The actionlint download uses `curl --retry 3
 --connect-timeout 30 --max-time 300`, and `portable_appimage.py` downloads the
 AppImage tools with a 120 s socket timeout. Each `actions/checkout` step in the
 pull request, package, image, UI catalog, nightly and Nix workflows may take 12
 minutes. In that step only, git gives up after 30 seconds of silence, and the action
 tries twice more. That limit doesn't cover a connection that hangs while it is set up, which
-now and then lasts minutes although a new one works at once. In the jobs a pull request
-waits for, the `quick-fetch` step before the checkout therefore stops the first download
-after 45 seconds and later ones after five minutes. The remaining gap is
+now and then lasts minutes although a new one works at once. The remaining gap is
 `provision-qt-asan.sh`'s curl
 ([#502](https://github.com/putgd/put.gd-desktop/issues/502)).
 
