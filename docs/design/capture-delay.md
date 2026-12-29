@@ -6,7 +6,7 @@ Each one is native on every desktop adapter; no portal picker stands in for any 
 | Addition | What it does | How it is started |
 | --- | --- | --- |
 | Capture monitor | Captures the monitor the pointer is on, at that monitor's native size | The `monitor` action: tray, **Capture monitor** on the main button when selected as the default or under its arrow otherwise, a hotkey (unbound by default), `action.invoke`, MCP `perform_action` |
-| Delayed capture | Waits 3, 5 or 10 seconds before a region, window, monitor or desktop capture, a repeat, Capture region & edit, Copy text from region or Copy image from region; scrolling capture and recording never wait | `delaySeconds` on `action.invoke`; the tray and the main window pass `preferences.captureDelaySeconds`, and so does a hotkey when `preferences.captureDelayShortcuts` is on |
+| Delayed capture | Waits 3, 5 or 10 seconds before a region, window, monitor or desktop capture, a repeat, Capture region & edit, Copy text from region, Copy image from region or Pin to screen; scrolling capture and recording never wait | `delaySeconds` on `action.invoke`; the tray and the main window pass `preferences.captureDelaySeconds`, and so does a hotkey when `preferences.captureDelayShortcuts` is on |
 | Repeat last region | Captures the rectangle of the last region capture again, with no selector | The `repeat` action: tray, the main capture button's ▾ menu (also on a right-click), a hotkey (unbound by default), `action.invoke`, MCP |
 
 ## Capture monitor
@@ -44,14 +44,14 @@ could save or upload the wrong monitor.
 
 `delaySeconds` is an option of the existing actions, not a new set of actions.
 `action.invoke` accepts `0` (immediate), `3`, `5` or `10` for `region`, `window`,
-`monitor`, `desktop`, `repeat`, `edit`, `text` and `copyimage`, and refuses anything else with
+`monitor`, `desktop`, `repeat`, `edit`, `text`, `copyimage` and `pin`, and refuses anything else with
 `invalid_request` before an operation exists. An `edit` is delayed as the capture it
 starts with is: its `source` must be `region` (the default), `window` or `desktop`.
 An edit of the clipboard or a file reads no screen, so a delay on one is refused.
 
 - **The tray and the main window** read `preferences.captureDelaySeconds` for the
   actions `Settings::delayableAction()` names: region, repeat, window, monitor,
-  desktop, edit, text and copyimage. The tray's **Capture delay** submenu and the main
+  desktop, edit, text, copyimage and pin. The tray's **Capture delay** submenu and the main
   window's **Capture delay** submenu under the main capture arrow offer the
   same choices of None, 3, 5 or 10 seconds. Both name the current choice
   ("Capture delay: 3 seconds"). Buttons that wait add "Waits 3
@@ -67,22 +67,22 @@ An edit of the clipboard or a file reads no screen, so a delay on one is refused
 - **Capture region & edit** waits like Capture region, from the tray, the
   header and (with the option above) its hotkey. The Edit image entries (the
   clipboard, a file) in the tray and the edit button's ▾ menu never wait.
-- **Copy text from region** and **Copy image from region** wait like Capture region. **Capture scrolling
+- **Copy text from region**, **Copy image from region** and **Pin to screen** wait like Capture region. **Capture scrolling
   region** and **Record screen** never wait.
 - **`action.invoke` and MCP `perform_action`** use the `delaySeconds` they are given
   and never read the preference.
 
-The operation is accepted and journalled first, so its ID is returned at once and
-`operation.cancel` (MCP `cancel_operation`) works for the whole delay. Copy image from
-region is the exception: it is kept in memory only and never journalled, and its ID and
-`operation.cancel` work the same way.
+The app returns an operation ID as soon as it accepts the request. You can use
+`operation.cancel` (MCP `cancel_operation`) throughout the delay. The app keeps
+Copy image from region and Pin to screen in memory and never writes either
+operation to the journal.
 
 ### Order
 
 | Capture | Order |
 | --- | --- |
-| Region, Capture region & edit, Copy text and Copy image from region, live selection | The area is chosen first, then the countdown runs, then the area is captured |
-| Region, Copy text and Copy image from region, screenshot first | The countdown runs first, then every monitor is frozen, then the area is chosen on the frozen frame |
+| Region, Capture region & edit, Copy text, Copy image from region and Pin to screen, live selection | The area is chosen first, then the countdown runs, then the area is captured |
+| Region, Copy text, Copy image from region and Pin to screen, screenshot first | The countdown runs first, then every monitor is frozen, then the area is chosen on the frozen frame |
 | Window | The countdown runs, then the window that is active at that moment is frozen and captured |
 | Monitor | The countdown runs, then the monitor under the pointer at that moment is captured |
 | Desktop, Repeat last region | The countdown runs, then the capture |

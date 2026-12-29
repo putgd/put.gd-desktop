@@ -20,9 +20,10 @@ class Reuse(unittest.TestCase):
                     'path': '.github/workflows/ci.yml', 'repository': {'full_name': 'owner/repo'},
                     'head_repository': {'full_name': 'owner/repo'},
                     'html_url': 'https://github.com/owner/repo/actions/runs/123'}
-        names = ['contracts', 'contracts (surface)', 'linux (24.04)', 'linux (26.04)', 'CI',
-                 'sanitizers (clang ASan/UBSan, core)',
-                 *(f'sanitizers (clang ASan/UBSan, scroll-{n})' for n in range(1, 6))]
+        names = ['contracts', 'contracts (surface)', 'CI', 'sanitizers (clang ASan/UBSan, core)',
+                 *(f'sanitizers (clang ASan/UBSan, scroll-{n})' for n in range(1, 6)),
+                 *(f'linux ({release}, {part})' for release in ('24.04', '26.04')
+                   for part in ('build', '1', '2', '3', '4'))]
         self.jobs = {'total_count': len(names), 'jobs': [
             {'id': i, 'name': name, 'conclusion': 'success'} for i, name in enumerate(names, 1)]}
         self.paths = []
@@ -122,7 +123,7 @@ class Packages(unittest.TestCase):
         self.assertNotIn('status=', self.paths[0])
 
     def test_tests_and_every_package_job_must_have_succeeded(self):
-        self.assertIn('linux (24.04)', reuse_ci.SOURCE_JOBS)
+        self.assertIn('linux (24.04, build)', reuse_ci.SOURCE_JOBS)
         self.assertIn('packages / sbom', reuse_ci.PACKAGE_JOBS)
         original = copy.deepcopy(self.jobs)
         for index, job in enumerate(original['jobs']):

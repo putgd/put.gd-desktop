@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run CTest once, retry failed integration tests once, and write a flake ledger.
 
-Usage: ctest_retry.py --ledger PATH --junit PATH -- CTEST_ARGS...
+Usage: ctest_retry.py --ledger PATH --junit PATH [--tests FILE] -- CTEST_ARGS...
 
 The CTEST_ARGS (a preset, --parallel, --resource-spec-file, ...) are used for
 both passes. Only tests labelled `integration` (cmake/TestPolicy.cmake) are
@@ -15,6 +15,9 @@ and count by that run. The result:
   recorded as `passed_on_retry` in the ledger and printed as a workflow warning;
 - a `unit` test failed, a retry failed too, or CTest itself failed without a
   failed test to show for it: exit 1.
+
+With --tests, only the tests FILE names run (one shard, tools/ci/ctest_shard.py),
+and one that CTest should have run but did not report counts as failed.
 
 A pass on the retry is never silent. tools/ci/flake_ledger.py turns the ledger
 into the job summary and the flaky-test tracker issues.
@@ -35,9 +38,14 @@ FAILURE_LINE = re.compile(r'^(FAIL!|XPASS|QFATAL|   Actual|   Expected|   Loc:|p
 SANITIZER_LINE = re.compile(r'^(.*Sanitizer|.*: runtime error:).*$', re.M)
 
 
-def registered(ctest_args, cwd=None):
+def only(names):
+    """The CTest arguments that select exactly these tests."""
+    return ['-R', '^(' + '|'.join(re.escape(name) for name in names) + ')$']
+
+
+def registered(ctest_args, cwd=None, selection=None):
     """{test name: [labels]} for the tests these arguments select."""
-    result = subprocess.run(['ctest', *ctest_args, '--show-only=json-v1'], capture_output=True, text=True, cwd=cwd)
+    result = subprocess.run(['ctest', *ctest_args, *(only(selection) if selection else []), '--show-only=json-v1'], capture_output=True, text=True, cwd=cwd)
     if result.returncode:
         raise SystemExit('ctest --show-only failed:\n' + result.stderr)
     tests = {}
@@ -79,7 +87,7 @@ def junit_results(path):
 def run_ctest(ctest_args, junit, selection=None):
     command = ['ctest', *ctest_args, '--output-junit', str(junit)]
     if selection:
-        command += ['-R', '^(' + '|'.join(re.escape(name) for name in selection) + ')$']
+        command += only(selection)
     print('$ ' + ' '.join(command), flush=True)
     started = time.monotonic()
     code = subprocess.run(command).returncode
@@ -97,13 +105,19 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--ledger', required=True, type=Path)
     parser.add_argument('--junit', required=True, type=Path, help='first-pass JUnit; the retry writes NAME-retry.xml')
+    parser.add_argument('--tests', type=Path, help='run only the tests this file names, one per line')
     parser.add_argument('--no-retry', action='store_true', help='record failures without retrying any')
     parser.add_argument('ctest_args', nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     ctest_args = args.ctest_args[1:] if args.ctest_args[:1] == ['--'] else args.ctest_args
 
-    labels = registered(ctest_args)
-    first_code, first_seconds, first_command = run_ctest(ctest_args, args.junit)
+    selection = [line for line in args.tests.read_text().splitlines() if line] if args.tests else None
+    if selection == []:
+        raise SystemExit(f'{args.tests} names no test')
+    labels = registered(ctest_args, selection=selection)
+    if selection and set(selection) != set(labels):
+        raise SystemExit(f'{args.tests} and CTest disagree on: ' + ', '.join(sorted(set(selection) ^ set(labels))))
+    first_code, first_seconds, first_command = run_ctest(ctest_args, args.junit, selection)
     first = junit_results(args.junit)
     failed = sorted(name for name, result in first.items() if result['outcome'] == 'failed')
     retryable = [] if args.no_retry else [name for name in failed if RETRY_LABEL in labels.get(name, [])]
@@ -148,6 +162,12 @@ def main(argv=None):
     missing += [name for name in waiting if name not in retry]
     for name in missing:
         tests[name]['outcome'] = 'failed'
+    # Selected here but absent from the first report: always a failure, whatever its label, and never retried.
+    unreported = sorted(set(labels) - set(first)) if selection else []
+    for name in unreported:
+        tests[name] = {'labels': labels[name], 'outcome': 'failed', 'attempts': [
+            {'outcome': 'failed', 'notRun': True, 'seconds': 0.0, 'message': 'CTest did not report this test',
+             'details': [], 'sanitizer': []}]}
 
     flaky = sorted(name for name, test in tests.items() if test['outcome'] == 'passed_on_retry')
     still_failing = sorted(name for name, test in tests.items() if test['outcome'] == 'failed')
@@ -175,6 +195,8 @@ def main(argv=None):
               flush=True)
     if blocking:
         print('Not retried (unit tests never retry): ' + ', '.join(blocking), file=sys.stderr)
+    if unreported:
+        print('CTest did not report: ' + ', '.join(unreported), file=sys.stderr)
     if still_failing:
         print('Failed: ' + ', '.join(still_failing), file=sys.stderr)
     if unexplained:

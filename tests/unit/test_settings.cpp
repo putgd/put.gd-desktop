@@ -1,4 +1,5 @@
 #include "core/SettingsService.h"
+#include "core/PinGeometry.h"
 #include "core/Shorteners.h"
 #include "core/CommandText.h"
 #include "core/TextJobProtocol.h"
@@ -36,6 +37,44 @@ class SettingsContract final : public QObject {
         return QDir(folder).entryList({"config.unreadable-*"}, QDir::Files | QDir::Hidden, QDir::Name);
     }
 private slots:
+    void pinUsesLogicalCoordinatesAndZoomAnchor() {
+        putgd::PinGeometry pin{QRect(-300, 140, 200, 100), QSize(200, 100)};
+        const QList<QRect> outputs{{0, 0, 1920, 1080}, {-1440, 0, 1440, 900}};
+        pin.keepVisible(outputs);
+        QCOMPARE(pin.rect, QRect(-300, 140, 200, 100));
+        pin.scale(150, {-260, 160});
+        QCOMPARE(pin.rect, QRect(-320, 130, 300, 150));
+        pin.scale(100, {-260, 160});
+        QCOMPARE(pin.rect, QRect(-300, 140, 200, 100));
+        pin.keepVisible({outputs.first()});
+        QCOMPARE(pin.rect.center(), outputs.first().center());
+    }
+    void pinsRequireAStackingBackend() {
+        using namespace putgd;
+        QCOMPARE(pinBackend("cinnamon-core-x11"), PinBackend::X11);
+        QCOMPARE(pinBackend("cinnamon-x11"), PinBackend::X11);
+        QCOMPARE(pinBackend("hyprland-wayland"), PinBackend::LayerShell);
+        QCOMPARE(pinBackend("kde-wayland"), PinBackend::LayerShell);
+        QCOMPARE(pinBackend("budgie-wayland"), PinBackend::LayerShell);
+        QCOMPARE(pinBackend("gnome-wayland"), PinBackend::Gnome);
+        QCOMPARE(pinBackend("cinnamon-wayland"), PinBackend::Unsupported);
+        QCOMPARE(pinBackend("unknown"), PinBackend::Unsupported);
+    }
+    void pinOnlyTakesAnOptionalHotkey() {
+        auto doc = putgd::SettingsService::defaults();
+        auto actions = doc["actions"].toObject();
+        actions.remove("pin");
+        doc["actions"] = actions;
+        const auto normalized = putgd::Settings::normalized(doc);
+        QCOMPARE(normalized["actions"].toObject()["pin"].toObject(), (QJsonObject{{"shortcut", QString{}}}));
+        actions["pin"] = QJsonObject{{"shortcut", "Ctrl+Shift+8"}};
+        doc["actions"] = actions;
+        QVERIFY(!putgd::Settings::validate(doc));
+        actions["pin"] = actions.value("region");
+        doc["actions"] = actions;
+        QVERIFY(actions.value("pin").toObject().contains("destination"));
+        QCOMPARE(putgd::Settings::validate(doc).details["path"].toString(), QStringLiteral("/actions/pin"));
+    }
     void shortenerCannotReceiveAccessLinksOrReuseAKeyOnAnotherServer() {
         using namespace putgd;
         const auto validator = [](auto, auto) { return Error{}; };
@@ -1265,7 +1304,7 @@ private slots:
         QCOMPARE(putgd::Settings::validate(doc).details["path"].toString(), QString("/preferences/colorPickerFormat"));
     }
     void extraHotkeyActionsAndBareKeyRules() {
-        QCOMPARE(putgd::Settings::shortcutOrder().size(), 20);
+        QCOMPARE(putgd::Settings::shortcutOrder().size(), 21);
         QCOMPARE(putgd::Settings::hotkeyGroups().size(), 4);
         auto doc = putgd::Settings::defaults();
         for (const auto& extra : putgd::Settings::extraShortcutActionNames()) {
