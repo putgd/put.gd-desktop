@@ -7,8 +7,10 @@
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDBusVirtualObject>
+#include <QJsonDocument>
 #include <QScopeGuard>
 #include <QTest>
+#include <memory>
 using namespace putgd;using namespace putgd::test;
 
 // The desktop's notification server: what it shows now, in order.
@@ -36,6 +38,12 @@ private slots:
  void aRecordingKeptBehindIsAnnouncedOnceWithShow(){
   auto bus=QDBusConnection::connectToBus(QDBusConnection::SessionBus,"desktop");
   Notifications desktop;
+  // Also after a failure: the name left behind would fail the next test too.
+  const auto leave=qScopeGuard([&bus]{
+   bus.unregisterService("org.freedesktop.Notifications");
+   bus.unregisterObject("/org/freedesktop/Notifications");
+   QDBusConnection::disconnectFromBus("desktop");
+  });
   QVERIFY(bus.registerVirtualObject("/org/freedesktop/Notifications",&desktop)&&bus.registerService("org.freedesktop.Notifications"));
   QTemporaryDir dir;ProviderRegistry registry;SettingsService settings(dir.filePath("config.json"),[&registry](auto id,auto value){return registry.validate(id,value);});Source source;
   QVERIFY(settings.save(configuration(dir.path(),true),{}));
@@ -45,9 +53,19 @@ private slots:
   TrayController tray(operations,[&](const QString& view,const QString& token){openedViews.append({view,token});},[]{});
   PUTGD_TRY_VERIFY(operations.ready());
   auto& recording=operations.recording();
-  const auto step=[&](const char* command,QJsonObject params){if(recording.active())params["id"]=recording.activeId();bool ok=false;recording.command(command,params,[&ok](Error error,QJsonObject){ok=!error;});return waitFor([&]{return ok;});};
-  QVERIFY(step("prepare",{{"target",QJsonObject{{"kind","region"},{"rect",QJsonArray{100,100,1280,720}}}},{"format","mp4"}}));
-  QVERIFY(step("start",{})&&step("stop",{}));PUTGD_TRY_VERIFY(recording.reviewing());
+  // Empty once the command is accepted, otherwise why not: a refusal ends the wait at once.
+  const auto step=[&](const char* command,QJsonObject params={}){
+   if(recording.active())params["id"]=recording.activeId();
+   struct Answer {bool done=false;Error error;};const auto answer=std::make_shared<Answer>();
+   recording.command(command,params,[answer](Error error,QJsonObject){answer->error=error;answer->done=true;});
+   if(!waitFor([&]{return answer->done;}))return QString("no answer");
+   return answer->error?QString("%1 %2").arg(answer->error.code,QString::fromUtf8(QJsonDocument(answer->error.details).toJson(QJsonDocument::Compact))):QString();
+  };
+  const auto state=[&]{QString now;recording.command("inspect",{{"id",recording.activeId()}},[&now](Error,QJsonObject result){now=result["state"].toString();});return now;};
+  QCOMPARE(step("prepare",{{"target",QJsonObject{{"kind","region"},{"rect",QJsonArray{100,100,1280,720}}}},{"format","mp4"}}),QString());
+  // prepare answers while the recording is still preparing; start is refused until it is ready.
+  PUTGD_TRY_COMPARE(state(),QString("ready"));
+  QCOMPARE(step("start"),QString());QCOMPARE(step("stop"),QString());PUTGD_TRY_VERIFY(recording.reviewing());
   const auto id=recording.activeId();
   const auto behind=[&](bool value){backend->sink({{"id",id},{"event","reviewBehind"},{"behind",value}});};
 
@@ -115,9 +133,7 @@ private slots:
   // Gone once the window comes forward, and once the recording is discarded.
   desktop.shown.clear();
   behind(true);PUTGD_TRY_COMPARE(desktop.shown.size(),1);behind(false);PUTGD_TRY_VERIFY(desktop.shown.isEmpty());
-  behind(true);PUTGD_TRY_COMPARE(desktop.shown.size(),1);QVERIFY(step("cancel",{}));PUTGD_TRY_VERIFY(desktop.shown.isEmpty());
-
-  bus.unregisterObject("/org/freedesktop/Notifications");QDBusConnection::disconnectFromBus("desktop");
+  behind(true);PUTGD_TRY_COMPARE(desktop.shown.size(),1);QCOMPARE(step("cancel"),QString());PUTGD_TRY_VERIFY(desktop.shown.isEmpty());
  }
  // #3828: "Review before uploading" offers a default click action (for servers like mako that draw no buttons)
  // that dispatches show-sensitive once and never fires twice if both button and default arrive.
