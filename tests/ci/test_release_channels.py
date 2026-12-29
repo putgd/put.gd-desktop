@@ -290,7 +290,7 @@ exit "$STATUS"
                 'package.yml': ('native', 'source-build', 'arch', 'arch-install', 'appimage', 'appimage-sources',
                                 'appimage-pipewire', 'sbom', 'collect'),
                 'ci-images.yml': ('plan', 'build'),
-                'nightly.yml': ('plan',),
+                'nightly.yml': ('plan', 'sanitizers'),
                 'nightly-publish.yml': ('plan', 'publish')}.items():
             text = workflow(name)
             for wanted in jobs:
