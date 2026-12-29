@@ -395,18 +395,22 @@ TrayController::TrayController(OperationService& operations,
   }
   if(!notification.isEmpty()&&operations_.settingsSnapshot().notifications)notifyMessage("text_"+record["copyStatus"].toString(),putgd::strings::tray::tray_controller::copy_text(),notification,false);
  });
- // Copy image (#2178): one notification once the clipboard has the picture. It
- // names the size only and has no action buttons; there is no file to open.
+ // The screen tools share Copy image’s private result path. Only the picture
+ // gets a success notification. The tools already show their values.
  connect(&operations_,&OperationService::imageCopyFinished,this,[this](const QString& id,const QJsonObject& record){
   refreshActivity();
   const bool notify=operations_.settingsSnapshot().notifications;
   if(record["state"]=="failed") {
    const auto error=record["error"].toObject();const Error failure{error["code"].toString(),error["message"].toString(),error["details"].toObject()};
-   latchFailure(failure,{{"id",id},{"action",Settings::imageCopyActionName()},{"state","failed"},{"error",error}});
-   if(notify)notifyMessage("operation_failed",putgd::strings::tray::tray_controller::copy_image_failed(),failure.message,true);
+   latchFailure(failure,{{"id",id},{"action",record["action"]},{"state","failed"},{"error",error}});
+   if(notify)notifyMessage("operation_failed",Settings::screenTool(record["action"].toString())?Settings::actionLabel(record["action"].toString()):putgd::strings::tray::tray_controller::copy_image_failed(),failure.message,true);
    return;
   }
   if(record["state"]!="completed"||!notify)return;
+  if(Settings::screenTool(record["action"].toString())){
+   if(record["copyStatus"]=="suppressed")notifyMessage("copy_suppressed",Settings::actionLabel(record["action"].toString()),strings::core::screen_tools::suppressed(),false);
+   return;
+  }
   if(record["copyStatus"]=="copied")notifyMessage("image_copied",putgd::strings::tray::tray_controller::copy_image(),strings::tray::notice::image_copied(record["width"].toInt(),record["height"].toInt()),false);
   else if(record["copyStatus"]=="suppressed")notifyMessage("image_copy_suppressed",putgd::strings::tray::tray_controller::copy_image(),putgd::strings::tray::tray_controller::image_not_copied_clipboard_changed(),false);
  });
@@ -901,7 +905,7 @@ void TrayController::retintMenu() {
  const auto tint=Theme::trayTints(panel_.light()).idle;
  // Menu entry IDs name actions, not glyphs: map each one, so an ID without its
  // own IconArt glyph never falls back to the generic file.
- static const QHash<QString,QString> glyphs{{"region","region"},{"other-captures","desktop"},{"trayRegionEncrypted","lock"},{"repeat","refresh"},{"edit","edit"},{"edit-sources","edit"},{"window","window"},{"monitor","monitor"},{"desktop","desktop"},{"scroll","scroll"},{"scrolledit","scroll"},{"copy-sources","copy"},{"text","copy-text"},{"copyimage","copy-image"},{"record","record"},{"trayShowRecording","record"},{"clipboard","clipboard"},{"files-and-albums","upload"},{"preferences","preferences"},{"history","history"},{"update","download"},{"trayShortenClipboard","open-external"},{"trayUploadFiles","upload"},{"trayUploadEncryptedFiles","lock"},{"trayAlbum","page-stack"},{"trayAlbumImages","images"},{"trayAlbumHost","preferences"}};
+ static const QHash<QString,QString> glyphs{{"region","region"},{"other-captures","desktop"},{"trayRegionEncrypted","lock"},{"repeat","refresh"},{"edit","edit"},{"edit-sources","edit"},{"window","window"},{"monitor","monitor"},{"desktop","desktop"},{"scroll","scroll"},{"scrolledit","scroll"},{"copy-sources","copy"},{"text","copy-text"},{"copyimage","copy-image"},{"pickcolor","copy"},{"ruler","region"},{"record","record"},{"trayShowRecording","record"},{"clipboard","clipboard"},{"files-and-albums","upload"},{"preferences","preferences"},{"history","history"},{"update","download"},{"trayShortenClipboard","open-external"},{"trayUploadFiles","upload"},{"trayUploadEncryptedFiles","lock"},{"trayAlbum","page-stack"},{"trayAlbumImages","images"},{"trayAlbumHost","preferences"}};
  for(auto* action:std::as_const(menuRows_))if(const auto glyph=glyphs.value(action->data().toString());!glyph.isEmpty())action->setIcon(Ui::icon(glyph,tint));
 }
 QJsonObject TrayController::trayTint()const {
@@ -1335,7 +1339,7 @@ QList<uint> TrayController::openNotificationIds() const {
 }
 void TrayController::beginOwnBannerDismissal(const QString& source) {
 #ifdef Q_OS_LINUX
- static const QStringList screenSources{"region","region-encrypted","repeat","monitor","desktop","edit","text","copyimage"};
+ static const QStringList screenSources{"region","region-encrypted","repeat","monitor","desktop","edit","text","copyimage","pickcolor","ruler"};
  if(!screenSources.contains(source)||!operations_.hasBannerGate()||operations_.sourceHidesOwnBanners()||!native_)return;
  const int windowMs=qMax(NativeTray::recentBannerWindowMs,NativeTray::notificationTimeoutMs(native_->notificationServer(),false)+1000);
  const quint64 generation=bannerDismissGeneration_+1;

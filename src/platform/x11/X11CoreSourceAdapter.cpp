@@ -44,7 +44,7 @@ quint64 X11CoreSourceAdapter::clipboardRevision()const{return clipboard_.revisio
 QJsonObject X11CoreSourceAdapter::capabilities()const{
  const QJsonObject capture{{"available",capture_.available()},{"mode","visible-pixels"},{"consent","none"},{"helper",helper_.diagnostics()}};
  auto repeat=capture;repeat["remembered"]=lastRegion_.has_value();
- return {{"adapter","cinnamon-core-x11"},{"capture",QJsonObject{{"region",capture},{"text",capture},{"copyimage",capture},{"window",capture},{"desktop",capture},{"monitor",capture},{"repeat",repeat}}},{"delay",QJsonObject{{"available",capture_.available()},{"seconds",QJsonArray{3,5,10}},{"indicator","helper-window"}}},{"clipboard",QJsonObject{{"available",clipboard_.available()},{"types",QJsonArray{"files","image","text"}},{"import","asynchronous-x11-selection"},{"result","native-x11-ownership"}}},{"shortcuts",QJsonObject{{"holder","x11"},{"available",shortcuts_.available()},{"bindings",shortcuts_.status()},{"keyPaths",shortcuts_.keyPaths()}}}};
+ return {{"adapter","cinnamon-core-x11"},{"capture",QJsonObject{{"region",capture},{"text",capture},{"copyimage",capture},{"pickcolor",capture},{"ruler",capture},{"window",capture},{"desktop",capture},{"monitor",capture},{"repeat",repeat}}},{"delay",QJsonObject{{"available",capture_.available()},{"seconds",QJsonArray{3,5,10}},{"indicator","helper-window"}}},{"clipboard",QJsonObject{{"available",clipboard_.available()},{"types",QJsonArray{"files","image","text"}},{"import","asynchronous-x11-selection"},{"result","native-x11-ownership"}}},{"shortcuts",QJsonObject{{"holder","x11"},{"available",shortcuts_.available()},{"bindings",shortcuts_.status()},{"keyPaths",shortcuts_.keyPaths()}}}};
 }
 SourceAdapter::PreparedAcquisition X11CoreSourceAdapter::prepareAcquisition(const QString& requested){
  // Copy text (#1428) selects exactly as a region does; only Repeat's memory is left alone.
@@ -53,7 +53,7 @@ SourceAdapter::PreparedAcquisition X11CoreSourceAdapter::prepareAcquisition(cons
  if(action=="clipboard"){const auto revision=clipboard_.revision();return [guard,revision](const ResourceLimits& limits,std::function<void(PayloadResult)> callback){if(guard)guard->clipboard_.acquire(limits,std::move(callback),revision);else callback({{},{"source_unavailable",putgd::strings::platform::failure::adapter_closed(),{}}});};}
  if(helper_.busy())return [](const ResourceLimits&,std::function<void(PayloadResult)> callback){callback({{},{"busy_selecting",putgd::strings::platform::failure::selection_active(),{}}});};
  Error error;const auto frozen=freeze(action,error);
- return [guard,frozen,error,text,outcome=captureOutcome_,appearance=captureAppearance_,screenshot=action=="region"&&regionScreenshotFirst_,delay=captureDelay_](const ResourceLimits& limits,std::function<void(PayloadResult)> callback){if(error){callback({{},error});return;}if(!guard){callback({{},{"source_unavailable",putgd::strings::platform::failure::adapter_closed(),{}}});return;}Error changed;if(!guard->capture_.unchanged(frozen,changed)){callback({{},changed});return;}guard->helper_.start(frozen,limits,guard->remembering(frozen,std::move(callback),!text),outcome,screenshot,appearance,delay);};
+ return [guard,frozen,error,text,tool=screenToolMode(requested),outcome=captureOutcome_,appearance=captureAppearance_,screenshot=action=="region"&&regionScreenshotFirst_,delay=captureDelay_](const ResourceLimits& limits,std::function<void(PayloadResult)> callback){if(error){callback({{},error});return;}if(!guard){callback({{},{"source_unavailable",putgd::strings::platform::failure::adapter_closed(),{}}});return;}Error changed;if(!guard->capture_.unchanged(frozen,changed)){callback({{},changed});return;}guard->helper_.start(frozen,limits,guard->remembering(frozen,std::move(callback),!text),outcome,screenshot,appearance,delay,tool);};
 }
 SourceAdapter::PreparedAcquisition X11CoreSourceAdapter::prepareAcquisition(const QString& action,const ResourceLimits& acceptedLimits){
  return prepareAcquisition(action,acceptedLimits,{});
@@ -68,7 +68,7 @@ SourceAdapter::PreparedAcquisition X11CoreSourceAdapter::prepareAcquisition(cons
  if(helper_.busy()){if(earlyReleased)earlyReleased();return [](const ResourceLimits&,std::function<void(PayloadResult)> callback){callback({{},{"busy_selecting",putgd::strings::platform::failure::selection_active(),{}}});};}
  Error error;const auto frozen=freeze(action,error);
  if(error&&earlyReleased)earlyReleased();
- auto ticket=error?CaptureProcessController::Ticket{}:helper_.prepare(frozen,acceptedLimits,std::move(earlyTerminal),std::move(earlyReleased),captureOutcome_,action=="region"&&regionScreenshotFirst_,captureAppearance_,captureDelay_);
+ auto ticket=error?CaptureProcessController::Ticket{}:helper_.prepare(frozen,acceptedLimits,std::move(earlyTerminal),std::move(earlyReleased),captureOutcome_,action=="region"&&regionScreenshotFirst_,captureAppearance_,captureDelay_,screenToolMode(requested));
  return [guard,frozen,error,acceptedLimits,ticket,text](const ResourceLimits& limits,std::function<void(PayloadResult)> callback){
   if(error){callback({{},error});return;}
   if(!guard){callback({{},{"source_unavailable",putgd::strings::platform::failure::adapter_closed(),{}}});return;}
