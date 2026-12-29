@@ -380,8 +380,9 @@ select the pin in the image editor. You can keep editing after pinning a snapsho
 - Middle-click a picture, use its close button or press Escape with that picture
   focused. **Close all pins** in **Copy from region** or the **Copy text** menu clears them together.
 
-Pins are visible in later screen captures. Move them away first if you don't want
-them in the picture. Pinning doesn't save a file, upload the picture or add a History
+Pins are visible in later screen captures. In a scrolling capture, a pin can appear once where it covered the page at the start.
+Move pins away first if you don't want them in the picture.
+Pinning doesn't save a file, upload the picture or add a History
 entry. Quitting put.gd closes all the pins.
 
 You can open up to 12 pins at once, with a combined limit of 128 MiB of PNG data.
