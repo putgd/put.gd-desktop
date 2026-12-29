@@ -15,6 +15,7 @@
 #include <optional>
 #include "ui/AboutWindow.h"
 #include "fixtures/ControlDevice.h"
+#include "fixtures/Parts.h"
 #include "fixtures/UiSessionFixture.h"
 #include <QAction>
 #include <QApplication>
@@ -620,5 +621,5 @@ private slots:
   }
  }
 };
-QTEST_MAIN(UiApplicationTest)
+PUTGD_TEST_MAIN_IN_PARTS(UiApplicationTest)
 #include "test_ui_application.moc"
