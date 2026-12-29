@@ -95,6 +95,30 @@ class RunGroup(unittest.TestCase):
         report = json.loads((self.root / 'surface-contracts.json').read_text())
         self.assertEqual([suite['command'][-1][-4] for suite in report['suites']], ['a', 'b', 'c'])
 
+    def test_named_tests_each_run_in_their_own_process(self):
+        commands = []
+
+        def run_suite(command, root, extra):
+            commands.append(command)
+            return {'command': command[1:], 'exitCode': 0, 'seconds': 1}, ''
+        with patch.object(contracts, 'run_suite', side_effect=run_suite):
+            self.assertEqual(contracts.run_tests(
+                'some', ['tests/desktop/test_surface_a.py::Case', 'tests/desktop/test_surface_[bc]*.py'],
+                self.root, self.root), 0)
+        self.assertCountEqual([command[-1] for command in commands], [
+            'tests/desktop/test_surface_a.py::Case', 'tests/desktop/test_surface_b.py', 'tests/desktop/test_surface_c.py'])
+        self.assertEqual(len({command[-2] for command in commands}), 3, 'two processes write the same report')
+        for command in commands:
+            self.assertIn('pytest', command)
+            self.assertNotIn('-n', command)
+        with self.assertRaisesRegex(ValueError, 'No test file matches'):
+            contracts.run_tests('some', ['tests/desktop/test_gone_*.py'], self.root, self.root)
+
+    def test_no_job_shares_a_suite_between_pytest_workers(self):
+        # pytest-xdist runs some tests outside the main thread, where they can't set a signal (#4156).
+        for path in sorted((contracts.ROOT / '.github').rglob('*.yml')):
+            self.assertNotRegex(path.read_text(), r'xdist|pytest[^\n]* -n ', path.name)
+
     def test_a_reported_suite_always_runs_under_pytest(self):
         script = 'tests/desktop/test_surface_b.py'
         self.assertNotIn('pytest', contracts.suite_command(script, self.root))

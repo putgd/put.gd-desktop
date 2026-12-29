@@ -5,6 +5,12 @@ Every suite in a group runs even after an earlier failure, one per processor at 
 inside a suite run one after another: some have only seconds to finish, and some search all processes
 for one that another test of the same suite starts too. The report records each command and exit code
 in suite order; the process exits with the first failing code.
+
+`contracts.py tests TEST... --name NAME` does the same for the named test files, pytest node ids or
+quoted patterns, below --root. Side by side always means one process per suite: threads or worker
+processes that share a suite's tests would run some of them outside the main thread, where a test
+can't set a signal.
+
 For lab and surface, --harness points to a clean checkout of the map's pin.
 Omitting --harness for lab checks out the pin in a temporary directory.
 No suite can reach the desktop of whoever runs this (tests/__init__.py).
@@ -88,17 +94,21 @@ def run_suite(command, root, extra):
 
 def run_group(group, output, root=ROOT, report=None, **extra):
     """Run every suite of the group; extra holds more environment variables for them."""
-    commands = [suite_command(suite, root, report) for suite in suites(group, root)]
+    return run_suites(group, suites(group, root), GROUPS[group]['scope'], output, root, report, **extra)
+
+
+def run_suites(name, found, scope, output, root, report, **extra):
+    commands = [suite_command(suite, root, report) for suite in found]
     with ThreadPoolExecutor(os.cpu_count()) as pool:
         # The largest files first, so a long suite doesn't start last and run on alone.
         running = {command[-1]: pool.submit(run_suite, command, root, extra)
-                   for command in sorted(commands, key=lambda c: -(root / c[-1]).stat().st_size)}
+                   for command in sorted(commands, key=lambda c: -(root / c[-1].partition('::')[0]).stat().st_size)}
     done = [running[command[-1]].result() for command in commands]
     results = [result for result, _ in done]
     log = ['$ python3 ' + ' '.join(result['command']) + '\n' + text for result, text in done]
-    (output / (group + '-contracts.log')).write_text('\n'.join(log))
-    (output / (group + '-contracts.json')).write_text(json.dumps(
-        {'suites': results, 'scope': GROUPS[group]['scope']}, indent=2) + '\n')
+    (output / (name + '-contracts.log')).write_text('\n'.join(log))
+    (output / (name + '-contracts.json')).write_text(json.dumps(
+        {'suites': results, 'scope': scope}, indent=2) + '\n')
     failures = [(result, text) for result, text in zip(results, log) if result['exitCode']]
     # The job log names each failing case and its traceback, not only the suite.
     for _, text in failures:
@@ -106,6 +116,19 @@ def run_group(group, output, root=ROOT, report=None, **extra):
     for failure, _ in failures:
         print('Failed: ' + failure['command'][-1], file=sys.stderr)
     return failures[0][0]['exitCode'] if failures else 0
+
+
+def run_tests(name, wanted, output, root):
+    """Run the wanted test files, node ids or patterns, each in its own pytest process."""
+    found = []
+    for test in wanted:
+        matches = sorted(path.relative_to(root).as_posix() for path in root.glob(test)) if '*' in test else [test]
+        if not matches:
+            raise ValueError('No test file matches ' + test)
+        found += matches
+    report = output.resolve() / (name + '-tests')
+    report.mkdir(parents=True, exist_ok=True)
+    return run_suites(name, found, 'The named tests, each file in its own process', output, root, report)
 
 
 def run_evidence(output):
@@ -152,7 +175,10 @@ def run_pinned(group, output, pin):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('group', choices=(*GROUPS, 'evidence'))
+    parser.add_argument('group', choices=(*GROUPS, 'evidence', 'tests'))
+    parser.add_argument('tests', nargs='*', metavar='TEST')
+    parser.add_argument('--name')
+    parser.add_argument('--root', type=Path, default=ROOT)
     parser.add_argument('--harness', type=Path)
     parser.add_argument('--output', type=Path, default=ROOT / 'build/contracts')
     args = parser.parse_args()
@@ -160,7 +186,11 @@ def main():
         parser.error('--harness only applies to lab and surface')
     if args.group == 'surface' and args.harness is None:
         parser.error('surface requires --harness')
+    if (args.group == 'tests') != bool(args.name and args.tests):
+        parser.error('tests requires --name and at least one TEST; no other group takes them')
     args.output.mkdir(parents=True, exist_ok=True)
+    if args.group == 'tests':
+        raise SystemExit(run_tests(args.name, args.tests, args.output, args.root.resolve()))
     if args.group in ('lab', 'surface'):
         raise SystemExit(run_pinned(args.group, args.output, args.harness.absolute() if args.harness else None))
     if args.group == 'evidence':
