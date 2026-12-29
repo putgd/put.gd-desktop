@@ -58,7 +58,7 @@ and the same six sanitizer jobs and coverage report as the nightly
 ([below](#every-test-under-the-sanitizers-nightly)).
 The nightly caller sets `reuse_source_ci: true`: `tools/ci/reuse_ci.py` looks for
 a successful `ci.yml` push run on `nightly` at the exact commit. It requires
-both contracts jobs, all ten Linux jobs, all seven sanitizer test jobs and `CI` to
+the three contracts jobs, all ten Linux jobs, all seven sanitizer test jobs and `CI` to
 have succeeded in that run's successful attempt. Only then are source builds
 and sanitizers skipped. Contracts, tagged packages, AppImage checks, source
 delivery and scans still run. Missing, cancelled, incomplete, unrelated or
@@ -83,7 +83,7 @@ verified public nightly. Otherwise `nightly-publish.yml` takes the
 `nightly-publication` lock. Its own `plan` checks again, reserves the installer
 and source tags in one atomic push and runs `tools/ci/reuse_ci.py packages`. It
 accepts only a `ci.yml` run of this repository with event `push`, branch
-`nightly` and exactly this commit, whose successful attempt passed both contracts jobs,
+`nightly` and exactly this commit, whose successful attempt passed the three contracts jobs,
 all ten Linux jobs, all seven sanitizer test jobs, the five native package builds, `source-build`, `arch`,
 `arch-install`, `appimage`, `appimage-sources`, `appimage-pipewire`, `sbom` and
 `CI` (`collect` runs only in tagged builds). Each package, SBOM and source
@@ -144,11 +144,13 @@ push if its files can't change their result (`deferred()`):
 
 | Job | Still runs for |
 | --- | --- |
-| `appimage-sources` | anything but ordinary source and test files, `cmake/Recording.cmake` and the narrowed files |
+| `appimage-sources` | anything but ordinary source and test files, `integrations/gnome/extension.js` and `metadata.json`, `cmake/Recording.cmake` and the narrowed files |
 | `sbom` | anything but ordinary source and test files, the GNOME extension and the narrowed files |
 | `appimage-pipewire` | anything but ordinary source and test files outside `src/record/`, `src/core/` and `tests/native/pipewire/`, the GNOME extension, `packaging/linux/`, `packaging/nix/`, `tools/proton/` and the narrowed files |
 
-Pushes, planned nightlies, releases and pull requests into `main` never skip them.
+Every file under `tests/` counts as a test file except CMake files: no package, source archive
+or SBOM holds anything from there. Pushes, planned nightlies, releases and pull requests into
+`main` never skip these jobs.
 
 Unknown paths select the build by default. Changes to `.github/actions/`,
 `src/filemanager/` and `tools/verify_dependencies.py` also select packages.
@@ -159,7 +161,7 @@ or `tools/proton/` selects package builds.
 A pull request selects the union of its rows, so a documentation edit pushed to a
 code pull request re-runs that pull request's whole build. Keep documentation in
 its own pull request (see `AGENTS.md`): a documentation-only pull request runs
-only the two contracts jobs. Into `main`, `docs/release/build.md` and `docs/user/proton-drive.md` still
+only the three contracts jobs. Into `main`, `docs/release/build.md` and `docs/user/proton-drive.md` still
 select packages, because the source archive carries them.
 
 The **sanitizers** jobs run for changes to `src/core/`, `src/app/`, `src/ipc/`
@@ -191,14 +193,15 @@ for four groups:
 - `evidence`: the saved historical live-S3 numeric replay, which is historical
   validation rather than a fresh cloud or desktop run.
 
-Another step checks the pinned encrypted-link viewer and runs
-its vectors in Firefox and Chromium.
-
 **contracts (surface)** runs beside it with the same packages. It runs the `surface` group
 (the map's surface driver, map, fixture, redact and recipe suites, and its adversarial
 review), compares the pinned harness with the desktop driver, checks desktop Git
 provenance, and runs the recipe tests against the current app sources. Documentation
-pull requests run it too, because every change runs both jobs.
+pull requests run it too, because every change runs all three contracts jobs.
+
+**contracts (secrets, viewer)** scans every commit of every branch and tag for leaked secrets.
+Then it checks the pinned encrypted-link viewer and runs its vectors in Firefox and Chromium.
+It installs no packages, because the runner has all it needs.
 
 `contracts.py` gives each suite its own process and runs one per processor at a time, the
 largest files first. `contracts.py tests TEST... --name NAME` does the same for named test
@@ -209,7 +212,8 @@ out of the workflows. For a new way of running tests side by side, repeat every 
 changed jobs at least ten times before merging.
 
 Each group writes a JSON report and log to its job's artifact, `contracts` or
-`contracts-surface`. In the second, every suite also writes a JUnit file, under `surface-tests/`,
+`contracts-surface`. The scan's report, without the values it found, is in `contracts-secrets`.
+In `contracts-surface`, every suite also writes a JUnit file, under `surface-tests/`,
 `provenance-tests/` or `recipes-tests/`. A failing
 suite's output, with its failing cases and tracebacks, is also printed in the
 job log. **contracts** also runs `actionlint` 1.7.12, pinned by SHA-256, on every workflow.
@@ -708,8 +712,8 @@ job took 520 s with warm caches, 347 s of it testing 170 tests at `--parallel 4`
 - **`side_by_side.py`** runs independent commands of one step together and stops the others
   when one fails. It passes on the step's own environment. Python would otherwise set
   `LC_CTYPE`, and ccache would then find nothing that was compiled without it.
-- **Two contracts jobs.** Python suites that previously ran in eight jobs run once, split so
-  that neither job runs long.
+- **Three contracts jobs.** Python suites that previously ran in eight jobs run once, in two
+  jobs, so that neither runs long. The browsers and the secret scan have the third.
 
 Cache hits are dependency reuse, never application acceptance evidence.
 Application binaries, build identities, test results, credentials and desktop runs
@@ -752,15 +756,15 @@ reads the newest one on a ref. Three rules keep the total bounded:
   in the required `CI` summary.
 
 A cache that fails to save or restore is only a warning in `actions/cache`, and the
-job still passes, which is how #2161 went unnoticed. The `CI` summary job runs
-`tools/ci/cache_report.py` once the build, test and package jobs have finished. On a
+job still passes, which is how #2161 went unnoticed. The `cache report` job runs
+`tools/ci/cache_report.py` beside `CI`, once the build, test and package jobs have finished. On a
 push to `nightly` the packages can finish after `CI`, so `prune caches` runs it again.
 Each `Failed to save:` or `Failed to restore:` warning in the current run attempt
 becomes an error annotation on the job that ran the report and a row in its summary. The
-report never fails the run, so a cache service outage can't block a merge. If it
-can't read the annotations, it leaves a warning instead of the table. A re-run
-reports only its own attempt. When a job before it was cancelled or ran out of time, `CI`
-skips the report, so the next push to `nightly` starts sooner.
+report never fails the run and `CI` doesn't wait for it, so a cache service outage can't
+block a merge. If it can't read the annotations, it leaves a warning instead of the table.
+A re-run reports only its own attempt. When a job before it was cancelled or ran out of
+time, `cache report` is skipped, so the next push to `nightly` starts sooner.
 
 The sanitizer compiler cache now has a 1 GB limit. The table records the
 older 400 MB limit for comparison.
@@ -1194,7 +1198,7 @@ and the paths under it).
 ## Package installs
 
 `tools/ci/install-packages.sh` (dnf or apt-get; Arch uses pacman directly) installs the profiles'
-packages at image build time. Both contracts jobs, `appimage-sources`, `sbom` and the nightly's `publish`
+packages at image build time. `contracts`, `contracts (surface)`, `appimage-sources`, `sbom` and the nightly's `publish`
 still call it directly on the hosted runner for their few packages. It works in three
 layers:
 
@@ -1285,14 +1289,15 @@ run time and above its worst bounded install path (four stopped attempts plus
 | `packages / appimage-sources` | 3–4 | 45 |
 | `packages / source-build` | 3–4 with a warm compiler cache, up to 20 after a change to many source files | 90 |
 | `packages / collect` | 5–8 | 75 |
-| `contracts` | 6–7 | 75 |
-| `contracts (surface)` | 3 | 30 |
+| `contracts` | 3–5 | 75 |
+| `contracts (surface)` | 3–4 | 30 |
+| `contracts (secrets, viewer)` | 1–2 | 45 |
 | `linux` (2 releases, 5 jobs each) | 3–5, or 8–13 when a widely used header changed since `nightly` last saved its compiler cache | 60 |
 | `sanitizer-build.yml` `build` | 5–6 with a full compiler cache, 13–18 after a change to many source files; more when QtCore is rebuilt | 90 |
 | `sanitizers`, `core` and `resident` | 2–7, by how much must be compiled again | 90 |
 | `sanitizers`, `scroll-1` to `scroll-5` | 3–5 | 90 |
 | nightly `sanitizers`, `all-build` and `all-1` through `all-5` | 14–16 for the full build and first group with 70–74% compiler cache hits in [the daily trial](https://github.com/putgd/put.gd-desktop/actions/runs/52452950171) | 60 |
-| `sanitizer-report` | under 1 | 20 |
+| `sanitizer-report`, `cache report` | under 1 | 20 |
 | `pipewire`, `packages / appimage-pipewire` | 1–2 | 30 |
 | nightly `publish`, release `draft` | 7–8 (including collection when it reuses push CI) / 6 | 60 |
 
@@ -1305,7 +1310,7 @@ helper" in the `linux` jobs 15, "Provision pinned AWS SDK" 30. The actionlint an
 use `tools/releases/http_retry.py`, which gives up after seven minutes, and `portable_appimage.py` downloads the
 AppImage tools with a 120 s socket timeout. Each `actions/checkout` step in the
 pull request, package, image, UI catalog, nightly, full sanitizer build and Nix workflows may take 12
-minutes (the one for `CI`'s cache report, one minute). In these checkout steps only, git gives
+minutes (`cache report`'s checkout, one minute). In these checkout steps only, git gives
 up after 30 seconds of silence, and the action repeats a failed `git fetch` twice.
 The remaining gap is `provision-qt-asan.sh`'s curl
 ([#502](https://github.com/putgd/put.gd-desktop/issues/502)).

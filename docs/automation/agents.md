@@ -188,7 +188,7 @@ branch. Hotfixes target `main` and merge back to `nightly` through a pull reques
 The `CI` summary is the only required check; a cancelled or skipped-by-failure job
 is not a pass. Documentation changes go in a separate docs-only pull request,
 linked to their code pull request and merged after it. Docs-only CI runs
-both contracts jobs; `docs/release/build.md` and `docs/user/proton-drive.md` are package inputs and
+the three contracts jobs; `docs/release/build.md` and `docs/user/proton-drive.md` are package inputs and
 select package builds in pull requests into `main`. Markdown under `packaging/` or `tools/proton/` also selects package builds.
 
 Promotion uses `tools/releases/promote.py --open` to open a
