@@ -9,7 +9,9 @@ if(BUILD_TESTING)
   # Independent processes let CTest spread these CPU-bound cases across its workers.
   # Longest groups come first so runs without saved CTest cost data (such as
   # sanitizers) keep all workers busy until the end.
-  foreach(group lostbusy redraw lostend losttop aliases videofast colour liststeps listsmooth video sidebars snapping uneven stripes sideways loss tables kwin controls veil parts end videoedge)
+  foreach(group sidebars aliases parts losttop lostend lostbusy colour redraw videofast video videoauto
+                endpointer veil uneven liststeps listsmooth endback videobounds snapping endsession end
+                stripes sideways loss tables kwin controls videoedge)
     set(tracker_test scroll_tracker_contract_${group})
     add_test(NAME ${tracker_test} COMMAND test_scroll_tracker ${group})
     set_tests_properties(${tracker_test} PROPERTIES TIMEOUT 360 RESOURCE_GROUPS "cpu:1")
