@@ -447,7 +447,8 @@ exit "$STATUS"
         self.assertIn('part: ${{ matrix.part }}', ci)
         full, split, regular = re.search(
             r"fromJSON\(inputs.full_sanitizers && '([^']+)' \|\|\s+"
-            r"\(github.event_name == 'pull_request' \|\| \(github.event_name == 'push' && github.ref == 'refs/heads/nightly'\)\)"
+            r"\(inputs.planned_nightly \|\| github.event_name == 'pull_request' \|\| "
+            r"\(github.event_name == 'push' && github.ref == 'refs/heads/nightly'\)\)"
             r" &&\s+'([^']+)' \|\|\s+'([^']+)'\)", ci).groups()
         self.assertEqual(json.loads(full), ['all-build', *(f'all-{i}' for i in range(1, 6))])
         parts = json.loads(regular)
@@ -482,13 +483,17 @@ exit "$STATUS"
     def test_push_and_pr_select_both_halves_of_the_same_contract_list(self):
         action = (ROOT / '.github/actions/sanitizers/action.yml').read_text()
         select = textwrap.dedent(action.split('      run: |\n', 1)[1].split('\n    - name:', 1)[0])
-        for event, ref, split in (('push', 'nightly', True), ('pull_request', 'topic', True),
-                                  ('push', 'main', False), ('workflow_dispatch', 'nightly', False)):
+        self.assertIn('PUTGD_PLANNED_NIGHTLY: ${{ inputs.planned_nightly == true }}', job(workflow('ci.yml'), 'sanitizers'))
+        self.assertIn('if [[ "$PART" != core || "${PUTGD_PLANNED_NIGHTLY:-false}" != true ]]; then', action)
+        for event, ref, planned, split in (('push', 'nightly', False, True), ('pull_request', 'topic', False, True),
+                                           ('push', 'main', False, False), ('workflow_dispatch', 'nightly', False, False),
+                                           ('workflow_dispatch', 'topic', True, True)):
             for part in ('core', 'resident'):
-                with self.subTest(event=event, ref=ref, part=part), tempfile.TemporaryDirectory() as tmp:
+                with self.subTest(event=event, ref=ref, part=part, planned=planned), tempfile.TemporaryDirectory() as tmp:
                     output = Path(tmp) / 'env'
-                    result = subprocess.run(['bash', '-ec', select], capture_output=True, env=dict(os.environ, SCOPE='contracts', PART=part,
-                        GITHUB_ENV=str(output), GITHUB_EVENT_NAME=event, GITHUB_REF='refs/heads/' + ref))
+                    env = dict(os.environ, SCOPE='contracts', PART=part, PUTGD_PLANNED_NIGHTLY=str(planned).lower(),
+                               GITHUB_ENV=str(output), GITHUB_EVENT_NAME=event, GITHUB_REF='refs/heads/' + ref)
+                    result = subprocess.run(['bash', '-ec', select], capture_output=True, env=env)
                     if not split and part == 'resident':
                         self.assertNotEqual(result.returncode, 0)
                     else:

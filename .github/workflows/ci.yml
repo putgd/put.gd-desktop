@@ -475,12 +475,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The seven required test jobs on PRs and nightly pushes. On pushes,
+        # PRs, nightly pushes and rehearsals need the same seven test jobs. On pushes,
         # sanitizer-build.yml also compiles all targets and saves the compiler cache.
         # Manual and release builds keep their full compile in core.
         part: >-
           ${{ fromJSON(inputs.full_sanitizers && '["all-build","all-1","all-2","all-3","all-4","all-5"]' ||
-              (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/nightly')) &&
+              (inputs.planned_nightly || github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/nightly')) &&
               '["core","resident","scroll-1","scroll-2","scroll-3","scroll-4","scroll-5"]' ||
               '["core","scroll-1","scroll-2","scroll-3","scroll-4","scroll-5"]') }}
     permissions:
@@ -507,6 +507,8 @@ jobs:
           ref: ${{ inputs.release_tag || github.sha }}
       - name: Build and test under ASan/UBSan
         uses: ./.github/actions/sanitizers
+        env:
+          PUTGD_PLANNED_NIGHTLY: ${{ inputs.planned_nightly == true }}
         with:
           # The core contracts; a manual run with full_sanitizers runs every test
           # and files its failures, as nightly.yml's daily run does (#2065).

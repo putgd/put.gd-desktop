@@ -253,6 +253,9 @@ class Packages(unittest.TestCase):
         self.assertEqual(proof['event'], 'workflow_dispatch')
         self.assertIn('rehearsal', reason)
         self.assertIsNone(reuse_ci.rehearse_run('owner/repo', 'b' * 40, 77, api=self.api)[0])
+        self.jobs['jobs'] = [job for job in self.jobs['jobs'] if job['name'] != 'sanitizers (clang ASan/UBSan, resident)']
+        self.jobs['total_count'] -= 1
+        self.assertIsNone(reuse_ci.rehearse_run('owner/repo', self.commit, 77, api=self.api)[0])
 
     def test_job_and_artifact_names_match_the_workflows(self):
         root = Path(__file__).resolve().parents[2]

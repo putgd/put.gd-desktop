@@ -8,7 +8,7 @@ inputs:
     description: "`contracts`: the clang-asan test preset's core contracts. `all`: every test (clang-asan-all)."
     required: true
   part:
-    description: "core, resident on PRs and nightly pushes, and scroll-N split the contracts. all-build checks every build target and all-N runs a shard of the full preset."
+    description: "core, resident on PRs, nightly pushes and rehearsals, and scroll-N split the contracts. all-build checks every build target and all-N runs a shard of the full preset."
     required: true
   job:
     description: The job name the flake ledger and the tracker comments show
@@ -39,7 +39,8 @@ runs:
         esac
         case "$SCOPE/$PART" in
           contracts/core|contracts/resident)
-            if [[ "$GITHUB_EVENT_NAME" == pull_request || ( "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/nightly ) ]]; then
+            if [[ "${PUTGD_PLANNED_NIGHTLY:-false}" == true || "$GITHUB_EVENT_NAME" == pull_request ||
+                  ( "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/nightly ) ]]; then
               echo "PUTGD_SPLIT_CONTRACTS=true" >> "$GITHUB_ENV"
             else
               if [[ "$PART" != core ]]; then
@@ -151,8 +152,12 @@ runs:
           python3 tools/ci/ctest_shard.py --build build/clang-asan --shard 1/1 --only-test-programs \
             --seconds tools/ci/test-seconds.json --output build/clang-asan/shard \
             -- --preset "$PUTGD_SANITIZER_PRESET" "${filter[@]}"
-          mapfile -t programs < build/clang-asan/shard/targets.txt
-          targets=(--target "${programs[@]}")
+          # A planned rehearsal needs the seven test results for --rehearse-run.
+          # It has no separate push build, so still compile every target in core.
+          if [[ "$PART" != core || "${PUTGD_PLANNED_NIGHTLY:-false}" != true ]]; then
+            mapfile -t programs < build/clang-asan/shard/targets.txt
+            targets=(--target "${programs[@]}")
+          fi
         fi
         case "$PART" in
           scroll-*) targets=(--target test_scroll_tracker) ;;
