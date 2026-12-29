@@ -23,8 +23,9 @@ env:
 jobs:
   plan:
     runs-on: ubuntu-24.04
-    # Up to 25 minutes of it waiting for a push-CI run still in progress.
-    timeout-minutes: 40
+    # Allow even a cold AppImage build (180 min) and its source job (45 min).
+    # If the producer stalls, stop here instead of starting a second build.
+    timeout-minutes: 240
     permissions:
       contents: write  # create the immutable nightly tag
       actions: read  # find the push-CI run of this commit
@@ -54,7 +55,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ steps.plan.outputs.source_sha }}
-        run: python3 tools/ci/reuse_ci.py packages --commit "$SOURCE_SHA" --wait-minutes 25 --output build/reused-ci.json
+        run: python3 tools/ci/reuse_ci.py packages --commit "$SOURCE_SHA" --wait-for-completion --output build/reused-ci.json
       - name: Retain the reused run's provenance
         # Named as ci.yml's own record, which surface-map reads; only one of the two exists.
         if: steps.reuse.outputs.run_id != ''
