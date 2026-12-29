@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.request
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/releases'))
@@ -95,9 +96,11 @@ class Checkout(Directory):
 class Archive(Directory):
     def test_a_trickling_server_is_dropped_at_the_deadline(self):
         stop = threading.Event()
+        requests = []
 
         class Trickle(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
+                requests.append(self.path)
                 self.send_response(200)
                 self.end_headers()
                 try:
@@ -116,12 +119,17 @@ class Archive(Directory):
         self.addCleanup(server.shutdown)
         self.addCleanup(stop.set)
         address = f'http://127.0.0.1:{server.server_port}/'
-        real = sources.urllib.request.urlopen
+        # No proxy may answer for the local server.
+        direct = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+        target = self.root / 'a.tar.gz'
         item = {'url': 'https://example.invalid/a.tar.gz', 'file': 'a.tar.gz', 'digest': '0' * 64}
         with patch.object(sources, 'ARCHIVE_SECONDS', 0.5), \
-                patch.object(sources.urllib.request, 'urlopen', lambda url, timeout: real(address, timeout=timeout)):
+                patch.object(sources.urllib.request, 'urlopen', lambda url, timeout: direct(address, timeout=timeout)):
             with self.assertRaisesRegex(ValueError, 'pinned checksum: a.tar.gz'):
-                sources.fetch_archive(item, self.root / 'a.tar.gz')
+                sources.fetch_archive(item, target)
+        # Both tries reached the server, and bytes were still arriving when the last one ended.
+        self.assertEqual(len(requests), 2)
+        self.assertGreater(target.stat().st_size, 0)
 
 
 if __name__ == '__main__':
