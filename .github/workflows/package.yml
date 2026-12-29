@@ -593,7 +593,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Every commit, which the version counts, but only this one's files.
           fetch-depth: 0
+          filter: tree:0
           ref: ${{ inputs.release_tag || github.sha }}
       - name: Scan under the nightly this commit will be
         # nightly.py stamp tags HEAD in this checkout only and sets RELEASE_TAG; nothing pushes it.
@@ -603,8 +605,6 @@ jobs:
         with:
           pattern: 'release-{native-*,appimage}'
           path: build/downloaded
-      - name: RPM extraction tools
-        run: sudo --preserve-env=GITHUB_STEP_SUMMARY bash tools/ci/install-packages.sh --no-install-recommends rpm2cpio cpio
       - name: Pinned Syft and Grype
         run: python3 tools/releases/sbom.py tools --output "$RUNNER_TEMP/sbom-tools"
       - name: Identify the current Grype database
@@ -617,23 +617,24 @@ jobs:
         with:
           path: build/grype-db
           key: ${{ steps.grype-db.outputs.key }}
-      - name: Download, verify and import the Grype database
+      - name: Download, verify and import the Grype database, and generate the packages' SBOMs
+        # The SBOMs don't need the database, so they are made while it is imported.
         env:
           GRYPE_DB_CACHE_DIR: ${{ runner.temp }}/grype-db
           GRYPE_CHECK_FOR_APP_UPDATE: 'false'
         run: |
           python3 tools/releases/sbom.py database --listing build/grype-db.json --output build/grype-db
-          "$RUNNER_TEMP/sbom-tools/grype" db import build/grype-db/vulnerability-db_*.tar.zst
+          "$RUNNER_TEMP/sbom-tools/grype" db import build/grype-db/vulnerability-db_*.tar.zst & import=$!
+          sudo --preserve-env=GITHUB_STEP_SUMMARY bash tools/ci/install-packages.sh --no-install-recommends rpm2cpio cpio
+          python3 tools/releases/sbom.py generate --inputs build/downloaded --syft "$RUNNER_TEMP/sbom-tools/syft" \
+            --output build/release-sbom --timestamp "$(git show -s --format=%ct HEAD)"
+          wait "$import"
           "$RUNNER_TEMP/sbom-tools/grype" db status
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.grype-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         with:
           path: build/grype-db
           key: ${{ steps.grype-db.outputs.key }}
-      - name: Generate the packages' SBOMs
-        run: |
-          python3 tools/releases/sbom.py generate --inputs build/downloaded --syft "$RUNNER_TEMP/sbom-tools/syft" \
-            --output build/release-sbom --timestamp "$(git show -s --format=%ct HEAD)"
       - name: Scan the SBOMs and apply the vulnerability policy
         env:
           GRYPE_DB_CACHE_DIR: ${{ runner.temp }}/grype-db
