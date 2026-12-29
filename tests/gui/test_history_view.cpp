@@ -5,9 +5,12 @@
 #include <QVBoxLayout>
 #include <QAccessible>
 #include <QDateTime>
+#include <QFontMetricsF>
 #include <QJsonDocument>
 #include <QFile>
 #include <QMimeData>
+#include <QTextDocument>
+#include <cmath>
 #include <memory>
 #include <QApplication>
 #include <QDialog>
@@ -1081,6 +1084,104 @@ private slots:
    auto* text=dialog->findChild<QLabel*>("deleteConfirmationText");QVERIFY(text);
    QVERIFY2(text->text().contains("Select Remove from History only"),qPrintable(text->text()));
    QCOMPARE(dialog->property("forgetIds").toJsonArray(),QJsonArray{"free-1"});
+  }
+ }
+ // #4101: gallery cards elide long status lines (such as "Saved previously · Local file unavailable"
+ // or a long scrolling note) before the right-aligned timestamp so status and time never overlap,
+ // at both 100% and 150% text scale.
+ void galleryCaptionKeepsStatusAndTimeApart(){
+  QTemporaryDir d;
+  SettingsService settings(d.filePath("config.json"));
+  QVERIFY(settings.save(configuration(d.path(),true),{}));
+  ProviderRegistry registry;Source source;
+  OperationService operations(d.filePath("data"),settings,registry,source);
+  PUTGD_TRY_VERIFY(operations.ready());
+  const auto missingPath=d.filePath("deleted-local.png");
+  const auto longNotePath=d.filePath("long-status.png");
+  QImage image(64,64,QImage::Format_RGB32);image.fill(Qt::blue);
+  QVERIFY(image.save(missingPath));
+  QVERIFY(image.save(longNotePath));
+  const auto saveSample=[&](const QString& id,const QString& action,const QString& path,const QString& name,const QString& note,const QString& copyStatus,int secsAgo){
+   HistoryStore ledger(operations.databasePath());
+   Operation op;op.id=id;op.action=action;op.settings=settings.snapshot();
+   op.created=QDateTime::currentDateTimeUtc().addSecs(-secsAgo).toString(Qt::ISODateWithMs);
+   op.note=note;op.copyStatus=copyStatus;op.restore(OperationState::Completed);
+   OperationItem item;auto& file=item.artifact;
+   file.id=id+"-file";file.name=name;file.mime="image/png";file.category="images";
+   item.uploadStatus="local_only";item.local.status="saved";item.local.path=path;
+   QFile original(path);QVERIFY(original.open(QIODevice::ReadOnly));file.bytes=original.size();
+   file.sha256=QString::fromLatin1(QCryptographicHash::hash(original.readAll(),QCryptographicHash::Sha256).toHex());
+   op.items.append(item);QVERIFY(!ledger.saveOperation(op));
+  };
+  saveSample("missing-local","region",missingPath,"deleted-local.png",{},{},120);
+  saveSample("long-status","scroll",longNotePath,"long-status.png",
+   "Stopped at the maximum capture height after stitching twenty full screens of content","suppressed",240);
+  // Delete the first local copy externally so History shows "Saved previously · Local file unavailable".
+  QVERIFY(QFile::remove(missingPath));
+
+  HistoryService history(operations);UiSessionFixture fixture(settings,operations,history);
+  HistoryWindow view(fixture.session);view.resize(900,700);view.show();
+  auto* list=view.findChild<QListView*>("historyList");QVERIFY(list);
+  PUTGD_TRY_COMPARE(list->model()->rowCount(),2);
+  view.chooseView("gallery");
+  PUTGD_TRY_COMPARE(view.historyState()["view"].toString(),QString("gallery"));
+  PUTGD_TRY_VERIFY(!list->visualRect(list->model()->index(0,0)).isEmpty());
+
+  // 1. metadataDocument stays strictly within the width allotted beside the timestamp across widths.
+  for(int row=0;row<2;++row){
+   const auto idx=list->model()->index(row,0);
+   for(const int w:{220,160,120,80,32,0}){
+    QTextDocument doc;
+    HistoryWindow::metadataDocument(doc,idx,w,false,true,false,false,0,true);
+    QVERIFY2(doc.idealWidth()<=w,qPrintable(QString("row %1 w=%2 idealWidth=%3 text=%4").arg(row).arg(w).arg(doc.idealWidth()).arg(doc.toPlainText())));
+    if(w==0)QVERIFY(doc.toPlainText().isEmpty());
+    else if(w>=80){
+     QVERIFY2(!doc.toPlainText().isEmpty(),qPrintable(QString("row %1 w=%2 became empty").arg(row).arg(w)));
+     if(w<=140)QVERIFY2(doc.toPlainText().endsWith(QChar(0x2026)),qPrintable(QString("row %1 w=%2 text=%3").arg(row).arg(w).arg(doc.toPlainText())));
+    }
+   }
+  }
+
+  // 2. Rendered gallery cards keep status ink left of the gap, an empty gap of Space::s, and time ink on the right.
+  const auto metaFont=Ui::font(Ui::Type::technical);
+  const int metaHeight=QFontMetrics(metaFont).height(),gap=Ui::space(Ui::Space::s);
+  for(int row=0;row<2;++row){
+   const auto idx=list->model()->index(row,0);
+   const auto rect=list->visualRect(idx);
+   QVERIFY(!rect.isEmpty());
+   QImage canvas(rect.size(),QImage::Format_ARGB32_Premultiplied);
+   canvas.fill(Theme::current().bg);
+   QPainter painter(&canvas);
+   QStyleOptionViewItem opt;
+   opt.rect=QRect(QPoint(0,0),rect.size());
+   opt.state=QStyle::State_Enabled;
+   list->itemDelegate()->paint(&painter,opt,idx);
+   painter.end();
+
+   const QRect card=opt.rect.adjusted(Ui::space(Ui::Space::s),Ui::space(Ui::Space::s),-Ui::space(Ui::Space::s),-Ui::space(Ui::Space::s));
+   const int bodyLeft=card.left()+Ui::space(Ui::Space::l);
+   const int bodyWidth=card.width()-2*Ui::space(Ui::Space::l);
+   const int metaTop=card.bottom()-Ui::space(Ui::Space::m)-metaHeight+1;
+   const auto timeText=idx.data(HistoryModel::CreatedRole).toString();
+   QVERIFY(!timeText.isEmpty());
+   const int timeWidth=int(std::ceil(QFontMetricsF(metaFont).horizontalAdvance(timeText)));
+   const int detailWidth=bodyWidth-timeWidth-gap;
+   QVERIFY2(detailWidth>20,qPrintable(QString("row %1 detailWidth=%2 bodyWidth=%3 timeWidth=%4").arg(row).arg(detailWidth).arg(bodyWidth).arg(timeWidth)));
+
+   const QColor surface=canvas.pixelColor(bodyLeft,card.bottom()-2);
+   auto countInk=[&](int x0,int x1){
+    int ink=0;
+    for(int y=metaTop;y<metaTop+metaHeight;++y)
+     for(int x=x0;x<x1;++x)
+      if(canvas.pixelColor(x,y)!=surface)++ink;
+    return ink;
+   };
+   const int statusInk=countInk(bodyLeft,bodyLeft+detailWidth);
+   const int gapInk=countInk(bodyLeft+detailWidth,bodyLeft+bodyWidth-timeWidth);
+   const int timeInk=countInk(bodyLeft+bodyWidth-timeWidth,bodyLeft+bodyWidth);
+   QVERIFY2(statusInk>0,qPrintable(QString("row %1 missing status ink").arg(row)));
+   QVERIFY2(gapInk==0,qPrintable(QString("row %1 status overlapped timestamp gap (%2 ink px)").arg(row).arg(gapInk)));
+   QVERIFY2(timeInk>0,qPrintable(QString("row %1 missing timestamp ink").arg(row)));
   }
  }
 };QTEST_MAIN(HistoryGui)
