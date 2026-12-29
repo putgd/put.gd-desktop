@@ -35,7 +35,7 @@ CONTRACT_FILES = frozenset({'.github/renovate.json', '.github/dependabot.yml', '
 # run on a pull request, and CI's own bookkeeping do. test_changes.py checks that.
 PR_CONTRACT_FILES = frozenset({
     '.github/workflows/map-redraw.yml', '.github/workflows/nightly.yml', '.github/workflows/release.yml',
-    'tools/ci/cache_prune.py', 'tools/ci/cache_report.py', 'tools/ci/catalog-policy.json',
+    '.github/workflows/ui-catalog.yml', 'tools/ci/branch_package_images.py', 'tools/ci/cache_prune.py', 'tools/ci/cache_report.py', 'tools/ci/catalog-policy.json',
     'tools/ci/catalog_policy.py', 'tools/ci/changes.py', 'tools/ci/check_catalog_inventory.py',
     'tools/ci/check_catalog_render.py', 'tools/ci/check_docs.py', 'tools/ci/check_layers.py',
     'tools/ci/check_test_waits.py', 'tools/ci/contracts.py', 'tools/ci/harness_tree.py', 'tools/ci/redraw.py',
