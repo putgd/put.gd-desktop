@@ -18,6 +18,16 @@ inline constexpr unsigned kTileCells = 4;
 
 inline constexpr int kWalk = 32;
 
+// A candidate explains a frame better than another one where, of the tiles
+// both could explain, it alone explains this many, and this many times those
+// the other alone does (betterStep).
+inline constexpr int kBetterTiles = 2;
+inline constexpr int kBetterTimes = 8;
+// And this many times where the driver expects the one and not the other.
+inline constexpr int kBetterTimesExpected = 2;
+// Offsets closer than this are the same place.
+inline constexpr int kSamePlaceRows = 8;
+
 inline int sliverRows(const TrackerOptions& o, int h) {
   return std::max(o.minOverlapRows, int(std::ceil(o.minOverlapFraction * h)));
 }
