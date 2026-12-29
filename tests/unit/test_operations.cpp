@@ -267,6 +267,24 @@ private slots:
   }
   QCOMPARE(source.copies,2);QCOMPARE(provider->uploads.load(),0);
  }
+ // On a source without a pin backend the selected image must never fall
+ // through to the normal save/upload or clipboard pipeline.
+ void pinRefusalLeavesNoPictureOrClipboardChange(){
+  QTemporaryDir dir;
+  ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();registry.add("opaque",provider);
+  SettingsService settings(dir.filePath("config.json"),[&](auto key,auto value){return registry.validate(key,value);});
+  QVERIFY(settings.save(configuration(dir.path()),{}));
+  Source source;source.payload.kind="image";source.payload.selection=QRectF(-120,30,40,20);
+  source.payload.image=QImage(60,30,QImage::Format_RGB32);source.payload.image.fill(Qt::blue);
+  OperationService ops(dir.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(ops.ready());
+  QString id;ops.invoke("pin",[&](Error e,QJsonObject r){QVERIFY(!e);id=r["operationId"].toString();});
+  QVERIFY(!id.isEmpty());
+  QJsonObject record;PUTGD_TRY_VERIFY(ops.inspectImageCopy(id,record)&&record["state"]=="failed");
+  QCOMPARE(record["action"].toString(),QString("pin"));
+  QCOMPARE(record["error"].toObject()["code"].toString(),QString("pin_unsupported"));
+  QVERIFY(!record.contains("copyStatus"));QCOMPARE(source.copies,0);QCOMPARE(provider->uploads.load(),0);
+  HistoryStore journal(ops.databasePath());Error missing;journal.operation(id,&missing);QVERIFY(missing);
+ }
  // Cancel on a finished upload (#1433) is refused and leaves its row as it was:
  // a completed upload read as cancelled is hidden in History while its link is live.
  void cancellingAFinishedOperationKeepsItsOutcome() {

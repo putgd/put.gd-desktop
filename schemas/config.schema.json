@@ -558,6 +558,12 @@
           },
           "description": "Copy text from region: a hotkey only. It copies the text and QR codes in a selected region and stores nothing, so it has no destination, archive or naming. Optional; when absent it has no hotkey."
         },
+        "pin": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["shortcut"],
+          "properties": {"shortcut": {"type": "string", "maxLength": 128}}
+        },
         "copyimage": {
           "type": "object",
           "additionalProperties": false,
