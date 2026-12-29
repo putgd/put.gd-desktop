@@ -15,6 +15,10 @@ permissions:
 concurrency:
   group: nightly-publication
   cancel-in-progress: false
+env:
+  # git waits forever on a silent connection. Give up after 30 seconds; actions/checkout then tries again.
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000
+  GIT_HTTP_LOW_SPEED_TIME: 30
 
 jobs:
   plan:
@@ -32,6 +36,7 @@ jobs:
       sources_artifact_id: ${{ steps.reuse.outputs.sources_artifact_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           fetch-depth: 0
           ref: ${{ github.sha }}
@@ -110,6 +115,7 @@ jobs:
       REUSED_RUN: ${{ needs.plan.outputs.reused_run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           fetch-depth: 0
           ref: ${{ needs.plan.outputs.tag }}
@@ -235,6 +241,7 @@ jobs:
       TAG: ${{ needs.plan.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: false
           ref: ${{ needs.plan.outputs.tag }}
@@ -349,6 +356,7 @@ jobs:
       LC_ALL: C.UTF-8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           fetch-depth: 0
           ref: ${{ needs.plan.outputs.tag }}
@@ -375,6 +383,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
       - name: The latest stable release's SBOMs
         id: stable
         run: |
@@ -462,6 +471,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           fetch-depth: 0
           ref: ${{ needs.plan.outputs.tag }}

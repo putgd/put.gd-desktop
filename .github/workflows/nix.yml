@@ -5,12 +5,18 @@ on:
     branches: [nightly]
 permissions:
   contents: read
+env:
+  # git waits forever on a silent connection. Give up after 30 seconds; actions/checkout then tries again.
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000
+  GIT_HTTP_LOW_SPEED_TIME: 30
+
 jobs:
   nix:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: false
       - uses: ./.github/actions/nix-build

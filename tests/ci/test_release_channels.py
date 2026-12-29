@@ -254,7 +254,7 @@ exit "$STATUS"
 
     def test_a_stalled_checkout_gives_up_and_tries_again(self):
         # One checkout hung for 50 minutes and held its whole run.
-        for name in ('ci.yml', 'package.yml', 'ci-images.yml', 'ui-catalog.yml'):
+        for name in ('ci.yml', 'package.yml', 'ci-images.yml', 'ui-catalog.yml', 'nightly.yml', 'nix.yml'):
             text = workflow(name)
             with self.subTest(workflow=name):
                 self.assertRegex(text.split('\njobs:\n', 1)[0],
