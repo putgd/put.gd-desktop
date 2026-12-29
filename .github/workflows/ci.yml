@@ -126,8 +126,8 @@ jobs:
           PUTGD_PKG_LAST_RESORT_TIMEOUT: '600'
         run: |
           # The runner names one Ubuntu mirror, and a slow one held this step for 23 minutes. Start on the
-          # fastest of four, and go to the next after 2 minutes: the download takes seconds, and under
-          # 2 minutes at the 1 MiB/s the probe calls fast. What was downloaded is kept for the next try.
+          # fastest of four, and go to the next after 2 minutes, when the download normally takes seconds.
+          # The packages a slow mirror did deliver are kept for the next try.
           sudo python3 tools/ci/hosted_apt_mirrors.py
           sudo bash tools/ci/ubuntu-mirrors.sh
           sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_LABEL,PUTGD_PKG_TIMEOUT,PUTGD_PKG_ATTEMPTS,PUTGD_PKG_BACKOFF,PUTGD_APT_LAST_RESORT_MIRRORS,PUTGD_PKG_LAST_RESORT_TIMEOUT \

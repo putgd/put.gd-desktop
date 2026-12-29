@@ -74,6 +74,7 @@ class HostedPackages(unittest.TestCase):
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
         return done, [line.split() for line in self.calls.read_text().splitlines()]
 
+    @unittest.skipIf(shutil.which('dnf'), 'the installer would use the real dnf here')
     def test_a_slow_mirror_is_left_for_the_next_one(self):
         done, calls = self.install(['slow.example', 'good.example'])
         self.assertEqual(done.returncode, 0, done.stdout)
@@ -82,6 +83,7 @@ class HostedPackages(unittest.TestCase):
         self.assertEqual(calls[-1][0], 'install')
         self.assertIn('ran over the 1 s attempt limit', done.stdout)
 
+    @unittest.skipIf(shutil.which('dnf'), 'the installer would use the real dnf here')
     def test_other_mirrors_take_over_when_every_ranked_one_is_slow(self):
         done, calls = self.install([f'slow{n}.example' for n in range(4)])
         self.assertEqual(done.returncode, 0, done.stdout)
