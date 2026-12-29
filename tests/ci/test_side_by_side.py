@@ -31,6 +31,17 @@ class SideBySide(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertLessEqual({'first', 'second'}, set(done.stdout.splitlines()))
 
+    def test_commands_get_the_environment_of_the_step(self):
+        # Python adds LC_CTYPE where no locale is set, and that emptied the compiler cache's hits.
+        for given in ({}, {'LC_CTYPE': 'C.UTF-8'}, {'LANG': 'C.UTF-8', 'NAME': 'a value'}):
+            with self.subTest(given=given):
+                environment = {'PATH': '/usr/bin:/bin'} | given
+                wanted = subprocess.run(['bash', '-ec', 'env'], env=environment, capture_output=True, text=True, check=True)
+                done = subprocess.run([*TOOL, 'env'], env=environment, capture_output=True, text=True, timeout=60)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(*(sorted(line for line in text.splitlines() if not line.startswith(('Started', 'SHLVL=')))
+                                   for text in (done.stdout, wanted.stdout)))
+
     def test_a_failure_stops_the_others_and_keeps_its_status(self):
         for commands in ((STAYS, after('stays') + 'exit 7'), (after('stays') + 'exit 7', STAYS)):
             with self.subTest(commands=commands):
