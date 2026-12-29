@@ -715,7 +715,7 @@ private:
  std::optional<ImageCopy> imageCopy_;QHash<QString,QJsonObject> imageCopyRecords_;QStringList imageCopyOrder_;
  Error imageCopySourceError(const QString& action) const;
  struct Pin;
- QHash<QString,std::shared_ptr<Pin>> pins_;
+ QHash<QString,std::shared_ptr<Pin>> screenPins_;
  void showPin(QByteArray png,QRect rect,JsonReply);
  void closePin(const QString& id);
  void setPinHandler(const std::shared_ptr<EditorSession>&);

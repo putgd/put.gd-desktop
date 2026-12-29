@@ -1268,7 +1268,7 @@ private slots:
         QCOMPARE(summary.band, QString("Captures save locally"));
     }
     void extraHotkeyActionsAndBareKeyRules() {
-        QCOMPARE(putgd::Settings::shortcutOrder().size(), 18);
+        QCOMPARE(putgd::Settings::shortcutOrder().size(), 19);
         QCOMPARE(putgd::Settings::hotkeyGroups().size(), 4);
         auto doc = putgd::Settings::defaults();
         for (const auto& extra : putgd::Settings::extraShortcutActionNames()) {

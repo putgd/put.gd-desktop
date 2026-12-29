@@ -23,6 +23,7 @@ struct OperationService::Pin {
  QByteArray png;
  QJsonObject state;
  JsonReply pending;
+ bool gnome=false;
 };
 
 void OperationService::setPinHandler(const std::shared_ptr<EditorSession>& session) {
@@ -43,46 +44,64 @@ void OperationService::showPin(QByteArray png,QRect rect,JsonReply reply) {
   reply({"pin_unsupported",label::unsupported(),{}},{});return;
  }
  qsizetype total=png.size();
- for(const auto& pin:std::as_const(pins_))total+=pin->png.size();
- if(pins_.size()>=12||total>128*1024*1024){reply({"pin_limit",label::limit(),{}},{});return;}
+ for(const auto& pin:std::as_const(screenPins_))total+=pin->png.size();
+ if(screenPins_.size()>=12||total>128*1024*1024){reply({"pin_limit",label::limit(),{}},{});return;}
  const auto id=QUuid::createUuid().toString(QUuid::WithoutBraces);
  auto pin=std::make_shared<Pin>();
  auto* process=new QProcess(this);
- pin->process=process;pin->png=std::move(png);pin->pending=std::move(reply);
- pins_.insert(id,pin);
+ pin->gnome=gnome;pin->process=process;pin->png=std::move(png);pin->pending=std::move(reply);
+ screenPins_.insert(id,pin);
  process->setStandardErrorFile(QProcess::nullDevice());
  connect(process,&QProcess::readyReadStandardOutput,this,[this,id]{readPin(id);});
  connect(process,&QProcess::finished,this,[this,id]{closePin(id);});
  connect(process,&QProcess::errorOccurred,this,[this,id](QProcess::ProcessError){closePin(id);});
- QTimer::singleShot(8000,process,[this,id]{if(auto p=pins_.value(id);p&&p->state.isEmpty())closePin(id);});
+ QTimer::singleShot(8000,process,[this,id]{if(auto p=screenPins_.value(id);p&&p->state.isEmpty())closePin(id);});
  process->start(QCoreApplication::applicationDirPath()+"/putgd-ui",{"--pin"});
- process->write(line({{"id",id},{"bytes",double(pin->png.size())},{"layer",layer},{"gnome",gnome},
+ process->write(line({{"id",id},{"bytes",double(pin->png.size())},{"layer",layer},{"gnome",gnome},{"appearance",editorAppearance_},
                       {"x",rect.x()},{"y",rect.y()},{"width",rect.width()},{"height",rect.height()}}));
  process->write(pin->png);
 }
 
 void OperationService::readPin(const QString& id) {
- const auto pin=pins_.value(id);
+ const auto pin=screenPins_.value(id);
  if(!pin)return;
  auto* process=pin->process;
- while(pins_.contains(id)&&process->canReadLine()){
+ while(screenPins_.contains(id)&&process->canReadLine()){
   const auto msg=QJsonDocument::fromJson(process->readLine(4096)).object();
+  if(msg["event"]=="place"&&pin->gnome){
+   auto request=msg;
+   request["pid"]=double(process->processId());
+   request["marker"]=strings::core::window::title(label::title());
+   request["opening"]=pin->state.isEmpty();
+   source_.placePin(request,[guard=QPointer<OperationService>(this),id](Error e,QJsonObject result){
+    if(!guard)return;
+    const auto p=guard->screenPins_.value(id);if(!p)return;
+    if(e||!result["placed"].toBool()){
+     auto done=std::exchange(p->pending,{});
+     guard->closePin(id);
+     if(done)done(e?e:pinFailed(),{});
+     return;
+    }
+    p->process->write(line(result));
+   });
+   continue;
+  }
   if(msg["event"]=="copy"){
    pinCommand("copy",{{"id",id}},[this,id](Error e,QJsonObject){
-    if(auto p=pins_.value(id))p->process->write(line({{"copied",!e}}));
+    if(auto p=screenPins_.value(id))p->process->write(line({{"copied",!e}}));
    });
    continue;
   }
   if(msg["event"]!="state"||msg["width"].toInt()<=0||msg["height"].toInt()<=0){closePin(id);return;}
   const bool opening=pin->state.isEmpty();
   pin->state=msg;pin->state.remove("event");pin->state.remove("applied");pin->state["id"]=id;
-  if((opening||msg["applied"].toBool())&&pin->pending)std::exchange(pin->pending,{} )({},pin->state);
+  if((opening||msg["applied"].toBool())&&pin->pending)std::exchange(pin->pending,{})({},pin->state);
  }
  if(process->bytesAvailable()>4096)closePin(id);
 }
 
 void OperationService::closePin(const QString& id) {
- auto pin=pins_.take(id);if(!pin)return;
+ auto pin=screenPins_.take(id);if(!pin)return;
  auto* process=pin->process;
  process->disconnect(this);
  process->closeWriteChannel();
@@ -95,24 +114,24 @@ void OperationService::closePin(const QString& id) {
 }
 
 void OperationService::closePins() {
- const auto ids=pins_.keys();
+ const auto ids=screenPins_.keys();
  for(const auto& id:ids)closePin(id);
 }
 
 void OperationService::pinCommand(const QString& command,const QJsonObject& params,JsonReply reply) {
  if(command=="list"&&params.isEmpty()){
   QJsonArray list;
-  for(const auto& pin:std::as_const(pins_))if(!pin->state.isEmpty())list.append(pin->state);
+  for(const auto& pin:std::as_const(screenPins_))if(!pin->state.isEmpty())list.append(pin->state);
   reply({},{{"pins",list}});return;
  }
  if(command=="closeAll"&&params.isEmpty()){
-  const auto count=pins_.size();closePins();reply({},{{"closed",double(count)}});return;
+  const auto count=screenPins_.size();closePins();reply({},{{"closed",double(count)}});return;
  }
  const auto id=params["id"].toString();
  if(id.isEmpty()||(!QStringList{"copy","close","set"}.contains(command))||(command!="set"&&params.size()!=1)){
   reply(invalidPin(),{});return;
  }
- auto pin=pins_.value(id);
+ auto pin=screenPins_.value(id);
  if(!pin||pin->state.isEmpty()){reply(missingPin(),{});return;}
  if(command=="close"){closePin(id);reply({},{{"closed",true}});return;}
  if(command=="copy"){

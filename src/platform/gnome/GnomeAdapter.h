@@ -41,6 +41,7 @@ public:
  // The loaded extension is older than the packaged one: a log-out loads it.
  RecordingShell* scrollShell() {return &scrollShell_;}
  bool outdated()const;
+ void placePin(const QJsonObject&,std::function<void(Error,QJsonObject)>) override;
  QJsonObject desktopSetup()const override;
  void recheckDesktopSetup(std::function<void(QJsonObject)>) override;
  // Discovery retry: the first wait and the slow safety probe it doubles up to.

@@ -31,6 +31,7 @@ public slots:
         bindings = QJsonDocument::fromJson(request.toUtf8()).object();
         QJsonObject result;
         for (const auto& key : bindings.keys()) {
+            if (key == "pin" && hello["extensionVersion"].toInt() < 34) continue;
             if (key == "copyimage" && hello["extensionVersion"].toInt() < 26) continue;
             result[key] = QJsonObject{{"bound", !bindings[key].toObject()["accelerator"].toString().isEmpty()}};
         }

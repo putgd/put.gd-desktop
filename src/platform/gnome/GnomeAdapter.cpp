@@ -200,6 +200,8 @@ QJsonObject GnomeAdapter::capabilities()const{
   return result;
  };
  const auto region=capture("region");
+ auto pin=region;
+ if(ready_&&helper_["pinVersion"].toInt()!=1)pin={{"available",false},{"error",featureError(strings::core::pins::logout()).toJson()}};
  auto clipboard=QJsonObject{{"available",ready_},{"types",QJsonArray{"files","image","text"}},{"import","bounded-mutter-selection"},{"result","st-clipboard-only"}};
  if(!ready_)clipboard["error"]=helperError.toJson();
  const auto monitor=capture("monitor");
@@ -207,7 +209,7 @@ QJsonObject GnomeAdapter::capabilities()const{
  QJsonObject delay{{"available",monitor["available"].toBool()},{"seconds",QJsonArray{3,5,10}},{"indicator","shell-actor"}};if(!monitor["available"].toBool())delay["error"]=monitor["error"];
  QJsonObject shortcuts{{"holder","gnome"},{"available",ready_},{"bindings",shortcutStatus()}};
  if(!ready_&&!helperError.message.isEmpty())shortcuts["error"]=helperError.message;
- return {{"adapter","gnome-wayland"},{"helper",QJsonObject{{"available",ready_},{"uuid","putgd@put.gd"},{"protocol",gnome::protocolVersion},{"shellMajor",helper_["shellMajor"]},{"extensionVersion",helper_["extensionVersion"]},{"packagedExtensionVersion",gnome::extensionVersion},{"outdated",outdated()},{"recordingVersion",helper_["recordingVersion"].toInt()},{"captureVersion",helper_["captureVersion"].toInt()},{"previewVersion",helper_["previewVersion"].toInt()},{"bannerDismissVersion",helper_["bannerDismissVersion"].toInt()},{"error",helperError.toJson()},{"setup",currentSetup().toJson()}}},{"capture",QJsonObject{{"region",region},{"text",region},{"copyimage",region},{"pin",region},{"window",capture("window")},{"desktop",capture("desktop")},{"monitor",monitor},{"repeat",repeat}}},{"delay",delay},{"clipboard",clipboard},{"shortcuts",shortcuts}};
+ return {{"adapter","gnome-wayland"},{"helper",QJsonObject{{"available",ready_},{"uuid","putgd@put.gd"},{"protocol",gnome::protocolVersion},{"shellMajor",helper_["shellMajor"]},{"extensionVersion",helper_["extensionVersion"]},{"packagedExtensionVersion",gnome::extensionVersion},{"outdated",outdated()},{"recordingVersion",helper_["recordingVersion"].toInt()},{"captureVersion",helper_["captureVersion"].toInt()},{"previewVersion",helper_["previewVersion"].toInt()},{"bannerDismissVersion",helper_["bannerDismissVersion"].toInt()},{"error",helperError.toJson()},{"setup",currentSetup().toJson()}}},{"capture",QJsonObject{{"region",region},{"text",region},{"copyimage",region},{"pin",pin},{"window",capture("window")},{"desktop",capture("desktop")},{"monitor",monitor},{"repeat",repeat}}},{"delay",delay},{"clipboard",clipboard},{"shortcuts",shortcuts}};
 }
 QJsonArray GnomeAdapter::ownNotificationIdsJson()const{
  if(!hidesOwnBanners()||!ownNotificationIds_)return {};
@@ -389,6 +391,12 @@ void GnomeAdapter::selectRegionImpl(RecordingShell::Reply reply,bool scroll){
  },125000);
 }
 void GnomeAdapter::cancelSelection(){if(recordingSelection_.isEmpty())return;const auto id=std::exchange(recordingSelection_,QString{});release(id);}
+void GnomeAdapter::placePin(const QJsonObject& request,Reply reply){
+ if(!ready_||helper_["pinVersion"].toInt()!=1){
+  reply(ready_?featureError(strings::core::pins::logout()):helperAvailabilityError(),{});return;
+ }
+ call("PlacePin",{json(request)},std::move(reply),request["drag"].toBool()?32000:4000);
+}
 void GnomeAdapter::showFrame(const QJsonObject& frame,RecordingShell::Reply reply){showFrameImpl(frame,std::move(reply),false);}
 void GnomeAdapter::showFrameImpl(const QJsonObject& shown,RecordingShell::Reply reply,bool scroll){
  if(!(scroll?scrollShell_.selectsRegions():selectsRegions())){reply(ready_?featureError(strings::platform::gnome_adapter::update_for_recording_frames()):recordingShellError(),{});return;}
@@ -520,6 +528,7 @@ void GnomeAdapter::setShortcutRecording(bool active,std::function<void(Error)> r
 }
 bool GnomeAdapter::supportsShortcut(const QString& action)const{
  const int version=helper_["extensionVersion"].toInt();
+ if(action=="pin")return version>=34;
  if(action==Settings::shortenActionName())return version>=30;
  if(Settings::extraShortcutActionNames().contains(action))return version>=28;
  if(action==Settings::scrollEditActionName())return version>=27;

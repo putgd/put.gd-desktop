@@ -1,5 +1,6 @@
 #include "PinWindow.h"
 #include "Ui.h"
+#include "Theme.h"
 #include "core/PinGeometry.h"
 #include "putgd/strings/core.h"
 #include <QApplication>
@@ -15,6 +16,7 @@
 #include <QWindow>
 #include <memory>
 #include <vector>
+#include <utility>
 #ifdef PUTGD_PIN_LAYER_SHELL
 #include <LayerShellQt/Window>
 #endif
@@ -27,7 +29,7 @@ struct Picture {
  QIODevice& pipe;
  QImage image;
  PinGeometry geometry;
- bool layer=false,gnome=false;
+ bool layer=false,gnome=false,placing=false,ack=false;
  std::vector<std::unique_ptr<Surface>> views;
  QByteArray output;
  explicit Picture(QIODevice& device):pipe(device){}
@@ -44,7 +46,8 @@ struct Picture {
   if(output.size()>65536)QCoreApplication::exit(1);
   else flush();
  }
- void display(bool applied=false);
+ void display(bool applied=false,bool placed=false);
+ void report();
  void copy(){send({{"event","copy"}});}
 };
 
@@ -140,7 +143,15 @@ protected:
  void mousePressEvent(QMouseEvent* e)override{
   if(e->button()==Qt::MiddleButton){QCoreApplication::quit();return;}
   if(e->button()!=Qt::LeftButton)return;
-  setFocus();dragging_=true;grab_=desktop(e)-g_.rect.topLeft();
+  setFocus();
+  if(pin_.gnome){
+   if(!pin_.placing){
+    pin_.placing=true;
+    pin_.send({{"event","place"},{"drag",true},{"x",e->position().toPoint().x()},{"y",e->position().toPoint().y()}});
+   }
+   return;
+  }
+  dragging_=true;grab_=desktop(e)-g_.rect.topLeft();
   controls(false);setCursor(Qt::ClosedHandCursor);
  }
  void mouseMoveEvent(QMouseEvent* e)override{
@@ -153,7 +164,7 @@ protected:
  }
  void wheelEvent(QWheelEvent* e)override{
   const int delta=e->angleDelta().y();
-  if(!delta)return;
+  if(!delta||pin_.placing)return;
   if(e->modifiers().testFlag(Qt::ControlModifier))g_.opacity=qBound(10,g_.opacity+(delta>0?5:-5),100);
   else g_.scale(g_.zoom+(delta>0?10:-10),g_.rect.topLeft()+e->position().toPoint()-area_.topLeft());
   pin_.display();
@@ -165,13 +176,24 @@ protected:
  }
 };
 
-void Picture::display(bool applied){
+void Picture::display(bool applied,bool placed){
  QList<QRect> screens;
  for(auto* screen:QGuiApplication::screens())screens.append(screen->geometry());
  geometry.keepVisible(screens);
  for(auto& view:views)view->sync();
+ ack|=applied;
+ if(gnome&&!placed){
+  if(placing)return;
+  placing=true;
+  send({{"event","place"},{"x",geometry.rect.x()},{"y",geometry.rect.y()}});
+  return;
+ }
+ report();
+}
+
+void Picture::report(){
  const auto r=geometry.rect;
- send({{"event","state"},{"applied",applied},{"x",r.x()},{"y",r.y()},
+ send({{"event","state"},{"applied",std::exchange(ack,false)},{"x",r.x()},{"y",r.y()},
        {"width",r.width()},{"height",r.height()},{"zoom",geometry.zoom},{"opacity",geometry.opacity}});
 }
 }
@@ -196,7 +218,8 @@ int runPin(QApplication& app,QIODevice& pipe){
 #ifndef PUTGD_PIN_LAYER_SHELL
    if(pin.layer){app.exit(2);return;}
 #endif
-   if(pin.gnome||pin.layer!=app.platformName().startsWith("wayland")){app.exit(2);return;}
+   Theme::setScheme(header["appearance"]=="light"?Theme::Scheme::Light:Theme::Scheme::Dark);
+   if((pin.gnome||pin.layer)!=app.platformName().startsWith("wayland")){app.exit(2);return;}
    pin.image=QImage::fromData(reinterpret_cast<const uchar*>(input.constData()),bytes,"PNG");
    input=input.mid(bytes);
    if(pin.image.isNull()){app.exit(2);return;}
@@ -219,6 +242,10 @@ int runPin(QApplication& app,QIODevice& pipe){
    const auto end=input.indexOf('\n');const auto msg=QJsonDocument::fromJson(input.left(end)).object();input.remove(0,end+1);
    if(msg.contains("copied")){for(auto& view:pin.views)view->copied(msg["copied"].toBool());continue;}
    auto& g=pin.geometry;
+   if(msg["placed"].toBool()){
+    pin.placing=false;
+    g.rect.moveTopLeft({msg["x"].toInt(),msg["y"].toInt()});pin.display(false,true);continue;
+   }
    if(msg.contains("zoom"))g.scale(msg["zoom"].toInt(),g.rect.center());
    if(msg.contains("x"))g.rect.moveTopLeft({msg["x"].toInt(),msg["y"].toInt()});
    if(msg.contains("opacity"))g.opacity=msg["opacity"].toInt();

@@ -31,6 +31,10 @@ public:
  // The resident supervisor sets the one live UI helper before it can show a
  // window, and clears it on exit. Native adapters exclude it at invocation.
  virtual void setUiProcess(qint64) {}
+ // Only GNOME delegates pinned window placement to the desktop shell.
+ virtual void placePin(const QJsonObject&,std::function<void(Error,QJsonObject)> done) {
+  done({"pin_unsupported",strings::core::pins::unsupported(),{}},{});
+ }
  void setCaptureAppearance(const QJsonObject& appearance) { captureAppearance_=appearance; }
  void setCaptureOutcome(const QString& outcome) { captureOutcome_=outcome; }
  // Region screenshots only (#629): freeze every monitor before selection and
