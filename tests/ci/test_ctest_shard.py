@@ -28,9 +28,18 @@ class Shards(unittest.TestCase):
     def test_commands_name_the_programs_to_build(self):
         with tempfile.TemporaryDirectory(prefix='pg-shard-') as tmp:
             build = Path(tmp)
-            tests = [{'name': 'x11', 'command': ['/usr/bin/xvfb-run', '-a', f'{build}/test_x11', f'{build}/missing', '/etc/hosts']},
-                     {'name': 'script', 'command': ['/usr/bin/python3', '/src/check.py']}]
-            self.assertEqual(ctest_shard.test_programs(tests, build, {'test_x11', 'other'}), {'x11': ['test_x11'], 'script': []})
+            (build / 'CTestTestfile.cmake').write_text(
+                f'add_test([=[x11]=] "/usr/bin/xvfb-run" "-s" "-screen 0 \\"x\\"" "{build}/test_x11" "{build}/fixture.json")\n'
+                'set_tests_properties([=[x11]=] PROPERTIES  TIMEOUT "60")\nsubdirs("sub")\n')
+            (build / 'sub').mkdir()
+            (build / 'sub/CTestTestfile.cmake').write_text(f'add_test(script "/usr/bin/python3" "/src/check.py")\nadd_test(lost "{build}/gone")\n')
+            commands = ctest_shard.registered_commands(build)
+            self.assertEqual(commands['x11'][1:3], ['-s', '-screen 0 "x"'])
+            self.assertEqual(ctest_shard.test_programs(['x11', 'script'], commands, build, {'test_x11', 'other'}),
+                             {'x11': ['test_x11'], 'script': []})
+            for unknown in ('lost', 'unregistered'):
+                with self.subTest(unknown=unknown), self.assertRaises(SystemExit):
+                    ctest_shard.test_programs([unknown], commands, build, {'test_x11'})
 
     def test_the_workflow_runs_every_shard_the_nightly_requires(self):
         linux = (ROOT / '.github/workflows/ci.yml').read_text().split('\n  linux:\n', 1)[1].split('\n  sanitizers:\n', 1)[0]

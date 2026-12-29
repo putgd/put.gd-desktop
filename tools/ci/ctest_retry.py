@@ -115,6 +115,8 @@ def main(argv=None):
     if selection == []:
         raise SystemExit(f'{args.tests} names no test')
     labels = registered(ctest_args, selection=selection)
+    if selection and set(selection) != set(labels):
+        raise SystemExit(f'{args.tests} and CTest disagree on: ' + ', '.join(sorted(set(selection) ^ set(labels))))
     first_code, first_seconds, first_command = run_ctest(ctest_args, args.junit, selection)
     first = junit_results(args.junit)
     # Selected here but absent from the report: never a silent pass.

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Split a configured build's CTest suite into shards and name what one shard must build.
 
-  ctest_shard.py --build build/dev --shard 2/4 --seconds tools/ci/test-seconds.json --output DIR
+  ctest_shard.py --build build/dev --shard 2/4 --seconds tools/ci/test-seconds.json --output DIR [-- --preset dev]
+
+CTEST_ARGS after `--` choose the tests to split, such as a test preset; give
+ctest_retry.py the same ones. Without them it splits every registered test.
 
 Every shard runs this on the same configured tree and makes the same split, so
 together they run each registered test exactly once. It writes to DIR:
@@ -21,6 +24,7 @@ median. A stale entry only makes the shards uneven: it never drops a test.
 import argparse
 import json
 from pathlib import Path
+import re
 import statistics
 import subprocess
 import sys
@@ -43,17 +47,31 @@ def build_targets(build):
     return {line.rsplit(':', 1)[0] for line in output.splitlines() if ':' in line}
 
 
-def test_programs(tests, build, known):
+ADD_TEST = re.compile(r'^\s*add_test\((?:\[=\[(.+?)\]=\]|"([^"]+)"|([^\s"]+)) (.*)\)$', re.M)
+QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"')
+
+
+def registered_commands(build):
+    """{test name: [arguments]} as CMake wrote them. CTest's own listing leaves out a program that isn't built yet."""
+    commands = {}
+    for path in sorted(build.rglob('CTestTestfile.cmake')):
+        for match in ADD_TEST.finditer(path.read_text()):
+            commands[match[1] or match[2] or match[3]] = [re.sub(r'\\(.)', r'\1', text) for text in QUOTED.findall(match[4])]
+    return commands
+
+
+def test_programs(names, commands, build, known):
     """{test name: [ninja targets its command names]}."""
     roots = {str(build.absolute()) + '/', str(build.resolve()) + '/'}
     programs = {}
-    for test in tests:
-        named = set()
-        for argument in test.get('command', []):
-            for root in roots:
-                if argument.startswith(root) and argument[len(root):] in known:
-                    named.add(argument[len(root):])
-        programs[test['name']] = sorted(named)
+    for name in names:
+        if name not in commands:
+            raise SystemExit(f'No add_test() for {name} in {build}')
+        inside = {argument[len(root):] for argument in commands[name] for root in roots if argument.startswith(root)}
+        programs[name] = sorted(inside & known)
+        program = commands[name][0]
+        if not programs[name] and any(program.startswith(root) for root in roots):
+            raise SystemExit(f'{name} runs {program}, which nothing in this build makes')
     return programs
 
 
@@ -89,6 +107,7 @@ def main(argv=None):
     parser.add_argument('--build', type=Path)
     parser.add_argument('--shard', type=shard_number, metavar='I/N')
     parser.add_argument('--output', type=Path)
+    parser.add_argument('ctest_args', nargs='*', metavar='CTEST_ARGS')
     args = parser.parse_args(argv)
     if args.record:
         args.seconds.write_text(json.dumps(record(args.record), indent=1) + '\n')
@@ -96,11 +115,13 @@ def main(argv=None):
     if not (args.build and args.shard and args.output):
         parser.error('--build, --shard and --output are required')
 
-    listing = json.loads(subprocess.check_output(['ctest', '--test-dir', str(args.build), '--show-only=json-v1'], text=True))
-    if not listing['tests']:
+    chosen = args.ctest_args or ['--test-dir', str(args.build)]
+    listing = json.loads(subprocess.check_output(['ctest', *chosen, '--show-only=json-v1'], text=True))
+    names = [test['name'] for test in listing['tests']]
+    if not names:
         raise SystemExit(f'No test is registered in {args.build}')
     seconds = json.loads(args.seconds.read_text())
-    programs = test_programs(listing['tests'], args.build, build_targets(args.build))
+    programs = test_programs(names, registered_commands(args.build), args.build, build_targets(args.build))
     index, count = args.shard
     shards = split(programs, seconds, count)
     mine = shards[index - 1]
