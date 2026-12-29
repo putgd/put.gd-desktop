@@ -100,9 +100,7 @@ jobs:
           # npm's own per-request retries for registry errors (#368); #332's exit 152 is a CPU-time kill, not this.
           npm_config_fetch_retries: '5'
         run: |
-          python3 tools/proton/provision_runtime.py & proton=$!
-          bash tools/ci/sdk-source.sh
-          wait "$proton"
+          python3 tools/ci/side_by_side.py 'python3 tools/proton/provision_runtime.py' 'bash tools/ci/sdk-source.sh'
       - name: Verify restored prefix
         if: steps.sdk-cache.outputs.cache-hit == 'true'
         run: python3 tools/ci/sdk_cache.py verify --key '${{ steps.sdk-key.outputs.key }}'
@@ -431,14 +429,11 @@ jobs:
           # npm's own per-request retries for registry errors (#368); #332's exit 152 is a CPU-time kill, not this.
           npm_config_fetch_retries: '5'
         run: |
-          python3 tools/proton/provision_runtime.py & proton=$!
-          notices=
+          set -- 'python3 tools/proton/provision_runtime.py' 'bash tools/ci/sdk-source.sh'
           if [ "$DEPENDENCIES_RESTORED" = true ]; then
-            python3 tools/releases/provision-appimage.py --qt-root "$QT_ROOT_DIR" --skip-build & notices=$!
+            set -- "$@" 'python3 tools/releases/provision-appimage.py --qt-root "$QT_ROOT_DIR" --skip-build'
           fi
-          bash tools/ci/sdk-source.sh
-          wait "$proton"
-          if [ -n "$notices" ]; then wait "$notices"; fi
+          python3 tools/ci/side_by_side.py "$@"
       - name: Standard upstream dependency builds
         if: steps.sdk-cache.outputs.cache-hit != 'true'
         run: |
@@ -638,6 +633,8 @@ jobs:
         with:
           pattern: 'release-{native-*,appimage}'
           path: build/downloaded
+      - name: RPM extraction tools
+        run: sudo --preserve-env=GITHUB_STEP_SUMMARY bash tools/ci/install-packages.sh --no-install-recommends rpm2cpio cpio
       - name: Pinned Syft and Grype
         run: python3 tools/releases/sbom.py tools --output "$RUNNER_TEMP/sbom-tools"
       - name: Identify the current Grype database
@@ -657,11 +654,10 @@ jobs:
           GRYPE_CHECK_FOR_APP_UPDATE: 'false'
         run: |
           python3 tools/releases/sbom.py database --listing build/grype-db.json --output build/grype-db
-          "$RUNNER_TEMP/sbom-tools/grype" db import build/grype-db/vulnerability-db_*.tar.zst & import=$!
-          sudo --preserve-env=GITHUB_STEP_SUMMARY bash tools/ci/install-packages.sh --no-install-recommends rpm2cpio cpio
-          python3 tools/releases/sbom.py generate --inputs build/downloaded --syft "$RUNNER_TEMP/sbom-tools/syft" \
-            --output build/release-sbom --timestamp "$(git show -s --format=%ct HEAD)"
-          wait "$import"
+          python3 tools/ci/side_by_side.py \
+            '"$RUNNER_TEMP/sbom-tools/grype" db import build/grype-db/vulnerability-db_*.tar.zst' \
+            'python3 tools/releases/sbom.py generate --inputs build/downloaded --syft "$RUNNER_TEMP/sbom-tools/syft" \
+              --output build/release-sbom --timestamp "$(git show -s --format=%ct HEAD)"'
           "$RUNNER_TEMP/sbom-tools/grype" db status
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: inputs.package_target == '' && steps.grype-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Provision pinned AppImage dependencies with their upstream builds (CMake, FFmpeg configure)."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 import hashlib
 import shutil
 import json
@@ -93,7 +93,11 @@ def main():
     sources.mkdir(parents=True, exist_ok=True)
     # Independent downloads, so together: one after another they took 75 seconds.
     with ThreadPoolExecutor(FETCH_WORKERS) as pool:
-        list(pool.map(lambda source: checkout(source[1], sources / source[0], source[2]), checkouts(lock, args.skip_build)))
+        fetches = [pool.submit(checkout, item, sources / name, files) for name, item, files in checkouts(lock, args.skip_build)]
+        wait(fetches, return_when=FIRST_EXCEPTION)
+        pool.shutdown(cancel_futures=True)
+    for fetch in fetches:
+        fetch.result()
     records = []
     for key, name in (('extraCmakeModules', 'ecm'), ('qtKeychain', 'qtkeychain'), ('layerShellQt', 'layershell')):
         item = lock[key]
