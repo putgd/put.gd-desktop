@@ -477,7 +477,7 @@ jobs:
       matrix:
         # Only PRs split the resident out of core. Pushes build every program in core.
         part: >-
-          ${{ fromJSON(inputs.full_sanitizers && '["all"]' ||
+          ${{ fromJSON(inputs.full_sanitizers && '["all-build","all-1","all-2","all-3","all-4","all-5"]' ||
               github.event_name == 'pull_request' && '["core","resident","scroll-1","scroll-2","scroll-3","scroll-4","scroll-5"]' ||
               '["core","scroll-1","scroll-2","scroll-3","scroll-4","scroll-5"]') }}
     permissions:
@@ -509,9 +509,30 @@ jobs:
           # and files its failures, as nightly.yml's daily run does (#2065).
           scope: ${{ inputs.full_sanitizers && 'all' || 'contracts' }}
           part: ${{ matrix.part }}
-          track-failures: ${{ inputs.full_sanitizers && 'true' || 'false' }}
           job: sanitizers (clang ASan/UBSan, ${{ matrix.part }})
           head-sha: ${{ github.event.pull_request.head.sha || github.sha }}
+          token: ${{ github.token }}
+
+  sanitizer-report:
+    needs: sanitizers
+    if: ${{ !cancelled() && inputs.full_sanitizers && (!inputs.package_only || inputs.package_only == 'off') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 12
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/sanitizers/report
+            tools/ci
+      - uses: ./.github/actions/sanitizers/report
+        with:
+          suite-result: ${{ needs.sanitizers.result }}
           token: ${{ github.token }}
 
   stale-caches:
@@ -700,7 +721,7 @@ jobs:
     if: ${{ always() && (!inputs.package_only || inputs.package_only == 'off') }}
     # This needs the whole sanitizer matrix, including the resident job on a PR.
     # A release checks nightly-packages separately.
-    needs: [changes, contracts, contracts-surface, linux, sanitizers, packages, pipewire]
+    needs: [changes, contracts, contracts-surface, linux, sanitizers, sanitizer-report, packages, pipewire]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -710,6 +731,7 @@ jobs:
       - name: Require every selected job
         env:
           NEEDS: ${{ toJSON(needs) }}
+          FULL_SANITIZERS: ${{ inputs.full_sanitizers }}
           PACKAGES_BESIDE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/nightly' }}
         run: |
           python3 - <<'PY'
@@ -717,6 +739,7 @@ jobs:
           needs = json.loads(os.environ['NEEDS'])
           selected = needs['changes'].get('outputs', {})
           expected = {'changes': 'success', 'contracts': 'success', 'contracts-surface': 'success',
+                      'sanitizer-report': 'success' if os.environ['FULL_SANITIZERS'] == 'true' else 'skipped',
                       'linux': 'success' if selected.get('build') == 'true' else 'skipped',
                       'sanitizers': 'success' if selected.get('sanitizers') == 'true' else 'skipped',
                       'packages': 'success' if selected.get('packages') == 'true'

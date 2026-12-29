@@ -23,6 +23,8 @@ with its attempts; a test with a failed attempt and a passed one is flaky.
       or a test passed only on its retry after a sanitizer report, add one comment
       to the open issue with exactly TITLE, or open it. Prints a workflow error and
       exits 1 for any of those; appends what it found to PATH.
+      With --shards N, read N reports under LEDGER and check their union against
+      the full build's CTest listing before updating the issue once for the run.
 """
 import argparse
 import json
@@ -283,6 +285,38 @@ def run_failures(ledger):
     return found
 
 
+def shard_failures(root, count):
+    """Check the tests actually reported, independently of the shard planner."""
+    found, seen = [], set()
+    for index in range(1, count + 1):
+        path = root / f'ctest-clang-asan-all-{index}/clang-asan/flake-ledger.json'
+        try:
+            ledger = load(path)
+            for name, test in ledger['tests'].items():
+                if not test['attempts'] or test['outcome'] not in ('passed', 'passed_on_retry', 'failed', 'skipped'):
+                    raise ValueError(f'incomplete result for {name}')
+            names = set(ledger['tests'])
+            found.extend(run_failures(ledger))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            found.append((None, f'shard {index} has no readable test ledger', []))
+            continue
+        for name in sorted(seen & names):
+            found.append((name, 'reported by more than one shard', []))
+        seen.update(names)
+    try:
+        listing = json.loads((root / 'ctest-clang-asan-all-build/clang-asan/preset.json').read_text())
+        expected = {test['name'] for test in listing['tests']}
+        if not expected or len(expected) != len(listing['tests']) or not all(isinstance(name, str) and name for name in expected):
+            raise ValueError('empty or duplicate test list')
+    except (OSError, ValueError, KeyError, TypeError):
+        return found + [(None, 'full build has no valid sanitizer test list', [])]
+    for name in sorted(expected - seen):
+        found.append((name, 'missing from the sanitizer reports', []))
+    for name in sorted(seen - expected):
+        found.append((name, 'outside the sanitizer preset', []))
+    return found
+
+
 def failure_comment(found, ledger, job):
     source = (ledger or {}).get('source') or {key: os.environ[key] for key in
                                               ('GITHUB_REPOSITORY', 'GITHUB_SERVER_URL', 'GITHUB_RUN_ID',
@@ -297,12 +331,14 @@ def failure_comment(found, ledger, job):
         lines.append(f"- `{name}`: {why}" if name else f"- {why}")
         if details:
             lines += ['', '  ```', *('  ' + line for line in details[:24]), '  ```']
-    lines += ['', 'Full output: the `ctest-clang-asan-all` artifact of the run (`LastTest.log`).']
+    lines += ['', 'Check the workflow run for setup errors. When tests ran, their output is in '
+                  'the `ctest-clang-asan-all-*` artifacts (`LastTest.log`).']
     return '\n'.join(lines)[:60000] + '\n'
 
 
-def failures(ledger, title, job, repo, token, output=None):
-    found = run_failures(ledger)
+def failures(ledger, title, job, repo, token, output=None, *, found=None):
+    if found is None:
+        found = run_failures(ledger)
     if output:
         with Path(output).open('a') as stream:
             stream.write(f'### {title}\n\n' + (failure_comment(found, ledger, job) if found else
@@ -351,6 +387,8 @@ def main(argv=None):
     tracker.add_argument('--repo', default=os.environ.get('GITHUB_REPOSITORY', ''))
     failed = sub.add_parser('failures')
     failed.add_argument('ledger', type=Path)
+    failed.add_argument('--shards', type=int)
+    failed.add_argument('--suite-result', choices=('success', 'failure', 'cancelled', 'skipped'))
     failed.add_argument('--title', required=True)
     failed.add_argument('--job', required=True)
     failed.add_argument('--output', type=Path)
@@ -358,6 +396,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
     token = os.environ.get('GITHUB_TOKEN') or os.environ.get('GH_TOKEN', '')
     if args.command == 'failures':
+        if args.suite_result == 'skipped':
+            return failures(None, args.title, args.job, args.repo, token, args.output,
+                            found=[(None, 'The sanitizer suite did not start. Check the prerequisite jobs in this run.', [])])
+        if args.shards is not None:
+            return failures(None, args.title, args.job, args.repo, token, args.output,
+                            found=shard_failures(args.ledger, args.shards))
         return failures(load(args.ledger) if args.ledger.is_file() else None, args.title, args.job, args.repo, token,
                         args.output)
     if args.command == 'summary':
