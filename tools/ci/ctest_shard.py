@@ -10,9 +10,10 @@ Every shard runs this on the same configured tree and makes the same split, so
 together they run each registered test exactly once. It writes to DIR:
 
 - tests.txt: this shard's tests, for `ctest_retry.py --tests`;
-- targets.txt: the ninja targets their commands name, for `xargs cmake --build ... --target`.
-  Ninja builds what those depend on. A program a test starts by itself has to be a CMake
-  dependency of that test's program, or the test finds nothing to start;
+- targets.txt: the ninja targets their commands name and all of the app's own programs, for
+  `xargs cmake --build ... --target`. Ninja builds what those depend on. The app looks for its
+  helpers beside the running program, so a test finds the same ones as in a full build without
+  naming them. Any other program a test starts has to be a CMake dependency of that test's program;
 - shard.json: the whole split, kept with the job's reports.
 
 It also seeds CTest's cost data, so the longest tests start first.
@@ -42,9 +43,19 @@ def shard_number(text):
 
 
 def build_targets(build):
-    """Every file and phony name ninja can build in this tree."""
+    """{file or phony name ninja can build in this tree: the rule that makes it}."""
     output = subprocess.check_output(['ninja', '-C', str(build), '-t', 'targets', 'all'], text=True)
-    return {line.rsplit(':', 1)[0] for line in output.splitlines() if ':' in line}
+    return {name: rule.strip() for name, colon, rule in (line.rpartition(':') for line in output.splitlines()) if colon}
+
+
+def app_programs(targets):
+    """The programs put.gd consists of, not its benchmarks, UI catalog and test fixtures."""
+    programs = {name for name, rule in targets.items()
+                if 'EXECUTABLE_LINKER' in rule and re.fullmatch(r'putgd(-[a-z0-9-]+)?', name)
+                and not re.match(r'putgd-(bench-|ui-catalog$)|.*-fixture$', name)}
+    if 'putgd' not in programs:
+        raise SystemExit('This build makes no putgd program')
+    return programs
 
 
 ADD_TEST = re.compile(r'^\s*add_test\((?:\[=\[(.+?)\]=\]|"([^"]+)"|([^\s"]+)) (.*)\)$', re.M)
@@ -68,7 +79,7 @@ def test_programs(names, commands, build, known):
         if name not in commands:
             raise SystemExit(f'No add_test() for {name} in {build}')
         inside = {argument[len(root):] for argument in commands[name] for root in roots if argument.startswith(root)}
-        programs[name] = sorted(inside & known)
+        programs[name] = sorted(inside & known.keys())
         program = commands[name][0]
         if not programs[name] and any(program.startswith(root) for root in roots):
             raise SystemExit(f'{name} runs {program}, which nothing in this build makes')
@@ -121,7 +132,8 @@ def main(argv=None):
     if not names:
         raise SystemExit(f'No test is registered in {args.build}')
     seconds = json.loads(args.seconds.read_text())
-    programs = test_programs(names, registered_commands(args.build), args.build, build_targets(args.build))
+    targets = build_targets(args.build)
+    programs = test_programs(names, registered_commands(args.build), args.build, targets)
     index, count = args.shard
     shards = split(programs, seconds, count)
     mine = shards[index - 1]
@@ -129,7 +141,7 @@ def main(argv=None):
         raise SystemExit(f'Shard {index} of {count} has no tests')
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / 'tests.txt').write_text(''.join(name + '\n' for name in mine['tests']))
-    (args.output / 'targets.txt').write_text(''.join(name + '\n' for name in sorted(mine['programs'])))
+    (args.output / 'targets.txt').write_text(''.join(name + '\n' for name in sorted(mine['programs'] | app_programs(targets))))
     (args.output / 'shard.json').write_text(json.dumps({
         'shard': index, 'count': count, 'registered': len(programs),
         'unmeasured': sorted(set(programs) - set(seconds)),

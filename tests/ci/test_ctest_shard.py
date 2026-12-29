@@ -35,11 +35,20 @@ class Shards(unittest.TestCase):
             (build / 'sub/CTestTestfile.cmake').write_text(f'add_test(script "/usr/bin/python3" "/src/check.py")\nadd_test(lost "{build}/gone")\n')
             commands = ctest_shard.registered_commands(build)
             self.assertEqual(commands['x11'][1:3], ['-s', '-screen 0 "x"'])
-            self.assertEqual(ctest_shard.test_programs(['x11', 'script'], commands, build, {'test_x11', 'other'}),
+            self.assertEqual(ctest_shard.test_programs(['x11', 'script'], commands, build, {'test_x11': 'LINK', 'other': 'phony'}),
                              {'x11': ['test_x11'], 'script': []})
             for unknown in ('lost', 'unregistered'):
                 with self.subTest(unknown=unknown), self.assertRaises(SystemExit):
-                    ctest_shard.test_programs([unknown], commands, build, {'test_x11'})
+                    ctest_shard.test_programs([unknown], commands, build, {'test_x11': 'LINK'})
+
+    def test_every_shard_builds_the_apps_own_programs(self):
+        link = 'CXX_EXECUTABLE_LINKER__{}_Debug'.format
+        targets = {name: link(name) for name in ('putgd', 'putgd-ui', 'putgd-s3-worker', 'test_x11', 'bench_ocr_method',
+                                                 'putgd-bench-theme-switch', 'putgd-ui-catalog', 'putgd-title-window-fixture')}
+        targets |= {'putgd-tool': 'phony', 'libputgd_ui.a': 'CXX_STATIC_LIBRARY_LINKER__putgd_ui_Debug'}
+        self.assertEqual(ctest_shard.app_programs(targets), {'putgd', 'putgd-ui', 'putgd-s3-worker'})
+        with self.assertRaises(SystemExit):
+            ctest_shard.app_programs({'test_x11': link('test_x11')})
 
     def test_the_workflow_runs_every_shard_the_nightly_requires(self):
         linux = (ROOT / '.github/workflows/ci.yml').read_text().split('\n  linux:\n', 1)[1].split('\n  sanitizers:\n', 1)[0]
