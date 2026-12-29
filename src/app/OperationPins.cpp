@@ -39,7 +39,8 @@ void OperationService::setPinHandler(const std::shared_ptr<EditorSession>& sessi
 
 void OperationService::showPin(QByteArray png,QRect rect,JsonReply reply) {
  if(stopping_||png.isEmpty()){reply(pinFailed(),{});return;}
- const auto backend=pinBackend(source_.capabilities()["adapter"].toString());
+ const auto adapter=source_.capabilities()["adapter"].toString();
+ const auto backend=pinBackend(adapter);
  const bool layer=backend==PinBackend::LayerShell;
  const bool gnome=backend==PinBackend::Gnome;
  if(backend==PinBackend::Unsupported){
@@ -60,6 +61,7 @@ void OperationService::showPin(QByteArray png,QRect rect,JsonReply reply) {
  QTimer::singleShot(8000,process,[this,id]{if(auto p=screenPins_.value(id);p&&p->state.isEmpty())closePin(id);});
  process->start(QCoreApplication::applicationDirPath()+"/putgd-ui",{"--pin"});
  process->write(line({{"id",id},{"bytes",double(pin->png.size())},{"layer",layer},{"gnome",gnome},{"appearance",editorAppearance_},
+                      {"focusOnPress",adapter=="kde-wayland"},
                       {"x",rect.x()},{"y",rect.y()},{"width",rect.width()},{"height",rect.height()}}));
  process->write(pin->png);
 }

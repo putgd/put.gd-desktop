@@ -28,7 +28,7 @@ struct Picture {
  QIODevice& pipe;
  QImage image;
  PinGeometry geometry;
- bool layer=false,gnome=false,placing=false,ack=false;
+ bool layer=false,gnome=false,focusOnPress=false,placing=false,ack=false;
  bool mapped=false,correcting=false;
  QJsonObject queuedUpdate;
  std::vector<std::unique_ptr<Surface>> views;
@@ -64,6 +64,14 @@ class Surface final:public QWidget {
 #ifdef PUTGD_PIN_LAYER_SHELL
  bool awaitingFrame_=false;
  bool acceptsKeyboard_=false;
+ void enableKeyboard(){
+  if(!pin_.layer||acceptsKeyboard_)return;
+  awaitingFrame_=false;
+  acceptsKeyboard_=true;
+  using Layer=LayerShellQt::Window;
+  Layer::get(windowHandle())->setKeyboardInteractivity(Layer::KeyboardInteractivityOnDemand);
+  update();
+ }
 #endif
  QPoint grab_;
  Ui::Surface* tools_;
@@ -120,7 +128,11 @@ public:
    // labwc gives a top layer keyboard focus on map even in on-demand
    // mode. Enable click-to-focus only after the first frame is on screen.
    layer->setKeyboardInteractivity(Layer::KeyboardInteractivityNone);
-   windowHandle()->installEventFilter(this);
+   // KWin activates a mapped top layer when it starts accepting keys.
+   // Wait for an actual click there, including clicks on the controls.
+   if(pin.focusOnPress){
+    for(auto* b:{close_,copy_,opacity})connect(b,&QToolButton::pressed,this,&Surface::enableKeyboard);
+   }else windowHandle()->installEventFilter(this);
   }
 #endif
  }
@@ -148,13 +160,7 @@ public:
 protected:
 #ifdef PUTGD_PIN_LAYER_SHELL
  bool eventFilter(QObject* object,QEvent* event)override{
-  if(object==windowHandle()&&event->type()==QEvent::UpdateRequest&&awaitingFrame_){
-   awaitingFrame_=false;
-   acceptsKeyboard_=true;
-   using Layer=LayerShellQt::Window;
-   Layer::get(windowHandle())->setKeyboardInteractivity(Layer::KeyboardInteractivityOnDemand);
-   update();
-  }
+  if(object==windowHandle()&&event->type()==QEvent::UpdateRequest&&awaitingFrame_)enableKeyboard();
   return QWidget::eventFilter(object,event);
  }
  void hideEvent(QHideEvent* event)override{
@@ -175,7 +181,7 @@ protected:
   p.setPen(QPen(palette().color(QPalette::Mid),0));p.drawRect(area_.adjusted(0,0,-1,-1));
 #ifdef PUTGD_PIN_LAYER_SHELL
   // Like the region selector, wait for Qt Wayland's frame callback.
-  if(pin_.layer&&!acceptsKeyboard_&&!awaitingFrame_){
+  if(pin_.layer&&!pin_.focusOnPress&&!acceptsKeyboard_&&!awaitingFrame_){
    awaitingFrame_=true;
    windowHandle()->requestUpdate();
   }
@@ -187,6 +193,9 @@ protected:
  void mousePressEvent(QMouseEvent* e)override{
   if(e->button()==Qt::MiddleButton){QCoreApplication::quit();return;}
   if(e->button()!=Qt::LeftButton)return;
+#ifdef PUTGD_PIN_LAYER_SHELL
+  if(pin_.focusOnPress)enableKeyboard();
+#endif
   setFocus();
   if(pin_.gnome){
    if(!pin_.placing){
@@ -283,6 +292,7 @@ int runPin(QApplication& app,QIODevice& pipe){
    const auto bytes=header["bytes"].toInt();
    if(input.size()<bytes)return;
    pin.layer=header["layer"].toBool();pin.gnome=header["gnome"].toBool();
+   pin.focusOnPress=header["focusOnPress"].toBool();
 #ifndef PUTGD_PIN_LAYER_SHELL
    if(pin.layer){app.exit(2);return;}
 #endif
