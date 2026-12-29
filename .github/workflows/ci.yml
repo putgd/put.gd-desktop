@@ -66,9 +66,10 @@ jobs:
       defer: ${{ steps.select.outputs.defer }}
     steps:
       # git waits forever on a silent connection. Give up after 30 seconds, and the action tries again.
+      # A connection that never completes takes git five minutes to give up, so 12 leaves time for two more tries.
       # Only here: other git downloads in this file may have no second try.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 5
+        timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           fetch-depth: 2
@@ -107,7 +108,7 @@ jobs:
     # GitHub waited five minutes for this job, and the push that cancelled it waited too.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 5
+        timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: false
@@ -118,7 +119,7 @@ jobs:
       - name: Install QEMU disk utilities and dwz for the contracts
         env:
           PUTGD_PKG_LABEL: contracts
-        run: sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_LABEL bash tools/ci/install-packages.sh --no-install-recommends qemu-utils dwz nodejs psmisc ffmpeg fontconfig fonts-noto-core python3-cryptography python3-dbus python3-pil python3-pytest python3-pytest-xdist tesseract-ocr
+        run: sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_LABEL bash tools/ci/install-packages.sh --no-install-recommends qemu-utils dwz nodejs psmisc ffmpeg fontconfig fonts-noto-core python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr
       - name: Release, packaging and CI tool contracts
         if: ${{ !cancelled() }}
         run: python3 tools/ci/contracts.py release
@@ -194,7 +195,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 5
+        timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: false
@@ -203,7 +204,7 @@ jobs:
       - name: Install the packages of the contracts job, so no suite skips for a missing tool
         env:
           PUTGD_PKG_LABEL: contracts
-        run: sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_LABEL bash tools/ci/install-packages.sh --no-install-recommends qemu-utils dwz nodejs psmisc ffmpeg fontconfig fonts-noto-core python3-cryptography python3-dbus python3-pil python3-pytest python3-pytest-xdist tesseract-ocr
+        run: sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_LABEL bash tools/ci/install-packages.sh --no-install-recommends qemu-utils dwz nodejs psmisc ffmpeg fontconfig fonts-noto-core python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr
       - name: Check out the map's pinned test harness
         id: harness
         run: python3 tools/maintenance/harness.py "$RUNNER_TEMP/test-harness"
@@ -217,10 +218,10 @@ jobs:
         env:
           PUTGD_MAP_HARNESS: ${{ runner.temp }}/test-harness
         run: |
-          python3 -B -m pytest -v -n 4 tests/desktop/test_surface_harness.py \
+          python3 tools/ci/contracts.py tests tests/desktop/test_surface_harness.py \
             tests/desktop/test_surface_live_evidence.py::GatePinProvenance \
             tests/desktop/test_map_suite_round.py::Machines::test_the_nightlys_whole_code_reads_results_from_its_archive \
-            --junitxml=build/contracts/desktop-provenance.xml
+            --name provenance
       - name: Run the recipe contracts from the pinned checkout
         if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
         shell: bash
@@ -234,9 +235,7 @@ jobs:
             tests/fixtures/tray/lane-menu.txt config/development.example.json \
             src/strings/en/{editor,record,tray}.toml \
             src/record/ReviewWindow.cpp src/ocr/main.cpp "$suite"
-          cd "$suite"
-          python3 -B -m pytest -v -n 4 tests/desktop/test_surface_recipes_*.py \
-            --junitxml="$GITHUB_WORKSPACE/build/contracts/harness-recipes.xml"
+          python3 tools/ci/contracts.py tests 'tests/desktop/test_surface_recipes_*.py' --name recipes --root "$suite"
       - name: Preserve surface contract reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -276,7 +275,7 @@ jobs:
         part: [build, 1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 5
+        timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: false
@@ -498,7 +497,7 @@ jobs:
       LC_ALL: C.UTF-8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 5
+        timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           fetch-depth: 0
@@ -525,10 +524,10 @@ jobs:
       actions: write  # delete caches
       contents: read
       pull-requests: read  # list open pull requests
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 5
+        timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           ref: ${{ github.sha }}
@@ -550,10 +549,10 @@ jobs:
       checks: read  # the jobs' annotations, for the cache report
       contents: read
       pull-requests: read  # list open pull requests
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 5
+        timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           ref: ${{ github.sha }}
@@ -573,7 +572,7 @@ jobs:
   branch-images:
     if: inputs.package_only && inputs.package_only != 'off'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: read
@@ -581,7 +580,7 @@ jobs:
       images: ${{ steps.plan.outputs.images }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 5
+        timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: false
@@ -669,7 +668,7 @@ jobs:
       packages: read  # the CI image
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 5
+        timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           ref: ${{ inputs.release_tag || github.sha }}
@@ -732,7 +731,7 @@ jobs:
           PY
       # The cache report only informs: neither of its steps can fail the required check.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 5
+        timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         if: always()
         continue-on-error: true
@@ -761,7 +760,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 5
+        timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: false
