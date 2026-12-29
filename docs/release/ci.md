@@ -28,10 +28,15 @@ dropped on 2026-10-31; CI no longer compiles or provisions Windows.
 | `renovate.yml` | 04:17 UTC Mondays and manual; pull requests that change it | open dependency-update pull requests against `nightly`; on pull requests, a read-only lookup ([dependency updates](#dependency-updates)) |
 
 The single required status check is the `CI` job. It requires successful
-path selection, contracts, both selected Linux jobs, selected packages and
-the selected PipeWire check. It rejects an unexpected skip or cancellation.
-It waits for sanitizers to report cache problems but does not use their
-verdict. It does not wait for Nix. Check both results separately before merging.
+path selection, contracts, and the Linux, sanitizer, package and PipeWire jobs
+that the change selects. It rejects an unexpected skip or cancellation.
+It does not wait for Nix, so check that result separately before merging.
+
+A push to `nightly` builds its packages beside the `CI` check, which doesn't wait
+for them. A green `CI` there means the source passed. It says nothing about the
+packages. The nightly publishes that push's packages only when `CI` and every
+package job succeeded ([below](#nightly-package-reuse)). A pull request, a manual
+run and a stable release still need their selected packages for a green `CI`.
 
 ## Job selection
 
@@ -53,9 +58,11 @@ commit and job IDs are saved in `source-ci-provenance` for 90 days.
 
 Push CI on `nightly` builds its packages under the nightly name the commit will
 get. `ci.yml` passes `planned_nightly` to `package.yml` on `nightly` pushes, and
-each package job runs `tools/releases/nightly.py stamp`. That derives the tag
-exactly as the nightly `plan` job does (the commit's UTC committer date and
-commit count), creates it in the job's own checkout only and sets `RELEASE_TAG`.
+each package job runs `tools/releases/nightly.py stamp`. On these pushes the package
+jobs belong to the `nightly-packages` job, which is also shown as `packages`. The
+command derives the tag exactly as the nightly `plan` job does (the commit's UTC
+committer date and commit count), creates it in the job's own checkout only and sets
+`RELEASE_TAG`.
 The build, audit, AppImage update information, debug symbols and SBOM scan then
 run as on a tagged build. Nothing pushes the tag: the package jobs hold a
 read-only token. Pull requests and release callers never stamp.
@@ -157,6 +164,10 @@ Each script group writes a JSON report and log to the `contracts` artifact. A fa
 suite's output, with its failing cases and tracebacks, is also printed in the
 job log. The job also runs `actionlint` 1.7.12, pinned by SHA-256, on every workflow.
 
+A failed step doesn't stop the later ones, but cancelling the run does. Write such a
+condition as `!cancelled()`, not `always()`. GitHub gives a step that runs after a
+cancellation five more minutes, and the push that cancelled the run has to wait for it.
+
 **linux** builds the Debug `dev` preset with the bundled Proton helper on Ubuntu
 24.04 (minimum distro Qt API) and Ubuntu 26.04 (LayerShellQt). It runs the full
 registered CTest suite as an unprivileged user, with private temporary paths and
@@ -177,8 +188,7 @@ runs the tests selected by the `clang-asan` preset, including core contracts,
 storage and session integration tests, scroll tracking and fuzz tests.
 Both ASan and UBSan reports are fatal. Waits and test timeouts scale by 5,
 and the same
-[retry policy](#flaky-tests) applies. The sanitizer result is advisory for the required summary
-([#90](https://github.com/putgd/put.gd-desktop/issues/90)).
+[retry policy](#flaky-tests) applies. When the job is selected, `CI` needs it to pass.
 Both Linux jobs and the sanitizer preset run every `scroll_tracker_contract_`
 group as an independent unit test. CTest can run groups in parallel, and a
 failed group is never retried. Running `test_scroll_tracker` without a group
@@ -606,10 +616,12 @@ reads the newest one on a ref. Three rules keep the total bounded:
   save. A ccache hit refreshes the entry's time, so the working set survives.
   `CCACHE_MAXSIZE` caps each job in case the working set grows. The Linux,
   sanitizer and package jobs and the source-export compile all trim this way.
-- **Pruning after every `nightly` push.** The `prune caches` job in `ci.yml` runs
-  `tools/ci/cache_prune.py` after the Linux, sanitizer and package jobs, with the run's
+- **Pruning on every `nightly` push.** The `prune caches` job in `ci.yml` runs
+  `tools/ci/cache_prune.py` after the Linux, sanitizer and package jobs. A push that a
+  newer one cancels never gets that far, so `prune caches left by earlier pushes` runs
+  the same script at the start of every push. Both use the run's
   `GITHUB_TOKEN` (`actions: write`, `pull-requests: read`; the nightly and release
-  callers grant them, and the job runs only on `nightly` pushes). It deletes, by id:
+  callers grant them, and the jobs run only on `nightly` pushes). The script deletes, by id:
   every entry of a rolling family (`ccache-*` and `ctest-cost-*` by
   `<run>-<attempt>` suffix, `qt-asan-core-<distro>-`, `putgd-pkgs-v1-*` (the retired
   package snapshots) by ISO week, `grype-db-v6-*` by database, and `appimage-distro-sources-v1-*` whatever
@@ -618,14 +630,15 @@ reads the newest one on a ref. Three rules keep the total bounded:
   `nightly` and `v*` tags it deletes only those superseded entries. Merging a
   pull request pushes to `nightly`, so its caches go with the next run. Exact-key
   caches (SDK prefixes) are left to GitHub's seven-day idle
-  eviction. `--dry-run` lists the deletions without making them. The job is not
+  eviction. `--dry-run` lists the deletions without making them. Neither job is
   in the required `CI` summary.
 
 A cache that fails to save or restore is only a warning in `actions/cache`, and the
 job still passes, which is how #2161 went unnoticed. The `CI` summary job runs
-`tools/ci/cache_report.py` once the build, test and package jobs have finished.
+`tools/ci/cache_report.py` once the build, test and package jobs have finished. On a
+push to `nightly` the packages can finish after `CI`, so `prune caches` runs it again.
 Each `Failed to save:` or `Failed to restore:` warning in the current run attempt
-becomes an error annotation on the `CI` check and a row in its job summary. The
+becomes an error annotation on the job that ran the report and a row in its summary. The
 report never fails the run, so a cache service outage can't block a merge. If it
 can't read the annotations, it leaves a warning instead of the table. A re-run
 reports only its own attempt.
@@ -1089,7 +1102,7 @@ run time and above its worst bounded install path (four stopped attempts plus
 | Job | Normal run (min) | `timeout-minutes` |
 | --- | --- | --- |
 | `images / build` | 3–20 | 100 |
-| `images / plan`, `prune caches`, release `tag` | under 1 | 10–15 |
+| `images / plan`, both `prune caches` jobs, release `tag` | under 1 | 10–15 |
 | nightly `plan` | under 1, or up to 25 waiting for push CI of its commit | 40 |
 | `packages / native` (5 targets), `packages / arch` | 3–7 | 90 |
 | `packages / appimage` | 4–5 with a warm compiler cache, 17 cold | 180 |
