@@ -246,8 +246,10 @@ struct Fit {
   int lit = 0;                   // the highlighted ones, in neither of the two
   int first = 0, second = 0, only[2] = {0, 0};  // all that fit d, d + 1, and just one of them
   double one() const { return all() ? double(std::max(first, second)) / all() : 0; }
-  double both() const { return shown ? double(explained) / shown : lit > 0; }
+  double both() const { return shown ? double(explained) / shown : 0; }
   int all() const { return shown + lit; }
+  // How much speaks for this step next to another: the highlighted rows too.
+  double withLit() const { return all() ? double(explained + lit) / all() : 0; }
 };
 
 // The value most of the cells [lo, hi) of a row have, or -1 where fewer than half do.
@@ -443,8 +445,8 @@ std::optional<LineShift> unevenLines(const LineFrames& frames, int lo, int hi, c
   const bool nonZero = pick.d != 0 && pick.d != -1;
   const bool rival = std::any_of(fits.begin(), fits.end(), [&](const Fit& f) {
     if (&f == &pick || f.all() < kRowsNeeded || 2 * f.all() < pick.all()) return false;
-    if (f.both() <= pick.both() - kClear) return false;
-    return !(exact && f.both() <= pick.both() - kEach && f.shown - f.explained >= kEachRows);
+    if (f.withLit() <= pick.both() - kClear) return false;
+    return !(exact && f.withLit() <= pick.both() - kEach && f.shown - f.explained >= kEachRows);
   });
   if (!nonZero || (std::abs(pick.d) < kLineRows && !exact) || pick.shown < kRowsNeeded || pick.both() < kBoth ||
       pick.one() >= kOneOffset || rival ||

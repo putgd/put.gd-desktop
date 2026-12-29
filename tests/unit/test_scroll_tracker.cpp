@@ -10209,6 +10209,10 @@ void testUnevenLines() {
       const int first = height == 460 ? 3 : 4;
       checkUnevenRefused("unevenLines refuses a lit list that repeats", list.at(was, {first}, height), list.at(now, {first + 3}, height));
     }
+    // The way that is further leaves few rows besides the lit ones, and still counts.
+    checkUnevenRefused("unevenLines refuses a lit list that repeats, half a window on", list.at(0, {2}, 760), list.at(2860.0 / 9, {5}, 760));
+    checkUnevenRefused("unevenLines refuses a lit list that repeats, half a window on from a cut row", list.at(122.0 / 3, {2}, 722),
+                       list.at(1162.0 / 3, {5}, 722));
   }
   {
     IconGrid same = icons;
