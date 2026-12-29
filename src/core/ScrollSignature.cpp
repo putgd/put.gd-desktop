@@ -1,29 +1,5 @@
-// Scrolling capture's matching engine (#1515). See ScrollTracker.h for what it
-// does, and for the MIT notice of wayscrollshot and mark-shot, whose band
-// matcher (src/stitch/band, crates/shot-stitch) this file ports:
-//
-//   wayscrollshot, https://github.com/jswysnemc/wayscrollshot
-//     commit 703474ad7b94a504306d7a93d21668ee162ebf1c, Copyright (c) 2025
-//   mark-shot, https://github.com/jswysnemc/mark-shot
-//     commit 4cf891014f584e9199e41a182c13f6f478435115, Copyright (c) 2026 Dhahbi Fadi
-//
-//   Permission is hereby granted, free of charge, to any person obtaining a copy
-//   of this software and associated documentation files (the "Software"), to deal
-//   in the Software without restriction, including without limitation the rights
-//   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-//   copies of the Software, and to permit persons to whom the Software is
-//   furnished to do so, subject to the following conditions:
-//
-//   The above copyright notice and this permission notice shall be included in all
-//   copies or substantial portions of the Software.
-//
-//   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-//   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-//   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-//   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-//   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-//   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-//   SOFTWARE.
+// The scrolling capture band matcher (#1515) builds on wayscrollshot and mark-shot.
+// See ScrollTracker.h for the original copyrights and full MIT license.
 //
 // What was taken, and where it went:
 // - profile.rs: brightness per row in column bands from 4% to 96% of the

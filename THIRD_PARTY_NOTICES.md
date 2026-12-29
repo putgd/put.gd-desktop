@@ -84,7 +84,7 @@ every bundled component with its version, licence, source and files, and
 This inventory records build and package inputs. Actual installed-package notice
 inspection, lifecycle checks and the complete release matrix remain release gates.
 
-The scrolling capture's tracker, `src/core/ScrollTracker.cpp` and `ScrollTracker.h`, ports
+The scrolling capture tracker ports
 the band matcher of wayscrollshot (`https://github.com/jswysnemc/wayscrollshot`,
 `src/stitch/band/`, commit `703474ad7b94a504306d7a93d21668ee162ebf1c`, MIT, Copyright (c) 2025)
 and of mark-shot's `crates/shot-stitch` (`https://github.com/jswysnemc/mark-shot`, commit
@@ -92,8 +92,11 @@ and of mark-shot's `crates/shot-stitch` (`https://github.com/jswysnemc/mark-shot
 row signature by brightness in column bands from 4% to 96% of the width compared with a
 tolerance, the order of candidates by their distance from the expected offset, the motion
 mask that keeps what does not move out of the vote, the fixed header and footer kept once,
-the lookup of a frame inside the image already built and the growth at both ends. Both files
-carry the two copyright lines and the MIT permission notice. `putgd-record` links the tracker,
+the lookup of a frame inside the image already built and the growth at both ends. The port spans
+`ScrollTracker.h`, `ScrollTracker.cpp`, `ScrollFrame.h`, `ScrollSignature.cpp`,
+`ScrollScores.h`, `ScrollScores.cpp` and `ScrollStore.h` under `src/core/`.
+`ScrollTracker.h` carries both copyright lines and the full MIT permission notice.
+`putgd-record` links the tracker,
 so every package carries the same lines and notice in `scroll-tracker-LICENSE` (the AppImage's
 notices list it as a component embedded in put.gd), and the DEB and RPM packages' `runtime-notices.txt` too.
 
