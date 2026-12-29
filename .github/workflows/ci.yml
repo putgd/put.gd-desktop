@@ -225,7 +225,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Every commit but only this one's files: the version counts the commits, nothing reads
+          # older files, and downloading them took 15-25 s.
           fetch-depth: 0
+          filter: tree:0
           ref: ${{ inputs.release_tag || github.sha }}
       - name: Trust container checkout for build identity
         run: |
@@ -261,13 +264,43 @@ jobs:
             build/sdk
             build/sdk-cache.json
           key: ${{ steps.sdk-key.outputs.key }}
+      - name: Restore the pinned Proton helper
+        # Its key hashes everything it is built from. Any change there builds, tests and audits it again
+        # below. CMake checks the restored files against their manifest and today's sources
+        # (cmake/Proton.cmake). The package jobs still build their own.
+        id: proton-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/dependencies/proton-runtime/putgd-proton-runtime
+            build/dependencies/proton-runtime/manifest.json
+            build/dependencies/proton-runtime/THIRD-PARTY-NOTICES.txt
+            build/dependencies/proton-runtime/redistribution
+            build/proton-rebuild-audit/inventory.json
+            build/proton-rebuild-audit/compile.txt
+          key: proton-helper-v1-${{ hashFiles('tools/proton/**') }}
       - name: Provision pinned Proton helper
+        if: steps.proton-cache.outputs.cache-hit != 'true'
         timeout-minutes: 15
         run: python3 tools/proton/provision_runtime.py
       - name: Reproduce the exact compiled Proton helper
+        if: steps.proton-cache.outputs.cache-hit != 'true'
         run: python3 tools/proton/audit_redistribution.py --runtime build/dependencies/proton-runtime --output build/proton-rebuild-audit
+      - name: Save the audited Proton helper
+        # One of the two distributions saves it; both would write the same bytes.
+        if: matrix.distribution == '26.04' && steps.proton-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/dependencies/proton-runtime/putgd-proton-runtime
+            build/dependencies/proton-runtime/manifest.json
+            build/dependencies/proton-runtime/THIRD-PARTY-NOTICES.txt
+            build/dependencies/proton-runtime/redistribution
+            build/proton-rebuild-audit/inventory.json
+            build/proton-rebuild-audit/compile.txt
+          key: ${{ steps.proton-cache.outputs.cache-primary-key }}
       - name: Check the Proton install rules
-        # Needs the provisioned runtime above; a few seconds, once per run.
+        # Needs the Proton helper above; a few seconds, once per run.
         if: matrix.distribution == '26.04'
         run: python3 -m unittest tools/proton/test_install.py
       - name: Restore compiler cache
