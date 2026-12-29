@@ -471,7 +471,7 @@ exit "$STATUS"
         contracts = (ROOT / 'cmake/TestsContracts.cmake').read_text()
         self.assertIn('TEST storage_locations_integration APPEND PROPERTY LABELS asan-resident', contracts)
         self.assertIn('--preset "$PUTGD_SANITIZER_PRESET" --parallel 4 --no-tests=error "${selection[@]}"', action)
-        self.assertEqual(action.count("(inputs.part == 'core' || inputs.part == 'all-build')"), 2)
+        self.assertEqual(action.count("(inputs.part == 'all-build' || (inputs.part == 'core' && github.event_name != 'push'))"), 2)
         self.assertIn('targets=(--target test_scroll_tracker)', action)
         self.assertIn('if [[ "${PUTGD_SPLIT_CONTRACTS:-false}" == true ]]; then', action)
         self.assertIn('if [[ "$PUTGD_SPLIT_CONTRACTS" == true ]]; then', action)
@@ -487,7 +487,7 @@ exit "$STATUS"
             for part in ('core', 'resident'):
                 with self.subTest(event=event, ref=ref, part=part), tempfile.TemporaryDirectory() as tmp:
                     output = Path(tmp) / 'env'
-                    result = subprocess.run(['bash', '-ec', select], env=dict(os.environ, SCOPE='contracts', PART=part,
+                    result = subprocess.run(['bash', '-ec', select], capture_output=True, env=dict(os.environ, SCOPE='contracts', PART=part,
                         GITHUB_ENV=str(output), GITHUB_EVENT_NAME=event, GITHUB_REF='refs/heads/' + ref))
                     if not split and part == 'resident':
                         self.assertNotEqual(result.returncode, 0)

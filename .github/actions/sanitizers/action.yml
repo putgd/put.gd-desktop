@@ -42,7 +42,10 @@ runs:
             if [[ "$GITHUB_EVENT_NAME" == pull_request || ( "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/nightly ) ]]; then
               echo "PUTGD_SPLIT_CONTRACTS=true" >> "$GITHUB_ENV"
             else
-              [[ "$PART" == core ]]
+              if [[ "$PART" != core ]]; then
+                echo "::error::No separate resident job for this event"
+                exit 1
+              fi
               echo "PUTGD_SPLIT_CONTRACTS=false" >> "$GITHUB_ENV"
             fi
             ;;
@@ -81,7 +84,11 @@ runs:
         PUTGD_SDK_JOBS="$(nproc)" bash tools/ci/provision-linux-sdk.sh
         python3 tools/ci/sdk_cache.py seal --key '${{ steps.sdk-key.outputs.key }}'
     - name: Save verified dependency prefix
-      if: steps.sdk-cache.outputs.cache-hit != 'true' && (inputs.part == 'core' || inputs.part == 'all-build') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      # A push runs both core and all-build. Leave both dependency caches to all-build.
+      if: >-
+        steps.sdk-cache.outputs.cache-hit != 'true' &&
+        (inputs.part == 'all-build' || (inputs.part == 'core' && github.event_name != 'push')) &&
+        (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
@@ -109,7 +116,10 @@ runs:
       shell: bash
       run: bash tools/ci/provision-qt-asan.sh build/qt-asan
     - name: Save instrumented QtCore
-      if: steps.qt-cache.outputs.cache-hit != 'true' && (inputs.part == 'core' || inputs.part == 'all-build') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      if: >-
+        steps.qt-cache.outputs.cache-hit != 'true' &&
+        (inputs.part == 'all-build' || (inputs.part == 'core' && github.event_name != 'push')) &&
+        (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: build/qt-asan
