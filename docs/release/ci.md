@@ -925,6 +925,25 @@ python3 tools/ci/ctest_shard.py --seconds tools/ci/test-seconds.json \
   --record ctest-linux-*/dev/flake-ledger.json
 ```
 
+No job can finish before its longest test does, so keep each test under a minute. First
+look for time it wastes. If the time is really needed, split the test into parts that can
+run side by side:
+
+1. Write `PUTGD_TEST_MAIN_IN_PARTS(TestClass)` from `tests/fixtures/Parts.h` instead of `QTEST_MAIN`.
+   A test without widgets (`QTEST_GUILESS_MAIN`) needs its own `main` that calls `runInParts`.
+2. Register the program with `putgd_add_test_parts` (`cmake/TestParts.cmake`) instead of `add_test`.
+   Give it the test's `TIMEOUT` and `ENVIRONMENT`, and remove the `set_tests_properties` calls for the old name.
+3. Search the repository for the old name and give each part what the old test had. `cmake/TestPolicy.cmake`
+   lists the unit tests and the tests that need a CPU slot or run alone. The `clang-asan` test preset
+   in `CMakePresets.json` picks tests by their whole name. CMake doesn't report a missing name. The part
+   then counts as an integration test, runs without its CPU slot, or isn't tested under ASan on pull requests.
+4. Replace its entry in `tools/ci/test-seconds.json` and `tools/ci/asan-seconds.json` with one for each part.
+
+The parts are named `NAME_part_a`, `NAME_part_b` and so on, up to nine. They take turns through the
+program's test functions, so a new function lands in one of them by itself.
+Started by hand, the program runs everything. `PUTGD_TEST_PART=2/3` runs only the second
+of three parts. `gui_settings_destination_drafts` is the example to copy.
+
 To change the number of jobs, edit the `part` list and the `/4` of the `--shard` option in
 `ci.yml`, `LINUX_JOBS` in `tools/ci/reuse_ci.py` and the same list in
 `tests/ci/test_reuse_ci.py`. The CI tests fail when they don't match.
