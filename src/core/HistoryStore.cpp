@@ -474,6 +474,7 @@ QList<Operation> HistoryStore::recover(Error* error) {
  auto q=forwardQuery(db_);if(!q.exec("SELECT data FROM operations")) {if(error)*error=sqlError();return result;}
  while(q.next()) {auto op=Operation::fromJson(decode(q.value(0)));relocate(op);bool changed=false;
   const auto state=op.state();
+  const bool uploadOp=!op.destination.profileId.isEmpty();
   if(state==OperationState::Accepted||state==OperationState::Acquiring) {op.error={"source_interrupted",putgd::strings::core::history_store::interrupted_preparing_input_start_the(),{}};}
   // An unsubmitted edit is never resumed or uploaded; its private source is discarded.
   else if(state==OperationState::Editing) {op.error={"edit_interrupted",putgd::strings::core::history_store::editing_was_interrupted_the_upload(),{}};}
@@ -481,11 +482,13 @@ QList<Operation> HistoryStore::recover(Error* error) {
   else if(state==OperationState::Recording) {op.error={"recording_interrupted",putgd::strings::core::history_store::recording_was_interrupted_the_upload(),{}};}
   // Text recognition (#1428) is never rerun, and nothing it read was ever stored.
   else if(state==OperationState::Recognizing) {op.error={"text_interrupted",putgd::strings::core::history_store::text_recognition_was_interrupted_nothing(),{}};}
-  else if((state==OperationState::Stored||state==OperationState::Running)&&!op.error) {op.error={"operation_interrupted",putgd::strings::core::history_store::upload_interrupted_by_quit(),{}};}
+  else if(uploadOp&&(state==OperationState::Stored||state==OperationState::Running)&&!op.error) {op.error={"operation_interrupted",putgd::strings::core::history_store::upload_interrupted_by_quit(),{}};}
+  const bool legacyCancelled=!op.active()&&(state==OperationState::Cancelled||op.cancelled);
   if(op.active()) {op.advance(OperationState::Interrupted);changed=true;}
   for(auto& i:op.items) {
    if(i.uploadStatus=="uploading") {i.uploadStatus="unknown";changed=true;}
-   else if((state==OperationState::Stored||state==OperationState::Running)&&(i.uploadStatus=="pending"||i.uploadStatus=="stored")) {i.uploadStatus="failed";if(!i.error)i.error=op.error;changed=true;}
+   else if(uploadOp&&(state==OperationState::Stored||state==OperationState::Running)&&(i.uploadStatus=="pending"||i.uploadStatus=="stored")) {i.uploadStatus="failed";if(!i.error)i.error=op.error;changed=true;}
+   else if(legacyCancelled&&(i.uploadStatus=="pending"||i.uploadStatus=="stored")) {i.uploadStatus="cancelled";changed=true;}
    // #2079: a split encrypted link's data file in flight is reconciled like the page, never resent blindly.
    if(auto data=i.encrypt.value("data").toObject();data.value("uploadStatus")=="uploading"){data["uploadStatus"]="unknown";i.encrypt["data"]=data;if(i.uploadStatus!="uploaded")i.uploadStatus="unknown";changed=true;}
   }

@@ -1067,6 +1067,16 @@ private slots:
    legacy.restore(OperationState::Cancelled); legacy.cancelled = true; legacy.settings = settings.snapshot();
    legacy.items.append(makeItem("item-legacy", "legacy-quit.png", "failed", {"cancelled", "Upload cancelled. Requests already sent to the server cannot be recalled.", {}}));
    QVERIFY(!ledger.saveOperation(legacy));
+
+   // 6) Legacy cancelled batch with an unstarted 'stored' file (pre-#4115 break/lease-cancel shape):
+   //    startup recover() normalizes it to 'cancelled' so it stays hidden by default and never counts as Failed.
+   Operation legacyStored; legacyStored.id = "op-legacy-stored"; legacyStored.action = "files"; legacyStored.created = stamp(today, QTime(10, 25));
+   legacyStored.restore(OperationState::Cancelled); legacyStored.cancelled = true; legacyStored.settings = settings.snapshot();
+   legacyStored.items.append(makeItem("item-legacy-stored", "legacy-unstarted.png", "stored"));
+   QVERIFY(!ledger.saveOperation(legacyStored));
+   Error recoverErr;
+   ledger.recover(&recoverErr);
+   QVERIFY(!recoverErr);
   }
 
   HistoryService history(operations);
@@ -1084,7 +1094,7 @@ private slots:
    return done && !err ? state : QJsonObject{};
   };
 
-  // Default All items: 5 rows (manual-cancel hidden), Today = 5 items, Failed = 3.
+  // Default All items: 5 rows (manual-cancel and legacy-unstarted both hidden), Today = 5 items, Failed = 3.
   PUTGD_TRY_COMPARE(model->rowCount(), 5);
   PUTGD_TRY_COMPARE(count->text(), strings::history::window::items(5));
   PUTGD_TRY_COMPARE(model->index(0).data(HistoryModel::DayCountRole).toString(), strings::history::model::items(5));
@@ -1096,6 +1106,7 @@ private slots:
   for (int row = 0; row < model->rowCount(); ++row) {
    const auto rec = model->record(row);
    QVERIFY(rec["id"].toString() != "item-manual");
+   QVERIFY(rec["id"].toString() != "item-legacy-stored");
    if (rec["id"].toString() == "item-intr") {
     sawInterrupted = true;
     const auto subtitle = model->index(row).data(HistoryModel::SubtitleRole).toString();
@@ -1120,16 +1131,16 @@ private slots:
   PUTGD_TRY_COMPARE(count->text(), strings::history::window::items(3));
   QCOMPARE(inspect()["categoryTotals"].toObject()["failed"].toInt(), 3);
 
-  // Back to All items, toggle Include cancelled ON -> 6 rows, Today = 6 items, Failed STILL 3.
+  // Back to All items, toggle Include cancelled ON -> 7 rows (manual-cancel + legacy-unstarted shown), Today = 7 items, Failed STILL 3.
   view.command({{"action", "showCategory"}, {"category", ""}}, [](Error e, QJsonObject) { QVERIFY(!e); });
   PUTGD_TRY_COMPARE(model->rowCount(), 5);
   view.command({{"action", "setFilter"}, {"key", "includeCanceled"}, {"value", "true"}}, [](Error e, QJsonObject) { QVERIFY(!e); });
-  PUTGD_TRY_COMPARE(model->rowCount(), 6);
-  PUTGD_TRY_COMPARE(count->text(), strings::history::window::items(6));
-  PUTGD_TRY_COMPARE(model->index(0).data(HistoryModel::DayCountRole).toString(), strings::history::model::items(6));
-  PUTGD_TRY_COMPARE(inspect()["categoryTotals"].toObject()["all"].toInt(), 6);
+  PUTGD_TRY_COMPARE(model->rowCount(), 7);
+  PUTGD_TRY_COMPARE(count->text(), strings::history::window::items(7));
+  PUTGD_TRY_COMPARE(model->index(0).data(HistoryModel::DayCountRole).toString(), strings::history::model::items(7));
+  PUTGD_TRY_COMPARE(inspect()["categoryTotals"].toObject()["all"].toInt(), 7);
   QCOMPARE(inspect()["categoryTotals"].toObject()["failed"].toInt(), 3);
-  QCOMPARE(inspect()["days"].toArray()[0].toObject()["files"].toInt(), 6);
+  QCOMPARE(inspect()["days"].toArray()[0].toObject()["files"].toInt(), 7);
 
   // Toggle Include cancelled OFF -> back to 5 rows, Today = 5 items, Failed = 3.
   view.command({{"action", "removeFilter"}, {"key", "includeCanceled"}}, [](Error e, QJsonObject) { QVERIFY(!e); });
