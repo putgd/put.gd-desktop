@@ -177,7 +177,7 @@ steps:
    instead. It refuses a tag that isn't a published calendar stable release.
 
 The stable release's own source tree therefore carries its section under
-"Unreleased". `CHANGELOG.md` is prose, so CI runs `contracts` alone for it.
+"Unreleased". `CHANGELOG.md` is prose, so CI runs only the contracts jobs for it.
 `tests/releases/test_promote.py` covers the section, the file update, the pull
 request order and `--finalize`.
 

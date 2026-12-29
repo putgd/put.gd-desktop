@@ -55,7 +55,7 @@ A manual run with the test-only `full_sanitizers` input selects only contracts a
 ([below](#every-test-under-the-sanitizers-nightly)).
 The nightly caller sets `reuse_source_ci: true`: `tools/ci/reuse_ci.py` looks for
 a successful `ci.yml` push run on `nightly` at the exact commit. It requires
-contracts, both Linux test jobs, sanitizers and `CI` to
+both contracts jobs, both Linux test jobs, sanitizers and `CI` to
 have succeeded in that run's successful attempt. Only then are source builds
 and sanitizers skipped. Contracts, tagged packages, AppImage checks, source
 delivery and scans still run. Missing, cancelled, incomplete, unrelated or
@@ -77,7 +77,7 @@ read-only token. Pull requests and release callers never stamp.
 
 The nightly `plan` job tags HEAD, then runs `tools/ci/reuse_ci.py packages`. It
 accepts only a `ci.yml` run of this repository with event `push`, branch
-`nightly` and exactly this commit, whose successful attempt passed contracts,
+`nightly` and exactly this commit, whose successful attempt passed both contracts jobs,
 both Linux test jobs, sanitizers, the five native package builds, `arch`,
 `arch-install`, `appimage`, `appimage-sources`, `appimage-pipewire`, `sbom` and
 `CI` (`collect` runs only in tagged builds). Each package, SBOM and source
@@ -150,7 +150,7 @@ or `tools/proton/` selects package builds.
 A pull request selects the union of its rows, so a documentation edit pushed to a
 code pull request re-runs that pull request's whole build. Keep documentation in
 its own pull request (see `AGENTS.md`): a documentation-only pull request runs
-`contracts` alone. Into `main`, `docs/release/build.md` and `docs/user/proton-drive.md` still
+only the two contracts jobs. Into `main`, `docs/release/build.md` and `docs/user/proton-drive.md` still
 select packages, because the source archive carries them.
 
 The **sanitizers** job runs for changes to `src/core/`, `src/app/`, `src/ipc/`
@@ -177,18 +177,29 @@ for four groups:
   nor its topic's entry page links, or a file under `docs/evidence` outside the
   two kept directories.
 - `proton`: the helper source and redistribution suites in `tools/proton`.
-- `lab`: the desktop and maintenance Python suites except the separate
-  pytest group below. QEMU disk utilities are installed so overlay tests run.
+- `lab`: the desktop and maintenance Python suites except the
+  `surface` group below. QEMU disk utilities are installed so overlay tests run.
 - `evidence`: the saved historical live-S3 numeric replay, which is historical
   validation rather than a fresh cloud or desktop run.
 
-The lab group leaves surface tests and adversarial review to a separate
-pytest step. Another step checks the pinned encrypted-link viewer and runs
+Another step checks the pinned encrypted-link viewer and runs
 its vectors in Firefox and Chromium.
 
-Each script group writes a JSON report and log to the `contracts` artifact. A failing
+**contracts (surface)** runs beside it with the same packages. It runs the `surface` group
+(the map's surface driver, map, fixture, redact and recipe suites, and its adversarial
+review), compares the pinned harness with the desktop driver, checks desktop Git
+provenance, and runs the recipe tests against the current app sources. Documentation
+pull requests run it too, because every change runs both jobs.
+
+`contracts.py` gives each suite its own process and runs one per processor at a time, the
+largest files first. Only `test_map_suite_proton.py`, the provenance checks and the recipe
+tests spread their tests over pytest-xdist workers. Such a worker has a second thread, so
+tests that block signals fail in it.
+
+Each group writes a JSON report and log to its job's artifact, `contracts` or
+`contracts-surface`. The surface suites also write one JUnit file each, under `surface-tests/`. A failing
 suite's output, with its failing cases and tracebacks, is also printed in the
-job log. The job also runs `actionlint` 1.7.12, pinned by SHA-256, on every workflow.
+job log. **contracts** also runs `actionlint` 1.7.12, pinned by SHA-256, on every workflow.
 
 A failed step doesn't stop the later ones, but cancelling the run does. Write such a
 condition as `!cancelled()`, not `always()`. GitHub gives a step that runs after a
@@ -619,7 +630,8 @@ job took 520 s with warm caches, 347 s of it testing 170 tests at `--parallel 4`
 - **Parallel tests, longest first.** CTest runs twelve tests at once and restores
   the previous run's durations, so the longest tests start first. See
   [hosted CTest schedule](#hosted-ctest-schedule).
-- **One contracts job.** Python suites that previously ran in eight jobs run once.
+- **Two contracts jobs.** Python suites that previously ran in eight jobs run once, split so
+  that neither job runs long.
 
 Cache hits are dependency reuse, never application acceptance evidence.
 Application binaries, build identities, test results, credentials and desktop runs
@@ -1048,7 +1060,7 @@ and the paths under it).
 ## Package installs
 
 `tools/ci/install-packages.sh` (dnf or apt-get; Arch uses pacman directly) installs the profiles'
-packages at image build time. The `contracts`, `appimage-sources` and `sbom` jobs
+packages at image build time. Both contracts jobs, `appimage-sources` and `sbom`
 still call it directly on the hosted runner for their few packages. It works in three
 layers:
 
@@ -1137,6 +1149,7 @@ run time and above its worst bounded install path (four stopped attempts plus
 | `packages / appimage-sources` | 4 | 45 |
 | `packages / collect` | 5–8 | 75 |
 | `contracts` | 4 | 75 |
+| `contracts (surface)` | 3 | 30 |
 | `linux` (2 releases) | 4–7 | 60 |
 | `sanitizers` | 3–6, more when QtCore is rebuilt | 90 |
 | nightly `sanitizers (every test)` | 9–11, about 8 more when QtCore is rebuilt | 60 |
