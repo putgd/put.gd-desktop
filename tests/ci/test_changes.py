@@ -76,6 +76,23 @@ class Selection(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(changes.nix_eval_only(ordinary + [path]))
 
+    def test_the_flake_reads_no_ci_file(self):
+        for path in ('.github/workflows/package.yml', 'tools/ci/images/provision.sh', '.github/actions/sanitizers/action.yml'):
+            self.assertTrue(changes.nix_eval_only([path]))
+        files = [ROOT / 'flake.nix', ROOT / 'CMakeLists.txt', ROOT / 'CMakePresets.json', ROOT / 'tools/verify_dependencies.py']
+        files += [ROOT / 'tools/strings/generate.py', ROOT / 'tools/releases/native_metadata.py', ROOT / 'tools/releases/debug_symbols.py']
+        for folder in ('cmake', 'packaging/nix', 'packaging/linux', 'tools/proton'):
+            files += [path for path in (ROOT / folder).rglob('*') if path.suffix in ('.cmake', '.txt', '.nix', '.py', '.sh', '.in')]
+        for path in files:
+            name = path.relative_to(ROOT).as_posix()
+            # The test definitions run CTest helpers; the flake builds with BUILD_TESTING off.
+            if name in changes.PR_TEST_CMAKE or name == 'cmake/TestPolicy.cmake':
+                continue
+            text = '\n'.join(line for line in path.read_text().splitlines() if not line.lstrip().startswith('#'))
+            with self.subTest(path=name):
+                for prefix in changes.NIX_UNREAD_PREFIXES:
+                    self.assertNotIn(prefix, text)
+
     def test_core_app_and_their_tests_select_the_sanitizer_job(self):
         for path in ('src/core/Settings.cpp', 'src/app/OperationService.cpp', 'src/ipc/UiControl.cpp', 'tests/unit/test_settings.cpp',
                      'tests/integration/test_storage_locations.cpp', 'tests/fixtures/U2Fixtures.h', 'tests/fuzz/corpus/s3wire/upload',

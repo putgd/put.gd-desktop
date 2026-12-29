@@ -34,8 +34,9 @@ CONTRACT_FILES = frozenset({'.github/renovate.json', '.github/dependabot.yml', '
 # No linux, sanitizer or package job reads the first group: only contracts, the workflows that never
 # run on a pull request, and CI's own bookkeeping do. test_changes.py checks that.
 PR_CONTRACT_FILES = frozenset({
-    '.github/workflows/map-redraw.yml', '.github/workflows/nightly.yml', '.github/workflows/release.yml',
-    '.github/workflows/ui-catalog.yml', 'tools/ci/branch_package_images.py', 'tools/ci/cache_prune.py', 'tools/ci/cache_report.py', 'tools/ci/catalog-policy.json',
+    '.github/workflows/map-redraw.yml', '.github/workflows/nightly.yml', '.github/workflows/nix.yml',
+    '.github/workflows/release.yml', '.github/workflows/ui-catalog.yml', 'tools/ci/branch_package_images.py',
+    'tools/ci/cache_prune.py', 'tools/ci/cache_report.py', 'tools/ci/catalog-policy.json',
     'tools/ci/catalog_policy.py', 'tools/ci/changes.py', 'tools/ci/check_catalog_inventory.py',
     'tools/ci/check_catalog_render.py', 'tools/ci/check_docs.py', 'tools/ci/check_layers.py',
     'tools/ci/check_test_waits.py', 'tools/ci/contracts.py', 'tools/ci/harness_tree.py', 'tools/ci/redraw.py',
@@ -136,13 +137,17 @@ def _sanitized(path):
     return path.startswith(SANITIZER_PREFIXES) and not (path.startswith('tests/') and path.endswith('.py'))
 
 
+# The flake build reads neither CI's own files nor any workflow. test_changes.py checks that.
+NIX_UNREAD_PREFIXES = ('tools/ci/', '.github/workflows/', '.github/actions/sanitizers/')
+
+
 def nix_eval_only(paths):
-    """Only known ordinary source and test edits can defer compilation to push CI."""
+    """Whether a pull request into nightly only evaluates the flake and leaves the compile to the push."""
     if not paths:
         return False
     for path in paths:
         # The flake sets BUILD_TESTING=OFF and only smoke-tests the installed package.
-        if path in PR_NARROWED:
+        if path in PR_NARROWED or path.startswith(NIX_UNREAD_PREFIXES):
             continue
         if _packaging(path):
             return False

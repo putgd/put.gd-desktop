@@ -84,6 +84,11 @@ class Workflows(unittest.TestCase):
         self.assertIn('uses: ./.github/actions/nix-build', push)
         self.assertNotIn('eval_only', push)
         self.assertNotIn('secrets.', push)
+        # Pull requests leave the compile to this run, so its failure must not pass unseen.
+        report = push[push.index('- name: Report a failed build in its tracking issue'):]
+        self.assertIn('        if: failure()\n', report)
+        self.assertIn('gh issue create', report)
+        self.assertIn('      issues: write', push)
         for name in ('ci.yml', 'nightly.yml'):
             self.assertNotIn('workflows/nix.yml', workflow(name))
         self.assertIn("github.base_ref == 'nightly' && needs.changes.outputs.nix_eval_only == 'true'",

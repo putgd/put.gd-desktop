@@ -653,7 +653,8 @@ jobs:
         run: python3 tools/ci/cache_report.py --repo "$GITHUB_REPOSITORY" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
 
   nix:
-    # Separate from the required summary. Release jobs build their own exact tag.
+    # Separate from the required summary. Release jobs build their own exact tag. A pull request into
+    # nightly compiles the package only when it changes something the flake reads (tools/ci/changes.py).
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.build == 'true'
     runs-on: ubuntu-24.04
