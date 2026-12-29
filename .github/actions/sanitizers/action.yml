@@ -85,10 +85,11 @@ runs:
         PUTGD_SDK_JOBS="$(nproc)" bash tools/ci/provision-linux-sdk.sh
         python3 tools/ci/sdk_cache.py seal --key '${{ steps.sdk-key.outputs.key }}'
     - name: Save verified dependency prefix
-      # A push runs both core and all-build. Leave both dependency caches to all-build.
+      # Only a nightly push runs both core and all-build. On main, core still saves both.
       if: >-
         steps.sdk-cache.outputs.cache-hit != 'true' &&
-        (inputs.part == 'all-build' || (inputs.part == 'core' && github.event_name != 'push')) &&
+        (inputs.part == 'all-build' || (inputs.part == 'core' &&
+          !(github.event_name == 'push' && github.ref == 'refs/heads/nightly'))) &&
         (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -119,7 +120,8 @@ runs:
     - name: Save instrumented QtCore
       if: >-
         steps.qt-cache.outputs.cache-hit != 'true' &&
-        (inputs.part == 'all-build' || (inputs.part == 'core' && github.event_name != 'push')) &&
+        (inputs.part == 'all-build' || (inputs.part == 'core' &&
+          !(github.event_name == 'push' && github.ref == 'refs/heads/nightly'))) &&
         (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:

@@ -472,7 +472,12 @@ exit "$STATUS"
         contracts = (ROOT / 'cmake/TestsContracts.cmake').read_text()
         self.assertIn('TEST storage_locations_integration APPEND PROPERTY LABELS asan-resident', contracts)
         self.assertIn('--preset "$PUTGD_SANITIZER_PRESET" --parallel 4 --no-tests=error "${selection[@]}"', action)
-        self.assertEqual(action.count("(inputs.part == 'all-build' || (inputs.part == 'core' && github.event_name != 'push'))"), 2)
+        # A main push calls CI from release.yml. It has no other SDK or Qt cache writer.
+        writer = ("(inputs.part == 'all-build' || (inputs.part == 'core' && "
+                  "!(github.event_name == 'push' && github.ref == 'refs/heads/nightly')))")
+        for step in ('Save verified dependency prefix', 'Save instrumented QtCore'):
+            save = action.split('- name: ' + step, 1)[1].split('- name:', 1)[0]
+            self.assertIn(writer, ' '.join(save.split()))
         self.assertIn('targets=(--target test_scroll_tracker)', action)
         self.assertIn('if [[ "${PUTGD_SPLIT_CONTRACTS:-false}" == true ]]; then', action)
         self.assertIn('if [[ "$PUTGD_SPLIT_CONTRACTS" == true ]]; then', action)
