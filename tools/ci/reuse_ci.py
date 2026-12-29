@@ -14,8 +14,10 @@ import subprocess
 import time
 from urllib.parse import urlencode
 
-SOURCE_JOBS = frozenset({'contracts', 'linux (24.04)', 'linux (26.04)',
-                         'sanitizers (clang ASan/UBSan)', 'CI'})
+# ci.yml's linux matrix.
+LINUX_JOBS = frozenset(f'linux ({distribution}, {part})' for distribution in ('24.04', '26.04')
+                       for part in ('build', 1, 2, 3, 4))
+SOURCE_JOBS = LINUX_JOBS | {'contracts', 'sanitizers (clang ASan/UBSan)', 'CI'}
 # package.yml's matrix and collect.py's NATIVE_TARGETS.
 NATIVE = ('ubuntu24.04', 'ubuntu26.04', 'debian13', 'fedora44', 'fedora45')
 PACKAGE_JOBS = frozenset({*(f'packages / native ({name})' for name in NATIVE),

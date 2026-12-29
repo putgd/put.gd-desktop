@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Split a configured build's CTest suite into shards and name what one shard must build.
+
+  ctest_shard.py --build build/dev --shard 2/4 --seconds tools/ci/test-seconds.json --output DIR
+
+Every shard runs this on the same configured tree and makes the same split, so
+together they run each registered test exactly once. It writes to DIR:
+
+- tests.txt: this shard's tests, for `ctest_retry.py --tests`;
+- targets.txt: the ninja targets their commands name, for `xargs cmake --build ... --target`.
+  Ninja builds what those depend on. A program a test starts by itself has to be a CMake
+  dependency of that test's program, or the test finds nothing to start;
+- shard.json: the whole split, kept with the job's reports.
+
+It also seeds CTest's cost data, so the longest tests start first.
+
+SECONDS holds the measured seconds per test (`ctest_shard.py --record` writes it
+from the flake ledgers of finished jobs). A test it doesn't name counts as the
+median. A stale entry only makes the shards uneven: it never drops a test.
+"""
+import argparse
+import json
+from pathlib import Path
+import statistics
+import subprocess
+import sys
+
+# What linking one more test program costs a shard, in the same seconds: tests
+# that share a program stay together unless that would unbalance the shards.
+PROGRAM_SECONDS = 3
+
+
+def shard_number(text):
+    index, separator, count = text.partition('/')
+    if not separator or not index.isdigit() or not count.isdigit() or not 1 <= int(index) <= int(count):
+        raise argparse.ArgumentTypeError(f'{text!r} is not I/N with 1 <= I <= N')
+    return int(index), int(count)
+
+
+def build_targets(build):
+    """Every file and phony name ninja can build in this tree."""
+    output = subprocess.check_output(['ninja', '-C', str(build), '-t', 'targets', 'all'], text=True)
+    return {line.rsplit(':', 1)[0] for line in output.splitlines() if ':' in line}
+
+
+def test_programs(tests, build, known):
+    """{test name: [ninja targets its command names]}."""
+    roots = {str(build.absolute()) + '/', str(build.resolve()) + '/'}
+    programs = {}
+    for test in tests:
+        named = set()
+        for argument in test.get('command', []):
+            for root in roots:
+                if argument.startswith(root) and argument[len(root):] in known:
+                    named.add(argument[len(root):])
+        programs[test['name']] = sorted(named)
+    return programs
+
+
+def split(programs, seconds, count):
+    """[[test names]] per shard: longest first, each to the shard it leaves shortest."""
+    default = statistics.median(seconds.values()) if seconds else 1
+    order = sorted(programs, key=lambda name: (-seconds.get(name, default), name))
+    shards = [{'load': 0.0, 'tests': [], 'programs': set()} for _ in range(count)]
+    for name in order:
+        def load_with(shard):
+            return shard['load'] + seconds.get(name, default) + PROGRAM_SECONDS * len(set(programs[name]) - shard['programs'])
+        best = min(shards, key=load_with)
+        best['load'] = load_with(best)
+        best['tests'].append(name)
+        best['programs'].update(programs[name])
+    return shards
+
+
+def record(ledgers):
+    """The seconds of each passed test, averaged over these flake ledgers."""
+    runs = {}
+    for path in ledgers:
+        for name, test in json.loads(path.read_text())['tests'].items():
+            if test['outcome'] == 'passed':
+                runs.setdefault(name, []).append(test['attempts'][0]['seconds'])
+    return {name: round(statistics.mean(values), 1) for name, values in sorted(runs.items())}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--seconds', required=True, type=Path)
+    parser.add_argument('--record', nargs='+', type=Path, metavar='LEDGER', help='rewrite SECONDS from these flake-ledger.json files')
+    parser.add_argument('--build', type=Path)
+    parser.add_argument('--shard', type=shard_number, metavar='I/N')
+    parser.add_argument('--output', type=Path)
+    args = parser.parse_args(argv)
+    if args.record:
+        args.seconds.write_text(json.dumps(record(args.record), indent=1) + '\n')
+        return 0
+    if not (args.build and args.shard and args.output):
+        parser.error('--build, --shard and --output are required')
+
+    listing = json.loads(subprocess.check_output(['ctest', '--test-dir', str(args.build), '--show-only=json-v1'], text=True))
+    if not listing['tests']:
+        raise SystemExit(f'No test is registered in {args.build}')
+    seconds = json.loads(args.seconds.read_text())
+    programs = test_programs(listing['tests'], args.build, build_targets(args.build))
+    index, count = args.shard
+    shards = split(programs, seconds, count)
+    mine = shards[index - 1]
+    if not mine['tests']:
+        raise SystemExit(f'Shard {index} of {count} has no tests')
+    args.output.mkdir(parents=True, exist_ok=True)
+    (args.output / 'tests.txt').write_text(''.join(name + '\n' for name in mine['tests']))
+    (args.output / 'targets.txt').write_text(''.join(name + '\n' for name in sorted(mine['programs'])))
+    (args.output / 'shard.json').write_text(json.dumps({
+        'shard': index, 'count': count, 'registered': len(programs),
+        'unmeasured': sorted(set(programs) - set(seconds)),
+        'shards': [{'seconds': round(shard['load'], 1), 'tests': shard['tests']} for shard in shards]}, indent=1) + '\n')
+    # CTest's own format: name, runs, average seconds; then a line and last time's failures.
+    costs = args.build / 'Testing/Temporary/CTestCostData.txt'
+    costs.parent.mkdir(parents=True, exist_ok=True)
+    costs.write_text(''.join(f'{name} 1 {seconds[name]}\n' for name in mine['tests'] if name in seconds) + '---\n')
+    print(f'Shard {index} of {count}: {len(mine["tests"])} of {len(programs)} tests, {len(mine["programs"])} programs, '
+          f'{mine["load"]:.0f} s; all shards: ' + ', '.join(f'{shard["load"]:.0f} s' for shard in shards))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

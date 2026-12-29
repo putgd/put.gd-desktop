@@ -1,0 +1,60 @@
+"""The Linux shards together run every registered test once, whatever the seconds file says."""
+from pathlib import Path
+import re
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools/ci'))
+import ctest_retry  # noqa: E402
+import ctest_shard  # noqa: E402
+import reuse_ci  # noqa: E402
+
+
+class Shards(unittest.TestCase):
+    def test_every_test_runs_in_exactly_one_shard(self):
+        programs = {f'test{i}': [f'program{i % 7}'] if i % 5 else [] for i in range(60)}
+        for seconds in ({}, {'test3': 90, 'gone': 400}, {name: i for i, name in enumerate(programs)}):
+            for count in (1, 4, 9):
+                with self.subTest(seconds=len(seconds), count=count):
+                    shards = ctest_shard.split(programs, seconds, count)
+                    self.assertEqual(sorted(name for shard in shards for name in shard['tests']), sorted(programs))
+                    self.assertEqual(shards, ctest_shard.split(dict(reversed(programs.items())), seconds, count))
+                    for shard in shards:
+                        self.assertEqual(shard['programs'], {p for name in shard['tests'] for p in programs[name]})
+
+    def test_commands_name_the_programs_to_build(self):
+        with tempfile.TemporaryDirectory(prefix='pg-shard-') as tmp:
+            build = Path(tmp)
+            tests = [{'name': 'x11', 'command': ['/usr/bin/xvfb-run', '-a', f'{build}/test_x11', f'{build}/missing', '/etc/hosts']},
+                     {'name': 'script', 'command': ['/usr/bin/python3', '/src/check.py']}]
+            self.assertEqual(ctest_shard.test_programs(tests, build, {'test_x11', 'other'}), {'x11': ['test_x11'], 'script': []})
+
+    def test_the_workflow_runs_every_shard_the_nightly_requires(self):
+        linux = (ROOT / '.github/workflows/ci.yml').read_text().split('\n  linux:\n', 1)[1].split('\n  sanitizers:\n', 1)[0]
+        parts = re.search(r'^ +part: \[(.+)\]$', linux, re.M)[1].split(', ')
+        releases = re.findall(r"'([\d.]+)'", re.search(r'^ +distribution: \[(.+)\]$', linux, re.M)[1])
+        self.assertEqual(parts, ['build', *(str(i) for i in range(1, len(parts)))])
+        self.assertIn(f"--shard '${{{{ matrix.part }}}}/{len(parts) - 1}'", linux)
+        self.assertEqual(reuse_ci.LINUX_JOBS, {f'linux ({release}, {part})' for release in releases for part in parts})
+
+    def test_a_selected_test_ctest_does_not_report_fails(self):
+        with tempfile.TemporaryDirectory(prefix='pg-shard-') as tmp:
+            tmp = Path(tmp)
+            (tmp / 'tests.txt').write_text('one\ntwo\n')
+
+            def run(args, junit, selection=None):
+                self.assertEqual(selection, ['one', 'two'])
+                junit.write_text('<testsuite><testcase name="one" status="run"/></testsuite>')
+                return 0, 1, ['ctest']
+
+            with patch.object(ctest_retry, 'registered', return_value={'one': ['unit'], 'two': ['unit']}), \
+                    patch.object(ctest_retry, 'run_ctest', run):
+                self.assertEqual(ctest_retry.main(['--ledger', str(tmp / 'ledger.json'), '--junit', str(tmp / 'first.xml'),
+                                                   '--tests', str(tmp / 'tests.txt')]), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

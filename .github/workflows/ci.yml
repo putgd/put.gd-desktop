@@ -198,11 +198,14 @@ jobs:
           retention-days: 30
 
   linux:
-    name: linux (${{ matrix.distribution }})
+    # `build` compiles every target and, on nightly, saves the compiler cache. Each numbered
+    # shard builds only the programs its own tests run and runs them, all side by side
+    # (tools/ci/ctest_shard.py). tools/ci/reuse_ci.py lists these names.
+    name: linux (${{ matrix.distribution }}, ${{ matrix.part }})
     needs: [changes, images]
     if: needs.changes.outputs.build == 'true'
     runs-on: ubuntu-24.04
-    # Normally 5-10 minutes (#467).
+    # Normally under 4 minutes; more when the AWS SDK or everything is compiled again (#467).
     timeout-minutes: 60
     permissions:
       contents: read
@@ -221,6 +224,7 @@ jobs:
       fail-fast: false
       matrix:
         distribution: ['24.04', '26.04']
+        part: [build, 1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -257,7 +261,7 @@ jobs:
           PUTGD_SDK_JOBS="$(nproc)" bash tools/ci/provision-linux-sdk.sh
           python3 tools/ci/sdk_cache.py seal --key '${{ steps.sdk-key.outputs.key }}'
       - name: Save verified dependency prefix
-        if: steps.sdk-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: matrix.part == 'build' && steps.sdk-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -287,8 +291,8 @@ jobs:
         if: steps.proton-cache.outputs.cache-hit != 'true'
         run: python3 tools/proton/audit_redistribution.py --runtime build/dependencies/proton-runtime --output build/proton-rebuild-audit
       - name: Save the audited Proton helper
-        # One of the two distributions saves it; both would write the same bytes.
-        if: matrix.distribution == '26.04' && steps.proton-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        # One job saves it; all of them would write the same bytes.
+        if: matrix.distribution == '26.04' && matrix.part == 'build' && steps.proton-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -301,7 +305,7 @@ jobs:
           key: ${{ steps.proton-cache.outputs.cache-primary-key }}
       - name: Check the Proton install rules
         # Needs the Proton helper above; a few seconds, once per run.
-        if: matrix.distribution == '26.04'
+        if: matrix.distribution == '26.04' && matrix.part == 'build'
         run: python3 -m unittest tools/proton/test_install.py
       - name: Restore compiler cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -309,17 +313,26 @@ jobs:
           path: build/ccache
           key: ccache-linux-${{ matrix.distribution }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ccache-linux-${{ matrix.distribution }}-
-      - name: Build
-        id: build
+      - name: Configure
         run: |
           echo "CCACHE_BUILD_START=$(date +%s)" >> "$GITHUB_ENV"
           ccache --zero-stats
           cmake --preset dev -DPUTGD_BUNDLE_PROTON=ON -DPUTGD_TEST_TIMEOUT_SCALE=3 \
             -DPUTGD_AWS_SOURCE_DIR="$PWD/build/sdk/share/putgd-ci/aws-sdk-source-licenses" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --build --preset dev --parallel "$(nproc)"
+      - name: Choose this shard's tests
+        if: matrix.part != 'build'
+        run: python3 tools/ci/ctest_shard.py --build build/dev --shard '${{ matrix.part }}/4' --seconds tools/ci/test-seconds.json --output build/dev/shard
+      - name: Build
+        run: |
+          if [ -f build/dev/shard/targets.txt ]; then
+            xargs --arg-file=build/dev/shard/targets.txt cmake --build --preset dev --parallel "$(nproc)" --target
+          else
+            cmake --build --preset dev --parallel "$(nproc)"
+          fi
           ccache --show-stats
       - name: Keep only this build's compiler cache entries
+        if: matrix.part == 'build'
         # Entries this build neither hit nor stored would only grow the saved cache.
         run: |
           ccache --evict-older-than "$(( $(date +%s) - CCACHE_BUILD_START + 60 ))s"
@@ -327,25 +340,19 @@ jobs:
       - name: Save compiler cache
         # Only nightly pushes save; pull requests and other runs restore the newest
         # nightly cache. The prune-caches job deletes the entry this one supersedes.
-        if: github.event_name == 'push' && github.ref == 'refs/heads/nightly'
+        if: matrix.part == 'build' && github.event_name == 'push' && github.ref == 'refs/heads/nightly'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ccache
           key: ccache-linux-${{ matrix.distribution }}-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Restore test durations
-        # With earlier durations, CTest starts the longest tests first.
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/dev/Testing/Temporary/CTestCostData.txt
-          key: ctest-cost-linux-${{ matrix.distribution }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ctest-cost-linux-${{ matrix.distribution }}-
       - name: Test
+        if: matrix.part != 'build'
         # Wait budgets scale with PUTGD_TEST_TIME_SCALE (tests/fixtures/Waits.h).
         # A failed integration test is retried once and reported; unit tests never are.
         # Tests labelled `nightly` run on pushes, not pull requests.
         env:
           PUTGD_TEST_TIME_SCALE: '3'
-          PUTGD_CI_JOB: linux (${{ matrix.distribution }})
+          PUTGD_CI_JOB: linux (${{ matrix.distribution }}, ${{ matrix.part }})
           PUTGD_CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           PUTGD_CTEST_EXCLUDE: ${{ github.event_name == 'pull_request' && '^nightly$' || '' }}
           PUTGD_REQUIRE_ORT: ${{ matrix.distribution == '26.04' && '1' || '' }}
@@ -353,7 +360,7 @@ jobs:
           test_tmp="$(mktemp -d /tmp/pgci.XXXXXX)"
           python3 tools/ci/ctest_preflight.py --build build/dev --tmp "$test_tmp" --user putgd-ci
           chown -R putgd-ci:putgd-ci build/dev "$test_tmp"
-          runuser -u putgd-ci -- sh -ec 'id -u > build/dev/ctest-observed-uid; exec env TMPDIR="$1" python3 tools/ci/ctest_retry.py --ledger build/dev/flake-ledger.json --junit "$2" -- --preset dev --parallel 12 --resource-spec-file "$3" ${4:+--label-exclude "$4"}' _ "$test_tmp" "$PWD/build/dev/ctest-results.xml" "$PWD/tools/ci/ctest-resources.json" "$PUTGD_CTEST_EXCLUDE"
+          runuser -u putgd-ci -- sh -ec 'id -u > build/dev/ctest-observed-uid; exec env TMPDIR="$1" python3 tools/ci/ctest_retry.py --ledger build/dev/flake-ledger.json --junit "$2" --tests build/dev/shard/tests.txt -- --preset dev --parallel 12 --resource-spec-file "$3" ${4:+--label-exclude "$4"}' _ "$test_tmp" "$PWD/build/dev/ctest-results.xml" "$PWD/tools/ci/ctest-resources.json" "$PUTGD_CTEST_EXCLUDE"
       - name: Report flaky tests
         # Every test that passed only on its retry is listed in the job summary
         # and recorded in its `flaky-test` tracker issue.
@@ -361,22 +368,16 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          python3 tools/ci/flake_ledger.py summary build/dev/flake-ledger.json --title 'linux (${{ matrix.distribution }}): flaky and failed tests' --output "$GITHUB_STEP_SUMMARY"
+          python3 tools/ci/flake_ledger.py summary build/dev/flake-ledger.json --title 'linux (${{ matrix.distribution }}, ${{ matrix.part }}): flaky and failed tests' --output "$GITHUB_STEP_SUMMARY"
           python3 tools/ci/flake_ledger.py issues build/dev/flake-ledger.json
-      - name: Save test durations
-        # Failed runs save too: CTest records failures and starts them first next time.
-        if: always() && hashFiles('build/dev/Testing/Temporary/CTestCostData.txt') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/dev/Testing/Temporary/CTestCostData.txt
-          key: ctest-cost-linux-${{ matrix.distribution }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Render and check the UI catalog
         # Staged stable releases (release.yml) render and retain an exact-build
         # catalog for desktop acceptance (tools/lab/surface_driver/gate.py).
         # Nightlies render theirs in nightly.yml's ui-catalog job; pull requests
         # and pushes to nightly skip catalog rendering.
-        if: matrix.distribution == '26.04' && inputs.release_tag != '' && !inputs.reuse_source_ci
+        if: matrix.distribution == '26.04' && matrix.part == 'build' && inputs.release_tag != '' && !inputs.reuse_source_ci
         run: |
+          chown -R putgd-ci:putgd-ci build/dev
           runuser -u putgd-ci -- python3 tools/ci/check_catalog_render.py \
             --catalog "$PWD/build/dev/putgd-ui-catalog" --scheme dark \
             --output "$PWD/build/dev/ui-catalog/dark" --sharded
@@ -384,7 +385,7 @@ jobs:
           python3 tools/ci/harness_tree.py "$RUNNER_TEMP/test-harness" "$RUNNER_TEMP/map-tree" \
             --catalog build/dev/ui-catalog/dark
       - name: Preserve the UI catalog
-        if: matrix.distribution == '26.04' && inputs.release_tag != '' && !inputs.reuse_source_ci
+        if: matrix.distribution == '26.04' && matrix.part == 'build' && inputs.release_tag != '' && !inputs.reuse_source_ci
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-catalog
@@ -395,8 +396,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ctest-linux-${{ matrix.distribution }}
+          name: ctest-linux-${{ matrix.distribution }}-${{ matrix.part }}
           path: |
+            build/dev/shard/shard.json
             build/dev/ctest-results.xml
             build/dev/ctest-results-retry.xml
             build/dev/flake-ledger.json
