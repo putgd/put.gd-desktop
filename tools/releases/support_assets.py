@@ -76,7 +76,7 @@ def validate(delivery, release, repository):
             raise ValueError('Invalid source delivery checksum or size')
     if 'shared' in delivery:
         shared_sources.validate(delivery['shared'])
-        if release.get('channel') == 'stable' or not repository_names.same(delivery['shared']['repository'], repository):
+        if release.get('channel') != 'nightly' or not repository_names.same(delivery['shared']['repository'], repository):
             raise ValueError('Only a nightly may name shared sources, and only from its own repository')
 
 
@@ -188,8 +188,6 @@ def publish(api, delivery, release, directory):
                 or sha256(path) != item['sha256']):
             raise ValueError('Local source asset differs from collected bytes')
     shared = delivery.get('shared')
-    if shared:
-        publish_shared(api, shared, directory.parent / 'shared-sources')
     if not tag_exists(api, tag):
         # Nightly reserved both tags in plan, before the branch could move.
         # Only stable builds still create their source tag during staging.
@@ -198,6 +196,8 @@ def publish(api, delivery, release, directory):
         api.json('git/refs', method='POST', data={'ref': 'refs/tags/' + tag, 'sha': release['gitCommit']})
     if remote_tag_commit(api, tag) != release['gitCommit']:
         raise ValueError('Immutable source tag identifies another commit')
+    if shared:
+        publish_shared(api, shared, directory.parent / 'shared-sources')
     matches = [r for page in api.json('releases?per_page=100', paginate=True) for r in page
                if r['tag_name'] == tag]
     if len(matches) > 1:

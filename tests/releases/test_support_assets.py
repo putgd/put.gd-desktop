@@ -201,6 +201,14 @@ class Sources(unittest.TestCase):
             sources.publish(self.api, self.delivery, self.release, self.directory)
         self.assertFalse(uploads or self.api.mutations)
 
+    def test_a_moved_source_tag_publishes_no_shared_set(self):
+        shared, _ = self.shared()
+        _, uploads = self.shared_release(shared, ())
+        self.api.tag_commit = 'b' * 40
+        with self.assertRaisesRegex(ValueError, 'source tag identifies another commit'):
+            sources.publish(self.api, self.delivery, self.release, self.directory)
+        self.assertFalse(uploads or self.api.mutations)
+
     def test_only_an_unfinished_shared_upload_is_replaced(self):
         shared, _ = self.shared()
         permanent, uploads = self.shared_release(shared, [shared['archive']])
@@ -224,7 +232,8 @@ class Sources(unittest.TestCase):
     def test_only_a_nightly_may_name_shared_sources(self):
         self.shared()
         sources.validate(self.delivery, self.release, 'owner/repo')
-        for change, release in (({}, {**self.release, 'channel': 'stable'}), ({'schemaVersion': 1}, self.release),
+        for change, release in (({}, {**self.release, 'channel': 'stable'}), ({}, {**self.release, 'channel': 'development'}),
+                                ({'schemaVersion': 1}, self.release),
                                 ({'shared': {**self.delivery['shared'], 'repository': 'other/repo'}}, self.release),
                                 ({'shared': {**self.delivery['shared'], 'tag': 'v26.1026.7-nightly'}}, self.release)):
             with self.subTest(change=change), self.assertRaises(ValueError):

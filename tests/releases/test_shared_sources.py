@@ -88,6 +88,12 @@ class SharedSources(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Shared source archive differs'):
             complete.verify(output, receipt, second, whole=True)
 
+    def test_the_archive_is_the_same_whether_the_set_was_new_or_already_published(self):
+        output = self.root / 'repeat'
+        self.assertEqual(complete.find_shared(self.first, output, LOCK, self.api()), 'published')
+        repeat = build_source(output, self.first, self.root / 'cache', shared_repository=REPOSITORY)
+        self.assertEqual(repeat, self.receipt)
+
     def test_a_changed_component_needs_a_new_set(self):
         changed = image('26.1229.2-nightly', 'b')
         next(item for item in changed['notices']['inventory']['components']
@@ -113,12 +119,26 @@ class SharedSources(unittest.TestCase):
             def fail(path):
                 raise subprocess.CalledProcessError(1, 'gh', stderr='gh: Not Found (HTTP 404)')
             api.json = fail
+
+        def republished(**changes):
+            def change(api):
+                manifest = {**json.loads(api.files[1].read_text()), **changes}
+                data = shared_sources.encode(manifest)
+                names = shared_sources.names(data, manifest['contents'])
+                api.files[1] = self.root / names[0]
+                api.files[1].write_bytes(data)
+                for asset, name in zip(api.metadata['assets'], names):
+                    asset['name'] = name
+            return change
         self.assertEqual(state(lambda api: None), 'published')
         for name, change, expected in (
                 ('no release yet', absent, 'none'),
                 ('draft', lambda api: api.metadata.update(draft=True), 'none'),
                 ('empty release', lambda api: api.metadata.update(assets=[]), 'new'),
                 ('archive gone', lambda api: api.metadata['assets'].pop(), 'none'),
+                ('another manifest for the same sources', republished(note='x'), 'published'),
+                ('manifest in another format', republished(format='other'), 'none'),
+                ('manifest without a file list', republished(files=None), 'none'),
                 ('archive replaced', lambda api: api.metadata['assets'][1].update(digest='sha256:' + '0' * 64), 'none'),
                 ('manifest upload unfinished', lambda api: api.metadata['assets'][0].update(state='starter'), 'new')):
             with self.subTest(name):

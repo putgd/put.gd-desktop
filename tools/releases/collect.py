@@ -146,7 +146,7 @@ def collect(root, inputs, output, tag, repository=appimage_update.REPOSITORY, *,
     shared_directory = inputs / 'appimage-sources'
     if not shared_directory.is_dir():
         shared_directory = directory
-    if shared is not None and (not installers_only or release['channel'] == 'stable'
+    if shared is not None and (not installers_only or release['channel'] != 'nightly'
                                or not repository_names.same(shared.get('repository'), repository)):
         raise ValueError('This release must carry its complete AppImage sources itself')
     media_source = appimage_complete_sources.verify(directory, media_receipt, receipt, shared_directory)

@@ -47,7 +47,8 @@ def reference(repository, manifest_bytes, manifest):
     return {'repository': repository, 'tag': TAG, 'url': f'https://github.com/{repository}/releases/tag/{TAG}',
             'manifest': name, 'archive': archive,
             'assets': {name: {'sha256': hashlib.sha256(manifest_bytes).hexdigest(), 'bytes': len(manifest_bytes)},
-                       archive: dict(manifest['archive'])}}
+                       # Spelled out, so a set just made and the same set read back give the same bytes.
+                       archive: {field: manifest['archive'][field] for field in ('sha256', 'bytes')}}}
 
 
 def validate(shared):
@@ -114,9 +115,12 @@ def lookup(api, contents):
         data = api.asset_bytes(assets[name]['id'])
         manifest = json.loads(data)
         shared = reference(api.repository, data, manifest)
+        validate(shared)
         archive = assets.get(shared['archive'], {})
         expected = shared['assets'][shared['archive']]
-        if (shared['manifest'] != name or manifest['contents'] != contents or archive.get('state') != 'uploaded'
+        if (shared['manifest'] != name or manifest['contents'] != contents
+                or manifest.get('format') != FORMAT or not isinstance(manifest.get('files'), list)
+                or archive.get('state') != 'uploaded'
                 or archive.get('size') != expected['bytes'] or archive.get('digest') != 'sha256:' + expected['sha256']):
             raise ValueError('Published shared source set is damaged: ' + name)
         return data, manifest
