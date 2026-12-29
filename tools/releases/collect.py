@@ -55,7 +55,7 @@ def verified_sboms(directory, release, packages):
     return selected, receipts
 
 
-def verified_source(directory, release, *, require_build=True):
+def verified_source(directory, build_directory, release, *, require_build=True):
     receipt = json.loads((directory / 'source-archive.json').read_text())
     if receipt.get('format') != 'source.tar.gz' or not identity_matches(receipt['identity'], release):
         raise ValueError('Source archive identity differs from release')
@@ -63,7 +63,7 @@ def verified_source(directory, release, *, require_build=True):
     archive = asset_path(directory, artifact['file'], '-source.tar.gz')
     if sha256(archive) != artifact['sha256'] or archive.stat().st_size != artifact['bytes']:
         raise ValueError('Source archive bytes differ from compiled receipt')
-    build_path = directory / 'source-build-results.json'
+    build_path = build_directory / 'source-build-results.json'
     if not require_build and not build_path.exists():
         return archive, receipt, None
     build = json.loads(build_path.read_text())
@@ -144,7 +144,8 @@ def collect(root, inputs, output, tag, repository=appimage_update.REPOSITORY, *,
     media_source = appimage_complete_sources.verify(directory, media_receipt, receipt)
     selected.append((media_source, appimage_complete_sources.archive_name(release['version'])))
     receipts['appimageCompleteSource'] = media_receipt
-    source, source_receipt, source_build = verified_source(inputs / 'release-native-ubuntu24.04', release,
+    source, source_receipt, source_build = verified_source(inputs / 'release-native-ubuntu24.04',
+                                                         inputs / 'release-source-build', release,
                                                          require_build=not installers_only or release['channel'] == 'stable')
     selected.append((source, 'putgd-' + release['version'] + '-source.tar.gz'))
     receipts['source'] = source_receipt
