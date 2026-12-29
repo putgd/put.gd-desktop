@@ -46,6 +46,18 @@ constexpr double kCut = 6.0;
 // A row of a header is the same when its cells are no further apart than this
 // (TrackerOptions::cellTolerance): a shade more or less is no movement.
 constexpr int kSameCell = 480;
+// The highlight under a resting pointer goes from line to line while the page
+// moves (#4090): the same letters on another background. The backgrounds differ
+// by kLitLeast to kLitMost, and a letter's cell from the one beside it by at least
+// kLitLetter times as much. It is a band of at least kLitRows such rows, all with
+// the same two backgrounds: a shadow at an edge fades from row to row. There are
+// two at most: where it was and where it is.
+constexpr int kLitLeast = 192;  // 3 grey levels
+constexpr int kLitMost = 1536;  // 24 grey levels
+constexpr int kLitLetter = 3;
+constexpr int kLitRows = 6;
+constexpr int kLitGap = 12;  // rows without a letter inside a line
+constexpr int kLitBands = 2;
 // A cell stands still when this many of the five around it in its column do.
 constexpr int kStillRows = 3;
 
@@ -228,13 +240,88 @@ std::vector<int> votes(const Rows& r, const uint16_t* onScreen, LineSplit* split
 struct Fit {
   int d = 0;
   int lo = 0, hi = 0;            // the frame's rows that both offsets have in the other one
-  std::vector<uint8_t> row;      // per row: bit 0 fits d, bit 1 fits d + 1; 4 shows nothing
+  std::vector<uint8_t> row;      // per row: bit 0 fits d, bit 1 fits d + 1; 4 shows nothing, 8 is highlighted and not counted
   std::vector<uint8_t> stays;    // per cell column
-  int shown = 0, first = 0, second = 0, only[2] = {0, 0};
-  int explained() const { return first + only[1]; }
-  double one() const { return shown ? double(std::max(first, second)) / shown : 0; }
-  double both() const { return shown ? double(explained()) / shown : 0; }
+  int shown = 0, explained = 0;  // rows, and those that fit either offset
+  int lit = 0;                   // the highlighted ones, in neither of the two
+  int first = 0, second = 0, only[2] = {0, 0};  // all that fit d, d + 1, and just one of them
+  double one() const { return all() ? double(std::max(first, second)) / all() : 0; }
+  double both() const { return shown ? double(explained) / shown : 0; }
+  int all() const { return shown + lit; }
+  // How much speaks for this step next to another: the highlighted rows too.
+  double withLit() const { return all() ? double(explained + lit) / all() : 0; }
 };
+
+// The value most of the cells [lo, hi) of a row have, or -1 where fewer than half do.
+int plain(const uint16_t* row, const Rows& r) {
+  int value = -1, lead = 0, n = 0;
+  for (int c = r.lo; c < r.hi; ++c) {
+    if (!lead) value = row[c];
+    lead += row[c] == value ? 1 : -1;
+  }
+  for (int c = r.lo; c < r.hi; ++c) n += row[c] == value;
+  return 2 * n > r.hi - r.lo ? value : -1;
+}
+
+struct Backgrounds {
+  int before = -1, now = -1;
+  bool operator==(const Backgrounds&) const = default;
+};
+
+// The two backgrounds, if row y shows the letters of row `to` of the frame before
+// on another one. A cell a letter covers in part changes by less than a plain one.
+std::optional<Backgrounds> lit(const Rows& r, const Fit& f, int y, int to) {
+  const uint16_t *a = r.cur.row(y), *b = r.ref.row(to), *ta = r.cur.textureRow(y), *tb = r.ref.textureRow(to);
+  const int now = plain(a, r), before = plain(b, r), change = now - before;
+  if (now < 0 || before < 0 || std::abs(change) < kLitLeast || std::abs(change) > kLitMost) return {};
+  const uint8_t *skip = r.skipRow(y), *there = r.skipRow(to);
+  int n = 0, same = 0, letters = 0;
+  for (int c = r.lo; c < r.hi; ++c) {
+    if (!(ta[c] | tb[c]) || f.stays[size_t(c)] || skip[c] || there[c]) continue;
+    const int by = int(a[c]) - int(b[c]);
+    const bool fits = by >= std::min(0, change) && by <= std::max(0, change);
+    ++n;
+    same += fits;
+    letters += fits && std::abs(int(b[c]) - before) >= kLitLetter * std::abs(change);
+  }
+  if (!letters || same < kRowFits * n) return {};
+  return Backgrounds{before, now};
+}
+
+// Takes the highlighted rows out of the count of those that have to fit. Whether
+// the lines moved by one offset or by two, they still say.
+void leaveOutHighlight(const Rows& r, Fit& f) {
+  struct Band {
+    int first, last, rows;
+    Backgrounds colours;
+  };
+  std::vector<Band> bands;
+  std::vector<uint8_t> fits(f.row.size(), 0);
+  for (int y = f.lo; y < f.hi; ++y) {
+    if (f.row[size_t(y)]) continue;
+    const auto first = lit(r, f, y, y + f.d), second = lit(r, f, y, y + f.d + 1);
+    if (!first && !second) continue;
+    const Backgrounds colours = first ? *first : *second;
+    fits[size_t(y)] = uint8_t(int(first.has_value()) | int(second.has_value()) << 1 | 8);
+    if (bands.empty() || y - bands.back().last > kLitGap || !(bands.back().colours == colours))
+      bands.push_back({y, y, 0, colours});
+    bands.back().last = y;
+    ++bands.back().rows;
+  }
+  std::erase_if(bands, [](const Band& b) { return b.rows < kLitRows; });
+  if (int(bands.size()) > kLitBands) return;
+  for (const Band& b : bands)
+    for (int y = b.first; y <= b.last; ++y)
+      if (fits[size_t(y)]) {
+        f.row[size_t(y)] = fits[size_t(y)];
+        --f.shown;
+        ++f.lit;
+        const int k = fits[size_t(y)] & 3;
+        f.first += k & 1;
+        f.second += k >> 1;
+        if (k == 1 || k == 2) ++f.only[k - 1];
+      }
+}
 
 Fit fit(const Rows& r, const uint16_t* onScreen, int d) {
   const int H = r.cur.rows, C = r.cur.cells;
@@ -277,10 +364,12 @@ Fit fit(const Rows& r, const uint16_t* onScreen, int d) {
     if (!shown) continue;
     f.row[size_t(y)] = uint8_t(fits);
     ++f.shown;
+    f.explained += fits != 0;
     f.first += fits & 1;
     f.second += fits >> 1;
     if (fits == 1 || fits == 2) ++f.only[fits - 1];
   }
+  leaveOutHighlight(r, f);
   return f;
 }
 
@@ -294,7 +383,7 @@ int period(const Fit& f) {
     a.assign(size_t(p), 0);
     b.assign(size_t(p), 0);
     for (int y = f.lo; y < f.hi; ++y) {
-      const uint8_t v = f.row[size_t(y)];
+      const uint8_t v = f.row[size_t(y)] & 3;
       if (v == 1) ++a[size_t(y % p)];
       if (v == 2) ++b[size_t(y % p)];
     }
@@ -349,19 +438,19 @@ std::optional<LineShift> unevenLines(const LineFrames& frames, int lo, int hi, c
   size_t most = 0;
   for (int d : looks) {
     fits.push_back(fit(rows, onScreen, d));
-    if (fits.back().explained() > fits[most].explained()) most = fits.size() - 1;
+    if (fits.back().explained + fits.back().lit > fits[most].explained + fits[most].lit) most = fits.size() - 1;
   }
   const Fit& pick = fits[most];
   const bool exact = pick.both() >= kExact;
   const bool nonZero = pick.d != 0 && pick.d != -1;
   const bool rival = std::any_of(fits.begin(), fits.end(), [&](const Fit& f) {
-    if (&f == &pick || f.shown < kRowsNeeded || 2 * f.shown < pick.shown) return false;
-    if (f.both() <= pick.both() - kClear) return false;
-    return !(exact && f.both() <= pick.both() - kEach && f.shown - f.explained() >= kEachRows);
+    if (&f == &pick || f.all() < kRowsNeeded || 2 * f.all() < pick.all()) return false;
+    if (f.withLit() <= pick.both() - kClear) return false;
+    return !(exact && f.withLit() <= pick.both() - kEach && f.shown - f.explained >= kEachRows);
   });
   if (!nonZero || (std::abs(pick.d) < kLineRows && !exact) || pick.shown < kRowsNeeded || pick.both() < kBoth ||
       pick.one() >= kOneOffset || rival ||
-      std::min(pick.only[0], pick.only[1]) < std::max<double>(kEachRows, kEach * pick.shown))
+      std::min(pick.only[0], pick.only[1]) < std::max<double>(kEachRows, kEach * pick.all()))
     return {};
   // Every row of the frame gets one of the two offsets: where the rows are
   // known by what fits, elsewhere by the rounding coming round again.
@@ -370,12 +459,12 @@ std::optional<LineShift> unevenLines(const LineFrames& frames, int lo, int hi, c
   std::vector<int> a(size_t(std::max(p, 1)), 0), b = a;
   if (p)
     for (int y = pick.lo; y < pick.hi; ++y) {
-      a[size_t(y % p)] += pick.row[size_t(y)] == 1;
-      b[size_t(y % p)] += pick.row[size_t(y)] == 2;
+      a[size_t(y % p)] += (pick.row[size_t(y)] & 3) == 1;
+      b[size_t(y % p)] += (pick.row[size_t(y)] & 3) == 2;
     }
   for (int y = 0; y < H; ++y) {
     if (y >= pick.lo && y < pick.hi) {
-      const uint8_t fits = pick.row[size_t(y)];
+      const uint8_t fits = pick.row[size_t(y)] & 3;
       if (fits != 1 && fits != 2) continue;
       cost[size_t(2 * y) + (fits == 1)] = 1;
     } else if (p && a[size_t(y % p)] != b[size_t(y % p)]) {

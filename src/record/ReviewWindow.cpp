@@ -5303,6 +5303,17 @@ void ReviewWindow::closeEvent(QCloseEvent* e) {
     if (!closing_ && !exporting_) { e->ignore(); askDiscard(); return; }
     e->accept();
 }
+Error ReviewWindow::requestDiscard(const QString& activationToken) {
+    if (exporting_ || closing_ || !isVisible())
+        return {"recording_state", putgd::strings::record::review_window::the_review_controls_are_disabled(), {}};
+    if (chooser_->isOpen())
+        return {"recording_state", putgd::strings::record::review_window::the_save_copy_dialog_is(), {}};
+    if (isMinimized()) showNormal();
+    putgd::restoreIfMinimized(this);
+    if (!discard_) askDiscard();
+    if (discard_) putgd::activateWindow(discard_, activationToken);
+    return {};
+}
 void ReviewWindow::askDiscard() {
     if (exporting_ || closing_) return;
     if (discard_) { discard_->raise(); discard_->activateWindow(); return; }

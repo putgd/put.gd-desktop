@@ -61,5 +61,6 @@ QString windowToken(){
 QString windowToken(){return {};}
 #endif
 }
-void openLink(const QUrl& link,host::Opened done){host::openLink(link,std::move(done),windowToken());}
+QString clickActivationToken(){return windowToken();}
+void openLink(const QUrl& link,host::Opened done){host::openLink(link,std::move(done),clickActivationToken());}
 }

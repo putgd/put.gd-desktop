@@ -9942,6 +9942,131 @@ void checkUnevenText(const char* name, const UnevenText& text, const std::vector
     std::fprintf(stderr, "  %lld pixels differ, %lld rows instead of %lld\n", wrong, totals.bottom, rows);
 }
 
+// A file list at 167% (#4090): its rows are 86.67 pixels high, so a turn of the
+// wheel moves some by 103 and others by 104, and the row under the pointer is lit.
+struct LitList {
+  static constexpr int w = 1000, h = 890, top = 5, tall = 72, text = 28;
+  static constexpr double pitch = 260.0 / 3;
+  int rows = 60;
+  int repeat = 60;    // the names come round again after so many
+  int by = 8;         // grey levels between the lit row and the page
+  int fade = 0;       // more of them with every row of pixels
+  bool other = false;  // a lit row shows other letters
+  int changed = -1;    // this row shows other letters now
+  bool name = true;    // ... in its name too, not only at its end
+  // The list scrolled by `pos`, with these rows lit.
+  Buf at(double pos, const std::vector<int>& lit, int height = h) const {
+    Buf f{w, height, std::vector<uint8_t>(size_t(w) * size_t(height) * 4, 255)};
+    for (int i = 0; i < rows; ++i) {
+      const int y0 = int(std::lround(i * pitch - pos));
+      const bool on = std::find(lit.begin(), lit.end(), i) != lit.end();
+      const uint32_t seed = uint32_t(i % repeat + 1 + (on && other ? 500 : 0)) * 2654435761u;
+      for (int k = 0; k < tall; ++k) {
+        const int y = y0 + top + k;
+        if (y < 0 || y >= height) continue;
+        uint8_t* row = &f.px[size_t(y) * size_t(w) * 4];
+        if (on) std::memset(row, 255 - by - fade * k / 8, size_t(w) * 4);
+        const int ly = k - (tall - text) / 2;
+        if (ly < 0 || ly >= text) continue;
+        const uint32_t part = seed ^ uint32_t(ly / 7) * 1315423911u;  // no two rows of a name are the same
+        const uint32_t now = i == changed ? part ^ 0x0f1e2d3cu : part;
+        drawSparseText(row, w, ly % 7, 0, 70, 260 + int(seed >> 24), name ? now : part, 40, 30, 20);
+        drawSparseText(row, w, ly % 7, 0, 760, 900, now ^ 0x55555555u, 90, 90, 90);
+      }
+    }
+    return f;
+  }
+  int under(double pos) const { return int((pos + 420) / pitch); }  // the row the pointer is on
+};
+
+// A row that really changes its text when the highlight reaches it is not taken for an
+// unchanged one: the image shows it as it was or as it is, and no mixture without a warning.
+void testChangingRow(const char* name, bool whole) {
+  LitList list;
+  list.name = whole;
+  const double step = 310.0 / 3;
+  const int row = list.under(4 * step);
+  MemoryCanvas canvas(LitList::w);
+  ScrollTracker tracker(canvas);
+  long long time = 0, last = 0;
+  for (int i = 0; i <= 12; ++i) {
+    if (i) tracker.addFrame(list.at(i * step, {list.under((i - 1) * step)}).view(), {}, time += 50);
+    if (i == 4) list.changed = row;
+    const Buf now = list.at(i * step, {list.under(i * step)});
+    for (int n = 0; n < 2; ++n) last = tracker.addFrame(now.view(), {}, time += 50).position;
+  }
+  const TrackTotals totals = tracker.finish();
+  const bool warned = tracker.state() == TrackState::Lost || totals.mismatched;
+  check((std::string(name) + ": the place doesn't drift without a warning").c_str(), warned || std::llabs(last - std::lround(12 * step)) <= 1);
+  const std::vector<uint8_t> got = canvas.image(0, totals.bottom);
+  const auto off = [&](int changed) {
+    LitList shown = list;
+    shown.changed = changed;
+    const Buf page = shown.at(0, {}, int(totals.bottom) + 2);
+    const auto near = [&](const std::vector<uint8_t>& px, int x, int y) {
+      for (int k = y - 1; k <= y + 1; ++k)
+        if (px[(size_t(k) * size_t(LitList::w) + size_t(x)) * 4] < 200) return true;
+      return false;
+    };
+    int strokes = 0, wrong = 0;
+    for (int y = int(std::lround(row * LitList::pitch)) + 8, end = y + 72; y < end; ++y)
+      for (size_t x = 0; x < size_t(LitList::w); ++x) {
+        const size_t at = (size_t(y) * size_t(LitList::w) + x) * 4;
+        const bool want = page.px[at] < 200, has = got[at] < 200;
+        strokes += want;
+        wrong += (want && !near(got, int(x), y)) || (has && !near(page.px, int(x), y));
+      }
+    return double(wrong) / strokes;
+  };
+  const double before = off(-1), after = off(row);
+  check((std::string(name) + ": the row is whole, as it was or as it is").c_str(), warned || std::min(before, after) < 0.10);
+}
+
+// The lit row moves with the page, then the one now under the pointer is lit.
+void testLitList(const char* name, double step, int steps) {
+  const LitList list;
+  MemoryCanvas canvas(LitList::w);
+  ScrollTracker tracker(canvas);
+  long long time = 0, last = 0;
+  for (int i = 0; i <= steps; ++i) {
+    const double pos = i * step;
+    if (i) tracker.addFrame(list.at(pos, {list.under(pos - step)}).view(), {}, time += 50);
+    const Buf now = list.at(pos, {list.under(pos)});
+    // Seen once after some steps, which leaves the frame before as the last one placed.
+    for (int n = i % 3; n >= 0; --n) last = tracker.addFrame(now.view(), {}, time += 50).position;
+  }
+  const TrackTotals totals = tracker.finish();
+  const long long want = std::lround(steps * step);
+  check((std::string(name) + ": the page is not lost").c_str(), tracker.state() != TrackState::Lost && !totals.mismatched);
+  check((std::string(name) + ": the place doesn't drift").c_str(), std::llabs(last - want) <= 1 && std::llabs(totals.bottom - want - LitList::h) <= 1);
+  // Every name once. Its strokes are on their rows or on one beside them, as the rows are rounded, but for
+  // a few: a row of pixels may be repeated within a name. Another name has most of them elsewhere.
+  const int height = int(totals.bottom);
+  const std::vector<uint8_t> got = canvas.image(0, height);
+  const Buf page = list.at(0, {}, height + 2);
+  const auto near = [&](const std::vector<uint8_t>& px, int x, int y) {
+    for (int k = std::max(0, y - 1); k <= y + 1; ++k)
+      if (px[(size_t(k) * size_t(LitList::w) + size_t(x)) * 4] < 200) return true;
+    return false;
+  };
+  int wrong = 0;
+  double most = 0;
+  for (int i = 0; std::lround((i + 1) * LitList::pitch) + 1 < height; ++i) {
+    int strokes = 0, off = 0;
+    for (int y = int(std::lround(i * LitList::pitch)) + 8, end = y + 72; y < end; ++y)
+      for (size_t x = 0; x < size_t(LitList::w); ++x) {
+        const size_t at = (size_t(y) * size_t(LitList::w) + x) * 4;
+        const bool want = page.px[at] < 200, has = got[at] < 200;
+        strokes += want;
+        off += (want && !near(got, int(x), y)) || (has && !near(page.px, int(x), y));
+      }
+    wrong += 4 * off > strokes;
+    most = std::max(most, double(off) / strokes);
+  }
+  check((std::string(name) + ": every name is there once").c_str(), wrong == 0);
+  if (wrong) std::fprintf(stderr, "  %s: %d names are wrong, %.2f of the strokes in one\n", name, wrong, most);
+}
+
 // The first screen's top shows again at the second screen's bottom, or the other
 // way round: an advertisement, a heading (#2804). Prefer the long match in
 // either direction. If only a fractional move fits, wait for another frame.
@@ -10268,6 +10393,41 @@ void testUnevenLines() {
     check(name, !shift.has_value());
     if (shift) std::fprintf(stderr, "  %s: unexpectedly straightened offset=%d\n", name, shift->offset);
   };
+  testChangingRow("a list's row that changes under the highlight", true);
+  testChangingRow("a list's row whose end changes under the highlight", false);
+  testLitList("a file list at 167%, a notch at a time", 310.0 / 3, 30);
+  testLitList("a file list at 167%, two notches at a time", 620.0 / 3, 15);
+  {
+    // Only the same letters on one other background, in two rows at most, are left out.
+    const double was = 0, now = 310.0 / 3;
+    LitList list;
+    const auto refused = [&](const char* name, const std::vector<int>& before, const std::vector<int>& after) {
+      checkUnevenRefused(name, list.at(was, before), list.at(now, after));
+    };
+    refused("unevenLines refuses a list with three lit rows", {3, 4, 5}, {});
+    list.other = true;
+    refused("unevenLines refuses a lit row with other letters", {4}, {5});
+    list.other = false;
+    list.by = 40;
+    refused("unevenLines refuses rows that turn much darker", {4}, {5});
+    list.by = 1;
+    list.fade = 1;
+    refused("unevenLines refuses rows under a shadow", {4}, {5});
+  }
+  {
+    // Three rows over and over: 241 up and 19 down fit alike, and which one it was can't be told.
+    LitList list;
+    list.repeat = 3;
+    const double was = 114.6, now = was + 722.0 / 3;
+    for (const int height : {460, 540, 640}) {
+      const int first = height == 460 ? 3 : 4;
+      checkUnevenRefused("unevenLines refuses a lit list that repeats", list.at(was, {first}, height), list.at(now, {first + 3}, height));
+    }
+    // The way that is further leaves few rows besides the lit ones, and still counts.
+    checkUnevenRefused("unevenLines refuses a lit list that repeats, half a window on", list.at(0, {2}, 760), list.at(2860.0 / 9, {5}, 760));
+    checkUnevenRefused("unevenLines refuses a lit list that repeats, half a window on from a cut row", list.at(122.0 / 3, {2}, 722),
+                       list.at(1162.0 / 3, {5}, 722));
+  }
   {
     IconGrid same = icons;
     same.identical = true;
