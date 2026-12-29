@@ -17,6 +17,11 @@ on:
         description: Test only. Run contracts and every test under ASan/UBSan, as the nightly workflow does daily; nothing else
         type: boolean
         default: false
+      package_only:
+        description: Build packages and a matching desktop catalog for this branch
+        type: choice
+        default: 'off'
+        options: ['off', all, archlinux, appimage, ubuntu24.04, ubuntu26.04, debian13, fedora44, fedora45]
   workflow_call:
     inputs:
       release_tag:
@@ -40,10 +45,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ inputs.release_tag || github.event.pull_request.number || github.ref }}
+  group: ${{ inputs.package_only && inputs.package_only != 'off' && format('ci-packages-{0}', github.run_id) || format('ci-{0}', inputs.release_tag || github.event.pull_request.number || github.ref) }}
   cancel-in-progress: ${{ !inputs.release_tag }}
 jobs:
   changes:
+    if: ${{ !inputs.package_only || inputs.package_only == 'off' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -75,6 +81,7 @@ jobs:
           retention-days: 90
 
   images:
+    if: ${{ !inputs.package_only || inputs.package_only == 'off' }}
     # The prebuilt images the container jobs below and in package.yml run in: no job downloads
     # distro packages (.github/workflows/ci-images.yml).
     permissions:
@@ -86,8 +93,11 @@ jobs:
       ci: true
 
   contracts:
+    if: ${{ !inputs.package_only || inputs.package_only == 'off' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
+    # Every step runs after an earlier failure, but never after a cancellation: with always(),
+    # GitHub waited five minutes for this job, and the push that cancelled it waited too.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -101,24 +111,24 @@ jobs:
           PUTGD_PKG_LABEL: contracts
         run: sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_LABEL bash tools/ci/install-packages.sh --no-install-recommends qemu-utils dwz nodejs psmisc ffmpeg fontconfig fonts-noto-core python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr
       - name: Release, packaging and CI tool contracts
-        if: always()
+        if: ${{ !cancelled() }}
         run: python3 tools/ci/contracts.py release
       - name: Proton helper source contracts
-        if: always()
+        if: ${{ !cancelled() }}
         run: python3 tools/ci/contracts.py proton
       - name: Check out the map's pinned test harness
         id: harness
-        if: always()
+        if: ${{ !cancelled() }}
         run: python3 tools/maintenance/harness.py "$RUNNER_TEMP/test-harness"
       - name: Lab identity, storage safety and maintenance contracts
-        if: always() && steps.harness.outcome == 'success'
+        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
         run: python3 tools/ci/contracts.py lab --harness "$RUNNER_TEMP/test-harness"
       - name: Surface driver, map, fixture, redact and recipe contracts
-        if: always() && steps.harness.outcome == 'success'
+        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
         timeout-minutes: 6
         run: python3 tools/ci/contracts.py surface --harness "$RUNNER_TEMP/test-harness"
       - name: Compare the pin with the desktop driver and check desktop Git provenance
-        if: always() && steps.harness.outcome == 'success'
+        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
         timeout-minutes: 6
         env:
           PUTGD_MAP_HARNESS: ${{ runner.temp }}/test-harness
@@ -128,7 +138,7 @@ jobs:
             tests/desktop/test_map_suite_round.py::Machines::test_the_nightlys_whole_code_reads_results_from_its_archive \
             --junitxml=build/contracts/desktop-provenance.xml
       - name: Run the recipe contracts from the pinned checkout
-        if: always() && steps.harness.outcome == 'success'
+        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
         shell: bash
         timeout-minutes: 6
         run: |
@@ -149,7 +159,7 @@ jobs:
         # browsers; their request log allows only the harness, the page and, for the two-file
         # form, its same-origin ./NAME.bin. Two browsers at 240 s each leave the harness time to
         # report a hang inside the step limit.
-        if: always()
+        if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: |
           python3 tools/encrypt/pin_viewer.py --check
@@ -157,10 +167,10 @@ jobs:
           google-chrome --version
           python3 tests/encrypt/browser_vectors.py --timeout 240
       - name: Replay saved live-S3 numeric evidence
-        if: always()
+        if: ${{ !cancelled() }}
         run: python3 tools/ci/contracts.py evidence
       - name: Lint workflows
-        if: always()
+        if: ${{ !cancelled() }}
         run: |
           archive="$RUNNER_TEMP/actionlint.tar.gz"
           python3 tools/releases/http_retry.py https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz "$archive"
@@ -170,7 +180,7 @@ jobs:
       - name: Scan every branch and tag for leaked secrets
         # Scoped exceptions live in .gitleaks.toml. Only sanitized SARIF enters
         # the artifact directory, even when a finding fails the scan.
-        if: always()
+        if: ${{ !cancelled() }}
         run: |
           archive="$RUNNER_TEMP/gitleaks.tar.gz"
           python3 tools/releases/http_retry.py https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz "$archive"
@@ -189,7 +199,7 @@ jobs:
           if [ "$status" -ne 0 ]; then exit "$status"; fi
           exit "$sanitized"
       - name: Preserve contract reports
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: contracts
@@ -382,8 +392,7 @@ jobs:
           retention-days: 30
 
   sanitizers:
-    # Not in the required `CI` summary until it has proven stable (#90). Its steps
-    # are .github/actions/sanitizers, which nightly.yml also runs on every test.
+    # Its steps are .github/actions/sanitizers, which nightly.yml also runs on every test.
     name: sanitizers (clang ASan/UBSan)
     needs: [changes, images]
     if: needs.changes.outputs.sanitizers == 'true'
@@ -418,13 +427,11 @@ jobs:
           head-sha: ${{ github.event.pull_request.head.sha || github.sha }}
           token: ${{ github.token }}
 
-  caches:
-    # Deletes the caches this push superseded and those of closed pull requests and
-    # deleted branches (docs/release/ci.md, "Cache budget"). Not part of the `CI` summary.
-    # After the package jobs too, so their superseded compiler caches go in the same run.
-    name: prune caches
-    needs: [linux, sanitizers, packages]
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/nightly' }}
+  stale-caches:
+    # A push that a newer one cancelled leaves its superseded caches behind. The newer push
+    # deletes them first, so they never push a cache in use over GitHub's size limit.
+    name: prune caches left by earlier pushes
+    if: github.event_name == 'push' && github.ref == 'refs/heads/nightly'
     runs-on: ubuntu-24.04
     permissions:
       actions: write  # delete caches
@@ -440,9 +447,89 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/ci/cache_prune.py --repo "$GITHUB_REPOSITORY"
 
+  caches:
+    # Deletes the caches this push superseded and those of closed pull requests and
+    # deleted branches (docs/release/ci.md, "Cache budget"). Not part of the `CI` summary.
+    # After the package jobs too, so their superseded compiler caches go in the same run.
+    name: prune caches
+    needs: [linux, sanitizers, nightly-packages]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/nightly' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write  # delete caches
+      checks: read  # the jobs' annotations, for the cache report
+      contents: read
+      pull-requests: read  # list open pull requests
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+      - name: Delete superseded caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ci/cache_prune.py --repo "$GITHUB_REPOSITORY"
+      - name: Report caches that did not save or restore
+        # The `CI` job finished before the packages did, so it can't report theirs.
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ci/cache_report.py --repo "$GITHUB_REPOSITORY" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+
+  branch-images:
+    if: inputs.package_only && inputs.package_only != 'off'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      images: ${{ steps.plan.outputs.images }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Find the existing build images for the requested packages
+        id: plan
+        env:
+          PACKAGE_TARGET: ${{ inputs.package_only }}
+          PLANNED_NIGHTLY: ${{ inputs.planned_nightly }}
+          FULL_SANITIZERS: ${{ inputs.full_sanitizers }}
+          TOKEN: ${{ github.token }}
+        run: |
+          if [[ $PLANNED_NIGHTLY == true || $FULL_SANITIZERS == true ]]; then
+            echo 'Package-only mode cannot be combined with the nightly or sanitizer inputs.'
+            exit 1
+          fi
+          printf '%s' "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          python3 tools/ci/branch_package_images.py "$PACKAGE_TARGET"
+
+  branch-packages:
+    needs: branch-images
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/package.yml
+    with:
+      images: ${{ needs.branch-images.outputs.images }}
+      package_target: ${{ inputs.package_only }}
+
+  branch-catalog:
+    needs: branch-images
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/ui-catalog.yml
+    with:
+      image: ${{ fromJSON(needs.branch-images.outputs.images)['linux-26.04'] }}
+      ref: ${{ github.sha }}
+
   packages:
+    # Everything but a push to nightly: a pull request, a release or a manual run needs its packages.
     needs: [changes, images]
-    if: needs.changes.outputs.packages == 'true'
+    if: needs.changes.outputs.packages == 'true' && !(github.event_name == 'push' && github.ref == 'refs/heads/nightly')
     permissions:
       contents: read
       packages: read  # the CI images
@@ -451,9 +538,26 @@ jobs:
       release_tag: ${{ inputs.release_tag || '' }}
       images: ${{ needs.images.outputs.images }}
       defer_sources: ${{ needs.changes.outputs.defer_sources == 'true' }}
-      # Nightly pushes build under the nightly name, so the nightly cut can publish
-      # these packages instead of rebuilding the same commit (nightly.yml).
-      planned_nightly: ${{ !inputs.release_tag && ((github.event_name == 'push' && github.ref == 'refs/heads/nightly') || (github.event_name == 'workflow_dispatch' && inputs.planned_nightly == true)) }}
+      planned_nightly: ${{ !inputs.release_tag && github.event_name == 'workflow_dispatch' && inputs.planned_nightly == true }}
+    secrets:
+      PUTGD_GDRIVE_OAUTH_CLIENT_ID: ${{ secrets.PUTGD_GDRIVE_OAUTH_CLIENT_ID }}
+      PUTGD_GDRIVE_OAUTH_CLIENT_SECRET: ${{ secrets.PUTGD_GDRIVE_OAUTH_CLIENT_SECRET }}
+      PUTGD_DROPBOX_APP_KEY: ${{ secrets.PUTGD_DROPBOX_APP_KEY }}
+
+  nightly-packages:
+    # A push to nightly builds its packages beside the `CI` verdict. They carry the nightly name, so
+    # the nightly cut can publish them instead of rebuilding the commit. It takes them only from a run
+    # in which every job here succeeded too (tools/ci/reuse_ci.py, which knows them by this name).
+    name: packages
+    needs: [changes, images]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/nightly' && needs.changes.outputs.packages == 'true'
+    permissions:
+      contents: read
+      packages: read  # the CI images
+    uses: ./.github/workflows/package.yml
+    with:
+      images: ${{ needs.images.outputs.images }}
+      planned_nightly: true
     secrets:
       PUTGD_GDRIVE_OAUTH_CLIENT_ID: ${{ secrets.PUTGD_GDRIVE_OAUTH_CLIENT_ID }}
       PUTGD_GDRIVE_OAUTH_CLIENT_SECRET: ${{ secrets.PUTGD_GDRIVE_OAUTH_CLIENT_SECRET }}
@@ -462,8 +566,8 @@ jobs:
   pipewire:
     # Package runs test their own image immediately after assembly. Only
     # recorder/check-only PRs need the last published image here.
-    needs: [changes, images, packages]
-    if: ${{ always() && needs.changes.outputs.pipewire == 'true' && needs.packages.result == 'skipped' && needs.images.result == 'success' }}
+    needs: [changes, images]
+    if: needs.changes.outputs.pipewire == 'true' && needs.changes.outputs.packages != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -497,9 +601,9 @@ jobs:
             bash tests/native/pipewire/ci_check.sh build/pipewire/squashfs-root
 
   ci:
-    name: CI
-    if: always()
-    # sanitizers is not required, only waited for: the cache report reads its annotations too.
+    name: ${{ inputs.package_only && inputs.package_only != 'off' && 'Full CI (not selected)' || 'CI' }}
+    if: ${{ always() && (!inputs.package_only || inputs.package_only == 'off') }}
+    # Not nightly-packages: a release checks those instead.
     needs: [changes, contracts, linux, sanitizers, packages, pipewire]
     runs-on: ubuntu-24.04
     permissions:
@@ -510,6 +614,7 @@ jobs:
       - name: Require every selected job
         env:
           NEEDS: ${{ toJSON(needs) }}
+          PACKAGES_BESIDE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/nightly' }}
         run: |
           python3 - <<'PY'
           import json, os, sys
@@ -517,7 +622,9 @@ jobs:
           selected = needs['changes'].get('outputs', {})
           expected = {'changes': 'success', 'contracts': 'success',
                       'linux': 'success' if selected.get('build') == 'true' else 'skipped',
-                      'packages': 'success' if selected.get('packages') == 'true' else 'skipped',
+                      'sanitizers': 'success' if selected.get('sanitizers') == 'true' else 'skipped',
+                      'packages': 'success' if selected.get('packages') == 'true'
+                                  and os.environ['PACKAGES_BESIDE'] != 'true' else 'skipped',
                       'pipewire': 'success' if selected.get('pipewire') == 'true' and selected.get('packages') != 'true' else 'skipped'}
           failed = False
           for job, want in expected.items():

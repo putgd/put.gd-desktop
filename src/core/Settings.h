@@ -87,6 +87,7 @@ struct Settings {
     bool scrollCaptureAutoScroll = false;
     QString mainCaptureAction = "region";
     QString regionSelectionMode = "live";
+    QString colorPickerFormat = "hex";
     // preferences.recordingFrameRate (#984): 30 (default) or 60 frames per
     // second for recordings that don't ask for a rate; the recorder may still
     // lower it while a recording runs when the machine can't keep up.
@@ -199,6 +200,7 @@ struct Settings {
     // Copy image from region (#2178): route-free like Copy text. The selected
     // region's PNG goes to the clipboard only: no file, upload or History entry.
     static QString imageCopyActionName();
+    static bool screenTool(const QString& action) { return action == "pickcolor" || action == "ruler"; }
     // Capture scrolling region & edit (#2183): in settings only its hotkey, on the edit route.
     // The tray, the Capture region & edit ▾ menu and that hotkey start a scrolling capture
     // that opens in the editor (`edit` with source `scroll`).
