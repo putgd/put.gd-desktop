@@ -113,7 +113,7 @@ int main(int argc,char** argv) {
  putgd::CaptureControl control(pipes); QTimer deadline; deadline.setSingleShot(true); deadline.start(10000);
  const auto build=QJsonDocument::fromJson(putgd::buildManifestJson()).object();
  QString nonce,generation; QList<putgd::CaptureFrame> frozen;
- std::unique_ptr<putgd::LayerShellRegionOverlay> selector;QString outcome;bool screenshotFirst=false;QList<putgd::CaptureFrame> backdrop;
+ std::unique_ptr<putgd::LayerShellRegionOverlay> selector;QString outcome,tool;bool screenshotFirst=false;QList<putgd::CaptureFrame> backdrop;
  // Delayed region (#1363): the pill shows between selection and the result.
  std::unique_ptr<putgd::CountdownPill> pill;int delaySeconds=0;
  bool bootstrapped=false,ready=false,begun=false,resultSent=false,settled=false,teardownPending=false,deferKeyboard=false;
@@ -183,7 +183,7 @@ int main(int argc,char** argv) {
  QObject::connect(&control,&putgd::CaptureControl::frame,&app,[&](const QString& type,const QJsonObject& payload){
   if(settled||teardownPending) return;
   if(type=="bootstrap") {
-   if(bootstrapped || payload.size()!=4+int(payload.contains("outcome"))+int(payload.contains("frozen"))+int(payload.contains("appearance"))+int(payload.contains("deferKeyboard"))+int(payload.contains("checkInputFocus"))+int(payload.contains("delay")) || payload["build"].toObject()!=build ||
+   if(bootstrapped || payload.size()!=4+int(payload.contains("tool"))+int(payload.contains("outcome"))+int(payload.contains("frozen"))+int(payload.contains("appearance"))+int(payload.contains("deferKeyboard"))+int(payload.contains("checkInputFocus"))+int(payload.contains("delay")) || payload["build"].toObject()!=build ||
       (payload.contains("frozen")&&(!payload["frozen"].isObject()||payload["frozen"].toObject().size()!=2||!payload["frozen"]["fd"].isDouble()||!payload["frozen"]["frames"].isArray())) ||
       !payload["nonce"].isString() || QUuid(payload["nonce"].toString()).isNull() ||
       !payload["generation"].isString() || !payload["layout"].isArray() || (payload.contains("outcome")&&(!payload["outcome"].isString()||payload["outcome"].toString().size()>256))) { close(4); return; }
@@ -212,6 +212,10 @@ int main(int argc,char** argv) {
     if(fd<3 || fd>65535 || !putgd::waylandFrozenPixels(int(fd),descriptor["frames"].toArray(),backdrop,error)) { close(4); return; }
     screenshotFirst=true;
    }
+   if(payload.contains("tool")){
+    tool=payload["tool"].toString();
+    if(!screenshotFirst||!putgd::screen::validMode(tool)){close(4);return;}
+   }
    ready=true; auto message=envelope(); message["build"]=build;
    if(!control.send("ready",message)) { close(4); return; }
    if(!QGuiApplication::platformName().startsWith("wayland")) { fail("region_unavailable"); return; }
@@ -235,6 +239,7 @@ int main(int argc,char** argv) {
    if(begun || !putgd::waylandRegionLayoutsMatch(frozen,layout())) { if(begun) close(4); else fail("display_changed"); return; }
    begun=true; deadline.start(120000);
    selector=std::make_unique<putgd::LayerShellRegionOverlay>(screenshotFirst?backdrop:frozen,nullptr,false,outcome,screenshotFirst);
+   selector->setTool(tool);
    QObject::connect(selector.get(),&putgd::LayerShellRegionOverlay::cancelled,&app,[&](const putgd::Error& error){
     // Destroy outside the emitting Surface event handler.
     const auto code=error.code; QTimer::singleShot(0,&app,[&,code]{fail(code);});
@@ -246,10 +251,12 @@ int main(int argc,char** argv) {
      if(settled || teardownPending || resultSent) return;
      if(!putgd::waylandRegionLayoutsMatch(frozen,layout())) { fail("display_changed"); return; }
      putgd::Error error; const auto encoded=putgd::waylandRegionRectangle(rectangle);
-     putgd::waylandRegionRectangle(encoded,frozen,error); if(error) { fail("capture_geometry"); return; }
+     const auto reading=selector->reading();
+     if(tool.isEmpty())putgd::waylandRegionRectangle(encoded,frozen,error);
+     if(error) { fail("capture_geometry"); return; }
      selector.reset();
-     const auto report=[&,encoded] {
-      resultSent=true; auto message=envelope(); message["rectangle"]=encoded;
+     const auto report=[&,encoded,reading] {
+      resultSent=true; auto message=envelope(); if(tool.isEmpty())message["rectangle"]=encoded;else message["reading"]=reading;
       if(!control.send("result",message)) { close(4); return; }
       deadline.start(10000);
      };

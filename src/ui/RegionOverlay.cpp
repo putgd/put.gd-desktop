@@ -49,8 +49,15 @@ public:
  // and the pills. A frozen backdrop is blitted for those pixels alone, and the
  // backing store flushes just that region, so each pointer event costs a few
  // strips rather than a monitor-sized repaint and upload (#6).
- void updateSelection(const QRectF& previous){describeRegion(this,owner_.selection_,false,putgd::strings::ui::region_overlay::display_active_screen(activeScreen()+1),owner_.frames_[activeScreen()].logicalRect,owner_.frames_,owner_.dragging_,owner_.outcome_);Q_UNUSED(previous);const auto next=chromeArea();update(painted_|next);painted_=next;}
- QRegion chromeArea()const{const int own=ownScreen();QList<QRectF> displays;for(const auto& frame:std::as_const(owner_.frames_))displays.append(frame.logicalRect);return regionChromeArea(rect(),QFontMetrics(font()),owner_.selection_.translated(-logicalRect_.topLeft()),regionSizeLabel(owner_.selection_,owner_.frames_),own==owner_.hintScreen_&&owner_.hint_.visible(),regionLabelDisplay(displays,owner_.selection_)==own);}
+ void updateSelection(const QRectF& previous){
+  if(owner_.tool_.active()){
+   setAccessibleDescription(owner_.tool_.description());
+   const auto next=chromeArea();update(painted_|next);painted_=next;return;
+  }
+  describeRegion(this,owner_.selection_,false,putgd::strings::ui::region_overlay::display_active_screen(activeScreen()+1),owner_.frames_[activeScreen()].logicalRect,owner_.frames_,owner_.dragging_,owner_.outcome_);Q_UNUSED(previous);const auto next=chromeArea();update(painted_|next);painted_=next;}
+ QRegion chromeArea()const{
+  if(owner_.tool_.active())return owner_.tool_.draw(ownScreen(),rect(),QFontMetrics(font()));
+  const int own=ownScreen();QList<QRectF> displays;for(const auto& frame:std::as_const(owner_.frames_))displays.append(frame.logicalRect);return regionChromeArea(rect(),QFontMetrics(font()),owner_.selection_.translated(-logicalRect_.topLeft()),regionSizeLabel(owner_.selection_,owner_.frames_),own==owner_.hintScreen_&&owner_.hint_.visible(),regionLabelDisplay(displays,owner_.selection_)==own);}
 protected:
  void paintEvent(QPaintEvent* e) override {
   QElapsedTimer work;work.start();
@@ -58,6 +65,11 @@ protected:
   painter.setClipRegion(e->region());
   const int own=ownScreen();
   if(owner_.frozen_&&!owner_.frames_[own].pixels.isNull())painter.drawImage(rect(),owner_.frames_[own].pixels);
+  if(owner_.tool_.active()){
+   if(painted_.isEmpty())painted_=chromeArea();
+   owner_.tool_.draw(own,rect(),QFontMetrics(font()),&painter);
+   return;
+  }
   const auto clipped=owner_.selection_.intersected(logicalRect_);
   if(!clipped.isEmpty())paintSelectionOutline(painter,clipped.translated(-logicalRect_.topLeft()));
   QList<QRectF> displays;for(const auto& frame:std::as_const(owner_.frames_))displays.append(frame.logicalRect);
@@ -72,6 +84,15 @@ protected:
  int activeScreen() const {if(owner_.keyboardScreen_>=0)return owner_.keyboardScreen_;for(int i=0;i<owner_.frames_.size();++i)if(owner_.frames_[i].identity==identity_)return i;return 0;}
  void keyPressEvent(QKeyEvent* e) override {
   if(owner_.finished_)return;
+  if(owner_.tool_.active()){
+   switch(owner_.tool_.key(*e)){
+   case RegionKeyAction::Cancel:owner_.cancel();break;
+   case RegionKeyAction::Accept:owner_.finish();emit owner_.selected({});break;
+   case RegionKeyAction::Change:owner_.repaint();break;
+   case RegionKeyAction::Ignore:break;
+   }
+   return;
+  }
   const auto previous=owner_.selection_;Q_UNUSED(previous);
   int screen=activeScreen();QList<QRectF> screens;for(const auto& frame:std::as_const(owner_.frames_))screens.append(frame.logicalRect);
   const bool switched=switchRegionDisplay(owner_.selection_,screens,screen,e->key(),e->modifiers());
@@ -100,9 +121,9 @@ void RegionOverlay::start(){
  connect(qGuiApp,&QGuiApplication::screenAdded,this,[this]{cancel({"display_changed",putgd::strings::ui::region_overlay::display_changed_during_region_selection(),{}});});connect(qGuiApp,&QGuiApplication::screenRemoved,this,[this]{cancel({"display_changed",putgd::strings::ui::region_overlay::display_changed_during_region_selection(),{}});});
  for(auto* screen:QGuiApplication::screens()) {connect(screen,&QScreen::geometryChanged,this,[this]{cancel({"display_changed",putgd::strings::ui::region_overlay::display_geometry_changed_during_region(),{}});});connect(screen,&QScreen::logicalDotsPerInchChanged,this,[this]{cancel({"display_changed",putgd::strings::ui::region_overlay::display_scale_changed_during_region(),{}});});connect(screen,&QScreen::orientationChanged,this,[this]{cancel({"display_changed",putgd::strings::ui::region_overlay::display_rotation_changed_during_region(),{}});});}
 }
-void RegionOverlay::press(QPointF point){if(finished_)return;keyboardScreen_=-1;anchor_=point;dragging_=true;selection_=QRectF(point,QSizeF{});for(auto* s:surfaces_)s->updateSelection({});}
-void RegionOverlay::move(QPointF point){if(!dragging_||finished_)return;const auto previous=selection_;selection_=QRectF(anchor_,point).normalized();++stats_.moves;for(auto* s:surfaces_)s->updateSelection(previous);}
-void RegionOverlay::release(QPointF point){if(!dragging_||finished_)return;move(point);if(selection_.width()<minimumSelectionSize||selection_.height()<minimumSelectionSize){cancel();return;}finish();emit selected(selection_);}
+void RegionOverlay::press(QPointF point){if(finished_)return;if(tool_.active()){tool_.press(point);repaint();return;}keyboardScreen_=-1;anchor_=point;dragging_=true;selection_=QRectF(point,QSizeF{});for(auto* s:surfaces_)s->updateSelection({});}
+void RegionOverlay::move(QPointF point){if(tool_.active()&&!finished_){if(tool_.move(point))repaint();return;}if(!dragging_||finished_)return;const auto previous=selection_;selection_=QRectF(anchor_,point).normalized();++stats_.moves;for(auto* s:surfaces_)s->updateSelection(previous);}
+void RegionOverlay::release(QPointF point){if(tool_.active()&&!finished_){if(tool_.release(point)){finish();emit selected({});}else repaint();return;}if(!dragging_||finished_)return;move(point);if(selection_.width()<minimumSelectionSize||selection_.height()<minimumSelectionSize){cancel();return;}finish();emit selected(selection_);}
 void RegionOverlay::finish(){if(!finished_&&stats_.paints)regionDebugLog(stats_.summary(QStringLiteral("qt region")));finished_=true;hint_.stop();for(auto* s:std::as_const(surfaces_)){s->releaseKeyboard();s->releaseMouse();s->hide();}}
 void RegionOverlay::cancel(Error error){if(finished_)return;finish();emit cancelled(error);}
 }

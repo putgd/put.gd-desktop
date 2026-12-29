@@ -1,5 +1,6 @@
 #include "platform/ProcessStat.h"
 #include "CaptureProcessController.h"
+#include "core/ScreenReading.h"
 #include <cmath>
 #include "CaptureCursorPolicy.h"
 #include "X11NativeSnapshot.h"
@@ -73,8 +74,8 @@ void CaptureProcessController::releaseUnclaimedCrosshair(){if(!busy()){releaseCr
 bool CaptureProcessController::preparedReady()const{return prepared_&&ready_&&!begun_&&!failure_;}
 qint64 CaptureProcessController::processId()const{return process_?process_->processId():0;}
 QJsonObject CaptureProcessController::diagnostics()const{return {{"processId",processId()},{"active",busy()},{"lastExit",lastExit_},{"build",build()}};}
-void CaptureProcessController::start(const QJsonObject& frozen,const ResourceLimits& limits,std::function<void(PayloadResult)> callback,QString outcome,bool screenshotFirst,QJsonObject appearance,int delaySeconds){auto ticket=prepare(frozen,limits,{},{},std::move(outcome),screenshotFirst,std::move(appearance),delaySeconds);begin(ticket,std::move(callback));}
-CaptureProcessController::Ticket CaptureProcessController::prepare(const QJsonObject& frozen,const ResourceLimits& limits,std::function<void(Error)> earlyTerminal,std::function<void()> earlyReleased,QString outcome,bool screenshotFirst,QJsonObject appearance,int delaySeconds){
+void CaptureProcessController::start(const QJsonObject& frozen,const ResourceLimits& limits,std::function<void(PayloadResult)> callback,QString outcome,bool screenshotFirst,QJsonObject appearance,int delaySeconds,QString tool){auto ticket=prepare(frozen,limits,{},{},std::move(outcome),screenshotFirst,std::move(appearance),delaySeconds,tool);begin(ticket,std::move(callback));}
+CaptureProcessController::Ticket CaptureProcessController::prepare(const QJsonObject& frozen,const ResourceLimits& limits,std::function<void(Error)> earlyTerminal,std::function<void()> earlyReleased,QString outcome,bool screenshotFirst,QJsonObject appearance,int delaySeconds,QString tool){
  auto ticket=std::make_shared<Preparation>();ticket->controller_=this;
  if(busy()){ticket->failure_=unavailable("busy_selecting");if(earlyReleased)earlyReleased();return ticket;}
  if(auto error=X11NativeSnapshot::validate(frozen);error){ticket->failure_=error;if(earlyReleased)earlyReleased();return ticket;}
@@ -91,6 +92,7 @@ CaptureProcessController::Ticket CaptureProcessController::prepare(const QJsonOb
  requestedCursor_=cursorCompatible_?residentCursor:0;
  if(!holdable||!residentCursor){releaseCrosshair();forgetHeldButtons();}
  else if(!cursorCache_.holding()&&cursorCache_.holdPointer())holdDeadline_.start(crosshairHoldMs);
+ tool_=tool;
  earlyTerminal_=std::move(earlyTerminal);earlyReleased_=std::move(earlyReleased);region_=frozen["action"]=="region";previewed_=false;previewCursor_=0;selection_.reset();selectionLayout_={};delayMs_=delaySeconds>0?delaySeconds*1000:0;
  launchPid_=0;launchStartTicks_.clear();limits_=limits;nonce_=QUuid::createUuid().toString(QUuid::WithoutBraces);++generation_;ticket->generation_=generation_;preparation_=ticket;prepared_=true;beginRequested_=begun_=false;failure_={};result_={};ready_=resultReceived_=accepted_=exited_=cancelling_=stoppedAfterAccept_=false;
  directory_=std::make_unique<QTemporaryDir>("/tmp/putgd-capture-XXXXXX");
@@ -107,6 +109,7 @@ CaptureProcessController::Ticket CaptureProcessController::prepare(const QJsonOb
  connect(control_,&CaptureControl::frame,this,[this,child,epoch](const QString& type,const QJsonObject& payload){if(process_==child&&generation_==epoch)receive(type,payload);});
  connect(control_,&CaptureControl::failed,this,[this,child,epoch](Error error){if(process_==child&&generation_==epoch)fail(std::move(error));});
  connect(child,&QProcess::started,this,[this,child,epoch,frozen,outcome,screenshotFirst,appearance,delaySeconds]{if(process_!=child||generation_!=epoch)return;launchPid_=process_->processId();launchStartTicks_=processStartTicks(launchPid_);output_.started(launchPid_,{{"generation",QString::number(generation_)}});QJsonObject bootstrap{{"appearance",appearance},{"build",build()},{"nonce",nonce_},{"generation",QString::number(generation_)},{"target",frozen},{"outcome",outcome},{"cursor",QJsonObject{{"id",QString::number(requestedCursor_)},{"cache",cursorCompatible_&&!cursorFingerprint_.isEmpty()},{"observe",!cursorCompatible_&&!cursorFingerprint_.isEmpty()}}},{"path",path_},{"device",device_},{"inode",inode_},{"limits",QJsonObject{{"imagePixels",limits_.imagePixels},{"imageBytes",limits_.imageBytes},{"maxFileBytes",limits_.maxFileBytes}}}};if(screenshotFirst&&region_)bootstrap["regionMode"]="screenshot_first";
+  if(!tool_.isEmpty())bootstrap["tool"]=tool_;
   // A live region counts down in the helper, between selection and pixels (#1363).
   if(delaySeconds>0&&region_&&!screenshotFirst)bootstrap["delay"]=delaySeconds;
   control_->send("bootstrap",bootstrap);});
@@ -214,6 +217,13 @@ void CaptureProcessController::receive(const QString& type,const QJsonObject& pa
   observedCursor(payload);return;
  }
  if(type=="result"){
+  if(!tool_.isEmpty()){
+   const auto reading=payload["reading"].toObject();
+   if(!ready_||!begun_||resultReceived_||payload.size()!=3||!screen::valid(reading,tool_)){
+    fail(unavailable("capture_protocol","reading"));return;
+   }
+   resultReceived_=true;acceptResult(screen::payload(reading));return;
+  }
   // A region result also names the logical rectangle that was selected (#1363).
   const auto selection=payload["selection"].toArray();bool selectionOk=region_==payload.contains("selection")&&region_==payload.contains("layout")&&(!region_||(selection.size()==4&&X11NativeSnapshot::describes(payload["layout"].toArray())));
   for(const auto& value:selection)selectionOk=selectionOk&&value.isDouble()&&std::isfinite(value.toDouble());
@@ -257,7 +267,10 @@ void CaptureProcessController::decode(QJsonObject descriptor){
   decoded->payload.image=std::move(image);decoded->payload.image.setDevicePixelRatio(1);decoded->payload.kind="image";decoded->payload.mime="image/png";
   decoded->payload.encodedPng=std::move(png);
  });
- auto* worker=decoder_;connect(worker,&QThread::finished,this,[this,worker,decoded]{decoder_=nullptr;worker->deleteLater();if(failure_){complete();return;}if(decoded->error){fail(decoded->error);return;}result_=std::move(*decoded);if(!control_||!control_->send("accept",{{"nonce",nonce_},{"generation",QString::number(generation_)}})){fail(unavailable("capture_protocol","accept_send"));return;}accepted_=true;deadline_.stop();stopDeadline_.start(2000);if(exited_)complete();});worker->start();
+ auto* worker=decoder_;connect(worker,&QThread::finished,this,[this,worker,decoded]{decoder_=nullptr;worker->deleteLater();if(failure_){complete();return;}if(decoded->error){fail(decoded->error);return;}acceptResult(std::move(*decoded));});worker->start();
+}
+void CaptureProcessController::acceptResult(PayloadResult result){
+ result_=std::move(result);if(!control_||!control_->send("accept",{{"nonce",nonce_},{"generation",QString::number(generation_)}})){fail(unavailable("capture_protocol","accept_send"));return;}accepted_=true;deadline_.stop();stopDeadline_.start(2000);if(exited_)complete();
 }
 void CaptureProcessController::exited(int code,QProcess::ExitStatus status){
  if(!busy()||exited_)return;

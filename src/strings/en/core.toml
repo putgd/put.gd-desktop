@@ -2520,3 +2520,92 @@ context = "Link shorteners. shorteners clipboard action."
 [core.shorteners.link_changed]
 text = "This link changed or was removed from History."
 context = "Link shorteners. shorteners link changed."
+
+[core.screen_tools.pick]
+text = "Pick screen color"
+context = "Screen tools in the Copy menu, Capture settings and session responses."
+
+[core.screen_tools.ruler]
+text = "Pixel ruler"
+context = "Screen tools in the Copy menu, Capture settings and session responses."
+
+[core.screen_tools.format]
+text = "Color picker format"
+context = "Screen tools in the Copy menu, Capture settings and session responses."
+
+[core.screen_tools.hex]
+text = "#RRGGBB"
+context = "Screen tools in the Copy menu, Capture settings and session responses."
+
+[core.screen_tools.rgb]
+text = "rgb(r, g, b)"
+context = "Screen tools in the Copy menu, Capture settings and session responses."
+
+[core.screen_tools.hsl]
+text = "hsl(h, s%, l%)"
+context = "Screen tools in the Copy menu, Capture settings and session responses."
+
+[core.screen_tools.invalid_format]
+text = "Choose hex, rgb or hsl for the color picker."
+context = "Screen tools in the Copy menu, Capture settings and session responses."
+
+[core.screen_tools.no_options]
+text = "Pick screen color and Pixel ruler take no options."
+context = "Screen tools in the Copy menu, Capture settings and session responses."
+
+[core.screen_tools.failed]
+text = "Couldn’t read the screen selection."
+context = "Screen tools in the Copy menu, Capture settings and session responses."
+
+[core.screen_tools.suppressed]
+text = "The clipboard changed before the selection could be copied."
+context = "Screen tools in the Copy menu, Capture settings and session responses."
+
+[core.screen_tools.pick_hint]
+text = "Click or press Enter to copy · Arrows to move · Esc to cancel"
+used_by = ["cpp", "gnome"]
+context = "Frozen screen overlay and clipboard. Positions are output pixels or logical desktop coordinates as labeled."
+
+[core.screen_tools.drag_hint]
+text = "Drag to measure · Esc to cancel"
+used_by = ["cpp", "gnome"]
+context = "Frozen screen overlay and clipboard. Positions are output pixels or logical desktop coordinates as labeled."
+
+[core.screen_tools.copy_hint]
+text = "Enter or Ctrl+C to copy · Esc to close"
+used_by = ["cpp", "gnome"]
+context = "Frozen screen overlay and clipboard. Positions are output pixels or logical desktop coordinates as labeled."
+
+[core.screen_tools.pixels]
+text = "px"
+used_by = ["cpp", "gnome"]
+context = "Frozen screen overlay and clipboard. Positions are output pixels or logical desktop coordinates as labeled."
+
+[core.screen_tools.logical]
+text = "logical px"
+used_by = ["cpp", "gnome"]
+context = "Frozen screen overlay and clipboard. Positions are output pixels or logical desktop coordinates as labeled."
+
+[core.screen_tools.dimensions]
+text = "%{width} × %{height} %{unit}"
+params = {width = "int", height = "int", unit = "string"}
+used_by = ["cpp", "gnome"]
+context = "Frozen screen overlay and clipboard. Positions are output pixels or logical desktop coordinates as labeled."
+
+[core.screen_tools.diagonal]
+text = "Diagonal %{length} %{unit}"
+params = {length = "string", unit = "string"}
+used_by = ["cpp", "gnome"]
+context = "Frozen screen overlay and clipboard. Positions are output pixels or logical desktop coordinates as labeled."
+
+[core.screen_tools.position]
+text = "(%{x}, %{y}) %{unit}"
+params = {x = "int", y = "int", unit = "string"}
+used_by = ["cpp", "gnome"]
+context = "Frozen screen overlay and clipboard. Positions are output pixels or logical desktop coordinates as labeled."
+
+[core.screen_tools.endpoints]
+text = "(%{x}, %{y}) → (%{endx}, %{endy}) %{unit}"
+params = {x = "int", y = "int", endx = "int", endy = "int", unit = "string"}
+used_by = ["cpp", "gnome"]
+context = "Frozen screen overlay and clipboard. Positions are output pixels or logical desktop coordinates as labeled."
