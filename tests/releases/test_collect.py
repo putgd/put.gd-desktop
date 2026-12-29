@@ -312,10 +312,34 @@ class ReleaseCollection(unittest.TestCase):
                 files = {p.name for p in self.output.iterdir() if p.is_file()}
                 self.assertEqual(files, support_assets.inventory(self.release['version']))
 
+    def test_only_a_matching_interrupted_seed_can_resume_from_verified_local_files(self):
+        shared = self.shared_nightly(published=False)
+        directory = self.inputs / 'appimage-sources'
+        receipt = json.loads((directory / 'appimage-complete-source.json').read_text())
+        archive = shared['archive']
+        expected = shared['assets'][archive]
+        asset = {'id': 1, 'name': archive, 'state': 'uploaded', 'size': expected['bytes'],
+                 'digest': 'sha256:' + expected['sha256']}
+        with patch.object(collect, 'GitHub') as github, patch.object(collect, 'recover_sources') as rebuild:
+            api = github.return_value
+            metadata = {'draft': False, 'prerelease': True, 'assets': [asset]}
+            api.json.return_value = metadata
+            for state in ('starter', 'uploaded'):
+                asset['state'] = state
+                collect.collect(self.root, self.inputs, self.output / state, TAG, installers_only=True, recover_shared=True)
+                self.assertEqual({p.name for p in (self.output / state / 'shared-sources').iterdir()}, set(shared['assets']))
+            rebuild.assert_not_called()
+            for change in ({'immutable': True}, {'assets': [{**asset, 'digest': 'sha256:' + '0' * 64}]},
+                           {'assets': [{**asset, 'name': archive + '.other'}]},
+                           {'assets': [asset] + [{'name': str(i)} for i in range(999)]}):
+                api.json.return_value = {**metadata, **change}
+                self.assertFalse(collect.can_share(api, receipt, directory))
+
     def test_a_set_lost_since_push_ci_is_replaced_by_full_verified_sources(self):
         from complete_source_fixture import build_source
 
-        def recover(image, directory, timestamp):
+        def recover(root, image, directory, timestamp):
+            self.assertEqual(root, self.root)
             build_source(directory, json.loads(image.read_text()), self.root / 'build/cache')
 
         for failure in ('deleted release', 'missing pair', 'missing archive'):
@@ -336,6 +360,7 @@ class ReleaseCollection(unittest.TestCase):
                     remote.json.return_value = {'draft': False, 'prerelease': True, 'assets': assets}
                 collect.collect(self.root, self.inputs, self.output, TAG, installers_only=True, recover_shared=True)
                 rebuild.assert_called_once()
+                self.assertFalse(rebuild.call_args.args[2].exists())
                 bundle = json.loads((self.output / 'release-builds.json').read_text())
                 delivery = json.loads((self.output / 'source-delivery.json').read_text())
                 self.assertEqual(delivery, bundle['sources'])

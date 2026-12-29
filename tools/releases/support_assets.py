@@ -172,6 +172,8 @@ def publish_shared(api, shared, directory):
             raise ValueError('Shared source file is neither published nor collected: ' + name)
         if asset:
             # An interrupted upload keeps the name and never becomes a download.
+            if asset.get('state') != 'starter':
+                raise ValueError('Unexpected shared source upload state: ' + name)
             api.json('releases/assets/' + str(asset['id']), method='DELETE')
         subprocess.run(['gh', 'release', 'upload', shared_sources.TAG, '--repo', api.repository, str(path)],
                        check=True, timeout=1800)

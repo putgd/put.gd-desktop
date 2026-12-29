@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 from audit_native import PROGRAMS, sha256
 from github_api import GitHub
@@ -110,20 +111,20 @@ def can_share(api, receipt, directory):
     """Has the exact set survived since push CI, or can we seed it from verified local bytes?"""
     shared = receipt['shared']
     contents = appimage_complete_sources.third_party(receipt['components'], receipt['runtime'])
-    usable, published = shared_sources.available(api, contents)
+    seed = shared['assets'] if (directory / shared['archive']).is_file() else None
+    usable, published = shared_sources.available(api, contents, seed=seed)
     if published:
         return shared_sources.reference(api.repository, *published) == shared
-    return usable and (directory / shared['archive']).is_file()
+    return usable and seed is not None
 
 
-def recover_sources(image, output, timestamp):
+def recover_sources(root, image, output, timestamp):
     """Collect just the full source archive from the verified image's pins, never rebuild installers."""
     print('::warning::Shared sources unavailable since push CI. Collecting full AppImage sources.', flush=True)
-    output.mkdir()
     env = {k: v for k, v in os.environ.items() if k not in ('GH_TOKEN', 'GITHUB_TOKEN')}
-    subprocess.run(['bash', 'tools/ci/appimage-source-indexes.sh'], env=env, check=True)
-    subprocess.run([sys.executable, 'tools/releases/appimage_complete_sources.py', '--receipt', image,
-                    '--output-dir', output, '--timestamp', str(timestamp)], env=env, check=True)
+    subprocess.run(['bash', 'tools/ci/appimage-source-indexes.sh'], cwd=root, env=env, check=True)
+    subprocess.run([sys.executable, 'tools/releases/appimage_complete_sources.py', '--receipt', image.resolve(),
+                    '--output-dir', output.resolve(), '--timestamp', str(timestamp)], cwd=root, env=env, check=True)
 
 
 def collect(root, inputs, output, tag, repository=appimage_update.REPOSITORY, *, installers_only=False,
@@ -174,16 +175,6 @@ def collect(root, inputs, output, tag, repository=appimage_update.REPOSITORY, *,
                                or not repository_names.same(shared.get('repository'), repository)):
         raise ValueError('This release must carry its complete AppImage sources itself')
     media_source = appimage_complete_sources.verify(directory, media_receipt, receipt, shared_directory)
-    if shared is not None and recover_shared and not can_share(GitHub(repository), media_receipt, shared_directory):
-        # Keep the original CI inputs intact. Check the new archive against the same image before
-        # generating the source delivery and all the release checksums from the replacement.
-        full = output.parent / 'appimage-full-sources'
-        recover_sources(directory / 'appimage-build.json', full, timestamp)
-        media_receipt = json.loads((full / appimage_complete_sources.RECEIPT_NAME).read_text())
-        if 'shared' in media_receipt:
-            raise ValueError('Source recovery requires a full archive')
-        media_source = appimage_complete_sources.verify(full, media_receipt, receipt)
-        shared = None
     selected.append((media_source, appimage_complete_sources.archive_name(release['version'])))
     receipts['appimageCompleteSource'] = media_receipt
     source, source_receipt, source_build = verified_source(inputs / 'release-native-ubuntu24.04', release,
@@ -224,6 +215,17 @@ def collect(root, inputs, output, tag, repository=appimage_update.REPOSITORY, *,
         sources.mkdir()
         for path, name in selected:
             shutil.copy2(path, (sources if name.endswith('-source.tar.gz') else output) / name)
+        if shared is not None and recover_shared and not can_share(GitHub(repository), media_receipt, shared_directory):
+            # Replace only the staged copy, after checking the complete archive against the same image.
+            with tempfile.TemporaryDirectory(dir=output) as work:
+                full = Path(work)
+                recover_sources(root, directory / 'appimage-build.json', full, timestamp)
+                recovered = json.loads((full / appimage_complete_sources.RECEIPT_NAME).read_text())
+                if 'shared' in recovered:
+                    raise ValueError('Source recovery requires a full archive')
+                appimage_complete_sources.verify(full, recovered, receipt).replace(sources / media_source.name)
+                receipts['appimageCompleteSource'] = recovered
+                shared = None
         create_gnome_zip(root, sources / ('putgd-gnome50-' + release['version'] + '.zip'), timestamp)
         if shared is not None:
             # Published in the permanent shared release. An archive it already holds was not collected again.

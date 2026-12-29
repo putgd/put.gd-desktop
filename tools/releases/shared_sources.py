@@ -132,14 +132,21 @@ def check_files(manifest):
         raise ValueError('Incomplete shared source inventory')
 
 
-def lookup(api, contents):
-    """Return the published pair's manifest, or None if a fresh set can be added."""
+def uploaded(asset, expected):
+    return (asset.get('state') == 'uploaded' and asset.get('size') == expected['bytes']
+            and asset.get('digest') == 'sha256:' + expected['sha256'])
+
+
+def lookup(api, contents, *, seed=None):
+    """Return a published manifest, or None if we can add or finish a verified local pair."""
     metadata = api.json('releases/tags/' + quote(TAG, safe=''))
     if metadata.get('draft') is not False or metadata.get('prerelease') is not True:
         raise ValueError('The shared source release must be a public prerelease')
     assets = {asset['name']: asset for asset in metadata['assets']}
     prefix = PREFIX + key(contents)[:16] + '-'
-    matching = [name for name in assets if name.startswith(prefix)]
+    matching = {name for name in assets if name.startswith(prefix)}
+    if seed is not None and not matching.issubset(seed):
+        raise ValueError('Another shared source set exists for these components')
     for name in sorted(matching):
         if not name.endswith('.json'):
             continue
@@ -155,22 +162,23 @@ def lookup(api, contents):
             raise ValueError('Published shared source set is damaged: ' + name)
         check_files(manifest)
         for filename, expected in shared['assets'].items():
-            asset = assets.get(filename, {})
-            if (asset.get('state') != 'uploaded' or asset.get('size') != expected['bytes']
-                    or asset.get('digest') != 'sha256:' + expected['sha256']):
+            if not uploaded(assets.get(filename, {}), expected):
                 raise ValueError('Published shared source file is damaged: ' + filename)
         return data, manifest
-    if matching:
-        raise ValueError('Shared source upload is incomplete')
-    if metadata.get('immutable') or len(assets) + 2 > 1000:
+    # Only the publisher with both verified files can finish its interrupted first upload.
+    # A fresh package build cannot rely on an archive without a published manifest.
+    for name in matching:
+        if seed is None or (assets[name].get('state') != 'starter' and not uploaded(assets[name], seed[name])):
+            raise ValueError('Shared source upload is incomplete or conflicting')
+    if metadata.get('immutable') or len(assets) + 2 - len(matching) > 1000:
         raise ValueError('Shared source release cannot accept a new pair')
     return None
 
 
-def available(api, contents):
+def available(api, contents, *, seed=None):
     """Return (use the shared release, the published set or None). Any doubt means a full archive."""
     try:
-        return True, lookup(api, contents)
+        return True, lookup(api, contents, seed=seed)
     except (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError) as error:
         # Without the release there is nothing to share, and every run would warn about it.
         missing = 'HTTP 404' in str(getattr(error, 'stderr', ''))
