@@ -296,7 +296,7 @@ rules hold at every text size.
   unstack: nothing moves to the other column under the pointer. The right column takes any odd
   pixel, so it ends at the content's edge. The page
   heading and its introduction span both columns.
-- **Hotkeys splits sooner and stays narrower.** Its 19 rows sit in four named
+- **Hotkeys splits sooner and stays narrower.** Its 21 rows sit in four named
   cards (`Screen capture`, `Copy to clipboard`, `Upload`, and `Albums`), with a
   single-line holder caption and conditional status slot above them rather than
   a "How hotkeys work" disclosure. A hotkey row is a short caption and a compact
@@ -428,7 +428,7 @@ for `Capture region (encrypted)`). The ▾ menus are:
 | --- | --- | --- |
 | Main capture | Chosen action (Capture region by default) | Repeat last region, Capture region (encrypted) when available, other capture actions, Edit submenu when editing is primary, output summary, Capture delay |
 | Edit | Capture region & edit | Capture scrolling region & edit, a separator, Edit clipboard image, Edit an image file… |
-| Copy text | Copy text from region | Copy image from region (`copy-image`), Pin to screen (`pin`), Close all pins |
+| Copy text | Copy text from region | Copy image from region (`copy-image`), Pick screen color, Pixel ruler, Pin to screen (`pin`), Close all pins |
 | Upload | Upload clipboard | Upload files… (`upload`); Upload encrypted files… (`lock`) under the file manager's encrypted-entry condition (`OperationService::encryptedEntryState()`) |
 | Album | Opens the album composer on the current draft | Make an album from images… (`images`) |
 
@@ -546,8 +546,10 @@ stay within 24 glyphs (`Scroll capture & edit`, `Album from images…`,
 | | `record` | Record screen | Record |
 | Copy | `text` | Copy text from region | Copy text |
 | | `copyimage` | Copy image from region | Copy text menu |
-| | `pin` | Pin to screen | Copy text menu |
 | | `shorten` | Shorten clipboard link | Files & albums in the tray |
+| | `pickcolor` | Pick screen color | Copy text menu |
+| | `ruler` | Pixel ruler | Copy text menu |
+| | `pin` | Pin to screen | Copy text menu |
 | Upload/Make | `clipboard` | Upload clipboard | Upload |
 | | `upload-files` | Upload files… | Upload menu |
 | | `album` | Make an album | Album |
@@ -562,10 +564,10 @@ lists, or `action.invoke` capture routes.
 The tray places its top-level capture, edit, copy, and record actions in one
 capture group followed by separators before upload/files, delay/output, and
 app/quit.
-Settings → Hotkeys groups its 19 rows into four named cards
+Settings → Hotkeys groups its 21 rows into four named cards
 (`Screen capture`, `Copy to clipboard`, `Upload`, and `Albums`). Output lists leave out `repeat`
 (it follows Capture region), `scrolledit` (it follows Capture region & edit),
-`pin` (it opens a temporary window), `text`, `copyimage` and `shorten`. The last three copy to the clipboard without an
+`pin` (it opens a temporary window), `text`, `copyimage`, `pickcolor`, `ruler` and `shorten`. The last five copy to the clipboard without an
 upload route. [Shorten clipboard link](storage-providers.md#shorten-a-clipboard-link-2792)
 also saves the result in History. The words of the
 capture output summary and its rows come from one function
