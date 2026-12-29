@@ -55,11 +55,13 @@ def committer_date(root, revision):
                                            datetime.timezone.utc).strftime('%Y-%m-%d')
 
 
-def ensure_tag(api, root, tag, source_sha):
+def ensure_tag(api, root, tag, source_sha, *, create=True):
     # A missing tag is the sole create case. Every other API failure stays fatal.
     try:
         remote = remote_tag_commit(api, tag)
     except subprocess.CalledProcessError:
+        if not create:
+            raise
         if tag_exists(api, tag):
             raise ValueError('Existing remote tag could not be verified')
         api.json('git/refs', method='POST', data={'ref': 'refs/tags/' + tag, 'sha': full_sha(source_sha)})
@@ -178,8 +180,10 @@ def plan(api, root, ref):
         raise ValueError('Nightlies are cut from the nightly branch only, not ' + ref)
     prepared = prepare(root)
     tag = prepared['tag']
-    if tag_exists(api, tag):
-        public = published_nightly(api, tag, ensure_tag(api, root, tag, prepared['sourceSha']))
+    sha = prepared['sourceSha']
+    existing = tag_exists(api, tag)
+    if existing:
+        public = published_nightly(api, tag, ensure_tag(api, root, tag, sha, create=False))
         if public:
             return {**prepared, 'skip': True, 'publishedNightly': public}
     else:
@@ -188,7 +192,21 @@ def plan(api, root, ref):
         if newest and parse_tag(newest).key >= parse_tag(tag).key:
             raise ValueError(f'{tag} would not sort after the existing nightly {newest}; '
                              'check the committer date of nightly HEAD')
-    ensure_tag(api, root, tag, prepared['sourceSha'])
+    # GitHub can refuse to tag this commit after a workflow change lands on
+    # nightly. Reserve both names in one push, before waiting for the build.
+    # An older failed cut may already have just the installer tag.
+    sources = support_assets.source_tag(prepared)
+    missing = [] if existing else [tag]
+    if not tag_exists(api, sources):
+        missing.append(sources)
+    elif remote_tag_commit(api, sources) != sha:
+        raise ValueError('Immutable source tag identifies another commit')
+    if missing:
+        subprocess.run(['git', '-C', str(root), 'push', '--atomic', '--no-follow-tags', 'origin',
+                        *(f'{sha}:refs/tags/{name}' for name in missing)], check=True, timeout=120)
+    ensure_tag(api, root, tag, sha, create=False)
+    if remote_tag_commit(api, sources) != sha:
+        raise ValueError('Immutable source tag identifies another commit')
     return {**prepared, 'skip': False, 'publishedNightly': None}
 
 
