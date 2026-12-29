@@ -6,6 +6,7 @@ other bundled components (including static runtime dependencies) are collected
 here. Downloads never execute source code. Missing exact sources are fatal.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import gzip
 import hashlib
@@ -120,6 +121,38 @@ def _run(*args, **kwargs):
     return subprocess.run(list(args), check=True, stdout=subprocess.PIPE, **kwargs)
 
 
+GIT_ATTEMPTS = 3
+GIT_COMMAND_SECONDS = 240
+# Git gives up on a transfer that stays under 1000 bytes a second for a minute.
+GIT_NETWORK = {'GIT_HTTP_LOW_SPEED_LIMIT': '1000', 'GIT_HTTP_LOW_SPEED_TIME': '60', 'GIT_TERMINAL_PROMPT': '0'}
+
+
+def checkout_git(repository, commit, checkout, *, sleep=time.sleep):
+    """Fetch one pinned commit and its submodules, starting afresh when a transfer fails or stalls."""
+    environment = {**os.environ, **GIT_NETWORK}
+
+    def git(*args):
+        # timeout also ends git's transfer helper, which would otherwise keep our pipe open.
+        _run('timeout', '--kill-after=10', str(GIT_COMMAND_SECONDS), 'git', '-C', str(checkout), *args, env=environment)
+
+    for attempt in range(1, GIT_ATTEMPTS + 1):
+        try:
+            _run('git', 'init', str(checkout))
+            git('remote', 'add', 'origin', repository)
+            git('fetch', '--depth=1', 'origin', commit)
+            git('sparse-checkout', 'set', '--no-cone', '/.gitmodules')
+            git('checkout', '--detach', commit)
+            git('submodule', 'update', '--init', '--recursive', '--depth=1', '--jobs=4')
+            return
+        except subprocess.CalledProcessError as error:
+            shutil.rmtree(checkout, ignore_errors=True)
+            if attempt == GIT_ATTEMPTS:
+                raise
+            print(f'::warning::Fetching {repository} again: attempt {attempt} of {GIT_ATTEMPTS} '
+                  f'ended with status {error.returncode}', file=sys.stderr, flush=True)
+            sleep(5 * attempt)
+
+
 def git_source(source, cache, target):
     """Archive a pinned tree and its recursive submodules, including sparse trees."""
     repository, commit = source['repository'], source['commit']
@@ -128,12 +161,7 @@ def git_source(source, cache, target):
     key = hashlib.sha256((repository + '@' + commit).encode()).hexdigest()
     checkout = cache / key
     if not checkout.exists():
-        _run('git', 'init', str(checkout))
-        _run('git', '-C', str(checkout), 'remote', 'add', 'origin', repository)
-        _run('git', '-C', str(checkout), 'fetch', '--depth=1', 'origin', commit)
-        _run('git', '-C', str(checkout), 'sparse-checkout', 'set', '--no-cone', '/.gitmodules')
-        _run('git', '-C', str(checkout), 'checkout', '--detach', commit)
-        _run('git', '-C', str(checkout), 'submodule', 'update', '--init', '--recursive', '--depth=1')
+        checkout_git(repository, commit, checkout)
     actual = _run('git', '-C', str(checkout), 'rev-parse', 'HEAD').stdout.decode().strip()
     if actual != commit:
         raise ValueError('Source checkout differs from component commit')
@@ -156,6 +184,28 @@ def git_source(source, cache, target):
     return result
 
 
+FETCH_WORKERS = 6
+
+
+def archive_git_sources(requests, cache, git):
+    """Archive every (source, target) at once and return each target's trees.
+
+    Sources at the same pin share one checkout, so they stay on one worker.
+    """
+    groups = {}
+    for source, target in requests:
+        groups.setdefault((source['repository'], source['commit']), []).append((source, target))
+
+    def archive(group):
+        return [(target, git(source, cache, target)) for source, target in group]
+
+    with ThreadPoolExecutor(FETCH_WORKERS) as pool:
+        return {target: trees for group in pool.map(archive, groups.values()) for target, trees in group}
+
+
+# apt gives up on a silent server after 30 s; `timeout` ends one that only trickles.
+APT_GET = ('timeout', '--kill-after=10', '300', 'apt-get', '-o', 'Acquire::Retries=3',
+           '-o', 'Acquire::http::Timeout=30', '-o', 'Acquire::https::Timeout=30')
 SNAPSHOT_ATTEMPTS = 5
 SNAPSHOT_PAUSE_SECONDS = 20
 
@@ -191,7 +241,7 @@ def snapshot_source(args, stamp, target):
         # while. apt-get update still exits 0 then, and only the download fails, so
         # both are retried together.
         for attempt in range(1, SNAPSHOT_ATTEMPTS + 1):
-            if (subprocess.run(['apt-get', 'update', '-qq', '--snapshot', stamp], env=env).returncode == 0
+            if (subprocess.run([*APT_GET, 'update', '-qq', '--snapshot', stamp], env=env).returncode == 0
                     and subprocess.run([*args, '--snapshot', stamp], env=env, cwd=target).returncode == 0):
                 return
             if attempt < SNAPSHOT_ATTEMPTS:
@@ -203,7 +253,7 @@ def snapshot_source(args, stamp, target):
 
 
 def apt_source(package, version, target):
-    args = ['apt-get', 'source', '--download-only', '-qq', package + '=' + version]
+    args = [*APT_GET, 'source', '--download-only', '-qq', package + '=' + version]
     try:
         subprocess.run(args, check=True, cwd=target)
         return {'method': 'apt-signed-current'}
@@ -214,7 +264,7 @@ def apt_source(package, version, target):
         params = urlencode({'ws.op': 'getPublishedSources', 'source_name': package,
                             'version': version, 'exact_match': 'true'})
         url = 'https://api.launchpad.net/1.0/ubuntu/+archive/primary?' + params
-        with urllib.request.urlopen(url, timeout=120) as response:
+        with urllib.request.urlopen(url, timeout=30) as response:
             entries = json.load(response)['entries']
         for entry in entries:
             if (entry.get('source_package_name') != package or entry.get('source_package_version') != version
@@ -299,6 +349,9 @@ def prune_distro_cache(cache, entries):
                 _discard(path)
 
 
+ARCHIVE_SECONDS = 120
+
+
 def fetch_archive(item, target):
     urls = [item['url'], *item.get('mirrors', [])]
     if not all(isinstance(url, str) and url.startswith('https://') and urlsplit(url).username is None for url in urls) or not re.fullmatch(r'[A-Za-z0-9._+-]+', item['file']):
@@ -306,16 +359,19 @@ def fetch_archive(item, target):
     algorithm = item.get('algorithm', 'sha256')
     if algorithm not in ('sha256', 'sha512'):
         raise ValueError('Unsupported runtime source digest')
-    for url in urls:
+    # Every address twice: a server that fails once often answers a moment later.
+    for url in urls * 2:
+        deadline = time.monotonic() + ARCHIVE_SECONDS
         try:
-            response = urllib.request.urlopen(url, timeout=120)
+            response = urllib.request.urlopen(url, timeout=30)
         except (OSError, http.client.HTTPException):
             continue
         finished = False
         with response, target.open('wb') as stream:
-            while True:
+            while time.monotonic() < deadline:
                 try:
-                    block = response.read(1024 * 1024)
+                    # read1 returns after one receive, so a trickle cannot outlast the deadline.
+                    block = response.read1(1024 * 1024)
                 except (OSError, http.client.HTTPException):
                     break
                 if not block:
@@ -340,6 +396,14 @@ def build(receipt_path, output, timestamp, cache, runtime_lock, *, git=git_sourc
     cache.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='pgsrc-') as temp:
         stage = Path(temp)
+        for name in ('upstream', 'runtime'):
+            (stage / name).mkdir()
+        trees = archive_git_sources(
+            [(item['source'], stage / 'upstream' / item['id']) for item in components
+             if 'external' not in item and not item['id'].startswith('ubuntu:')]
+            + [(item, stage / 'runtime' / item['id']) for item in closure['recipes']], cache, git)
+        with ThreadPoolExecutor(FETCH_WORKERS) as pool:
+            list(pool.map(lambda item: fetch(item, stage / 'runtime' / item['file']), closure['archives']))
         files = []
         sources = []
         distro_entries = set()
@@ -369,19 +433,8 @@ def build(receipt_path, output, timestamp, cache, runtime_lock, *, git=git_sourc
                 sources.append({**item, 'sourceKey': key, 'directory': name, 'download': download})
             else:
                 name = 'upstream/' + item['id']
-                target = stage / name
-                target.parent.mkdir(exist_ok=True)
-                trees = git(source, cache, target)
-                sources.append({**item, 'directory': name, 'trees': trees})
+                sources.append({**item, 'directory': name, 'trees': trees[stage / name]})
         prune_distro_cache(cache, distro_entries)
-        for item in closure['recipes']:
-            target = stage / 'runtime' / item['id']
-            target.parent.mkdir(exist_ok=True)
-            git(item, cache, target)
-        for item in closure['archives']:
-            target = stage / 'runtime' / item['file']
-            target.parent.mkdir(exist_ok=True)
-            fetch(item, target)
         (stage / 'runtime/source-lock.json').write_text(json.dumps(closure, indent=2) + '\n')
         # Include exact build recipes, patches and configure options from the
         # release commit; never scrape arbitrary worktree files or payloads.
