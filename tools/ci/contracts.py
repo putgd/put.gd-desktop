@@ -10,6 +10,7 @@ No suite can reach the desktop of whoever runs this (tests/__init__.py).
 import argparse
 import ast
 from concurrent.futures import ThreadPoolExecutor
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -34,11 +35,17 @@ GROUPS = {
     },
     'lab': {
         'globs': ('tests/desktop/test_*.py', 'tests/maintenance/test_*.py'),
-        # The pytest workflow step owns these suites and their surface-tests.xml report.
         'exclude': SURFACE,
         'scope': 'Host protocol and storage safety contracts only; no graphical desktop acceptance',
     },
+    'surface': {
+        'globs': SURFACE,
+        'scope': 'Surface driver, map, fixture, redact and recipe contracts; no graphical desktop acceptance',
+    },
 }
+# Suites that mostly wait, and how many pytest-xdist workers share their tests. Its workers have a
+# second thread, which tests that block signals can't have, so no other suite uses them.
+SPREAD = {'tests/desktop/test_map_suite_proton.py': 8}
 
 
 def suites(group, root=ROOT):
@@ -59,13 +66,16 @@ def is_script(suite, root=ROOT):
                for node in tree.body)
 
 
-def suite_command(suite, root=ROOT):
+def suite_command(suite, root=ROOT, report=None):
     """A script-style suite runs as a script. Any other suite is written for a test runner and
     runs under pytest, which exits 5 when it collects no test, so a suite cannot pass unrun.
-    Python 3.12's unittest.main() exits 5 the same way."""
-    if is_script(suite, root):
+    Python 3.12's unittest.main() exits 5 the same way. With report, every suite runs under
+    pytest and writes its JUnit report into that folder."""
+    if report is None and is_script(suite, root):
         return [sys.executable, suite]
-    return [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', suite]
+    spread = ['-n', str(SPREAD[suite])] if suite in SPREAD and importlib.util.find_spec('xdist') else []
+    junit = [f'--junitxml={report / Path(suite).stem}.xml'] if report else []
+    return [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', *spread, *junit, suite]
 
 
 def run_suite(command, root):
@@ -79,8 +89,8 @@ def run_suite(command, root):
     return {'command': command[1:], 'exitCode': result.returncode, 'seconds': seconds}, result.stdout
 
 
-def run_group(group, output, root=ROOT):
-    commands = [suite_command(suite, root) for suite in suites(group, root)]
+def run_group(group, output, root=ROOT, report=None):
+    commands = [suite_command(suite, root, report) for suite in suites(group, root)]
     with ThreadPoolExecutor(os.cpu_count()) as pool:
         # The largest files first, so a long suite doesn't start last and run on alone.
         running = {command[-1]: pool.submit(run_suite, command, root)
@@ -135,18 +145,17 @@ def run_pinned(group, output, pin):
         if group == 'lab':
             check_inventory(group, [p for p in suites(group, tree) if p.startswith('tests/desktop/')])
             return run_group(group, output, tree)
-        files = [path.relative_to(tree).as_posix() for pattern in SURFACE
-                 for path in sorted(tree.glob(pattern)) if path.is_file()]
-        check_inventory(group, files)
-        # Each file stays whole in one worker (pytest-xdist).
-        command = [sys.executable, '-B', '-m', 'pytest', '-v', '-n', str(os.cpu_count()), '--dist', 'loadfile', *files,
-                   '--junitxml=' + str(output.resolve() / 'surface-tests.xml')]
-        return subprocess.run(command, cwd=tree, env=dict(os.environ, PUTGD_MAP_HARNESS=str(pin))).returncode
+        check_inventory(group, [path.relative_to(tree).as_posix() for pattern in SURFACE
+                                for path in sorted(tree.glob(pattern)) if path.is_file()])
+        report = output.resolve() / 'surface-tests'
+        report.mkdir(parents=True, exist_ok=True)
+        os.environ['PUTGD_MAP_HARNESS'] = str(pin)
+        return run_group(group, output, tree, report)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('group', choices=(*GROUPS, 'evidence', 'surface'))
+    parser.add_argument('group', choices=(*GROUPS, 'evidence'))
     parser.add_argument('--harness', type=Path)
     parser.add_argument('--output', type=Path, default=ROOT / 'build/contracts')
     args = parser.parse_args()
