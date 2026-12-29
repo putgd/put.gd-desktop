@@ -8,6 +8,7 @@
 #include <QJsonArray>
 #include <QMetaObject>
 #include <QTimer>
+#include <QUuid>
 #include <memory>
 #include <algorithm>
 #include <chrono>
@@ -21,6 +22,14 @@ namespace {
 Error invalid(const QString& message) { return {"invalid_request", message, {}}; }
 // What an export's output depends on: format, codec, size and the two sound sources.
 QJsonArray outputChoice(const QJsonObject& c) { return QJsonArray{c["format"], c["codec"], c["maxEdge"], c["audio"].toObject()["system"], c["audio"].toObject()["microphone"]}; }
+// Replaces a file only once the whole copy is beside it: a full disk or a lost drive leaves the old file.
+bool placeCopy(const QString& from, const QString& to, bool replace) {
+    if (!replace || !QFileInfo::exists(to)) return QFile::copy(from, to);
+    const auto part = QFileInfo(to).absolutePath() + "/.putgd-" + QUuid::createUuid().toString(QUuid::WithoutBraces) + ".part";
+    if (QFile::copy(from, part) && std::rename(QFile::encodeName(part).constData(), QFile::encodeName(to).constData()) == 0) return true;
+    QFile::remove(part);
+    return false;
+}
 bool integer(const QJsonValue& value, qint64 min, qint64 max, qint64* out) {
     if (!value.isDouble()) return false;
     const double number = value.toDouble();
@@ -1286,8 +1295,7 @@ void RecordingService::exportTo(const QString& command, const QJsonObject& param
         if (!error && file.size() > maximum) error = {"input_excessive", putgd::strings::resident::recording_service::the_exported_clip_exceeds_the(), {{"bytes", double(file.size())}, {"limit", double(maximum)}}};
         if (error) { failed(error); return; }
         if (command == "saveCopy") {
-            if (overwrite && QFileInfo::exists(destination)) QFile::remove(destination);
-            if (!QFile::copy(output, destination)) { failed({"local_save_failed", putgd::strings::resident::recording_service::cannot_write_the_copy(), {{"path", destination}}}); return; }
+            if (!placeCopy(output, destination, overwrite)) { failed({"local_save_failed", putgd::strings::resident::recording_service::cannot_write_the_copy(), {{"path", destination}}}); return; }
             QFile::setPermissions(destination, QFile::ReadOwner | QFile::WriteOwner);
             QFile::remove(output);
             s.lastExport["status"] = "saved";

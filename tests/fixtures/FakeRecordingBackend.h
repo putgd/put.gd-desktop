@@ -14,6 +14,7 @@ public:
  QByteArray exportBytes=QByteArray("\0\0\0\x18" "ftypisom",12)+QByteArray(4096,'r');RecordingEdit lastEdit;RecordingConfig lastConfig;qint64 lastPreviewTime=-1;
  QJsonObject lastReviewOptions,lastControlParams;QList<QJsonObject> reviewReplies;  // the window's next review answers, in order; {error: {code, message}} refuses
  QList<std::function<void()>> reviewHooks;QList<QJsonObject> reviewCalls;  // every review command's parameters, in order
+ std::function<void()> onExported;  // the clip is written, the service hasn't heard of it yet
  QString failExportCode="recording_export_failed";  // recording_helper_timeout: the deadline passed, the helper still exports  // run as each review command arrives, before its answer
  QJsonObject stopAudioSources;  // stop's audioSources {system, microphone}, when set
  QJsonObject capabilities() const override {return {{"available",available},{"reason",available?QString():QString("fake_off")},{"targets",QJsonArray{"monitor","desktop","region","window"}},{"formats",QJsonArray{"mp4","webm","gif","webp"}},{"codecs",QJsonObject{{"mp4",QJsonArray{"h264","h265"}},{"webm",QJsonArray{"vp9"}}}},{"audio",QJsonObject{{"system",true},{"microphone",false}}},{"overlayExclusion",QJsonObject{{"region",true}}}};}
@@ -47,7 +48,7 @@ public:
   ++exports;lastEdit=edit;lastConfig=config;log<<"export";
   auto finish=[this,edit,output,reply]{
    if(failExport){reply({failExportCode,"Synthetic export failure",{}},{});return;}
-   QFile file(output);if(!file.open(QIODevice::WriteOnly)){reply({"recording_io","cannot write",{}},{});return;}file.write(exportBytes);file.close();
+   QFile file(output);if(!file.open(QIODevice::WriteOnly)){reply({"recording_io","cannot write",{}},{});return;}file.write(exportBytes);file.close();if(onExported)onExported();
    reply({},{{"bytes",double(exportBytes.size())},{"durationUs",double(edit.exportDuration(durationUs))}});
   };
   if(deferExports)pendingExports.append(std::move(finish));else finish();
