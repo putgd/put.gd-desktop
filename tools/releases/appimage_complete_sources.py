@@ -123,8 +123,9 @@ def _run(*args, **kwargs):
 
 GIT_ATTEMPTS = 3
 GIT_COMMAND_SECONDS = 240
-# Git gives up on a transfer that stays under 1000 bytes a second for a minute.
-GIT_NETWORK = {'GIT_HTTP_LOW_SPEED_LIMIT': '1000', 'GIT_HTTP_LOW_SPEED_TIME': '60', 'GIT_TERMINAL_PROMPT': '0'}
+# Git gives up on a transfer that stays under 1000 bytes a second for two minutes.
+# aws-sdk-cpp takes 52 to 63 seconds, and GitHub can be silent while it prepares the data.
+GIT_NETWORK = {'GIT_HTTP_LOW_SPEED_LIMIT': '1000', 'GIT_HTTP_LOW_SPEED_TIME': '120', 'GIT_TERMINAL_PROMPT': '0'}
 
 
 def checkout_git(repository, commit, checkout, *, sleep=time.sleep):
