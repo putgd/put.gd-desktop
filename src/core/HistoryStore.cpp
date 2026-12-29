@@ -162,10 +162,11 @@ void HistoryStore::setBusyHandlingForTesting(int busyTimeoutMs,int writeRetryWin
  configuredBusyTimeoutMs.store(busyTimeoutMs<0?defaultBusyTimeoutMs:busyTimeoutMs);
  configuredWriteRetryWindowMs.store(writeRetryWindowMs<0?defaultWriteRetryWindowMs:writeRetryWindowMs);
 }
+int HistoryStore::writeRetryWindowMs() {return configuredWriteRetryWindowMs.load();}
 template<class Fn> Error HistoryStore::runWrite(Fn&& fn) {
  if(error_)return error_;
  const int readTimeoutMs=configuredBusyTimeoutMs.load();
- const int windowMs=configuredWriteRetryWindowMs.load();
+ const int windowMs=writeRetryWindowMs();
  QElapsedTimer elapsed;elapsed.start();
  // Bound time waiting on the per-path write lock by the same write window so queued writers
  // never pile up into N*windowMs waits during an external lock or shutdown (#3259).

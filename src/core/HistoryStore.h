@@ -27,6 +27,8 @@ public:
  HistoryStore(const HistoryStore&)=delete;
  // Test hook for deterministic busy-timeout and write-retry coverage; negative restores defaults.
  static void setBusyHandlingForTesting(int busyTimeoutMs,int writeRetryWindowMs);
+ // How long a write keeps trying while another connection holds the lock.
+ static int writeRetryWindowMs();
  Error error() const {return error_;}
  Error saveOperation(const Operation&,const ProviderRegistry* = nullptr); // operation and item ledger in one transaction
  // Persist the full operation snapshot atomically with only changed ledger items.
