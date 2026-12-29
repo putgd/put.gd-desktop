@@ -498,33 +498,40 @@ def verify(directory, receipt, image):
         raise ValueError('Complete source component inventory differs from AppImage')
     if receipt['runtime'] != runtime_inputs(image, ROOT / 'packaging/appimage/runtime-source.json'):
         raise ValueError('Runtime source closure differs from approved sources')
+    # A lookup by name scans to the end and rewinds the gzip stream. Hash
+    # each member as it arrives, even if the catalog comes after the files.
+    found, measured, catalog = set(), {}, None
     with tarfile.open(path) as packed:
-        catalog = json.load(packed.extractfile('SOURCES.json'))
-        if catalog['appImage'] != image['artifact'] or catalog['runtime'] != receipt['runtime']:
-            raise ValueError('Archived source catalog differs from receipt')
-        projected = [{k: v for k, v in item.items() if k in ('id', 'source', 'external')}
-                     for item in catalog['components']]
-        if projected != receipt['components']:
-            raise ValueError('Archived source coverage differs from component inventory')
-        expected = {item['file']: item for item in catalog['files']}
-        patch = image['toolLock']['buildInputs'].get('icu', {}).get('patchSha256')
-        if patch and expected.get('build-recipes/packaging/appimage/icu-23572.patch', {}).get('sha256') != patch:
-            raise ValueError('ICU backport missing or changed in complete source')
-        found = set()
         for member in packed:
             if not member.isfile() or Path(member.name).is_absolute() or '..' in Path(member.name).parts or member.name in found:
                 raise ValueError('Unsafe source archive member')
             found.add(member.name)
-            if member.name in ('SOURCES.json', 'README.txt'):
+            if member.name == 'README.txt':
                 continue
-            item = expected.get(member.name)
-            if item is None or item['bytes'] != member.size or hashlib.file_digest(packed.extractfile(member), 'sha256').hexdigest() != item['sha256']:
-                raise ValueError('Archived source file differs from catalog')
-        if found != set(expected) | {'SOURCES.json', 'README.txt'}:
-            raise ValueError('Archived source files missing from catalog')
-        for item in catalog['components']:
-            if 'external' not in item and not any(name.startswith(item['directory'] + '/') for name in found):
-                raise ValueError('Bundled component source is empty')
+            with packed.extractfile(member) as stream:
+                if member.name == 'SOURCES.json':
+                    catalog = json.load(stream)
+                else:
+                    measured[member.name] = (member.size, hashlib.file_digest(stream, 'sha256').hexdigest())
+    if not catalog or catalog['appImage'] != image['artifact'] or catalog['runtime'] != receipt['runtime']:
+        raise ValueError('Archived source catalog differs from receipt')
+    projected = [{k: v for k, v in item.items() if k in ('id', 'source', 'external')}
+                 for item in catalog['components']]
+    if projected != receipt['components']:
+        raise ValueError('Archived source coverage differs from component inventory')
+    expected = {item['file']: item for item in catalog['files']}
+    patch = image['toolLock']['buildInputs'].get('icu', {}).get('patchSha256')
+    if patch and expected.get('build-recipes/packaging/appimage/icu-23572.patch', {}).get('sha256') != patch:
+        raise ValueError('ICU backport missing or changed in complete source')
+    for name, (size, digest) in measured.items():
+        item = expected.get(name)
+        if item is None or item['bytes'] != size or item['sha256'] != digest:
+            raise ValueError('Archived source file differs from catalog')
+    if found != set(expected) | {'SOURCES.json', 'README.txt'}:
+        raise ValueError('Archived source files missing from catalog')
+    for item in catalog['components']:
+        if 'external' not in item and not any(name.startswith(item['directory'] + '/') for name in found):
+            raise ValueError('Bundled component source is empty')
     return path
 
 
