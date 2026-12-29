@@ -365,7 +365,7 @@ exit "$STATUS"
         for name in ('native', 'source-build', 'appimage'):
             self.assertIn("if: inputs.release_tag != '' || inputs.planned_nightly\n"
                           '        run: python3 tools/releases/verify_tag.py', job(packages, name))
-            self.assertIn('bash tools/ci/sdk-source.sh', job(packages, name))
+            self.assertIn('bash tools/ci/download-sdk-source.sh', job(packages, name))
         self.assertIn('bash tools/releases/build-arch.sh', job(packages, 'arch'))
         install = job(packages, 'arch-install')
         self.assertIn('needs: arch', install)

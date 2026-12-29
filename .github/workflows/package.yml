@@ -122,7 +122,7 @@ jobs:
           # npm's own per-request retries for registry errors (#368); #332's exit 152 is a CPU-time kill, not this.
           npm_config_fetch_retries: '5'
         run: |
-          python3 tools/ci/side_by_side.py 'python3 tools/proton/provision_runtime.py' 'bash tools/ci/sdk-source.sh'
+          python3 tools/ci/side_by_side.py 'python3 tools/proton/provision_runtime.py' 'bash tools/ci/download-sdk-source.sh'
       - name: Verify restored prefix
         if: steps.sdk-cache.outputs.cache-hit == 'true'
         run: python3 tools/ci/sdk_cache.py verify --key '${{ steps.sdk-key.outputs.key }}'
@@ -295,7 +295,7 @@ jobs:
         env:
           npm_config_fetch_retries: '5'
         run: |
-          python3 tools/ci/side_by_side.py 'python3 tools/proton/provision_runtime.py' 'bash tools/ci/sdk-source.sh'
+          python3 tools/ci/side_by_side.py 'python3 tools/proton/provision_runtime.py' 'bash tools/ci/download-sdk-source.sh'
       - name: Verify restored prefix
         if: steps.sdk-cache.outputs.cache-hit == 'true'
         run: python3 tools/ci/sdk_cache.py verify --key '${{ steps.sdk-key.outputs.key }}'
@@ -519,7 +519,7 @@ jobs:
           # npm's own per-request retries for registry errors (#368); #332's exit 152 is a CPU-time kill, not this.
           npm_config_fetch_retries: '5'
         run: |
-          set -- 'python3 tools/proton/provision_runtime.py' 'bash tools/ci/sdk-source.sh'
+          set -- 'python3 tools/proton/provision_runtime.py' 'bash tools/ci/download-sdk-source.sh'
           if [ "$DEPENDENCIES_RESTORED" = true ]; then
             set -- "$@" 'python3 tools/releases/provision-appimage.py --qt-root "$QT_ROOT_DIR" --skip-build'
           fi

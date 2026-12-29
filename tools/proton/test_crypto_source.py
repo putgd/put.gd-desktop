@@ -1,8 +1,11 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -92,6 +95,100 @@ class CryptoSourceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'license'):
             provision.apply_crypto_source(self.work, self.source, self.lock)
         self.assertTrue((self.target / 'src/obsolete.ts').exists())
+
+
+class DownloadTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        (self.root / 'bin').mkdir()
+        (self.root / 'work').mkdir()
+        self.copy = self.root / 'new/copy'
+        source = self.root / 'source'
+        for name in ('cli/a', 'web/b', 'LICENSE'):
+            (source / name).parent.mkdir(parents=True, exist_ok=True)
+            (source / name).write_text(name)
+        for args in (['init', '-q'], ['config', 'uploadpack.allowFilter', 'true'], ['add', '-A'],
+                      ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@invalid', 'commit', '-qm', 'fixture']):
+            subprocess.run(['git', '-C', str(source), *args], check=True)
+        self.commit = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
+
+    def stand_in(self, name, command, script):
+        """A program that runs the script before the real one when it is called with this command."""
+        path = self.root / 'bin' / name
+        path.write_text(f'''#!/bin/bash
+case "$*" in "{command}"*)
+  echo >> {self.root}/tries; tries=$(wc -l < {self.root}/tries)
+  {script};;
+esac
+exec {shutil.which(name) or 'true'} "$@"
+''')
+        path.chmod(0o755)
+
+    def call(self, code):
+        program = f'''import importlib.util, pathlib
+spec = importlib.util.spec_from_file_location('provision', {spec.origin!r})
+provision = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(provision)
+{code}
+print('done')
+'''
+        # Like a CI step, this waits until nobody holds the output open.
+        return subprocess.run([sys.executable, '-c', program], capture_output=True, text=True, timeout=30,
+                              env=os.environ | {'PATH': f"{self.root / 'bin'}:{os.environ['PATH']}", 'PYTHONPATH': str(Path(spec.origin).parent)})
+
+    def fetch(self, limit=60):
+        return self.call(f"provision.FIRST_TRY_SECONDS = {limit}\n"
+                         f"provision.fetch_source({'file://' + str(self.root / 'source')!r}, {self.commit!r}, ['cli'], pathlib.Path({str(self.copy)!r}))")
+
+    def tries(self):
+        return len((self.root / 'tries').read_text().splitlines())
+
+    def test_a_usual_download_takes_one_try_and_only_the_named_directories(self):
+        self.stand_in('git', 'clone', ':')
+        done = self.fetch()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.tries(), 1)
+        self.assertEqual(sorted(path.name for path in self.copy.iterdir()), ['.git', 'LICENSE', 'cli'])
+        self.assertEqual([path.name for path in self.copy.parent.iterdir()], ['copy'])
+
+    def test_a_hanging_download_starts_over_and_a_slow_one_may_finish(self):
+        # The files come with the checkout, so that can hang too. A helper of the stopped git
+        # lives on, here until the test has ended. Each command of the first try gets three seconds here instead of 60.
+        for command in ('clone', 'checkout'):
+            with self.subTest(command=command):
+                shutil.rmtree(self.copy, ignore_errors=True)
+                (self.root / 'tries').unlink(missing_ok=True)
+                self.stand_in('git', command, f'''if [ $tries = 1 ]; then
+    (for i in $(seq 600); do [ -e {self.root} ] || exit; sleep 0.1; done) &
+    printf hanging; exec sleep 600
+  else sleep 5; fi''')
+                done = self.fetch(limit=3)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertRegex(done.stdout, r'hanging\n::warning::Downloading file://.* again\n(.*\n)*done\n$')
+                self.assertEqual(self.tries(), 2)
+                self.assertEqual(sorted(path.name for path in self.copy.iterdir()), ['.git', 'LICENSE', 'cli'])
+                self.assertEqual([path.name for path in self.copy.parent.iterdir()], ['copy'])
+
+    def test_a_download_that_fails_twice_stops_the_build(self):
+        self.stand_in('git', 'clone', 'exit 7')
+        self.assertNotEqual(self.fetch().returncode, 0)
+        self.assertEqual(self.tries(), 2)
+
+    def test_packages_are_installed_again_once_and_never_when_offline(self):
+        # An installation that hangs is stopped; here after three seconds instead of 60. The second may be slower.
+        hangs = 'if [ $tries = 1 ]; then exec sleep 600; else sleep 5; fi'
+        for script, offline, works, tries in ((':', False, True, 1), ('[ $tries = 2 ] || exit 152', False, True, 2),
+                                              (hangs, False, True, 2), ('exit 152', False, False, 2),
+                                              ('exit 152', True, False, 1)):
+            with self.subTest(script=script, offline=offline):
+                (self.root / 'tries').unlink(missing_ok=True)
+                self.stand_in('npm', 'ci --ignore-scripts', f'echo "$*" > {self.root}/arguments; {script}; exit 0')
+                done = self.call(f"provision.FIRST_TRY_SECONDS = {3 if script == hangs else 60}\n"
+                                 f"provision.install_packages(pathlib.Path({str(self.root / 'work')!r}), {offline})")
+                self.assertEqual((done.returncode == 0, self.tries()), (works, tries), done.stderr)
+                self.assertEqual('--offline' in (self.root / 'arguments').read_text(), offline)
 
 
 if __name__ == '__main__':
