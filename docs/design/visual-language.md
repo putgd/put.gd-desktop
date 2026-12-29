@@ -428,7 +428,7 @@ for `Capture region (encrypted)`). The ▾ menus are:
 | --- | --- | --- |
 | Main capture | Chosen action (Capture region by default) | Repeat last region, Capture region (encrypted) when available, other capture actions, Edit submenu when editing is primary, output summary, Capture delay |
 | Edit | Capture region & edit | Capture scrolling region & edit, a separator, Edit clipboard image, Edit an image file… |
-| Copy text | Copy text from region | Copy image from region (`copy-image`) |
+| Copy text | Copy text from region | Copy image from region (`copy-image`), Pin to screen (`pin`), Close all pins |
 | Upload | Upload clipboard | Upload files… (`upload`); Upload encrypted files… (`lock`) under the file manager's encrypted-entry condition (`OperationService::encryptedEntryState()`) |
 | Album | Opens the album composer on the current draft | Make an album from images… (`images`) |
 
@@ -545,6 +545,7 @@ stay within 24 glyphs (`Scroll capture & edit`, `Album from images…`,
 | | `scrolledit` | Capture scrolling region & edit | Edit menu |
 | | `record` | Record screen | Record |
 | Copy | `text` | Copy text from region | Copy text |
+| | `pin` | Pin to screen | Copy text menu |
 | | `copyimage` | Copy image from region | Copy text menu |
 | | `shorten` | Shorten clipboard link | Files & albums in the tray |
 | Upload/Make | `clipboard` | Upload clipboard | Upload |
@@ -561,10 +562,10 @@ lists, or `action.invoke` capture routes.
 The tray places its top-level capture, edit, copy, and record actions in one
 capture group followed by separators before upload/files, delay/output, and
 app/quit.
-Settings → Hotkeys groups its 18 rows into four named cards
+Settings → Hotkeys groups its 19 rows into four named cards
 (`Screen capture`, `Copy to clipboard`, `Upload`, and `Albums`). Output lists leave out `repeat`
 (it follows Capture region), `scrolledit` (it follows Capture region & edit),
-`text`, `copyimage` and `shorten`. These three copy to the clipboard without an
+`pin` (it opens a temporary window), `text`, `copyimage` and `shorten`. The last three copy to the clipboard without an
 upload route. [Shorten clipboard link](storage-providers.md#shorten-a-clipboard-link-2792)
 also saves the result in History. The words of the
 capture output summary and its rows come from one function
