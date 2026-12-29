@@ -12,8 +12,8 @@ import subprocess
 import tempfile
 
 
-def run(*argv, seconds=None):
-    subprocess.run(list(argv), check=True, timeout=seconds)
+def run(*argv, **options):
+    subprocess.run(list(argv), check=True, **options)
 
 
 # Qt's qt_attribution.json entries name their licence files, for example
@@ -56,14 +56,14 @@ def repository_name(item):
     return item['repository'].rsplit('/', 1)[1].removesuffix('.git')
 
 
-def download(item, destination, files, seconds=None):
+def download(item, destination, files, **options):
     run('git', 'init', str(destination))
     run('git', '-C', str(destination), 'remote', 'add', 'origin', item['repository'])
-    run('git', '-C', str(destination), 'fetch', '--depth', '1', '--filter=blob:none', 'origin', item['commit'], seconds=seconds)
+    run('git', '-C', str(destination), 'fetch', '--depth', '1', '--filter=blob:none', 'origin', item['commit'], **options)
     if files:
         run('git', '-C', str(destination), 'sparse-checkout', 'set', '--no-cone', *files)
     # The files themselves come with the checkout.
-    run('git', '-C', str(destination), 'checkout', '--detach', 'FETCH_HEAD', seconds=seconds)
+    run('git', '-C', str(destination), 'checkout', '--detach', 'FETCH_HEAD', **options)
 
 
 def checkout(item, destination, files=None):
@@ -71,13 +71,15 @@ def checkout(item, destination, files=None):
         raise ValueError('Dependency source destination must be new: ' + str(destination))
     # Now and then a connection hangs for minutes while it is set up, and a new one works
     # at once. Only the first try has a limit, for a day when GitHub is slow. It has its
-    # own directory, because a helper of the stopped git may still write there.
+    # own directory and log, because a helper of the stopped git may live on: it could
+    # still write there, and the job's step only ends once nobody holds its output open.
     first = Path(tempfile.mkdtemp(prefix='.first-try-', dir=destination.parent))
     try:
-        download(item, first / 'source', files, FIRST_TRY_SECONDS)
+        with (first / 'log').open('w') as log:
+            download(item, first / 'source', files, timeout=FIRST_TRY_SECONDS, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         (first / 'source').rename(destination)
     except subprocess.SubprocessError:
-        print('::warning::Downloading ' + item['repository'] + ' again', flush=True)
+        print((first / 'log').read_text(errors='replace') + '::warning::Downloading ' + item['repository'] + ' again', flush=True)
         download(item, destination, files)
     finally:
         shutil.rmtree(first, ignore_errors=True)

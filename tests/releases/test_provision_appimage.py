@@ -1,11 +1,14 @@
 """The AppImage's pinned sources: which ones, and which of their files, each kind of run downloads."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -62,8 +65,8 @@ class Download(unittest.TestCase):
         self.item = {'repository': source.as_uri(), 'commit': subprocess.check_output(
             [*git, 'rev-parse', 'HEAD'], text=True).strip()}
 
-    def checkout(self, action, command='fetch --depth'):
-        """Run ACTION before each git COMMAND. The first try gets two seconds here instead of 60."""
+    def stand_in(self, action, command='fetch --depth'):
+        """Run ACTION before each git COMMAND."""
         (self.bin / 'git').write_text(f"""#!/bin/sh
 case " $* " in *' {command} '*)
   echo try >> {self.root}/tries; tries=$(wc -l < {self.root}/tries)
@@ -72,7 +75,10 @@ esac
 exec {shutil.which('git')} "$@"
 """)
         (self.bin / 'git').chmod(0o755)
-        with patch.dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}'), patch.object(provision, 'FIRST_TRY_SECONDS', 2):
+        return f'{self.bin}:{os.environ["PATH"]}'
+
+    def checkout(self, action):
+        with patch.dict(os.environ, PATH=self.stand_in(action)):
             provision.checkout(self.item, self.root / 'copy', ('/LICENSE',))
 
     def tries(self):
@@ -88,13 +94,31 @@ exec {shutil.which('git')} "$@"
 
     def test_a_hanging_download_starts_over_and_a_slow_one_may_finish(self):
         # The files come with the checkout, so that can hang too. A helper of the stopped git goes on
-        # writing for three seconds, while the second try runs.
+        # writing for up to a minute. The first try gets two seconds here instead of 60.
+        program = '''import importlib.util, json, pathlib, sys
+spec = importlib.util.spec_from_file_location('provision_appimage', sys.argv[1])
+provision = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(provision)
+provision.FIRST_TRY_SECONDS = 2
+provision.checkout(json.loads(sys.argv[2]), pathlib.Path(sys.argv[3]), ('/LICENSE',))
+print('done')
+'''
         for command in ('fetch --depth', 'checkout --detach'):
             with self.subTest(command=command):
-                self.checkout('''if [ $tries = 1 ]; then
-    (for i in $(seq 30); do mkdir -p "$2/.git"; : > "$2/late"; : > "$2/.git/index.lock"; sleep 0.1; done) &
-    exec sleep 600
+                path = self.stand_in(f'''if [ $tries = 1 ]; then
+    (for i in $(seq 600); do [ ! -e {self.root}/stop ] || exit; mkdir -p "$2/.git"; : > "$2/late"; : > "$2/.git/index.lock"; sleep 0.1; done) &
+    echo hanging; exec sleep 600
   else sleep 4; fi''', command)
+                try:
+                    # Like the job's step, this waits until nobody holds the output open.
+                    done = subprocess.run([sys.executable, '-c', program, str(SPEC.origin), json.dumps(self.item), str(self.root / 'copy')],
+                                          env=os.environ | {'PATH': path}, capture_output=True, text=True, timeout=30)
+                finally:
+                    (self.root / 'stop').touch()
+                    time.sleep(1)
+                (self.root / 'stop').unlink()
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertRegex(done.stdout, r'hanging\n::warning::Downloading file://.* again\n(.*\n)*done\n$')
                 self.assertEqual((self.tries(), self.files()), (2, ['.git', 'LICENSE']))
                 self.assertFalse((self.root / 'copy/.git/index.lock').exists())
                 shutil.rmtree(self.root / 'copy')
