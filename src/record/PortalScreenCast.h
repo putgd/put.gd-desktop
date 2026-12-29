@@ -35,6 +35,11 @@ public:
     // One stream from its node and property map; (ii) pairs arrive as D-Bus
     // structures from the portal or as two-element lists.
     static Stream parseStream(quint32 node, const QVariantMap& props);
+signals:
+    // The portal closed a live session (for example from the desktop's own screen-sharing indicator).
+    void lost();
+private slots:
+    void sessionClosed(const QVariantMap& details);
 private:
     void request(const QString& method, const QList<QVariant>& arguments, QVariantMap options, std::function<void(quint32, QVariantMap)> onResponse);
     void fail(const Error&);

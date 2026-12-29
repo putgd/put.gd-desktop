@@ -1182,6 +1182,8 @@ int main(int argc,char* argv[]) {
  if(coreNative||native)tray.setActivationTokens(&putgd::X11Shortcuts::activationToken);
  if(coreNative)QObject::connect(coreNative,&putgd::X11CoreSourceAdapter::actionRequested,&tray,requested);
  if(native)QObject::connect(native,&putgd::X11SourceAdapter::actionRequested,&tray,requested);
+ if(coreNative||(native&&putgd::cinnamonCoreSessionEnvironment()))
+  operations.setBannerGate([&tray](const QString& source,std::function<void()> ready){return tray.dismissOwnBannersForCapture(source,std::move(ready));});
 #endif
 #ifdef PUTGD_NATIVE_GNOME
  if(gnome)QObject::connect(gnome,&putgd::GnomeAdapter::actionRequested,&tray,requested);

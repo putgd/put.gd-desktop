@@ -2477,6 +2477,18 @@ text = "%{name} · %{status}"
 params = {name = "string", status = "string"}
 context = "The banner's line: the work's name and status."
 
+[history.window.banner_recording]
+text = "Screen recording"
+context = "Name of a screen recording in History's activity banner, before it becomes an upload."
+
+[history.window.recording_progress]
+text = "Recording progress"
+context = "Accessible name of the progress indicator for a screen recording in History's activity banner."
+
+[history.window.discard_recording]
+text = "Discard recording…"
+context = "Accessible name for opening the existing recording discard confirmation from History."
+
 [history.window.cancel_named]
 text = "Cancel %{line}"
 params = {line = "string"}

@@ -155,6 +155,7 @@ public:
     bool twoRows() const { return twoRows_; }
     // The in-bar discard question is showing (Discard… while recording or paused).
     bool confirming() const { return confirming_; }
+    void askDiscard();
     RecordingConfig config() const { return config_; }
     bool requestedAudio() const { return audioIntent_; }
     bool effectiveAudio() const { return config_.audio.system; }
@@ -205,7 +206,6 @@ private:
     // Answers one press of Esc, however many ways its event arrives.
     void escapePressed(quint64 time);
     void arrange(bool twoRows);
-    void askDiscard();
     void keepRecording();
     // Places the bar again for its current size: by the placement rules, or,
     // after a drag, kept by its right edge on the screen it was dropped on.
