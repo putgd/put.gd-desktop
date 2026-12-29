@@ -75,7 +75,7 @@ Error OperationService::imageCopySourceError(const QString& action) const {
  // An adapter that reports no capture table is asked at acquisition instead.
  if(!report["capture"].isObject())return {};
  const auto entry=report["capture"].toObject().value(action);
- if(!entry.isObject())return {"source_unsupported",putgd::strings::resident::operation_image_copy::copy_image_from_region_isnt(),{}};
+ if(!entry.isObject())return {"source_unsupported",action=="pin"?strings::core::pins::unsupported():putgd::strings::resident::operation_image_copy::copy_image_from_region_isnt(),{}};
  const auto status=entry.toObject();if(status.value("available").toBool())return {};
  const auto reported=status.value("error");const auto object=reported.toObject();
  const auto message=reported.isString()?reported.toString():object.value("message").toString();
