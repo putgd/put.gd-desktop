@@ -122,23 +122,16 @@ def build(name, registry, period, push, root=ROOT):
     with tempfile.TemporaryDirectory(prefix='putgd-ci-image-') as temporary:
         directory = Path(temporary)
         context(config, name, directory, root)
-        # Every job unpacks its whole image before it starts, and zstd unpacks several times faster
-        # than docker's default gzip. Only a buildx container builder can push zstd layers.
-        # Without an attestation the tag names the image itself, not an index.
-        if push:
-            subprocess.run(['docker', 'buildx', 'create', '--driver', 'docker-container', '--use'], check=True)
-            command = ['docker', 'buildx', 'build', '--provenance=false', '--output',
-                       f'type=image,name={image},push=true,oci-mediatypes=true,compression=zstd,force-compression=true']
-        else:
-            command = ['docker', 'build', '--tag', image]
-        command += ['--pull', '--file', str(directory / DOCKERFILE),
-                   '--target', profile.get('target', 'profile'),
+        command = ['docker', 'build', '--pull', '--file', str(directory / DOCKERFILE),
+                   '--target', profile.get('target', 'profile'), '--tag', image,
                    '--label', 'org.opencontainers.image.source=https://github.com/'
                    + os.environ.get('GITHUB_REPOSITORY', 'putgd/put.gd-desktop'),
                    '--label', f'org.opencontainers.image.description=put.gd CI image {name}']
         for key, value in build_args(name, profile, root).items():
             command += ['--build-arg', f'{key}={value}']
         subprocess.run([*command, str(directory)], check=True)
+    if push:
+        subprocess.run(['docker', 'push', image], check=True)
     return image
 
 
