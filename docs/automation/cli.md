@@ -389,8 +389,10 @@ reconciles before another upload.
 
 Use `putgd-cli action.invoke '{"action":"pin"}'` to select a region and keep it
 above other windows. Follow the returned operation with `operation.inspect` for
-`pinId` or use `operation.cancel` while selecting. This uses the region delay
-and selection mode and leaves Repeat last region alone. Pins last until closed
+`pinId` or use `operation.cancel` while selecting. The selector uses
+`preferences.regionSelectionMode` and leaves Repeat last region alone.
+Supply `delaySeconds` (0, 3, 5 or 10) for a delay. The default is immediate,
+even if you set a delay in the app. Pins last until closed
 or put.gd exits. A new screen capture includes any visible pin.
 See [Keep a picture above other windows](../user/user-guide.md#keep-a-picture-above-other-windows).
 
