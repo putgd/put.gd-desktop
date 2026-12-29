@@ -9556,6 +9556,287 @@ void testLatePictureRecoveryRefusals() {
   }
 }
 
+// #4078: a picture fading in over many frames (including a gentle ease-in-out
+// start) leaves grey strips at boundary bands unless tracked until it settles.
+void testFadingPicture() {
+  constexpr int W = 768, H = 300, rows = 960;
+  Buf page = makeProse(W, rows);
+  fillBox(page, 0, 320, W, 440, 0xFFFFFF);
+  // 112..656 straddles 3-cell voting bands 3 and 28 with 1/3 (<50%) picture cells.
+  fillBox(page, 112, 320, 656, 440, 0xCCCCCC);
+  Buf loaded = page;
+  fillBox(loaded, 112, 320, 656, 385, 0x195A76);
+  fillBox(loaded, 112, 385, 656, 440, 0x469284);
+  fillBox(loaded, 340, 336, 440, 400, 0xF5BB59);
+  const auto blend = [&](const Buf& dst, double a) {
+    Buf out = page;
+    for (int y = 320; y < 440; ++y)
+      for (int x = 112; x < 656; ++x) {
+        const size_t o = (size_t(y) * W + size_t(x)) * 4;
+        for (int c = 0; c < 3; ++c)
+          out.px[o + size_t(c)] = uint8_t(std::lround(page.px[o + size_t(c)] * (1.0 - a) + dst.px[o + size_t(c)] * a));
+      }
+    return out;
+  };
+  constexpr double kEase[] = {0.006, 0.03, 0.12, 0.35, 0.70, 1.0};
+  // 0 = scrolling continuously, 1 = resting unhinted, 2 = resting hinted (auto-scroll), 3 = resting to Done.
+  for (int mode : {0, 1, 2, 3}) {
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    long long ms = 0;
+    for (int pos : {0, 70, 140, 210}) {
+      const TrackerHint h = mode == 2 ? TrackerHint{true, pos ? 70 : 0, 20} : TrackerHint{};
+      const auto r = tracker.addFrame(cropFrame(page, pos, H).view(), h, ms += 40);
+      check("fade: placed before start", r.status == TrackStatus::Placed && r.position == pos);
+    }
+    int pos = 210;
+    for (double a : kEase) {
+      if (mode == 0) pos += 12;
+      const TrackerHint h = mode == 2 ? TrackerHint{true, 0, 4} : TrackerHint{};
+      tracker.addFrame(cropFrame(blend(loaded, a), pos, H).view(), h, ms += 25);
+    }
+    if (mode == 3) {
+      const Buf endFrame = cropFrame(loaded, pos, H);
+      const FrameView screen = endFrame.view();
+      tracker.addFrame(screen, {}, ms += 100);
+      const auto t = tracker.finish(&screen);
+      check("fade at rest to Done: exact without warning",
+            !t.skipped && !t.mismatched && samePage(canvas.image(t.top, t.bottom), cropFrame(loaded, 0, pos + H)));
+      continue;
+    }
+    for (int step : {30, 60, 100, 120, rows - H - pos - 310}) {
+      if (step <= 0) continue;
+      pos += step;
+      const TrackerHint h = mode == 2 ? TrackerHint{true, step, std::max(20, step / 2)} : TrackerHint{};
+      const auto r = tracker.addFrame(cropFrame(loaded, pos, H).view(), h, ms += 40);
+      check("fade: placed after load", r.status == TrackStatus::Placed && r.position == pos);
+    }
+    const auto t = tracker.finish();
+    check("fade: complete without grey strips or warning",
+          !t.skipped && !t.mismatched && samePage(canvas.image(t.top, t.bottom), loaded));
+  }
+  // Regression (#4078): opening fade frame whose light middle band shifts by
+  // only 1-2 RGB levels while darker top and bottom bands cross the 2-level
+  // threshold must stay one box instead of splitting a flat dark bottom strip.
+  {
+    Buf splitLoaded = page;
+    fillBox(splitLoaded, 112, 320, 656, 365, 0x195A76);
+    fillBox(splitLoaded, 112, 365, 656, 395, 0x9BB0A8);
+    fillBox(splitLoaded, 112, 395, 656, 440, 0x183659);
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    long long ms = 0;
+    for (int pos : {0, 70, 140, 205})
+      tracker.addFrame(cropFrame(page, pos, H).view(), TrackerHint{true, pos ? (pos == 205 ? 65 : 70) : 0, 20}, ms += 40);
+    tracker.addFrame(cropFrame(blend(splitLoaded, 0.02), 210, H).view(), TrackerHint{true, 5, 6}, ms += 25);
+    for (double a : {0.08, 0.30, 0.70, 1.0})
+      tracker.addFrame(cropFrame(blend(splitLoaded, a), 210, H).view(), TrackerHint{true, 0, 4}, ms += 25);
+    int prev = 210;
+    for (int p : {250, 330, 440, 550, rows - H}) {
+      const int step = p - prev;
+      prev = p;
+      tracker.addFrame(cropFrame(splitLoaded, p, H).view(), TrackerHint{true, step, std::max(20, step / 2)}, ms += 40);
+    }
+    const auto t = tracker.finish();
+    check("fade with light middle band: single box, exact without warning",
+          !t.skipped && !t.mismatched && samePage(canvas.image(t.top, t.bottom), splitLoaded));
+  }
+}
+
+void testFadingPictureLeavesUnfinished() {
+  constexpr int W = 768, H = 300, rows = 960;
+  Buf page = makeProse(W, rows);
+  fillBox(page, 0, 320, W, 440, 0xFFFFFF);
+  fillBox(page, 112, 320, 656, 440, 0xCCCCCC);
+  Buf loaded = page;
+  fillBox(loaded, 112, 320, 656, 385, 0x195A76);
+  fillBox(loaded, 112, 385, 656, 440, 0x469284);
+  const auto blend = [&](double a) {
+    Buf out = page;
+    for (int y = 320; y < 440; ++y)
+      for (int x = 112; x < 656; ++x) {
+        const size_t o = (size_t(y) * W + size_t(x)) * 4;
+        for (int c = 0; c < 3; ++c)
+          out.px[o + size_t(c)] = uint8_t(std::lround(page.px[o + size_t(c)] * (1.0 - a) + loaded.px[o + size_t(c)] * a));
+      }
+    return out;
+  };
+  // Case A: top rows leave the screen before the fade finishes.
+  {
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    long long ms = 0;
+    for (int pos : {0, 80, 160, 240, 290}) tracker.addFrame(cropFrame(page, pos, H).view(), {}, ms += 40);
+    int pos = 290;
+    for (double a : {0.15, 0.45, 0.75, 1.0}) {
+      pos += 25;
+      tracker.addFrame(cropFrame(blend(a), pos, H).view(), {}, ms += 40);
+    }
+    for (int p : {460, 560, rows - H}) tracker.addFrame(cropFrame(loaded, p, H).view(), {}, ms += 40);
+    const auto t = tracker.finish();
+    check("fade leaving top off-screen before finishing warns", !t.skipped && t.mismatched > 0);
+  }
+  // Case B: fade begins only after the placeholder's top already scrolled off.
+  {
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    long long ms = 0;
+    for (int pos : {0, 90, 180, 270, 350}) tracker.addFrame(cropFrame(page, pos, H).view(), {}, ms += 40);
+    for (double a : {0.2, 0.6, 1.0}) tracker.addFrame(cropFrame(blend(a), 350, H).view(), {}, ms += 40);
+    for (int pos : {430, 540, rows - H}) tracker.addFrame(cropFrame(loaded, pos, H).view(), {}, ms += 40);
+    const auto t = tracker.finish();
+    check("fade starting after placeholder top scrolled off warns", !t.skipped && t.mismatched > 0);
+  }
+  // Case C: still fading on Done grab warns.
+  {
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    long long ms = 0;
+    for (int pos : {0, 100, 210}) tracker.addFrame(cropFrame(page, pos, H).view(), {}, ms += 40);
+    tracker.addFrame(cropFrame(blend(0.25), 210, H).view(), {}, ms += 40);
+    const Buf last = cropFrame(blend(0.75), 210, H);
+    const FrameView screen = last.view();
+    tracker.addFrame(screen, {}, ms += 40);
+    const auto t = tracker.finish(&screen);
+    check("fade still in flight on Done warns", !t.skipped && t.mismatched > 0);
+  }
+  // Case D (S2): scrolling back up (d < 0) while picture loads cut by screen bottom warns.
+  {
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    long long ms = 0;
+    for (int pos : {0, 100, 200, 300, 380}) tracker.addFrame(cropFrame(page, pos, H).view(), {}, ms += 40);
+    // Scroll back up so 320..400 is visible on the d=-40 step while 400..440 (already saved grey) is off-screen below.
+    for (int pos : {300, 220, 140}) tracker.addFrame(cropFrame(page, pos, H).view(), {}, ms += 40);
+    tracker.addFrame(cropFrame(blend(0.4), 100, H).view(), {}, ms += 40);
+    tracker.addFrame(cropFrame(loaded, 80, H).view(), {}, ms += 40);
+    for (int pos : {40, 0}) tracker.addFrame(cropFrame(loaded, pos, H).view(), {}, ms += 40);
+    const auto t = tracker.finish();
+    check("fade cut by screen bottom when scrolling back up warns", !t.skipped && t.mismatched > 0);
+  }
+  // Case E (S2): white (page-coloured) placeholder cut by screen top warns.
+  {
+    Buf wPage = makeProse(W, rows);
+    fillBox(wPage, 0, 320, W, 440, 0xFFFFFF);
+    Buf wLoaded = wPage;
+    fillBox(wLoaded, 112, 320, 656, 385, 0x195A76);
+    fillBox(wLoaded, 112, 385, 656, 440, 0x469284);
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    long long ms = 0;
+    for (int pos : {0, 90, 180, 270, 350}) tracker.addFrame(cropFrame(wPage, pos, H).view(), {}, ms += 40);
+    tracker.addFrame(cropFrame(wLoaded, 350, H).view(), {}, ms += 40);
+    for (int pos : {430, 540, rows - H}) tracker.addFrame(cropFrame(wLoaded, pos, H).view(), {}, ms += 40);
+    const auto t = tracker.finish();
+    check("page-coloured placeholder cut by screen top warns", !t.skipped && t.mismatched > 0);
+  }
+  // Case F (S1): preview sits still > 2 s at rest, then sharp image cross-fades in -> not dropped as player.
+  {
+    Buf preview = page;
+    fillBox(preview, 112, 320, 656, 440, 0x608090);
+    const auto cross = [&](double a) {
+      Buf out = preview;
+      for (int y = 320; y < 440; ++y)
+        for (int x = 112; x < 656; ++x) {
+          const size_t o = (size_t(y) * W + size_t(x)) * 4;
+          for (int c = 0; c < 3; ++c)
+            out.px[o + size_t(c)] =
+                uint8_t(std::lround(preview.px[o + size_t(c)] * (1.0 - a) + loaded.px[o + size_t(c)] * a));
+        }
+      return out;
+    };
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    long long ms = 0;
+    for (int pos : {0, 100, 210}) tracker.addFrame(cropFrame(page, pos, H).view(), {}, ms += 40);
+    tracker.addFrame(cropFrame(preview, 210, H).view(), {}, ms += 40);
+    tracker.addFrame(cropFrame(preview, 210, H).view(), {}, ms += 2200);
+    for (double a : {0.15, 0.35, 0.55, 0.75, 0.90, 1.0})
+      tracker.addFrame(cropFrame(cross(a), 210, H).view(), {}, ms += 30);
+    for (int pos : {250, 330, 440, 550, rows - H}) tracker.addFrame(cropFrame(loaded, pos, H).view(), {}, ms += 40);
+    const auto t = tracker.finish();
+    check("preview that cross-fades to sharp after 2 s rest is not dropped as player",
+          !t.skipped && !t.mismatched && samePage(canvas.image(t.top, t.bottom), loaded));
+  }
+  // Case G (S1): unfinished fade sliding under a pinned top header past 2 s warns instead of dropping as player.
+  {
+    const auto withHeader = [&](const Buf& src, int pos) {
+      Buf f = cropFrame(src, pos, H);
+      fillBox(f, 0, 0, W, 40, 0x203040);
+      return f;
+    };
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    long long ms = 0;
+    for (int pos : {0, 40, 80, 120, 160, 200, 240}) tracker.addFrame(withHeader(page, pos).view(), {}, ms += 40);
+    tracker.addFrame(withHeader(blend(0.3), 240).view(), {}, ms += 40);
+    // Slide slowly under the 40 px pinned header (y < 40) past 2 s; header pixels differ every step.
+    for (int i = 1; i <= 8; ++i)
+      tracker.addFrame(withHeader(blend(0.3 + 0.05 * i), 280 + i * 6).view(), {}, ms += 320);
+    for (int pos : {420, 540, rows - H}) tracker.addFrame(withHeader(loaded, pos).view(), {}, ms += 40);
+    const auto t = tracker.finish();
+    check("fade sliding under sticky header past 2 s warns instead of silent drop", !t.skipped && t.mismatched > 0);
+  }
+}
+
+void testLatePlayerAndSlideshowOverPlaceholder() {
+  constexpr int W = 768, H = 300, rows = 960;
+  Buf page = makeProse(W, rows);
+  fillBox(page, 0, 320, W, 440, 0xFFFFFF);
+  fillBox(page, 112, 320, 656, 440, 0xCCCCCC);
+  // Case A: playing video loads over placeholder and animates past 2 s -> drops with a warning.
+  {
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    long long ms = 0;
+    for (int pos : {0, 100, 210}) tracker.addFrame(cropFrame(page, pos, H).view(), {}, ms += 40);
+    const auto videoFrame = [&](int k) {
+      Buf f = page;
+      fillBox(f, 112, 320, 656, 440, (k & 1) ? 0x182436 : 0x243850);
+      for (int i = 0; i < 12; ++i) {
+        const int h = 24 + ((k * 37 + i * 53) % 90);
+        fillBox(f, 120 + i * 44, 438 - h, 120 + i * 44 + 32, 438, (i + k) % 2 ? 0x30B864 : 0xE89030);
+      }
+      return f;
+    };
+    int k = 0;
+    for (int i = 0; i < 8; ++i)
+      tracker.addFrame(cropFrame(videoFrame(k++), 210 + i * 10, H).view(), {}, ms += 320);
+    for (int pos : {350, 450, 560, rows - H})
+      tracker.addFrame(cropFrame(videoFrame(k++), pos, H).view(), {}, ms += 45);
+    const auto t = tracker.finish();
+    const auto img = canvas.image(t.top, t.bottom);
+    int grey = 0;
+    for (int y = 320; y < 440; ++y)
+      for (int x = 112; x < 656; ++x) {
+        const size_t o = (size_t(y) * W + size_t(x)) * 4;
+        grey += img[o] == 0xCC && img[o + 1] == 0xCC && img[o + 2] == 0xCC;
+      }
+    check("playing video over placeholder drops with a warning", !t.skipped && t.mismatched > 0);
+    check("playing video over placeholder leaves video pixels, not grey box", grey < 5000);
+  }
+  // Case B: slideshow over placeholder confirms Slide 1 and does not overwrite with Slide 2.
+  {
+    Buf sPage = makeProse(W, rows);
+    fillBox(sPage, 160, 320, 560, 440, 0xFFFFFF);
+    fillBox(sPage, 168, 320, 552, 440, 0xCCCCCC);
+    Buf slide1 = sPage, slide2 = sPage;
+    fillBox(slide1, 168, 320, 552, 440, 0x195A76);
+    fillBox(slide1, 220, 340, 360, 410, 0xF5BB59);
+    fillBox(slide2, 168, 320, 552, 440, 0x7A2048);
+    fillBox(slide2, 340, 340, 480, 410, 0x44C0A0);
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    long long ms = 0;
+    for (int pos : {0, 100, 200}) tracker.addFrame(cropFrame(sPage, pos, H).view(), {}, ms += 40);
+    for (int pos : {240, 280, 310}) tracker.addFrame(cropFrame(slide1, pos, H).view(), {}, ms += 40);
+    for (int pos : {350, 450, 560, rows - H}) tracker.addFrame(cropFrame(slide2, pos, H).view(), {}, ms += 40);
+    const auto t = tracker.finish();
+    check("slideshow over placeholder keeps confirmed slide 1",
+          !t.skipped && samePage(canvas.image(t.top, t.bottom), slide1));
+  }
+}
+
 void testSidebars() {
   testLivePanelWarning();
   testStickySideColumnThinBorders();
@@ -9601,6 +9882,9 @@ void testSidebars() {
   testLatePictureRecovery(false);
   testLatePictureRecovery(true);
   testLatePictureRecoveryRefusals();
+  testFadingPicture();
+  testFadingPictureLeavesUnfinished();
+  testLatePlayerAndSlideshowOverPlaceholder();
 }
 
 // #3037: after a fast drag of the scrollbar Firefox shows the page with its

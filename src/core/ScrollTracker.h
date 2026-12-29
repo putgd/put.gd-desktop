@@ -537,17 +537,26 @@ class ScrollTracker {
   Veiled underVeil(int k, int from, int to) const;
   bool veiledCells(int y, std::vector<uint64_t>& out) const;
   void snapshotDynamic(const FrameView& frame, long long pos, const Signature& cur, const Signature& ref, int d);
-  // A wide picture that replaced a plain placeholder. Keep it for one
-  // step: its first rows may have left the screen by the time it moves.
-  struct LatePicture { int left, right, top, bottom, changedAt; };
+  // A wide picture replacing a plain light placeholder, tracked in page rows
+  // until it settles (one step or a fade) or times out as playing media (#3944, #4078).
+  // findPlaceholders returns screen-row boxes (top, bottom in [0, height_)).
+  struct LatePicture {
+    int left = 0, right = 0;
+    long long top = 0, bottom = 0, capLo = 0, capHi = 0;
+    long long firstAt = -1, changedAt = -1;
+    int changedFrame = 0, changes = 1, stableSteps = 0, stableRest = 0;
+    uint32_t blank = 0;
+    bool complete = false, clipped = false;
+    std::vector<uint8_t> pixels;
+    std::vector<uint16_t> bands, bandTex;
+  };
   std::vector<LatePicture> late_;
-  std::vector<uint8_t> latePixels_;
-  std::vector<LatePicture> findPlaceholders(const Signature& cur, const Signature& ref, int d,
-                                            const std::vector<uint64_t>& blocked,
-                                            const std::vector<LatePicture>* skipA = nullptr, int skipAOff = 0,
+  std::vector<LatePicture> findPlaceholders(const Signature& cur, const Signature& ref, int d, long long pos,
+                                            const std::vector<uint64_t>* blocked,
+                                            const std::vector<LatePicture>* skipA = nullptr,
                                             const std::vector<LatePicture>* skipB = nullptr) const;
-  void latePictures(const FrameView& frame, const Signature& cur, const Signature& ref, int d,
-                    const std::vector<uint64_t>& blocked, bool done = false);
+  void latePictures(const FrameView& frame, const Signature& cur, const Signature& ref, int d, long long pos,
+                    const std::vector<uint64_t>* blocked, bool done = false);
   bool placeholderRecovery(const Signature& cur, const Signature& ref, long long pos, const Candidate& cand,
                            bool hadRecovery);
   const Signature* prevSig() const;
