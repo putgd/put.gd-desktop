@@ -97,13 +97,20 @@ def _contract_only(path):
 
 
 def _source_file(path):
-    return path.startswith(('src/', 'tests/')) and path.endswith(('.cpp', '.h', '.hpp', '.toml', '.py'))
+    # No package, source archive or SBOM holds anything from tests/. Its CMake files stay out, to be safe.
+    if path.startswith('tests/'):
+        return not path.endswith(('.cmake', 'CMakeLists.txt'))
+    return path.startswith('src/') and path.endswith(('.cpp', '.h', '.hpp', '.toml', '.py'))
+
+
+# put.gd's own files in the AppImage. appimage-sources collects only the other components' sources.
+GNOME_EXTENSION = frozenset({'integrations/gnome/extension.js', 'integrations/gnome/metadata.json'})
 
 
 # Only these known build inputs can select packages without changing the
 # AppImage component recipes. Unclassified paths keep exact source collection.
 def _source_neutral(path):
-    if path == 'cmake/Recording.cmake' or path in PR_NARROWED:
+    if path == 'cmake/Recording.cmake' or path in PR_NARROWED or path in GNOME_EXTENSION:
         return True
     if path.startswith(('src/', 'tests/')):
         return _source_file(path)
