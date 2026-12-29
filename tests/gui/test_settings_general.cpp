@@ -6,6 +6,7 @@
 #include "ui/Theme.h"
 #include "app/DiagnosticsBundle.h"
 #include "app/UpdateService.h"
+#include "core/ByteSize.h"
 #include "core/Log.h"
 #include "core/SystemUpdates.h"
 #include "storage/b2/B2Provider.h"
