@@ -229,19 +229,21 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   ([#4090](https://github.com/putgd/put.gd-desktop/issues/4090)). `unevenLines()` therefore leaves a
   highlighted line out of that count when it can tell it is one: the same letters on another flat
   background, 3 to 24 grey levels lighter or darker, for at least six rows of pixels with the same two
-  colours, and at most two such bands. A line with other letters, a third band or a shadow that fades
-  still counts against the pair. Highlighted lines keep their say in which offset fits best, and
+  colours, and at most two such bands. A line with other letters or a shadow that fades still
+  counts against the pair, and with a third band none is left out. The search for the step always
+  looks at the one found this way too. Highlighted lines keep their say in which offset fits best, and
   count for another pair that would fit as well. A list whose lines repeat exactly every few lines can
   still be placed a whole repeat away, as it can when nothing in it is highlighted.
 - Okular at 150% rounds the page's left edge again at every place, so the whole page can be a pixel
   further left or right than in the last frame, and no step up or down fits
-  ([#4091](https://github.com/putgd/put.gd-desktop/issues/4091)). Only when none explains even a tenth of
+  ([#4091](https://github.com/putgd/put.gd-desktop/issues/4091)). Only when none explains more than a tenth of
   the rows that show something, and no more than half of them stand still, `sideStep()`
   (`src/core/SideStep.h`) tries the frame moved one pixel left or right. A few sample rows are tried
-  first, because a playing video fits no step in any frame. One vertical offset must then explain 98% of what is compared. The frame is moved back before
-  it is used, so the image has no step in it, and what stands still (a scroll bar, put.gd's own bar) isn't
-  moved. The page is never followed further than one pixel from where it was in the first frame: one that
-  really moves sideways is still lost, with the warning.
+  first, because a playing video fits no step in any frame. One vertical offset must then explain 98%
+  of what is compared. The frame is moved back before it is used, so the image has no step in it, and
+  what stands still (a scroll bar, put.gd's own bar) isn't moved. The page is never followed further than
+  one pixel from where it was in the first frame: one that really moves sideways is still lost, with the
+  warning.
 - On a page with alternating row stripes, a stripe's edge can line up with the flat inside
   of another stripe of the same colour and outvote the text that really moved, causing
   duplicated, skipped or misplaced rows
