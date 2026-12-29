@@ -23,7 +23,15 @@ LICENSE_FILES = ('/LICENSES/', '**/*[Ll][Ii][Cc][Ee][Nn][CcSs][Ee]*', '**/*[Cc][
                  '**/*[Cc][Oo][Pp][Yy][Rr][Ii][Gg][Hh][Tt]*', '**/NOTICE*', '**/qt_attribution.json')
 # What the ICU patch and notices need when the built libraries come from the cache.
 ICU_FILES = ('/LICENSE', '/icu4c/LICENSE', '/icu4c/source/common/ucnv_ct.cpp')
+# What provision-ort.py reads from its source in that case.
+ORT_FILES = ('/LICENSE', '/ThirdPartyNotices.txt', '/cmake/deps.txt')
 FETCH_WORKERS = 8
+FIRST_TRY_SECONDS = 60
+
+
+def pins(root):
+    lock = json.loads((root / 'packaging/appimage/tools.lock.json').read_text())['buildInputs']
+    return {**lock, 'onnxRuntime': json.loads((root / 'cmake/dependency-lock.json').read_text())['onnxRuntime']}
 
 
 def checkouts(lock, skip_build):
@@ -33,7 +41,8 @@ def checkouts(lock, skip_build):
         ('ecm', 'extraCmakeModules'), ('qtkeychain', 'qtKeychain'), ('layershell', 'layerShellQt'), ('ffmpeg', 'ffmpeg'),
         ('leptonica', 'leptonica'), ('tesseract', 'tesseract'), ('zxing', 'zxing'))]
     sources += [('tessdata_fast', data, tuple('/' + name for name in ('LICENSE', data['file'], *data.get('scriptFiles', {})))),
-                ('icu', lock['icu'], ICU_FILES if skip_build else None)]
+                ('icu', lock['icu'], ICU_FILES if skip_build else None),
+                ('onnxruntime', lock['onnxRuntime'], ORT_FILES if skip_build else None)]
     # Licence texts only for the official Qt modules and mimalloc.
     return sources + [(repository_name(item), item, LICENSE_FILES) for item in license_sources(lock)]
 
@@ -46,15 +55,27 @@ def repository_name(item):
     return item['repository'].rsplit('/', 1)[1].removesuffix('.git')
 
 
+def download(item, destination, files, *limit):
+    run('git', 'init', str(destination))
+    run('git', '-C', str(destination), 'remote', 'add', 'origin', item['repository'])
+    run(*limit, 'git', '-C', str(destination), 'fetch', '--depth', '1', '--filter=blob:none', 'origin', item['commit'])
+    if files:
+        run('git', '-C', str(destination), 'sparse-checkout', 'set', '--no-cone', *files)
+    # The files themselves come with the checkout.
+    run(*limit, 'git', '-C', str(destination), 'checkout', '--detach', 'FETCH_HEAD')
+
+
 def checkout(item, destination, files=None):
     if destination.exists():
         raise ValueError('Dependency source destination must be new: ' + str(destination))
-    run('git', 'init', str(destination))
-    run('git', '-C', str(destination), 'remote', 'add', 'origin', item['repository'])
-    run('git', '-C', str(destination), 'fetch', '--depth', '1', '--filter=blob:none', 'origin', item['commit'])
-    if files:
-        run('git', '-C', str(destination), 'sparse-checkout', 'set', '--no-cone', *files)
-    run('git', '-C', str(destination), 'checkout', '--detach', 'FETCH_HEAD')
+    # Now and then a connection hangs for minutes while it is set up, and a new one works
+    # at once. Only the first try has a limit, for a day when GitHub is slow.
+    try:
+        download(item, destination, files, 'timeout', '--kill-after=10', str(FIRST_TRY_SECONDS))
+    except subprocess.CalledProcessError:
+        print('::warning::Downloading ' + item['repository'] + ' again', flush=True)
+        shutil.rmtree(destination)
+        download(item, destination, files)
     actual = subprocess.check_output(['git', '-C', str(destination), 'rev-parse', 'HEAD'], text=True).strip()
     if actual != item['commit']:
         raise ValueError('Dependency checkout differs from locked commit')
@@ -87,7 +108,7 @@ def main():
     parser.add_argument('--skip-build', action='store_true', help='Verify source/license checkouts after exact installed-prefix cache restore')
     args = parser.parse_args()
     root = Path.cwd()
-    lock = json.loads((root / 'packaging/appimage/tools.lock.json').read_text())['buildInputs']
+    lock = pins(root)
     prefix = root / 'build/appimage-deps'
     sources = root / 'build/dependencies/appimage'
     sources.mkdir(parents=True, exist_ok=True)
