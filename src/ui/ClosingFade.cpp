@@ -77,6 +77,11 @@ Fade windowFade(const FadeInputs& in) {
 }
 Fade notificationFade(const FadeInputs& in, const QString& notificationServer) {
  const auto names = desktops(in.desktop);
+ if (names.contains("x-cinnamon") || names.contains("cinnamon")) {
+  // CloseNotification destroys the banner actor immediately. Only its empty
+  // container animates, so Mint 22.3 needs one repaint with effects on or off (#4118).
+  return {frameMarginMs, "cinnamon-notification-close"};
+ }
  if (names.contains("kde")) {
   // KWin's fadingpopups uses an OutQuart curve ((1 - t)^4) over 600 * factor ms: fast at first,
   // then an invisible tail. Waiting until <= 1.5/255 (< 0.6% contrast) plus plasmashell's popup

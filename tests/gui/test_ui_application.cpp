@@ -212,6 +212,12 @@ private slots:
    closingfade::FadeInputs gnome;gnome.desktop="GNOME";
    QCOMPARE(closingfade::notificationFade(gnome,"gnome-shell").ms,frame);
   }
+  for (const auto* desktop : {"X-Cinnamon", "Cinnamon"}) {
+   closingfade::FadeInputs cinnamon;cinnamon.desktop=desktop;
+   const auto fade=closingfade::notificationFade(cinnamon,"cinnamon");
+   QCOMPARE(fade.ms,frame);
+   QCOMPARE(fade.source,QString("cinnamon-notification-close"));
+  }
  }
  void silverMainCaptureFollowsTheSavedChoice(){
   QTemporaryDir dir;
