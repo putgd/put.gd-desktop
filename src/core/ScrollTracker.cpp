@@ -1356,6 +1356,11 @@ void ScrollTracker::searchPass(const Signature& cur, const Signature& ref, int e
   for (int d = -dmax; d <= dmax; ++d)
     if (d != 0) coarse[size_t(d + dmax)] = float(coarseShare(cur, ref, d, floor, incl));
   std::vector<int> peaks = pickPeaks(coarse, floor, std::clamp(expected, -dmax, dmax) + dmax);
+  // The step the lines were straightened by is one of them. The edges of the
+  // highlight are a list's richest rows, and can fill the peaks without it (#4090).
+  if (shift_ && shiftOfLast_ && &ref == last_.get() && std::abs(shift_->offset) <= dmax &&
+      std::none_of(peaks.begin(), peaks.end(), [&](int p) { return std::abs(p - dmax - shift_->offset) <= 1; }))
+    peaks.push_back(shift_->offset + dmax);
   // Each basin's best on every row; the most promising ones then by cells.
   struct Fine {
     int d = 0;
@@ -8657,6 +8662,7 @@ void ScrollTracker::placeFrame(const FrameView& f, Signature& cur, const Signatu
   if (!first && d != 0) lastMove_ = d;
   lastPos_ = pos;
   std::swap(last_, work_);
+  shiftOfLast_ = false;
   newest_ = &cur;
   if (first || d != 0) movedAt_ = steadyNow_;
   exclRef_ = excl_;
@@ -9039,6 +9045,7 @@ FrameView ScrollTracker::onSameRows(const FrameView& given, LineSplit& split) {
       shift_ = unevenLines({{cur.cell.data(), cur.cellTex.data(), height_, cells_},
                             {last_->cell.data(), last_->cellTex.data(), height_, cells_}, lastGiven_.data(), given_.data()},
                            cellLo_, cellHi_, hidden, closed_, opts_.blockRows, totals_.mismatched ? nullptr : &split);
+      shiftOfLast_ = true;
       if (shift_ && shift_->gone >= 0) {
         const long long row = takenPos_ ? lastPos_ + shift_->offset + shift_->gone - *takenPos_ : -1;
         if (row < 0 || row >= height_) {
@@ -9439,6 +9446,7 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
     }
     if (still) {
       std::swap(last_, work_);
+      shiftOfLast_ = false;
       lastGiven_ = given_;
       newest_ = &cur;
       exclRef_ = excl_;
