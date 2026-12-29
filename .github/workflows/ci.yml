@@ -806,11 +806,12 @@ jobs:
           sys.exit(1 if failed else 0)
           PY
       # The cache report only informs: neither of its steps can fail the required check.
-      # A cancelled run skips both, so the push that waits for it starts sooner.
+      # A cancelled run skips both, so the push that waits for it starts sooner. This job
+      # only starts after the cancellation, so the jobs before it have to tell.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 1  # `CI` waits for this report, and passes without it
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !contains(needs.*.result, 'cancelled') }}
         continue-on-error: true
         with:
           ref: ${{ inputs.release_tag || github.sha }}
@@ -819,7 +820,7 @@ jobs:
           sparse-checkout-cone-mode: false
       - name: Report caches that did not save or restore
         # actions/cache only warns when a save fails, and the job passes (#2161).
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !contains(needs.*.result, 'cancelled') }}
         continue-on-error: true
         timeout-minutes: 5
         env:
