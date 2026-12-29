@@ -1240,8 +1240,8 @@ text = "Copy image needs a local copy of this image. Turn on Keep a local copy i
 context = "User feedback and command results for copying results to the clipboard."
 
 [resident.operation_service.copy_image_operation_has_already]
-text = "This Copy image operation has already ended"
-context = "Refusal when an agent tries to cancel a Copy image action that already ended."
+text = "This copy operation has already ended"
+context = "Refusal when an agent tries to cancel a clipboard selection that already ended."
 
 [resident.operation_service.copy_text_from_a_region]
 text = "Copy text from a region is not available on this desktop yet"

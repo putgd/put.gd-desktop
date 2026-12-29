@@ -547,14 +547,22 @@ class ScreenTool {
         this.bytes = pixbuf?.get_pixels();
         selector._hint.hide();
         this.label = selector._size;
-        this.label.set_style(this.label.get_style() + ' border-radius: 8px; padding: 10px;');
+        // Keep the loupe and swatch visible even on a solid patch matching
+        // the sample. CSS padding scales with the theme, actor sizes do not.
+        const factor = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const inset = pixbuf ? Math.ceil(118 / factor) + 10 : 10;
+        this.label.set_style(this.label.get_style() + ` border-radius: 8px; padding: ${inset}px 10px 10px 10px;`);
         this.label.show();
         if (pixbuf) {
             this.grid = new St.DrawingArea({width: 150, height: 108, reactive: false});
             this.grid.connect('repaint', actor => this.drawGrid(actor));
             selector.add_child(this.grid);
         }
-        this.move(...global.get_pointer());
+        const [x, y] = global.get_pointer();
+        if (!this.move(x, y)) {
+            const [ox, oy, w, h] = layout[0].logical;
+            this.move(ox + w / 2, oy + h / 2);
+        }
     }
     rgb(x, y) {
         const i = y * this.buffer.rowstride + x * this.buffer.n_channels;
@@ -579,6 +587,7 @@ class ScreenTool {
             ctx.setSourceRGB(v, v, v);
             ctx.setLineWidth(v ? 1 : 3);
             ctx.rectangle(48, 48, 12, 12);
+            ctx.rectangle(116.5, 0.5, 33, 107);
             ctx.stroke();
         }
         ctx.$dispose();
@@ -595,10 +604,11 @@ class ScreenTool {
     }
     move(x, y, finish = false) {
         if (this.held)
-            return;
+            return false;
         const output = this.layout.find(({logical: [ox, oy, w, h]}) => x >= ox && x < ox + w && y >= oy && y < oy + h);
         if (!output)
-            return;
+            return false;
+        this.last = [x, y];
         const [ox, oy, w, h] = output.logical;
         this.held = finish === true;
         const lines = [];
@@ -645,12 +655,12 @@ class ScreenTool {
         this.label.text = lines.join('\n');
         this.selector.get_accessible().set_description(this.label.text);
         const width = this.label.get_preferred_width(-1)[1], height = this.label.get_preferred_height(-1)[1];
-        const extra = this.buffer ? 116 : 0;
         const left = Math.max(ox, x + width + 20 <= ox + w ? x + 20 : x - width - 20);
-        const top = Math.max(oy, y + height + extra + 20 <= oy + h ? y + 20 : y - height - extra - 20);
-        this.label.set_position(left, top + extra);
-        this.grid?.set_position(left, top);
+        const top = Math.max(oy, y + height + 20 <= oy + h ? y + 20 : y - height - 20);
+        this.label.set_position(left, top);
+        this.grid?.set_position(left + Math.floor((width - 150) / 2), top + 10);
         this.output = output;
+        return true;
     }
     input(event) {
         const type = event.type();
@@ -659,7 +669,7 @@ class ScreenTool {
             if (key === Clutter.KEY_Escape)
                 this.selector.cancel();
             else if (this.reading && (key === Clutter.KEY_Return || key === Clutter.KEY_KP_Enter ||
-                (key === Clutter.KEY_c && event.get_state() & Clutter.ModifierType.CONTROL_MASK)))
+                ((key === Clutter.KEY_c || key === Clutter.KEY_C) && event.get_state() & Clutter.ModifierType.CONTROL_MASK)))
                 this.selector._settle(this.reading);
             else if (this.buffer) {
                 const step = new Map([[Clutter.KEY_Left, [-1, 0]], [Clutter.KEY_Right, [1, 0]],
@@ -673,11 +683,13 @@ class ScreenTool {
             if (event.get_button() === Clutter.BUTTON_SECONDARY)
                 this.selector.cancel();
             else if (event.get_button() === Clutter.BUTTON_PRIMARY && !this.buffer) {
+                const wasHeld = this.held;
                 this.held = false;
-                this.start = null;
-                this.reading = null;
-                this.move(...event.get_coords());
-                this.start = event.get_coords().map(Math.floor);
+                if (!this.move(...event.get_coords())) {
+                    this.held = wasHeld;
+                    return;
+                }
+                this.start = this.last.map(Math.floor);
                 this.first = this.output;
                 this.move(...this.start);
             }
@@ -685,7 +697,8 @@ class ScreenTool {
             if (this.buffer && this.reading)
                 this.selector._settle(this.reading);
             else if (this.start) {
-                this.move(...event.get_coords(), true);
+                if (!this.move(...event.get_coords(), true))
+                    this.move(...this.last, true);
             }
         }
     }

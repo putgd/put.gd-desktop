@@ -532,7 +532,7 @@ QString TrayController::diagnosticsActionText(const QJsonObject& operation) {
  if(uploaded)return putgd::strings::tray::tray_controller::save_diagnostics_upload();
  // #2427: it names what the person did, never "operation" (voice rule 2).
  const auto action=operation["action"].toString();
- if(QStringList{"region","window","desktop","edit","monitor","scroll","scrolledit","regionencrypted","repeat"}.contains(action))return putgd::strings::tray::tray_controller::save_diagnostics_capture();
+ if(Settings::screenTool(action)||QStringList{"region","window","desktop","edit","monitor","scroll","scrolledit","regionencrypted","repeat"}.contains(action))return putgd::strings::tray::tray_controller::save_diagnostics_capture();
  if(action=="record")return putgd::strings::tray::tray_controller::save_diagnostics_recording();
  if(action=="text")return putgd::strings::tray::tray_controller::save_diagnostics_text_recognition();
  if(action=="copyimage")return putgd::strings::tray::tray_controller::save_diagnostics_image_copy();

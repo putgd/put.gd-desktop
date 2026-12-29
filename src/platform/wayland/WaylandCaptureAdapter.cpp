@@ -182,7 +182,8 @@ void WaylandCaptureAdapter::selectFrozen(QList<CaptureFrame> frozen,quint64 revi
   if(!guard||guard->generation_!=generation){cb({{},{"cancelled",putgd::strings::platform::failure::desktop_cancelled(),{}}});return;}
   auto reading=std::make_shared<QJsonObject>();
   auto pixels=std::make_shared<QList<CaptureFrame>>(std::move(frames));auto reply=std::make_shared<std::function<void(PayloadResult)>>(std::move(cb));
-  guard->catchEarlyPress(layout);
+  if(tool.isEmpty())guard->catchEarlyPress(layout);
+  else guard->region_.setDeferKeyboard(false);
   guard->region_.start(layout,[guard,layout,revision,limits,generation,pixels,reply,remember,reading,tool](QRectF selection,Error error){
    if(!guard||guard->generation_!=generation){(*reply)({{},{"cancelled",putgd::strings::platform::failure::desktop_cancelled(),{}}});return;}
    if(error){(*reply)({{},std::move(error)});return;}

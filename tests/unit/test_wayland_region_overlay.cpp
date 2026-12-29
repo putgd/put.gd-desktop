@@ -63,12 +63,18 @@ private slots:
   tool.press({41,51});QVERIFY(!tool.release({11,11}));
   const auto result=screen::details(tool.reading(),"ruler");
   QCOMPARE(result["value"].toString(),QString("46 × 61 px"));
-  QCOMPARE(result["logical"]["diagonal"].toDouble(),50.);
+  QCOMPARE(result["logical"].toObject()["diagonal"].toDouble(),50.);
   QCOMPARE(regionOutputSize({11,11,30,40},frames),QSize(46,61));
   QVERIFY(!tool.move({50,60}));
   tool.press({90,20});tool.release({120,20});
   QVERIFY(!tool.reading().contains("pixels"));
   QCOMPARE(screen::details(tool.reading(),"ruler")["value"].toString(),QString("30 × 0 logical px"));
+  tool.press({10,10});tool.move({20,20});tool.release({220,20});
+  const auto held=tool.reading();
+  QCOMPARE(held["logical"].toArray(),(QJsonArray{10,10,20,20}));
+  QVERIFY(!tool.move({30,30}));
+  tool.press({220,20});QVERIFY(!tool.move({40,40}));
+  QCOMPARE(tool.reading(),held);
   tool.press({1,1});tool.release({1,9});
   QCOMPARE(screen::details(tool.reading(),"ruler")["value"].toString(),QString("0 × 13 px"));
  }

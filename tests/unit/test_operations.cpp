@@ -262,7 +262,7 @@ private slots:
    QCOMPARE(record["copyStatus"].toString(),QString("copied"));
    QCOMPARE(source.copied.kind,QString("text"));
    QCOMPARE(source.copied.text,ruler?QString("3 × 4 px"):QString("#191919"));
-   if(ruler)QCOMPARE(record["pixels"]["diagonal"].toDouble(),5.);
+   if(ruler)QCOMPARE(record["pixels"].toObject()["diagonal"].toDouble(),5.);
    HistoryStore journal(operations.databasePath());Error missing;journal.operation(id,&missing);QVERIFY(missing);
   }
   QCOMPARE(source.copies,2);QCOMPARE(provider->uploads.load(),0);

@@ -27,16 +27,20 @@ public:
             if (p.x() < r.left() || p.x() >= r.right() || p.y() < r.top() || p.y() >= r.bottom() || f.pixels.isNull()) continue;
             if (!fromKey) pointer_ = p;
             output_ = i;
-            pixel_ = {qFloor((p.x() - r.x()) * f.pixels.width() / r.width()),
-                      qFloor((p.y() - r.y()) * f.pixels.height() / r.height())};
+            pixel_ = {qMin(f.pixels.width() - 1, qFloor((p.x() - r.x()) * f.pixels.width() / r.width())),
+                      qMin(f.pixels.height() - 1, qFloor((p.y() - r.y()) * f.pixels.height() / r.height()))};
             refresh();
             return true;
         }
         return false;
     }
     void press(QPointF p) {
+        const bool wasHeld = held_;
         held_ = false;
-        if (!move(p)) return;
+        if (!move(p)) {
+            held_ = wasHeld;
+            return;
+        }
         if (ruler()) {
             origin_ = logical();
             first_ = output_;
@@ -44,8 +48,10 @@ public:
         }
     }
     bool release(QPointF p) {
-        if (!move(p)) return false;
-        if (!ruler()) return true;
+        if (!ruler()) return move(p);
+        // A grab can end in the gap between displays. Hold the last
+        // visible endpoint until a new drag starts on an actual display.
+        move(p);
         held_ = first_ >= 0;
         refresh();
         return false;
