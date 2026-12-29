@@ -52,6 +52,23 @@ class Shards(unittest.TestCase):
         with self.assertRaises(SystemExit):
             ctest_shard.app_programs({'test_x11': link('test_x11')})
 
+    def test_a_new_contract_needs_no_list_of_build_targets(self):
+        with tempfile.TemporaryDirectory(prefix='pg-shard-') as tmp:
+            build = Path(tmp)
+            (build / 'CTestTestfile.cmake').write_text(
+                f'add_test(new_contract "{build}/test_new")\nadd_test(other "{build}/test_other")\n')
+            (build / 'seconds.json').write_text('{}')
+            args = ['--build', tmp, '--shard', '1/1', '--seconds', str(build / 'seconds.json'), '--output', tmp]
+            targets = {name: 'CXX_EXECUTABLE_LINKER' for name in ('putgd', 'putgd-ui', 'test_new', 'test_other')}
+            ctest = ['--preset', 'clang-asan', '-LE', '^asan-scroll-[1-5]$']
+            with patch.object(ctest_shard, 'build_targets', return_value=targets), \
+                    patch.object(ctest_shard.subprocess, 'check_output', return_value='{"tests":[{"name":"new_contract"}]}') as listing:
+                for flags, expected in [([], ['putgd', 'putgd-ui', 'test_new']), (['--only-test-programs'], ['test_new'])]:
+                    self.assertEqual(ctest_shard.main([*args, *flags, '--', *ctest]), 0)
+                    listing.assert_called_with(['ctest', *ctest, '--show-only=json-v1'], text=True)
+                    self.assertEqual((build / 'targets.txt').read_text().splitlines(), expected)
+                    self.assertEqual((build / 'tests.txt').read_text().splitlines(), ['new_contract'])
+
     def test_the_workflow_runs_every_shard_the_nightly_requires(self):
         linux = (ROOT / '.github/workflows/ci.yml').read_text().split('\n  linux:\n', 1)[1].split('\n  sanitizers:\n', 1)[0]
         parts = re.search(r'^ +part: \[(.+)\]$', linux, re.M)[1].split(', ')

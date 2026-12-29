@@ -9,6 +9,7 @@ namespace putgd {
 struct HistoryQuery {
  int limit=50,offset=0;
  QString search,category,mime,profileId,uploadStatus,localStatus,remoteStatus,from,to;
+ bool includeCancelled=true;
  // Keyset cursor: only records after this one (its created and id) in list order. A scan that pages with it
  // can't skip a record when another request removes one it already passed, as OFFSET can.
  QString afterCreated,afterId;
@@ -27,6 +28,8 @@ public:
  HistoryStore(const HistoryStore&)=delete;
  // Test hook for deterministic busy-timeout and write-retry coverage; negative restores defaults.
  static void setBusyHandlingForTesting(int busyTimeoutMs,int writeRetryWindowMs);
+ // How long a write keeps trying while another connection holds the lock.
+ static int writeRetryWindowMs();
  Error error() const {return error_;}
  Error saveOperation(const Operation&,const ProviderRegistry* = nullptr); // operation and item ledger in one transaction
  // Persist the full operation snapshot atomically with only changed ledger items.

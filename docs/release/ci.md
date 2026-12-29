@@ -47,7 +47,7 @@ one `sanitizers (clang ASan/UBSan, all)` job, which runs every test as the night
 ([below](#every-test-under-the-sanitizers-nightly)).
 The nightly caller sets `reuse_source_ci: true`: `tools/ci/reuse_ci.py` looks for
 a successful `ci.yml` push run on `nightly` at the exact commit. It requires
-contracts, both Linux test jobs, all six sanitizer jobs and `CI` to
+contracts, all ten Linux jobs, all six sanitizer jobs and `CI` to
 have succeeded in that run's successful attempt. Only then are source builds
 and sanitizers skipped. Contracts, tagged packages, AppImage checks, source
 delivery and scans still run. Missing, cancelled, incomplete, unrelated or
@@ -70,7 +70,7 @@ read-only token. Pull requests and release callers never stamp.
 The nightly `plan` job tags HEAD, then runs `tools/ci/reuse_ci.py packages`. It
 accepts only a `ci.yml` run of this repository with event `push`, branch
 `nightly` and exactly this commit, whose successful attempt passed contracts,
-both Linux test jobs, all six sanitizer jobs, the five native package builds, `arch`,
+all ten Linux jobs, all six sanitizer jobs, the five native package builds, `arch`,
 `arch-install`, `appimage`, `appimage-sources`, `appimage-pipewire`, `sbom` and
 `CI` (`collect` runs only in tagged builds). Each package, SBOM and source
 artifact must exist once, unexpired, in that run, and `plan` records their IDs.
@@ -172,8 +172,17 @@ condition as `!cancelled()`, not `always()`. GitHub gives a step that runs after
 cancellation five more minutes, and the push that cancelled the run has to wait for it.
 
 **linux** builds the Debug `dev` preset with the bundled Proton helper on Ubuntu
-24.04 (minimum distro Qt API) and Ubuntu 26.04 (LayerShellQt). It runs the full
-registered CTest suite as an unprivileged user, with private temporary paths and
+24.04 (minimum distro Qt API) and Ubuntu 26.04 (LayerShellQt). Five jobs run side
+by side on each release:
+
+- `linux (24.04, build)` compiles every target and saves that release's caches. A program
+  no test uses still fails here when it doesn't compile. `linux (26.04, build)` also runs
+  the Proton helper's install test and saves the finished helper for every Linux job.
+- `linux (24.04, 1)` to `linux (24.04, 4)` share the registered CTest suite. Each test
+  runs in exactly one of them. Each job builds the app's own programs and the test
+  programs its tests use ([sharing out the tests](#sharing-out-the-tests)).
+
+The tests run as an unprivileged user, with private temporary paths and
 saved socket preflight, JUnit, test logs and build identity. Waits and test timeouts scale by 3
 and a failed integration test is retried once and reported (see
 [flaky tests](#flaky-tests)). Hosted Xvfb and
@@ -192,7 +201,7 @@ storage and session integration tests, scroll tracking and fuzz tests.
 Both ASan and UBSan reports are fatal. Waits and test timeouts scale by 5,
 and the same
 [retry policy](#flaky-tests) applies. When the sanitizer jobs are selected, `CI` needs all of them to pass.
-Both Linux jobs and the sanitizer preset run every `scroll_tracker_contract_`
+The Linux jobs of each release and the sanitizer preset run every `scroll_tracker_contract_`
 group as an independent unit test. In Debug builds, `test_scroll_tracker`
 compiles its replay fixtures and its own copies of the tracker sources with
 `-O2`. Assertions and debug information stay enabled. The sanitizer build
@@ -610,9 +619,15 @@ job took 520 s with warm caches, 347 s of it testing 170 tests at `--parallel 4`
   commit and is always recompiled. Package builders use their own caches ([below](#nightly-runtime-and-artifact-transfers)); on a cache hit ccache still hashes each source and header, so a source or header that the compile needs but the source export lacks fails the build. Files the compile doesn't read, such as the SDK provisioning script, aren't exercised by this check.
 - **No second compile on pull requests to `nightly`.** They check the source export instead of compiling it: `check_source_build.py --inputs-of` configures the extracted export, dry-runs Ninja and compares the package build's recorded inputs with the archive, in about 15 seconds. Pushes to `nightly`, pull requests to `main` and stable tags still compile it, and only that compile writes the receipt a stable release requires.
 - **Parallel builds.** Application and SDK builds use every runner CPU.
-- **Parallel tests, longest first.** CTest runs twelve tests at once and restores
-  the previous run's durations, so the longest tests start first. See
+- **Side by side, longest first.** Four jobs per Ubuntu release share the tests, and
+  CTest runs twelve at once in each, longest first. See
+  [sharing out the tests](#sharing-out-the-tests) and
   [hosted CTest schedule](#hosted-ctest-schedule).
+- **One Proton helper.** The Linux jobs restore the finished helper from
+  `proton-helper-v1-*`, keyed by everything in `tools/proton/`. Any change there builds,
+  tests and audits it again. The package builds make their own.
+- **Commits without old files.** The Linux jobs clone every commit, because the version
+  counts them, but only the files of the commit they test (`filter: tree:0`).
 - **One contracts job.** Python suites that previously ran in eight jobs run once.
 
 Cache hits are dependency reuse, never application acceptance evidence.
@@ -644,7 +659,7 @@ reads the newest one on a ref. Three rules keep the total bounded:
   the same script at the start of every push. Both use the run's
   `GITHUB_TOKEN` (`actions: write`, `pull-requests: read`; the nightly and release
   callers grant them, and the jobs run only on `nightly` pushes). The script deletes, by id:
-  every entry of a rolling family (`ccache-*` and `ctest-cost-*` by
+  every entry of a rolling family (`ccache-*` and the retired `ctest-cost-*` by
   `<run>-<attempt>` suffix, `qt-asan-core-<distro>-`, `putgd-pkgs-v1-*` (the retired
   package snapshots) by ISO week, `grype-db-v6-*` by database, and `appimage-distro-sources-v1-*` whatever
   its package hash) older than the newest on the
@@ -679,7 +694,7 @@ compressed archive sizes; the ceiling is
 | `ccache-clang-asan-26.04-*` | `nightly` push | 1 | 102 MB | 400 MB |
 | `qt-asan-core-26.04-*` | first miss on a ref | 1 per ref | 31 MB | recipe-bound |
 | `putgd-sdk-v1-*` (9 environments) | first miss on a ref | 1 per environment | about 60 MB | dependency lock |
-| `ctest-cost-linux-*` | every non-fork run | 1 per ref | under 2 kB | |
+| `proton-helper-v1-*` | first miss on a ref | 1 per content of `tools/proton/` | 74 MB | `tools/proton/` |
 | `grype-db-v6-<sha256>` ([vulnerability database](release.md#sboms-and-vulnerability-scans)) | first `sbom` job to see a new database, per ref | 1 per ref | about 195 MB | one database |
 | `ccache-package-<target>-*` (5 native, AppImage, Arch; measured 2026-11-20, #1724) | `nightly` push | 1 per target and dependency fingerprint (Arch: 1) | 184–216 MB each, about 1.4 GB | 1 GB each |
 
@@ -693,7 +708,7 @@ still include objects from earlier commits, so the trimmed caches will be
 somewhat smaller). Between a push's saves and its prune job, three superseded
 ccache entries add about 0.94 GB. With every ccache at its ceiling the steady
 state would be 3.1 GB and the peak 5.5 GB. Open pull requests add only small
-SDK, QtCore and CTest entries until they close. Hit rates don't change: runs
+SDK, QtCore and Proton helper entries until they close. Hit rates don't change: runs
 already restored only the newest `nightly` entry, and that is the one kept.
 
 ## Reproduce and investigate
@@ -703,8 +718,8 @@ short private TMPDIR, configure with `-DPUTGD_TEST_TIMEOUT_SCALE=3`, then run
 `tools/ci/ctest_preflight.py` and, with `PUTGD_TEST_TIME_SCALE=3`,
 `python3 tools/ci/ctest_retry.py --ledger LEDGER --junit PATH -- --preset dev
 --parallel 12 --resource-spec-file "$PWD/tools/ci/ctest-resources.json"`.
-Pull requests add `--label-exclude ^nightly$`, which leaves out
-`gui_theme_contrast`; pushes run it.
+To run what one hosted job ran, first pick its tests with `ctest_shard.py` as
+[below](#sharing-out-the-tests) and add `--tests build/dev/shard/tests.txt` before the `--`.
 Plain `ctest` works too, without the retry and ledger. Retain the exact command,
 registered tests, environment/version identity, JUnit and LastTest.log for each
 attempt. Preserve failures before retrying; never fix a long path by weakening
@@ -743,12 +758,8 @@ distro. No test was removed, split or weakened, and every timing assertion above
 is unchanged; two tests gained missing synchronization waits (below). Socket
 preflight, the `putgd-ci` user and JUnit retention are as before.
 
-- **Durations.** Each distro restores the newest
-  `Testing/Temporary/CTestCostData.txt` before CTest and saves it afterwards,
-  failed runs included. CTest then starts earlier failures first and the rest
-  longest first. Same-repository pull requests save entries too and restore
-  their own newest one before the newest `nightly` one. A new test has no
-  duration until it has run once.
+- **Durations.** CTest starts the longest tests first. `ctest_shard.py` writes
+  `Testing/Temporary/CTestCostData.txt` for it from `tools/ci/test-seconds.json`.
 - **Slots.** CTest runs twelve tests at once on the four-vCPU runner (eight
   until #351; see [parallelism](#parallelism)). Most of the suite is waiting:
   `tools/ci/ctest_cpu_profile.py`, one test at a time on k72, measured 261 CPU
@@ -809,6 +820,41 @@ preflight, the `putgd-ci` user and JUnit retention are as before.
   and bounds the wall time.
 
 Hosted run wall times, and what grew since the 57-test baseline, are in [the CI records](../history/ci-records.md#hosted-ctest-wall-times).
+
+### Sharing out the tests
+
+`tools/ci/ctest_shard.py` decides which job runs which test. It gives the longest
+test to the job with the least work so far, then the next one, and counts a few
+seconds for each program a job has to link. The result depends only on the registered tests and
+`tools/ci/test-seconds.json`, so all four jobs reach the same answer without
+talking to each other. `tests/ci/test_ctest_shard.py` checks that no test is left out
+or run twice. `ctest_retry.py --tests FILE` fails when `FILE` is empty or names a test CTest
+doesn't know, or when a selected test is missing from the report.
+
+Tests find the app's helpers beside the running program, so every job builds all of them.
+Any other program a test starts must be a CMake dependency of that test's program
+(`add_dependencies`). Without it, the test fails in a job that doesn't happen to build it.
+
+```sh
+python3 tools/ci/ctest_shard.py --build build/dev --shard 1/4 \
+  --seconds tools/ci/test-seconds.json --output build/dev/shard
+```
+
+writes the tests (`tests.txt`), their programs (`targets.txt`) and the expected
+load (`shard.json`).
+
+A new test needs no entry in `test-seconds.json`: it counts as the median until
+someone records its time. When the jobs drift apart, download the `ctest-linux-*`
+artifacts of a green run and record that run again:
+
+```sh
+python3 tools/ci/ctest_shard.py --seconds tools/ci/test-seconds.json \
+  --record ctest-linux-*/dev/flake-ledger.json
+```
+
+To change the number of jobs, edit the `part` list and the `/4` of the `--shard` option in
+`ci.yml`, `LINUX_JOBS` in `tools/ci/reuse_ci.py` and the same list in
+`tests/ci/test_reuse_ci.py`. The CI tests fail when they don't match.
 
 ## Flaky tests
 
@@ -1135,7 +1181,7 @@ run time and above its worst bounded install path (four stopped attempts plus
 | `packages / appimage-sources` | 4 | 45 |
 | `packages / collect` | 5–8 | 75 |
 | `contracts` | 4 | 75 |
-| `linux` (2 releases) | 4–7 | 60 |
+| `linux` (2 releases, 5 jobs each) | 3–5, or 8–13 when a widely used header changed since `nightly` last saved its compiler cache | 60 |
 | `sanitizers`, `core` | 18 with 62% compiler cache hits, not yet measured with a full cache; more when QtCore is rebuilt | 90 |
 | `sanitizers`, `scroll-1` to `scroll-5` | 3–5 | 90 |
 | nightly `sanitizers (every test)` | 9–11, about 8 more when QtCore is rebuilt | 60 |
@@ -1158,7 +1204,8 @@ The stalled-install demonstration is in [the CI records](../history/ci-records.m
 ## Proton Linux runtime
 
 Linux test and package jobs provision the pinned official JS helper before
-configuring with `PUTGD_BUNDLE_PROTON=ON`. Provisioning runs helper tests,
+configuring with `PUTGD_BUNDLE_PROTON=ON`; the Linux test jobs reuse a finished one while
+`tools/proton/` is unchanged. Provisioning runs helper tests,
 compiled one-request smoke checks and the large stdout-drain fixture. Native and
 AppImage audits require the exact provisioned manifest and source/notices files;
 collection also verifies the corresponding-source transport. Hosted contracts do not replace

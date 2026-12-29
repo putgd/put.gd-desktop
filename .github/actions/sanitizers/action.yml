@@ -8,7 +8,7 @@ inputs:
     description: "`contracts`: the clang-asan test preset's core contracts. `all`: every test (clang-asan-all)."
     required: true
   part:
-    description: "core builds everything and tests the non-scroll contracts. scroll-N tests one group of replays. all runs the full preset."
+    description: "core tests the non-scroll contracts. A PR runs the resident contract separately. scroll-N tests one group of replays. all runs the full preset."
     default: all
   job:
     description: The job name the flake ledger and the tracker comments show
@@ -42,6 +42,7 @@ runs:
         esac
         case "$SCOPE/$PART" in
           contracts/core|contracts/scroll-[1-5]|all/all) ;;
+          contracts/resident) [[ "$GITHUB_EVENT_NAME" == pull_request ]] ;;
           *) echo "::error::Unknown sanitizer selection '$SCOPE/$PART'"; exit 1 ;;
         esac
     - name: Trust container checkout for build identity
@@ -76,7 +77,7 @@ runs:
         PUTGD_SDK_JOBS="$(nproc)" bash tools/ci/provision-linux-sdk.sh
         python3 tools/ci/sdk_cache.py seal --key '${{ steps.sdk-key.outputs.key }}'
     - name: Save verified dependency prefix
-      if: steps.sdk-cache.outputs.cache-hit != 'true' && !startsWith(inputs.part, 'scroll-') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      if: steps.sdk-cache.outputs.cache-hit != 'true' && (inputs.part == 'core' || inputs.part == 'all') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
@@ -104,7 +105,7 @@ runs:
       shell: bash
       run: bash tools/ci/provision-qt-asan.sh build/qt-asan
     - name: Save instrumented QtCore
-      if: steps.qt-cache.outputs.cache-hit != 'true' && !startsWith(inputs.part, 'scroll-') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      if: steps.qt-cache.outputs.cache-hit != 'true' && (inputs.part == 'core' || inputs.part == 'all') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: build/qt-asan
@@ -127,6 +128,19 @@ runs:
           -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
         targets=()
         if [[ "$PART" == scroll-* ]]; then targets=(--target test_scroll_tracker); fi
+        # Pushes still build every target. On a PR let Ninja follow the selected
+        # tests' dependencies, including putgd, putgd-cli and putgd-ui.
+        if [[ "$GITHUB_EVENT_NAME" == pull_request && ( "$PART" == core || "$PART" == resident ) ]]; then
+          case "$PART" in
+            core) filter=(-LE '^asan-(resident|scroll-[1-5])$') ;;
+            resident) filter=(-L '^asan-resident$') ;;
+          esac
+          python3 tools/ci/ctest_shard.py --build build/clang-asan --shard 1/1 --only-test-programs \
+            --seconds tools/ci/test-seconds.json --output build/clang-asan/shard \
+            -- --preset "$PUTGD_SANITIZER_PRESET" "${filter[@]}"
+          mapfile -t programs < build/clang-asan/shard/targets.txt
+          targets=(--target "${programs[@]}")
+        fi
         cmake --build --preset clang-asan --parallel "$(nproc)" "${targets[@]}"
         ccache --show-stats
     - name: Keep only this build's compiler cache entries
@@ -158,17 +172,22 @@ runs:
         test_tmp="$(mktemp -d /tmp/pgci.XXXXXX)"
         python3 tools/ci/ctest_preflight.py --build build/clang-asan --tmp "$test_tmp" --user putgd-ci
         chown -R putgd-ci:putgd-ci build/clang-asan "$test_tmp"
-        # Filter by label so the preset's name filter still applies. Without a
-        # scroll label a new test stays with core, which builds all programs.
+        # A test without a resident or scroll label stays with core.
+        tests=()
         case "$PART" in
-          core) selection=(-LE '^asan-scroll-[1-5]$') ;;
+          core|resident)
+            selection=(-LE '^asan-scroll-[1-5]$')
+            if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+              tests=(--tests build/clang-asan/shard/tests.txt)
+            fi
+            ;;
           scroll-*) selection=(-L "^asan-$PART$") ;;
           all) selection=(--resource-spec-file "$PWD/tools/ci/ctest-resources.json") ;;
         esac
         runuser -u putgd-ci -- env TMPDIR="$test_tmp" LD_LIBRARY_PATH="$PWD/build/qt-asan/lib" \
           ASAN_SYMBOLIZER_PATH="$(command -v llvm-symbolizer)" python3 tools/ci/ctest_retry.py \
           --ledger build/clang-asan/flake-ledger.json --junit "$PWD/build/clang-asan/ctest-results.xml" \
-          -- --preset "$PUTGD_SANITIZER_PRESET" --parallel 4 --no-tests=error "${selection[@]}"
+          "${tests[@]}" -- --preset "$PUTGD_SANITIZER_PRESET" --parallel 4 --no-tests=error "${selection[@]}"
     - name: Report flaky tests
       if: always() && hashFiles('build/clang-asan/flake-ledger.json') != ''
       shell: bash
@@ -196,6 +215,7 @@ runs:
       with:
         name: ${{ inputs.part == 'core' && 'ctest-clang-asan' || format('ctest-clang-asan-{0}', inputs.part) }}
         path: |
+          build/clang-asan/shard/shard.json
           build/clang-asan/ctest-results.xml
           build/clang-asan/ctest-results-retry.xml
           build/clang-asan/flake-ledger.json
