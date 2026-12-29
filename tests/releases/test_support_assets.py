@@ -141,6 +141,7 @@ class Sources(unittest.TestCase):
         shared = sources.shared_sources.reference('owner/repo', data, manifest)
         (directory / shared['manifest']).write_bytes(data)
         (directory / shared['archive']).write_bytes(packed)
+        (self.directory / 'SHA256SUMS').unlink()
         self.delivery = sources.describe(self.directory, self.release, 'owner/repo', shared)
         return shared, directory
 
