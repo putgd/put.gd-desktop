@@ -2,6 +2,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -76,6 +77,23 @@ class Selection(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(changes.nix_eval_only(ordinary + [path]))
 
+    def test_the_flake_reads_no_ci_file(self):
+        for path in ('.github/workflows/package.yml', 'tools/ci/images/provision.sh', '.github/actions/sanitizers/action.yml'):
+            self.assertTrue(changes.nix_eval_only([path]))
+        files = [ROOT / 'flake.nix', ROOT / 'CMakeLists.txt', ROOT / 'CMakePresets.json', ROOT / 'tools/verify_dependencies.py']
+        files += [ROOT / 'tools/strings/generate.py', ROOT / 'tools/releases/native_metadata.py', ROOT / 'tools/releases/debug_symbols.py']
+        for folder in ('cmake', 'packaging/nix', 'packaging/linux', 'tools/proton'):
+            files += [path for path in (ROOT / folder).rglob('*') if path.suffix in ('.cmake', '.txt', '.nix', '.py', '.sh', '.in')]
+        for path in files:
+            name = path.relative_to(ROOT).as_posix()
+            # The test definitions run CTest helpers; the flake builds with BUILD_TESTING off.
+            if name in changes.PR_TEST_CMAKE or name == 'cmake/TestPolicy.cmake':
+                continue
+            text = '\n'.join(line for line in path.read_text().splitlines() if not line.lstrip().startswith('#'))
+            with self.subTest(path=name):
+                for prefix in changes.NIX_UNREAD_PREFIXES:
+                    self.assertNotIn(prefix, text)
+
     def test_core_app_and_their_tests_select_the_sanitizer_job(self):
         for path in ('src/core/Settings.cpp', 'src/app/OperationService.cpp', 'src/ipc/UiControl.cpp', 'tests/unit/test_settings.cpp',
                      'tests/integration/test_storage_locations.cpp', 'tests/fixtures/U2Fixtures.h', 'tests/fuzz/corpus/s3wire/upload',
@@ -120,37 +138,110 @@ class Selection(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(changes.select([path])['pipewire'])
 
-    def test_nightly_pr_exempts_only_the_stress_driver_and_scroll_test_definition(self):
-        stress = 'tools/ci/stress_weekly.py'
+    def selected(self, paths, target='nightly'):
+        result = changes.select_pr(paths, target)
+        return {job for job in ('build', 'packages', 'sanitizers', 'pipewire') if result[job]}
+
+    def test_nightly_pr_narrows_files_that_packages_never_read(self):
+        everything = {'build', 'packages', 'sanitizers', 'pipewire'}
+        for path in changes.PR_CONTRACT_FILES:
+            with self.subTest(path=path):
+                self.assertTrue((ROOT / path).is_file())
+                self.assertEqual(self.selected([path]), set())
+        for path in changes.PR_TEST_FILES | changes.PR_TEST_CMAKE:
+            with self.subTest(path=path):
+                self.assertTrue((ROOT / path).is_file())
+                self.assertEqual(self.selected([path]), {'build', 'sanitizers'})
+                self.assertTrue(changes.nix_eval_only([path]))
         scroll = 'cmake/TestsScroll.cmake'
-        jobs = ('build', 'packages', 'sanitizers', 'pipewire')
-        def selected(paths, nightly=True):
-            result = changes.select_pr(paths, 'nightly' if nightly else 'main')
-            return {job for job in jobs if result[job]}
-        self.assertEqual(selected([stress]), set())
-        self.assertEqual(selected([stress, scroll]), {'build', 'sanitizers'})
-        self.assertEqual(selected([scroll, 'src/record/ScrollCapture.cpp']), {'build', 'sanitizers', 'pipewire'})
-        for path in (stress, scroll):
-            self.assertEqual(selected([path], False), set(jobs))
-            self.assertEqual(selected([path, 'cmake/Recording.cmake']), set(jobs))
+        self.assertEqual(self.selected([scroll, 'src/record/ScrollCapture.cpp']), {'build', 'sanitizers', 'pipewire'})
+        for path in changes.PR_NARROWED - {'docs/release/build.md', 'docs/user/proton-drive.md'}:
+            with self.subTest(path=path):
+                self.assertIn('packages', self.selected([path], 'main'))
+                self.assertEqual(self.selected([path, 'cmake/Recording.cmake']), everything)
+        for path in ('.github/workflows/ci.yml', '.github/workflows/package.yml', 'tools/ci/sdk_cache.py',
+                     'tools/ci/images/provision.sh', 'tools/ci/new_tool.py', 'cmake/TestPolicy.cmake'):
+            with self.subTest(path=path):
+                self.assertLessEqual({'build', 'packages', 'pipewire'}, self.selected([path]))
+
+    def test_no_skipped_job_reads_a_narrowed_file(self):
+        def code(*names):
+            lines = '\n'.join((ROOT / name).read_text() for name in names).splitlines()
+            return '\n'.join(line for line in lines if not line.lstrip().startswith('#'))
+        # publish.py runs in the nightly and release workflows only.
+        releases = [path.relative_to(ROOT) for path in (ROOT / 'tools/releases').iterdir()
+                    if path.suffix in ('.py', '.sh') and path.name != 'publish.py']
+        packages = code('.github/workflows/package.yml', '.github/workflows/ci-images.yml', 'tools/ci/ci_images.py',
+                        'tools/ci/images/profiles.json', 'tools/ci/images/provision.sh', 'packaging/linux/CMakeLists.txt',
+                        'tests/native/pipewire/ci_check.sh', *releases)
+        ci = (ROOT / '.github/workflows/ci.yml').read_text()
+        linux = ci[ci.index('\n  linux:\n'):ci.index('\n  sanitizers:\n')].split('\n      - ')
+        # The catalog steps run for a stable release only.
+        linux = [step for step in linux if "inputs.release_tag != '' && !inputs.reuse_source_ci" not in step]
+        linux = '\n'.join(line for line in '\n'.join(linux).splitlines() if not line.lstrip().startswith('#'))
+        tests = linux + code('.github/actions/sanitizers/action.yml', 'CMakeLists.txt',
+                             *(path.relative_to(ROOT) for path in (ROOT / 'cmake').glob('*.cmake')))
+        self.assertIn('tools/releases/build-appimage.sh', packages)
+        self.assertIn('tools/ci/ctest_retry.py', tests)
+        for path in changes.PR_NARROWED:
+            if path.startswith('tools/'):
+                with self.subTest(path=path):
+                    self.assertNotIn(path, packages)
+                    if path in changes.PR_CONTRACT_FILES:
+                        self.assertNotIn(path, tests)
+
+    def test_narrowed_cmake_files_do_nothing_with_testing_off(self):
+        root = (ROOT / 'CMakeLists.txt').read_text()
+        guarded = root.split('\nif(BUILD_TESTING)\n', 1)[1].split('\nendif()', 1)[0]
+        for path in changes.PR_TEST_CMAKE:
+            if f'include({path})' in guarded:
+                continue
+            depth = 0
+            with self.subTest(path=path):
+                self.assertIn(f'include({path})', root)
+                for line in map(str.strip, (ROOT / path).read_text().splitlines()):
+                    if not line or line.startswith('#'):
+                        continue
+                    if depth == 0:
+                        self.assertRegex(line, r'^if\((BUILD_TESTING( AND .+)?|NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")\)$')
+                        self.assertNotIn(' OR ', line)
+                    elif depth == 1:
+                        self.assertNotRegex(line, r'^else(if)?\s*\(')
+                    depth += bool(re.match(r'if\s*\(', line)) - bool(re.match(r'endif\s*\(', line))
+                self.assertEqual(depth, 0)
 
     def test_defer_only_known_source_neutral_package_prs(self):
         paths = ['cmake/Recording.cmake', 'src/record/ScrollCapture.cpp', 'tests/unit/test_scroll_tracker.cpp']
-        self.assertTrue(changes.select_pr(paths, 'nightly')['defer_sources'])
-        self.assertFalse(changes.select_pr(paths, 'main').get('defer_sources'))
+        self.assertIn('sources', changes.select_pr(paths, 'nightly')['defer'])
+        self.assertFalse(changes.select_pr(paths, 'main').get('defer'))
         for path in ('packaging/appimage/media.json', 'tools/releases/provision-ort.py', 'tools/ci/images/profiles.json',
                      'cmake/dependency-lock.json', 'tools/proton/runtime-lock.json', '.github/workflows/package.yml',
-                     'docs/release/build.md', 'cmake/Unknown.cmake', 'new/path'):
+                     'cmake/Unknown.cmake', 'new/path'):
             with self.subTest(path=path):
-                self.assertFalse(changes.select_pr(paths + [path], 'nightly')['defer_sources'])
+                self.assertNotIn('sources', changes.select_pr(paths + [path], 'nightly')['defer'])
 
-    def test_map_pin_runs_contracts_and_staging_code_keeps_full_ci(self):
+    def test_a_package_pr_defers_only_checks_its_files_cannot_change(self):
+        for paths, expected in (
+                (['src/filemanager/plugin.cpp', 'src/ui/Ui.h'], ['sources', 'sbom', 'pipewire']),
+                (['src/filemanager/plugin.cpp', 'src/record/WaylandAcquisition.cpp'], ['sources', 'sbom']),
+                (['src/filemanager/plugin.cpp', 'src/core/Log.cpp'], ['sources', 'sbom']),
+                (['integrations/gnome/extension.js'], ['sbom', 'pipewire']),
+                (['cmake/Recording.cmake'], ['sources']),
+                (['cmake/Core.cmake', 'src/ui/Ui.h'], []), (['src/filemanager/CMakeLists.txt'], []),
+                (['src/filemanager/plugin.cpp', 'src/ocr/ppocrv6-tiny/LICENSE'], []),
+                (['packaging/linux/CMakeLists.txt'], ['pipewire']),
+                (['tools/proton/runtime.ts'], ['pipewire']),
+                (['cmake/dependency-lock.json'], []), (['packaging/sbom/policy.json'], []),
+                (['packaging/appimage/AppRun'], []), (['tools/releases/sbom.py'], []),
+                (['.github/workflows/package.yml'], []), (['.github/workflows/ci.yml'], []),
+                (['tools/ci/images/provision.sh'], []), (['CMakeLists.txt'], []), (['new/path', 'cmake/Ui.cmake'], [])):
+            with self.subTest(paths=paths):
+                self.assertEqual(changes.select_pr(paths, 'nightly')['defer'], expected)
+        self.assertEqual(changes.select_pr(['src/ui/Ui.h'], 'nightly')['defer'], [])
+
+    def test_the_map_pin_runs_contracts_only(self):
         self.assertSelects(['tools/maintenance/harness.py', 'tests/desktop/test_surface_harness.py'],
                            False, False)
-        for path in ('tools/ci/harness_tree.py', 'tools/ci/contracts.py', 'tools/ci/redraw.py'):
-            self.assertSelects([path], True, True)
-            self.assertTrue(changes.select([path])['sanitizers'])
-            self.assertFalse(changes.select_pr([path], 'nightly')['defer_sources'])
 
     def test_mixed_change_takes_the_union(self):
         self.assertSelects(['docs/ci.md', 'src/main.cpp'], True, False)
