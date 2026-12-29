@@ -15,6 +15,7 @@ import time
 
 from audit_native import sha256 as digest, audit_ocr_dependencies, OCR_LIBRARIES, OCR_DLOPEN_LIBRARIES
 from audit_proton import audit_proton
+import appimage_gst
 import appimage_notices
 import appimage_update
 from debug_symbols import build_id
@@ -876,7 +877,11 @@ def main() -> int:
     for path in media_plugins:
         argv += ["--library", str(path)]
     argv += ["--executable", str(media_scanner)]
-    subprocess.run(argv, check=True, env=environment)
+    # linuxdeploy handles one file after another, so the patched codec parser
+    # builds beside it. finish() puts it in place.
+    codec_parser = output / "codec-parser.so"
+    with appimage_gst.rebuilding(codec_parser):
+        subprocess.run(argv, check=True, env=environment)
     media_origins = relocate_media(appdir, media_plugins, media_scanner)
     # The native theme (do not replace GTK dialogs with Qt-only fallback dialogs),
     # the layer-shell plugin and the Wayland client plugins are deployed explicitly,
@@ -919,7 +924,7 @@ def main() -> int:
     subprocess.run(["patchelf", "--set-rpath", "$ORIGIN/../lib", str(appdir / "usr/bin/putgd-ocr")], check=True)
     notices = appimage_notices.finish(appdir, qt=qt, lock=lock, license_sources=args.license_source,
                                       distro_packages=distro_packages, version=args.version,
-                                      build=inventory["manifest"], gpl=gpl)
+                                      build=inventory["manifest"], gpl=gpl, codec_parser=codec_parser)
     refresh_runtime_manifest(appdir)
     deployed = audit_deployed(appdir, inventory)
     deployed["qtPlatforms"] = audit_platforms(appdir, inventory)

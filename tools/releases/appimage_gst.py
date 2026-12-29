@@ -1,4 +1,6 @@
 """Rebuild only Noble's codec parser library with GStreamer SA-2025-0001."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
@@ -80,10 +82,18 @@ def provenance(appdir):
     }
 
 
-def install(appdir, distro):
+@contextmanager
+def rebuilding(destination):
+    """Rebuild the library while the block runs; leaving the block waits for it and raises its error."""
+    with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(1) as pool:
+        rebuilt = pool.submit(build, Path(directory), destination)
+        yield
+        rebuilt.result()
+
+
+def install(appdir, distro, rebuilt):
     owner = owner_of_parser(appdir, distro)
-    with tempfile.TemporaryDirectory() as directory:
-        build(Path(directory), appdir / LIBRARY)
+    shutil.copyfile(rebuilt, appdir / LIBRARY)
     owner["source"]["backport"] = provenance(appdir)
 
 
