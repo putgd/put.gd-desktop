@@ -337,17 +337,19 @@ jobs:
     # job runs only the core contracts. A failure fails this run and comments on, or
     # opens, its tracking issue (tools/ci/flake_ledger.py failures). It never gates
     # publication: `publish` does not wait for it.
-    name: sanitizers (every test, clang ASan/UBSan)
+    name: sanitizers (every test, clang ASan/UBSan, ${{ matrix.part }})
     needs: [plan, images]
     if: needs.plan.outputs.skip == 'false'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [all-build, all-1, all-2, all-3, all-4, all-5]
     runs-on: ubuntu-24.04
-    # Normally 9-11 minutes (about 6 of them testing), about 8 more when the
-    # instrumented QtCore is rebuilt.
     timeout-minutes: 60
     permissions:
       contents: read
       packages: read  # the CI image
-      issues: write  # the flaky-test tracker and the sanitizer tracking issue
+      issues: write  # the flaky-test tracker
     container:
       image: ${{ fromJSON(needs.images.outputs.images).sanitizers }}
       credentials:
@@ -367,9 +369,32 @@ jobs:
         uses: ./.github/actions/sanitizers
         with:
           scope: all
-          track-failures: 'true'
-          job: sanitizers (every test, clang ASan/UBSan)
+          part: ${{ matrix.part }}
+          job: sanitizers (every test, clang ASan/UBSan, ${{ matrix.part }})
           head-sha: ${{ github.sha }}  # the commit `plan` tagged
+          token: ${{ github.token }}
+
+  sanitizer-report:
+    # One issue update for all failures, including an unfinished build or test.
+    needs: [plan, sanitizers]
+    if: ${{ !cancelled() && needs.plan.outputs.skip == 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
+        with:
+          ref: ${{ needs.plan.outputs.tag }}
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/sanitizers/report
+            tools/ci
+      - uses: ./.github/actions/sanitizers/report
+        with:
           token: ${{ github.token }}
 
   stable-scan:

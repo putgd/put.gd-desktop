@@ -157,11 +157,13 @@ exit "$STATUS"
         summary = job(workflow('ci.yml'), 'ci')
         script = textwrap.dedent(summary.split("python3 - <<'PY'\n", 1)[1].rsplit('          PY', 1)[0])
         # A push to nightly builds its packages beside the summary: `packages` must be skipped there.
-        for build, sanitizers, packages, pipewire, beside in (
-                (False, False, False, False, False), (True, False, False, False, False),
-                (True, True, False, False, False), (False, False, False, True, False),
-                (True, True, True, True, False), (True, True, True, True, True)):
+        for build, sanitizers, packages, pipewire, beside, full in (
+                (False, False, False, False, False, False), (True, False, False, False, False, False),
+                (True, True, False, False, False, False), (False, False, False, True, False, False),
+                (True, True, True, True, False, False), (True, True, True, True, True, False),
+                (False, True, False, False, False, True)):
             expected = {'changes': 'success', 'contracts': 'success', 'contracts-surface': 'success',
+                        'sanitizer-report': 'success' if full else 'skipped',
                         'linux': 'success' if build else 'skipped',
                         'sanitizers': 'success' if sanitizers else 'skipped',
                         'packages': 'success' if packages and not beside else 'skipped',
@@ -175,7 +177,7 @@ exit "$STATUS"
             def run():
                 return subprocess.run([sys.executable, '-c', script], capture_output=True, text=True,
                                       env=dict(os.environ, NEEDS=json.dumps(needs),
-                                               PACKAGES_BESIDE=str(beside).lower()))
+                                               FULL_SANITIZERS=str(full).lower(), PACKAGES_BESIDE=str(beside).lower()))
 
             result = run()
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -399,7 +401,7 @@ exit "$STATUS"
         full, pull_request, regular = re.search(
             r"fromJSON\(inputs.full_sanitizers && '([^']+)' \|\|\s+"
             r"github.event_name == 'pull_request' && '([^']+)' \|\|\s+'([^']+)'\)", ci).groups()
-        self.assertEqual(json.loads(full), ['all'])
+        self.assertEqual(json.loads(full), ['all-build', *(f'all-{i}' for i in range(1, 6))])
         parts = json.loads(regular)
         self.assertCountEqual(parts, ['core', *(f'scroll-{i}' for i in range(1, 6))])
         self.assertCountEqual(json.loads(pull_request), [*parts, 'resident'])
@@ -422,7 +424,7 @@ exit "$STATUS"
         self.assertIn('TEST storage_locations_integration APPEND PROPERTY LABELS asan-resident', contracts)
         self.assertIn('--preset "$PUTGD_SANITIZER_PRESET" --parallel 4 --no-tests=error "${selection[@]}"', action)
         self.assertIn("if: inputs.part == 'core' && github.event_name == 'push'", action)
-        self.assertEqual(action.count("(inputs.part == 'core' || inputs.part == 'all')"), 2)
+        self.assertEqual(action.count("(inputs.part == 'core' || inputs.part == 'all-build')"), 2)
         self.assertIn('targets=(--target test_scroll_tracker)', action)
         self.assertIn('if [[ "$GITHUB_EVENT_NAME" == pull_request && ( "$PART" == core || "$PART" == resident ) ]]; then', action)
         self.assertIn('--shard 1/1 --only-test-programs', action)
@@ -438,7 +440,9 @@ exit "$STATUS"
         self.assertIn('ref: ${{ needs.plan.outputs.tag }}', sanitizers)
         self.assertIn('issues: write', sanitizers)
         self.assertIn('uses: ./.github/actions/sanitizers', sanitizers)
-        self.assertIn("scope: all\n          track-failures: 'true'", sanitizers)
+        self.assertIn("scope: all\n          part: ${{ matrix.part }}", sanitizers)
+        self.assertIn("part: [all-build, all-1, all-2, all-3, all-4, all-5]", sanitizers)
+        self.assertIn('fail-fast: false', sanitizers)
         self.assertNotIn('continue-on-error', sanitizers)
         for name in ('publish', 'surface-map'):
             self.assertNotIn('sanitizers', job(nightly, name).split('runs-on:', 1)[0])
@@ -449,7 +453,22 @@ exit "$STATUS"
         action = (ROOT / '.github/actions/sanitizers/action.yml').read_text()
         self.assertIn('all) echo "PUTGD_SANITIZER_PRESET=clang-asan-all"', action)
         self.assertIn('contracts) echo "PUTGD_SANITIZER_PRESET=clang-asan"', action)
-        self.assertIn('flake_ledger.py failures', action)
+        self.assertIn('ctest_shard.py --build build/clang-asan', action)
+        self.assertIn('--output build/clang-asan/shard -- --preset "$PUTGD_SANITIZER_PRESET"', action)
+        self.assertIn('tests=(--tests build/clang-asan/shard/tests.txt)', action)
+        self.assertIn('ctest --preset "$PUTGD_SANITIZER_PRESET" --show-only=json-v1', action)
+        for workflow_name in ('ci.yml', 'nightly.yml'):
+            report = job(workflow(workflow_name), 'sanitizer-report')
+            self.assertIn('!cancelled()', report)
+            self.assertIn('issues: write', report)
+            self.assertIn('uses: ./.github/actions/sanitizers/report', report)
+            self.assertNotIn('continue-on-error', report)
+        self.assertIn('inputs.full_sanitizers', job(workflow('ci.yml'), 'sanitizer-report'))
+        self.assertIn("(!inputs.package_only || inputs.package_only == 'off')", job(workflow('ci.yml'), 'sanitizer-report'))
+        self.assertIn('ref: ${{ needs.plan.outputs.tag }}', job(nightly, 'sanitizer-report'))
+        self.assertIn('sanitizer-report', job(workflow('ci.yml'), 'ci').split('runs-on:', 1)[0])
+        report_action = (ROOT / '.github/actions/sanitizers/report/action.yml').read_text()
+        self.assertIn('flake_ledger.py failures build/reports --shards 5', report_action)
         # clang-asan-all is the whole set but the two uninstrumented binaries; clang-asan keeps its subset.
         presets = {preset['name']: preset for preset in json.loads((ROOT / 'CMakePresets.json').read_text())['testPresets']}
         self.assertEqual(presets['clang-asan-all'].get('filter'),
@@ -505,7 +524,7 @@ exit "$STATUS"
             with self.subTest(caller=caller):
                 for name in secret_names:
                     self.assertIn(f'{name}: ${{{{ secrets.{name} }}}}', block)
-        for non_package_job in ('changes', 'images', 'contracts', 'contracts-surface', 'linux', 'sanitizers', 'stale-caches', 'caches', 'pipewire', 'ci',
+        for non_package_job in ('changes', 'images', 'contracts', 'contracts-surface', 'linux', 'sanitizers', 'sanitizer-report', 'stale-caches', 'caches', 'pipewire', 'ci',
                                 'branch-images', 'branch-packages', 'branch-catalog'):
             block = job(ci, non_package_job)
             for name in secret_names:
