@@ -2,9 +2,9 @@
 """Run one group of hosted Python contract suites and retain a structured report.
 
 Every suite in a group runs even after an earlier failure, one per processor at a time. The tests
-inside a suite run one after another: some have only seconds to finish, and some search all processes
-for one that another test of the same suite starts too. The report records each command and exit code
-in suite order; the process exits with the first failing code.
+inside a suite run one after another, unless PARTS deals them out: some have only seconds to finish,
+and some search all processes for one that another test of the same suite starts too. The report
+records each command and exit code in suite order; the process exits with the first failing code.
 
 `contracts.py tests TEST... --name NAME` does the same for the named test files, pytest node ids or
 quoted patterns, below --root. Side by side always means one process per suite: threads or worker
@@ -51,6 +51,8 @@ GROUPS = {
         'scope': 'Surface driver, map, fixture, redact and recipe contracts; no graphical desktop acceptance',
     },
 }
+# Suites that take minutes, and the number of processes their tests are dealt out to.
+PARTS = {'tests/desktop/test_map_suite_proton.py': 12}
 
 
 def suites(group, root=ROOT):
@@ -84,6 +86,22 @@ def suite_command(suite, root=ROOT, report=None):
     return [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', *junit, suite]
 
 
+def suite_commands(suite, root=ROOT, report=None, extra=None):
+    """Label and command of the suite, or of each part for a suite in PARTS. pytest itself lists the
+    tests to deal out, and its count shows that none is missing. Otherwise the suite runs whole."""
+    whole = suite_command(suite, root, report)
+    if report or suite not in PARTS:
+        return [(suite, whole)]
+    pytest = [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider']
+    listing, text = run_suite([*pytest, '--collect-only', suite], root, extra or {})
+    tests = [line for line in text.splitlines() if line.startswith(suite + '::')]
+    if listing['exitCode'] or len(tests) != len(set(tests)) or not re.search(rf'(?m)^{len(tests)} tests collected', text):
+        print(f'{suite} runs in one piece, because its tests could not be listed', flush=True)
+        return [(suite, whole)]
+    count = min(PARTS[suite], len(tests))
+    return [(f'{suite} (part {part + 1} of {count})', [*pytest, *tests[part::count]]) for part in range(count)]
+
+
 def run_suite(command, root, extra):
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix='putgd-tests-', ignore_cleanup_errors=True) as runtime:
@@ -91,8 +109,13 @@ def run_suite(command, root, extra):
         result = subprocess.run(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, env=dict(environment, PYTHONDONTWRITEBYTECODE='1', **extra))
     seconds = round(time.monotonic() - started, 2)
-    print(f"{'ok  ' if result.returncode == 0 else 'FAIL'} {command[-1]} ({seconds}s)", flush=True)
     return {'command': command[1:], 'exitCode': result.returncode, 'seconds': seconds}, result.stdout
+
+
+def run_labelled(label, command, root, extra):
+    result, text = run_suite(command, root, extra)
+    print(f"{'FAIL' if result['exitCode'] else 'ok  '} {label} ({result['seconds']}s)", flush=True)
+    return result, text
 
 
 def run_group(group, output, root=ROOT, report=None, **extra):
@@ -101,24 +124,25 @@ def run_group(group, output, root=ROOT, report=None, **extra):
 
 
 def run_suites(name, found, scope, output, root, report, **extra):
-    commands = [suite_command(suite, root, report) for suite in found]
+    commands = [(suite, *command) for suite in found for command in suite_commands(suite, root, report, extra)]
     with ThreadPoolExecutor(os.cpu_count()) as pool:
         # The largest files first, so a long suite doesn't start last and run on alone.
-        running = {command[-1]: pool.submit(run_suite, command, root, extra)
-                   for command in sorted(commands, key=lambda c: -(root / c[-1].partition('::')[0]).stat().st_size)}
-    done = [running[command[-1]].result() for command in commands]
+        largest = sorted(range(len(commands)), key=lambda i: -(root / commands[i][0].partition('::')[0]).stat().st_size)
+        running = {i: pool.submit(run_labelled, *commands[i][1:], root, extra) for i in largest}
+    done = [running[i].result() for i in range(len(commands))]
     results = [result for result, _ in done]
     log = ['$ python3 ' + ' '.join(result['command']) + '\n' + text for result, text in done]
     (output / (name + '-contracts.log')).write_text('\n'.join(log))
     (output / (name + '-contracts.json')).write_text(json.dumps(
         {'suites': results, 'scope': scope}, indent=2) + '\n')
-    failures = [(result, text) for result, text in zip(results, log) if result['exitCode']]
+    failures = [(result['exitCode'], label, text) for result, (_, label, _), text in zip(results, commands, log)
+                if result['exitCode']]
     # The job log names each failing case and its traceback, not only the suite.
-    for _, text in failures:
+    for _, _, text in failures:
         print(text, file=sys.stderr, flush=True)
-    for failure, _ in failures:
-        print('Failed: ' + failure['command'][-1], file=sys.stderr)
-    return failures[0][0]['exitCode'] if failures else 0
+    for _, label, _ in failures:
+        print('Failed: ' + label, file=sys.stderr)
+    return failures[0][0] if failures else 0
 
 
 def run_tests(name, wanted, output, root):
