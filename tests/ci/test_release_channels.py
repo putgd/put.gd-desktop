@@ -224,7 +224,7 @@ exit "$STATUS"
         self.assertIn('checks: read', last)
         self.assertIn('python3 tools/ci/cache_report.py', last)
         packages = workflow('package.yml')
-        for name in ('native', 'appimage', 'sbom'):
+        for name in ('native', 'source-build', 'appimage', 'sbom'):
             self.assertIn('if: inputs.planned_nightly\n        run: python3 tools/releases/nightly.py stamp\n',
                           job(packages, name))
         self.assertIn('python tools/releases/nightly.py stamp', job(packages, 'arch'))
@@ -295,7 +295,7 @@ exit "$STATUS"
                      'python3 tools/releases/check_source_build.py', "if: matrix.name == 'ubuntu24.04'",
                      'check_source_build.py --inputs-of build/release'):
             self.assertIn(text, packages)
-        for name in ('native', 'appimage'):
+        for name in ('native', 'source-build', 'appimage'):
             self.assertIn("if: inputs.release_tag != '' || inputs.planned_nightly\n"
                           '        run: python3 tools/releases/verify_tag.py', job(packages, name))
             self.assertIn('bash tools/ci/sdk-source.sh', job(packages, name))
@@ -311,7 +311,12 @@ exit "$STATUS"
                           job(packages, name).split('steps:', 1)[0])
         collect = job(packages, 'collect')
         self.assertIn("if: inputs.release_tag != ''", collect)
-        self.assertIn('needs: [native, arch, arch-install, appimage, appimage-sources, sbom]', collect)
+        self.assertIn('needs: [native, source-build, arch, arch-install, appimage, appimage-sources, sbom]', collect)
+        self.assertIn("pattern: 'release-{native-*,source-build,appimage,sbom}'", collect)
+        # Every run but a pull request into nightly compiles the exported source.
+        self.assertIn("    if: inputs.package_target == '' && (github.event_name != 'pull_request' || github.base_ref == 'main')\n",
+                      job(packages, 'source-build'))
+        self.assertIn('python3 tools/releases/check_source_build.py --receipt', job(packages, 'source-build'))
         self.assertIn('python3 tools/releases/collect.py', collect)
         self.assertIn('name: release-assets', collect)
         # Every push and release makes the SBOMs and their vulnerability report (#420).
@@ -521,7 +526,7 @@ exit "$STATUS"
             block = job(packages, pkg_job)
             for name in secret_names:
                 self.assertIn(f'{name}: ${{{{ secrets.{name} }}}}', block)
-        for no_secret_job in ('arch-install', 'appimage-sources', 'appimage-pipewire', 'sbom', 'collect'):
+        for no_secret_job in ('source-build', 'arch-install', 'appimage-sources', 'appimage-pipewire', 'sbom', 'collect'):
             block = job(packages, no_secret_job)
             for name in secret_names:
                 self.assertNotIn(name, block)
