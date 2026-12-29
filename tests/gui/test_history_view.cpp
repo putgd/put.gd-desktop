@@ -408,6 +408,7 @@ private slots:
   QCOMPARE(all->text(),QString("Cancel all (2)…"));
   more->click();
   PUTGD_TRY_COMPARE(window.historyState()["query"].toObject()["uploadStatus"].toString(),QString("uploading"));
+  PUTGD_TRY_VERIFY(!window.historyState()["busy"].toBool());
   QStringList cancellations;fixture.client.beforeDispatch=[&](const QString& method,const QJsonObject& p){if(method=="operation.cancel")cancellations.append(p["id"].toString());};auto drive=[&](const QString& action){bool done=false;Error error;fixture.client.request("ui.history",{{"action",action}},&window,[&](Error e,QJsonObject){error=e;done=true;});PUTGD_TRY_VERIFY(done);QVERIFY2(!error,qPrintable(error.message));};
   drive("cancelAll");QVERIFY(cancellations.isEmpty());drive("keepUploading");QVERIFY(cancellations.isEmpty());drive("cancelAll");add("new-active",3);PUTGD_TRY_COMPARE(window.historyState()["activeOperationCount"].toInt(),4);drive("confirmCancelAll");PUTGD_TRY_COMPARE(cancellations.size(),2);cancellations.sort();QCOMPARE(cancellations,QStringList({"first-active","second-active"}));
   PUTGD_TRY_COMPARE(window.historyState()["activeOperationCount"].toInt(),2);
