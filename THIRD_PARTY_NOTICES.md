@@ -95,7 +95,7 @@ mask that keeps what does not move out of the vote, the fixed header and footer 
 the lookup of a frame inside the image already built and the growth at both ends. The port spans
 `ScrollTracker.h`, `ScrollTracker.cpp`, `ScrollFrame.h`, `ScrollSignature.cpp`,
 `ScrollScores.h`, `ScrollScores.cpp`, `ScrollSearch.cpp`, `ScrollChoice.cpp`,
-`ScrollRedraw.cpp` and `ScrollStore.h` under `src/core/`.
+`ScrollRedraw.cpp`, `ScrollAlignment.cpp` and `ScrollStore.h` under `src/core/`.
 `ScrollTracker.h` carries both copyright lines and the full MIT permission notice.
 `putgd-record` links the tracker,
 so every package carries the same lines and notice in `scroll-tracker-LICENSE` (the AppImage's

@@ -1,6 +1,6 @@
 # Scroll capture (#1515): bounded ScrollTracker memory-safety workload for ASan/UBSan.
 if(BUILD_TESTING)
-  add_executable(test_scroll_tracker tests/unit/test_scroll_tracker.cpp src/core/ScrollTracker.cpp src/core/ScrollSignature.cpp src/core/ScrollCanvas.cpp src/core/ScrollScores.cpp src/core/ScrollSearch.cpp src/core/ScrollChoice.cpp src/core/ScrollRedraw.cpp src/core/UnevenLines.cpp src/core/SideStep.cpp src/core/MovingScreen.cpp src/record/ScrollSession.cpp)
+  add_executable(test_scroll_tracker tests/unit/test_scroll_tracker.cpp src/core/ScrollTracker.cpp src/core/ScrollSignature.cpp src/core/ScrollCanvas.cpp src/core/ScrollScores.cpp src/core/ScrollSearch.cpp src/core/ScrollChoice.cpp src/core/ScrollRedraw.cpp src/core/ScrollAlignment.cpp src/core/UnevenLines.cpp src/core/SideStep.cpp src/core/MovingScreen.cpp src/record/ScrollSession.cpp)
   target_include_directories(test_scroll_tracker PRIVATE src)
   target_link_libraries(test_scroll_tracker PRIVATE putgd_build_options putgd_strings)
   # The pixel replays dominate both Debug suites. Optimize this executable's
