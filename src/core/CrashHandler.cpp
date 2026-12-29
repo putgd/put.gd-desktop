@@ -144,6 +144,8 @@ const Module* findModule(const ModuleMap& map,std::uintptr_t address) {
 bool describeMapped(Module& module,std::uintptr_t base,std::uintptr_t address,std::uintptr_t fileOffset) {
  const auto* header=reinterpret_cast<const ElfW(Ehdr)*>(base);
  if(std::memcmp(header->e_ident,ELFMAG,SELFMAG)!=0||header->e_phentsize!=sizeof(ElfW(Phdr)))return false;
+ // Only the first page is known to be mapped.
+ if(header->e_phoff>pageSize||header->e_phnum>(pageSize-header->e_phoff)/sizeof(ElfW(Phdr)))return false;
  const auto* headers=reinterpret_cast<const ElfW(Phdr)*>(base+header->e_phoff);
  std::uintptr_t lowest=~std::uintptr_t(0);
  for(int h=0;h<header->e_phnum;++h)if(headers[h].p_type==PT_LOAD&&headers[h].p_vaddr<lowest)lowest=headers[h].p_vaddr;
@@ -152,7 +154,8 @@ bool describeMapped(Module& module,std::uintptr_t base,std::uintptr_t address,st
  for(int h=0;h<header->e_phnum;++h) {
   if(headers[h].p_type!=PT_LOAD)continue;
   const std::uintptr_t into=address-(bias+headers[h].p_vaddr);
-  if(into<headers[h].p_memsz&&headers[h].p_offset+into==fileOffset){describe(module,bias,headers,header->e_phnum);return true;}
+  // Not p_memsz: what follows p_filesz isn't from the file, and could match another segment's bytes.
+  if(into<headers[h].p_filesz&&headers[h].p_offset+into==fileOffset){describe(module,bias,headers,header->e_phnum);return true;}
  }
  return false;
 }
