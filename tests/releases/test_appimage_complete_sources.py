@@ -1,9 +1,14 @@
 """The AppImage's source collector fetches its pins side by side and never waits on a silent server."""
-from pathlib import Path
+import contextlib
+import gzip
 import http.server
+import io
+import os
+from pathlib import Path
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -91,6 +96,145 @@ class Checkout(Directory):
         self.assertEqual(failed.exception.returncode, 128)
         self.assertEqual(len(pauses), sources.GIT_ATTEMPTS - 1)
         self.assertFalse((self.root / 'checkout').exists())
+
+
+class GitSource(Directory):
+    """A cached git source yields the bytes a fetch does, or it is fetched again."""
+    URL = 'https://example.invalid/tree.git'
+
+    def setUp(self):
+        super().setUp()
+        count = int(os.environ.get('GIT_CONFIG_COUNT') or 0)
+        # The fixture's submodule is a local path, which git refuses by default.
+        environment = patch.dict(os.environ, {'GIT_CONFIG_COUNT': str(count + 1),
+                                              f'GIT_CONFIG_KEY_{count}': 'protocol.file.allow',
+                                              f'GIT_CONFIG_VALUE_{count}': 'always'})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.origin, child = self.root / 'origin', self.root / 'child'
+        self.repository(child, {'inside.txt': 'submodule\n'})
+        self.repository(self.origin, {
+            '.gitattributes': 'hidden.txt export-ignore\nversion.txt export-subst\n',
+            'hidden.txt': 'not exported\n', 'version.txt': '$Format:%H %d$\n', 'kept.txt': 'original\n'}, child)
+        # A fetched pin has parents, which the fetch cuts off.
+        self.git(self.origin, 'commit', '--allow-empty', '-m', 'pin with a parent')
+        self.commit = self.git(self.origin, 'rev-parse', 'HEAD').decode().strip()
+        self.cache = self.root / 'cache'
+        self.fetches = 0
+        real = sources.checkout_git
+
+        def local(repository, commit, checkout):
+            self.assertEqual(repository, self.URL)
+            self.fetches += 1
+            real(str(self.origin), commit, checkout)
+        replaced = patch.object(sources, 'checkout_git', local)
+        replaced.start()
+        self.addCleanup(replaced.stop)
+
+    def git(self, where, *args, **kwargs):
+        return subprocess.run(['git', '-C', str(where), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', *args],
+                              check=True, capture_output=True, **kwargs).stdout
+
+    def repository(self, path, files, submodule=None):
+        path.mkdir()
+        self.git(path, 'init')
+        for name, text in files.items():
+            (path / name).write_text(text)
+        if submodule:
+            self.git(path, 'submodule', 'add', str(submodule), 'deps/child')
+        self.git(path, 'add', '.')
+        self.git(path, 'commit', '-m', 'pin')
+        return self.git(path, 'rev-parse', 'HEAD').decode().strip()
+
+    def archive(self, name):
+        target = self.root / name
+        with contextlib.redirect_stderr(io.StringIO()) as warnings:
+            trees = sources.git_source({'repository': self.URL, 'commit': self.commit}, self.cache, target)
+        return trees, {path.name: path.read_bytes() for path in target.iterdir()}, warnings.getvalue()
+
+    def pack(self):
+        found, = self.cache.glob('git/*/' + self.commit + '.pack')
+        return found
+
+    def replace_pack(self, repository, objects):
+        """Put a well-formed pack of other objects where the pinned one was."""
+        data = self.git(repository, 'pack-objects', '--stdout', '--quiet', input='\n'.join(objects).encode() + b'\n')
+        self.pack().write_bytes(data)
+
+    def test_a_cached_source_needs_no_fetch_and_yields_the_same_archives(self):
+        trees, fetched, _ = self.archive('fetched')
+        self.assertEqual([tree['treePath'] for tree in trees], ['', 'deps/child'])
+        self.assertTrue((self.cache / sources.GIT_FETCHED).exists())
+        self.assertEqual(self.archive('cached'), (trees, fetched, ''))
+        self.assertEqual(self.fetches, 1)
+        with tarfile.open(self.root / 'cached' / trees[0]['file']) as packed:
+            self.assertNotIn('hidden.txt', packed.getnames())
+            self.assertEqual(packed.extractfile('version.txt').read().decode(), self.commit + '  (grafted, HEAD)\n')
+
+    def test_the_archives_equal_those_of_the_checkout_itself(self):
+        trees, fetched, _ = self.archive('fetched')
+        checkout = self.root / 'checkout'
+        sources.checkout_git(self.URL, self.commit, checkout)
+        for tree in trees:
+            self.assertEqual(self.git(checkout / tree['treePath'], 'archive', '--format=tar', tree['commit']),
+                             fetched[tree['file']])
+
+    def test_an_unusable_cached_source_is_fetched_again(self):
+        trees, fetched, _ = self.archive('fetched')
+        listed = self.git(self.origin, 'rev-list', '--objects', self.commit).decode().splitlines()
+        objects = [line.split()[0] for line in listed]
+        kept, = [line.split()[0] for line in listed if line.endswith(' kept.txt')]
+        other = self.repository(self.root / 'other', {'kept.txt': 'replaced\n'})
+        replaced = self.git(self.root / 'other', 'rev-parse', other + ':kept.txt').decode().strip()
+        self.git(self.origin, 'hash-object', '-w', str(self.root / 'other/kept.txt'))
+
+        def damaged():
+            data = bytearray(self.pack().read_bytes())
+            data[len(data) // 2] ^= 1
+            self.pack().write_bytes(data)
+        # The last three packs are intact, so only the pinned commit shows that they are wrong.
+        cases = {'truncated': lambda: self.pack().write_bytes(self.pack().read_bytes()[:40]),
+                 'damaged': damaged,
+                 'missing': lambda: self.pack().unlink(),
+                 'another commit': lambda: self.replace_pack(self.root / 'other', [other]),
+                 'a file left out': lambda: self.replace_pack(self.origin, [o for o in objects if o != kept]),
+                 'a file replaced': lambda: self.replace_pack(self.origin, [replaced if o == kept else o for o in objects])}
+        for number, (name, spoil) in enumerate(cases.items(), start=2):
+            with self.subTest(name):
+                spoil()
+                again, files, warnings = self.archive(name.replace(' ', '-'))
+                self.assertEqual((again, files), (trees, fetched))
+                self.assertIn(f'::warning::Fetching {self.URL} again', warnings)
+                self.assertEqual(self.fetches, number)
+
+    def test_sources_no_longer_pinned_leave_the_cache(self):
+        self.archive('fetched')
+        (self.cache / 'git/superseded').mkdir()
+        used = sources.git_cache_entry(sources.git_source_key({'repository': self.URL, 'commit': self.commit}))
+        sources.prune_cache(self.cache / 'git', {used})
+        self.assertEqual([path.name for path in (self.cache / 'git').iterdir()], [used])
+
+
+class Compression(Directory):
+    def test_the_number_of_cores_never_changes_the_file(self):
+        stage = self.root / 'stage'
+        stage.mkdir()
+        (stage / 'large').write_bytes(bytes(range(256)) * 4096 * 20)
+        (stage / 'small').write_text('small\n')
+        real, written = sources.ParallelGzip, []
+        for workers in (1, 2, 7):
+            archive = self.root / f'{workers}.tar.gz'
+            with patch.object(sources, 'ParallelGzip', lambda stream: real(stream, workers)):
+                sources.pack(stage, archive, 1700000000)
+            written.append(archive.read_bytes())
+        self.assertEqual(len(set(written)), 1)
+        self.assertGreater(written[0].count(b'\x1f\x8b\x08\x00\x00\x00\x00\x00'), 1)
+        # Python's own reader and gzip's command both read every member.
+        self.assertEqual(subprocess.run(['gzip', '-dc', str(archive)], check=True, stdout=subprocess.PIPE).stdout,
+                         gzip.decompress(written[0]))
+        with tarfile.open(archive) as packed:
+            self.assertEqual([member.name for member in packed], ['large', 'small'])
+            self.assertEqual(packed.extractfile('large').read(), (stage / 'large').read_bytes())
 
 
 class Archive(Directory):

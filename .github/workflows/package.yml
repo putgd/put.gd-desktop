@@ -632,12 +632,14 @@ jobs:
             exit 1
           fi
           sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_TIMEOUT,PUTGD_PKG_STALL,PUTGD_PKG_ATTEMPTS bash tools/ci/install-packages.sh
-      - name: Key distro source downloads by the bundled Ubuntu packages
+      - name: Key source downloads by the bundled Ubuntu packages and git pins
         id: source-key
         run: |
           # Keep the assignment separate: a failing command inside echo's $() would not fail the step.
           key=$(python3 tools/releases/appimage_complete_sources.py --receipt build/appimage-output/appimage-build.json --print-cache-key)
           echo "value=$key" >> "$GITHUB_OUTPUT"
+          key=$(python3 tools/releases/appimage_complete_sources.py --receipt build/appimage-output/appimage-build.json --print-git-cache-key)
+          echo "git=$key" >> "$GITHUB_OUTPUT"
       - name: Restore authenticated distro source downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: source-cache
@@ -649,6 +651,17 @@ jobs:
           restore-keys: |
             appimage-distro-sources-v1-${{ steps.source-key.outputs.value }}-
             appimage-distro-sources-v1-
+      - name: Restore pinned git sources
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: git-cache
+        with:
+          path: build/dependencies/appimage-complete-source/git
+          key: appimage-git-sources-v1-${{ steps.source-key.outputs.git }}-${{ github.run_id }}-${{ github.run_attempt }}
+          # Each pin has its own directory. git computes the ID of every object in it again and starts
+          # from the pinned commit, so an older tree only saves downloads.
+          restore-keys: |
+            appimage-git-sources-v1-${{ steps.source-key.outputs.git }}-
+            appimage-git-sources-v1-
       - name: Collect exact bundled-component sources
         run: |
           python3 tools/releases/appimage_complete_sources.py --receipt build/appimage-output/appimage-build.json \
@@ -659,6 +672,13 @@ jobs:
         with:
           path: build/dependencies/appimage-complete-source/ubuntu
           key: ${{ steps.source-cache.outputs.cache-primary-key }}
+      - name: Save pinned git sources
+        # They only change with a pin. This run saves them if it had to fetch one.
+        if: inputs.package_target == '' && github.event_name == 'push' && github.ref == 'refs/heads/nightly' && hashFiles('build/dependencies/appimage-complete-source/git-fetched') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/dependencies/appimage-complete-source/git
+          key: ${{ steps.git-cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: appimage-sources
