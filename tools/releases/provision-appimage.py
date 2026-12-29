@@ -9,10 +9,11 @@ import os
 import re
 from pathlib import Path
 import subprocess
+import tempfile
 
 
-def run(*argv):
-    subprocess.run(list(argv), check=True)
+def run(*argv, seconds=None):
+    subprocess.run(list(argv), check=True, timeout=seconds)
 
 
 # Qt's qt_attribution.json entries name their licence files, for example
@@ -55,27 +56,31 @@ def repository_name(item):
     return item['repository'].rsplit('/', 1)[1].removesuffix('.git')
 
 
-def download(item, destination, files, *limit):
+def download(item, destination, files, seconds=None):
     run('git', 'init', str(destination))
     run('git', '-C', str(destination), 'remote', 'add', 'origin', item['repository'])
-    run(*limit, 'git', '-C', str(destination), 'fetch', '--depth', '1', '--filter=blob:none', 'origin', item['commit'])
+    run('git', '-C', str(destination), 'fetch', '--depth', '1', '--filter=blob:none', 'origin', item['commit'], seconds=seconds)
     if files:
         run('git', '-C', str(destination), 'sparse-checkout', 'set', '--no-cone', *files)
     # The files themselves come with the checkout.
-    run(*limit, 'git', '-C', str(destination), 'checkout', '--detach', 'FETCH_HEAD')
+    run('git', '-C', str(destination), 'checkout', '--detach', 'FETCH_HEAD', seconds=seconds)
 
 
 def checkout(item, destination, files=None):
     if destination.exists():
         raise ValueError('Dependency source destination must be new: ' + str(destination))
     # Now and then a connection hangs for minutes while it is set up, and a new one works
-    # at once. Only the first try has a limit, for a day when GitHub is slow.
+    # at once. Only the first try has a limit, for a day when GitHub is slow. It has its
+    # own directory, because a helper of the stopped git may still write there.
+    first = Path(tempfile.mkdtemp(prefix='.first-try-', dir=destination.parent))
     try:
-        download(item, destination, files, 'timeout', '--kill-after=10', str(FIRST_TRY_SECONDS))
-    except subprocess.CalledProcessError:
+        download(item, first / 'source', files, FIRST_TRY_SECONDS)
+        (first / 'source').rename(destination)
+    except subprocess.SubprocessError:
         print('::warning::Downloading ' + item['repository'] + ' again', flush=True)
-        shutil.rmtree(destination)
         download(item, destination, files)
+    finally:
+        shutil.rmtree(first, ignore_errors=True)
     actual = subprocess.check_output(['git', '-C', str(destination), 'rev-parse', 'HEAD'], text=True).strip()
     if actual != item['commit']:
         raise ValueError('Dependency checkout differs from locked commit')

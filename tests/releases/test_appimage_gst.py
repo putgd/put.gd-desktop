@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -72,3 +73,15 @@ class AppImageGStreamer(unittest.TestCase):
         with patch.object(gst, "build"), self.assertRaisesRegex(OSError, "linuxdeploy"):
             with gst.rebuilding(self.rebuilt):
                 raise OSError("linuxdeploy")
+
+    def test_failed_work_waits_for_the_rebuild_before_its_directory_goes(self):
+        seen = []
+
+        def build(work, destination):
+            time.sleep(0.5)
+            seen.append(work.is_dir())
+
+        with patch.object(gst, "build", build), self.assertRaisesRegex(OSError, "linuxdeploy"):
+            with gst.rebuilding(self.rebuilt):
+                raise OSError("linuxdeploy")
+        self.assertEqual(seen, [True])

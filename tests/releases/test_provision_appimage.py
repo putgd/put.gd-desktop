@@ -44,7 +44,7 @@ class Checkouts(unittest.TestCase):
 
 
 class Download(unittest.TestCase):
-    """Against a local repository; git and timeout are stand-ins in front of the real ones."""
+    """Against a local repository, with a stand-in in front of the real git."""
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -61,34 +61,44 @@ class Download(unittest.TestCase):
         subprocess.run([*git, 'config', 'uploadpack.allowFilter', 'true'], check=True)
         self.item = {'repository': source.as_uri(), 'commit': subprocess.check_output(
             [*git, 'rev-parse', 'HEAD'], text=True).strip()}
-        # The limit runs 60 times faster here.
-        self.tool('timeout', f'shift; limit=$1; shift; exec {shutil.which("timeout")} "$((limit / 60))" "$@"')
 
-    def tool(self, name, body):
-        (self.bin / name).write_text('#!/bin/sh\n' + body + '\n')
-        (self.bin / name).chmod(0o755)
-
-    def checkout(self, fetch):
-        self.tool('git', f"""case " $* " in *' fetch --depth '*)
+    def checkout(self, action, command='fetch --depth'):
+        """Run ACTION before each git COMMAND. The first try gets two seconds here instead of 60."""
+        (self.bin / 'git').write_text(f"""#!/bin/sh
+case " $* " in *' {command} '*)
   echo try >> {self.root}/tries; tries=$(wc -l < {self.root}/tries)
-  {fetch} ;;
+  {action} ;;
 esac
-exec {shutil.which('git')} "$@\"""")
-        with patch.dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}'):
+exec {shutil.which('git')} "$@"
+""")
+        (self.bin / 'git').chmod(0o755)
+        with patch.dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}'), patch.object(provision, 'FIRST_TRY_SECONDS', 2):
             provision.checkout(self.item, self.root / 'copy', ('/LICENSE',))
 
     def tries(self):
         return len((self.root / 'tries').read_text().splitlines())
 
+    def files(self):
+        return sorted(path.name for path in (self.root / 'copy').iterdir())
+
     def test_a_usual_download_takes_one_try_and_only_the_named_files(self):
         self.checkout(':')
-        self.assertEqual(self.tries(), 1)
-        self.assertEqual([path.name for path in (self.root / 'copy').iterdir() if path.name != '.git'], ['LICENSE'])
+        self.assertEqual((self.tries(), self.files()), (1, ['.git', 'LICENSE']))
+        self.assertEqual(sorted(path.name for path in self.root.iterdir()), ['bin', 'copy', 'source', 'tries'])
 
     def test_a_hanging_download_starts_over_and_a_slow_one_may_finish(self):
-        self.checkout('if [ $tries = 1 ]; then sleep 600; else sleep 3; fi')
-        self.assertEqual(self.tries(), 2)
-        self.assertEqual((self.root / 'copy/LICENSE').read_text(), 'LICENSE')
+        # The files come with the checkout, so that can hang too. A helper of the stopped git goes on
+        # writing for three seconds, while the second try runs.
+        for command in ('fetch --depth', 'checkout --detach'):
+            with self.subTest(command=command):
+                self.checkout('''if [ $tries = 1 ]; then
+    (for i in $(seq 30); do mkdir -p "$2/.git"; : > "$2/late"; : > "$2/.git/index.lock"; sleep 0.1; done) &
+    exec sleep 600
+  else sleep 4; fi''', command)
+                self.assertEqual((self.tries(), self.files()), (2, ['.git', 'LICENSE']))
+                self.assertFalse((self.root / 'copy/.git/index.lock').exists())
+                shutil.rmtree(self.root / 'copy')
+                (self.root / 'tries').unlink()
 
     def test_a_download_that_fails_twice_or_brings_another_commit_stops_the_job(self):
         with self.assertRaises(subprocess.CalledProcessError):
