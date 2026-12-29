@@ -454,14 +454,14 @@ class NightlyPublicationTest(unittest.TestCase):
              patch.object(subprocess, 'run', side_effect=self.command):
             publish.main()
 
-    def installer_fixture(self):
+    def installer_fixture(self, shared=None):
         sources = self.directory / 'sources'
         sources.mkdir()
         for name in (f'putgd-{self.release["version"]}-source.tar.gz',
                      f'putgd-{self.release["version"]}-appimage-complete-source.tar.gz',
                      f'putgd-gnome50-{self.release["version"]}.zip'):
             (sources / name).write_bytes(b'synthetic source fixture')
-        delivery = publish.support_assets.describe(sources, self.release, 'fixture/putgd')
+        delivery = publish.support_assets.describe(sources, self.release, 'fixture/putgd', shared)
         self.files = {name: ('synthetic ' + name).encode() for name in
                       publish.support_assets.inventory(self.release['version']) - {'SHA256SUMS'}}
         self.files['release-builds.json'] = json.dumps({'release': self.release, 'sources': delivery,
@@ -494,6 +494,16 @@ class NightlyPublicationTest(unittest.TestCase):
         self.assertIn('Downloads:', delivery)
         self.assertIn('CI artifacts', delivery)
         self.assertNotIn('combined ZIP', notes)
+
+    def test_a_nightly_with_shared_sources_links_straight_to_their_archive(self):
+        manifest = {'contents': {}, 'archive': {'sha256': 'c' * 64, 'bytes': 1}}
+        shared = publish.shared_sources.reference('fixture/putgd', b'synthetic manifest', manifest)
+        self.installer_fixture(shared)
+        with patch.object(publish.support_assets, 'publish'), patch.object(publish.support_assets, 'verify_proton'), \
+                patch.object(publish.support_assets, 'verify_public'):
+            self.invoke()
+        self.assertIn(f'[{shared["archive"]}](https://github.com/fixture/putgd/releases/download/'
+                      f'{shared["tag"]}/{shared["archive"]})', (self.directory / 'release-notes.md').read_text())
 
     def reused_record(self, **producer):
         record = {'gitCommit': self.commit, 'reused': True, 'packages': True, 'reason': 'fixture',

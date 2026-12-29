@@ -185,6 +185,14 @@ class Sources(unittest.TestCase):
         sources.publish(self.api, self.delivery, self.release, self.directory)
         self.assertEqual(len(uploads), 2)
 
+    def test_the_source_release_links_straight_to_the_shared_archive(self):
+        shared, _ = self.shared()
+        self.shared_release(shared, shared['assets'])
+        self.api.has_release = False
+        sources.publish(self.api, self.delivery, self.release, self.directory)
+        self.assertIn(f'https://github.com/owner/repo/releases/download/{shared["tag"]}/{shared["archive"]})',
+                      self.api.mutations[0][1]['data']['body'])
+
     def test_a_published_shared_set_needs_no_local_copy(self):
         shared, directory = self.shared()
         _, uploads = self.shared_release(shared, shared['assets'])

@@ -22,6 +22,7 @@ from nightly import published_nightly, public_inventory
 from release_identity import parse_tag, parse_version
 import support_assets
 import proton_sources
+import shared_sources
 
 # The release notes name the Qt the AppImage bundles (#418).
 APPIMAGE_QT = json.loads((Path(__file__).resolve().parents[2] / 'packaging/appimage/tools.lock.json')
@@ -238,8 +239,7 @@ def installer_notes(directory, release, producer):
     catalog = proton_sources.catalog_value(directory / proton_sources.CATALOG_NAME)
     links = '\n'.join(f'- [{part["file"]}]({part["url"]})' for part in catalog['delivery']['parts'])
     shared = delivery.get('shared')
-    third_party = (f'The sources of the AppImage\'s third-party components are in [{shared["archive"]}]({shared["url"]}). '
-                   if shared else '')
+    third_party = shared_sources.release_note(shared) if shared else ''
     return ('Downloads: AppImage, Ubuntu 24.04/26.04 and Debian 13 DEBs, and Fedora 44 and 45 RPMs. '
             'Checksums, update metadata and package SBOMs accompany the installers.\n\n'
             f'AppImage bundles dynamically linked Qt {APPIMAGE_QT} and requires glibc 2.39 or newer. '

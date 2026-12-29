@@ -209,8 +209,7 @@ def publish(api, delivery, release, directory):
             'body': 'Corresponding sources and optional GNOME extension for '
                     f'[{release["tag"]}](https://github.com/{api.repository}/releases/tag/{release["tag"]}). '
                     'Installers are on that release. Verify SHA256SUMS before use. '
-                    + (f'The sources of the AppImage\'s third-party components are in [{shared["archive"]}]({shared["url"]}). '
-                       if shared else '') +
+                    + (shared_sources.release_note(shared) if shared else '') +
                     'The Proton source catalog on the installer release links the unchanged dependency sources.'})
     else:
         metadata = matches[0]

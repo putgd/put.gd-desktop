@@ -51,6 +51,12 @@ def reference(repository, manifest_bytes, manifest):
                        archive: {field: manifest['archive'][field] for field in ('sha256', 'bytes')}}}
 
 
+def release_note(shared):
+    """The sentence release notes use, linking straight to the archive."""
+    link = f'https://github.com/{shared["repository"]}/releases/download/{TAG}/{shared["archive"]}'
+    return f'The sources of the AppImage\'s third-party components are in [{shared["archive"]}]({link}). '
+
+
 def validate(shared):
     """Reject a reference whose names, link or checksums could not have come from reference()."""
     manifest, archive = (NAME.fullmatch(str(shared.get(field, ''))) for field in ('manifest', 'archive'))
