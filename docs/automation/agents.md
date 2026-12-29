@@ -189,7 +189,7 @@ The `CI` summary is the only required check; a cancelled or skipped-by-failure j
 is not a pass. Documentation changes go in a separate docs-only pull request,
 linked to their code pull request and merged after it. Docs-only CI runs
 `contracts`; `docs/release/build.md` and `docs/user/proton-drive.md` are package inputs and
-select package builds. Markdown under `packaging/` or `tools/proton/` also selects package builds.
+select package builds in pull requests into `main`. Markdown under `packaging/` or `tools/proton/` also selects package builds.
 
 Promotion uses `tools/releases/promote.py --open` to open a
 `release: promote nightly YY.MDD.N` pull request from `nightly` into `main`.

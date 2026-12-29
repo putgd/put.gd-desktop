@@ -38,6 +38,14 @@ packages. The nightly publishes that push's packages only when `CI` and every
 package job succeeded ([below](#nightly-package-reuse)). Everywhere else, `CI` still
 needs the selected packages.
 
+Runs on `nightly` go one at a time. A new push never cancels the running one, so that
+run finishes and saves its caches. The newest push waits for it. If another push
+arrives meanwhile, it takes the waiting one's place, and GitHub marks the replaced run
+as cancelled. The nightly waits for the push run of its commit while that run is
+waiting or running. If a later push replaced it, the nightly builds everything itself,
+so after starting one, merge nothing until its push run has started. A new commit on a
+pull request still cancels that pull request's old run.
+
 ## Job selection
 
 `tools/ci/changes.py` classifies a pull request's changed paths. Pushes, the
@@ -110,11 +118,28 @@ rehearsal record.
 | Anything else, including `src/`, C++ tests, schemas and new directories | yes | yes | no |
 | `packaging/`, `tools/releases/`, `tools/proton/`, `tools/ci/`, `cmake/`, `integrations/`, `.github/workflows/`, root CMake files, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `.gitignore`, `docs/release/build.md`, `docs/user/proton-drive.md` | yes | yes | yes |
 
-Two path exceptions apply only to pull requests into `nightly`. The weekly stress
-driver (`tools/ci/stress_weekly.py`) needs contracts alone. The scroll test
-definitions (`cmake/TestsScroll.cmake`) select Linux and sanitizers. A recorder
-edit alongside them still selects PipeWire. Any other packaging input in the
-same change still selects packages.
+Pull requests into `nightly` narrow the last row for files that no package reads:
+
+| Changed files | Jobs |
+| --- | --- |
+| CI helpers that only contracts, the nightly or the release use, `nightly.yml`, `nix.yml`, `release.yml`, `map-redraw.yml`, `ui-catalog.yml`, `docs/release/build.md`, `docs/user/proton-drive.md` | contracts |
+| CTest helpers, the test SDK scripts, CMake files that only define tests | contracts, Linux, sanitizers |
+
+`PR_CONTRACT_FILES`, `PR_TEST_FILES` and `PR_TEST_CMAKE` in `tools/ci/changes.py` list
+them. A file that isn't listed there selects what its folder does, and any other
+packaging input in the same change still selects packages. A test fails when a skipped
+job starts to read a listed file.
+
+When such a pull request does build packages, it leaves three follow-up jobs to the
+push if its files can't change their result (`deferred()`):
+
+| Job | Still runs for |
+| --- | --- |
+| `appimage-sources` | anything but ordinary source and test files, `cmake/Recording.cmake` and the narrowed files |
+| `sbom` | anything but ordinary source and test files, the GNOME extension and the narrowed files |
+| `appimage-pipewire` | anything but ordinary source and test files outside `src/record/` and `src/core/`, the GNOME extension, `packaging/linux/`, `packaging/nix/`, `tools/proton/` and the narrowed files |
+
+Pushes, planned nightlies, releases and pull requests into `main` never skip them.
 
 Unknown paths select the build by default. Changes to `.github/actions/`,
 `src/filemanager/` and `tools/verify_dependencies.py` also select packages.
@@ -125,12 +150,13 @@ or `tools/proton/` selects package builds.
 A pull request selects the union of its rows, so a documentation edit pushed to a
 code pull request re-runs that pull request's whole build. Keep documentation in
 its own pull request (see `AGENTS.md`): a documentation-only pull request runs
-`contracts` alone, unless it touches `docs/release/build.md` or `docs/user/proton-drive.md`.
+`contracts` alone. Into `main`, `docs/release/build.md` and `docs/user/proton-drive.md` still
+select packages, because the source archive carries them.
 
 The **sanitizers** job runs for changes to `src/core/`, `src/app/`, `src/ipc/`
 and non-Python files under `tests/unit/`, `tests/integration/`, `tests/fixtures/`,
 `tests/fuzz/` and `tests/sanitizer/`. It also runs for `cmake/`, `tools/ci/`
-(with the weekly stress exception above), `.github/actions/sanitizers/`,
+(except the narrowed files above), `.github/actions/sanitizers/`,
 `CMakeLists.txt`, `CMakePresets.json` and `.github/workflows/ci.yml`.
 
 The **pipewire** check runs whenever packages are selected or a change touches
@@ -217,23 +243,24 @@ instrumented QtCore is a CI-only test library: no package, AppImage or release b
 uses it, and release builds stay on distro Qt. `json_ref_lifetime_contract` still
 rejects the #76 pattern in source.
 
-**nix** runs on pull requests that select Linux. On ordinary source and
-test changes into `nightly`, it evaluates `checks.x86_64-linux.putgd.drvPath`.
-This forces the three NixOS module assertions and checks that Nix can produce
-the package derivation. The test-only exception includes `cmake/TestsScroll.cmake`
-because the flake turns off `BUILD_TESTING`. Packaging inputs, the flake,
-unknown inputs and builds targeting `main` keep
-the full build and install checks. Changes to the public modules in
-`packaging/nix/` also select package builds.
+**nix** runs on pull requests that select Linux. Into `nightly`, most of them only
+evaluate `checks.x86_64-linux.putgd.drvPath`. This forces the three NixOS module
+assertions and checks that Nix can produce the package derivation. Ordinary source and
+test changes do this, and so do `tools/ci/`, the workflows and the sanitizer action,
+which the flake doesn't read. The flake and its Nix files, other CMake files, packaging inputs,
+unknown inputs and pull requests into `main` keep the full build and install checks,
+about 17 minutes. Changes to the public modules in `packaging/nix/` also select package
+builds.
 
 The `contracts` job [checks that the selected desktop commit's `flake.nix`](https://github.com/putgd/test-harness/blob/02eb33be4cab56e5622460b1324613cc3fd69b98/tests/desktop/test_nightly_nix.py)
 declares the expected cache URL and public signing key.
 
-Every push to `nightly` runs the full build independently in `nix.yml`. This
+`nix.yml` runs the full build for pushes to `nightly`, independently of CI. This
 can catch source-only compilation or installed-package failures after merge.
 The install check exercises the helpers, OCR models, Proton runtime hash and
-recording plugins. A failed build appears on the branch and leaves push CI
-reuse intact. Neither publication nor the nightly plan waits for it. Only
+recording plugins. Builds run one at a time, and only the newest push waits. A failed
+build opens the issue "The Nix package does not build on nightly", or adds a comment
+if it is open, and leaves push CI reuse intact. Neither publication nor the nightly plan waits for it. Only
 the [release cache jobs](release.md#nix-flake-and-cachix) write to Cachix,
 after verifying the published tag.
 
@@ -324,14 +351,15 @@ through ccache: Arch rolls, so an exact SDK prefix cache would rarely hit.
 Until #1724 the cap was 256 MB (384 MB on Arch), less than a build plus the restored cache,
 so ccache cleaned up mid-build and rebuilt only 53-79% of native objects from
 cache. Arch's key names only the distro, so a restore can cross a dependency update; ccache's own hashing of the compiler and headers keeps stale objects from being reused. The
-source export compiled on Ubuntu 24.04 has its own compiler cache, saved even when a newer push cancels the compile. Only `nightly` pushes save them; other runs
+source export compiled on Ubuntu 24.04 has its own compiler cache, saved even when the compile is cancelled. Only `nightly` pushes save them; other runs
 restore them. Superseded entries are pruned by the existing cache maintenance.
 No application build directory or version manifest is reused.
 
 On pull requests into `nightly` that select packages only through known
 source changes such as `cmake/Recording.cmake` or file-manager C++ code,
 CI defers collecting the AppImage component sources to push CI. The package
-audits, SBOM and PipeWire checks still run. Packaging, release tooling,
+audits still run, and the SBOM and PipeWire checks follow the table in
+[job selection](#job-selection). Packaging, release tooling,
 dependency locks, CI images, workflows and unknown inputs keep collection on
 the PR. Every publishable build requires the exact sources.
 
@@ -1122,7 +1150,10 @@ Steps that clone or download outside the helper have step limits:
 "Verify pinned SDK source" 20 minutes, "Provision pinned Proton helper" 15,
 "Provision pinned AWS SDK" 30. The actionlint download uses `curl --retry 3
 --connect-timeout 30 --max-time 300`, and `portable_appimage.py` downloads the
-AppImage tools with a 120 s socket timeout. The remaining gap is
+AppImage tools with a 120 s socket timeout. Each `actions/checkout` step in the
+pull request, package, image, UI catalog, nightly and Nix workflows may take five
+minutes. In that step only, git gives up after 30 seconds of silence, and the action
+tries twice more. The remaining gap is
 `provision-qt-asan.sh`'s curl
 ([#502](https://github.com/putgd/put.gd-desktop/issues/502)).
 
