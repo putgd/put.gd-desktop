@@ -11338,26 +11338,37 @@ OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int
   return out;
 }
 
-void testOpeningVideo() {
+int slowVideoScroll(int64_t t) {
   // Two seconds at the top, then down in steps the tracker follows on any page.
-  const auto slowly = [](int64_t t) { return int(std::clamp<int64_t>((t - 2000) / 33 * 20, 0, 1500)); };
+  return int(std::clamp<int64_t>((t - 2000) / 33 * 20, 0, 1500));
+}
+
+void testOpeningVideo() {
   // Only the first third of the page appears. Still too little to rejoin.
-  const auto partial = [&](int64_t t) { return std::min(120, slowly(t)); };
+  const auto partial = [](int64_t t) { return std::min(120, slowVideoScroll(t)); };
   const OpeningVideoOutcome byHand = runOpeningVideo(360, false, partial);
   check("a video that fills the screen is said by hand", byHand.lost && byHand.ended && byHand.saidAt > 0 && byHand.saidAt < 1500);
   check("and the image is the first screen", byHand.height == 360);
   const OpeningVideoOutcome byItself = runOpeningVideo(360, true, {});
   check("and with auto-scroll", byItself.lost && byItself.ended && byItself.saidAt > 0);
+  check("a single jump gives no evidence of growth", byItself.steps == std::vector<int>{1, -1, -1, -1, -1, -1});
   const OpeningVideoOutcome lowerHalf = runOpeningVideo(360, false, partial, 190);
   check("and where only the lower half of the video moves", lowerHalf.lost && lowerHalf.ended && lowerHalf.saidAt > 0);
-  const OpeningVideoOutcome below = runOpeningVideo(360, false, [&](int64_t t) { return 360 + slowly(t); });
+  const OpeningVideoOutcome below = runOpeningVideo(360, false, [](int64_t t) { return 360 + slowVideoScroll(t); });
   check("a capture that starts below the video is whole", !below.lost && !below.ended && below.height == 360 + 1500);
   for (int sky : {0, 190}) {
-    const auto joined = runOpeningVideo(360, false, slowly, sky);
+    const auto joined = runOpeningVideo(360, false, slowVideoScroll, sky);
     check("warn while lost, then report a gap", joined.saidAt > 0 && joined.saidAt < 1500 &&
           !joined.lost && !joined.ended && joined.foundAgain == 1);
     check("every row below the video, once and in order", joined.height == 1860 && joined.exact);
   }
+}
+
+OpeningVideoOutcome automaticVideo(int notch, int limit, int pan = 0) {
+  return runOpeningVideo(360, true, {}, 0, pan, 20000, VideoDetail::None, notch, limit);
+}
+
+void testOpeningVideoBounds() {
   for (int pan : {0, 360, -360, 240, -240, 160, -160, 60}) {
     const auto rest = runOpeningVideo(360, false, {}, 0, pan, 3500);
     check("a playing video at rest is not scrolling", rest.height == 360 && rest.lost && rest.ended && !rest.foundAgain);
@@ -11366,39 +11377,38 @@ void testOpeningVideo() {
   const auto fast = runOpeningVideo(360, false, brisk, 0, 0, 3500);
   check("three steps after the first strip suffice", fast.foundAgain == 1 && fast.height == 680 && fast.exact);
   for (auto detail : {VideoDetail::BlankEdge, VideoDetail::Scrollbar}) {
-    const auto joined = runOpeningVideo(360, false, slowly, 0, 0, 5000, detail);
+    const auto joined = runOpeningVideo(360, false, slowVideoScroll, 0, 0, 5000, detail);
     check("a shared blank line or moving scrollbar does not hide the page", joined.foundAgain == 1 &&
           joined.height == 1860 && joined.exact);
   }
   const auto blank = runOpeningVideo(360, false, {}, 0, 0, 3500, VideoDetail::BlankEdge);
   check("a blank bottom edge at rest adds nothing", blank.height == 360 && blank.ended && !blank.foundAgain);
-  const auto shortFilm = runOpeningVideo(350, false, slowly, 0, 0, 5000);
+  const auto shortFilm = runOpeningVideo(350, false, slowVideoScroll, 0, 0, 5000);
   check("never append text already in the first screen", shortFilm.height == 360 && shortFilm.ended && !shortFilm.foundAgain);
-  const auto capped = runOpeningVideo(360, false, slowly, 0, 0, 5000, VideoDetail::HeightCap);
+  const auto capped = runOpeningVideo(360, false, slowVideoScroll, 0, 0, 5000, VideoDetail::HeightCap);
   check("a join cannot exceed the height cap", capped.height == 360 && capped.ended && !capped.foundAgain);
 
-  const auto automatic = [](int notch, int limit, int pan = 0) {
-    return runOpeningVideo(360, true, {}, 0, pan, 20000, VideoDetail::None, notch, limit);
-  };
   for (int notch : {108, 135}) {
-    const auto whole = automatic(notch, 3240);
+    const auto whole = automaticVideo(notch, 3240);
     check("auto-scroll joins once and keeps every row below the opening video",
           whole.height == 3600 && whole.exact && whole.reachedEnd && whole.foundAgain == 1);
     check("the join spanning several notches does not set the pace", whole.perNotch == notch);
   }
+}
+
+void testOpeningVideoAutomatic() {
   const std::vector<int> back{1, -1, -1, -1, -1, -1};
-  check("a single jump gives no evidence of growth", byItself.steps == back);
   // With no movement the driver tries each wheel point twice. A cut to
   // a camera pan loses the picture earlier, during the first step.
-  const auto stuck = automatic(108, 0);
+  const auto stuck = automaticVideo(108, 0);
   check("a stationary video keeps the usual wheel points and pace",
         stuck.steps == std::vector<int>(6, 1) && stuck.sentAt == std::vector<int64_t>{33, 1248, 1863, 2478, 3093, 3708} &&
         stuck.height == 360 && stuck.ended && !stuck.foundAgain && !stuck.reachedEnd);
-  const auto pan = automatic(108, 0, 360);
+  const auto pan = automaticVideo(108, 0, 360);
   check("a camera pan earns no forward recovery step",
         pan.steps == back && pan.sentAt == std::vector<int64_t>{33, 1233, 3738, 6243, 8748, 11253} &&
         pan.height == 360 && pan.ended && !pan.foundAgain && !pan.reachedEnd);
-  const auto shortPage = automatic(108, 108);
+  const auto shortPage = automaticVideo(108, 108);
   check("growth buys one attempt only, within the recovery limit",
         shortPage.steps == std::vector<int>{1, 1, -1, -1, -1, -1} && shortPage.height == 360 &&
         shortPage.ended && !shortPage.foundAgain && !shortPage.reachedEnd);
@@ -11410,6 +11420,43 @@ void testOpeningVideo() {
   const auto delayed = runOpeningVideo(360, true, {}, 0, 0, 20000, VideoDetail::None, 108, 3240, 49);
   check("a growing strip can wait for the fifth look on a slow desktop",
         delayed.height == 3600 && delayed.exact && delayed.reachedEnd && delayed.foundAgain == 1);
+
+
+}
+
+void testOpeningVideoHeldEdge() {
+  // Reduced from Firefox's 560-row first-notch trace (#3674).
+  // Only the known page strip survives a partially held video edge.
+  constexpr int width = 192, height = 280;
+  MemoryCanvas canvas(width);
+  ScrollTracker tracker(canvas);
+  TrackerHint probe;
+  probe.driven = true;
+  probe.videoRowsBefore = 0;
+  Buf page = makePage(width, 500);
+  const auto sample = [&](int ms, int rows, int held = 0) {
+    fillNoise(page, 0, 0, width, height - held, uint32_t(ms));
+    const auto frame = cropFrame(page, rows, height);
+    return tracker.addFrame(frame.view(), probe, ms);
+  };
+  sample(0, 0);
+  sample(205, 34);
+  sample(223, 59);
+  sample(242, 71, 80);
+  check("a held video edge cannot confirm a second advance", !tracker.growingPageRows());
+  sample(260, 82);
+  check("the changing edge confirms only the page rows", tracker.growingPageRows() == 82);
+  sample(360, 104);
+  probe.openingVideo = true;
+  sample(1080, 104, 80);
+  check("the video verdict keeps the known rows", tracker.growingPageRows() == 104 && tracker.height() == height);
+  probe.videoRowsBefore = 104;
+  sample(1250, 150);
+  check("a held edge cannot join past two thirds", !sample(1300, 190, 80).joinedVideo);
+  check("the next clear edge joins", sample(1340, 207).joinedVideo);
+  tracker.finish();
+  check("the finished canvas has every page row exactly once",
+        canvas.bottom() == 487 && canvas.image(height, 487) == cropFrame(page, height, 207).px);
 }
 
 void testOpeningVideoFastScroll() {
@@ -12028,106 +12075,108 @@ void testEndsAboveBars(int bottom, bool line, bool button, bool video = false) {
 }
 
 // #3995 through the session: what the bar says, who scrolled, and how it ended.
+namespace session_end {
+using namespace putgd::record;
+constexpr int height = 480;
+struct Page : RunFrames, RunClock, RunInjector, SessionCanvas {
+  Buf page = makePage(320, 5000), shot;
+  MemoryCanvas canvas{320};
+  std::vector<uint8_t> sent;
+  std::function<void()> tick;
+  std::function<bool(int)> hears;  // whether the page gets this turn of the wheel
+  std::function<void(int)> wheeled;
+  std::atomic<bool> stop{false};
+  int64_t time = 0, due = 0;
+  int at = 0, turns = 0, lateTurn = -1, owed = 0;  // that turn of the wheel is answered after 1.5 s
+  int pace = 5000;         // how many rows a frame the page glides at most
+  bool elsewhere = false;  // the screen shows something the image does not have, which takes no step down
+  bool paused = false;     // the pointer is the person's
+  bool blind = false;      // the frames of a visit are left out
+  std::pair<unsigned, bool> wish;  // auto-scroll on or off, and how often that was asked
+  int64_t lastTurn = 0;
+  int64_t nowMs() override { return time; }
+  void sleepMs(int ms) override { time += ms; }
+  bool movePointer(int, int) override { return true; }
+  void answer() {
+    if (time < due) return;
+    const int by = std::clamp(owed, -pace, pace);
+    owed -= by;
+    turn(by);
+  }
+  void take() {
+    shot = cropFrame(page, at, height);
+    for (int y = 0; elsewhere && y < height; ++y)  // squares that lie nowhere as the page's lines do
+      for (int x = 0; x < 320; ++x) std::memset(&shot.px[(size_t(y) * 320 + x) * 4], (x / 10 * 37 + y / 14 * 91 + x / 10 * (y / 14) * 53) % 256, 3);
+  }
+  void turn(int by) { at = std::clamp(at + by, 0, page.h - height); }
+  bool scroll(int n) override {
+    if (++turns == lateTurn) due = time + 1500;
+    lastTurn = time;
+    if ((n < 0 || !elsewhere) && (!hears || hears(n))) owed += 100 * n;
+    if (time >= due) answer();
+    if (wheeled) wheeled(n);
+    return true;
+  }
+  std::optional<RunFrame> nextFrame(int ms) override {
+    time += std::min(ms, 20);
+    if (time > 120000) stop = true;
+    answer();
+    if (tick) tick();
+    take();
+    if (shot.px == sent) return {};
+    sent = shot.px;
+    return RunFrame{shot.view(), time};
+  }
+  std::optional<RunFrame> freshFrame(int) override {
+    time += 20;
+    answer();
+    take();
+    return RunFrame{shot.view(), time};
+  }
+  void clear() override { canvas = MemoryCanvas(320); }
+  long long top() const override { return canvas.top(); }
+  long long bottom() const override { return canvas.bottom(); }
+  bool readRow(long long y, uint8_t* p) const override { return canvas.readRow(y, p); }
+  void writeSpan(long long y, int a, int b, const uint8_t* p) override { canvas.writeSpan(y, a, b, p); }
+};
+struct Result {
+  SessionEnd end = SessionEnd::NoFrames;
+  SessionStats stats;
+  std::vector<long long> said;  // the heights the bar was told
+  HandBack by = HandBack::None;
+  bool exact = false;
+  long long rows = 0;
+};
+Result run(Page& page, bool autoScroll) {
+  std::atomic<bool> discard{false};
+  SessionOptions opts;
+  Result out;
+  const int start = page.at;
+  opts.autoScroll = opts.pointer = autoScroll;
+  opts.away = RunPoint{16, -34};
+  opts.paused = [&] { return page.paused; };
+  opts.blindVisits = page.blind;
+  page.wish = {0, autoScroll};
+  opts.request = [&] { return page.wish; };
+  opts.onProgress = [&](const SessionProgress& p) {
+    if (out.said.empty() || out.said.back() != p.height) out.said.push_back(p.height);
+    if (p.pausedBy != HandBack::None) out.by = p.pausedBy;
+  };
+  ScrollSession session(page, page, page, page, opts);
+  out.end = session.run(page.stop, discard);
+  out.stats = session.stats();
+  out.rows = out.stats.bottom - out.stats.top;
+  out.exact = page.canvas.image(out.stats.top, out.stats.bottom) == cropFrame(page.page, start + int(out.stats.top), int(out.rows)).px;
+  check("the session keeps the page", !out.stats.endedLost && !out.stats.mismatched);
+  // CTest shows it only where a check fails.
+  std::printf("  %s from %d, at %d: rows %lld to %lld, canvas %lld to %lld, exact %d, bar %lld of %lld, %d placed, %d skipped, %lld ms\n",
+                  toString(out.end), start, page.at, out.stats.top, out.stats.bottom, page.canvas.top(), page.canvas.bottom(), out.exact,
+                 out.said.back(), *std::max_element(out.said.begin(), out.said.end()), out.stats.placed, out.stats.skipped,
+                 static_cast<long long>(page.time));
+  return out;
+}
+
 void testSessionEndsWhereThePageIs() {
-  using namespace putgd::record;
-  constexpr int height = 480;
-  struct Page : RunFrames, RunClock, RunInjector, SessionCanvas {
-    Buf page = makePage(320, 5000), shot;
-    MemoryCanvas canvas{320};
-    std::vector<uint8_t> sent;
-    std::function<void()> tick;
-    std::function<bool(int)> hears;  // whether the page gets this turn of the wheel
-    std::function<void(int)> wheeled;
-    std::atomic<bool> stop{false};
-    int64_t time = 0, due = 0;
-    int at = 0, turns = 0, lateTurn = -1, owed = 0;  // that turn of the wheel is answered after 1.5 s
-    int pace = 5000;         // how many rows a frame the page glides at most
-    bool elsewhere = false;  // the screen shows something the image does not have, which takes no step down
-    bool paused = false;     // the pointer is the person's
-    bool blind = false;      // the frames of a visit are left out
-    std::pair<unsigned, bool> wish;  // auto-scroll on or off, and how often that was asked
-    int64_t lastTurn = 0;
-    int64_t nowMs() override { return time; }
-    void sleepMs(int ms) override { time += ms; }
-    bool movePointer(int, int) override { return true; }
-    void answer() {
-      if (time < due) return;
-      const int by = std::clamp(owed, -pace, pace);
-      owed -= by;
-      turn(by);
-    }
-    void take() {
-      shot = cropFrame(page, at, height);
-      for (int y = 0; elsewhere && y < height; ++y)  // squares that lie nowhere as the page's lines do
-        for (int x = 0; x < 320; ++x) std::memset(&shot.px[(size_t(y) * 320 + x) * 4], (x / 10 * 37 + y / 14 * 91 + x / 10 * (y / 14) * 53) % 256, 3);
-    }
-    void turn(int by) { at = std::clamp(at + by, 0, page.h - height); }
-    bool scroll(int n) override {
-      if (++turns == lateTurn) due = time + 1500;
-      lastTurn = time;
-      if ((n < 0 || !elsewhere) && (!hears || hears(n))) owed += 100 * n;
-      if (time >= due) answer();
-      if (wheeled) wheeled(n);
-      return true;
-    }
-    std::optional<RunFrame> nextFrame(int ms) override {
-      time += std::min(ms, 20);
-      if (time > 120000) stop = true;
-      answer();
-      if (tick) tick();
-      take();
-      if (shot.px == sent) return {};
-      sent = shot.px;
-      return RunFrame{shot.view(), time};
-    }
-    std::optional<RunFrame> freshFrame(int) override {
-      time += 20;
-      answer();
-      take();
-      return RunFrame{shot.view(), time};
-    }
-    void clear() override { canvas = MemoryCanvas(320); }
-    long long top() const override { return canvas.top(); }
-    long long bottom() const override { return canvas.bottom(); }
-    bool readRow(long long y, uint8_t* p) const override { return canvas.readRow(y, p); }
-    void writeSpan(long long y, int a, int b, const uint8_t* p) override { canvas.writeSpan(y, a, b, p); }
-  };
-  struct Result {
-    SessionEnd end = SessionEnd::NoFrames;
-    SessionStats stats;
-    std::vector<long long> said;  // the heights the bar was told
-    HandBack by = HandBack::None;
-    bool exact = false;
-    long long rows = 0;
-  };
-  const auto run = [&](Page& page, bool autoScroll) {
-    std::atomic<bool> discard{false};
-    SessionOptions opts;
-    Result out;
-    const int start = page.at;
-    opts.autoScroll = opts.pointer = autoScroll;
-    opts.away = RunPoint{16, -34};
-    opts.paused = [&] { return page.paused; };
-    opts.blindVisits = page.blind;
-    page.wish = {0, autoScroll};
-    opts.request = [&] { return page.wish; };
-    opts.onProgress = [&](const SessionProgress& p) {
-      if (out.said.empty() || out.said.back() != p.height) out.said.push_back(p.height);
-      if (p.pausedBy != HandBack::None) out.by = p.pausedBy;
-    };
-    ScrollSession session(page, page, page, page, opts);
-    out.end = session.run(page.stop, discard);
-    out.stats = session.stats();
-    out.rows = out.stats.bottom - out.stats.top;
-    out.exact = page.canvas.image(out.stats.top, out.stats.bottom) == cropFrame(page.page, start + int(out.stats.top), int(out.rows)).px;
-    check("the session keeps the page", !out.stats.endedLost && !out.stats.mismatched);
-    // CTest shows it only where a check fails.
-    std::printf("  %s from %d, at %d: rows %lld to %lld, canvas %lld to %lld, exact %d, bar %lld of %lld, %d placed, %d skipped, %lld ms\n",
-                    toString(out.end), start, page.at, out.stats.top, out.stats.bottom, page.canvas.top(), page.canvas.bottom(), out.exact,
-                   out.said.back(), *std::max_element(out.said.begin(), out.said.end()), out.stats.placed, out.stats.skipped,
-                   static_cast<long long>(page.time));
-    return out;
-  };
   // A person: to each place in turn by 60 rows a frame, a rest at each, then Done.
   const auto person = [&](int start, const std::vector<int>& places, const Buf* drawn = nullptr) {
     Page page;
@@ -12208,7 +12257,10 @@ void testSessionEndsWhereThePageIs() {
     const Result proof = run(page, true);
     check("a step up of put.gd's own cuts nothing", own && proof.end == SessionEnd::Finished && proof.exact && proof.rows == page.page.h);
   }
-  // The same, but the person takes the pointer to Done meanwhile, which stops auto-scroll first.
+}
+
+void testPointerAtEnd() {
+  // The person takes the pointer to Done during the step up, which stops auto-scroll first.
   // The step up is answered at once or glides on after that. `on`: how far they scroll up themselves,
   // `wait` ms after they took it. Without a wait Done comes before auto-scroll has seen the pointer go.
   // `lost`: the page never got the step. `late`: after how long it answers it.
@@ -12292,7 +12344,9 @@ void testSessionEndsWhereThePageIs() {
     check("after auto-scroll stepped back and gave up everything is kept",
           gone.by == HandBack::NoMovement && gone.exact && gone.rows == page.at + height + 120 && gone.said.back() == gone.rows);
   }
+}
 
+void testWayBackAtEnd() {
   // Auto-scroll loses the page, steps back and finds it further up than the image goes. That is
   // not the person's doing either, whether they take the pointer then or it goes on down.
   // `first`: the rows they scroll down themselves before they turn auto-scroll on.
@@ -12420,6 +12474,7 @@ void testSessionEndsWhereThePageIs() {
   // Down again from the very start of the capture.
   found(200, 2, 4, 5000, false, 40, 1);
 }
+}  // namespace session_end
 
 void testEndByHand() {
   testEndsWhereThePageIs();
@@ -12428,7 +12483,6 @@ void testEndByHand() {
     for (bool line : {false, true})
       for (bool button : {false, true}) testEndsAboveBars(bottom, line, button);
   for (bool line : {false, true}) testEndsAboveBars(348, line, false, true);
-  testSessionEndsWhereThePageIs();
 }
 
 struct Group {
@@ -12448,6 +12502,9 @@ constexpr Group groups[] = {
     {"liststeps", testListUnderRestingPointerSteps},
     {"listsmooth", testListUnderRestingPointerSmooth},
     {"video", testOpeningVideo},
+    {"videoedge", testOpeningVideoHeldEdge},
+    {"videobounds", testOpeningVideoBounds},
+    {"videoauto", testOpeningVideoAutomatic},
     {"sidebars", testSidebars},
     {"snapping", testSnapping},
     {"uneven", testUnevenLines},
@@ -12459,6 +12516,9 @@ constexpr Group groups[] = {
     {"controls", testWideStripedControls},
     {"veil", testSeeThroughBars},
     {"end", testEndByHand},
+    {"endsession", session_end::testSessionEndsWhereThePageIs},
+    {"endpointer", session_end::testPointerAtEnd},
+    {"endback", session_end::testWayBackAtEnd},
 };
 }  // namespace
 
