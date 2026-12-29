@@ -7,14 +7,19 @@ if(BUILD_TESTING)
   # private copies of the tracker and fixtures, keeping assertions and sanitizers.
   target_compile_options(test_scroll_tracker PRIVATE $<$<CONFIG:Debug>:-O2>)
   # Independent processes let CTest spread these CPU-bound cases across its workers.
-  # Longest groups come first so runs without saved CTest cost data (such as
-  # sanitizers) keep all workers busy until the end.
-  foreach(group sidebars aliases parts losttop lostend lostbusy colour redraw videofast video videoauto
-                endpointer veil uneven liststeps listsmooth endback videobounds snapping endsession end
-                stripes sideways loss tables kwin controls videoedge)
+  # One column per sanitizer worker, longer cases first. Based on the timed
+  # clang-asan run in #4134. The full preset and both Linux builds use all columns.
+  set(scroll_shard 0)
+  foreach(group sidebars    aliases    parts       losttop     lostend
+                video       videofast  redraw      colour      lostbusy
+                uneven      veil       videoauto   endpointer  liststeps
+                snapping    listsmooth videobounds endback     endsession
+                stripes     loss       kwin        controls    tables
+                end         sideways   videoedge)
+    math(EXPR scroll_shard "${scroll_shard} % 5 + 1")
     set(tracker_test scroll_tracker_contract_${group})
     add_test(NAME ${tracker_test} COMMAND test_scroll_tracker ${group})
-    set_tests_properties(${tracker_test} PROPERTIES TIMEOUT 360 RESOURCE_GROUPS "cpu:1")
+    set_tests_properties(${tracker_test} PROPERTIES TIMEOUT 360 RESOURCE_GROUPS "cpu:1" LABELS "asan-scroll-${scroll_shard}")
     list(APPEND PUTGD_SCROLL_TRACKER_TESTS ${tracker_test})
   endforeach()
   # #2721: KWin fractional-scale region alignment and crop math.
