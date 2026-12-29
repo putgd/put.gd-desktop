@@ -699,7 +699,8 @@ jobs:
           pattern: 'release-{native-*,appimage}'
           path: build/downloaded
       - name: RPM extraction tools
-        run: sudo --preserve-env=GITHUB_STEP_SUMMARY bash tools/ci/install-packages.sh --no-install-recommends rpm2cpio cpio
+        # The runner has both. Installing them again only waits for an Ubuntu mirror.
+        run: command -v rpm2cpio > /dev/null && command -v cpio > /dev/null || sudo --preserve-env=GITHUB_STEP_SUMMARY bash tools/ci/install-packages.sh --no-install-recommends rpm2cpio cpio
       - name: Pinned Syft and Grype
         run: python3 tools/releases/sbom.py tools --output "$RUNNER_TEMP/sbom-tools"
       - name: Identify the current Grype database
