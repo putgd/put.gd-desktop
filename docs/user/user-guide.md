@@ -384,6 +384,10 @@ Pins are visible in later screen captures. Move them away first if you don't wan
 them in the picture. Pinning doesn't save a file, upload the picture or add a History
 entry. Quitting put.gd closes all the pins.
 
+You can open up to 12 pins at once, with a combined limit of 128 MiB of PNG data.
+A full-screen app may cover a pin. On Plasma, Budgie and Hyprland, changing the
+monitor layout closes the pins.
+
 On GNOME Wayland, log out and back in once after updating the put.gd extension.
 On Plasma, Budgie and Hyprland, pinning needs a build with layer shell support.
 

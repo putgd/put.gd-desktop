@@ -89,7 +89,7 @@ Methods and parameters:
 | `editor.apply` | `id`, `commands` array (1–100); atomic; shapes redact, blur (`style` blur/pixelate), arrow, line, rectangle, ellipse, pen, step, text, highlight. The command `style {enabled?, preset?, backdrop?, padding?, corners?, shadow?}` sets the [capture style](../design/capture-style.md#agents) |
 | `editor.preview` | `id`, optional `maxEdge` 64–1600; base64 sanitized PNG |
 | `editor.saveCopy` | `id`, absolute `.png` `path`, optional `overwrite`. On the Too large to edit panel it writes the capture as captured. Its reply waits up to 80 s |
-| `history.pin`, `editor.pin` | `id` of a History item with a local image or of the active editor. Pin the original or the current edited snapshot. |
+| `history.pin`, `editor.pin` | `id` of a History item with a local image or of the active editor. Pin the original or the current edited snapshot. History returns the new pin with its `id`. The editor returns `pinId` alongside the export details. |
 | `pin.list` | No parameters. Returns `pins`, each with an `id`, logical desktop `x`, `y`, `width`, `height`, and integer percentages `zoom` and `opacity`. |
 | `pin.set` | Pin `id` and one or more changes. Supply `x` and `y` together, `zoom` from 10 to 800 or `opacity` from 10 to 100. Returns the updated pin. |
 | `pin.copy`, `pin.close` | Pin `id`. Copy the original pixels to the clipboard or close that pin. |
