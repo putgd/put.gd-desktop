@@ -68,9 +68,9 @@ jobs:
       - &quick-fetch
         name: Limit the checkout's first download to 45 seconds
         # Now and then a connection hangs for minutes while it is set up, and a new one works at once.
-        # So the first download gets 45 seconds, then the action tries again. Later tries get longer,
-        # for a day when GitHub is slow. Only the checkout step sets GIT_HTTP_LOW_SPEED_TIME; every other
-        # git command passes through unchanged.
+        # So the first download gets 45 seconds, then the action tries again. Later tries only have the
+        # step's own limit, for a day when GitHub is slow. Only the checkout step sets
+        # GIT_HTTP_LOW_SPEED_TIME; every other git command passes through unchanged.
         run: |
           dir="$RUNNER_TEMP/quick-fetch" git=$(command -v git)
           mkdir "$dir"
@@ -80,10 +80,9 @@ jobs:
             30:*' fetch '*) ;;
             *) exec $git "\$@" ;;
           esac
-          limit=45
-          if [ -e "$dir/tried" ]; then limit=300; fi
+          if [ -e "$dir/tried" ]; then exec $git "\$@"; fi
           : > "$dir/tried"
-          exec timeout \$limit $git "\$@"
+          exec timeout 45 $git "\$@"
           EOF
           chmod +x "$dir/git"
           echo "$dir" >> "$GITHUB_PATH"

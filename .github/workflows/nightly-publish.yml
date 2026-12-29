@@ -39,6 +39,27 @@ jobs:
       package_artifact_ids: ${{ steps.reuse.outputs.package_artifact_ids }}
       sources_artifact_id: ${{ steps.reuse.outputs.sources_artifact_id }}
     steps:
+      - &quick-fetch
+        name: Limit the checkout's first download to 45 seconds
+        # Now and then a connection hangs for minutes while it is set up, and a new one works at once.
+        # So the first download gets 45 seconds, then the action tries again. Later tries only have the
+        # step's own limit, for a day when GitHub is slow. Only the checkout step sets
+        # GIT_HTTP_LOW_SPEED_TIME; every other git command passes through unchanged.
+        run: |
+          dir="$RUNNER_TEMP/quick-fetch" git=$(command -v git)
+          mkdir "$dir"
+          cat > "$dir/git" <<EOF
+          #!/bin/sh
+          case "\$GIT_HTTP_LOW_SPEED_TIME: \$* " in
+            30:*' fetch '*) ;;
+            *) exec $git "\$@" ;;
+          esac
+          if [ -e "$dir/tried" ]; then exec $git "\$@"; fi
+          : > "$dir/tried"
+          exec timeout 45 $git "\$@"
+          EOF
+          chmod +x "$dir/git"
+          echo "$dir" >> "$GITHUB_PATH"
       # git waits forever on a silent connection. Give up after 30 seconds, and the action tries again.
       # A connection that never completes takes git five minutes to give up, so 12 leaves time for two more tries.
       # Only here: other git downloads in this file may have no second try.
@@ -124,6 +145,7 @@ jobs:
       TAG: ${{ needs.plan.outputs.tag }}
       REUSED_RUN: ${{ needs.plan.outputs.reused_run }}
     steps:
+      - *quick-fetch
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
