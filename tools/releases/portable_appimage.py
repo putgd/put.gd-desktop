@@ -840,7 +840,11 @@ def main() -> int:
     desktop = ROOT / "packaging/appimage/putgd.desktop"
     shutil.copy2(desktop, appdir / "usr/share/applications/putgd.desktop")
     deployment_tool = deployment_qmake(qt, output)
+    # linuxdeploy would run dpkg-query for every library in every pass to copy
+    # its copyright file. appimage_notices.py deletes those copies: the image
+    # carries the ones system_library_licenses collects and requires.
     environment = dict(os.environ, APPIMAGE_EXTRACT_AND_RUN="1", QMAKE=str(deployment_tool),
+                       DISABLE_COPYRIGHT_FILES_DEPLOYMENT="1",
                        ARCH="x86_64", EXTRA_PLATFORM_PLUGINS=";".join(EXTRA_PLATFORM_PLUGINS),
                        LD_LIBRARY_PATH=":".join((str(qt / "lib"), str(dependency_prefix / "lib"),
                                                   str(appdir / inventory["privateLibraryDirectory"]),
