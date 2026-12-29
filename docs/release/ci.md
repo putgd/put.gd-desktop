@@ -1177,7 +1177,7 @@ run time and above its worst bounded install path (four stopped attempts plus
 | `contracts` | 4 | 75 |
 | `contracts (surface)` | 3 | 30 |
 | `linux` (2 releases) | 4–7 | 60 |
-| `sanitizers`, `core` | 18 with 62% compiler cache hits, not yet measured with a full cache; more when QtCore is rebuilt | 90 |
+| `sanitizers`, `core` | 6 with a full compiler cache, 13–18 after a change to many source files; more when QtCore is rebuilt | 90 |
 | `sanitizers`, `scroll-1` to `scroll-5` | 3–5 | 90 |
 | nightly `sanitizers (every test)` | 9–11, about 8 more when QtCore is rebuilt | 60 |
 | `pipewire`, `packages / appimage-pipewire` | 1–2 | 30 |
