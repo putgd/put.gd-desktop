@@ -9323,9 +9323,10 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
     return marked;
   };
   const bool lostManual = state_ == TrackState::Lost && !hinted;
-  if (lostManual && hint.openingVideo && !hint.driven && !shift_ && excludedRect_.empty() &&
-      lastPos_ == 0 && height() == height_) {
-    if (const int rows = pageBelowVideo(frame); rows && rows <= opts_.maxOutputRows - height_) {
+  const bool watchEdge = !hinted && !shift_ && excludedRect_.empty() && lastPos_ == 0 && height() == height_ &&
+                         (hint.driven ? hint.videoRowsBefore >= 0 : lostManual && hint.openingVideo);
+  if (watchEdge && lostManual && hint.openingVideo) {
+    if (const int rows = pageBelowVideo(frame); rows > std::max(0, hint.videoRowsBefore) && rows <= opts_.maxOutputRows - height_) {
       // The first screen and the strip have no proved overlap. Do not
       // teach the pinned mask or mark any video pixels as matching.
       placeFrame(frame, cur, nullptr, rows, rows, r);
@@ -9334,17 +9335,21 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
       prevViewMoved_ = false;
       skipRun_ = 0;
       settledAt_ = frameAt_;
+      r.joinedVideo = true;
       r.recovered = true;
       ++totals_.recovered;
       r.state = state_ = TrackState::Following;
       videoEdge_ = {};
       return r;
     }
-  } else if (!videoEdge_.rows.empty()) {
+  } else if (!watchEdge && !videoEdge_.rows.empty()) {
     videoEdge_ = {};
   }
   if (!skipRun_) skippedInsert_ = 0;
   const auto skip = [&](SkipReason reason) {
+    // A notch finishes before the first second tells us this is a video.
+    // Keep its evidence on skipped frames only. No wait on a normal page.
+    if (watchEdge && !hint.openingVideo) pageBelowVideo(frame);
     if (hinted && split.change > 0) skippedInsert_ = split.change;
     r.status = TrackStatus::Skipped;
     r.reason = reason;

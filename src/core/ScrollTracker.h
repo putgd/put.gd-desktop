@@ -244,8 +244,10 @@ struct TrackerHint {
   int sentNotches = 0;
   // The driver turns the wheel, also where it doesn't know how far the page goes.
   bool driven = false;
-  // Lost on a playing video before the first manual movement (#3674).
+  // Lost on a playing video before the first placed movement (#3674).
   bool openingVideo = false;
+  // For a first forward notch, the strip already seen before it (-1 otherwise).
+  int videoRowsBefore = -1;
 };
 
 // A rectangle of the frame in frame pixels: x, y its top left corner. Empty
@@ -294,6 +296,7 @@ struct TrackResult {
   bool byExpectation = false;  // repeating content: the expected offset chose among equal candidates
   bool onHint = false;         // placed on the driver's hint alone (nothing to compare)
   bool recovered = false;      // found inside the image after skipped frames
+  bool joinedVideo = false;    // the movement spans the whole opening video recovery
   // NoMovement with nothing proved (most of the frame stood still, nothing
   // moved as the page): the sum of hints since the last placed frame is kept
   // for the next frame. A frame proved still starts the sum again.
@@ -402,6 +405,8 @@ class ScrollTracker {
   TrackTotals finish(const FrameView* screen = nullptr, bool here = false);
 
   TrackState state() const { return state_; }
+  // A fixed-height pan can match once. Only a growing strip keeps its top rows.
+  int growingPageRows() const { return videoEdge_.moves >= 2 ? videoEdge_.lastSeen : 0; }
   const TrackTotals& totals() const { return totals_; }
   long long top() const { return top_; }
   long long bottom() const { return bottom_; }
