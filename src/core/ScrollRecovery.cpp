@@ -4,6 +4,7 @@
 #include "ScrollStore.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace putgd::scroll {
 
@@ -321,6 +322,151 @@ std::vector<ScrollTracker::Candidate> ScrollTracker::searchStore(const Signature
     if (!dup) out.push_back(best);
   }
   return out;
+}
+
+// The rows a frame placed at pos shares with the image must agree with it
+// (the second opinion after the pair: wayscrollshot's check against the
+// long image). Dynamic bands (such as playing video) are excluded here.
+bool ScrollTracker::contradicted(const Signature& cur, long long pos, double keepShare) const {
+  Tally t;
+  storeBandTally(cur, pos, 1, t);
+  // By area: dense text in a box that moved on its own must not outvote a
+  // sparser page.
+  int kept = 0, shown = 0;
+  const int B = cur.bands;
+  int tileRows = 0;
+  for (size_t i = 0; i < t.inf.size(); ++i) {
+    if (t.inf[i] < 2) continue;
+    ++shown;
+    kept += t.keptTile(i);
+  }
+  for (size_t r = 0; r * size_t(B) < t.inf.size(); ++r)
+    for (int k = 0; k < B; ++k)
+      if (t.inf[r * size_t(B) + size_t(k)] >= 2) {
+        ++tileRows;
+        break;
+      }
+  // Over a third of the frame's rows at least, as a place found again: a
+  // sliver of the image at the frame's top (the first frames' cells still
+  // wait to be written) under something that has just appeared there (a
+  // header that sticks once the page moved) says nothing about the place.
+  return shown >= 16 && 3 * tileRows * kTileRows >= cur.h && double(kept) / shown < keepShare;
+}
+
+// Whether a place found again (after skipped frames) has a look-alike: the
+// whole image is looked through, and another accepted place that fits within
+// recoverTie of the place's own fit there (its cells against the image; 0
+// when the lookup does not find the place itself) means the frame could be
+// either, or neither (content the image does not hold, such as numbered
+// paragraphs below a blank stretch that look like those above it). Run only
+// for a place about to be taken, so its cost (a coarse look at every row of
+// the image, then up to 16 places by cells) does not come every lost frame.
+bool ScrollTracker::lookAlike(const Signature& cur, long long pos, const std::vector<long long>& known) const {
+  const std::vector<Candidate> found = searchStore(cur, pos, top_ - height_, bottom_, 16);
+  // Each on the same rows of the frame, those the place has inside the
+  // image: at the image's edge a few rows agree all too easily, and the
+  // others, on all their rows, would show more of what differs.
+  const int y0 = int(std::clamp<long long>(top_ - pos, 0, height_)), y1 = int(std::clamp<long long>(bottom_ - pos, 0, height_));
+  StoreFit own;
+  const double fit = storeCells(cur, pos, y0, y1, &own);
+  // Where the image has the place written (it can judge), the frame must
+  // agree with it on enough rows: an exact match on a few rows (the rest
+  // of the place blank) is no evidence. Where it holds next to nothing
+  // written yet (the first frames' cells wait), the pair's word stands.
+  if (own.written * 10 >= own.cells * 3 && own.rows < opts_.minEvidenceRows) return true;
+  const int d = int(pos - lastPos_);
+  for (const Candidate& f : found) {
+    if (!f.accepted || std::abs(f.d - d) < kSamePlaceRows) continue;
+    // A place the pair found too is another layer of this frame, not a look-alike.
+    if (std::any_of(known.begin(), known.end(), [&](long long k) { return std::llabs(k - (lastPos_ + f.d)) < kSamePlaceRows; })) continue;
+    if (storeCells(cur, lastPos_ + f.d, y0, y1, nullptr) >= fit - opts_.recoverTie) return true;
+  }
+  return false;
+}
+
+// A repeated picture can hide the label that distinguishes its copies
+// in a whole-frame average. Check both missing and added detail without
+// changing storeCells' vote. In a second, independently matched frame,
+// compare only conflicts that travel with the proposed page movement.
+bool ScrollTracker::recoveryConflict(const Signature& cur, long long at, const Signature* previous, int step,
+                                     const LatePicture* ignore) const {
+  const Signature& ref = *last_;
+  std::vector<uint16_t> sigs;
+  std::vector<uint8_t> have;
+  const bool reference = at == lastPos_;
+  if (!reference) storeCellSigs(at, height_, sigs, have);
+  int conflicts = 0;
+  const unsigned tol = unsigned(opts_.cellTolerance);
+  const auto visible = [&](int y, int x) {
+    return y >= 0 && y < height_ && !closed16_[size_t(y / opts_.blockRows) * cells_ + x];
+  };
+  // A solid bar can agree both on screen and at the proposed page
+  // offset in its interior. Only discount a stationary run when a
+  // visible edge disproves that movement in at least one direction.
+  // A missing label on the page's own background has no such edge.
+  std::vector<uint8_t> fixed;
+  if (previous) {
+    fixed.resize(size_t(height_) * cells_);
+    for (int x = cellLo_; x < cellHi_; ++x) {
+      for (int y = 0; y < height_;) {
+        const int start = y;
+        const unsigned shade = cur.cellRow(y)[x];
+        bool edge = false;
+        for (; y < height_; ++y) {
+          const unsigned a = cur.cellRow(y)[x], b = previous->cellRow(y)[x];
+          if (!visible(y, x) || absDiff(a, shade) > tol || absDiff(a, b) > tol) break;
+          // An edge behind an excluded bar cannot prove the run stayed put.
+          if ((visible(y + step, x) && absDiff(a, previous->cellRow(y + step)[x]) > tol) ||
+              (visible(y - step, x) && absDiff(b, cur.cellRow(y - step)[x]) > tol))
+            edge = true;
+        }
+        if (edge)
+          for (int row = start; row < y; ++row) fixed[size_t(row) * cells_ + x] = 1;
+        if (y == start) ++y;
+      }
+    }
+  }
+  for (int y = 0; y < height_; ++y) {
+    if (previous && (y + step < 0 || y + step >= height_)) continue;
+    const long long p = at + y;
+    if (!reference && !have[size_t(y)]) continue;
+    const uint8_t* dyn = store_->has(p) ? store_->dynRow(p) : nullptr;
+    int shown = 0, different = 0, missing = 0;
+    for (int k = 0; k < cur.bands; ++k) {
+      if (dyn && dyn[k]) continue;
+      for (int x = cur.bandLo[k]; x < cur.bandLo[k + 1]; ++x) {
+        if (ignore && y >= ignore->top && y < ignore->bottom && x >= ignore->left && x < ignore->right) continue;
+        const size_t i = size_t(y) * cells_ + x;
+        if (!visible(y, x) || (previous && (fixed[i] || !visible(y + step, x)))) continue;
+        const unsigned value = cur.cellRow(y)[x];
+        unsigned saved;
+        if (reference) {
+          saved = ref.cellRow(y)[x];
+        } else if (store_->level(p, x)) {
+          saved = sigs[i];
+        } else if (store_->lead(p, x) >= 2 && store_->leadFromArea(p, x)) {
+          saved = 64u * store_->plainVal[size_t(p - store_->origin) * cells_ + x];
+        } else continue;
+        const bool differs = absDiff(value, saved) > tol;
+        if (!differs && !cur.cellTexRow(y)[x]) continue;
+        if (differs && previous && absDiff(value, previous->cellRow(y + step)[x]) > tol) continue;
+        ++shown;
+        different += differs;
+        // A missing label leaves plain cells. Detail elsewhere on this
+        // row must not drown out the loss of a broad strip of ink.
+        if (differs && !cur.cellTexRow(y)[x] && y > 0) {
+          const bool ink = reference ? ref.cellTexRow(y)[x]
+              : have[size_t(y - 1)] && store_->level(p, x) && store_->level(p - 1, x) &&
+                    absDiff(saved, sigs[i - cells_]) > tol;
+          missing += ink;
+        }
+      }
+    }
+    const int width = cellHi_ - cellLo_;
+    if (8 * different >= width && (shown - different < opts_.recoverKeepShare * shown || 8 * missing >= width) &&
+        ++conflicts >= opts_.blockRows) return true;
+  }
+  return false;
 }
 
 }  // namespace putgd::scroll
