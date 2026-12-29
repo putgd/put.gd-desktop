@@ -14,8 +14,8 @@
 #include <QJsonDocument>
 #include <QScopeGuard>
 #include <QSemaphore>
-#include <csignal>
-#include <sys/resource.h>
+#include <optional>
+#include "fixtures/FileSizeLimit.h"
 #include "fixtures/Waits.h"
 using namespace putgd;using namespace putgd::test;
 
@@ -677,15 +677,14 @@ private slots:
   const auto folder=h.dir.filePath("clips"),target=folder+"/holiday.mp4";QVERIFY(QDir().mkpath(folder));
   const QByteArray old="the clip that was here before";{QFile f(target);QVERIFY(f.open(QIODevice::WriteOnly));QCOMPARE(f.write(old),old.size());}
   // Files stop growing at half the clip's size, as they do on a full disk.
-  h.backend->exportBytes=QByteArray(4<<20,'r');rlimit before{};QCOMPARE(::getrlimit(RLIMIT_FSIZE,&before),0);auto* handler=std::signal(SIGXFSZ,SIG_IGN);
-  const auto restore=qScopeGuard([&]{::setrlimit(RLIMIT_FSIZE,&before);std::signal(SIGXFSZ,handler);});
-  h.backend->onExported=[&]{auto full=before;full.rlim_cur=2<<20;::setrlimit(RLIMIT_FSIZE,&full);};
+  h.backend->exportBytes=QByteArray(4<<20,'r');std::optional<FileSizeLimit> full;h.backend->onExported=[&]{full.emplace(2<<20);};
   QVERIFY(!h.rec("saveCopy",{{"id",id},{"path",target},{"overwrite",true}}).error);PUTGD_TRY_COMPARE(h.state(id),QString("reviewing"));
+  QVERIFY(full&&full->set);full.reset();
   QCOMPARE(h.rec("inspect",{{"id",id}}).result["lastExport"].toObject()["status"].toString(),QString("failed"));
   {QFile f(target);QVERIFY(f.open(QIODevice::ReadOnly));QCOMPARE(f.readAll(),old);}
   QCOMPARE(QDir(folder).entryList(QDir::Files|QDir::Hidden),QStringList{"holiday.mp4"});
   // With room again the same request replaces it.
-  h.backend->onExported={};::setrlimit(RLIMIT_FSIZE,&before);
+  h.backend->onExported={};
   QVERIFY(!h.rec("saveCopy",{{"id",id},{"path",target},{"overwrite",true}}).error);PUTGD_TRY_COMPARE(h.state(id),QString("reviewing"));
   {QFile f(target);QVERIFY(f.open(QIODevice::ReadOnly));QVERIFY(f.readAll()==h.backend->exportBytes);}
   QCOMPARE(QDir(folder).entryList(QDir::Files|QDir::Hidden),QStringList{"holiday.mp4"});
