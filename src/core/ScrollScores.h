@@ -13,6 +13,11 @@ namespace putgd::scroll {
 // failing the acceptance.
 inline constexpr int kTileRows = 32;
 
+// A tile counts as explained where at least this many cells were compared.
+inline constexpr unsigned kTileCells = 4;
+
+inline constexpr int kWalk = 32;
+
 inline int sliverRows(const TrackerOptions& o, int h) {
   return std::max(o.minOverlapRows, int(std::ceil(o.minOverlapFraction * h)));
 }
