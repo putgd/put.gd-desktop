@@ -73,8 +73,11 @@ accepts only a `ci.yml` run of this repository with event `push`, branch
 both Linux test jobs, sanitizers, the five native package builds, `arch`,
 `arch-install`, `appimage`, `appimage-sources`, `appimage-pipewire`, `sbom` and
 `CI` (`collect` runs only in tagged builds). Each package, SBOM and source
-artifact must exist once, unexpired, in that run, and `plan` records their IDs. A matching run still in progress is waited for,
-for up to 25 minutes. A missing, cancelled, failed, incomplete or expired run, or a
+artifact must exist once, unexpired, in that run, and `plan` records their IDs.
+While a matching push is queued or running, `plan` checks it every 15 seconds.
+If the push stalls until the four-hour job timeout, the nightly stops there.
+It never starts a second build just because the first one is taking a long time.
+A missing, cancelled, failed, incomplete or expired run, or a
 lookup error, leaves the run ID empty, and the `ci` job then builds and checks the
 tagged packages in the nightly run, as before; it reruns the source tests only when
 it cannot reuse passing ones for the commit.
@@ -190,7 +193,11 @@ Both ASan and UBSan reports are fatal. Waits and test timeouts scale by 5,
 and the same
 [retry policy](#flaky-tests) applies. When the job is selected, `CI` needs it to pass.
 Both Linux jobs and the sanitizer preset run every `scroll_tracker_contract_`
-group as an independent unit test. CTest can run groups in parallel, and a
+group as an independent unit test. In Debug builds, `test_scroll_tracker`
+compiles its replay fixtures and its own copies of the tracker sources with
+`-O2`. Assertions and debug information stay enabled. The sanitizer build
+also keeps ASan, UBSan and frame pointers. This setting affects only the
+test executable. CTest can run groups in parallel, and a
 failed group is never retried. Running `test_scroll_tracker` without a group
 runs all cases in one process. The contract in `tests/ci/test_release_channels.py`
 compares every group name in the C++ table with the CTest registrations and
@@ -1103,7 +1110,7 @@ run time and above its worst bounded install path (four stopped attempts plus
 | --- | --- | --- |
 | `images / build` | 3–20 | 100 |
 | `images / plan`, both `prune caches` jobs, release `tag` | under 1 | 10–15 |
-| nightly `plan` | under 1, or up to 25 waiting for push CI of its commit | 40 |
+| nightly `plan` | under 1 plus any wait for the commit’s push CI to finish | 240 |
 | `packages / native` (5 targets), `packages / arch` | 3–7 | 90 |
 | `packages / appimage` | 4–5 with a warm compiler cache, 17 cold | 180 |
 | `packages / appimage-sources` | 4 | 45 |
