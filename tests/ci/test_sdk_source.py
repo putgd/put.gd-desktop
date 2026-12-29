@@ -20,10 +20,10 @@ class SdkSource(unittest.TestCase):
         (self.root / 'tools/verify_dependencies.py').write_text('print("verified", *__import__("sys").argv[1:])\n')
         self.bin = self.root / 'bin'
         self.bin.mkdir()
-        self.limit(1)
+        self.limit(90)
 
     def limit(self, seconds):
-        """The first try gets this long here instead of 90 seconds."""
+        """The first try gets this long instead of 90 seconds."""
         text = (ROOT / 'tools/ci/download-sdk-source.sh').read_text()
         self.assertEqual(text.count('time.monotonic() + 90'), 1)
         (self.root / 'tools/ci/download-sdk-source.sh').write_text(text.replace('time.monotonic() + 90', f'time.monotonic() + {seconds}'))
@@ -55,22 +55,30 @@ esac''')
         self.assertEqual(self.tries(), 1)
 
     def test_a_hanging_download_starts_over_and_a_slow_one_may_finish(self):
-        self.git('if [ $tries = 1 ]; then sleep 600; else sleep 3; fi')
+        self.limit(3)
+        self.git('if [ $tries = 1 ]; then sleep 600; else sleep 5; fi')
         done = self.run_script()
         self.assertEqual((done.returncode, done.stdout), (0, f'verified {SOURCE}\n'), done.stderr)
         self.assertIn('Downloading the AWS SDK source again', done.stderr)
         self.assertEqual(self.tries(), 2)
 
     def test_nothing_of_a_stopped_download_goes_on(self):
-        # The first try ignores a polite request to stop. The second fails if it still finds it at work.
-        self.git(f"""if [ $tries = 1 ]; then trap '' TERM; for i in $(seq 100); do echo >> {self.root}/work; sleep 0.1; done
-    else before=$(wc -l < {self.root}/work); sleep 1; test $before = $(wc -l < {self.root}/work) || exit 9; fi""")
-        done = self.run_script()
-        self.assertEqual((done.returncode, done.stdout), (0, f'verified {SOURCE}\n'), done.stderr)
-        self.assertEqual(self.tries(), 2)
+        # The first try ignores a polite request to stop, or fails and leaves a helper at work.
+        # The second fails if it still finds it working.
+        work = f"trap '' TERM; for i in $(seq 100); do echo >> {self.root}/work; sleep 0.1; done"
+        for first in (work, f'({work}) & sleep 1; exit 7'):
+            with self.subTest(first=first):
+                for name in ('tries', 'work'):
+                    (self.root / name).unlink(missing_ok=True)
+                shutil.rmtree(self.root / SOURCE, ignore_errors=True)
+                self.limit(3)
+                self.git(f'''if [ $tries = 1 ]; then {first}
+    else before=$(wc -l < {self.root}/work); sleep 1; test $before = $(wc -l < {self.root}/work) || exit 9; fi''')
+                done = self.run_script()
+                self.assertEqual((done.returncode, done.stdout), (0, f'verified {SOURCE}\n'), done.stderr)
+                self.assertEqual(self.tries(), 2)
 
     def test_a_failure_beside_the_download_stops_it(self):
-        self.limit(90)
         self.git('sleep 600')
         # This only returns once nobody holds the output open, like a CI step.
         done = subprocess.run(['python3', ROOT / 'tools/ci/side_by_side.py', 'bash tools/ci/download-sdk-source.sh',

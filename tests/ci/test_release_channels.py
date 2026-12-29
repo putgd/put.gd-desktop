@@ -744,7 +744,7 @@ exit "$STATUS"
         # Native workflow step and helper packaging scripts scrub all vars right after CMake configure.
         self.assertIn('unset PUTGD_GDRIVE_OAUTH_CLIENT_ID PUTGD_GDRIVE_OAUTH_CLIENT_SECRET PUTGD_DROPBOX_APP_KEY', job(packages, 'native'))
         build_arch = (ROOT / 'tools/releases/build-arch.sh').read_text()
-        for cmd in ('sdk-source.sh', 'provision-sdk.sh', 'provision_runtime.py'):
+        for cmd in ('download-sdk-source.sh', 'provision-sdk.sh', 'provision_runtime.py'):
             self.assertRegex(build_arch, rf'env -u PUTGD_GDRIVE_OAUTH_CLIENT_ID -u PUTGD_GDRIVE_OAUTH_CLIENT_SECRET -u PUTGD_DROPBOX_APP_KEY [^\n]*{re.escape(cmd)}')
         self.assertIn('unset PUTGD_GDRIVE_OAUTH_CLIENT_ID PUTGD_GDRIVE_OAUTH_CLIENT_SECRET PUTGD_DROPBOX_APP_KEY', build_arch)
         self.assertIn('unset PUTGD_GDRIVE_OAUTH_CLIENT_ID PUTGD_GDRIVE_OAUTH_CLIENT_SECRET PUTGD_DROPBOX_APP_KEY',
