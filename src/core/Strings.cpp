@@ -1,5 +1,4 @@
 #include "core/Strings.h"
-#include "core/ByteSize.h"
 #include "core/Log.h"
 #include <QByteArray>
 #include <QCryptographicHash>
@@ -290,10 +289,6 @@ QString number(qint64 value) {
 
 QString localNumber(qint64 value) {
     return QLocale().toString(value);
-}
-
-QString size(qint64 bytes) {
-    return ByteSize::fileSummary(bytes);
 }
 }
 }

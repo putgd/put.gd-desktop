@@ -1,4 +1,5 @@
 #include "ByteSize.h"
+#include "Strings.h"
 #include "putgd/strings/core.h"
 #include <cmath>
 #include <limits>
@@ -58,4 +59,10 @@ QString admissionLimit(qint64 bytes) {
     if (bytes >= gib) return strings::core::byte_size::gb(QString::number(bytes / gib, 'f', 1));
     return strings::core::byte_size::mb(QString::number(qMax(1.0, std::ceil(bytes / mib)), 'f', 0));
 }
+}
+
+// The catalog's size params. Here rather than in Strings.cpp, so a program that uses only the text
+// lookup needs neither this file nor the catalog's core texts.
+QString putgd::strings::detail::size(qint64 bytes) {
+    return ByteSize::fileSummary(bytes);
 }

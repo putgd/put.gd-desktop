@@ -17,6 +17,7 @@
 #include "editor/FalseAlarmReport.h"
 #include "core/Settings.h"
 #include <QJsonArray>
+#include <cmath>
 #include <QSaveFile>
 #include <QHash>
 #include <QBuffer>

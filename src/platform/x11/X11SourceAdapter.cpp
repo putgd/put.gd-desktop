@@ -4,6 +4,7 @@
 #include "NativeRegionOverlay.h"
 #include "ui/RegionOverlay.h"
 #include "ui/CountdownPill.h"
+#include "core/ScreenReading.h"
 #include "platform/SessionLock.h"
 #include <QCursor>
 #include <QTimer>
