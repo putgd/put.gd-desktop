@@ -14092,3 +14092,5 @@ bool ScrollTracker::wrongColourFill(const std::vector<uint64_t>& unwritten,
 }
 
 }  // namespace putgd::scroll
+
+static_assert(sizeof(int) >= 4);  // temporary: compile this file again

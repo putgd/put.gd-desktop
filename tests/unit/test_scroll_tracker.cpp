@@ -12869,3 +12869,5 @@ int main(int argc, char** argv) {
   std::puts("PASS scroll_tracker_contract (bounded memory-safety workload)");
   return 0;
 }
+
+static_assert(sizeof(int) >= 4);  // temporary: compile this file again
