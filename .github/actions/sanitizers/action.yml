@@ -42,7 +42,9 @@ runs:
         git config --global --add safe.directory "$GITHUB_WORKSPACE"
         echo "CCACHE_DIR=$GITHUB_WORKSPACE/build/ccache" >> "$GITHUB_ENV"
         echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
-        echo "CCACHE_MAXSIZE=400M" >> "$GITHUB_ENV"
+        # The restored objects and a new build have to fit together until
+        # --evict-older-than trims the cache to this build before upload.
+        echo "CCACHE_MAXSIZE=1G" >> "$GITHUB_ENV"
     - name: Identify exact dependency cache environment
       id: sdk-key
       shell: bash
