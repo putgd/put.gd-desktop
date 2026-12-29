@@ -42,6 +42,9 @@ env:
   # Room for one full build's objects. Before a save, each job evicts every entry
   # its build neither hit nor stored, so the saved cache is one build's working set.
   CCACHE_MAXSIZE: 1G
+  # Every git download here fails after a minute under 1000 bytes a second, instead of hanging.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
 jobs:
   native:
     name: native (${{ matrix.name }})
@@ -89,7 +92,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Every commit, which the version counts, but only this one's files.
           fetch-depth: 0
+          filter: tree:0
           ref: ${{ inputs.release_tag || github.sha }}
       - name: Trust the container checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -110,10 +115,17 @@ jobs:
             build/sdk
             build/sdk-cache.json
           key: ${{ steps.sdk-key.outputs.key }}
-      - name: Verify pinned SDK source
+      - name: Verify pinned SDK source and provision pinned Proton helper
         # Packages ship the SDK licenses and the source export rebuilds against this tree.
+        # Neither needs the other, so they download and build side by side.
         timeout-minutes: 20
-        run: bash tools/ci/sdk-source.sh
+        env:
+          # npm's own per-request retries for registry errors (#368); #332's exit 152 is a CPU-time kill, not this.
+          npm_config_fetch_retries: '5'
+        run: |
+          python3 tools/proton/provision_runtime.py & proton=$!
+          bash tools/ci/sdk-source.sh
+          wait "$proton"
       - name: Verify restored prefix
         if: steps.sdk-cache.outputs.cache-hit == 'true'
         run: python3 tools/ci/sdk_cache.py verify --key '${{ steps.sdk-key.outputs.key }}'
@@ -129,12 +141,6 @@ jobs:
             build/sdk
             build/sdk-cache.json
           key: ${{ steps.sdk-key.outputs.key }}
-      - name: Provision pinned Proton helper
-        timeout-minutes: 15
-        env:
-          # npm's own per-request retries for registry errors (#368); #332's exit 152 is a CPU-time kill, not this.
-          npm_config_fetch_retries: '5'
-        run: python3 tools/proton/provision_runtime.py
       - name: Identify ONNX Runtime build environment
         if: matrix.name == 'ubuntu24.04'
         id: ort-key
@@ -286,7 +292,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Every commit, which the version counts, but only this one's files.
           fetch-depth: 0
+          filter: tree:0
           ref: ${{ inputs.release_tag || github.sha }}
       - name: Restore release compiler cache
         # Restored before the build user takes ownership of the workspace.
@@ -378,7 +386,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Every commit, which the version counts, but only this one's files.
           fetch-depth: 0
+          filter: tree:0
           ref: ${{ inputs.release_tag || github.sha }}
       - name: Trust the container checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -389,9 +399,6 @@ jobs:
       - name: Validate exact release source
         if: inputs.release_tag != '' || inputs.planned_nightly
         run: python3 tools/releases/verify_tag.py --tag "$RELEASE_TAG"
-      - name: Verify pinned SDK source
-        timeout-minutes: 20
-        run: bash tools/ci/sdk-source.sh
       - name: Identify AppImage dependency environment
         id: sdk-key
         run: python3 tools/ci/sdk_cache.py key --contract tools/releases/provision-appimage.py --contract tools/releases/provision-ort.py --contract packaging/appimage/tools.lock.json --contract packaging/appimage/media.json
@@ -404,12 +411,27 @@ jobs:
             build/appimage-deps
             build/appimage-deps-cache.json
           key: ${{ steps.sdk-key.outputs.key }}
-      - name: Verify restored AppImage dependencies and fresh notices
+      - name: Verify restored AppImage dependencies
         if: steps.sdk-cache.outputs.cache-hit == 'true'
         run: |
           python3 tools/ci/sdk_cache.py verify --key '${{ steps.sdk-key.outputs.key }}'
           python3 tools/ci/sdk_cache.py verify --prefix build/appimage-deps --manifest build/appimage-deps-cache.json --key '${{ steps.sdk-key.outputs.key }}'
-          python3 tools/releases/provision-appimage.py --qt-root "$QT_ROOT_DIR" --skip-build
+      - name: Verify pinned SDK source, provision pinned Proton helper and fetch fresh notices
+        # None needs the others, so they download and build side by side.
+        timeout-minutes: 20
+        env:
+          DEPENDENCIES_RESTORED: ${{ steps.sdk-cache.outputs.cache-hit }}
+          # npm's own per-request retries for registry errors (#368); #332's exit 152 is a CPU-time kill, not this.
+          npm_config_fetch_retries: '5'
+        run: |
+          python3 tools/proton/provision_runtime.py & proton=$!
+          notices=
+          if [ "$DEPENDENCIES_RESTORED" = true ]; then
+            python3 tools/releases/provision-appimage.py --qt-root "$QT_ROOT_DIR" --skip-build & notices=$!
+          fi
+          bash tools/ci/sdk-source.sh
+          wait "$proton"
+          if [ -n "$notices" ]; then wait "$notices"; fi
       - name: Standard upstream dependency builds
         if: steps.sdk-cache.outputs.cache-hit != 'true'
         run: |
@@ -426,12 +448,6 @@ jobs:
             build/appimage-deps
             build/appimage-deps-cache.json
           key: ${{ steps.sdk-key.outputs.key }}
-      - name: Provision pinned Proton helper
-        timeout-minutes: 15
-        env:
-          # npm's own per-request retries for registry errors (#368); #332's exit 152 is a CPU-time kill, not this.
-          npm_config_fetch_retries: '5'
-        run: python3 tools/proton/provision_runtime.py
       - name: Restore release compiler cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
