@@ -3552,7 +3552,8 @@ double ScrollTracker::storeCells(const Signature& cur, long long pos, int y0, in
 // in a whole-frame average. Check both missing and added detail without
 // changing storeCells' vote. In a second, independently matched frame,
 // compare only conflicts that travel with the proposed page movement.
-bool ScrollTracker::recoveryConflict(const Signature& cur, long long at, const Signature* previous, int step) const {
+bool ScrollTracker::recoveryConflict(const Signature& cur, long long at, const Signature* previous, int step,
+                                     const LatePicture* ignore) const {
   const Signature& ref = *last_;
   std::vector<uint16_t> sigs;
   std::vector<uint8_t> have;
@@ -3598,6 +3599,7 @@ bool ScrollTracker::recoveryConflict(const Signature& cur, long long at, const S
     for (int k = 0; k < cur.bands; ++k) {
       if (dyn && dyn[k]) continue;
       for (int x = cur.bandLo[k]; x < cur.bandLo[k + 1]; ++x) {
+        if (ignore && y >= ignore->top && y < ignore->bottom && x >= ignore->left && x < ignore->right) continue;
         const size_t i = size_t(y) * cells_ + x;
         if (!visible(y, x) || (previous && (fixed[i] || !visible(y + step, x)))) continue;
         const unsigned value = cur.cellRow(y)[x];
@@ -7311,6 +7313,146 @@ void ScrollTracker::writeCells(long long p, const uint8_t* row, const uint16_t* 
   }
 }
 
+std::vector<ScrollTracker::LatePicture> ScrollTracker::findPlaceholders(
+    const Signature& cur, const Signature& ref, int d, const std::vector<uint64_t>& blocked,
+    const std::vector<LatePicture>* skipA, int skipAOff, const std::vector<LatePicture>* skipB) const {
+  const int C = cells_, H = height_, words = store_->words;
+  const int first = std::max(0, -d), end = std::min(H, H - d);
+  const auto clear = [&](int y, int c) {
+    const int br = y / opts_.blockRows;
+    return y >= returningTopRows_ && !exclRef_[size_t(br) * C + c] &&
+           !(blocked[size_t(br) * words + (c >> 6)] & (1ull << (c & 63)));
+  };
+  // Sample across the overlap. Bound each change by unchanged margins
+  // and a flat, light rectangle in the previous frame. Text alongside
+  // the picture need not be flat. The outer cells can straddle a margin.
+  // Leave small changes like a lit button or counter to the normal vote.
+  const int minWidth = std::max(8, std::min(C / 4, 256 / opts_.cellPx));
+  const int minHeight = std::max(kTileRows, H / 12);
+  const auto changed = [&](int y, int c) {
+    return cur.cellRow(y)[c] != ref.cellRow(y + d)[c] || cur.sampleRow(y)[c] != ref.sampleRow(y + d)[c];
+  };
+  std::vector<LatePicture> out;
+  for (int probe = minWidth / 2; probe < C; probe += minWidth / 2) {
+    for (int y = first; y + minHeight <= end; ++y) {
+      const auto* old = ref.cellRow(y + d);
+      if (old[probe] < 160 * 64 || !changed(y, probe) || old[probe] != ref.cellRow(y + d + minHeight - 1)[probe])
+        continue;
+      const auto known = [&](const std::vector<LatePicture>* boxes, int offset) {
+        if (!boxes) return false;
+        for (const auto& b : *boxes)
+          if (probe >= b.left && probe < b.right && y + offset >= b.top && y + offset < b.bottom) {
+            y = b.bottom - offset - 1;
+            return true;
+          }
+        return false;
+      };
+      if (known(skipA, skipAOff) || known(skipB, 0) || known(&out, 0)) continue;
+      int left = probe, right = probe + 1;
+      while (left && changed(y, left - 1)) --left;
+      while (right < C && changed(y, right)) ++right;
+      if (!left || right == C || right - left < minWidth || probe == left) continue;
+      const uint32_t blank = ref.sampleRow(y + d)[probe];
+      int bottom = y;
+      for (; bottom < end; ++bottom) {
+        const auto* was = ref.cellRow(bottom + d);
+        const auto* row = cur.cellRow(bottom);
+        int different = 0;
+        for (int c = left; c < right; ++c) {
+          const bool edge = c == left || c == right - 1;
+          if (!clear(bottom, c) || !clear(bottom + d, c) || was[c] != old[edge ? c : probe] ||
+              ref.sampleRow(bottom + d)[c] != (edge ? ref.sampleRow(y + d)[c] : blank)) {
+            different = 0;
+            break;
+          }
+          different += absDiff(was[c], row[c]) > unsigned(opts_.cellTolerance) ||
+                       !plainSameColour(cur.sampleRow(bottom)[c], ref.sampleRow(bottom + d)[c]);
+        }
+        if (2 * different < right - left) break;
+      }
+      if (bottom - y >= minHeight) out.push_back({left, right, y, bottom, totals_.frames});
+      if (bottom > y) y = bottom - 1;
+    }
+  }
+  return out;
+}
+
+// Recover after a late picture replaces a flat placeholder mid-scroll (#4092):
+// require two moving frames that agree rigidly with each other, exactly one
+// flat placeholder box from #4083's test, and full strict agreement with
+// distinct text and zero conflicts outside that box.
+bool ScrollTracker::placeholderRecovery(const Signature& cur, const Signature& ref, long long pos,
+                                        const Candidate& cand, bool hadRecovery) {
+  const int H = height_, C = cells_, B = cur.bands;
+  const int d = int(pos - lastPos_);
+  if (std::abs(d) >= H) return false;
+  const Signature* prev = hadRecovery ? prev_.get() : prevSig();
+  if (!prev || (!hadRecovery && !prevPlaceKnown_) || pos == prevPos_ || std::abs(pos - prevPos_) >= H) return false;
+  const long long inside = std::min(bottom_, pos + H) - std::max(top_, pos);
+  if (3 * inside < H || contradicted(cur, pos, std::max(opts_.keepShare, opts_.recoverKeepShare * cand.area)))
+    return false;
+  computeExcluded(cur, *prev, prevPos_);
+  auto pair = searchPair(cur, *prev, 0);
+  bool byExp = false;
+  SkipReason why = SkipReason::None;
+  double prevShare = 0;
+  stillFrame(cur, *prev, prevPos_, &prevShare);
+  const int pi = decide(pair, 0, 0, false, &byExp, &why, nullptr, prevShare < opts_.stillFallback);
+  const bool movingOk = pi >= 0 && !byExp && pair[size_t(pi)].cells >= opts_.recoverCells &&
+                        pair[size_t(pi)].d != 0 && prevPos_ + pair[size_t(pi)].d == pos &&
+                        !overlapRepeats(cur, *prev, pair[size_t(pi)].d) &&
+                        !lacksDistinctiveRows(cur, *prev, pair[size_t(pi)]);
+  const int step = movingOk ? pair[size_t(pi)].d : 0;
+  computeExcluded(cur, ref, lastPos_);
+  if (!movingOk) return false;
+  std::vector<uint64_t> blocked;
+  compositionBlockedWords(blocked, cur);
+  const std::vector<LatePicture> boxes = findPlaceholders(cur, ref, d, blocked);
+  if (boxes.size() != 1) return false;
+  const LatePicture& box = boxes[0];
+  std::vector<uint16_t> sigs;
+  std::vector<uint8_t> have;
+  storeCellSigs(pos, H, sigs, have);
+  const unsigned tol = unsigned(opts_.cellTolerance);
+  unsigned agree = 0, inf = 0;
+  int rowsAbove = 0, rowsBelow = 0;
+  for (int y = 0; y < H; ++y) {
+    const long long p = pos + y;
+    if (!have[size_t(y)]) continue;
+    const uint16_t* sig = &sigs[size_t(y) * C];
+    const uint16_t* a = cur.cellRow(y);
+    const uint16_t* ta = cur.cellTexRow(y);
+    const uint16_t* inc = &cellIncl_[size_t(y) * C];
+    const uint8_t* sd = store_->has(p) ? store_->dynRow(p) : nullptr;
+    unsigned rowAgree = 0;
+    for (int k = 0; k < B; ++k) {
+      if (sd && sd[k]) continue;
+      for (int c = cur.bandLo[size_t(k)]; c < cur.bandLo[size_t(k) + 1]; ++c) {
+        if (y >= box.top && y < box.bottom && c >= box.left && c < box.right) continue;
+        if (store_->level(p, c) == 0 || !inc[c] || !ta[c]) continue;
+        ++inf;
+        const bool ok = absDiff(a[c], sig[size_t(c)]) <= tol;
+        agree += ok;
+        rowAgree += ok;
+      }
+    }
+    if (rowAgree >= 2) {
+      if (y < box.top) ++rowsAbove;
+      else if (y >= box.bottom) ++rowsBelow;
+    }
+  }
+  if (inf < unsigned(4 * opts_.minEvidenceRows) || double(agree) < opts_.recoverCells * double(inf)) return false;
+  const bool bothSides = rowsAbove >= 4 && rowsBelow >= 4 && rowsAbove + rowsBelow >= opts_.minEvidenceRows;
+  const bool oneSide = std::max(rowsAbove, rowsBelow) >= opts_.minEvidenceRows;
+  if (!bothSides && !oneSide) return false;
+  const int y0 = std::max(0, -d), y1 = std::min(H, H - d);
+  if (std::max(selfRepeat(cur, y0, y1, pos), selfRepeat(ref, y0 + d, y1 + d, lastPos_)) >= cand.bands - kRepeatMargin)
+    return false;
+  if (repeatingMatch(cur, cand) || lacksDistinctiveRows(cur, ref, cand) || overlapRepeats(cur, ref, d)) return false;
+  if (recoveryConflict(cur, pos, prev, step, &box) || recoveryConflict(cur, pos, nullptr, 0, &box)) return false;
+  return true;
+}
+
 // A single change cannot establish a playing video. But voting separately
 // for every plain cell mixes a late player or picture with its placeholder
 // (#3944). Wait for a placed pair to show the new picture moving as a unit.
@@ -7408,66 +7550,17 @@ void ScrollTracker::latePictures(const FrameView& frame, const Signature& cur, c
   if (d || done) previous.swap(late_);
   if (done) return;
 
-  // Sample across the overlap. Bound each change by unchanged margins
-  // and a flat, light rectangle in the previous frame. Text alongside
-  // the picture need not be flat. The outer cells can straddle a margin.
-  // Leave small changes like a lit button or counter to the normal vote.
-  const int minWidth = std::max(8, std::min(C / 4, 256 / opts_.cellPx));
-  const int minHeight = std::max(kTileRows, H / 12);
-  const auto changed = [&](int y, int c) {
-    return cur.cellRow(y)[c] != ref.cellRow(y + d)[c] || cur.sampleRow(y)[c] != ref.sampleRow(y + d)[c];
-  };
-  for (int probe = minWidth / 2; probe < C; probe += minWidth / 2) {
-    for (int y = first; y + minHeight <= end; ++y) {
-      const auto* old = ref.cellRow(y + d);
-      if (old[probe] < 160 * 64 || !changed(y, probe) || old[probe] != ref.cellRow(y + d + minHeight - 1)[probe])
-        continue;
-      const auto known = [&](const std::vector<LatePicture>& boxes, int offset) {
-        for (const auto& b : boxes)
-          if (probe >= b.left && probe < b.right && y + offset >= b.top && y + offset < b.bottom) {
-            y = b.bottom - offset - 1;
-            return true;
-          }
-        return false;
-      };
-      if (known(previous, d) || known(late_, 0)) continue;
-      int left = probe, right = probe + 1;
-      while (left && changed(y, left - 1)) --left;
-      while (right < C && changed(y, right)) ++right;
-      if (!left || right == C || right - left < minWidth || probe == left) continue;
-      const uint32_t blank = ref.sampleRow(y + d)[probe];
-      int bottom = y;
-      for (; bottom < end; ++bottom) {
-        const auto* was = ref.cellRow(bottom + d);
-        const auto* row = cur.cellRow(bottom);
-        int different = 0;
-        for (int c = left; c < right; ++c) {
-          const bool edge = c == left || c == right - 1;
-          if (!clear(bottom, c) || !clear(bottom + d, c) || was[c] != old[edge ? c : probe] ||
-              ref.sampleRow(bottom + d)[c] != (edge ? ref.sampleRow(y + d)[c] : blank)) {
-            different = 0;
-            break;
-          }
-          different += absDiff(was[c], row[c]) > unsigned(opts_.cellTolerance) ||
-                       !plainSameColour(cur.sampleRow(bottom)[c], ref.sampleRow(bottom + d)[c]);
-        }
-        if (2 * different < right - left) break;
-      }
-      if (bottom - y >= minHeight) {
-        // An opening-screen snapshot can still restore the placeholder
-        // after a redraw at rest. Don't promise a repair in that region.
-        if (!d && lastPos_ + y < top_ + H) {
-          if (!totals_.mismatched) ++totals_.mismatched;
-          y = bottom - 1;
-          continue;
-        }
-        late_.push_back({left, right, y, bottom, totals_.frames});
-        latePixels_.resize(size_t(H) * stride);
-        for (int r = y; r < bottom; ++r)
-          std::memcpy(&latePixels_[size_t(r) * stride], frame.row(r), stride);
-      }
-      if (bottom > y) y = bottom - 1;
+  for (const LatePicture& box : findPlaceholders(cur, ref, d, blocked, &previous, d, &late_)) {
+    // An opening-screen snapshot can still restore the placeholder
+    // after a redraw at rest. Don't promise a repair in that region.
+    if (!d && lastPos_ + box.top < top_ + H) {
+      if (!totals_.mismatched) ++totals_.mismatched;
+      continue;
     }
+    late_.push_back(box);
+    latePixels_.resize(size_t(H) * stride);
+    for (int r = box.top; r < box.bottom; ++r)
+      std::memcpy(&latePixels_[size_t(r) * stride], frame.row(r), stride);
   }
   if (late_.empty()) std::vector<uint8_t>().swap(latePixels_);
 }
@@ -10673,6 +10766,7 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
     }
   }
   if (!lostManual && pick < 0 && why != SkipReason::Ambiguous && (share >= opts_.stillFallback || still)) return noMovement(false);
+  bool placeholderConfirmed = false;
   if (pick < 0 && why != SkipReason::NoEvidence) {
     // Not where the last frame says: look in the image (the user scrolled
     // back), within three screens of where it was expected; then, from the
@@ -10789,11 +10883,25 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
           }
         }
       }
+      if (!retried && !storeRepeatVetoed && !hinted && !viewMoved_ && skipRun_ > 0 &&
+          placeholderRecovery(cur, ref, fpos, found[size_t(fp)], hadRecovery)) {
+        retried = true;
+        placeholderConfirmed = true;
+      }
       if (!retried) {
-        if (!storeRepeatVetoed && !hasRefusedCand && !lookAlikeRefused) {
+        bool replaceRefused = !hasRefusedCand;
+        if (!replaceRefused && !storeRepeatVetoed && !lookAlikeRefused && !hinted && !viewMoved_ &&
+            std::abs(fpos - lastPos_) < height_ &&
+            (refusedCandPos == fpos || refusedUnexplained || (refusedCandPos == lastPos_ && fpos != lastPos_))) {
+          std::vector<uint64_t> blocked;
+          compositionBlockedWords(blocked, cur);
+          replaceRefused = findPlaceholders(cur, ref, int(fpos - lastPos_), blocked).size() == 1;
+        }
+        if (!storeRepeatVetoed && !lookAlikeRefused && replaceRefused) {
           refusedCandPos = fpos;
           hasRefusedCand = true;
           refusedKnown = true;
+          refusedUnexplained = false;
         }
         fp = -1;
         fw = storeRepeatVetoed ? SkipReason::Ambiguous : SkipReason::Contradicted;
@@ -10857,7 +10965,7 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
     return fit.rows >= opts_.minEvidenceRows && fit.rows >= opts_.recoverKeepShare * r.texturedRows &&
            agreement >= opts_.recoverCells;
   };
-  if (lostManual && (!backInImage() || recoveryConflict(cur, pos))) {
+  if (lostManual && !placeholderConfirmed && (!backInImage() || recoveryConflict(cur, pos))) {
     bool agrees = false;
     if (hadRecovery && pos != prevPos_ && std::abs(pos - prevPos_) < height_) {
       computeExcluded(cur, *prev_, prevPos_);
@@ -10871,6 +10979,8 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
                prevPos_ + pair[size_t(i)].d == pos && !recoveryConflict(cur, pos, prev_.get(), pair[size_t(i)].d);
       computeExcluded(cur, ref, lastPos_);
     }
+    if (!agrees && !hinted && !viewMoved_)
+      agrees = placeholderRecovery(cur, ref, pos, cands[size_t(pick)], hadRecovery);
     if (!agrees) {
       std::swap(prev_, work_);
       prevPos_ = pos;
@@ -10958,7 +11068,8 @@ TrackResult ScrollTracker::place(const FrameView& given, TrackerHint hint, long 
       if (any) writeCells(p, frame.row(y), cur.bandRow(y), cur.bandTexRow(y), take.data(), overlap ? 2 : 1, none.data());
     }
   }
-  if (d != 0 && !viewMoved_ && !r.onHint) observeOnce(*last_, *work_, pos, prevLastPos, &cands, pick, false);
+  if (d != 0 && !viewMoved_ && !r.onHint && !placeholderConfirmed)
+    observeOnce(*last_, *work_, pos, prevLastPos, &cands, pick, false);
   if (!viewMoved_ && !r.onHint && hasDyn_) snapshotDynamic(frame, pos, *last_, *work_, d);
   prevIsLast_ = true;
   prevPos_ = pos;
