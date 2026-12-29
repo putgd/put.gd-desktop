@@ -171,6 +171,28 @@ class Packages(unittest.TestCase):
         self.assertEqual(proof['runId'], 77)
         self.assertEqual(len(self.slept), 2)
 
+    def test_a_push_waiting_behind_another_push_is_waited_for(self):
+        # ci.yml runs one push to nightly at a time; the newest waits with the status "pending".
+        states = iter([('pending', None), ('queued', None), ('in_progress', None), ('completed', 'success')])
+        real = self.api
+        def api(path):
+            if '/workflows/' in path:
+                status, conclusion = next(states)
+                self.run.update(status=status, conclusion=conclusion)
+            return real(path)
+        self.api = api
+        proof, _ = self.find(wait=None)
+        self.assertEqual(proof['runId'], 77)
+        self.assertEqual(len(self.slept), 3)
+
+    def test_a_push_replaced_before_it_started_is_cancelled_not_failed(self):
+        self.run.update(status='completed', conclusion='cancelled')
+        self.jobs = {'total_count': 0, 'jobs': []}
+        proof, reason = self.find(wait=None)
+        self.assertIsNone(proof)
+        self.assertIn('cancelled', reason)
+        self.assertEqual(self.slept, [])
+
     def test_nightly_follows_a_slow_push_to_its_verdict(self):
         # On Dec 28 the exact push passed 37 minutes after nightly started.
         real = self.api

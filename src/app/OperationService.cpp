@@ -357,7 +357,7 @@ void OperationService::recoverJournal() {
  });
 }
 OperationService::~OperationService() {shutdown();}
-void OperationService::shutdown() {if(stopping_)return;stopping_=true;shutdownCancel_->store(true);cleanupTimer_.stop();if(cleanupStop_)cleanupStop_->store(true);heapReclamationTimer_.stop();imagePageTimer_.stop();observationTimer_.stop();for(auto flag:std::as_const(active_)) flag->store(true);{std::lock_guard lock(itemCancelsMutex_);for(const auto& items:std::as_const(itemCancels_))for(const auto& flag:items)flag->store(true);}uploadSlots_.close();if(scroll_)scroll_->shutdown();if(text_)text_->shutdown();if(recording_)recording_->shutdown();if(ocrModels_)ocrModels_->shutdown();if(editor_)editor_->cancel();for(const auto& check:std::as_const(checkSessions_))check->cancel();checkQueue_.clear();invalidateCopyEligibility();source_.cancelAcquisition();
+void OperationService::shutdown() {if(stopping_)return;stopping_=true;closePins();shutdownCancel_->store(true);cleanupTimer_.stop();if(cleanupStop_)cleanupStop_->store(true);heapReclamationTimer_.stop();imagePageTimer_.stop();observationTimer_.stop();for(auto flag:std::as_const(active_)) flag->store(true);{std::lock_guard lock(itemCancelsMutex_);for(const auto& items:std::as_const(itemCancels_))for(const auto& flag:items)flag->store(true);}uploadSlots_.close();if(scroll_)scroll_->shutdown();if(text_)text_->shutdown();if(recording_)recording_->shutdown();if(ocrModels_)ocrModels_->shutdown();if(editor_)editor_->cancel();for(const auto& check:std::as_const(checkSessions_))check->cancel();checkQueue_.clear();invalidateCopyEligibility();source_.cancelAcquisition();
  // Cancelling scrolling capture and text recognition above can enqueue final journal writes.
  workersClosed_=true;
  for(auto* thread:threads_) {thread->wait();delete thread;}
@@ -498,7 +498,7 @@ void OperationService::invoke(const QString& action,JsonReply reply,const QJsonO
   recognizeText(params,std::move(reply));return;
  }
  // Copy image (#2178) is route-free too: a region, then its PNG on the clipboard only.
- if(action==Settings::imageCopyActionName()||Settings::screenTool(action)){copyRegionImage(options,std::move(reply),action);return;}
+ if(action=="pin"||action==Settings::imageCopyActionName()||Settings::screenTool(action)){copyRegionImage(options,std::move(reply),action);return;}
  return invokeCapture(action,std::move(reply),options,activationToken,sensitiveMode);
 }
 void OperationService::invokeCapture(const QString& requestedAction,JsonReply reply,const QJsonObject& requested,const QString& activationToken,const QString& sensitiveMode) {
@@ -1122,6 +1122,7 @@ void OperationService::runCheck(Job job) {
   QMetaObject::invokeMethod(QCoreApplication::instance(),[owner,id,phase,findings]{if(owner&&!owner->stopping_)owner->checkPhase(id,phase,findings);},Qt::QueuedConnection);
  });
  // After Open in editor the helper is an ordinary editor: the same copy paths as Edit & upload.
+ setPinHandler(session);
  session->setCopyHandler([owner,id](QByteArray png,std::function<void(Error)> done){
   QMetaObject::invokeMethod(QCoreApplication::instance(),[owner,id,png=std::move(png),done=std::move(done)]() mutable {
    if(!owner||owner->stopping_){done({"editor_closed",putgd::strings::resident::operation_service::the_editor_closed_before_the(),{}});return;}
@@ -1653,6 +1654,7 @@ void OperationService::startEditing(Operation op,std::shared_ptr<std::atomic_boo
  // Copy image: the editor's checked PNG goes to the clipboard through the
  // native adapter as an explicit copy. It is not an artifact, a history item
  // or an upload input, and nothing of it is kept here after delivery.
+ setPinHandler(session);
  session->setCopyHandler([owner=QPointer<OperationService>(this),id=op.id](QByteArray png,std::function<void(Error)> done){
   QMetaObject::invokeMethod(QCoreApplication::instance(),[owner,id,png=std::move(png),done=std::move(done)]() mutable {
    if(!owner||owner->stopping_){done({"editor_closed",putgd::strings::resident::operation_service::the_editor_closed_before_the(),{}});return;}
@@ -3803,7 +3805,7 @@ void OperationService::cancel(const QString& id,JsonReply reply,const QString& i
  // Copy image (#2178): the selector closes and nothing is copied.
  if(imageCopy_&&imageCopy_->op.id==id){imageCopy_->cancel->store(true);if(!imageCopy_->delivered)source_.cancelAcquisition();
   // A native copy of this image still being transferred (GNOME's chunked copy) is told to stop before it commits.
-  if(imageCopy_->nativeCopy)source_.invalidateCopyEligibility();reply({},{{"operationId",id},{"cancellationRequested",true},{"effect",imageCopy_->delivered?putgd::strings::resident::operation_service::nothing_is_copied_unless_the():putgd::strings::resident::operation_service::the_selection_ends_nothing_is()}});return;}
+  if(imageCopy_->nativeCopy)source_.invalidateCopyEligibility();reply({},{{"operationId",id},{"cancellationRequested",true},{"effect",imageCopy_->op.action=="pin"?strings::core::pins::cancel():imageCopy_->delivered?putgd::strings::resident::operation_service::nothing_is_copied_unless_the():putgd::strings::resident::operation_service::the_selection_ends_nothing_is()}});return;}
  if(QJsonObject record;inspectImageCopy(id,record)){reply({"operation_inactive",putgd::strings::resident::operation_service::copy_image_operation_has_already(),{{"state",record.value("state")}}},{});return;}
  if(text_&&text_->activeId()==id){text_->cancel(id,[](Error,QJsonObject){});reply({},{{"operationId",id},{"cancellationRequested",true},{"effect",putgd::strings::resident::operation_service::text_recognition_stops_nothing_is()}});return;}
  if(recording_&&recording_->activeId()==id){
@@ -3985,15 +3987,7 @@ void OperationService::performCopy(Operation op,bool explicitCopy,JsonReply repl
   return suppression->isEmpty();
  });
 }
-void OperationService::copyHistoryImage(const QString& id,JsonReply reply) {
- const auto ticket=invalidateCopyEligibility();auto preparation=std::make_shared<CopyPreparationState>();preparation->revision=source_.clipboardRevision();const auto path=databasePath();auto prepared=std::make_shared<CopyPayload>();
-#ifdef __GLIBC__
- heapReclamationPending_=true;
-#endif
- const auto eligible=[this,ticket,preparation]{return ticket==invocation_&&preparation->revision==source_.clipboardRevision();};
- queueCopy([prepared]{return *prepared;},[reply](Error e){reply(e,{{"copied",!e}});},eligible,false,[this,path,id,prepared,eligible,preparation](std::function<void(Error)> complete) {
-  if(!eligible()){complete({"copy_suppressed",putgd::strings::resident::operation_service::image_wasnt_copied_because_your(),{}});return;}
-  background([path,id,prepared,preparation](Error& e) {
+static QJsonObject readHistoryImage(const QString& path,const QString& id,const std::shared_ptr<CopyPayload>& prepared,const std::shared_ptr<std::atomic_bool>& cancelled,Error& e) {
   HistoryStore store(path);const auto data=store.detail(id,&e);if(e)return QJsonObject{};
   const auto local=data["local"].toObject();
   if(local["status"]!="saved"||!data["mime"].toString().startsWith("image/")){e={"image_unavailable",putgd::strings::resident::operation_service::copy_image_needs_a_local(),{}};return QJsonObject{};}
@@ -4015,7 +4009,7 @@ void OperationService::copyHistoryImage(const QString& id,JsonReply reply) {
   // only the bounded full-size PNG, never a preview or a persistent GUI cache.
   prepared->kind="image";
 #ifdef Q_OS_UNIX
-  prepared->encodedImage=ImageJob().decodePng(bytes,limits,e,preparation->cancelled);
+  prepared->encodedImage=ImageJob().decodePng(bytes,limits,e,cancelled);
 #else
   QBuffer input;input.setData(bytes);input.open(QIODevice::ReadOnly);QImageReader reader(&input);const auto size=reader.size();
   if(!size.isValid()||qint64(size.width())*size.height()>limits.imagePixels){e={"image_limit",putgd::strings::resident::operation_service::image_is_too_large_to(),{}};return QJsonObject{};}
@@ -4023,6 +4017,30 @@ void OperationService::copyHistoryImage(const QString& id,JsonReply reply) {
   if(image.isNull()||image.sizeInBytes()>limits.imageBytes||!image.save(&output,"PNG")||prepared->encodedImage.size()>limits.maxFileBytes)e={"image_read",putgd::strings::resident::operation_service::couldnt_prepare_the_local_image(),{}};
 #endif
   return QJsonObject{};
+}
+
+void OperationService::pinHistoryImage(const QString& id,JsonReply reply) {
+ if(!ready_){reply(notReadyError(),{});return;}
+ if(workersClosed_||stopping_){reply({"pin_failed",strings::core::pins::failed(),{}},{});return;}
+ const auto prepared=std::make_shared<CopyPayload>();
+ background([path=databasePath(),id,prepared,cancel=shutdownCancel_](Error& e){
+  return readHistoryImage(path,id,prepared,cancel,e);
+ },[this,prepared,reply](Error e,QJsonObject){
+  if(e){reply(e,{});return;}
+  showPin(std::move(prepared->encodedImage),{},reply);
+ });
+}
+
+void OperationService::copyHistoryImage(const QString& id,JsonReply reply) {
+ const auto ticket=invalidateCopyEligibility();auto preparation=std::make_shared<CopyPreparationState>();preparation->revision=source_.clipboardRevision();const auto path=databasePath();auto prepared=std::make_shared<CopyPayload>();
+#ifdef __GLIBC__
+ heapReclamationPending_=true;
+#endif
+ const auto eligible=[this,ticket,preparation]{return ticket==invocation_&&preparation->revision==source_.clipboardRevision();};
+ queueCopy([prepared]{return *prepared;},[reply](Error e){reply(e,{{"copied",!e}});},eligible,false,[this,path,id,prepared,eligible,preparation](std::function<void(Error)> complete) {
+  if(!eligible()){complete({"copy_suppressed",putgd::strings::resident::operation_service::image_wasnt_copied_because_your(),{}});return;}
+  background([path,id,prepared,preparation](Error& e) {
+   return readHistoryImage(path,id,prepared,preparation->cancelled,e);
   },[complete,eligible,preparation](Error e,QJsonObject){if(preparation->cancelled->load()||!eligible())e={"copy_suppressed",putgd::strings::resident::operation_service::image_wasnt_copied_because_your(),{}};complete(e);});
  },{},preparation);
 }
@@ -4090,7 +4108,7 @@ QJsonObject OperationService::routes() const {
  };
  const auto profileOf=[&](const QString& action){const auto route=snapshot.actions.value(action);return route.destination=="upload"?route.profileId:QString();};
  for(const auto& action:Settings::shortcutOrder()){
-  if(action==Settings::shortenActionName()||action==Settings::textActionName()||action==Settings::imageCopyActionName()||Settings::screenTool(action)){out[action]=QJsonObject{{"available",true}};continue;}
+  if(action=="pin"||action==Settings::shortenActionName()||action==Settings::textActionName()||action==Settings::imageCopyActionName()||Settings::screenTool(action)){out[action]=QJsonObject{{"available",true}};continue;}
   if(action==Settings::regionEncryptedActionName()){
    const auto entry=encryptedRegionEntry();QJsonObject state{{"available",entry.value("available").toBool()||entry.value("checkRequired").toBool()}};
    for(const auto* key:{"profileId","reason","reasonCode"})if(!entry.value(key).toString().isEmpty())state[key]=entry.value(key);
@@ -4150,7 +4168,7 @@ QJsonObject OperationService::capabilities() const {
   {"editor",QJsonObject{{"available",editor},{"admissionPixels",double(EditorJob::admissionPixels)},{"open",!editingId_.isEmpty()},
    {"sources",QJsonArray{"region","window","desktop","clipboard","file","scroll"}},{"fileFormats",QJsonArray{"png","jpeg"}},{"output","png"},
    {"shapes",QJsonArray{"redact","blur","arrow","rectangle","text","highlight","step","pen","ellipse","line"}},{"blurStyles",QJsonArray{"blur","pixelate"}},
-   {"commands",QJsonArray{"inspect","apply","preview","saveCopy","copy","fileDialog","view","encrypt","submit","cancel","raise"}}}},
+   {"commands",QJsonArray{"inspect","apply","preview","saveCopy","copy","pin","fileDialog","view","encrypt","submit","cancel","raise"}}}},
   {"scroll",scroll_->capabilities()},{"recording",recording_->capabilities()},{"text",text_->capabilities(textSourceErrors())}};
 }
 QJsonObject OperationService::textCapabilities(const QJsonObject& paddleOverride) const {

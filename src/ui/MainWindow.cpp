@@ -251,13 +251,13 @@ QString unavailableSource(const QJsonObject& diagnostics,const QString& action){
  if(action=="scroll"){const auto c=diagnostics["capabilities"].toObject()["scroll"].toObject();if(c.contains("available")&&!c["available"].toBool()&&!QStringList{"recording_helper_missing","scroll_not_probed","scroll_probe_pending","scroll_probe_failed","scroll_probe_timeout"}.contains(c["reason"].toString()))return putgd::strings::ui::main_window::scrolling_unavailable(c["reason"].toString());if(c["available"].toBool()&&c["selection"]=="none")return putgd::strings::ui::main_window::scrolling_unavailable(QStringLiteral("region_unavailable"));return {};}
  // Copy text follows the region source and the text engine: the resident folds both into text.sources.region.
  if(action==Settings::textActionName()){const auto region=diagnostics["capabilities"].toObject()["text"].toObject()["sources"].toObject()["region"].toObject();if(!region.contains("available")||region["available"].toBool())return {};const auto message=region["error"].toObject()["message"].toString();return message.isEmpty()?putgd::strings::ui::main_window::copy_text_unavailable():putgd::strings::ui::main_window::copy_text_unavailable_with(message);}
- const auto kind=action=="edit"?QString("region"):action;if(!QStringList{"region","window","desktop","monitor",Settings::imageCopyActionName(),"pickcolor","ruler"}.contains(kind))return {};
+ const auto kind=action=="edit"?QString("region"):action;if(!QStringList{"region","window","desktop","monitor",Settings::imageCopyActionName(),"pickcolor","ruler","pin"}.contains(kind))return {};
  // capture.<kind> where the adapter reports it, else the older top-level source.<kind> (as Settings reads it).
  const auto source=diagnostics.value("capabilities").toObject().value("source").toObject();const auto capture=source.value("capture").toObject();
  const QJsonValue value=capture.contains(kind)?capture.value(kind):source.value(kind);const auto status=value.toObject();
  if(!value.isObject()||status["available"].toBool(true))return {};
  const auto error=status["error"];const auto message=error.isObject()?error.toObject()["message"].toString():error.toString();
- const QHash<QString,QString> names{{"pickcolor",Settings::actionLabel("pickcolor")},{"ruler",Settings::actionLabel("ruler")},{"region",putgd::strings::ui::main_window::region_capture()},{"window",putgd::strings::ui::main_window::window_capture()},{"desktop",putgd::strings::ui::main_window::desktop_capture()},{"monitor",putgd::strings::ui::main_window::monitor_capture()},{"copyimage",putgd::strings::ui::main_window::copy_image_from_region()}};
+ const QHash<QString,QString> names{{"pickcolor",Settings::actionLabel("pickcolor")},{"ruler",Settings::actionLabel("ruler")},{"pin",strings::core::pins::action()},{"region",putgd::strings::ui::main_window::region_capture()},{"window",putgd::strings::ui::main_window::window_capture()},{"desktop",putgd::strings::ui::main_window::desktop_capture()},{"monitor",putgd::strings::ui::main_window::monitor_capture()},{"copyimage",putgd::strings::ui::main_window::copy_image_from_region()}};
  return message.isEmpty()?putgd::strings::ui::main_window::action_unavailable(names.value(kind)):putgd::strings::ui::main_window::action_unavailable_with(names.value(kind),message);
 }
 // #3767: a desktop setup step the person still has to take (e.g., logging out once on GNOME
@@ -341,6 +341,11 @@ MainWindow::MainWindow(UiSession& session,QWidget* parent):QMainWindow(parent),s
     row->setObjectName(tool);
     connect(row,&QAction::triggered,this,[this,tool]{if(!blockUnavailableCapture())emit actionRequested(tool);});
    }
+   auto* pin=copies->addAction(Ui::icon("pin"),strings::core::pins::action());
+   pin->setObjectName("pinRegion");pin->setToolTip(strings::core::pins::select());
+   connect(pin,&QAction::triggered,this,[this]{if(!blockUnavailableCapture())emit actionRequested("pin");});
+   auto* closePins=copies->addAction(Ui::chromeIcon("close"),strings::core::pins::close_all());
+   connect(closePins,&QAction::triggered,this,[this]{session_.request("pin.closeAll",{},this,[](Error,QJsonObject){});});
    button->setMenu(copies);button->setPopupMode(QToolButton::MenuButtonPopup);
   }
   if(action=="clipboard"){
@@ -655,13 +660,17 @@ void MainWindow::refreshCommands(){
  // Capture region's ▾ rows show their hotkeys in the menu's shortcut column (text after a tab; no
  // key handler is registered). Copy image from region (#2178) also says when the desktop can't select a region.
  // Capture scrolling region & edit (#2183) in Capture region & edit's ▾ likewise, and says when the desktop can't scroll-capture.
- for(const auto& [name,action]:{std::pair{"repeatLastRegion",Settings::repeatActionName()},std::pair{"copyRegionImage",Settings::imageCopyActionName()},std::pair{"editScrollingRegion",Settings::scrollEditActionName()},std::pair{"captureRegionEncrypted",Settings::regionEncryptedActionName()},std::pair{"uploadFiles",Settings::uploadFilesActionName()},std::pair{"uploadEncryptedFiles",Settings::uploadEncryptedActionName()},std::pair{"albumFromImages",Settings::albumImagesActionName()}})
+ for(const auto& [name,action]:{std::pair{"repeatLastRegion",Settings::repeatActionName()},std::pair{"copyRegionImage",Settings::imageCopyActionName()},std::pair{"pinRegion",QStringLiteral("pin")},std::pair{"editScrollingRegion",Settings::scrollEditActionName()},std::pair{"captureRegionEncrypted",Settings::regionEncryptedActionName()},std::pair{"uploadFiles",Settings::uploadFilesActionName()},std::pair{"uploadEncryptedFiles",Settings::uploadEncryptedActionName()},std::pair{"albumFromImages",Settings::albumImagesActionName()}})
   if(auto* row=findChild<QAction*>(QString::fromLatin1(name))){const auto key=commandtext::hotkeyText(shownHotkey(session_.diagnostics(),action,Settings::effectiveAction(document,action)["shortcut"].toString()));row->setText(Settings::actionLabel(action).replace('&',QStringLiteral("&&"))+(key.isEmpty()?QString{}:"\t"+key));}
  for(const auto& tool:QStringList{"pickcolor","ruler"})if(auto* row=findChild<QAction*>(tool)){
   const auto key=commandtext::hotkeyText(shownHotkey(session_.diagnostics(),tool,Settings::effectiveAction(document,tool)["shortcut"].toString()));
   row->setText(Settings::actionLabel(tool)+(key.isEmpty()?QString{}:"\t"+key));
   const auto reason=unavailableSource(session_.diagnostics(),tool);
   row->setEnabled(reason.isEmpty());row->setToolTip(reason);
+ }
+ if(auto* pin=findChild<QAction*>("pinRegion")){
+  const auto source=unavailableSource(session_.diagnostics(),"pin");pin->setEnabled(source.isEmpty());
+  QStringList tip{strings::core::pins::select()};if(!source.isEmpty())tip<<source;if(delay>0)tip<<commandtext::delayTooltip(delay);pin->setToolTip(tip.join('\n'));
  }
  if(auto* copyImage=findChild<QAction*>("copyRegionImage")){
   const auto action=Settings::imageCopyActionName();const auto source=unavailableSource(session_.diagnostics(),action);copyImage->setEnabled(source.isEmpty());

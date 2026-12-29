@@ -1,4 +1,5 @@
 #include "UiApplicationController.h"
+#include "PinWindow.h"
 #include "ImageJob.h"
 #include "ImageEditor.h"
 #include "QuickRedactRunner.h"
@@ -53,6 +54,11 @@ int main(int argc,char** argv){
  QCoreApplication::setOrganizationName("putgd");QCoreApplication::setApplicationName("putgd-ui");
  QCoreApplication::setApplicationVersion(putgd::buildVersion());
  app.setDesktopFileName("putgd-ui");app.setQuitOnLastWindowClosed(false);
+ if(argc==2&&std::strcmp(argv[1],"--pin")==0){
+  putgd::StdioDevice pipes(handles.input(),handles.output());if(!pipes.isOpen())return 2;
+  putgd::Ui::apply(app);
+  return putgd::runPin(app,pipes);
+ }
  if(argc==2&&std::strcmp(argv[1],"--image-job")==0){
   putgd::StdioDevice pipes(handles.input(),handles.output());if(!pipes.isOpen())return 2;
   return putgd::runImageJob(app,pipes);
