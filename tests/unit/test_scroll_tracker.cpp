@@ -10190,6 +10190,144 @@ void testPinnedPane(int step) {
   check("pane body matches every source pixel", equal(got.data() + header * stride, body.px.data(), rows * w));
 }
 
+// A document at 150% (#4091): Okular rounds the page's left edge for every place it
+// scrolls to, so the whole page can be drawn a pixel further to the side than before.
+struct SidePage {
+  static constexpr int w = 1000, h = 700, pitch = 30, rows = 5000;
+  int scrollBar = 0;  // columns at the right that stand still, with a thumb that moves
+  TrackerRect bar;    // put.gd's own bar over the page
+  int border = 0;     // rows at the top that stand still
+  int wide = rows;    // from this line on they are longer than any before
+  // Rows [y0, y0 + height) of the document, drawn `side` pixels further to the right.
+  Buf at(int y0, int height, int side) const {
+    Buf f{w, height, std::vector<uint8_t>(size_t(w) * size_t(height) * 4, 255)};
+    for (int y = 0; y < height; ++y) {
+      uint8_t* row = &f.px[size_t(y) * size_t(w) * 4];
+      const int line = (y0 + y) / pitch, ly = (y0 + y) % pitch;
+      const uint32_t seed = uint32_t(line + 1) * 2654435761u;
+      for (int x = 0; x < 560 + int(seed >> 24) / (line < wide ? 4 : 1) + (line < wide ? 0 : 60) && line % 9 != 8 && ly < 18; ++x) {  // strokes three pixels wide
+        const uint32_t h = (seed ^ uint32_t(x / 3) * 2246822519u ^ uint32_t(ly) * 3266489917u) * 2654435761u;
+        if (h >> 30 == 0) std::memset(row + (60 + side + x) * 4, 30, 4);
+      }
+      for (int x : {30 + side, w - 60 + side})  // the page's edges
+        if (x >= 0 && x < w) std::memset(row + x * 4, 90, 4);
+      for (int x = w - scrollBar; x < w; ++x) {
+        const int thumb = y0 / 10;
+        std::memset(row + x * 4, y >= thumb && y < thumb + 90 ? 120 : 225, 4);
+      }
+      if (y < border) std::memset(row, 120, size_t(w) * 4);
+      for (int x = bar.x; x < bar.x + bar.w && y >= bar.y && y < bar.y + bar.h; ++x) std::memset(row + x * 4, 60 + (x / 9 * 31 + y * 7) % 180, 4);
+    }
+    return f;
+  }
+};
+
+// Where the page is and how far to the side, frame by frame. `follows` of them are; from
+// the next one on the page is lost.
+void checkSidePage(const char* name, const SidePage& page, const std::vector<std::pair<int, int>>& frames, size_t follows) {
+  MemoryCanvas canvas(SidePage::w);
+  ScrollTracker tracker(canvas);
+  tracker.setExcluded(page.bar);
+  long long time = 0;
+  int bottom = 0;
+  bool right = true, lost = false;
+  Buf now;
+  for (size_t i = 0; i < frames.size(); ++i) {
+    now = page.at(frames[i].first, SidePage::h, frames[i].second);
+    const TrackResult r = tracker.addFrame(now.view(), {}, time += 100);
+    if (i < follows) {
+      right &= r.status == TrackStatus::Placed && r.position == frames[i].first;
+      bottom = std::max(bottom, frames[i].first + SidePage::h);
+    } else {
+      right &= r.status != TrackStatus::Placed;
+    }
+    lost = tracker.addFrame(now.view(), {}, time += 100).state == TrackState::Lost;
+  }
+  const FrameView shown = now.view();
+  const TrackTotals totals = tracker.finish(follows == frames.size() ? &shown : nullptr);
+  check((std::string(name) + (follows == frames.size() ? ": every step is followed" : ": it is refused")).c_str(),
+        right && lost == (follows < frames.size()));
+  check((std::string(name) + ": the height is right").c_str(), totals.top == 0 && totals.bottom == bottom && !totals.mismatched);
+  // Pixel by pixel the document in one piece, on the columns of the first frame. The
+  // last screen's bar hides what is under it.
+  const std::vector<uint8_t> got = canvas.image(0, bottom);
+  SidePage all = page;
+  all.scrollBar = 0;
+  all.bar = {};
+  const Buf want = all.at(0, bottom, frames[0].second);
+  int differ = 0;
+  for (int y = 0; y < bottom; ++y)
+    for (int x = 0; x < SidePage::w - 40; ++x) {
+      const int sy = y - frames.back().first;
+      if (sy >= page.bar.y && sy < page.bar.y + page.bar.h && x >= page.bar.x - 8 && x < page.bar.x + page.bar.w + 8) continue;
+      const size_t at = (size_t(y) * size_t(SidePage::w) + size_t(x)) * 4;
+      if (std::memcmp(&got[at], &want.px[at], 3) && !differ++)
+        std::fprintf(stderr, "  %s: first at %d,%d\n", name, x, y);
+    }
+  check((std::string(name) + ": no step to the side in the picture").c_str(), differ == 0);
+  if (differ) std::fprintf(stderr, "  %s: %d pixels differ\n", name, differ);
+}
+
+void testSidePage() {
+  const std::vector<std::pair<int, int>> steps = {{0, 0},    {90, 1},   {180, 0},  {450, 1},  {720, 1}, {600, 0},
+                                                  {870, 1},  {960, 1},  {1230, 0}, {1500, 0}, {1590, 1}};
+  std::vector<std::pair<int, int>> left = steps, on, far;
+  for (auto& f : left) f.second = -f.second;
+  for (int i = 0; i < 6; ++i) on.push_back({i * 90, i});
+  for (int i = 0; i < 4; ++i) far.push_back({i * 90, i * 40 - 60});
+  SidePage plain, chrome;
+  chrome.scrollBar = 24;
+  chrome.bar = {400, 560, 240, 48};
+  checkSidePage("a page a pixel to the right in some places", plain, steps, steps.size());
+  checkSidePage("a page a pixel to the left in some places", plain, left, left.size());
+  checkSidePage("a page a pixel to the side beside a scroll bar, under put.gd's bar", chrome, steps, steps.size());
+  checkSidePage("a page that moves on to the side, a pixel with every step", plain, on, 2);
+  checkSidePage("a page that moves far to the side", plain, far, 1);
+  SidePage border;  // blank columns where only the window's edge stands still are the page's
+  border.border = 2;
+  border.wide = 40;
+  checkSidePage("a page a pixel to the right under a thin line that stands still", border, steps, steps.size());
+  SidePage tall = plain;  // over a sixth of the rows put.gd's bar stands still
+  tall.bar = {700, 560, 260, 120};
+  checkSidePage("a page a pixel to the side under a tall bar", tall, steps, steps.size());
+  // One that is drawn in part waits, and what comes after it is compared on the same
+  // columns. What it shows of the page before is whole, so it is known to be to the side.
+  for (const char* next : {"the whole page", "the page before", "nothing for a while"}) {
+    MemoryCanvas waits(SidePage::w);
+    ScrollTracker tracker(waits);
+    for (int i = 0; i < 3; ++i) tracker.addFrame(plain.at(i * 90, SidePage::h, 0).view(), {}, i * 100);
+    Buf half = plain.at(450, SidePage::h, 1);
+    std::memset(&half.px[size_t(450) * size_t(half.w) * 4], 255, size_t(half.w) * 4 * size_t(half.h - 450));
+    check("a page to the side that is drawn in part waits", tracker.addFrame(half.view(), {}, 300).reason == SkipReason::HalfDrawn);
+    const int pos = *next == 'n' ? 540 : next[4] == 'w' ? 450 : 180;
+    const TrackResult r = tracker.addFrame(plain.at(pos, SidePage::h, pos != 180).view(), {}, *next == 'n' ? 600 : 320);
+    check((std::string("a page to the side that is drawn in part, then ") + next).c_str(),
+          r.position == pos && r.status != TrackStatus::Skipped && r.state != TrackState::Lost);
+  }
+  // A selection a few cells wide has nothing to look a row up by, and no step fits it.
+  for (const int narrow : {8, 16, 24, 40}) {
+    MemoryCanvas strip(narrow);
+    ScrollTracker tracker(strip);
+    bool placed = false;
+    for (int i = 0; i < 4; ++i) {
+      const Buf page = plain.at(i * 370, SidePage::h, i % 2);
+      Buf cut{narrow, page.h, std::vector<uint8_t>(size_t(narrow) * size_t(page.h) * 4)};
+      for (int y = 0; y < page.h; ++y)
+        std::memcpy(&cut.px[size_t(y) * size_t(narrow) * 4], &page.px[(size_t(y) * SidePage::w + 200) * 4], size_t(narrow) * 4);
+      const TrackResult r = tracker.addFrame(cut.view(), {}, i * 100);
+      placed |= i > 0 && r.status == TrackStatus::Placed && r.position != i * 370;
+    }
+    check("a narrow selection is placed nowhere else", !placed);
+  }
+  // Without a step up or down the frame is none that was scrolled, and is not moved back.
+  const Buf first = plain.at(0, SidePage::h, 0), second = plain.at(0, SidePage::h, 1);
+  MemoryCanvas canvas(SidePage::w);
+  ScrollTracker tracker(canvas);
+  tracker.addFrame(first.view(), {}, 0);
+  check("a page that only moves to the side is not scrolled", tracker.addFrame(second.view(), {}, 100).status != TrackStatus::Placed);
+  check("a page that only moves to the side adds nothing", tracker.finish().bottom == SidePage::h);
+}
+
 void testUnevenLines() {
   testPinnedPane(198);
   testPinnedPane(17);
@@ -12313,6 +12451,7 @@ constexpr Group groups[] = {
     {"sidebars", testSidebars},
     {"snapping", testSnapping},
     {"uneven", testUnevenLines},
+    {"sideways", testSidePage},
     {"stripes", testWideStripedPages},
     {"loss", testLoss},
     {"tables", testFollowingRepeatingTable},
