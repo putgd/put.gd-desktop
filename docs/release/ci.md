@@ -35,8 +35,8 @@ It does not wait for Nix, so check that result separately before merging.
 A push to `nightly` builds its packages beside the `CI` check, which doesn't wait
 for them. A green `CI` there means the source passed. It says nothing about the
 packages. The nightly publishes that push's packages only when `CI` and every
-package job succeeded ([below](#nightly-package-reuse)). A pull request, a manual
-run and a stable release still need their selected packages for a green `CI`.
+package job succeeded ([below](#nightly-package-reuse)). Everywhere else, `CI` still
+needs the selected packages.
 
 ## Job selection
 
@@ -310,8 +310,8 @@ checks it against that release's `SHA256SUMS`. It runs in the `pipewire` CI imag
 which already holds PipeWire 1.6, its plugin headers and the probe's compiler
 (`ci_check.sh --install` runs at image build time), and takes about a minute. The
 check step's 20-minute limit and the job's 30 minutes cap the run. A branch that drops `min-buffers=1` fails
-it with the #137 error, `error alloc buffers: Invalid argument (-22)`. The job is
-part of the required `CI` summary when selected.
+it with the #137 error, `error alloc buffers: Invalid argument (-22)`. When selected,
+the job is part of the required `CI` summary, except on a push to `nightly`.
 
 ## Nightly runtime and artifact transfers
 
@@ -1170,6 +1170,6 @@ The reusable Packages workflow also builds Arch in its `arch` job. Its
 container, installs it and dependencies, lists and checks package files, checks
 shared-library resolution, runs `putgd-cli --version`, starts the resident
 with offscreen Qt and a validated short private socket path, then uninstalls.
-Both jobs participate in the reusable workflow result and therefore the
-required `CI` summary. Packaging/workflow paths already select this workflow.
+Both jobs count toward the package result, which the `CI` summary requires except
+on a push to `nightly`. Packaging/workflow paths already select this workflow.
 Arch participates in SBOM generation and tagged nightly/stable collection.
