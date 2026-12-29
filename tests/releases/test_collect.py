@@ -526,6 +526,23 @@ class ReleaseCollection(unittest.TestCase):
                 collect.collect(self.root, self.inputs, self.output, TAG, installers_only=True)
         self.assertFalse(self.output.exists())
 
+    def test_nightly_installer_collection_requires_exact_source_rebuild(self):
+        tag, _ = self.nightly_inputs()
+        (self.inputs / 'release-source-build/source-build-results.json').unlink()
+        with patch.object(collect, 'verify', return_value=self.release):
+            with self.assertRaises(FileNotFoundError):
+                collect.collect(self.root, self.inputs, self.output, tag, installers_only=True)
+        self.assertFalse(self.output.exists())
+
+    def test_release_audit_finds_the_build_receipt_beside_the_source(self):
+        # audit_assets.py puts both in one folder and names no other.
+        directory = self.inputs / 'release-native-ubuntu24.04'
+        _, _, build = collect.verified_source(directory, self.release, require_build=False)
+        self.assertIsNone(build)
+        (self.inputs / 'release-source-build/source-build-results.json').rename(directory / 'source-build-results.json')
+        _, _, build = collect.verified_source(directory, self.release)
+        self.assertEqual(build, self.source_result)
+
     def nightly_inputs(self):
         # U1 covers exact Git-tag verification; this fixture starts at its verified
         # identity boundary and tests the real collector/archive byte pipeline.
