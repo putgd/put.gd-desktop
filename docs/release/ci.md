@@ -700,6 +700,14 @@ job took 520 s with warm caches, 347 s of it testing 170 tests at `--parallel 4`
   tests and audits it again. The package builds make their own.
 - **Commits without old files.** The Linux jobs clone every commit, because the version
   counts them, but only the files of the commit they test (`filter: tree:0`).
+- **The AppImage job doesn't wait for notices.** When its dependencies come from the cache,
+  `provision-appimage.py --skip-build` downloads their license notices, eight sources at a
+  time, while the app compiles. From ICU, ONNX Runtime, Qt and mimalloc it takes only the
+  files that the notices and checks need. The rebuilt GStreamer codec parser is made while
+  the libraries are collected.
+- **`side_by_side.py`** runs independent commands of one step together and stops the others
+  when one fails. It passes on the step's own environment. Python would otherwise set
+  `LC_CTYPE`, and ccache would then find nothing that was compiled without it.
 - **Two contracts jobs.** Python suites that previously ran in eight jobs run once, split so
   that neither job runs long.
 
@@ -1273,7 +1281,7 @@ run time and above its worst bounded install path (four stopped attempts plus
 | nightly read-only `plan` | under 1 | 25 |
 | `nightly-publish.yml` `plan` | under 1 plus any wait for the commit’s push CI to finish | 240 |
 | `packages / native` (5 targets), `packages / arch` | 3–5, or up to 7 when much must be compiled again | 90 |
-| `packages / appimage` | 5–6 with a warm compiler cache, 17 cold | 180 |
+| `packages / appimage` | 4–5 with a warm compiler cache, about 40 when its dependencies are built again | 180 |
 | `packages / appimage-sources` | 3–4 | 45 |
 | `packages / source-build` | 3–4 with a warm compiler cache, up to 20 after a change to many source files | 90 |
 | `packages / collect` | 5–8 | 75 |
@@ -1322,6 +1330,9 @@ limit, and one that hangs or fails starts over once.
   jobs still run `sdk-source.sh` itself when they have to build the SDK, without a limit.
 - `tools/proton/provision_runtime.py` gives each git command for its two sources 60 seconds,
   and `npm ci` 60 seconds. With `--offline` there is no limit and no second try.
+- `tools/releases/provision-appimage.py` gives each git download for the AppImage's
+  dependencies and license notices 60 seconds. It is part of the key of the saved AppImage
+  dependencies, so any edit there makes the next run build them again.
 
 The stalled-install demonstration is in [the CI records](../history/ci-records.md#stalled-install-demonstration-467).
 
