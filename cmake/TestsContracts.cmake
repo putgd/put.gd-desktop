@@ -51,3 +51,6 @@
   target_compile_definitions(test_storage_locations PRIVATE PUTGD_CLI_PATH="$<TARGET_FILE:putgd-cli>" PUTGD_APP_PATH="$<TARGET_FILE:putgd>")
   add_dependencies(test_storage_locations putgd-cli putgd)
   set_tests_properties(storage_locations_integration PROPERTIES TIMEOUT 180)
+  # This test launches the resident. On a pull request, it builds the
+  # resident and its backends while the other job builds the UI.
+  set_property(TEST storage_locations_integration APPEND PROPERTY LABELS asan-resident)

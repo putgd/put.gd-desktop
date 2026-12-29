@@ -476,7 +476,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(inputs.full_sanitizers && '["all"]' || '["core","scroll-1","scroll-2","scroll-3","scroll-4","scroll-5"]') }}
+        # Only PRs split the resident out of core. Pushes build every program in core.
+        part: >-
+          ${{ fromJSON(inputs.full_sanitizers && '["all"]' ||
+              github.event_name == 'pull_request' && '["core","resident","scroll-1","scroll-2","scroll-3","scroll-4","scroll-5"]' ||
+              '["core","scroll-1","scroll-2","scroll-3","scroll-4","scroll-5"]') }}
     permissions:
       contents: read
       packages: read  # the CI image
@@ -695,7 +699,8 @@ jobs:
   ci:
     name: ${{ inputs.package_only && inputs.package_only != 'off' && 'Full CI (not selected)' || 'CI' }}
     if: ${{ always() && (!inputs.package_only || inputs.package_only == 'off') }}
-    # Not nightly-packages: a release checks those instead.
+    # This needs the whole sanitizer matrix, including the resident job on a PR.
+    # A release checks nightly-packages separately.
     needs: [changes, contracts, contracts-surface, linux, sanitizers, packages, pipewire]
     runs-on: ubuntu-24.04
     permissions:

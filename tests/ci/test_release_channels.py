@@ -396,21 +396,38 @@ exit "$STATUS"
         ci = job(workflow('ci.yml'), 'sanitizers')
         self.assertIn('fail-fast: false', ci)
         self.assertIn('part: ${{ matrix.part }}', ci)
-        full, regular = re.search(r"""fromJSON\(inputs.full_sanitizers && '([^']+)' \|\| '([^']+)'\)""", ci).groups()
+        full, pull_request, regular = re.search(
+            r"fromJSON\(inputs.full_sanitizers && '([^']+)' \|\|\s+"
+            r"github.event_name == 'pull_request' && '([^']+)' \|\|\s+'([^']+)'\)", ci).groups()
         self.assertEqual(json.loads(full), ['all'])
         parts = json.loads(regular)
         self.assertCountEqual(parts, ['core', *(f'scroll-{i}' for i in range(1, 6))])
+        self.assertCountEqual(json.loads(pull_request), [*parts, 'resident'])
         cmake = (ROOT / 'cmake/TestsScroll.cmake').read_text()
         self.assertIn('LABELS "asan-scroll-${scroll_shard}"', cmake)
         self.assertIn('math(EXPR scroll_shard "${scroll_shard} % 5 + 1")', cmake)
         action = (ROOT / '.github/actions/sanitizers/action.yml').read_text()
         self.assertIn('scroll-*) selection=(-L "^asan-$PART$")', action)
-        excluded = re.search(r"core\) selection=\(-LE '([^']+)'\)", action)[1]
+        excluded = re.search(r"core\|resident\)\s+selection=\(-LE '([^']+)'\)", action)[1]
+        core = re.search(r"core\) filter=\(-LE '([^']+)'\)", action)[1]
+        resident = re.search(r"resident\) filter=\(-L '([^']+)'\)", action)[1]
         for part in parts:
             self.assertEqual(bool(re.fullmatch(excluded, 'asan-' + part)), part != 'core')
+            self.assertEqual(bool(re.fullmatch(core, 'asan-' + part)), part != 'core')
+            self.assertIsNone(re.fullmatch(resident, 'asan-' + part))
+        self.assertIsNone(re.fullmatch(excluded, 'asan-resident'))
+        self.assertRegex('asan-resident', core)
+        self.assertRegex('asan-resident', resident)
+        contracts = (ROOT / 'cmake/TestsContracts.cmake').read_text()
+        self.assertIn('TEST storage_locations_integration APPEND PROPERTY LABELS asan-resident', contracts)
         self.assertIn('--preset "$PUTGD_SANITIZER_PRESET" --parallel 4 --no-tests=error "${selection[@]}"', action)
         self.assertIn("if: inputs.part == 'core' && github.event_name == 'push'", action)
+        self.assertEqual(action.count("(inputs.part == 'core' || inputs.part == 'all')"), 2)
         self.assertIn('targets=(--target test_scroll_tracker)', action)
+        self.assertIn('if [[ "$GITHUB_EVENT_NAME" == pull_request && ( "$PART" == core || "$PART" == resident ) ]]; then', action)
+        self.assertIn('--shard 1/1 --only-test-programs', action)
+        self.assertIn('--preset "$PUTGD_SANITIZER_PRESET" "${filter[@]}"', action)
+        self.assertIn('tests=(--tests build/clang-asan/shard/tests.txt)', action)
 
     def test_nightly_runs_every_test_under_the_sanitizers_without_gating_publication(self):
         # #2065: once a day, the whole set under ASan/UBSan; the pull-request job keeps the core contracts.
