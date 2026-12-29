@@ -195,12 +195,16 @@ provenance, and runs the recipe tests against the current app sources. Documenta
 pull requests run it too, because every change runs both jobs.
 
 `contracts.py` gives each suite its own process and runs one per processor at a time, the
-largest files first. Only `test_map_suite_proton.py`, the provenance checks and the recipe
-tests spread their tests over pytest-xdist workers. Such a worker has a second thread, so
-tests that block signals fail in it.
+largest files first. `contracts.py tests TEST... --name NAME` does the same for named test
+files and patterns; the provenance checks and the recipe tests use it. Don't use pytest-xdist:
+its workers sometimes run a test outside the main thread, where the test can't set a signal,
+and a test that then fails now and then can pass any number of repeat runs. A contract keeps it
+out of the workflows. For a new way of running tests side by side, repeat every step of the
+changed jobs at least ten times before merging.
 
 Each group writes a JSON report and log to its job's artifact, `contracts` or
-`contracts-surface`. The surface suites also write one JUnit file each, under `surface-tests/`. A failing
+`contracts-surface`. In the second, every suite also writes a JUnit file, under `surface-tests/`,
+`provenance-tests/` or `recipes-tests/`. A failing
 suite's output, with its failing cases and tracebacks, is also printed in the
 job log. **contracts** also runs `actionlint` 1.7.12, pinned by SHA-256, on every workflow.
 
@@ -249,9 +253,11 @@ runs all cases in one process. The contract in `tests/ci/test_release_channels.p
 compares every group name in the C++ table with the CTest registrations and
 checks that the sanitizer preset selects each one.
 
-The regular sanitizer matrix runs six jobs in parallel. `sanitizers (clang ASan/UBSan, core)`
+On pushes, six sanitizer jobs run in parallel. `sanitizers (clang ASan/UBSan, core)`
 builds every target. It runs every test in the contract preset except the
-ones labelled `asan-scroll-1` through `asan-scroll-5`. The five jobs named
+ones labelled `asan-scroll-1` through `asan-scroll-5`. On a pull request a seventh job,
+`resident`, takes the test labelled `asan-resident` (`storage_locations_integration`) from
+`core`, and both build only the programs their tests start. The five jobs named
 `sanitizers (clang ASan/UBSan, scroll-1)` through `scroll-5` each build
 `test_scroll_tracker` and its dependencies and run one column of the group
 list in `cmake/TestsScroll.cmake`. Each group gets exactly one label in
@@ -1224,6 +1230,7 @@ run time and above its worst bounded install path (four stopped attempts plus
 | `contracts (surface)` | 3 | 30 |
 | `linux` (2 releases, 5 jobs each) | 3–5, or 8–13 when a widely used header changed since `nightly` last saved its compiler cache | 60 |
 | `sanitizers`, `core` | 6 with a full compiler cache, 13–18 after a change to many source files; more when QtCore is rebuilt | 90 |
+| `sanitizers`, `core` and `resident` on a pull request | 2–7, by how much must be compiled again | 90 |
 | `sanitizers`, `scroll-1` to `scroll-5` | 3–5 | 90 |
 | nightly `sanitizers (every test)` | 9–11, about 8 more when QtCore is rebuilt | 60 |
 | `pipewire`, `packages / appimage-pipewire` | 1–2 | 30 |
