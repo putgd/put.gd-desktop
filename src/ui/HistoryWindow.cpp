@@ -1986,7 +1986,9 @@ bool HistoryWindow::selectionHasLinks()const{return !selectedLinkIds().isEmpty()
 void HistoryWindow::copySelectedLinks(const QString& format){
  const auto ids=selectedLinkIds();if(ids.isEmpty())return;
  const bool markdown=format=="markdown";
- session_.request("history.copyLinks",{{"ids",QJsonArray::fromStringList(ids)},{"format",format}},this,[g=QPointer<HistoryWindow>(this),count=ids.size(),markdown](Error e,QJsonObject){if(g)g->notify(e,markdown?strings::history::window::links_copied_markdown(count):strings::history::window::links_copied(count));});
+ int expired=0;for(const auto& file:selectedFiles())expired+=file["linkRefreshable"].toBool();
+ linksRefreshing(expired);
+ session_.request("history.copyLinks",{{"ids",QJsonArray::fromStringList(ids)},{"format",format}},this,[g=QPointer<HistoryWindow>(this),count=ids.size(),markdown](Error e,QJsonObject){if(!g)return;g->linksRefreshed();g->notify(e,markdown?strings::history::window::links_copied_markdown(count):strings::history::window::links_copied(count));});
 }
 // The applied query's advanced restrictions, by their field labels.
 QStringList HistoryWindow::activeFilters()const{
@@ -2243,8 +2245,9 @@ void HistoryWindow::copyHistoryLink(const QJsonObject& record,const QString& for
  const auto entry=keychainEntry(record);const bool keychain=!entry.isEmpty();
  // Only renewing an expired link reads the credentials: a link that still works says nothing about them.
  const bool renews=record["linkRefreshable"].toBool();
+ linksRefreshing(renews);
  session_.request("history.copyLink",{{"id",id},{"format",format}},this,[g=QPointer<HistoryWindow>(this),id,entry,keychain,renews,markdown=format=="markdown"](Error e,QJsonObject result){
-  if(!g)return;if(!e&&renews)g->credentialsUnlocked(entry);
+  if(!g)return;g->linksRefreshed();if(!e&&renews)g->credentialsUnlocked(entry);
   if(g->selectedRecord()["id"]!=id)return;
   const bool needsUnlock=e.code=="credential_setup_required"&&keychain;
   g->unlockLinkItemId_=needsUnlock?id:QString{};g->unlockLinkFormat_=markdown?QStringLiteral("markdown"):QString{};
@@ -2317,9 +2320,9 @@ void HistoryWindow::requestQrCode(const QJsonObject& record){
  if(const auto reason=qrUnavailable(record);!reason.isEmpty()){notice(reason);return;}
  // The resident refreshes an expired link first, as Refresh and copy link does,
  // then opens the window through showQrCode.
- showQr_->setEnabled(false);
+ showQr_->setEnabled(false);linksRefreshing(record["linkRefreshable"].toBool());
  session_.request("history.qr",{{"id",record["id"]},{"mode","show"}},this,[g=QPointer<HistoryWindow>(this)](Error e,QJsonObject){
-  if(!g)return;g->showQr_->setEnabled(qrUnavailable(g->currentDetail_).isEmpty());
+  if(!g)return;g->linksRefreshed();g->showQr_->setEnabled(qrUnavailable(g->currentDetail_).isEmpty());
   if(e)g->notify(e);
  });
 }
@@ -3186,8 +3189,10 @@ QJsonObject HistoryWindow::errorTarget(const Error& error,const QString& history
  return target;
 }
 // A note's kind holds only while the line still shows the text it was set with: any other feedback replaces it.
-void HistoryWindow::setStatus(const QString& text,StatusNote note){status_->setProperty("inProgress",note==StatusNote::DeletionProgress);Ui::feedback(status_,text);status_->setProperty("inProgress",false);statusNote_=note;statusNoteText_=text;}
+void HistoryWindow::setStatus(const QString& text,StatusNote note){status_->setProperty("inProgress",note==StatusNote::DeletionProgress||note==StatusNote::LinkRefresh);Ui::feedback(status_,text);status_->setProperty("inProgress",false);statusNote_=note;statusNoteText_=text;}
 HistoryWindow::StatusNote HistoryWindow::statusNote()const{return status_&&statusShows(status_,statusNoteText_)?statusNote_:StatusNote::None;}
+void HistoryWindow::linksRefreshing(int count){if(count>0)setStatus(strings::history::window::refreshing_links(count),StatusNote::LinkRefresh);}
+void HistoryWindow::linksRefreshed(){if(statusNote()==StatusNote::LinkRefresh)Ui::feedback(status_,{});}
 void HistoryWindow::notify(const Error& error,const QString& success,StatusNote note){
  // Linked only when the resident recorded it (details.errorLogId); a read that failed isn't in the log.
  if(error){showError(error.message,error.details["errorLogId"].toString().isEmpty()?QJsonObject{}:QJsonObject{{"id",error.details["errorLogId"]}});return;}
