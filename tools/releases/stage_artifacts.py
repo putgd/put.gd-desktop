@@ -7,6 +7,12 @@ import shutil
 
 def stage(build, output, kind, *, packages_only=False):
     output.mkdir(parents=True, exist_ok=False)
+    if kind == 'source-build':
+        for source_name, target_name in [('results.json', 'source-build-results.json'), ('parameters.json', 'source-build-parameters.json'), ('build.log', 'source-build.log')]:
+            source = build / 'source-build' / source_name
+            if source.is_file() and not source.is_symlink():
+                shutil.copy2(source, output / target_name)
+        return
     selected = [build / 'release-tag.json', build / 'ci-sdk-environment.json']
     if kind == 'native':
         packages = build / 'release-packages'
@@ -29,18 +35,13 @@ def stage(build, output, kind, *, packages_only=False):
     for source in selected:
         if source.is_file() and not source.is_symlink():
             shutil.copy2(source, output / source.name)
-    if kind == 'native':
-        for source_name, target_name in [('results.json', 'source-build-results.json'), ('parameters.json', 'source-build-parameters.json'), ('build.log', 'source-build.log')]:
-            source = build / 'source-build' / source_name
-            if source.is_file() and not source.is_symlink():
-                shutil.copy2(source, output / target_name)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build', type=Path, default=Path('build'))
     parser.add_argument('--output', type=Path, default=Path('build/release-artifact'))
-    parser.add_argument('--kind', choices=('native', 'appimage'), required=True)
+    parser.add_argument('--kind', choices=('native', 'source-build', 'appimage'), required=True)
     parser.add_argument('--packages-only', action='store_true')
     args = parser.parse_args()
     stage(args.build, args.output, args.kind, packages_only=args.packages_only)
