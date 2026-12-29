@@ -1639,9 +1639,20 @@ const ScrollTracker::Candidate* ScrollTracker::betterStep(const std::vector<Cand
     }
     return tilesA >= kBetterTiles && tilesA * (height_ - std::abs(b.d)) >= tilesB * (height_ - std::abs(a.d));
   };
+  // A video can change one part of the overlap while repeated text matches
+  // farther down. The repeat gets something wrong in every row of tiles.
+  // When too few rows show movement at the shorter step, require agreement
+  // in every cell it compares.
+  const bool possibleRepeat = expected >= 0 && !expectedAt(pick) &&
+      std::find(pick.rowVerdicts.begin(), pick.rowVerdicts.end(), 1) == pick.rowVerdicts.end();
+  const auto shorterStep = [&](const Candidate& c) {
+    return possibleRepeat && c.d > 0 && 2LL * c.d < pick.d && (c.accepted || c.cells == 1.0) &&
+           c.area >= opts_.minArea && c.rows >= opts_.minEvidenceRows &&
+           std::count(c.rowVerdicts.begin(), c.rowVerdicts.end(), 1) >= 2 && !disagreesInMostRows(c.rowVerdicts);
+  };
   // By how strong the case against `pick` is: the tiles alone, the tiles with
-  // the driver, or the driver where the tiles do not tell the two apart (rows
-  // that repeat exactly, or one step up and one down with no rows in common).
+  // the driver or a repeat, or the driver where the tiles cannot tell the
+  // two apart (identical rows, or opposite steps with no rows in common).
   std::array<std::vector<const Candidate*>, 3> found;
   for (const Candidate& c : cands) {
     if (std::abs(c.d - pick.d) < kSamePlaceRows || (way != 0 && !goesThere(c) && !expectedAt(c))) continue;
@@ -1649,15 +1660,18 @@ const ScrollTracker::Candidate* ScrollTracker::betterStep(const std::vector<Cand
     // the page and their cells speak against it: the acceptance is not asked,
     // only that enough of the frame moves along. Not in a sliver of overlap,
     // where the narrow look refuses what repeats.
-    if (!c.accepted && (c.area < opts_.minArea || c.coverage < opts_.minRowCoverage || c.rows < opts_.minEvidenceRows ||
-                        std::abs(c.d) > height_ - sliverRows(opts_, height_)))
+    const bool shorter = shorterStep(c);
+    if (!c.accepted && !shorter &&
+        (c.area < opts_.minArea || c.coverage < opts_.minRowCoverage || c.rows < opts_.minEvidenceRows ||
+         std::abs(c.d) > height_ - sliverRows(opts_, height_)))
       continue;
     const Explained n = explainedAlone(c, pick);
     // Another pane explains its own tiles, not those `pick` explains.
     if (2 * n.both < n.byB) continue;
     const bool said = expectedAt(c) && !expectedAt(pick);
     if (better(n.a, n.b)) found[0].push_back(&c);
-    else if (said && better(n.a, n.b, kBetterTimesExpected)) found[1].push_back(&c);
+    else if ((said && better(n.a, n.b, kBetterTimesExpected)) || (shorter && n.a >= kBetterTiles && n.a > n.b))
+      found[1].push_back(&c);
     else if (n.b == 0 && n.lessB <= 0 && (said || (!expectedAt(pick) && way != 0 && !goesThere(pick))) && explainsAsMuch(c, pick))
       found[2].push_back(&c);
   }

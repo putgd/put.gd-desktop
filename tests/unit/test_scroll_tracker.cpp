@@ -16,6 +16,9 @@
 #include <utility>
 #include <vector>
 
+#include <QFile>
+#include <QFileInfo>
+
 #include "core/ScrollTracker.h"
 #include "core/UnevenLines.h"
 #include "record/ScrollSession.h"
@@ -11680,6 +11683,40 @@ void testOpeningVideoBounds() {
   }
 }
 
+// Four two-frame reductions of the Fedora auto-scroll replays. The synthetic
+// page's labels repeat every 160 px. Store the common BGRx page once, then
+// only the visible 472 px wide part of the playing video for each frame.
+void testVideoBesideRepeatingLines() {
+  QFile file(QFileInfo(QString::fromUtf8(__FILE__)).path() + "/../fixtures/scroll-video-step.qz");
+  const QByteArray bytes = file.open(QIODevice::ReadOnly) ? qUncompress(file.readAll()) : QByteArray{};
+  constexpr int w = 1000, h = 720, pageRows = 1009, videoWidth = 472;
+  struct Step { int from, to, hint, uncertainty; };
+  constexpr Step steps[] = {{114, 131, 95, 63}, {248, 287, 11, 8}, {250, 289, 7, 6}, {114, 123, 97, 58}};
+  int size = pageRows * w * 4;
+  for (auto s : steps) size += (800 - s.from - s.to) * videoWidth * 4;
+  check("the video and list frames loaded", bytes.size() == size);
+  if (bytes.size() != size) return;
+  const auto* page = reinterpret_cast<const uint8_t*>(bytes.constData());
+  const auto* video = page + pageRows * w * 4;
+  Buf buf{w, h, std::vector<uint8_t>(w * h * 4)};
+  const auto frame = [&](int top) {
+    std::memcpy(buf.px.data(), page + top * w * 4, buf.px.size());
+    for (int y = 0; y < 400 - top; ++y) {
+      std::memcpy(buf.px.data() + (y * w + w - videoWidth) * 4, video, videoWidth * 4);
+      video += videoWidth * 4;
+    }
+    return buf.view();
+  };
+  for (auto s : steps) {
+    MemoryCanvas canvas(w);
+    ScrollTracker tracker(canvas);
+    tracker.addFrame(frame(s.from), {}, 0);
+    const auto step = tracker.addFrame(frame(s.to), TrackerHint{true, s.hint, s.uncertainty, 0, 0, true}, 17);
+    check("auto-scroll does not repeat four lines beside a video",
+          step.status == TrackStatus::Placed && step.offset == s.to - s.from);
+  }
+}
+
 void testOpeningVideoAutomatic() {
   const std::vector<int> back{1, -1, -1, -1, -1, -1};
   // With no movement the driver tries each wheel point twice. A cut to
@@ -11704,8 +11741,7 @@ void testOpeningVideoAutomatic() {
   const auto delayed = runOpeningVideo(360, true, {}, 0, 0, 20000, VideoDetail::None, 108, 3240, 49);
   check("a growing strip can wait for the fifth look on a slow desktop",
         delayed.height == 3600 && delayed.exact && delayed.reachedEnd && delayed.foundAgain == 1);
-
-
+  testVideoBesideRepeatingLines();
 }
 
 void testOpeningVideoHeldEdge() {
