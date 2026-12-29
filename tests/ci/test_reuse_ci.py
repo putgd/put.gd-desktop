@@ -258,6 +258,9 @@ class Packages(unittest.TestCase):
         for name in ('release-appimage', 'appimage-sources', 'release-sbom'):
             self.assertIn('name: ' + name + '\n', package)
         self.assertIn('name: release-native-${{ matrix.name }}', package)
+        ci = (root / '.github/workflows/ci.yml').read_text()
+        self.assertIn('contracts (surface)', reuse_ci.SOURCE_JOBS)
+        self.assertIn('\n    name: contracts (surface)\n', ci)
         sys.path.insert(0, str(root / 'tools/releases'))
         import collect
         self.assertEqual(tuple(name for name, _, _ in collect.NATIVE_TARGETS), (*reuse_ci.NATIVE, 'archlinux'))

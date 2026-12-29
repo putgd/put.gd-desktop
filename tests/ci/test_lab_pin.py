@@ -44,7 +44,6 @@ class SurfacePin(unittest.TestCase):
         self.files = self.inventory.copy()
         self.enterContext(patch.object(harness_tree, 'prepare', side_effect=self.stage))
         self.run_group = self.enterContext(patch.object(contracts, 'run_group', return_value=7))
-        self.enterContext(patch.dict(contracts.os.environ))
         self.output = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def stage(self, pin, tree, *, contracts):
@@ -54,10 +53,10 @@ class SurfacePin(unittest.TestCase):
             (tree / name).touch()
 
     def test_every_suite_of_the_inventory_runs_and_reports(self):
-        def run_group(group, output, tree, report):
+        def run_group(group, output, tree, report, **extra):
             self.assertEqual((group, output, report), ('surface', self.output, self.output / 'surface-tests'))
             self.assertCountEqual(contracts.suites(group, tree), self.inventory)
-            self.assertEqual(contracts.os.environ['PUTGD_MAP_HARNESS'], 'pin')
+            self.assertEqual(extra, {'PUTGD_MAP_HARNESS': 'pin'})
             return 7
         self.run_group.side_effect = run_group
         self.assertEqual(contracts.run_pinned('surface', self.output, Path('pin')), 7)
@@ -88,10 +87,11 @@ class RunGroup(unittest.TestCase):
     def test_the_report_keeps_the_suite_order_and_the_first_failure(self):
         codes = {'a': 0, 'b': 3, 'c': 4}
 
-        def run_suite(command, root):
+        def run_suite(command, root, extra):
+            self.assertEqual(extra, {'PUTGD_MAP_HARNESS': 'pin'})
             return {'command': command[1:], 'exitCode': codes[command[-1][-4]], 'seconds': 1}, 'words\n'
         with patch.object(contracts, 'run_suite', side_effect=run_suite):
-            self.assertEqual(contracts.run_group('surface', self.root, self.root), 3)
+            self.assertEqual(contracts.run_group('surface', self.root, self.root, PUTGD_MAP_HARNESS='pin'), 3)
         report = json.loads((self.root / 'surface-contracts.json').read_text())
         self.assertEqual([suite['command'][-1][-4] for suite in report['suites']], ['a', 'b', 'c'])
 

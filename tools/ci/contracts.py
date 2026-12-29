@@ -78,22 +78,23 @@ def suite_command(suite, root=ROOT, report=None):
     return [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', *spread, *junit, suite]
 
 
-def run_suite(command, root):
+def run_suite(command, root, extra):
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix='putgd-tests-', ignore_cleanup_errors=True) as runtime:
         environment = without_desktop(os.environ, runtime)
         result = subprocess.run(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, env=dict(environment, PYTHONDONTWRITEBYTECODE='1'))
+                                text=True, env=dict(environment, PYTHONDONTWRITEBYTECODE='1', **extra))
     seconds = round(time.monotonic() - started, 2)
     print(f"{'ok  ' if result.returncode == 0 else 'FAIL'} {command[-1]} ({seconds}s)", flush=True)
     return {'command': command[1:], 'exitCode': result.returncode, 'seconds': seconds}, result.stdout
 
 
-def run_group(group, output, root=ROOT, report=None):
+def run_group(group, output, root=ROOT, report=None, **extra):
+    """Run every suite of the group; extra holds more environment variables for them."""
     commands = [suite_command(suite, root, report) for suite in suites(group, root)]
     with ThreadPoolExecutor(os.cpu_count()) as pool:
         # The largest files first, so a long suite doesn't start last and run on alone.
-        running = {command[-1]: pool.submit(run_suite, command, root)
+        running = {command[-1]: pool.submit(run_suite, command, root, extra)
                    for command in sorted(commands, key=lambda c: -(root / c[-1]).stat().st_size)}
     done = [running[command[-1]].result() for command in commands]
     results = [result for result, _ in done]
@@ -149,8 +150,7 @@ def run_pinned(group, output, pin):
                                 for path in sorted(tree.glob(pattern)) if path.is_file()])
         report = output.resolve() / 'surface-tests'
         report.mkdir(parents=True, exist_ok=True)
-        os.environ['PUTGD_MAP_HARNESS'] = str(pin)
-        return run_group(group, output, tree, report)
+        return run_group(group, output, tree, report, PUTGD_MAP_HARNESS=str(pin))
 
 
 def main():

@@ -43,7 +43,7 @@ class Workflows(unittest.TestCase):
         for command in ('plan $ONLY_NEW', 'clear "$TAG"'):
             self.assertIn(f'run: python3 -I -B -S tools/ci/redraw.py {command} --output "$GITHUB_OUTPUT"', redraw)
         self.assertNotIn('surface_map/redraw.py', redraw)
-        for name, count in (('ci.yml', 2), ('nightly.yml', 1), ('ui-catalog.yml', 1)):
+        for name, count in (('ci.yml', 3), ('nightly.yml', 1), ('ui-catalog.yml', 1)):
             self.assertEqual(workflow(name).count('tools/maintenance/harness.py "$RUNNER_TEMP/test-harness"'), count)
             self.assertNotIn('surface_map/harness.py', workflow(name))
 
@@ -166,6 +166,7 @@ exit "$STATUS"
                         'sanitizers': 'success' if sanitizers else 'skipped',
                         'packages': 'success' if packages and not beside else 'skipped',
                         'pipewire': 'success' if pipewire and not packages else 'skipped'}
+            self.assertCountEqual(re.search(r'\n    needs: \[(.+)\]\n', summary)[1].split(', '), expected)
             needs = {name: {'result': result} for name, result in expected.items()}
             needs['changes']['outputs'] = {name: str(value).lower() for name, value in
                                            (('build', build), ('sanitizers', sanitizers), ('packages', packages),
