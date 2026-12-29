@@ -193,6 +193,19 @@ runs all cases in one process. The contract in `tests/ci/test_release_channels.p
 compares every group name in the C++ table with the CTest registrations and
 checks that the sanitizer preset selects each one.
 
+The regular sanitizer matrix starts six jobs together. `sanitizers (clang ASan/UBSan, core)`
+builds every target. It runs every test in the contract preset except the
+ones labelled `asan-scroll-1` through `asan-scroll-5`. The five jobs named
+`sanitizers (clang ASan/UBSan, scroll-1)` through `scroll-5` each build
+`test_scroll_tracker` and its dependencies and run one column of the group
+list in `cmake/TestsScroll.cmake`. Each group gets exactly one label in
+rotation. A new unlabelled contract stays in the core job. Nightly reuse
+requires all six results from the same successful attempt.
+
+Only the full build on a push to `nightly` saves the sanitizer compiler
+cache. Its 1 GB limit leaves room for the current build until the job drops
+older entries. The partial builds only read that cache.
+
 The sanitizer steps live in the composite action
 `.github/actions/sanitizers`, which the nightly run of every test shares.
 
@@ -881,8 +894,9 @@ requests get a read-only token; their flaky tests still appear in the job
 summary, with a warning that the tracker wasn't updated.
 
 The ledger (`flake-ledger.json`) and the retry's JUnit
-(`ctest-results-retry.xml`) are kept in the `ctest-linux-*` and
-`ctest-clang-asan` artifacts. Nightly publication is unchanged: `publish` still
+(`ctest-results-retry.xml`) are kept in the `ctest-linux-*`,
+`ctest-clang-asan`, `ctest-clang-asan-scroll-*` and `ctest-clang-asan-all`
+artifacts. Nightly publication is unchanged. The `publish` job still
 needs the whole `ci.yml` call to succeed, so a test that fails twice blocks it
 and a test that passed its retry doesn't. Test `TIMEOUT`s are hang guards and
 scale like the waits: `-DPUTGD_TEST_TIMEOUT_SCALE` (3 on `linux`, 5 on
