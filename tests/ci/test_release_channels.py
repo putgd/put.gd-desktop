@@ -84,6 +84,11 @@ class Workflows(unittest.TestCase):
         self.assertIn('uses: ./.github/actions/nix-build', push)
         self.assertNotIn('eval_only', push)
         self.assertNotIn('secrets.', push)
+        # Pull requests leave the compile to this run, so its failure must not pass unseen.
+        report = push[push.index('- name: Report a failed build in its tracking issue'):]
+        self.assertIn('        if: failure()\n', report)
+        self.assertIn('gh issue create', report)
+        self.assertIn('      issues: write', push)
         for name in ('ci.yml', 'nightly.yml'):
             self.assertNotIn('workflows/nix.yml', workflow(name))
         self.assertIn("github.base_ref == 'nightly' && needs.changes.outputs.nix_eval_only == 'true'",
@@ -151,19 +156,25 @@ exit "$STATUS"
     def test_ci_summary_accepts_only_the_selected_successes(self):
         summary = job(workflow('ci.yml'), 'ci')
         script = textwrap.dedent(summary.split("python3 - <<'PY'\n", 1)[1].rsplit('          PY', 1)[0])
-        for build, packages, pipewire in ((False, False, False), (True, False, False),
-                                          (False, False, True), (True, True, True)):
+        # A push to nightly builds its packages beside the summary: `packages` must be skipped there.
+        for build, sanitizers, packages, pipewire, beside in (
+                (False, False, False, False, False), (True, False, False, False, False),
+                (True, True, False, False, False), (False, False, False, True, False),
+                (True, True, True, True, False), (True, True, True, True, True)):
             expected = {'changes': 'success', 'contracts': 'success',
                         'linux': 'success' if build else 'skipped',
-                        'packages': 'success' if packages else 'skipped',
+                        'sanitizers': 'success' if sanitizers else 'skipped',
+                        'packages': 'success' if packages and not beside else 'skipped',
                         'pipewire': 'success' if pipewire and not packages else 'skipped'}
             needs = {name: {'result': result} for name, result in expected.items()}
             needs['changes']['outputs'] = {name: str(value).lower() for name, value in
-                                           (('build', build), ('packages', packages), ('pipewire', pipewire))}
+                                           (('build', build), ('sanitizers', sanitizers), ('packages', packages),
+                                            ('pipewire', pipewire))}
 
             def run():
                 return subprocess.run([sys.executable, '-c', script], capture_output=True, text=True,
-                                      env=dict(os.environ, NEEDS=json.dumps(needs)))
+                                      env=dict(os.environ, NEEDS=json.dumps(needs),
+                                               PACKAGES_BESIDE=str(beside).lower()))
 
             result = run()
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -171,7 +182,8 @@ exit "$STATUS"
                 for result in ('failure', 'cancelled', 'skipped', 'success'):
                     if result == want:
                         continue
-                    with self.subTest(build=build, packages=packages, pipewire=pipewire,
+                    with self.subTest(build=build, sanitizers=sanitizers, packages=packages,
+                                      pipewire=pipewire, beside=beside,
                                       job=name, result=result):
                         needs[name]['result'] = result
                         self.assertNotEqual(run().returncode, 0)
@@ -186,9 +198,30 @@ exit "$STATUS"
         # Push CI on nightly, and manual runs as a test, build under the planned nightly name; callers with a
         # release tag and pull requests never do.
         ci = workflow('ci.yml')
-        self.assertIn("planned_nightly: ${{ !inputs.release_tag && ((github.event_name == 'push' && "
-                      "github.ref == 'refs/heads/nightly') || (github.event_name == 'workflow_dispatch' && "
-                      "inputs.planned_nightly == true)) }}", job(ci, 'packages'))
+        push = "github.event_name == 'push' && github.ref == 'refs/heads/nightly'"
+        self.assertIn("planned_nightly: ${{ !inputs.release_tag && github.event_name == 'workflow_dispatch' && "
+                      "inputs.planned_nightly == true }}", job(ci, 'packages'))
+        self.assertIn(f"if: needs.changes.outputs.packages == 'true' && !({push})\n", job(ci, 'packages'))
+        # reuse_ci.py finds the push's package jobs by the name `packages / ...`.
+        beside = job(ci, 'nightly-packages')
+        self.assertIn(f"    name: packages\n    needs: [changes, images]\n    if: {push} && "
+                      "needs.changes.outputs.packages == 'true'\n", beside)
+        self.assertIn('uses: ./.github/workflows/package.yml', beside)
+        self.assertIn('planned_nightly: true', beside)
+        self.assertNotIn('defer', beside)
+        self.assertNotIn('nightly-packages', job(ci, 'ci').split('steps:', 1)[0].split('needs:', 1)[1])
+        self.assertIn('PACKAGES_BESIDE: ${{ %s }}\n' % push, job(ci, 'ci'))
+        self.assertIn("if: needs.changes.outputs.pipewire == 'true' && needs.changes.outputs.packages != 'true'\n",
+                      job(ci, 'pipewire'))
+        # The push prunes old caches before its jobs save new ones, and again after its packages.
+        first, last = job(ci, 'stale-caches'), job(ci, 'caches')
+        self.assertIn(f'    if: {push}\n', first)
+        self.assertNotIn('needs:', first)
+        self.assertIn('needs: [linux, sanitizers, nightly-packages]', last)
+        for block in (first, last):
+            self.assertIn('python3 tools/ci/cache_prune.py', block)
+        self.assertIn('checks: read', last)
+        self.assertIn('python3 tools/ci/cache_report.py', last)
         packages = workflow('package.yml')
         for name in ('native', 'appimage', 'sbom'):
             self.assertIn('if: inputs.planned_nightly\n        run: python3 tools/releases/nightly.py stamp\n',
@@ -213,7 +246,7 @@ exit "$STATUS"
         contracts = job(workflow('ci.yml'), 'contracts')
         self.assertIn('fetch-depth: 0', contracts.split('- name:', 1)[0])
         scan = contracts.split('- name: Scan every branch and tag for leaked secrets', 1)[1].split('- name:', 1)[0]
-        self.assertIn('if: always()', scan)
+        self.assertIn('if: ${{ !cancelled() }}', scan)
         self.assertRegex(scan, r'gitleaks/releases/download/v8\.\d+\.\d+/gitleaks_8\.\d+\.\d+_linux_x64\.tar\.gz')
         self.assertRegex(scan, r'echo "[0-9a-f]{64}  \$archive" \| sha256sum --check --strict')
         for text in ('--config .gitleaks.toml', '--log-opts=--all', '--redact', '--exit-code 1',
@@ -224,6 +257,32 @@ exit "$STATUS"
         config = (ROOT / '.gitleaks.toml').read_text()
         self.assertIn('useDefault = true', config)
         self.assertNotIn('regexTarget = "line"', config)
+
+    def test_a_stalled_checkout_gives_up_and_tries_again(self):
+        # One checkout hung for 50 minutes and held its whole run. Only actions/checkout tries again,
+        # so no other git command may get these limits.
+        limits = ('\n        timeout-minutes: 5\n'
+                  '        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}\n')
+        for name in ('ci.yml', 'package.yml', 'ci-images.yml', 'ui-catalog.yml', 'nightly.yml', 'nix.yml'):
+            text = workflow(name)
+            with self.subTest(workflow=name):
+                checkouts = re.findall(r'\n      - uses: actions/checkout@[^\n]*' + re.escape(limits), text)
+                self.assertTrue(checkouts)
+                self.assertEqual(len(checkouts), text.count('actions/checkout@'))
+                self.assertEqual(len(checkouts), text.count('GIT_HTTP_LOW_SPEED_TIME'))
+
+    def test_a_push_to_nightly_never_cancels_the_one_before_it(self):
+        # Seven merges in a row cancelled each other's runs, so none saved a compiler cache.
+        ci = workflow('ci.yml').split('\njobs:\n', 1)[0] + '\n'
+        self.assertIn("\n  cancel-in-progress: ${{ github.ref != 'refs/heads/nightly' && !inputs.release_tag }}\n", ci)
+        self.assertIn("format('ci-{0}-{1}', github.event_name, "
+                      "inputs.release_tag || github.event.pull_request.number || github.ref) }}\n", ci)
+        self.assertIn('\n  group: nix-nightly\n  cancel-in-progress: false\n', workflow('nix.yml'))
+
+    def test_a_cancelled_run_stops_at_once(self):
+        # GitHub waits five minutes for a step that runs after a cancellation, and so does the next push.
+        contracts = job(workflow('ci.yml'), 'contracts')
+        self.assertNotRegex(contracts, r'if: .*always\(\)')
 
     def test_packages_build_every_format_and_collect_only_tagged_runs(self):
         packages = workflow('package.yml')
@@ -242,19 +301,19 @@ exit "$STATUS"
         self.assertIn('needs: arch', install)
         self.assertIn('name: release-native-archlinux', install)
         self.assertIn('bash tools/releases/smoke-arch.sh', install)
-        sources = job(packages, 'appimage-sources').split('steps:', 1)[0]
-        self.assertIn("if: inputs.package_target == '' && (github.event_name != 'pull_request' || "
-                      "github.base_ref != 'nightly' || !inputs.defer_sources || "
-                      "inputs.release_tag != '' || inputs.planned_nightly)\n", sources)
+        # A pull request into nightly may leave these to its push; no other run can.
+        for name, check in (('appimage-sources', 'sources'), ('sbom', 'sbom'), ('appimage-pipewire', 'pipewire')):
+            self.assertIn("if: inputs.package_target == '' && (github.event_name != 'pull_request' || github.base_ref != 'nightly' || "
+                          f"!contains(inputs.defer, '{check}') || inputs.release_tag != '' || inputs.planned_nightly)\n",
+                          job(packages, name).split('steps:', 1)[0])
         collect = job(packages, 'collect')
         self.assertIn("if: inputs.release_tag != ''", collect)
         self.assertIn('needs: [native, arch, arch-install, appimage, appimage-sources, sbom]', collect)
         self.assertIn('python3 tools/releases/collect.py', collect)
         self.assertIn('name: release-assets', collect)
-        # Full package runs make the SBOMs and their vulnerability report (#420).
+        # Every push and release makes the SBOMs and their vulnerability report (#420).
         sbom = job(packages, 'sbom')
         self.assertIn('needs: [native, arch, arch-install, appimage]', sbom)
-        self.assertIn("if: inputs.package_target == ''\n", sbom.split('steps:', 1)[0])
         for text in ('sbom.py tools', 'sbom.py database', 'sbom.py generate', 'sbom.py scan', '--release-tag "$RELEASE_TAG"',
                      'name: release-sbom', 'name: vulnerability-report'):
             self.assertIn(text, sbom)
@@ -332,6 +391,26 @@ exit "$STATUS"
         for group in groups:
             self.assertRegex('scroll_tracker_contract_' + group, pattern)
 
+    def test_sanitizer_shards_partition_the_contract_preset(self):
+        ci = job(workflow('ci.yml'), 'sanitizers')
+        self.assertIn('fail-fast: false', ci)
+        self.assertIn('part: ${{ matrix.part }}', ci)
+        full, regular = re.search(r"""fromJSON\(inputs.full_sanitizers && '([^']+)' \|\| '([^']+)'\)""", ci).groups()
+        self.assertEqual(json.loads(full), ['all'])
+        parts = json.loads(regular)
+        self.assertCountEqual(parts, ['core', *(f'scroll-{i}' for i in range(1, 6))])
+        cmake = (ROOT / 'cmake/TestsScroll.cmake').read_text()
+        self.assertIn('LABELS "asan-scroll-${scroll_shard}"', cmake)
+        self.assertIn('math(EXPR scroll_shard "${scroll_shard} % 5 + 1")', cmake)
+        action = (ROOT / '.github/actions/sanitizers/action.yml').read_text()
+        self.assertIn('scroll-*) selection=(-L "^asan-$PART$")', action)
+        excluded = re.search(r"core\) selection=\(-LE '([^']+)'\)", action)[1]
+        for part in parts:
+            self.assertEqual(bool(re.fullmatch(excluded, 'asan-' + part)), part != 'core')
+        self.assertIn('--preset "$PUTGD_SANITIZER_PRESET" --parallel 4 --no-tests=error "${selection[@]}"', action)
+        self.assertIn("if: inputs.part == 'core' && github.event_name == 'push'", action)
+        self.assertIn('targets=(--target test_scroll_tracker)', action)
+
     def test_nightly_runs_every_test_under_the_sanitizers_without_gating_publication(self):
         # #2065: once a day, the whole set under ASan/UBSan; the pull-request job keeps the core contracts.
         nightly = workflow('nightly.yml')
@@ -347,7 +426,7 @@ exit "$STATUS"
             self.assertNotIn('sanitizers', job(nightly, name).split('runs-on:', 1)[0])
         self.assertIn('uses: ./.github/workflows/ci-images.yml', job(nightly, 'images'))
         ci = job(workflow('ci.yml'), 'sanitizers')
-        self.assertIn('name: sanitizers (clang ASan/UBSan)', ci)
+        self.assertIn('name: sanitizers (clang ASan/UBSan, ${{ matrix.part }})', ci)
         self.assertIn("scope: ${{ inputs.full_sanitizers && 'all' || 'contracts' }}", ci)
         action = (ROOT / '.github/actions/sanitizers/action.yml').read_text()
         self.assertIn('all) echo "PUTGD_SANITIZER_PRESET=clang-asan-all"', action)
@@ -402,12 +481,13 @@ exit "$STATUS"
 
         # Callers forward all OAuth secrets explicitly into ci.yml -> package.yml, and nowhere else.
         for caller, block in (('ci.yml:packages', job(ci, 'packages')),
+                              ('ci.yml:nightly-packages', job(ci, 'nightly-packages')),
                               ('nightly.yml:ci', job(nightly, 'ci')),
                               ('release.yml:ci', job(release, 'ci'))):
             with self.subTest(caller=caller):
                 for name in secret_names:
                     self.assertIn(f'{name}: ${{{{ secrets.{name} }}}}', block)
-        for non_package_job in ('changes', 'images', 'contracts', 'linux', 'sanitizers', 'caches', 'pipewire', 'ci',
+        for non_package_job in ('changes', 'images', 'contracts', 'linux', 'sanitizers', 'stale-caches', 'caches', 'pipewire', 'ci',
                                 'branch-images', 'branch-packages', 'branch-catalog'):
             block = job(ci, non_package_job)
             for name in secret_names:

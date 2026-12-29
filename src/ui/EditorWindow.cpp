@@ -418,7 +418,13 @@ EditorWindow::EditorWindow(editor::EditDocument& doc,QWidget* parent):QWidget(pa
  // Copy image: the same sanitized PNG as Upload and Save a copy, on the
  // clipboard; nothing uploads and History gains nothing.
  copyImage_=new QPushButton(putgd::strings::editor::editor_window::copy_image(),footer);copyImage_->setObjectName("editorCopyImage");copyImage_->setIcon(Ui::icon("copy"));copyImage_->setProperty("uiIconBase",QSize(20,20));copyImage_->setIconSize(QSize(Ui::scaled(20),Ui::scaled(20)));Ui::role(copyImage_,"quiet");copyImage_->setToolTip(putgd::strings::editor::editor_window::copy_edited_image_to_clipboard());copyImage_->setAccessibleDescription(copyImage_->toolTip());
- save_=new QPushButton(putgd::strings::editor::editor_window::save_a_copy(),footer);save_->setObjectName("editorSaveCopy");save_->setIcon(Ui::icon("save"));save_->setProperty("uiIconBase",QSize(20,20));save_->setIconSize(QSize(Ui::scaled(20),Ui::scaled(20)));save_->setToolTip(putgd::strings::editor::editor_window::save_edited_image_to_a());footerGrid_->addWidget(copyImage_,2,1);footerGrid_->addWidget(save_,2,2);
+ save_=new QPushButton(putgd::strings::editor::editor_window::save_a_copy(),footer);save_->setObjectName("editorSaveCopy");save_->setIcon(Ui::icon("save"));save_->setProperty("uiIconBase",QSize(20,20));save_->setIconSize(QSize(Ui::scaled(20),Ui::scaled(20)));save_->setToolTip(putgd::strings::editor::editor_window::save_edited_image_to_a());
+ pinImage_=new QPushButton(Ui::icon("pin"),{},footer);pinImage_->setObjectName("editorPin");
+ pinImage_->setAccessibleName(strings::core::pins::action());pinImage_->setToolTip(strings::core::pins::action());
+ Ui::role(pinImage_,"quiet");connect(pinImage_,&QPushButton::clicked,this,&EditorWindow::pinRequested);
+ auto* imageActions=new QHBoxLayout;imageActions->setContentsMargins(0,0,0,0);
+ imageActions->addWidget(copyImage_);imageActions->addWidget(pinImage_);
+ footerGrid_->addLayout(imageActions,2,1);footerGrid_->addWidget(save_,2,2);
  cancel_=new QPushButton(putgd::strings::editor::editor_window::cancel(),footer);cancel_->setObjectName("editorCancel");cancel_->setProperty("editedLabel",false);Ui::role(cancel_,"quiet");footerGrid_->addWidget(cancel_,2,3);
  // #2079: Encrypt, beside Upload: this upload only, starting from the destination's Encrypted links setting.
  encrypt_=new QPushButton(putgd::strings::editor::editor_window::encrypt(),uploadGroup);encrypt_->setObjectName("editorEncrypt");encrypt_->setCheckable(true);encrypt_->setIcon(Ui::icon("lock"));encrypt_->setProperty("uiIconBase",QSize(20,20));encrypt_->setIconSize(QSize(Ui::scaled(20),Ui::scaled(20)));Ui::role(encrypt_,"quiet");encrypt_->setAutoDefault(false);encrypt_->hide();uploadRow->addWidget(encrypt_);
@@ -663,7 +669,7 @@ void EditorWindow::placeDestination(){
  uploadGroup->setVisible(showUploadGroup);
  sharingMode_->setMinimumWidth(sharingMode_->sizeHint().width());
  int room=width()-margins.left()-margins.right()-(showUploadGroup?uploadGroup->sizeHint().width()+spacing:0);
- for(auto* button:{copyImage_,save_,cancel_})if(!button->isHidden())room-=button->sizeHint().width()+spacing;
+ for(auto* button:{pinImage_,copyImage_,save_,cancel_})if(!button->isHidden())room-=button->sizeHint().width()+spacing;
  auto* documentLayout=static_cast<QHBoxLayout*>(document_->layout());
  documentLayout->setContentsMargins(0,0,Ui::space(Space::xl)-spacing,0);documentLayout->invalidate();
  const bool above=document_->sizeHint().width()>room;
@@ -990,14 +996,14 @@ bool EditorWindow::requestCopy(){
  if(busy_||savingCopy_||copying_)return false;
  emit copyRequested();return true;
 }
-bool EditorWindow::exportForCopy(ExportDone done,std::function<QString(const QByteArray&)> stage){
+bool EditorWindow::exportForCopy(ExportDone done,std::function<QString(const QByteArray&)> stage,bool pin){
  if(busy_||savingCopy_||copying_)return false;
  finishPendingEdits();
  // The same snapshot and render as Save a copy, off the GUI thread.
  auto snapshot=doc_.snapshotForExport();
- copying_=true;lastCopy_={{"status","copying"}};
- for(auto* button:{save_,saveInstead_,chooseAnother_,upload_,cancel_,copyImage_,encrypt_})button->setEnabled(false);
- copyImage_->setMinimumWidth(copyImage_->sizeHint().width());copyImage_->setText(putgd::strings::editor::editor_window::copying());
+ copying_=true;lastCopy_={{"status",pin?"pinning":"copying"}};
+ for(auto* button:{save_,saveInstead_,chooseAnother_,upload_,cancel_,pinImage_,copyImage_,encrypt_})button->setEnabled(false);
+ if(!pin){copyImage_->setMinimumWidth(copyImage_->sizeHint().width());copyImage_->setText(putgd::strings::editor::editor_window::copying());}
  struct Result {QByteArray png;QSize size;QString staged;};
  auto result=std::make_shared<Result>();
  auto* thread=QThread::create([snapshot=std::move(snapshot),result,stage=std::move(stage)]{result->png=snapshot.exportPng();result->size=snapshot.exportSize();if(stage&&!result->png.isEmpty())result->staged=stage(result->png);});
@@ -1008,20 +1014,25 @@ bool EditorWindow::exportForCopy(ExportDone done,std::function<QString(const QBy
  connect(thread,&QThread::finished,thread,&QObject::deleteLater);
  thread->start();return true;
 }
-void EditorWindow::showCopied(){
+void EditorWindow::showCopied(bool pin){
  copying_=false;lastCopy_={{"status","copied"}};
- for(auto* button:{save_,saveInstead_,chooseAnother_,upload_,cancel_,copyImage_})button->setEnabled(!busy_);encrypt_->setEnabled(!busy_);
+ for(auto* button:{save_,saveInstead_,chooseAnother_,upload_,cancel_,pinImage_,copyImage_})button->setEnabled(!busy_);encrypt_->setEnabled(!busy_);
+ if(pin){
+  lastCopy_={{"status","pinned"}};copyImage_->setText(putgd::strings::editor::editor_window::copy_image());
+  copyImage_->setAccessibleName(putgd::strings::editor::editor_window::copy_image());
+  return;
+ }
  // Brief confirmation on the button itself; its width holds still.
  copyImage_->setText(putgd::strings::editor::editor_window::image_copied());copyImage_->setAccessibleName(putgd::strings::editor::editor_window::image_copied());
  QAccessibleEvent event(copyImage_,QAccessible::NameChanged);QAccessible::updateAccessibility(&event);
  const auto generation=++copyFeedback_;
  QTimer::singleShot(1600,copyImage_,[this,generation]{if(generation!=copyFeedback_||copying_)return;copyImage_->setText(putgd::strings::editor::editor_window::copy_image());copyImage_->setAccessibleName(putgd::strings::editor::editor_window::copy_image());});
 }
-void EditorWindow::showCopyFailed(const QString& reason){
+void EditorWindow::showCopyFailed(const QString& reason,bool pin){
  copying_=false;lastCopy_={{"status","failed"},{"reason",reason}};++copyFeedback_;
- for(auto* button:{save_,saveInstead_,chooseAnother_,upload_,cancel_,copyImage_})button->setEnabled(!busy_);encrypt_->setEnabled(!busy_);
+ for(auto* button:{save_,saveInstead_,chooseAnother_,upload_,cancel_,pinImage_,copyImage_})button->setEnabled(!busy_);encrypt_->setEnabled(!busy_);
  copyImage_->setText(putgd::strings::editor::editor_window::copy_image());copyImage_->setAccessibleName(putgd::strings::editor::editor_window::copy_image());
- setFailure(putgd::strings::editor::failure::copy_failed(reason));
+ setFailure(pin?reason:putgd::strings::editor::failure::copy_failed(reason));
 }
 
 void EditorWindow::showSaved(const QString& path){

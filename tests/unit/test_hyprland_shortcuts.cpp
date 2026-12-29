@@ -304,6 +304,16 @@ class HyprlandShortcutsTest final : public QObject {
     Q_OBJECT
 
 private slots:
+    void pinBindHasAStableDescription() {
+        QCOMPARE(HyprlandShortcuts::description("pin"), QString("put.gd: Pin to screen"));
+        Harness h;
+        QVERIFY(h.start());
+        PUTGD_TRY_VERIFY(h.ipc->listening() && h.shortcuts->available());
+        h.shortcuts->bind({{"pin", "Ctrl+Shift+1"}});
+        PUTGD_TRY_COMPARE(h.hyprland->ownCount(), 1);
+        PUTGD_TRY_VERIFY(h.shortcuts->status()["pin"].toObject()["bound"].toBool());
+    }
+
     void recoversAfterRefusedEvalOnConfigReload() {
         Harness h;
         QVERIFY(h.start());

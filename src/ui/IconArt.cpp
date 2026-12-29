@@ -241,6 +241,9 @@ QImage symbol(const QString& name,const QColor& color,int scale,const QColor& se
   QPainterPath corners;corners.moveTo(8,3);corners.lineTo(3,3);corners.lineTo(3,8);corners.moveTo(3,16);corners.lineTo(3,21);corners.lineTo(8,21);
   corners.moveTo(16,3);corners.lineTo(21,3);corners.lineTo(21,8);corners.moveTo(16,21);corners.lineTo(21,21);corners.lineTo(21,16);p.drawPath(corners);
   p.drawLine(QPointF(8,8),QPointF(16,8));p.drawLine(QPointF(12,8),QPointF(12,17));
+ } else if(name=="pin") {
+  QPainterPath pin;pin.moveTo(8,3);pin.lineTo(16,3);pin.lineTo(15,10);pin.lineTo(19,14);
+  pin.lineTo(5,14);pin.lineTo(9,10);pin.closeSubpath();p.drawPath(pin);p.drawLine(12,14,12,21);
  } else if(name=="copy-image") {
   // Copy image from region (#2178): a picture, one peak and a sun, inside the region's selection
   // corners. Few parts, with clear space between them, so it reads at 16 px (council on #2185).

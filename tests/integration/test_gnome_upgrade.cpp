@@ -31,6 +31,7 @@ public slots:
         bindings = QJsonDocument::fromJson(request.toUtf8()).object();
         QJsonObject result;
         for (const auto& key : bindings.keys()) {
+            if (key == "pin" && hello["extensionVersion"].toInt() < 34) continue;
             if (key == "copyimage" && hello["extensionVersion"].toInt() < 26) continue;
             result[key] = QJsonObject{{"bound", !bindings[key].toObject()["accelerator"].toString().isEmpty()}};
         }
@@ -180,6 +181,25 @@ private slots:
             }
         }
         QVERIFY(notices.isEmpty());
+    }
+    void pinNeedsPlacementSupport_data() {
+        QTest::addColumn<bool>("supportsPin");
+        QTest::newRow("screen tools only") << false;
+        QTest::newRow("pin placement") << true;
+    }
+    void pinNeedsPlacementSupport() {
+        QFETCH(bool, supportsPin);
+        shell.hello = {{"version", 1}, {"shellMajor", 50}, {"extensionVersion", gnome::extensionVersion},
+                       {"captureVersion", 2}, {"previewVersion", 1}, {"recordingVersion", 3}, {"uiProcessVersion", 1}};
+        if (supportsPin) shell.hello["pinVersion"] = 1;
+        GnomeAdapter adapter;
+        PUTGD_TRY_VERIFY(adapter.capabilities()["helper"].toObject()["available"].toBool());
+        QCOMPARE(adapter.capabilities()["capture"].toObject()["pin"].toObject()["available"].toBool(), supportsPin);
+        adapter.bindShortcuts({{"region", "Ctrl+Shift+R"}, {"pin", "Ctrl+Shift+I"}});
+        auto bindings = [&] { return adapter.capabilities()["shortcuts"].toObject()["bindings"].toObject(); };
+        PUTGD_TRY_VERIFY(bindings()["region"].toObject()["bound"].toBool());
+        QCOMPARE(bindings()["pin"].toObject()["bound"].toBool(), supportsPin);
+        QCOMPARE(!shell.bindings["pin"].toObject()["accelerator"].toString().isEmpty(), supportsPin);
     }
     void incompatibleRecordingProtocol() {
         shell.hello = {{"version", 1}, {"shellMajor", 50}, {"extensionVersion", 25},

@@ -45,8 +45,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ inputs.package_only && inputs.package_only != 'off' && format('ci-packages-{0}', github.run_id) || format('ci-{0}', inputs.release_tag || github.event.pull_request.number || github.ref) }}
-  cancel-in-progress: ${{ !inputs.release_tag }}
+  # A new commit cancels a pull request's run. A push to nightly never cancels the one before it:
+  # that one finishes and saves its caches, and only the newest push waits. A manual run never takes
+  # the waiting push's place.
+  group: ${{ inputs.package_only && inputs.package_only != 'off' && format('ci-packages-{0}', github.run_id) || format('ci-{0}-{1}', github.event_name, inputs.release_tag || github.event.pull_request.number || github.ref) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/nightly' && !inputs.release_tag }}
 jobs:
   changes:
     if: ${{ !inputs.package_only || inputs.package_only == 'off' }}
@@ -60,9 +63,13 @@ jobs:
       packages: ${{ steps.select.outputs.packages }}
       sanitizers: ${{ steps.select.outputs.sanitizers }}
       pipewire: ${{ steps.select.outputs.pipewire }}
-      defer_sources: ${{ steps.select.outputs.defer_sources }}
+      defer: ${{ steps.select.outputs.defer }}
     steps:
+      # git waits forever on a silent connection. Give up after 30 seconds, and the action tries again.
+      # Only here: other git downloads in this file may have no second try.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           fetch-depth: 2
           ref: ${{ inputs.release_tag || github.sha }}
@@ -96,8 +103,12 @@ jobs:
     if: ${{ !inputs.package_only || inputs.package_only == 'off' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
+    # Every step runs after an earlier failure, but never after a cancellation: with always(),
+    # GitHub waited five minutes for this job, and the push that cancelled it waited too.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: false
           # Full history and every branch and tag: the secret scan below reads
@@ -109,24 +120,24 @@ jobs:
           PUTGD_PKG_LABEL: contracts
         run: sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_LABEL bash tools/ci/install-packages.sh --no-install-recommends qemu-utils dwz nodejs psmisc ffmpeg fontconfig fonts-noto-core python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr
       - name: Release, packaging and CI tool contracts
-        if: always()
+        if: ${{ !cancelled() }}
         run: python3 tools/ci/contracts.py release
       - name: Proton helper source contracts
-        if: always()
+        if: ${{ !cancelled() }}
         run: python3 tools/ci/contracts.py proton
       - name: Check out the map's pinned test harness
         id: harness
-        if: always()
+        if: ${{ !cancelled() }}
         run: python3 tools/maintenance/harness.py "$RUNNER_TEMP/test-harness"
       - name: Lab identity, storage safety and maintenance contracts
-        if: always() && steps.harness.outcome == 'success'
+        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
         run: python3 tools/ci/contracts.py lab --harness "$RUNNER_TEMP/test-harness"
       - name: Surface driver, map, fixture, redact and recipe contracts
-        if: always() && steps.harness.outcome == 'success'
+        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
         timeout-minutes: 6
         run: python3 tools/ci/contracts.py surface --harness "$RUNNER_TEMP/test-harness"
       - name: Compare the pin with the desktop driver and check desktop Git provenance
-        if: always() && steps.harness.outcome == 'success'
+        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
         timeout-minutes: 6
         env:
           PUTGD_MAP_HARNESS: ${{ runner.temp }}/test-harness
@@ -136,7 +147,7 @@ jobs:
             tests/desktop/test_map_suite_round.py::Machines::test_the_nightlys_whole_code_reads_results_from_its_archive \
             --junitxml=build/contracts/desktop-provenance.xml
       - name: Run the recipe contracts from the pinned checkout
-        if: always() && steps.harness.outcome == 'success'
+        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
         shell: bash
         timeout-minutes: 6
         run: |
@@ -157,7 +168,7 @@ jobs:
         # browsers; their request log allows only the harness, the page and, for the two-file
         # form, its same-origin ./NAME.bin. Two browsers at 240 s each leave the harness time to
         # report a hang inside the step limit.
-        if: always()
+        if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: |
           python3 tools/encrypt/pin_viewer.py --check
@@ -165,10 +176,10 @@ jobs:
           google-chrome --version
           python3 tests/encrypt/browser_vectors.py --timeout 240
       - name: Replay saved live-S3 numeric evidence
-        if: always()
+        if: ${{ !cancelled() }}
         run: python3 tools/ci/contracts.py evidence
       - name: Lint workflows
-        if: always()
+        if: ${{ !cancelled() }}
         run: |
           archive="$RUNNER_TEMP/actionlint.tar.gz"
           python3 tools/releases/http_retry.py https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz "$archive"
@@ -178,7 +189,7 @@ jobs:
       - name: Scan every branch and tag for leaked secrets
         # Scoped exceptions live in .gitleaks.toml. Only sanitized SARIF enters
         # the artifact directory, even when a finding fails the scan.
-        if: always()
+        if: ${{ !cancelled() }}
         run: |
           archive="$RUNNER_TEMP/gitleaks.tar.gz"
           python3 tools/releases/http_retry.py https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz "$archive"
@@ -197,7 +208,7 @@ jobs:
           if [ "$status" -ne 0 ]; then exit "$status"; fi
           exit "$sanitized"
       - name: Preserve contract reports
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: contracts
@@ -206,11 +217,14 @@ jobs:
           retention-days: 30
 
   linux:
-    name: linux (${{ matrix.distribution }})
+    # `build` compiles every target and, on nightly, saves the compiler cache. Each numbered
+    # shard builds only the programs its own tests run and runs them, all side by side
+    # (tools/ci/ctest_shard.py). tools/ci/reuse_ci.py lists these names.
+    name: linux (${{ matrix.distribution }}, ${{ matrix.part }})
     needs: [changes, images]
     if: needs.changes.outputs.build == 'true'
     runs-on: ubuntu-24.04
-    # Normally 5-10 minutes (#467).
+    # Normally under 4 minutes; more when the AWS SDK or everything is compiled again (#467).
     timeout-minutes: 60
     permissions:
       contents: read
@@ -229,11 +243,17 @@ jobs:
       fail-fast: false
       matrix:
         distribution: ['24.04', '26.04']
+        part: [build, 1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: false
+          # Every commit but only this one's files: the version counts the commits, nothing reads
+          # older files, and downloading them took 15-25 s.
           fetch-depth: 0
+          filter: tree:0
           ref: ${{ inputs.release_tag || github.sha }}
       - name: Trust container checkout for build identity
         run: |
@@ -262,21 +282,54 @@ jobs:
           PUTGD_SDK_JOBS="$(nproc)" bash tools/ci/provision-linux-sdk.sh
           python3 tools/ci/sdk_cache.py seal --key '${{ steps.sdk-key.outputs.key }}'
       - name: Save verified dependency prefix
-        if: steps.sdk-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: matrix.part == 'build' && steps.sdk-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             build/sdk
             build/sdk-cache.json
           key: ${{ steps.sdk-key.outputs.key }}
+      - name: Restore the pinned Proton helper
+        # Its key hashes everything it is built from. Any change there builds, tests and audits it again
+        # below. CMake checks the restored files against their manifest and today's sources
+        # (cmake/Proton.cmake). The package jobs still build their own.
+        id: proton-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/dependencies/proton-runtime/putgd-proton-runtime
+            build/dependencies/proton-runtime/manifest.json
+            build/dependencies/proton-runtime/THIRD-PARTY-NOTICES.txt
+            build/dependencies/proton-runtime/redistribution
+            build/proton-rebuild-audit/inventory.json
+            build/proton-rebuild-audit/compile.txt
+          key: proton-helper-v1-${{ hashFiles('tools/proton/**') }}
       - name: Provision pinned Proton helper
+        if: steps.proton-cache.outputs.cache-hit != 'true'
         timeout-minutes: 15
-        run: python3 tools/proton/provision_runtime.py
+        run: |
+          # Only this build needs npm, so the image may come without it.
+          command -v npm >/dev/null || bash tools/ci/install-packages.sh --no-install-recommends npm
+          python3 tools/proton/provision_runtime.py
       - name: Reproduce the exact compiled Proton helper
+        if: steps.proton-cache.outputs.cache-hit != 'true'
         run: python3 tools/proton/audit_redistribution.py --runtime build/dependencies/proton-runtime --output build/proton-rebuild-audit
+      - name: Save the audited Proton helper
+        # One job saves it; all of them would write the same bytes.
+        if: matrix.distribution == '26.04' && matrix.part == 'build' && steps.proton-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/dependencies/proton-runtime/putgd-proton-runtime
+            build/dependencies/proton-runtime/manifest.json
+            build/dependencies/proton-runtime/THIRD-PARTY-NOTICES.txt
+            build/dependencies/proton-runtime/redistribution
+            build/proton-rebuild-audit/inventory.json
+            build/proton-rebuild-audit/compile.txt
+          key: ${{ steps.proton-cache.outputs.cache-primary-key }}
       - name: Check the Proton install rules
-        # Needs the provisioned runtime above; a few seconds, once per run.
-        if: matrix.distribution == '26.04'
+        # Needs the Proton helper above; a few seconds, once per run.
+        if: matrix.distribution == '26.04' && matrix.part == 'build'
         run: python3 -m unittest tools/proton/test_install.py
       - name: Restore compiler cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -284,17 +337,26 @@ jobs:
           path: build/ccache
           key: ccache-linux-${{ matrix.distribution }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ccache-linux-${{ matrix.distribution }}-
-      - name: Build
-        id: build
+      - name: Configure
         run: |
           echo "CCACHE_BUILD_START=$(date +%s)" >> "$GITHUB_ENV"
           ccache --zero-stats
           cmake --preset dev -DPUTGD_BUNDLE_PROTON=ON -DPUTGD_TEST_TIMEOUT_SCALE=3 \
             -DPUTGD_AWS_SOURCE_DIR="$PWD/build/sdk/share/putgd-ci/aws-sdk-source-licenses" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --build --preset dev --parallel "$(nproc)"
+      - name: Choose this shard's tests
+        if: matrix.part != 'build'
+        run: python3 tools/ci/ctest_shard.py --build build/dev --shard '${{ matrix.part }}/4' --seconds tools/ci/test-seconds.json --output build/dev/shard
+      - name: Build
+        run: |
+          if [ -f build/dev/shard/targets.txt ]; then
+            xargs --arg-file=build/dev/shard/targets.txt cmake --build --preset dev --parallel "$(nproc)" --target
+          else
+            cmake --build --preset dev --parallel "$(nproc)"
+          fi
           ccache --show-stats
       - name: Keep only this build's compiler cache entries
+        if: matrix.part == 'build'
         # Entries this build neither hit nor stored would only grow the saved cache.
         run: |
           ccache --evict-older-than "$(( $(date +%s) - CCACHE_BUILD_START + 60 ))s"
@@ -302,33 +364,25 @@ jobs:
       - name: Save compiler cache
         # Only nightly pushes save; pull requests and other runs restore the newest
         # nightly cache. The prune-caches job deletes the entry this one supersedes.
-        if: github.event_name == 'push' && github.ref == 'refs/heads/nightly'
+        if: matrix.part == 'build' && github.event_name == 'push' && github.ref == 'refs/heads/nightly'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ccache
           key: ccache-linux-${{ matrix.distribution }}-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Restore test durations
-        # With earlier durations, CTest starts the longest tests first.
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/dev/Testing/Temporary/CTestCostData.txt
-          key: ctest-cost-linux-${{ matrix.distribution }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ctest-cost-linux-${{ matrix.distribution }}-
       - name: Test
+        if: matrix.part != 'build'
         # Wait budgets scale with PUTGD_TEST_TIME_SCALE (tests/fixtures/Waits.h).
         # A failed integration test is retried once and reported; unit tests never are.
-        # Tests labelled `nightly` run on pushes, not pull requests.
         env:
           PUTGD_TEST_TIME_SCALE: '3'
-          PUTGD_CI_JOB: linux (${{ matrix.distribution }})
+          PUTGD_CI_JOB: linux (${{ matrix.distribution }}, ${{ matrix.part }})
           PUTGD_CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          PUTGD_CTEST_EXCLUDE: ${{ github.event_name == 'pull_request' && '^nightly$' || '' }}
           PUTGD_REQUIRE_ORT: ${{ matrix.distribution == '26.04' && '1' || '' }}
         run: |
           test_tmp="$(mktemp -d /tmp/pgci.XXXXXX)"
           python3 tools/ci/ctest_preflight.py --build build/dev --tmp "$test_tmp" --user putgd-ci
           chown -R putgd-ci:putgd-ci build/dev "$test_tmp"
-          runuser -u putgd-ci -- sh -ec 'id -u > build/dev/ctest-observed-uid; exec env TMPDIR="$1" python3 tools/ci/ctest_retry.py --ledger build/dev/flake-ledger.json --junit "$2" -- --preset dev --parallel 12 --resource-spec-file "$3" ${4:+--label-exclude "$4"}' _ "$test_tmp" "$PWD/build/dev/ctest-results.xml" "$PWD/tools/ci/ctest-resources.json" "$PUTGD_CTEST_EXCLUDE"
+          runuser -u putgd-ci -- sh -ec 'id -u > build/dev/ctest-observed-uid; exec env TMPDIR="$1" python3 tools/ci/ctest_retry.py --ledger build/dev/flake-ledger.json --junit "$2" --tests build/dev/shard/tests.txt -- --preset dev --parallel 12 --resource-spec-file "$3"' _ "$test_tmp" "$PWD/build/dev/ctest-results.xml" "$PWD/tools/ci/ctest-resources.json"
       - name: Report flaky tests
         # Every test that passed only on its retry is listed in the job summary
         # and recorded in its `flaky-test` tracker issue.
@@ -336,22 +390,16 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          python3 tools/ci/flake_ledger.py summary build/dev/flake-ledger.json --title 'linux (${{ matrix.distribution }}): flaky and failed tests' --output "$GITHUB_STEP_SUMMARY"
+          python3 tools/ci/flake_ledger.py summary build/dev/flake-ledger.json --title 'linux (${{ matrix.distribution }}, ${{ matrix.part }}): flaky and failed tests' --output "$GITHUB_STEP_SUMMARY"
           python3 tools/ci/flake_ledger.py issues build/dev/flake-ledger.json
-      - name: Save test durations
-        # Failed runs save too: CTest records failures and starts them first next time.
-        if: always() && hashFiles('build/dev/Testing/Temporary/CTestCostData.txt') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/dev/Testing/Temporary/CTestCostData.txt
-          key: ctest-cost-linux-${{ matrix.distribution }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Render and check the UI catalog
         # Staged stable releases (release.yml) render and retain an exact-build
         # catalog for desktop acceptance (tools/lab/surface_driver/gate.py).
         # Nightlies render theirs in nightly.yml's ui-catalog job; pull requests
         # and pushes to nightly skip catalog rendering.
-        if: matrix.distribution == '26.04' && inputs.release_tag != '' && !inputs.reuse_source_ci
+        if: matrix.distribution == '26.04' && matrix.part == 'build' && inputs.release_tag != '' && !inputs.reuse_source_ci
         run: |
+          chown -R putgd-ci:putgd-ci build/dev
           runuser -u putgd-ci -- python3 tools/ci/check_catalog_render.py \
             --catalog "$PWD/build/dev/putgd-ui-catalog" --scheme dark \
             --output "$PWD/build/dev/ui-catalog/dark" --sharded
@@ -359,7 +407,7 @@ jobs:
           python3 tools/ci/harness_tree.py "$RUNNER_TEMP/test-harness" "$RUNNER_TEMP/map-tree" \
             --catalog build/dev/ui-catalog/dark
       - name: Preserve the UI catalog
-        if: matrix.distribution == '26.04' && inputs.release_tag != '' && !inputs.reuse_source_ci
+        if: matrix.distribution == '26.04' && matrix.part == 'build' && inputs.release_tag != '' && !inputs.reuse_source_ci
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-catalog
@@ -370,8 +418,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ctest-linux-${{ matrix.distribution }}
+          name: ctest-linux-${{ matrix.distribution }}-${{ matrix.part }}
           path: |
+            build/dev/shard/shard.json
             build/dev/ctest-results.xml
             build/dev/ctest-results-retry.xml
             build/dev/flake-ledger.json
@@ -390,17 +439,20 @@ jobs:
           retention-days: 30
 
   sanitizers:
-    # Not in the required `CI` summary until it has proven stable (#90). Its steps
-    # are .github/actions/sanitizers, which nightly.yml also runs on every test.
-    name: sanitizers (clang ASan/UBSan)
+    # Its steps are .github/actions/sanitizers, which nightly.yml also runs on every test.
+    name: sanitizers (clang ASan/UBSan, ${{ matrix.part }})
     needs: [changes, images]
     if: needs.changes.outputs.sanitizers == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(inputs.full_sanitizers && '["all"]' || '["core","scroll-1","scroll-2","scroll-3","scroll-4","scroll-5"]') }}
     permissions:
       contents: read
       packages: read  # the CI image
       issues: write  # the flaky-test tracker (tools/ci/flake_ledger.py)
     runs-on: ubuntu-24.04
-    # Normally 5-10 minutes, more when the instrumented QtCore is rebuilt (#467).
+    # Leave time for a cold build, including instrumented QtCore (#467).
     timeout-minutes: 90
     container:
       image: ${{ fromJSON(needs.images.outputs.images).sanitizers }}
@@ -412,6 +464,8 @@ jobs:
       LC_ALL: C.UTF-8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           fetch-depth: 0
           ref: ${{ inputs.release_tag || github.sha }}
@@ -421,18 +475,17 @@ jobs:
           # The core contracts; a manual run with full_sanitizers runs every test
           # and files its failures, as nightly.yml's daily run does (#2065).
           scope: ${{ inputs.full_sanitizers && 'all' || 'contracts' }}
+          part: ${{ matrix.part }}
           track-failures: ${{ inputs.full_sanitizers && 'true' || 'false' }}
-          job: sanitizers (clang ASan/UBSan)
+          job: sanitizers (clang ASan/UBSan, ${{ matrix.part }})
           head-sha: ${{ github.event.pull_request.head.sha || github.sha }}
           token: ${{ github.token }}
 
-  caches:
-    # Deletes the caches this push superseded and those of closed pull requests and
-    # deleted branches (docs/release/ci.md, "Cache budget"). Not part of the `CI` summary.
-    # After the package jobs too, so their superseded compiler caches go in the same run.
-    name: prune caches
-    needs: [linux, sanitizers, packages]
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/nightly' }}
+  stale-caches:
+    # A push that a newer one cancelled leaves its superseded caches behind. The newer push
+    # deletes them first, so they never push a cache in use over GitHub's size limit.
+    name: prune caches left by earlier pushes
+    if: github.event_name == 'push' && github.ref == 'refs/heads/nightly'
     runs-on: ubuntu-24.04
     permissions:
       actions: write  # delete caches
@@ -441,12 +494,47 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           ref: ${{ github.sha }}
       - name: Delete superseded caches
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/ci/cache_prune.py --repo "$GITHUB_REPOSITORY"
+
+  caches:
+    # Deletes the caches this push superseded and those of closed pull requests and
+    # deleted branches (docs/release/ci.md, "Cache budget"). Not part of the `CI` summary.
+    # After the package jobs too, so their superseded compiler caches go in the same run.
+    name: prune caches
+    needs: [linux, sanitizers, nightly-packages]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/nightly' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write  # delete caches
+      checks: read  # the jobs' annotations, for the cache report
+      contents: read
+      pull-requests: read  # list open pull requests
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
+        with:
+          ref: ${{ github.sha }}
+      - name: Delete superseded caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ci/cache_prune.py --repo "$GITHUB_REPOSITORY"
+      - name: Report caches that did not save or restore
+        # The `CI` job finished before the packages did, so it can't report theirs.
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ci/cache_report.py --repo "$GITHUB_REPOSITORY" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
 
   branch-images:
     if: inputs.package_only && inputs.package_only != 'off'
@@ -459,6 +547,8 @@ jobs:
       images: ${{ steps.plan.outputs.images }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: false
       - name: Find the existing build images for the requested packages
@@ -497,8 +587,9 @@ jobs:
       ref: ${{ github.sha }}
 
   packages:
+    # Everything but a push to nightly: a pull request, a release or a manual run needs its packages.
     needs: [changes, images]
-    if: needs.changes.outputs.packages == 'true'
+    if: needs.changes.outputs.packages == 'true' && !(github.event_name == 'push' && github.ref == 'refs/heads/nightly')
     permissions:
       contents: read
       packages: read  # the CI images
@@ -506,10 +597,27 @@ jobs:
     with:
       release_tag: ${{ inputs.release_tag || '' }}
       images: ${{ needs.images.outputs.images }}
-      defer_sources: ${{ needs.changes.outputs.defer_sources == 'true' }}
-      # Nightly pushes build under the nightly name, so the nightly cut can publish
-      # these packages instead of rebuilding the same commit (nightly.yml).
-      planned_nightly: ${{ !inputs.release_tag && ((github.event_name == 'push' && github.ref == 'refs/heads/nightly') || (github.event_name == 'workflow_dispatch' && inputs.planned_nightly == true)) }}
+      defer: ${{ needs.changes.outputs.defer }}
+      planned_nightly: ${{ !inputs.release_tag && github.event_name == 'workflow_dispatch' && inputs.planned_nightly == true }}
+    secrets:
+      PUTGD_GDRIVE_OAUTH_CLIENT_ID: ${{ secrets.PUTGD_GDRIVE_OAUTH_CLIENT_ID }}
+      PUTGD_GDRIVE_OAUTH_CLIENT_SECRET: ${{ secrets.PUTGD_GDRIVE_OAUTH_CLIENT_SECRET }}
+      PUTGD_DROPBOX_APP_KEY: ${{ secrets.PUTGD_DROPBOX_APP_KEY }}
+
+  nightly-packages:
+    # A push to nightly builds its packages beside the `CI` verdict. They carry the nightly name, so
+    # the nightly cut can publish them instead of rebuilding the commit. It takes them only from a run
+    # in which every job here succeeded too (tools/ci/reuse_ci.py, which knows them by this name).
+    name: packages
+    needs: [changes, images]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/nightly' && needs.changes.outputs.packages == 'true'
+    permissions:
+      contents: read
+      packages: read  # the CI images
+    uses: ./.github/workflows/package.yml
+    with:
+      images: ${{ needs.images.outputs.images }}
+      planned_nightly: true
     secrets:
       PUTGD_GDRIVE_OAUTH_CLIENT_ID: ${{ secrets.PUTGD_GDRIVE_OAUTH_CLIENT_ID }}
       PUTGD_GDRIVE_OAUTH_CLIENT_SECRET: ${{ secrets.PUTGD_GDRIVE_OAUTH_CLIENT_SECRET }}
@@ -518,8 +626,8 @@ jobs:
   pipewire:
     # Package runs test their own image immediately after assembly. Only
     # recorder/check-only PRs need the last published image here.
-    needs: [changes, images, packages]
-    if: ${{ always() && needs.changes.outputs.pipewire == 'true' && needs.packages.result == 'skipped' && needs.images.result == 'success' }}
+    needs: [changes, images]
+    if: needs.changes.outputs.pipewire == 'true' && needs.changes.outputs.packages != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -527,6 +635,8 @@ jobs:
       packages: read  # the CI image
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           ref: ${{ inputs.release_tag || github.sha }}
       - name: The latest nightly's AppImage
@@ -555,7 +665,7 @@ jobs:
   ci:
     name: ${{ inputs.package_only && inputs.package_only != 'off' && 'Full CI (not selected)' || 'CI' }}
     if: ${{ always() && (!inputs.package_only || inputs.package_only == 'off') }}
-    # sanitizers is not required, only waited for: the cache report reads its annotations too.
+    # Not nightly-packages: a release checks those instead.
     needs: [changes, contracts, linux, sanitizers, packages, pipewire]
     runs-on: ubuntu-24.04
     permissions:
@@ -566,6 +676,7 @@ jobs:
       - name: Require every selected job
         env:
           NEEDS: ${{ toJSON(needs) }}
+          PACKAGES_BESIDE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/nightly' }}
         run: |
           python3 - <<'PY'
           import json, os, sys
@@ -573,7 +684,9 @@ jobs:
           selected = needs['changes'].get('outputs', {})
           expected = {'changes': 'success', 'contracts': 'success',
                       'linux': 'success' if selected.get('build') == 'true' else 'skipped',
-                      'packages': 'success' if selected.get('packages') == 'true' else 'skipped',
+                      'sanitizers': 'success' if selected.get('sanitizers') == 'true' else 'skipped',
+                      'packages': 'success' if selected.get('packages') == 'true'
+                                  and os.environ['PACKAGES_BESIDE'] != 'true' else 'skipped',
                       'pipewire': 'success' if selected.get('pipewire') == 'true' and selected.get('packages') != 'true' else 'skipped'}
           failed = False
           for job, want in expected.items():
@@ -584,9 +697,10 @@ jobs:
           PY
       # The cache report only informs: neither of its steps can fail the required check.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         if: always()
         continue-on-error: true
-        timeout-minutes: 5
         with:
           ref: ${{ inputs.release_tag || github.sha }}
           persist-credentials: false
@@ -602,7 +716,8 @@ jobs:
         run: python3 tools/ci/cache_report.py --repo "$GITHUB_REPOSITORY" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
 
   nix:
-    # Separate from the required summary. Release jobs build their own exact tag.
+    # Separate from the required summary. Release jobs build their own exact tag. A pull request into
+    # nightly compiles the package only when it changes something the flake reads (tools/ci/changes.py).
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.build == 'true'
     runs-on: ubuntu-24.04
@@ -611,6 +726,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: false
       - uses: ./.github/actions/nix-build
