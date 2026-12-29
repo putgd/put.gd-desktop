@@ -18,6 +18,7 @@
 #ifdef Q_OS_LINUX
 #include "NativeTray.h"
 #include "ScrollNotice.h"
+#include "platform/NativeSession.h"
 #include <QDBusConnection>
 #include <QDBusError>
 #include <QDBusMessage>
@@ -1336,7 +1337,9 @@ QList<uint> TrayController::openNotificationIds() const {
 void TrayController::beginOwnBannerDismissal(const QString& source) {
 #ifdef Q_OS_LINUX
  static const QStringList screenSources{"region","region-encrypted","repeat","monitor","desktop","edit","text","copyimage"};
- if(!screenSources.contains(source)||!operations_.hasBannerGate()||operations_.sourceHidesOwnBanners()||!native_)return;
+ // Cinnamon's window capture reads the pixels on screen inside the window's bounds.
+ const bool window=source=="window"&&cinnamonCoreSessionEnvironment();
+ if((!window&&!screenSources.contains(source))||!operations_.hasBannerGate()||operations_.sourceHidesOwnBanners()||!native_)return;
  const int windowMs=qMax(NativeTray::recentBannerWindowMs,NativeTray::notificationTimeoutMs(native_->notificationServer(),false)+1000);
  const quint64 generation=bannerDismissGeneration_+1;
  const int closed=native_->closeRecentBanners([guard=QPointer<TrayController>(this),generation,source]() mutable {
@@ -1366,7 +1369,7 @@ void TrayController::beginOwnBannerDismissal(const QString& source) {
 }
 bool TrayController::dismissOwnBannersForCapture(const QString& source, std::function<void()> ready) {
 #ifdef Q_OS_LINUX
- if(source=="clipboard"||source=="file"||source=="window")return false;
+ if(source=="clipboard"||source=="file"||(source=="window"&&!cinnamonCoreSessionEnvironment()))return false;
  if(operations_.sourceHidesOwnBanners()||!native_)return false;
  beginOwnBannerDismissal(source);
  if(bannerClosing_){
