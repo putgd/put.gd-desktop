@@ -3849,7 +3849,7 @@ void OperationService::inspect(const QString& id,JsonReply reply) {
  // A Copy image operation is never journaled (#2178): it is answered from memory.
  if(QJsonObject record;inspectImageCopy(id,record)){reply({},record);return;}
  const auto path=databasePath();background([path,id](Error& e) {HistoryStore store(path);return store.operation(id,&e).publicJson();},[this,reply](Error e,QJsonObject data){reply(e,currentObservation(data));});}
-void OperationService::cancel(const QString& id,JsonReply reply,const QString& itemId) {
+void OperationService::cancel(const QString& id,JsonReply reply,const QString& itemId,const QString& activationToken) {
  if(!itemId.isEmpty()) {
   // One file of an active batch: waiting stops at once, a running transfer is
   // cancelled like an operation's, and the other files continue.
@@ -3857,8 +3857,6 @@ void OperationService::cancel(const QString& id,JsonReply reply,const QString& i
   itemCancellation(id,itemId)->store(true);uploadSlots_.wake();
   reply({},{{"operationId",id},{"itemId",itemId},{"cancellationRequested",true},{"effect",putgd::strings::resident::operation_service::only_file_stops_already_sent()}});return;
  }
- // A recording session lives in the recording service, not the upload queue:
- // cancelling its operation ends the capture or review and discards the clip.
  if(scroll_&&scroll_->activeId()==id){scroll_->command("cancel",{{"id",id}},std::move(reply));return;}
  // A text operation ends in its service, which also stops a running helper.
  // Copy image (#2178): the selector closes and nothing is copied.
@@ -3867,7 +3865,14 @@ void OperationService::cancel(const QString& id,JsonReply reply,const QString& i
   if(imageCopy_->nativeCopy)source_.invalidateCopyEligibility();reply({},{{"operationId",id},{"cancellationRequested",true},{"effect",imageCopy_->delivered?putgd::strings::resident::operation_service::nothing_is_copied_unless_the():putgd::strings::resident::operation_service::the_selection_ends_nothing_is()}});return;}
  if(QJsonObject record;inspectImageCopy(id,record)){reply({"operation_inactive",putgd::strings::resident::operation_service::copy_image_operation_has_already(),{{"state",record.value("state")}}},{});return;}
  if(text_&&text_->activeId()==id){text_->cancel(id,[](Error,QJsonObject){});reply({},{{"operationId",id},{"cancellationRequested",true},{"effect",putgd::strings::resident::operation_service::text_recognition_stops_nothing_is()}});return;}
- if(recording_&&recording_->activeId()==id){recording_->command("cancel",{{"id",id}},[reply,id](Error error,QJsonObject){reply(error,error?QJsonObject{}:QJsonObject{{"operationId",id},{"cancellationRequested",true},{"effect",putgd::strings::resident::operation_service::the_recording_its_working_clip()}});});return;}
+ if(recording_&&recording_->activeId()==id){
+  recording_->command("askDiscard",{{"id",id},{"activationToken",activationToken}},[reply,id](Error error,QJsonObject result){
+   if(error){reply(error,{});return;}
+   if(result["confirmationRequired"].toBool()){reply({},{{"operationId",id},{"cancellationRequested",false},{"confirmationRequired",true},{"effect",putgd::strings::resident::operation_service::recording_discard_confirmation_opened()}});return;}
+   reply({},{{"operationId",id},{"cancellationRequested",true},{"effect",putgd::strings::resident::operation_service::the_recording_its_working_clip()}});
+  });
+  return;
+ }
  if(active_.contains(id)) {active_[id]->store(true);{std::lock_guard lock(itemCancelsMutex_);for(const auto& flag:itemCancels_.value(id))flag->store(true);}uploadSlots_.wake();interruptUploadCopy(id);if(selectingId_==id)source_.cancelAcquisition();if(editingId_==id&&editor_)editor_->cancel();if(const auto check=checkSessions_.value(id))check->cancel();
   for(int index=0;index<checkQueue_.size();++index)if(checkQueue_[index].op.id==id){auto job=checkQueue_.takeAt(index);job.payload={};job.payloadLease.reset();job.op.cancelled=true;job.op.advance(OperationState::Cancelled);finish(job.op);break;}
   for(int index=0;index<queue_.size();++index)if(queue_[index].op.id==id){auto job=queue_.takeAt(index);discardCovered(job.replacedFiles);if(!job.originalPath.isEmpty()&&job.originalPath!="-")QFile::remove(job.originalPath);job.payload={};job.payloadLease.reset();job.op.cancelled=true;job.op.advance(OperationState::Cancelled);finish(job.op);break;}

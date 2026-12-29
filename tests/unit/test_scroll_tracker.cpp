@@ -9345,6 +9345,217 @@ void testSmallChangesAtEnd() {
   }
 }
 
+// #4092: a picture replaces a flat grey placeholder mid-scroll on a frame the
+// tracker skips. Recover once two moving frames agree with each other and
+// everything outside the placeholder matches strictly, both when scrolling
+// continues right away and after a pause that enters Lost.
+void testLatePictureRecovery(bool withPause) {
+  constexpr int W = 960, H = 560, rows = 2200;
+  Buf page{W, rows, std::vector<uint8_t>(size_t(W) * rows * 4, 255)};
+  fillBox(page, 0, 0, W, rows, 0xFFFFFF);
+  // 40 px rows with a shared left prefix and unique per-row bars, like the
+  // Firefox reproduction page, with a 680 x 300 grey placeholder at y=920..1220.
+  for (int y = 0; y < rows; y += 40) {
+    if (y >= 920 && y < 1220) continue;
+    const int k = y / 40;
+    for (int i = 0; i < 6; ++i) fillBox(page, 140 + i * 28, y + 10, 158 + i * 28, y + 26, 0x263650);
+    for (int j = 0; j < 14; ++j) {
+      const int h = 4 + (k * 53 + j * 97 + k * j) % 26;
+      const uint32_t col = (k + j) % 3 == 0 ? 0x195A76 : ((k + j) % 3 == 1 ? 0x448982 : 0xDD8A54);
+      fillBox(page, 340 + j * 28, y + 18 - h / 2, 360 + j * 28, y + 18 + (h + 1) / 2, col);
+    }
+    for (int b = 0; b < 8; ++b)
+      fillBox(page, 740 + b * 10, y + 4, 748 + b * 10, y + 34, ((k >> b) & 1) ? 0x14345A : 0xD7E4E8);
+  }
+  fillBox(page, 140, 920, 820, 1220, 0xCCCCCC);
+  Buf loaded = page;
+  fillBox(loaded, 140, 920, 820, 1220, 0x195A76);
+  for (int y = 920; y < 1220; ++y) {
+    const int dy = y - 920;
+    const int x1 = 140 + std::min(680, dy * 2);
+    const int x2 = 820 - std::min(680, dy * 2);
+    if (x1 > 140) fillBox(loaded, 140, y, x1, y + 1, 0x469284);
+    if (x2 < 820) fillBox(loaded, x2, y, 820, y + 1, 0x183659);
+    if (dy >= 40 && dy < 160) {
+      const int r = 60, dd = dy - 100;
+      const int dx = int(std::sqrt(std::max(0, r * r - dd * dd)));
+      fillBox(loaded, 520 - dx, y, 520 + dx, y + 1, 0xF5BB59);
+    }
+  }
+  MemoryCanvas canvas(W);
+  ScrollTracker tracker(canvas);
+  long long t = 0;
+  for (int pos = 0; pos <= 720; pos += 20, t += 20) {
+    const auto r = tracker.addFrame(cropFrame(page, pos, H).view(), {}, t);
+    check("late recovery setup placed", r.status == TrackStatus::Placed && r.position == pos);
+  }
+  // Skip one frame (as when the first loaded frame is rejected as ambiguous),
+  // leaving last_ on the grey placeholder while skipRun becomes 1.
+  tracker.addFrame(makePage(W, H).view(), {}, t);
+  t += 20;
+  const auto s1 = tracker.addFrame(cropFrame(loaded, 740, H).view(), {}, t);
+  t += 20;
+  check("late recovery: first loaded frame after skip stays skipped", s1.status == TrackStatus::Skipped);
+  if (withPause) {
+    for (int k = 0; k < 6; ++k, t += 20) {
+      const auto p = tracker.addFrame(cropFrame(loaded, 740, H).view(), {}, t);
+      check("late recovery: stays lost during pause", p.status == TrackStatus::Skipped);
+    }
+    check("late recovery: entered Lost during pause", tracker.state() == TrackState::Lost);
+  }
+  int recoveredPos = -1;
+  for (int pos = 760; pos <= rows - H; pos += 20, t += 20) {
+    const auto r = tracker.addFrame(cropFrame(loaded, pos, H).view(), {}, t);
+    if (recoveredPos < 0 && r.status == TrackStatus::Placed && r.recovered) {
+      recoveredPos = pos;
+      check("late recovery: recovered at exact page row", r.position == pos);
+    } else if (recoveredPos >= 0) {
+      check("late recovery: follows after recovery", r.status == TrackStatus::Placed && r.position == pos);
+    }
+  }
+  const auto end = tracker.finish();
+  const auto img = canvas.image(end.top, end.bottom);
+  check(withPause ? "late recovery after pause: exact page and zero warning"
+                  : "late recovery while moving: exact page and zero warning",
+        (recoveredPos == 760 || recoveredPos == 780) && end.top == 0 && end.bottom == rows && !end.mismatched &&
+            samePage(img, loaded));
+}
+
+// #4092 must-still-refuse cases: repeating tables with a flat box, repeating
+// chat lists, #2696 labels beside a replaced placeholder, and two equal cards
+// with equal placeholders a screen apart.
+void testLatePictureRecoveryRefusals() {
+  constexpr int W = 960, H = 560;
+  // 1. Repeating table with a flat box: never recover onto a repeating row.
+  {
+    constexpr int rows = 2000;
+    Buf page{W, rows, std::vector<uint8_t>(size_t(W) * rows * 4, 255)};
+    fillBox(page, 0, 0, W, rows, 0xFFFFFF);
+    for (int y = 0; y < rows; y += 40) {
+      fillBox(page, 60, y + 10, 260, y + 24, 0x263650);
+      fillBox(page, 320, y + 10, 560, y + 24, 0x448982);
+      fillBox(page, 640, y + 10, 860, y + 24, 0x195A76);
+      fillBox(page, 0, y + 39, W, y + 40, 0xE0E0E0);
+    }
+    fillBox(page, 180, 600, 780, 840, 0xCCCCCC);
+    Buf loaded = page;
+    fillBox(loaded, 180, 600, 780, 840, 0x195A76);
+    fillBox(loaded, 300, 640, 620, 780, 0xF5BB59);
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    long long t = 0;
+    for (int pos = 0; pos <= 440; pos += 40, t += 20)
+      tracker.addFrame(cropFrame(page, pos, H).view(), {}, t);
+    tracker.addFrame(makeProse(W, H, 1).view(), {}, t);
+    t += 20;
+    const auto r1 = tracker.addFrame(cropFrame(loaded, 480, H).view(), {}, t);
+    t += 20;
+    const auto r2 = tracker.addFrame(cropFrame(loaded, 500, H).view(), {}, t);
+    check("repeating table with flat box stays skipped",
+          r1.status == TrackStatus::Skipped && r2.status == TrackStatus::Skipped);
+  }
+  // 2. Repeating chat list with a flat box: never recover onto a repeating chat stretch.
+  {
+    constexpr int rows = 2000;
+    Buf page{W, rows, std::vector<uint8_t>(size_t(W) * rows * 4, 255)};
+    fillBox(page, 0, 0, W, rows, 0xF4F6F8);
+    for (int y = 0; y < rows; y += 64) {
+      fillBox(page, 40, y + 12, 80, y + 52, 0x3A6EA5);
+      fillBox(page, 100, y + 8, 860, y + 56, 0xFFFFFF);
+      fillBox(page, 120, y + 18, 420, y + 30, 0x222222);
+      fillBox(page, 120, y + 36, 680, y + 46, 0x666666);
+    }
+    fillBox(page, 180, 640, 780, 896, 0xCCCCCC);
+    Buf loaded = page;
+    fillBox(loaded, 180, 640, 780, 896, 0x2B5C78);
+    fillBox(loaded, 280, 700, 640, 830, 0xE8B44C);
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    long long t = 0;
+    for (int pos = 0; pos <= 448; pos += 64, t += 20)
+      tracker.addFrame(cropFrame(page, pos, H).view(), {}, t);
+    tracker.addFrame(makeProse(W, H, 1).view(), {}, t);
+    t += 20;
+    const auto r1 = tracker.addFrame(cropFrame(loaded, 480, H).view(), {}, t);
+    t += 20;
+    const auto r2 = tracker.addFrame(cropFrame(loaded, 500, H).view(), {}, t);
+    check("repeating chat list with flat box stays skipped",
+          r1.status == TrackStatus::Skipped && r2.status == TrackStatus::Skipped);
+  }
+  // 3. #2696-style label difference outside the replaced placeholder: must still refuse.
+  {
+    constexpr int rows = 2200;
+    Buf page = makeProse(W, rows);
+    fillBox(page, 140, 920, 820, 1220, 0xCCCCCC);
+    Buf loaded = page;
+    fillBox(loaded, 140, 920, 820, 1220, 0x195A76);
+    fillBox(loaded, 300, 980, 620, 1140, 0xF5BB59);
+    // Replace a label strip above the placeholder (distinct from the saved page).
+    fillBox(loaded, 80, 820, 420, 860, 0x202020);
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    long long t = 0;
+    for (int pos = 0; pos <= 720; pos += 20, t += 20)
+      tracker.addFrame(cropFrame(page, pos, H).view(), {}, t);
+    // Enter Lost first with genuinely foreign frames, then present two moving frames with the changed label.
+    const Buf foreign = makePage(W, H * 2);
+    for (int k = 0; k < 4; ++k, t += 20) tracker.addFrame(cropFrame(foreign, k * 80, H).view(), {}, t);
+    check("label refusal setup entered Lost", tracker.state() == TrackState::Lost);
+    const auto r1 = tracker.addFrame(cropFrame(loaded, 740, H).view(), {}, t);
+    t += 20;
+    const auto r2 = tracker.addFrame(cropFrame(loaded, 760, H).view(), {}, t);
+    check("changed label outside placeholder still vetoes recovery",
+          r1.status == TrackStatus::Skipped && r2.status == TrackStatus::Skipped && tracker.state() == TrackState::Lost);
+  }
+  // 4. Two equal cards with equal placeholders a screen apart:
+  //    (a) both cards already in the saved image (lookAlike vetoes), and
+  //    (b) jumped a screen from card 1 onto unseen card 2 (ref has no placeholder there).
+  {
+    constexpr int rows = 2600;
+    Buf page = makeProse(W, rows);
+    // Card 1 at [200, 840) with placeholder [360, 660).
+    fillBox(page, 140, 360, 820, 660, 0xCCCCCC);
+    // Copy Card 1 verbatim to Card 2 one screen away at [1000, 1640) (placeholder [1160, 1460)).
+    for (int dy = 0; dy < 640; ++dy)
+      std::memcpy(page.px.data() + size_t(1000 + dy) * W * 4, page.px.data() + size_t(200 + dy) * W * 4, size_t(W) * 4);
+    Buf loaded2 = page;
+    fillBox(loaded2, 140, 1160, 820, 1460, 0x195A76);
+    fillBox(loaded2, 300, 1220, 620, 1380, 0xF5BB59);
+
+    // (a) Both equal cards captured, then skip and show Card 2 with loaded picture.
+    {
+      MemoryCanvas canvas(W);
+      ScrollTracker tracker(canvas);
+      long long t = 0;
+      for (int pos = 0; pos <= 1000; pos += 40, t += 20)
+        tracker.addFrame(cropFrame(page, pos, H).view(), {}, t);
+      tracker.addFrame(makePage(W, H).view(), {}, t);
+      t += 20;
+      const auto r1 = tracker.addFrame(cropFrame(loaded2, 1020, H).view(), {}, t);
+      t += 20;
+      const auto r2 = tracker.addFrame(cropFrame(loaded2, 1040, H).view(), {}, t);
+      check("two equal cards in canvas: placeholder recovery refused by lookAlike",
+            r1.status == TrackStatus::Skipped && r2.status == TrackStatus::Skipped);
+    }
+    // (b) Scrolled past Card 1 to unique rows at pos=600, then jumped onto unseen Card 2.
+    {
+      MemoryCanvas canvas(W);
+      ScrollTracker tracker(canvas);
+      long long t = 0;
+      for (int pos = 0; pos <= 600; pos += 40, t += 20)
+        tracker.addFrame(cropFrame(page, pos, H).view(), {}, t);
+      const Buf foreign = makePage(W, H * 2);
+      for (int k = 0; k < 4; ++k, t += 20) tracker.addFrame(cropFrame(foreign, k * 80, H).view(), {}, t);
+      const auto r1 = tracker.addFrame(cropFrame(loaded2, 1020, H).view(), {}, t);
+      t += 20;
+      const auto r2 = tracker.addFrame(cropFrame(loaded2, 1040, H).view(), {}, t);
+      check("equal card a screen away after jump: must not place onto card 1",
+            r1.status == TrackStatus::Skipped && r2.status == TrackStatus::Skipped &&
+                tracker.state() == TrackState::Lost);
+    }
+  }
+}
+
 void testSidebars() {
   testLivePanelWarning();
   testStickySideColumnThinBorders();
@@ -9387,6 +9598,9 @@ void testSidebars() {
   testLatePictureOnFirstScreen();
   testLatePictureAtExcludedEdge();
   testSmallChangesAtEnd();
+  testLatePictureRecovery(false);
+  testLatePictureRecovery(true);
+  testLatePictureRecoveryRefusals();
 }
 
 // #3037: after a fast drag of the scrollbar Firefox shows the page with its
@@ -9728,6 +9942,131 @@ void checkUnevenText(const char* name, const UnevenText& text, const std::vector
     std::fprintf(stderr, "  %lld pixels differ, %lld rows instead of %lld\n", wrong, totals.bottom, rows);
 }
 
+// A file list at 167% (#4090): its rows are 86.67 pixels high, so a turn of the
+// wheel moves some by 103 and others by 104, and the row under the pointer is lit.
+struct LitList {
+  static constexpr int w = 1000, h = 890, top = 5, tall = 72, text = 28;
+  static constexpr double pitch = 260.0 / 3;
+  int rows = 60;
+  int repeat = 60;    // the names come round again after so many
+  int by = 8;         // grey levels between the lit row and the page
+  int fade = 0;       // more of them with every row of pixels
+  bool other = false;  // a lit row shows other letters
+  int changed = -1;    // this row shows other letters now
+  bool name = true;    // ... in its name too, not only at its end
+  // The list scrolled by `pos`, with these rows lit.
+  Buf at(double pos, const std::vector<int>& lit, int height = h) const {
+    Buf f{w, height, std::vector<uint8_t>(size_t(w) * size_t(height) * 4, 255)};
+    for (int i = 0; i < rows; ++i) {
+      const int y0 = int(std::lround(i * pitch - pos));
+      const bool on = std::find(lit.begin(), lit.end(), i) != lit.end();
+      const uint32_t seed = uint32_t(i % repeat + 1 + (on && other ? 500 : 0)) * 2654435761u;
+      for (int k = 0; k < tall; ++k) {
+        const int y = y0 + top + k;
+        if (y < 0 || y >= height) continue;
+        uint8_t* row = &f.px[size_t(y) * size_t(w) * 4];
+        if (on) std::memset(row, 255 - by - fade * k / 8, size_t(w) * 4);
+        const int ly = k - (tall - text) / 2;
+        if (ly < 0 || ly >= text) continue;
+        const uint32_t part = seed ^ uint32_t(ly / 7) * 1315423911u;  // no two rows of a name are the same
+        const uint32_t now = i == changed ? part ^ 0x0f1e2d3cu : part;
+        drawSparseText(row, w, ly % 7, 0, 70, 260 + int(seed >> 24), name ? now : part, 40, 30, 20);
+        drawSparseText(row, w, ly % 7, 0, 760, 900, now ^ 0x55555555u, 90, 90, 90);
+      }
+    }
+    return f;
+  }
+  int under(double pos) const { return int((pos + 420) / pitch); }  // the row the pointer is on
+};
+
+// A row that really changes its text when the highlight reaches it is not taken for an
+// unchanged one: the image shows it as it was or as it is, and no mixture without a warning.
+void testChangingRow(const char* name, bool whole) {
+  LitList list;
+  list.name = whole;
+  const double step = 310.0 / 3;
+  const int row = list.under(4 * step);
+  MemoryCanvas canvas(LitList::w);
+  ScrollTracker tracker(canvas);
+  long long time = 0, last = 0;
+  for (int i = 0; i <= 12; ++i) {
+    if (i) tracker.addFrame(list.at(i * step, {list.under((i - 1) * step)}).view(), {}, time += 50);
+    if (i == 4) list.changed = row;
+    const Buf now = list.at(i * step, {list.under(i * step)});
+    for (int n = 0; n < 2; ++n) last = tracker.addFrame(now.view(), {}, time += 50).position;
+  }
+  const TrackTotals totals = tracker.finish();
+  const bool warned = tracker.state() == TrackState::Lost || totals.mismatched;
+  check((std::string(name) + ": the place doesn't drift without a warning").c_str(), warned || std::llabs(last - std::lround(12 * step)) <= 1);
+  const std::vector<uint8_t> got = canvas.image(0, totals.bottom);
+  const auto off = [&](int changed) {
+    LitList shown = list;
+    shown.changed = changed;
+    const Buf page = shown.at(0, {}, int(totals.bottom) + 2);
+    const auto near = [&](const std::vector<uint8_t>& px, int x, int y) {
+      for (int k = y - 1; k <= y + 1; ++k)
+        if (px[(size_t(k) * size_t(LitList::w) + size_t(x)) * 4] < 200) return true;
+      return false;
+    };
+    int strokes = 0, wrong = 0;
+    for (int y = int(std::lround(row * LitList::pitch)) + 8, end = y + 72; y < end; ++y)
+      for (size_t x = 0; x < size_t(LitList::w); ++x) {
+        const size_t at = (size_t(y) * size_t(LitList::w) + x) * 4;
+        const bool want = page.px[at] < 200, has = got[at] < 200;
+        strokes += want;
+        wrong += (want && !near(got, int(x), y)) || (has && !near(page.px, int(x), y));
+      }
+    return double(wrong) / strokes;
+  };
+  const double before = off(-1), after = off(row);
+  check((std::string(name) + ": the row is whole, as it was or as it is").c_str(), warned || std::min(before, after) < 0.10);
+}
+
+// The lit row moves with the page, then the one now under the pointer is lit.
+void testLitList(const char* name, double step, int steps) {
+  const LitList list;
+  MemoryCanvas canvas(LitList::w);
+  ScrollTracker tracker(canvas);
+  long long time = 0, last = 0;
+  for (int i = 0; i <= steps; ++i) {
+    const double pos = i * step;
+    if (i) tracker.addFrame(list.at(pos, {list.under(pos - step)}).view(), {}, time += 50);
+    const Buf now = list.at(pos, {list.under(pos)});
+    // Seen once after some steps, which leaves the frame before as the last one placed.
+    for (int n = i % 3; n >= 0; --n) last = tracker.addFrame(now.view(), {}, time += 50).position;
+  }
+  const TrackTotals totals = tracker.finish();
+  const long long want = std::lround(steps * step);
+  check((std::string(name) + ": the page is not lost").c_str(), tracker.state() != TrackState::Lost && !totals.mismatched);
+  check((std::string(name) + ": the place doesn't drift").c_str(), std::llabs(last - want) <= 1 && std::llabs(totals.bottom - want - LitList::h) <= 1);
+  // Every name once. Its strokes are on their rows or on one beside them, as the rows are rounded, but for
+  // a few: a row of pixels may be repeated within a name. Another name has most of them elsewhere.
+  const int height = int(totals.bottom);
+  const std::vector<uint8_t> got = canvas.image(0, height);
+  const Buf page = list.at(0, {}, height + 2);
+  const auto near = [&](const std::vector<uint8_t>& px, int x, int y) {
+    for (int k = std::max(0, y - 1); k <= y + 1; ++k)
+      if (px[(size_t(k) * size_t(LitList::w) + size_t(x)) * 4] < 200) return true;
+    return false;
+  };
+  int wrong = 0;
+  double most = 0;
+  for (int i = 0; std::lround((i + 1) * LitList::pitch) + 1 < height; ++i) {
+    int strokes = 0, off = 0;
+    for (int y = int(std::lround(i * LitList::pitch)) + 8, end = y + 72; y < end; ++y)
+      for (size_t x = 0; x < size_t(LitList::w); ++x) {
+        const size_t at = (size_t(y) * size_t(LitList::w) + x) * 4;
+        const bool want = page.px[at] < 200, has = got[at] < 200;
+        strokes += want;
+        off += (want && !near(got, int(x), y)) || (has && !near(page.px, int(x), y));
+      }
+    wrong += 4 * off > strokes;
+    most = std::max(most, double(off) / strokes);
+  }
+  check((std::string(name) + ": every name is there once").c_str(), wrong == 0);
+  if (wrong) std::fprintf(stderr, "  %s: %d names are wrong, %.2f of the strokes in one\n", name, wrong, most);
+}
+
 // The first screen's top shows again at the second screen's bottom, or the other
 // way round: an advertisement, a heading (#2804). Prefer the long match in
 // either direction. If only a fractional move fits, wait for another frame.
@@ -10054,6 +10393,41 @@ void testUnevenLines() {
     check(name, !shift.has_value());
     if (shift) std::fprintf(stderr, "  %s: unexpectedly straightened offset=%d\n", name, shift->offset);
   };
+  testChangingRow("a list's row that changes under the highlight", true);
+  testChangingRow("a list's row whose end changes under the highlight", false);
+  testLitList("a file list at 167%, a notch at a time", 310.0 / 3, 30);
+  testLitList("a file list at 167%, two notches at a time", 620.0 / 3, 15);
+  {
+    // Only the same letters on one other background, in two rows at most, are left out.
+    const double was = 0, now = 310.0 / 3;
+    LitList list;
+    const auto refused = [&](const char* name, const std::vector<int>& before, const std::vector<int>& after) {
+      checkUnevenRefused(name, list.at(was, before), list.at(now, after));
+    };
+    refused("unevenLines refuses a list with three lit rows", {3, 4, 5}, {});
+    list.other = true;
+    refused("unevenLines refuses a lit row with other letters", {4}, {5});
+    list.other = false;
+    list.by = 40;
+    refused("unevenLines refuses rows that turn much darker", {4}, {5});
+    list.by = 1;
+    list.fade = 1;
+    refused("unevenLines refuses rows under a shadow", {4}, {5});
+  }
+  {
+    // Three rows over and over: 241 up and 19 down fit alike, and which one it was can't be told.
+    LitList list;
+    list.repeat = 3;
+    const double was = 114.6, now = was + 722.0 / 3;
+    for (const int height : {460, 540, 640}) {
+      const int first = height == 460 ? 3 : 4;
+      checkUnevenRefused("unevenLines refuses a lit list that repeats", list.at(was, {first}, height), list.at(now, {first + 3}, height));
+    }
+    // The way that is further leaves few rows besides the lit ones, and still counts.
+    checkUnevenRefused("unevenLines refuses a lit list that repeats, half a window on", list.at(0, {2}, 760), list.at(2860.0 / 9, {5}, 760));
+    checkUnevenRefused("unevenLines refuses a lit list that repeats, half a window on from a cut row", list.at(122.0 / 3, {2}, 722),
+                       list.at(1162.0 / 3, {5}, 722));
+  }
   {
     IconGrid same = icons;
     same.identical = true;
@@ -10696,26 +11070,45 @@ struct OpeningVideoOutcome {
   bool exact = false;
   int64_t saidAt = -1;
   long long height = 0;
+  std::vector<int> steps;
+  std::vector<int64_t> sentAt;
+  bool reachedEnd = false;
+  double perNotch = 0;
 };
 
 enum class VideoDetail { None, BlankEdge, Scrollbar, HeightCap };
 
 OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int(int64_t)> hand, int sky = 0,
-                                    int panRows = 0, int stopAt = 20000, VideoDetail detail = VideoDetail::None) {
+                                    int panRows = 0, int stopAt = 20000, VideoDetail detail = VideoDetail::None,
+                                    int smoothNotch = 0, int limit = 3240, int cadence = 0) {
   using namespace putgd::record;
   struct Page : RunFrames, RunClock, RunInjector, SessionCanvas {
     Buf page = makePage(480, 3600), shot, still, next;
     MemoryCanvas canvas{480};
     int64_t time = 0, picture = -1;
     int height = 360, film = 0, sky = 0, offset = 0;  // rows of the film, and of plain sky at its top
+    int smooth = 0, limit = 0, from = 0, to = 0;
+    int cadence = 0;
+    int64_t sent = 0;
+    std::vector<int> steps;
+    std::vector<int64_t> sentAt;
     int pan = 0;
     VideoDetail detail = VideoDetail::None;
     std::function<int(int64_t)> hand;  // where the person has the page
     int64_t nowMs() override { return time; }
     void sleepMs(int ms) override { time += ms; }
     bool movePointer(int, int) override { return true; }
-    bool scroll(int n) override { offset = std::clamp(offset + 60 * n, 0, page.h - height); return true; }
+    bool scroll(int n) override {
+      steps.push_back(n);
+      sentAt.push_back(time);
+      sent = time;
+      from = offset;
+      to = std::clamp(offset + smooth * n, 0, limit);
+      if (!smooth) offset = std::clamp(offset + 60 * n, 0, page.h - height);
+      return true;
+    }
     RunFrame frame() {
+      if (smooth) offset = from + (to - from) * int(std::min<int64_t>(time - sent, 240)) / 240;
       if (hand) offset = hand(time);
       shot = cropFrame(page, offset, height);
       play();
@@ -10727,8 +11120,9 @@ OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int
           std::memset(shot.px.data() + size_t(y * 480 + 472) * 4, y >= thumb && y < thumb + 40 ? 80 : 230, 8 * 4);
       }
       // Cut to footage that pans over a document, without scrolling the page.
-      if (pan && time >= 2000) {
-        const int y = int((time - 2000) / 33 % 150) * 12;
+      const int cutAt = smooth ? 500 : 2000;  // during the first notch's wait, or after the manual warning
+      if (pan && time >= cutAt) {
+        const int y = int((time - cutAt) / 33 % 150) * 12;
         const int rows = std::abs(pan);
         std::memcpy(shot.px.data() + size_t(height - rows) * 480 * 4,
                     page.view().row(pan > 0 ? y : 2000 - y), size_t(rows) * 480 * 4);
@@ -10751,7 +11145,13 @@ OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int
           shot.px[at - size_t(offset) * 480 * 4] = y < sky ? 228 : uint8_t((still.px[at] * (150 - part) + next.px[at] * part) / 150);
         }
     }
-    std::optional<RunFrame> nextFrame(int ms) override { time += std::min(ms, 33); return frame(); }
+    std::optional<RunFrame> nextFrame(int ms) override {
+      if (cadence) {
+        time += std::min(ms, cadence - int(time % cadence));
+        if (time % cadence) return {};
+      } else time += std::min(ms, 33);
+      return frame();
+    }
     std::optional<RunFrame> freshFrame(int) override { time += 20; return frame(); }
     void clear() override { canvas = MemoryCanvas(480); }
     long long top() const override { return canvas.top(); }
@@ -10763,6 +11163,9 @@ OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int
   page.film = film;
   page.sky = sky;
   page.pan = panRows;
+  page.smooth = smoothNotch;
+  page.limit = limit;
+  page.cadence = cadence;
   page.detail = detail;
   if (detail == VideoDetail::BlankEdge)
     std::fill_n(page.page.px.begin() + 400 * 480 * 4, 480 * 4, 255);
@@ -10782,6 +11185,10 @@ OpeningVideoOutcome runOpeningVideo(int film, bool autoScroll, std::function<int
   out.lost = session.stats().endedLost;
   out.ended = session.stats().lostToVideo;
   out.foundAgain = session.stats().foundAgain;
+  out.steps = page.steps;
+  out.sentAt = page.sentAt;
+  out.reachedEnd = session.stats().reachedEnd;
+  out.perNotch = session.stats().pxPerNotch;
   out.height = session.stats().bottom - session.stats().top;
   if (out.height > film && out.height <= page.page.h && session.stats().top == 0) {
     const auto body = page.canvas.image(film, out.height);
@@ -10831,6 +11238,40 @@ void testOpeningVideo() {
   check("never append text already in the first screen", shortFilm.height == 360 && shortFilm.ended && !shortFilm.foundAgain);
   const auto capped = runOpeningVideo(360, false, slowly, 0, 0, 5000, VideoDetail::HeightCap);
   check("a join cannot exceed the height cap", capped.height == 360 && capped.ended && !capped.foundAgain);
+
+  const auto automatic = [](int notch, int limit, int pan = 0) {
+    return runOpeningVideo(360, true, {}, 0, pan, 20000, VideoDetail::None, notch, limit);
+  };
+  for (int notch : {108, 135}) {
+    const auto whole = automatic(notch, 3240);
+    check("auto-scroll joins once and keeps every row below the opening video",
+          whole.height == 3600 && whole.exact && whole.reachedEnd && whole.foundAgain == 1);
+    check("the join spanning several notches does not set the pace", whole.perNotch == notch);
+  }
+  const std::vector<int> back{1, -1, -1, -1, -1, -1};
+  check("a single jump gives no evidence of growth", byItself.steps == back);
+  // With no movement the driver tries each wheel point twice. A cut to
+  // a camera pan loses the picture earlier, during the first step.
+  const auto stuck = automatic(108, 0);
+  check("a stationary video keeps the usual wheel points and pace",
+        stuck.steps == std::vector<int>(6, 1) && stuck.sentAt == std::vector<int64_t>{33, 1248, 1863, 2478, 3093, 3708} &&
+        stuck.height == 360 && stuck.ended && !stuck.foundAgain && !stuck.reachedEnd);
+  const auto pan = automatic(108, 0, 360);
+  check("a camera pan earns no forward recovery step",
+        pan.steps == back && pan.sentAt == std::vector<int64_t>{33, 1233, 3738, 6243, 8748, 11253} &&
+        pan.height == 360 && pan.ended && !pan.foundAgain && !pan.reachedEnd);
+  const auto shortPage = automatic(108, 108);
+  check("growth buys one attempt only, within the recovery limit",
+        shortPage.steps == std::vector<int>{1, 1, -1, -1, -1, -1} && shortPage.height == 360 &&
+        shortPage.ended && !shortPage.foundAgain && !shortPage.reachedEnd);
+  for (int rows : {60, 160}) {
+    const auto credits = runOpeningVideo(360, true, {}, 0, rows, 2100, VideoDetail::None, 108, 0, 33);
+    check("a fixed strip of moving credits does not grow",
+          credits.steps == std::vector<int>{1, -1} && credits.height == 360 && !credits.foundAgain);
+  }
+  const auto delayed = runOpeningVideo(360, true, {}, 0, 0, 20000, VideoDetail::None, 108, 3240, 49);
+  check("a growing strip can wait for the fifth look on a slow desktop",
+        delayed.height == 3600 && delayed.exact && delayed.reachedEnd && delayed.foundAgain == 1);
 }
 
 void testOpeningVideoFastScroll() {

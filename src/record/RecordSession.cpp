@@ -23,6 +23,7 @@
 #include <unistd.h>
 #include "platform/NativeSession.h"
 #include "putgd/strings/record.h"
+#include "ui/WindowActivation.h"
 #ifdef PUTGD_RECORD_LAYER_SHELL
 #include "platform/wayland/LayerShellRegionOverlay.h"
 #endif
@@ -86,6 +87,7 @@ RecordSession::RecordSession(QObject* parent) : QObject(parent), pipeline_(this)
     progress_.setInterval(1000);
     connect(&progress_, &QTimer::timeout, this, &RecordSession::emitProgress);
     connect(&pipeline_, &RecordingPipeline::failed, this, [this](Error error) {
+        if (targetClosed_) return;
         enterPhase(HelperPhase::Failed);
         progress_.stop();
         closeMicrophone();
@@ -104,6 +106,7 @@ RecordSession::RecordSession(QObject* parent) : QObject(parent), pipeline_(this)
         else if (pipeline_.running() && !pipeline_.stopping()) endCapture(QStringLiteral("source_lost"));
     });
     connect(&mutter_, &MutterScreenCast::lost, this, [this] { targetLost(); });
+    connect(&portal_, &PortalScreenCast::lost, this, [this] { targetLost(); });
 #ifdef PUTGD_RECORD_KDE_SCREENCAST
     connect(&kde_, &KdeScreencast::lost, this, [this] { targetLost(); });
 #endif
@@ -143,9 +146,10 @@ RecordSession::RecordSession(QObject* parent) : QObject(parent), pipeline_(this)
     });
 }
 void RecordSession::targetLost() {
-    if (target_.kind != "window" || targetClosed_ || phase_ == HelperPhase::Cancelled) return;
+    if (targetClosed_ || phase_ == HelperPhase::Cancelled || phase_ == HelperPhase::Recorded || phase_ == HelperPhase::Failed) return;
     targetClosed_ = true;
-    debugLog("window: the compositor ended the stream (the window closed)");
+    const bool isWindow = target_.kind == "window";
+    debugLog(isWindow ? "window: the compositor ended the stream (the window closed)" : "screencast: the desktop ended the stream");
 #ifdef PUTGD_RECORD_KDE_SCREENCAST
     kde_.close();  // the protocol's destructor for the stream KWin closed
 #endif
@@ -153,13 +157,28 @@ void RecordSession::targetLost() {
     if (phase_ != HelperPhase::Ready && phase_ != HelperPhase::Starting) return;
     // Ready, nothing recorded yet: nothing is left to record.
     cancelLocal();
-    emit event({{"event", "failed"}, {"error", Error{"recording_target_closed", putgd::strings::record::record_session::the_window_closed_before_recording(), {}}.toJson()}});
+    const QString message = isWindow
+        ? putgd::strings::record::record_session::the_window_closed_before_recording()
+        : putgd::strings::record::record_session::screen_sharing_stopped_before_recording();
+    emit event({{"event", "failed"}, {"error", Error{"recording_target_closed", message, {}}.toJson()}});
 }
 void RecordSession::sourceLost(const Error& error) {
     if (targetClosed_ || !pipeline_.running() || pipeline_.stopping()) return;
     QPointer<RecordSession> guard(this);
     QTimer::singleShot(sourceReopenDelayMs, this, [guard, error] {
         if (!guard || guard->targetClosed_ || !guard->pipeline_.running() || guard->pipeline_.stopping()) return;
+        if (guard->target_.kind != "window") {
+            // Not the desktop closing the stream: surface the real pipeline error.
+            guard->pipeline_.cancel();
+            guard->enterPhase(HelperPhase::Failed);
+            guard->progress_.stop();
+            guard->closeMicrophone();
+            guard->bounds_.hideAll();
+            if (guard->bar_) guard->bar_->hide();
+            guard->releaseAcquisition();
+            emit guard->event({{"event", "failed"}, {"error", error.toJson()}});
+            return;
+        }
         if (guard->sourceReopens_ < sourceReopenLimit && guard->pipeline_.reopenSource()) { ++guard->sourceReopens_; return; }
         // The stream cannot be reopened: keep what was recorded.
         debugLog("window: the stream could not be reopened: " + error.message);
@@ -230,6 +249,22 @@ void RecordSession::command(const QString& command, const QJsonObject& params, R
     if (command == "resume") { if (auto e = pipeline_.resume()) reply(e, {}); else { enterPhase(HelperPhase::Recording); showBar("recording"); emitProgress(); reply({}, pipeline_.status()); } return; }
     if (command == "stop") { stop(std::move(reply)); return; }
     if (command == "cancel") { cancelLocal(); reply({}, {}); return; }
+    if (command == "askDiscard") {
+        const auto token = params["activationToken"].toString();
+        if (phase_ == HelperPhase::Recorded && review_) {
+            const auto error = review_->requestDiscard(token);
+            if (!error) raised_.watch();
+            reply(error, {});
+        } else if (phase_ != HelperPhase::Recorded && bar_) {
+            barHidden_ = false;
+            putgd::activateWindow(bar_, token);
+            bar_->askDiscard();
+            reply({}, {});
+        } else {
+            reply({"recording_state", putgd::strings::record::record_session::recording_controls_unavailable(), {}}, {});
+        }
+        return;
+    }
     if (command == "audio") {
         // recording.audio: the bar's two toggles, set as a click sets them, while the bar is at Ready.
         if (!bar_) { reply({"recording_state", putgd::strings::record::record_session::audio_sources_can_only_be(), {}}, {}); return; }
@@ -452,6 +487,7 @@ void RecordSession::prepare(const QJsonObject& params, Reply reply) {
     enterPhase(HelperPhase::Preparing);
     id_ = params["id"].toString();
     target_ = target;
+    targetClosed_ = false;
     reviewOptions_ = params["reviewOptions"].toObject();
     allCores_ = params["allCores"].toBool(false);
     window_ = target_.kind == "window" ? params["window"].toObject() : QJsonObject{};

@@ -1755,6 +1755,10 @@ context = "User feedback and command results for capture and upload requests."
 text = "The recording and its working clip are discarded"
 context = "Effect of cancelling a recording before upload."
 
+[resident.operation_service.recording_discard_confirmation_opened]
+text = "The discard confirmation opened. Call recording.cancel with this ID to discard immediately."
+context = "CLI and MCP response when cancelling a live or reviewing recording requires confirmation."
+
 [resident.operation_service.the_redacted_items_made_album]
 text = "The redacted items made this album %{content}, over the %{limit} limit, so nothing was shared."
 params = {content = "string", limit = "string"}
@@ -2423,6 +2427,11 @@ context = "User feedback and command results when setup.testDestination receives
 [resident.setup_service.test_session_token_unsupported]
 text = "Only Amazon S3 destinations accept a session token."
 context = "User feedback and command results when setup.testDestination receives a session token for a non-S3 destination."
+
+[resident.setup_service.enter_credential_fields]
+text = "Enter the %{fields}."
+params = {fields = "string"}
+context = "Destinations footer and session error when saving credentials with a missing field. Fields contains one or both form labels, such as Access key ID and Secret access key."
 
 [resident.setup_service.test_missing_s3_access_key]
 text = "Enter the access key ID to test this destination."

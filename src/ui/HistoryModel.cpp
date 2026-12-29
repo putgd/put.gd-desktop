@@ -5,6 +5,7 @@
 #include "PreviewReader.h"
 #include "Ui.h"
 #include "putgd/strings/history.h"
+#include "putgd/strings/record.h"
 #include <QDateTime>
 #include <QFileInfo>
 #include <QImageReader>
@@ -346,8 +347,18 @@ QString HistoryModel::copyResultLabel(const QJsonObject& r){
  else for(const auto& v:items){const auto f=v.toObject();if(f["uploadStatus"]=="local_only"&&f["local"].toObject()["status"]=="saved")++results;}
  return results>1?strings::history::model::copy_results(results):strings::history::model::copy_result();
 }
-bool HistoryModel::cancellable(const QJsonObject& r){return rowActive(r);}
-QString HistoryModel::cancelLabel(const QJsonObject& r,bool menu){return r.value("item").isObject()?strings::history::model::cancel_file():menu?strings::history::model::cancel_operation():strings::history::model::cancel_upload();}
+bool HistoryModel::privateRecording(const QJsonObject& op){return op["state"]=="recording"&&op["phase"]!="encoding";}
+bool HistoryModel::cancellable(const QJsonObject& r){
+ if(!rowActive(r))return false;
+ const auto op=shownOperation(r);
+ const auto phase=op["phase"].toString();
+ return !privateRecording(op)||QStringList{"preparing","ready","recording","paused","reviewing"}.contains(phase);
+}
+QString HistoryModel::cancelLabel(const QJsonObject& r,bool menu){
+ const auto op=shownOperation(r);
+ if(privateRecording(op))return op["phase"]=="preparing"||op["phase"]=="ready"?strings::record::overlays::cancel_recording():strings::record::overlays::discard();
+ return r.value("item").isObject()?strings::history::model::cancel_file():menu?strings::history::model::cancel_operation():strings::history::model::cancel_upload();
+}
 QString HistoryModel::cancelFeedback(bool oneFile){return oneFile?strings::history::model::cancelling_file():strings::history::model::cancellation_requested();}
 // Any failed local copy can be saved again from the retained artifact,
 // including one whose upload succeeded.

@@ -711,7 +711,7 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
         gst_pipeline_use_clock(GST_PIPELINE(pipeline), system);
         gst_object_unref(system);
         GstElement* source = gst_bin_get_by_name(GST_BIN(pipeline), "src");
-        attachSourceProbes(source, true, options.reopenableSource);
+        attachSourceProbes(source, true, options.reopenableSource || options.pipewireNode != 0);
         if (source) gst_object_unref(source);
     } else if (GstElement* source = gst_bin_get_by_name(GST_BIN(pipeline), "src")) {
         attachSourceProbes(source, false, options.reopenableSource);
@@ -1103,11 +1103,12 @@ void RecordingPipeline::poll() {
             continue;
         }
         Error error{"recording_failed", putgd::strings::record::recording_pipeline::capture_failed_message(e ? QString::fromUtf8(e->message) : QString()), {{"debug", QString::fromUtf8(debug ? debug : "").left(512)}}};
-        // A window stream's source failing (the window closed, or an old
-        // pipewiresrc refusing KWin's renegotiation after a resize) leaves the
-        // clip open: the session reopens the source or stops. A drain already
-        // under way ends without the source either way.
-        if (options_.reopenableSource && GST_MESSAGE_SRC(message) && QByteArrayView(GST_OBJECT_NAME(GST_MESSAGE_SRC(message))) == "src") {
+        // A PipeWire stream source failing (the desktop's Stop Screen Sharing
+        // indicator, a closed window, or an old pipewiresrc refusing KWin's
+        // renegotiation after a resize) leaves the clip open so the session can
+        // stop cleanly into review or reopen a window source. A drain already
+        // under way ends without the source either way (#4097).
+        if ((options_.reopenableSource || options_.pipewireNode != 0) && GST_MESSAGE_SRC(message) && QByteArrayView(GST_OBJECT_NAME(GST_MESSAGE_SRC(message))) == "src") {
             const bool report = !stopping_ && !sourceLost_;
             sourceLost_ = true;
             debugLog(QStringLiteral("source failed%1: %2").arg(report ? QString() : QStringLiteral(" (reported)"), error.message));

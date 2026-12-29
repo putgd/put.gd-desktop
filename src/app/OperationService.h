@@ -360,7 +360,7 @@ public:
  bool hasBannerGate() const {return bool(bannerGate_);}
  bool sourceHidesOwnBanners() const {return source_.hidesOwnBanners();}
  // With an item ID, cancels only that file's upload; the batch's other files continue.
- void cancel(const QString& id,JsonReply,const QString& itemId={});
+ void cancel(const QString& id,JsonReply,const QString& itemId={},const QString& activationToken={});
  // sharingOnly (#1496): finish the operation's wanted share links and nothing else.
  // Refused with retry_would_upload while any file still needs its upload; skips
  // local saves, which keep their own Retry local save.

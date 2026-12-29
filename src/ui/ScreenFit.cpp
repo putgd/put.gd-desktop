@@ -1,5 +1,6 @@
 #include "ScreenFit.h"
 #include "Ui.h"
+#include "core/HostEnvironment.h"
 
 #include <QElapsedTimer>
 #include <QEvent>
@@ -25,6 +26,16 @@ QRect freeArea(const QWidget* window)
     return display ? display->availableGeometry() : QRect();
 }
 bool onX11() { return QGuiApplication::platformName() == QLatin1String("xcb"); }
+bool onWayland() { return QGuiApplication::platformName().startsWith(QLatin1String("wayland")); }
+
+bool onUbuntuWayland()
+{
+    if (!onWayland()) return false;
+    auto desktop = qEnvironmentVariable("XDG_CURRENT_DESKTOP");
+    // The editor clears this variable when it selects Qt's generic theme.
+    if (desktop.isEmpty()) desktop = host::environment().value(QStringLiteral("XDG_CURRENT_DESKTOP"));
+    return desktop.split(QLatin1Char(':')).contains(QLatin1String("ubuntu"), Qt::CaseInsensitive);
+}
 
 class ScreenFit final : public QObject {
 public:
@@ -52,7 +63,7 @@ private:
     // CUT is what the last fit left; anything else is a size the window or the person chose since.
     static void remember(QSize now, QSize cut, QSize& wanted) { if (now != cut) wanted = now; }
     void fit(bool resize) {
-        if (roomOverride().isEmpty() && !onX11() && !QGuiApplication::platformName().startsWith(QLatin1String("wayland"))) return;
+        if (roomOverride().isEmpty() && !onX11() && !onWayland()) return;
         watch(screenOf(window_));
         const auto area = freeArea(window_);
         if (area.isEmpty()) return; // between screens: the next change has one
@@ -116,8 +127,19 @@ private:
 
 QSize screenRoom(const QWidget* window)
 {
-    const auto area = freeArea(window);
-    return area.isEmpty() ? QSize(1342, 720) : area.size() - spare;
+    if (!roomOverride().isEmpty()) return roomOverride();
+    const auto* display = screenOf(window);
+    return display ? screenRoom(display->size(), display->availableGeometry().size(), onUbuntuWayland())
+                   : QSize(1342, 720);
+}
+
+QSize screenRoom(QSize screenSize, QSize availableSize, bool ubuntuWayland)
+{
+    if (availableSize.isEmpty()) return {1342, 720};
+    // Qt Wayland can report the full output width even when Ubuntu's dock takes up
+    // part of it. Leave room for the dock and window placement when the width is unadjusted.
+    const int horizontal = ubuntuWayland && availableSize.width() == screenSize.width() ? 96 : spare.width();
+    return (availableSize - QSize(horizontal, spare.height())).expandedTo(QSize(1, 1));
 }
 void fitToScreen(QWidget* window) { new ScreenFit(window); }
 void setScreenRoomOverride(QSize room) { roomOverride() = room; }

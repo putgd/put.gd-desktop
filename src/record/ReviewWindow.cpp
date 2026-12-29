@@ -1738,7 +1738,7 @@ ReviewWindow::ReviewWindow(const Options& options, const RecordingConfig& config
     Ui::role(cancel_, "quiet");
     footerSep_ = Ui::rule(actionsHost_, Qt::Vertical);
     footerSep_->setFixedHeight(Ui::scaled(18));
-    draftState_ = Ui::label(putgd::strings::record::review_window::not_uploaded(), "meta", actionsHost_);
+    draftState_ = Ui::label({}, "meta", actionsHost_);
     draftState_->setObjectName("draftState");
     save_ = new QPushButton(putgd::strings::record::review_window::save_a_copy(), actionsHost_);
     save_->setObjectName("saveCopy");
@@ -1764,12 +1764,13 @@ ReviewWindow::ReviewWindow(const Options& options, const RecordingConfig& config
     detailsAction->setDefaultWidget(destinationFull_);
     details->addAction(detailsAction);
     destinationMenu_->setMenu(details);
-    upload_ = new QPushButton(putgd::strings::record::review_window::upload_button(), actionsHost_);
+    const auto submitLabel = keepsInArchive() ? putgd::strings::editor::editor_window::keep_in_archive() : putgd::strings::record::review_window::upload_button();
+    upload_ = new QPushButton(submitLabel, actionsHost_);
     upload_->setObjectName("upload");
-    upload_->setIcon(Ui::icon("upload"));
+    if (keepsInArchive()) upload_->setAccessibleName(submitLabel);
+    upload_->setIcon(Ui::icon(keepsInArchive() ? "history" : "upload"));
     upload_->setDefault(true);
     Ui::role(upload_, "primary");
-    upload_->setToolTip(putgd::strings::record::review_window::upload_edited_clip_ctrl_enter());
     destinationChoice_ = Ui::choiceBox(actionsHost_);
     destinationChoice_->setObjectName("uploadDestinationChoice");
     destinationChoice_->setAccessibleName(putgd::strings::record::review_window::upload_to());
@@ -3268,7 +3269,8 @@ void ReviewWindow::upload(std::optional<quint64> refusalsAtPress) {
     // Where Upload goes can't take this clip (Ctrl+Enter with the button off): the warning says why.
     if (uploadBlocked()) { Ui::announceShown(uploadWarning_, {}); uploadWarning_->announce(); return; }
     if (uploadWaiting_) {
-        uploadNotice_ = {putgd::strings::record::review_window::upload_already_waiting_your_last(), QStringLiteral("info"), {}};
+        const auto text = keepsInArchive() ? putgd::strings::record::review_window::archive_waiting_for_change() : putgd::strings::record::review_window::upload_already_waiting_your_last();
+        uploadNotice_ = {text, QStringLiteral("info"), {}};
         refreshStatus();
         return;
     }
@@ -3277,7 +3279,10 @@ void ReviewWindow::upload(std::optional<quint64> refusalsAtPress) {
     view_->commitNudge();
     panel_->flushStrength();
     if (refusals_ != mark) {
-        uploadNotice_ = {putgd::strings::record::review_window::couldnt_apply_an_edit_so(), QStringLiteral("warning"), {}};
+        const auto text = keepsInArchive()
+            ? putgd::strings::record::review_window::archive_save_didnt_start_because(putgd::strings::record::review_window::a_change_wasnt_applied())
+            : putgd::strings::record::review_window::couldnt_apply_an_edit_so();
+        uploadNotice_ = {text, QStringLiteral("warning"), {}};
         refreshAll();
         return;
     }
@@ -3303,7 +3308,10 @@ void ReviewWindow::cancelUpload(const QString& why) {
     uploadWaiting_ = false;
     uploadWait_.stop();
     // Its own status line, kept when the awaited answer arrives.
-    uploadNotice_ = {putgd::strings::record::review_window::upload_didnt_start_because(why.isEmpty() ? putgd::strings::record::review_window::the_clip_changed() : why), QStringLiteral("warning"), {}};
+    const auto reason = why.isEmpty() ? putgd::strings::record::review_window::the_clip_changed() : why;
+    const auto text = keepsInArchive() ? putgd::strings::record::review_window::archive_save_didnt_start_because(reason)
+                                       : putgd::strings::record::review_window::upload_didnt_start_because(reason);
+    uploadNotice_ = {text, QStringLiteral("warning"), {}};
     refreshAll();
 }
 void ReviewWindow::emitConfig() {
@@ -3459,24 +3467,31 @@ void ReviewWindow::refreshFooter() {
             audioCheck_->setToolTip(config_.silent() ? putgd::strings::record::review_window::audio_unavailable_for_silent_format(formatShort(config_.format)) : audioName());
         }
     }
-    if (draftState_) {
-        if (const auto size = uploadSize()) {
-            const QString summary = ByteSize::fileSummary(size->bytes);
-            draftState_->setText(size->estimated ? putgd::strings::record::review_window::not_uploaded_estimated_size(summary) : putgd::strings::record::review_window::not_uploaded_size(summary));
-        } else {
-            draftState_->setText(putgd::strings::record::review_window::not_uploaded());
-        }
+    const bool local = keepsInArchive();
+    QString draft;
+    if (const auto size = uploadSize()) {
+        const QString summary = ByteSize::fileSummary(size->bytes);
+        if (local)
+            draft = size->estimated ? putgd::strings::record::review_window::estimated_clip_size(summary) : summary;
+        else
+            draft = size->estimated ? putgd::strings::record::review_window::not_uploaded_estimated_size(summary) : putgd::strings::record::review_window::not_uploaded_size(summary);
+    } else if (!local) {
+        draft = putgd::strings::record::review_window::not_uploaded();
     }
+    draftState_->setText(draft);
+    draftState_->setVisible(!draft.isEmpty());
     // A format the recording's own destination refuses goes where it sends other uploads, said here as it changes.
     const auto* followed = followedChoice();
-    const auto destinationName = followed ? followed->label : options_.destination;
+    const auto destinationName = local ? QString() : followed ? followed->label : options_.destination;
     const auto mode = followed ? sharingName(followed->sharingMode, followed->links) : sharingName(options_.sharingMode, options_.links);
     const auto summary = followed ? (followed->summary.isEmpty() ? followed->label : followed->summary) : options_.uploadSummary;
     const auto shown = destinationName.isEmpty() ? summary : destinationName + QStringLiteral(" · ") + mode;
     destinationMenu_->setText(shown);
     destinationMenu_->setProperty("destinationName", destinationName.isEmpty() ? summary : destinationName);
     destinationMenu_->setProperty("sharingSuffix", destinationName.isEmpty() ? QString() : QStringLiteral(" · ") + mode);
-    QStringList lines{putgd::strings::record::review_window::destination_line(destinationName), putgd::strings::record::review_window::sharing_line(mode), QString()};
+    QStringList lines;
+    if (!local) lines << putgd::strings::record::review_window::destination_line(destinationName)
+                      << putgd::strings::record::review_window::sharing_line(mode) << QString();
     if (followed) lines << putgd::strings::record::review_window::destination_doesnt_accept_format(options_.destination, formatShort(config_.format), followed->label);
     lines << summary << formatLabel(config_.format, config_.codec) << formatHint(config_.format, config_.codec) << putgd::strings::record::review_window::audio_line(audioSummary());
     const auto details = lines.join(QLatin1Char('\n'));
@@ -3490,7 +3505,8 @@ void ReviewWindow::refreshFooter() {
     // Save and Upload stay enabled while sticky Redact/Blur is armed (#2536).
     upload_->setEnabled(!exporting_);
     save_->setEnabled(!exporting_);
-    upload_->setToolTip(putgd::strings::record::review_window::upload_edited_clip_ctrl_enter());
+    upload_->setToolTip(local ? putgd::strings::editor::editor_window::upload_summary_key(summary)
+                              : putgd::strings::record::review_window::upload_edited_clip_ctrl_enter());
     refreshUploadCheck();
     if (encrypt_) {
         const auto* active = activeChoice();
@@ -3517,8 +3533,10 @@ void ReviewWindow::layoutFooter() {
     const bool showChoice = destinationChoice_ && !destinationChoice_->isHidden();
     const bool showDestMenu = destinationMenu_ && !destinationMenu_->isHidden();
     const bool showEncrypt = encrypt_ && !encrypt_->isHidden();
+    const bool showDraft = !draftState_->isHidden();
 
-    QList<QWidget*> singleLeft{cancel_, footerSep_, draftState_};
+    QList<QWidget*> singleLeft{cancel_};
+    if (showDraft) singleLeft << footerSep_ << draftState_;
     QList<QWidget*> singleRight;
     if (showAudio) singleRight << audioCheck_;
     singleRight << formatBox_ << save_;
@@ -3537,15 +3555,13 @@ void ReviewWindow::layoutFooter() {
     cancel_->setProperty("uiFlush", twoRows);
     cancel_->style()->unpolish(cancel_);
     cancel_->style()->polish(cancel_);
-    footerSep_->setVisible(!twoRows);
+    footerSep_->setVisible(showDraft && !twoRows);
 
     if (!twoRows) {
         auto* row = new QHBoxLayout;
         row->setContentsMargins(0, 0, 0, 0);
         row->setSpacing(gap);
-        row->addWidget(cancel_, 0, Qt::AlignVCenter);
-        row->addWidget(footerSep_, 0, Qt::AlignVCenter);
-        row->addWidget(draftState_, 0, Qt::AlignVCenter);
+        for (auto* w : singleLeft) row->addWidget(w, 0, Qt::AlignVCenter);
         row->addStretch(1);
         for (auto* w : singleRight) {
             if (w == upload_) row->addSpacing(reviewSpace(Ui::Space::xs));
@@ -5286,6 +5302,17 @@ void ReviewWindow::closeEvent(QCloseEvent* e) {
     // Closing the window would discard the recording: ask first, as Discard… does.
     if (!closing_ && !exporting_) { e->ignore(); askDiscard(); return; }
     e->accept();
+}
+Error ReviewWindow::requestDiscard(const QString& activationToken) {
+    if (exporting_ || closing_ || !isVisible())
+        return {"recording_state", putgd::strings::record::review_window::the_review_controls_are_disabled(), {}};
+    if (chooser_->isOpen())
+        return {"recording_state", putgd::strings::record::review_window::the_save_copy_dialog_is(), {}};
+    if (isMinimized()) showNormal();
+    putgd::restoreIfMinimized(this);
+    if (!discard_) askDiscard();
+    if (discard_) putgd::activateWindow(discard_, activationToken);
+    return {};
 }
 void ReviewWindow::askDiscard() {
     if (exporting_ || closing_) return;

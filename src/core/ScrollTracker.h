@@ -244,8 +244,10 @@ struct TrackerHint {
   int sentNotches = 0;
   // The driver turns the wheel, also where it doesn't know how far the page goes.
   bool driven = false;
-  // Lost on a playing video before the first manual movement (#3674).
+  // Lost on a playing video before the first placed movement (#3674).
   bool openingVideo = false;
+  // For a first forward notch, the strip already seen before it (-1 otherwise).
+  int videoRowsBefore = -1;
 };
 
 // A rectangle of the frame in frame pixels: x, y its top left corner. Empty
@@ -294,6 +296,7 @@ struct TrackResult {
   bool byExpectation = false;  // repeating content: the expected offset chose among equal candidates
   bool onHint = false;         // placed on the driver's hint alone (nothing to compare)
   bool recovered = false;      // found inside the image after skipped frames
+  bool joinedVideo = false;    // the movement spans the whole opening video recovery
   // NoMovement with nothing proved (most of the frame stood still, nothing
   // moved as the page): the sum of hints since the last placed frame is kept
   // for the next frame. A frame proved still starts the sum again.
@@ -402,6 +405,8 @@ class ScrollTracker {
   TrackTotals finish(const FrameView* screen = nullptr, bool here = false);
 
   TrackState state() const { return state_; }
+  // A fixed-height pan can match once. Only a growing strip keeps its top rows.
+  int growingPageRows() const { return videoEdge_.moves >= 2 ? videoEdge_.lastSeen : 0; }
   const TrackTotals& totals() const { return totals_; }
   long long top() const { return top_; }
   long long bottom() const { return bottom_; }
@@ -537,8 +542,14 @@ class ScrollTracker {
   struct LatePicture { int left, right, top, bottom, changedAt; };
   std::vector<LatePicture> late_;
   std::vector<uint8_t> latePixels_;
+  std::vector<LatePicture> findPlaceholders(const Signature& cur, const Signature& ref, int d,
+                                            const std::vector<uint64_t>& blocked,
+                                            const std::vector<LatePicture>* skipA = nullptr, int skipAOff = 0,
+                                            const std::vector<LatePicture>* skipB = nullptr) const;
   void latePictures(const FrameView& frame, const Signature& cur, const Signature& ref, int d,
                     const std::vector<uint64_t>& blocked, bool done = false);
+  bool placeholderRecovery(const Signature& cur, const Signature& ref, long long pos, const Candidate& cand,
+                           bool hadRecovery);
   const Signature* prevSig() const;
   // The frame with its lines on the rows they have in the last placed one, where
   // they moved unevenly (UnevenLines.h); its signature in work_ then is of that.
@@ -584,7 +595,8 @@ class ScrollTracker {
     int rows = 0;
   };
   double storeCells(const Signature& cur, long long pos, int y0, int y1, StoreFit* fit) const;
-  bool recoveryConflict(const Signature& cur, long long at, const Signature* previous = nullptr, int step = 0) const;
+  bool recoveryConflict(const Signature& cur, long long at, const Signature* previous = nullptr, int step = 0,
+                        const LatePicture* ignore = nullptr) const;
   // How a frame agrees with the image's own pixels at pos: the cells that
   // show something, the rows of tiles and the bands that hold them, and of
   // both those off by a tenth of their cells or more.
@@ -611,6 +623,7 @@ class ScrollTracker {
   std::optional<LineShift> shift_;
   LineSplit pendingSplit_;
   int skippedInsert_ = 0;
+  bool shiftOfLast_ = false;  // shift_ was found against the frame that is still last_
   std::vector<uint8_t> straight_;
   std::vector<uint8_t> goneRow_;  // the pixels of row shift_->gone
   // The cells of last_ as it came.

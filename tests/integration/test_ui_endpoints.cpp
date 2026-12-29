@@ -7,6 +7,7 @@
 #include <QLocalSocket>
 #include <QElapsedTimer>
 #include <QSignalSpy>
+#include <tuple>
 #include "fixtures/Waits.h"
 using namespace putgd;
 using namespace putgd::test;
@@ -133,6 +134,57 @@ private slots:
   };
   Error error;for(const auto& [method,params]:invalid){request(f.server,method,params,[&](Error e,QJsonObject){error=e;});QCOMPARE(error.code,QString("invalid_request"));}
   setup.reset();request(f.server,"setup.inspect",{{"id","missing"}},[&](Error e,QJsonObject){error=e;});QCOMPARE(error.code,QString("setup_unavailable"));
+ }
+ void emptyCredentialFieldsAreRejectedBeforeStartingAStoreJob() {
+  struct StoreProbe final:CredentialStore {
+   int saves=0;
+   void save(const QString&,const QJsonObject&,Credentials,std::function<void(Error)> done) override {
+    ++saves;done({});
+   }
+  } credentials;
+  Fixture f;
+  auto doc=Settings::developmentTemplate();
+  auto profile=doc["profiles"].toArray().first().toObject();
+  profile["credentials"]=QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}};
+  QJsonArray profiles{profile};
+  for(const auto* provider:{"cloudflare-r2","backblaze-b2","nextcloud","webdav"}) {
+   auto other=profile;
+   other["id"]=provider;
+   other["provider"]=provider;
+   other["settings"]=QJsonObject{};
+   profiles.append(other);
+  }
+  doc["profiles"]=profiles;
+  SettingsService settings(f.root.filePath("destinations.json"),[](const QString&,const QJsonObject&){return Error{};});
+  QVERIFY(settings.save(doc,{}));
+  SetupService setup(settings,credentials,{});
+  QSignalSpy changed(&setup,&SetupService::changed);
+  const auto revision=settings.revision();
+  const auto s3=profile["id"].toString();
+  const QList<std::tuple<QString,QString,QString,QString>> cases{
+   {s3,{},{},"Enter the Access key ID and Secret access key."},
+   {s3,{},"synthetic-secret","Enter the Access key ID."},
+   {s3,"synthetic-access",{},"Enter the Secret access key."},
+   {"cloudflare-r2",{},"synthetic-secret","Enter the Access key ID."},
+   {"backblaze-b2",{},{},"Enter the Application key ID and Application key."},
+   {"nextcloud",{},"synthetic-password","Enter the Login name."},
+   {"webdav","synthetic-user",{},"Enter the Password."},
+  };
+  for(const auto& [id,access,secret,message]:cases) {
+   bool replied=false;
+   setup.start("storeCredentials",id,revision,{{"accessKey",access},{"secretKey",secret},{"sessionToken",QString()}},
+    [&](Error error,QJsonObject result){
+     replied=true;
+     QCOMPARE(error.code,QString("credential_fields_missing"));
+     QCOMPARE(error.message,message);
+     QVERIFY(!ErrorLog::userFacing(error));
+     QVERIFY(result.isEmpty());
+    });
+   QVERIFY(replied);
+  }
+  QCOMPARE(changed.count(),0);
+  QCOMPARE(credentials.saves,0);
+  QCOMPARE(settings.revision(),revision);
  }
  // #3125: an upload refused because the credentials are locked has no receipt. The Error log's Unlock saved
  // credentials loads the ones of its destination, and its Retry upload then works. An uploaded file's entry still

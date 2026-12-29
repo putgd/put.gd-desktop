@@ -22,6 +22,7 @@ class MovingScreen {
   void frame(const FrameView& frame, long long atMs, bool lost);
   // Holds from then on.
   bool seen() const { return verdict_ == Verdict::Moving; }
+  bool undecided() const { return verdict_ == Verdict::Open; }
 
  private:
   enum class Verdict { Open, Moving, Unknown };
