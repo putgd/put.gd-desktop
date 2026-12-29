@@ -6,9 +6,9 @@ other bundled components (including static runtime dependencies) are collected
 here. Downloads never execute source code. Missing exact sources are fatal.
 """
 import argparse
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-import gzip
 import hashlib
 import http.client
 import io
@@ -25,6 +25,7 @@ import time
 import urllib.request
 import urllib.error
 from urllib.parse import urlencode, urlsplit
+import zlib
 
 import appimage_gst
 from audit_native import sha256
@@ -107,6 +108,13 @@ def distro_cache_key(receipt):
     return hashlib.sha256('\n'.join(sorted(keys)).encode()).hexdigest()
 
 
+def git_cache_key(receipt, closure):
+    """Identify the git sources this image needs: each repository and its pinned commit."""
+    pins = [item['source'] for item in inventory(receipt)
+            if 'external' not in item and not item['id'].startswith('ubuntu:')] + closure['recipes']
+    return hashlib.sha256('\n'.join(sorted({git_source_key(pin) for pin in pins})).encode()).hexdigest()
+
+
 def runtime_inputs(receipt, path):
     lock = json.loads(path.read_text())
     runtime = next(t for t in receipt['toolLock']['tools'] if t['name'] == 'runtime-x86_64')
@@ -123,18 +131,24 @@ def _run(*args, **kwargs):
 
 GIT_ATTEMPTS = 3
 GIT_COMMAND_SECONDS = 240
+# Now and then a connection hangs before any data arrives, and a new one works at once. So a first try gets
+# 45 seconds. Every source needs less than 30, except this one.
+GIT_FIRST_TRY_SECONDS = 45
+GIT_SLOW_SOURCE = 'https://github.com/aws/aws-sdk-cpp'
 # Git gives up on a transfer that stays under 1000 bytes a second for two minutes.
-# aws-sdk-cpp takes 52 to 63 seconds, and GitHub can be silent while it prepares the data.
+# aws-sdk-cpp takes 52 to 76 seconds, and GitHub can be silent while it prepares the data.
 GIT_NETWORK = {'GIT_HTTP_LOW_SPEED_LIMIT': '1000', 'GIT_HTTP_LOW_SPEED_TIME': '120', 'GIT_TERMINAL_PROMPT': '0'}
 
 
 def checkout_git(repository, commit, checkout, *, sleep=time.sleep):
     """Fetch one pinned commit and its submodules, starting afresh when a transfer fails or stalls."""
     environment = {**os.environ, **GIT_NETWORK}
+    slow = repository.removesuffix('.git') == GIT_SLOW_SOURCE
 
     def git(*args):
+        seconds = GIT_FIRST_TRY_SECONDS if attempt == 1 and not slow else GIT_COMMAND_SECONDS
         # timeout also ends git's transfer helper, which would otherwise keep our pipe open.
-        _run('timeout', '--kill-after=10', str(GIT_COMMAND_SECONDS), 'git', '-C', str(checkout), *args, env=environment)
+        _run('timeout', '--kill-after=10', str(seconds), 'git', '-C', str(checkout), *args, env=environment)
 
     for attempt in range(1, GIT_ATTEMPTS + 1):
         try:
@@ -154,35 +168,152 @@ def checkout_git(repository, commit, checkout, *, sleep=time.sleep):
             sleep(5 * attempt)
 
 
+def git_source_key(source):
+    return source['repository'] + '@' + source['commit']
+
+
+def git_cache_entry(key):
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def submodules(repository, commit):
+    """List the path and pinned commit of each submodule in a commit's tree."""
+    found = []
+    for entry in _run('git', '-C', str(repository), 'ls-tree', '-rz', commit).stdout.split(b'\0'):
+        if entry.startswith(b'160000 '):
+            metadata, path = entry.split(b'\t', 1)
+            found.append((path.decode(), metadata.split()[2].decode()))
+    return found
+
+
+def download_lfs(checkout, commit, *, sleep=time.sleep):
+    """Make Git LFS put every file a commit's archive needs into the checkout's repository.
+
+    It downloads a file when git archive writes it, so a second attempt only gets what is missing.
+    """
+    for attempt in range(1, GIT_ATTEMPTS + 1):
+        try:
+            _run('timeout', '--kill-after=10', str(GIT_COMMAND_SECONDS), 'git', '-C', str(checkout),
+                 'archive', '--format=tar', '--output=/dev/null', commit, env={**os.environ, **GIT_NETWORK})
+            return
+        except subprocess.CalledProcessError as error:
+            if attempt == GIT_ATTEMPTS:
+                raise
+            print(f'::warning::Archiving {commit} again: attempt {attempt} of {GIT_ATTEMPTS} '
+                  f'ended with status {error.returncode}', file=sys.stderr, flush=True)
+            sleep(5 * attempt)
+
+
+def pack_checkout(checkout, commit, packs):
+    """Write a fetched commit and its recursive submodules as one git pack each, and their Git LFS files."""
+    download_lfs(checkout, commit)
+    directory = _run('git', '-C', str(checkout), 'rev-parse', '--path-format=absolute', '--git-common-dir')
+    for path in (Path(directory.stdout.decode().strip()) / 'lfs/objects').rglob('*'):
+        if path.is_file():
+            (packs / 'lfs').mkdir(exist_ok=True)
+            shutil.copyfile(path, packs / 'lfs' / path.name)
+    with (packs / (commit + '.pack')).open('wb') as stream:
+        subprocess.run(['git', '-C', str(checkout), 'pack-objects', '--revs', '--stdout', '--quiet'],
+                       input=(commit + '\n').encode(), stdout=stream, check=True)
+    for path, child in submodules(checkout, commit):
+        pack_checkout(checkout / path, child, packs)
+
+
+def fetch_packs(repository, commit, packs):
+    with tempfile.TemporaryDirectory(prefix='pggit-') as temp:
+        checkout = Path(temp) / 'checkout'
+        checkout_git(repository, commit, checkout)
+        actual = _run('git', '-C', str(checkout), 'rev-parse', 'HEAD').stdout.decode().strip()
+        if actual != commit:
+            raise ValueError('Source checkout differs from component commit')
+        packs.mkdir(parents=True)
+        pack_checkout(checkout, commit, packs)
+
+
+def open_lfs(packs, store):
+    """Lay out the Git LFS files kept with a source, each under the SHA-256 of its own bytes.
+
+    The pinned tree names an LFS file by its SHA-256, so git archive cannot find one that changed,
+    and fails: the rebuilt repository has no server to ask.
+    """
+    for path in (packs / 'lfs').glob('*'):
+        copy = store / 'copy'
+        shutil.copyfile(path, copy)
+        digest = sha256(copy)
+        target = store / 'objects' / digest[:2] / digest[2:4] / digest
+        target.parent.mkdir(parents=True, exist_ok=True)
+        copy.rename(target)
+
+
+def open_pack(pack, commit, repository):
+    """Rebuild a repository from a pack, which may come from a cache.
+
+    index-pack takes nothing on trust: it computes every object's ID from the object's bytes.
+    A changed object therefore no longer has the ID that the pinned commit leads to. fsck then
+    fails, as it does for an object left out. git archive alone would not always notice: it
+    ignores a missing .gitattributes, whose rules decide what it writes.
+    """
+    _run('git', 'init', '--quiet', '--bare', str(repository))
+    with pack.open('rb') as stream:
+        _run('git', '-C', str(repository), 'index-pack', '--stdin', stdin=stream)
+    _run('git', '-C', str(repository), 'update-ref', '--no-deref', 'HEAD', commit)
+    # As after a fetch of this one commit: export-subst in .gitattributes can print that its parents are cut off.
+    header = _run('git', '-C', str(repository), 'cat-file', 'commit', commit).stdout.split(b'\n\n', 1)[0]
+    if b'\nparent ' in header:
+        (repository / 'shallow').write_text(commit + '\n')
+    _run('git', '-C', str(repository), 'fsck', '--connectivity-only', '--no-dangling', '--no-progress', commit)
+
+
+def archive_packs(source, packs, target):
+    """Archive the pinned tree and its recursive submodules, including sparse trees."""
+    for path in (packs, *packs.rglob('*')):
+        # A restored cache can hold links and pipes. This one was saved without any.
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            raise ValueError('not a plain file or directory: ' + path.name)
+    target.mkdir()
+    result = []
+    with tempfile.TemporaryDirectory(prefix='pggit-') as temp:
+        store = Path(temp) / 'lfs'
+        store.mkdir()
+        open_lfs(packs, store)
+
+        def archive_tree(commit, relative):
+            repository = Path(temp) / commit
+            if not repository.exists():
+                open_pack(packs / (commit + '.pack'), commit, repository)
+                (repository / 'lfs').symlink_to(store)
+            file = target / (hashlib.sha256(relative.encode()).hexdigest()[:16] + '.tar')
+            _run('git', '-C', str(repository), 'archive', '--format=tar', '--output=' + str(file), commit,
+                 '--', *source.get('paths', []))
+            result.append({'file': file.name, 'treePath': relative, 'commit': commit})
+            for path, child in submodules(repository, commit):
+                archive_tree(child, (relative + '/' + path).lstrip('/'))
+        archive_tree(source['commit'], '')
+    (target / 'TREES.json').write_text(json.dumps(result, indent=2) + '\n')
+    return result
+
+
+# Written when a git source came from its server, so CI knows its cache needs saving.
+GIT_FETCHED = 'git-fetched'
+
+
 def git_source(source, cache, target):
-    """Archive a pinned tree and its recursive submodules, including sparse trees."""
+    """Archive a pinned source, reusing a restored copy only if it still yields the pinned commit."""
     repository, commit = source['repository'], source['commit']
     if not repository.startswith('https://') or urlsplit(repository).username is not None or not re.fullmatch(r'[0-9a-f]{40}', commit):
         raise ValueError('Source repository must be HTTPS with a full commit pin')
-    key = hashlib.sha256((repository + '@' + commit).encode()).hexdigest()
-    checkout = cache / key
-    if not checkout.exists():
-        checkout_git(repository, commit, checkout)
-    actual = _run('git', '-C', str(checkout), 'rev-parse', 'HEAD').stdout.decode().strip()
-    if actual != commit:
-        raise ValueError('Source checkout differs from component commit')
-    target.mkdir()
-    result = []
-
-    def archive_tree(tree, pin, relative):
-        file = target / (hashlib.sha256(relative.encode()).hexdigest()[:16] + '.tar')
-        _run('git', '-C', str(tree), 'archive', '--format=tar', '--output=' + str(file), pin,
-             '--', *source.get('paths', []))
-        result.append({'file': file.name, 'treePath': relative, 'commit': pin})
-        entries = _run('git', '-C', str(tree), 'ls-tree', '-rz', pin).stdout
-        for entry in entries.split(b'\0'):
-            if entry.startswith(b'160000 '):
-                metadata, path = entry.split(b'\t', 1)
-                child = path.decode()
-                archive_tree(tree / child, metadata.split()[2].decode(), (relative + '/' + child).lstrip('/'))
-    archive_tree(checkout, commit, '')
-    (target / 'TREES.json').write_text(json.dumps(result, indent=2) + '\n')
-    return result
+    packs = cache / 'git' / git_cache_entry(git_source_key(source))
+    if packs.exists() or packs.is_symlink():
+        try:
+            return archive_packs(source, packs, target)
+        except (subprocess.CalledProcessError, ValueError, OSError) as error:
+            print(f'::warning::Fetching {repository} again: its restored copy is unusable ({error})',
+                  file=sys.stderr, flush=True)
+            shutil.rmtree(target, ignore_errors=True)
+            _discard(packs)
+    fetch_packs(repository, commit, packs)
+    (cache / GIT_FETCHED).touch()
+    return archive_packs(source, packs, target)
 
 
 FETCH_WORKERS = 6
@@ -337,14 +468,13 @@ def distro_download(cached, package, version, apt):
     return origin
 
 
-def prune_distro_cache(cache, entries):
-    """Drop restored downloads of package versions this image no longer bundles.
+def prune_cache(root, entries):
+    """Drop restored sources of versions this image no longer bundles.
 
-    The tree is restored across package updates and saved again, so without this it
-    would grow with every superseded version.
+    The tree is restored across updates and saved again, so without this it would grow
+    with every superseded version.
     """
-    root = cache / 'ubuntu'
-    if root.is_dir():
+    if root.is_dir() and not root.is_symlink():
         for path in root.iterdir():
             if path.name not in entries:
                 _discard(path)
@@ -389,6 +519,68 @@ def fetch_archive(item, target):
     raise ValueError('Cannot obtain runtime source with its pinned checksum: ' + item['file'])
 
 
+class ParallelGzip:
+    """Compress a stream on every core, as consecutive gzip members.
+
+    Every member holds MEMBER bytes of input, so the number of cores never changes the file.
+    """
+    MEMBER = 8 * 1024 * 1024
+
+    def __init__(self, stream, workers=None):
+        self.stream = stream
+        self.workers = workers or os.cpu_count()
+        self.pool = ThreadPoolExecutor(self.workers)
+        self.input = bytearray()
+        self.members = deque()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, error, trace):
+        try:
+            if kind is None:
+                self._compress(bytes(self.input))
+                while self.members:
+                    self.stream.write(self.members.popleft().result())
+        finally:
+            self.pool.shutdown(cancel_futures=True)
+
+    def _compress(self, data):
+        # wbits 31 writes a gzip header without a name or time.
+        self.members.append(self.pool.submit(zlib.compress, data, 1, wbits=31))
+        # Reading is faster than compressing: wait rather than hold the whole archive in memory.
+        while len(self.members) > 2 * self.workers:
+            self.stream.write(self.members.popleft().result())
+
+    def write(self, data):
+        self.input += data
+        while len(self.input) >= self.MEMBER:
+            self._compress(bytes(self.input[:self.MEMBER]))
+            del self.input[:self.MEMBER]
+        return len(data)
+
+
+def staged_files(stage):
+    paths = [path for path in sorted(stage.rglob('*')) if path.is_file()]
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
+        return [{'file': path.relative_to(stage).as_posix(), 'sha256': digest, 'bytes': path.stat().st_size}
+                for path, digest in zip(paths, pool.map(sha256, paths))]
+
+
+def pack(stage, archive, timestamp):
+    with archive.open('wb') as stream, ParallelGzip(stream) as zipped:
+        with tarfile.open(fileobj=zipped, mode='w|', format=tarfile.PAX_FORMAT) as packed:
+            for path in sorted(stage.rglob('*')):
+                if path.is_file():
+                    info = packed.gettarinfo(str(path), path.relative_to(stage).as_posix())
+                    info.uid = info.gid = 0
+                    info.uname = info.gname = 'root'
+                    info.mtime = timestamp
+                    info.mode = 0o644
+                    with path.open('rb') as data:
+                        packed.addfile(info, data)
+
+
 def build(receipt_path, output, timestamp, cache, runtime_lock, *, git=git_source, apt=apt_source, fetch=fetch_archive):
     receipt = json.loads(receipt_path.read_text())
     components = inventory(receipt)
@@ -399,13 +591,13 @@ def build(receipt_path, output, timestamp, cache, runtime_lock, *, git=git_sourc
         stage = Path(temp)
         for name in ('upstream', 'runtime'):
             (stage / name).mkdir()
-        trees = archive_git_sources(
-            [(item['source'], stage / 'upstream' / item['id']) for item in components
-             if 'external' not in item and not item['id'].startswith('ubuntu:')]
-            + [(item, stage / 'runtime' / item['id']) for item in closure['recipes']], cache, git)
+        requests = ([(item['source'], stage / 'upstream' / item['id']) for item in components
+                     if 'external' not in item and not item['id'].startswith('ubuntu:')]
+                    + [(item, stage / 'runtime' / item['id']) for item in closure['recipes']])
+        trees = archive_git_sources(requests, cache, git)
+        prune_cache(cache / 'git', {git_cache_entry(git_source_key(source)) for source, _ in requests})
         with ThreadPoolExecutor(FETCH_WORKERS) as pool:
             list(pool.map(lambda item: fetch(item, stage / 'runtime' / item['file']), closure['archives']))
-        files = []
         sources = []
         distro_entries = set()
         for item in components:
@@ -435,7 +627,7 @@ def build(receipt_path, output, timestamp, cache, runtime_lock, *, git=git_sourc
             else:
                 name = 'upstream/' + item['id']
                 sources.append({**item, 'directory': name, 'trees': trees[stage / name]})
-        prune_distro_cache(cache, distro_entries)
+        prune_cache(cache / 'ubuntu', distro_entries)
         (stage / 'runtime/source-lock.json').write_text(json.dumps(closure, indent=2) + '\n')
         # Include exact build recipes, patches and configure options from the
         # release commit; never scrape arbitrary worktree files or payloads.
@@ -452,11 +644,8 @@ def build(receipt_path, output, timestamp, cache, runtime_lock, *, git=git_sourc
             path = stage / 'build-recipes' / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-        for path in sorted(stage.rglob('*')):
-            if path.is_file():
-                files.append({'file': path.relative_to(stage).as_posix(), 'sha256': sha256(path), 'bytes': path.stat().st_size})
         catalog = {'schemaVersion': 1, 'appImage': receipt['artifact'], 'components': sources,
-                   'runtime': closure, 'files': files}
+                   'runtime': closure, 'files': staged_files(stage)}
         (stage / 'SOURCES.json').write_text(json.dumps(catalog, indent=2) + '\n')
         (stage / 'README.txt').write_text(
             'Complete bundled-component source for put.gd AppImage ' + receipt['build']['version'] + '.\n'
@@ -470,17 +659,7 @@ def build(receipt_path, output, timestamp, cache, runtime_lock, *, git=git_sourc
             'libfuse patch, static-library sources and Alpine packaging recipes/patches. See runtime/\n'
             'source-lock.json for the upstream binary identity and version/provenance evidence.\n')
         archive = output / archive_name(receipt['build']['version'])
-        with archive.open('wb') as stream, gzip.GzipFile(filename='', fileobj=stream, mode='wb', mtime=0, compresslevel=1) as zipped:
-            with tarfile.open(fileobj=zipped, mode='w|', format=tarfile.PAX_FORMAT) as packed:
-                for path in sorted(stage.rglob('*')):
-                    if path.is_file():
-                        info = packed.gettarinfo(str(path), path.relative_to(stage).as_posix())
-                        info.uid = info.gid = 0
-                        info.uname = info.gname = 'root'
-                        info.mtime = timestamp
-                        info.mode = 0o644
-                        with path.open('rb') as data:
-                            packed.addfile(info, data)
+        pack(stage, archive, timestamp)
         result = {'schemaVersion': 1, 'format': 'appimage-complete-source', 'appImage': receipt['artifact'],
                   'file': archive.name, 'sha256': sha256(archive), 'bytes': archive.stat().st_size,
                   'components': components, 'runtime': closure}
@@ -541,11 +720,16 @@ def main():
     p.add_argument('--output-dir', type=Path)
     p.add_argument('--timestamp', type=int)
     p.add_argument('--print-cache-key', action='store_true', help='Print the Ubuntu source cache key and exit')
+    p.add_argument('--print-git-cache-key', action='store_true', help='Print the git source cache key and exit')
     p.add_argument('--cache', type=Path, default=ROOT / 'build/dependencies/appimage-complete-source')
     p.add_argument('--runtime-lock', type=Path, default=ROOT / 'packaging/appimage/runtime-source.json')
     a = p.parse_args()
     if a.print_cache_key:
         print(distro_cache_key(json.loads(a.receipt.read_text())))
+        return
+    if a.print_git_cache_key:
+        receipt = json.loads(a.receipt.read_text())
+        print(git_cache_key(receipt, runtime_inputs(receipt, a.runtime_lock)))
         return
     if a.output_dir is None or a.timestamp is None:
         p.error('--output-dir and --timestamp are required to collect sources')
