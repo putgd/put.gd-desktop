@@ -19,6 +19,7 @@ struct FadeInputs {
  QString kwinFade;                      // kwinrc [Plugins] fadeEnabled: the other choice
  QString kwinFadeOutMs;                 // kwinrc [Effect-fade] FadeOutTime
  std::optional<bool> gnomeAnimations;   // org.gnome.desktop.interface enable-animations
+ std::optional<bool> cinnamonAnimations; // org.Cinnamon AnimationsEnabled
  std::optional<int> hyprlandMenuMs;     // Hyprland's own fade of a closed menu
  std::optional<int> hyprlandWindowMs;   // until a closed window is gone and its neighbours stand in its place
  std::optional<int> hyprlandLayerMs;    // Hyprland's closing animation for a notification layer surface (#3857)
@@ -44,5 +45,5 @@ int remainingMs(const Fade&, qint64 sinceCloseMs);
 // can't be read leaves them unset.
 void readHyprland(FadeInputs&, const QByteArray& animations, const QByteArray& enabled);
 // The settings of this session, without GNOME's, which only the desktop portal knows.
-FadeInputs readInputs();
+FadeInputs readInputs(bool forNotification = false);
 }

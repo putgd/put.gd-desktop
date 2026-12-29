@@ -2,6 +2,7 @@
 #include "core/NotificationServer.h"
 #include "core/ActivationToken.h"
 #include "core/Settings.h"
+#include "platform/NativeSession.h"
 #include "TrayMenu.h"
 #include "putgd/strings/tray.h"
 #include <QSet>
@@ -250,7 +251,7 @@ private:
  QSet<uint> plasmaResidentNotifications_; // Plasma action notices kept resident for its list (#3960)
  struct OpenNotification {
   QString summary;
-  bool dismissible = false; // !warning && no action buttons: safe to close on fallback (#3763)
+  bool dismissible = false; // Safe to close before a capture.
   QElapsedTimer shownAt;
  };
  QHash<uint,OpenNotification> openNotifications_; // every one sent and not reported closed
@@ -530,6 +531,11 @@ void NativeTrayPrivate::notify(const QString& title, const QString& message, boo
  // A click on a notification without a link does what its onClick button does.
  if(link.isEmpty())for(const auto& action:actions)if(action.onClick&&action.key!="default"){names<<"default"<<action.label;values.insert("default",action.key+'\n'+action.value);break;}
  const bool hasActions=!values.isEmpty();
+ const bool cinnamon=notificationServer_==QLatin1String("cinnamon")&&cinnamonCoreSessionEnvironment();
+ const bool dismissible=!warning&&(cinnamon?names.isEmpty():!hasActions);
+ // Cinnamon reports transient banners closed when they expire. Its notification
+ // list can otherwise keep routine notices open after the popup has disappeared.
+ if(cinnamon&&dismissible)hints.insert("transient",true);
  const int timeout=NativeTray::notificationTimeoutMs(notificationServer_,hasActions);
  // Cinnamon removes an app's non-resident notifications as soon as one of its
  // windows takes focus, buttons and all; a resident one stays until used (#151).
@@ -542,7 +548,6 @@ void NativeTrayPrivate::notify(const QString& title, const QString& message, boo
  ++notificationsInFlight_;
  const auto generation=notificationGeneration_;
  const auto serial=++notifySerial_;const auto summary=title.left(512);
- const bool dismissible=!warning&&values.isEmpty();
  inFlight_.insert(serial,dismissible);
  auto* pending = new QDBusPendingCallWatcher(bus_.asyncCall(call, callTimeoutMs), this);
  connect(pending, &QDBusPendingCallWatcher::finished, this, [this,generation,serial,summary,dismissible,link,values,resident,plasmaResident,undelivered](QDBusPendingCallWatcher* p) {
