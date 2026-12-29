@@ -392,6 +392,26 @@ exit "$STATUS"
         for group in groups:
             self.assertRegex('scroll_tracker_contract_' + group, pattern)
 
+    def test_sanitizer_shards_partition_the_contract_preset(self):
+        ci = job(workflow('ci.yml'), 'sanitizers')
+        self.assertIn('fail-fast: false', ci)
+        self.assertIn('part: ${{ matrix.part }}', ci)
+        full, regular = re.search(r"""fromJSON\(inputs.full_sanitizers && '([^']+)' \|\| '([^']+)'\)""", ci).groups()
+        self.assertEqual(json.loads(full), ['all'])
+        parts = json.loads(regular)
+        self.assertCountEqual(parts, ['core', *(f'scroll-{i}' for i in range(1, 6))])
+        cmake = (ROOT / 'cmake/TestsScroll.cmake').read_text()
+        self.assertIn('LABELS "asan-scroll-${scroll_shard}"', cmake)
+        self.assertIn('math(EXPR scroll_shard "${scroll_shard} % 5 + 1")', cmake)
+        action = (ROOT / '.github/actions/sanitizers/action.yml').read_text()
+        self.assertIn('scroll-*) selection=(-L "^asan-$PART$")', action)
+        excluded = re.search(r"core\) selection=\(-LE '([^']+)'\)", action)[1]
+        for part in parts:
+            self.assertEqual(bool(re.fullmatch(excluded, 'asan-' + part)), part != 'core')
+        self.assertIn('--preset "$PUTGD_SANITIZER_PRESET" --parallel 4 --no-tests=error "${selection[@]}"', action)
+        self.assertIn("if: inputs.part == 'core' && github.event_name == 'push'", action)
+        self.assertIn('targets=(--target test_scroll_tracker)', action)
+
     def test_nightly_runs_every_test_under_the_sanitizers_without_gating_publication(self):
         # #2065: once a day, the whole set under ASan/UBSan; the pull-request job keeps the core contracts.
         nightly = workflow('nightly.yml')
@@ -407,7 +427,7 @@ exit "$STATUS"
             self.assertNotIn('sanitizers', job(nightly, name).split('runs-on:', 1)[0])
         self.assertIn('uses: ./.github/workflows/ci-images.yml', job(nightly, 'images'))
         ci = job(workflow('ci.yml'), 'sanitizers')
-        self.assertIn('name: sanitizers (clang ASan/UBSan)', ci)
+        self.assertIn('name: sanitizers (clang ASan/UBSan, ${{ matrix.part }})', ci)
         self.assertIn("scope: ${{ inputs.full_sanitizers && 'all' || 'contracts' }}", ci)
         action = (ROOT / '.github/actions/sanitizers/action.yml').read_text()
         self.assertIn('all) echo "PUTGD_SANITIZER_PRESET=clang-asan-all"', action)

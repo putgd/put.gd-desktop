@@ -14,8 +14,9 @@ import subprocess
 import time
 from urllib.parse import urlencode
 
-SOURCE_JOBS = frozenset({'contracts', 'contracts (surface)', 'linux (24.04)', 'linux (26.04)',
-                         'sanitizers (clang ASan/UBSan)', 'CI'})
+SANITIZER_JOBS = frozenset(f'sanitizers (clang ASan/UBSan, {part})'
+                           for part in ('core', 'scroll-1', 'scroll-2', 'scroll-3', 'scroll-4', 'scroll-5'))
+SOURCE_JOBS = frozenset({'contracts', 'contracts (surface)', 'linux (24.04)', 'linux (26.04)', 'CI'}) | SANITIZER_JOBS
 # package.yml's matrix and collect.py's NATIVE_TARGETS.
 NATIVE = ('ubuntu24.04', 'ubuntu26.04', 'debian13', 'fedora44', 'fedora45')
 PACKAGE_JOBS = frozenset({*(f'packages / native ({name})' for name in NATIVE),
