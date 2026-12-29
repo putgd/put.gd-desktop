@@ -241,18 +241,19 @@ exit "$STATUS"
         self.assertIn('needs: arch', install)
         self.assertIn('name: release-native-archlinux', install)
         self.assertIn('bash tools/releases/smoke-arch.sh', install)
-        sources = job(packages, 'appimage-sources').split('steps:', 1)[0]
-        self.assertIn("if: github.event_name != 'pull_request' || github.base_ref != 'nightly' || "
-                      "!inputs.defer_sources || inputs.release_tag != '' || inputs.planned_nightly\n", sources)
+        # A pull request into nightly may leave these to its push; no other run can.
+        for name, check in (('appimage-sources', 'sources'), ('sbom', 'sbom'), ('appimage-pipewire', 'pipewire')):
+            self.assertIn("if: github.event_name != 'pull_request' || github.base_ref != 'nightly' || "
+                          f"!contains(inputs.defer, '{check}') || inputs.release_tag != '' || inputs.planned_nightly\n",
+                          job(packages, name).split('steps:', 1)[0])
         collect = job(packages, 'collect')
         self.assertIn("if: inputs.release_tag != ''", collect)
         self.assertIn('needs: [native, arch, arch-install, appimage, appimage-sources, sbom]', collect)
         self.assertIn('python3 tools/releases/collect.py', collect)
         self.assertIn('name: release-assets', collect)
-        # Every run, tagged or not, makes the SBOMs and their vulnerability report (#420).
+        # Every push and release makes the SBOMs and their vulnerability report (#420).
         sbom = job(packages, 'sbom')
         self.assertIn('needs: [native, arch, arch-install, appimage]', sbom)
-        self.assertNotIn('if:', sbom.split('steps:', 1)[0])
         for text in ('sbom.py tools', 'sbom.py database', 'sbom.py generate', 'sbom.py scan', '--release-tag "$RELEASE_TAG"',
                      'name: release-sbom', 'name: vulnerability-report'):
             self.assertIn(text, sbom)

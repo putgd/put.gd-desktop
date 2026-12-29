@@ -15,10 +15,10 @@ on:
         description: JSON object, CI image profile -> image reference (ci-images.yml)
         type: string
         required: true
-      defer_sources:
-        description: Collect unchanged AppImage component sources on the nightly push
-        type: boolean
-        default: false
+      defer:
+        description: Checks a pull request into nightly leaves to the push, of sources, sbom and pipewire (tools/ci/changes.py)
+        type: string
+        default: ''
       planned_nightly:
         description: Build under the nightly tag this commit will get; the tag exists only in each job's checkout
         type: boolean
@@ -490,7 +490,7 @@ jobs:
 
   appimage-sources:
     # Only ordinary PRs to nightly may defer collection. Every publishable run needs it.
-    if: github.event_name != 'pull_request' || github.base_ref != 'nightly' || !inputs.defer_sources || inputs.release_tag != '' || inputs.planned_nightly
+    if: github.event_name != 'pull_request' || github.base_ref != 'nightly' || !contains(inputs.defer, 'sources') || inputs.release_tag != '' || inputs.planned_nightly
     needs: appimage
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -557,6 +557,7 @@ jobs:
 
   appimage-pipewire:
     # Run against the exact new image while SBOM/source collection proceeds.
+    if: github.event_name != 'pull_request' || github.base_ref != 'nightly' || !contains(inputs.defer, 'pipewire') || inputs.release_tag != '' || inputs.planned_nightly
     needs: appimage
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -586,6 +587,7 @@ jobs:
   sbom:
     # CycloneDX SBOMs of every package and their Grype report (#420, docs/release/release.md).
     # packaging/sbom/policy.json decides which findings flag and which block this channel.
+    if: github.event_name != 'pull_request' || github.base_ref != 'nightly' || !contains(inputs.defer, 'sbom') || inputs.release_tag != '' || inputs.planned_nightly
     needs: [native, arch, arch-install, appimage]
     runs-on: ubuntu-24.04
     # Normally 3 minutes, most of it importing the Grype database.

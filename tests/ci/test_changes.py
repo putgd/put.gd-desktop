@@ -179,13 +179,28 @@ class Selection(unittest.TestCase):
 
     def test_defer_only_known_source_neutral_package_prs(self):
         paths = ['cmake/Recording.cmake', 'src/record/ScrollCapture.cpp', 'tests/unit/test_scroll_tracker.cpp']
-        self.assertTrue(changes.select_pr(paths, 'nightly')['defer_sources'])
-        self.assertFalse(changes.select_pr(paths, 'main').get('defer_sources'))
+        self.assertIn('sources', changes.select_pr(paths, 'nightly')['defer'])
+        self.assertFalse(changes.select_pr(paths, 'main').get('defer'))
         for path in ('packaging/appimage/media.json', 'tools/releases/provision-ort.py', 'tools/ci/images/profiles.json',
                      'cmake/dependency-lock.json', 'tools/proton/runtime-lock.json', '.github/workflows/package.yml',
                      'cmake/Unknown.cmake', 'new/path'):
             with self.subTest(path=path):
-                self.assertFalse(changes.select_pr(paths + [path], 'nightly')['defer_sources'])
+                self.assertNotIn('sources', changes.select_pr(paths + [path], 'nightly')['defer'])
+
+    def test_a_package_pr_defers_only_checks_its_files_cannot_change(self):
+        for paths, expected in (
+                (['cmake/Ui.cmake', 'src/ui/Ui.h'], ['sbom', 'pipewire']),
+                (['cmake/Ui.cmake', 'src/record/WaylandAcquisition.cpp'], ['sbom']),
+                (['cmake/Recording.cmake'], ['sources', 'sbom']),
+                (['packaging/linux/CMakeLists.txt'], ['pipewire']),
+                (['tools/proton/runtime.ts'], ['pipewire']),
+                (['cmake/dependency-lock.json'], []), (['packaging/sbom/policy.json'], []),
+                (['packaging/appimage/AppRun'], []), (['tools/releases/sbom.py'], []),
+                (['.github/workflows/package.yml'], []), (['.github/workflows/ci.yml'], []),
+                (['tools/ci/images/provision.sh'], []), (['CMakeLists.txt'], []), (['new/path', 'cmake/Ui.cmake'], [])):
+            with self.subTest(paths=paths):
+                self.assertEqual(changes.select_pr(paths, 'nightly')['defer'], expected)
+        self.assertEqual(changes.select_pr(['src/ui/Ui.h'], 'nightly')['defer'], [])
 
     def test_the_map_pin_runs_contracts_only(self):
         self.assertSelects(['tools/maintenance/harness.py', 'tests/desktop/test_surface_harness.py'],

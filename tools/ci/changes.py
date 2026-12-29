@@ -105,6 +105,26 @@ def _source_neutral(path):
     return not _packaging(path) and (_documentation(path) or _contract_only(path))
 
 
+def deferred(paths):
+    """The package checks that a pull request into nightly leaves to its push, which runs every one of
+    them before a nightly can be published. An unlisted path defers nothing."""
+    known = [path for path in paths if path not in PR_NARROWED
+             and not _documentation(path) and not _contract_only(path)]
+    # sbom reads the lock files, notices and packaged components.
+    sbom = ('src/', 'tests/', 'cmake/', 'integrations/')
+    # appimage-pipewire checks the image's GStreamer plugin with src/record's own properties.
+    pipewire = (*sbom, 'packaging/linux/', 'packaging/nix/', 'tools/proton/')
+    skip = []
+    if all(_source_neutral(path) for path in paths):
+        skip.append('sources')
+    if all(path.startswith(sbom) and path != 'cmake/dependency-lock.json' for path in known):
+        skip.append('sbom')
+    if all(path.startswith(pipewire) and not path.startswith(PIPEWIRE_PREFIXES)
+           and path not in ('cmake/dependency-lock.json', 'cmake/Recording.cmake') for path in known):
+        skip.append('pipewire')
+    return skip
+
+
 def _packaging(path):
     return path in PACKAGING_FILES or path.startswith(PACKAGING_PREFIXES)
 
@@ -158,7 +178,7 @@ def select_pr(paths, target):
     result['paths'] = paths
     if any(p in PR_TEST_FILES | PR_TEST_CMAKE for p in paths):
         result.update(build=True, sanitizers=True)
-    result['defer_sources'] = result['packages'] and all(_source_neutral(path) for path in paths)
+    result['defer'] = deferred(paths) if result['packages'] else []
     return result
 
 
@@ -191,8 +211,8 @@ def main():
     result['event'] = args.event
     if os.environ.get('GITHUB_OUTPUT'):
         with open(os.environ['GITHUB_OUTPUT'], 'a') as stream:
-            if result.get('defer_sources'):
-                stream.write('defer_sources=true\n')
+            if result.get('defer'):
+                stream.write(f"defer={' '.join(result['defer'])}\n")
             stream.write(f"build={str(result['build']).lower()}\n")
             stream.write(f"packages={str(result['packages']).lower()}\n")
             stream.write(f"sanitizers={str(result['sanitizers']).lower()}\n")
