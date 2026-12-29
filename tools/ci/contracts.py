@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Run one group of hosted Python contract suites and retain a structured report.
 
-Every suite in a group runs even after an earlier failure. The report records
-each command and exit code; the process exits with the first failing code.
+Every suite in a group runs even after an earlier failure, one per processor at a time. The report
+records each command and exit code in suite order; the process exits with the first failing code.
 For lab and surface, --harness points to a clean checkout of the map's pin.
 Omitting --harness for lab checks out the pin in a temporary directory.
 No suite can reach the desktop of whoever runs this (tests/__init__.py).
 """
 import argparse
 import ast
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -67,21 +68,26 @@ def suite_command(suite, root=ROOT):
     return [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', suite]
 
 
+def run_suite(command, root):
+    started = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix='putgd-tests-', ignore_cleanup_errors=True) as runtime:
+        environment = without_desktop(os.environ, runtime)
+        result = subprocess.run(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, env=dict(environment, PYTHONDONTWRITEBYTECODE='1'))
+    seconds = round(time.monotonic() - started, 2)
+    print(f"{'ok  ' if result.returncode == 0 else 'FAIL'} {command[-1]} ({seconds}s)", flush=True)
+    return {'command': command[1:], 'exitCode': result.returncode, 'seconds': seconds}, result.stdout
+
+
 def run_group(group, output, root=ROOT):
     commands = [suite_command(suite, root) for suite in suites(group, root)]
-    results, log = [], []
-    for command in commands:
-        started = time.monotonic()
-        with tempfile.TemporaryDirectory(prefix='putgd-tests-', ignore_cleanup_errors=True) as runtime:
-            environment = without_desktop(os.environ, runtime)
-            result = subprocess.run(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    text=True, env=dict(environment, PYTHONDONTWRITEBYTECODE='1'))
-        name = command[-1]
-        results.append({'command': command[1:], 'exitCode': result.returncode,
-                        'seconds': round(time.monotonic() - started, 2)})
-        log.append('$ python3 ' + ' '.join(command[1:]) + '\n' + result.stdout)
-        print(f"{'ok  ' if result.returncode == 0 else 'FAIL'} {name} "
-              f"({results[-1]['seconds']}s)", flush=True)
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
+        # The largest files first, so a long suite doesn't start last and run on alone.
+        running = {command[-1]: pool.submit(run_suite, command, root)
+                   for command in sorted(commands, key=lambda c: -(root / c[-1]).stat().st_size)}
+    done = [running[command[-1]].result() for command in commands]
+    results = [result for result, _ in done]
+    log = ['$ python3 ' + ' '.join(result['command']) + '\n' + text for result, text in done]
     (output / (group + '-contracts.log')).write_text('\n'.join(log))
     (output / (group + '-contracts.json')).write_text(json.dumps(
         {'suites': results, 'scope': GROUPS[group]['scope']}, indent=2) + '\n')
@@ -132,7 +138,8 @@ def run_pinned(group, output, pin):
         files = [path.relative_to(tree).as_posix() for pattern in SURFACE
                  for path in sorted(tree.glob(pattern)) if path.is_file()]
         check_inventory(group, files)
-        command = [sys.executable, '-B', '-m', 'pytest', '-v', *files,
+        # Each file stays whole in one worker (pytest-xdist).
+        command = [sys.executable, '-B', '-m', 'pytest', '-v', '-n', str(os.cpu_count()), '--dist', 'loadfile', *files,
                    '--junitxml=' + str(output.resolve() / 'surface-tests.xml')]
         return subprocess.run(command, cwd=tree, env=dict(os.environ, PUTGD_MAP_HARNESS=str(pin))).returncode
 
