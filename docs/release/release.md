@@ -80,13 +80,23 @@ requires a signed cache hit.
 ### Nightly
 
 `.github/workflows/nightly.yml` runs at 10:23 UTC on `nightly` and on demand
-(`gh workflow run nightly.yml --ref nightly`). GitHub can delay scheduled work;
-this is not a delivery-time guarantee. Its `plan` job derives the nightly tag for
-`nightly` HEAD. When that exact source is already a complete, verified public
-nightly, the run stops there: nothing is built or published. Otherwise it
-creates the immutable tag. Push CI on `nightly` has normally already tested and
-packaged that commit under the nightly's name; the run then verifies those
-packages against the tag and publishes them as a prerelease. When no such push-CI
+(`gh workflow run nightly.yml --ref nightly`). GitHub can delay scheduled work.
+The read-only `plan` job derives the nightly tag from the commit that started
+the run. If that commit already has a complete, verified public nightly, it
+skips the build and publication. The daily scan of the latest stable release
+runs independently.
+
+Otherwise, `nightly-publish.yml` takes the `nightly-publication` lock and
+checks again in case another run published that commit while it waited.
+It reserves the installer and source tags together before waiting for push
+CI. A retry verifies any existing tag against the commit and creates only
+missing tags. The lock covers publication and pruning. The daily sanitizer
+suite and UI catalog can run on the same commit while the publisher waits
+for CI. Neither they nor the surface map or Nix cache hold up the next cut.
+
+Push CI on `nightly` normally tests and packages the commit under the nightly's
+name. The publisher verifies those packages against the tag and publishes
+them as a prerelease. When no such push-CI
 run is usable, it reuses passing source CI for that exact commit when available
 (otherwise runs the full suite), builds and checks all tagged packages, and
 publishes the collected installers. [CI coverage](ci.md#nightly-package-reuse)
@@ -100,9 +110,9 @@ instead of at its next six-hourly deploy. The step needs the `SITE_DISPATCH_TOKE
 secret and only warns when the notification fails; see
 [Notifying put.gd-site](ci.md#notifying-putgd-site).
 
-`plan` refuses a tag that wouldn't sort after the newest existing nightly. Only
-a rewritten committer date on `nightly` HEAD could cause that; check the commit
-and its date.
+The publisher refuses to reserve a new nightly tag that would sort before an
+existing nightly. Check the commit date and whether a newer commit got there
+first.
 
 Nightly notes state automated coverage: Linux test suites, package audits and
 the extracted-source production build. put.gd ships only Linux DEB, RPM, pacman and
@@ -177,7 +187,7 @@ steps:
    instead. It refuses a tag that isn't a published calendar stable release.
 
 The stable release's own source tree therefore carries its section under
-"Unreleased". `CHANGELOG.md` is prose, so CI runs `contracts` alone for it.
+"Unreleased". `CHANGELOG.md` is prose, so CI runs only the contracts jobs for it.
 `tests/releases/test_promote.py` covers the section, the file update, the pull
 request order and `--finalize`.
 
@@ -836,10 +846,10 @@ pinned AWS SDK separately. Extracted builds use the existing supplied-provenance
 CMake flags, retaining the original commit/count with a development version.
 They do not claim locally observed clean Git or an exact release-tag build.
 Official binary release assets continue to come from a clean tagged checkout.
-On untagged runs, the Ubuntu 24.04 packaging job compiles an extracted export
-with the normal release preset. Tagged builds export the exact committed source
-without repeating that compilation. Collection always verifies its identity,
-size and checksum; a source-build receipt, when present, must match as well.
+The `source-build` packaging job compiles an extracted export with the normal
+release preset on pushes to `nightly`, pull requests into `main` and tagged builds.
+Collection always verifies the archive's identity, size and checksum, and requires
+the job's receipt for that exact archive.
 
 ## SBOMs and vulnerability scans
 
@@ -867,7 +877,8 @@ The retained `exact-asset-audit-TAG` artifact includes failures and raw findings
 See [the runbook](release-runbook.md#4-run-acceptance-on-the-stable-draft) for the
 builder command and the separate manual review/acceptance boundary.
 
-Every `package.yml` run, tagged or not, ends with an `sbom` job (#420). It
+Every `package.yml` run, tagged or not, ends with an `sbom` job (#420), except on pull
+requests that [leave it to the push](ci.md#job-selection). It
 downloads the seven packages, pins Syft and Grype by version and SHA-256
 (`packaging/sbom/tools.lock.json`), and runs `tools/releases/sbom.py`:
 

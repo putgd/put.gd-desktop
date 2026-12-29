@@ -6,11 +6,11 @@ use disposable Kubernetes containers in the lab.
 Use the [lab guide](https://github.com/putgd/lab/blob/main/docs/bug-checks.md) and check
 [workload coverage](https://github.com/putgd/lab/blob/main/docs/workloads.md) before claiming a result.
 
-Eight workflows cover every event. Jobs that gate one another run in the same
+Eleven workflows cover every event. Jobs that gate one another run in the same
 workflow run and are linked with `needs:`. Nightlies can reuse completed source
 checks, or the whole push-CI run with its packages, for their exact commit; an
 absent or failed lookup runs the tests again. The only wait on another workflow
-is the nightly `plan` job's bounded wait for a push-CI run of its commit that is
+is the bounded wait of the `plan` job in `nightly-publish.yml` for a push-CI run of its commit that is
 still in progress ([nightly package reuse](#nightly-package-reuse)).
 
 put.gd is Linux-only: DEB, RPM, pacman, AppImage and the Nix flake. Native Windows support was
@@ -20,9 +20,12 @@ dropped on 2026-10-31; CI no longer compiles or provisions Windows.
 | --- | --- | --- |
 | `ci.yml` | every pull request, pushes to `nightly`, manual runs; called by nightly and release | contracts, Linux tests, clang ASan/UBSan core tests, packages, the AppImage's pipewiresrc on PipeWire 1.6; on `nightly` pushes, cache pruning |
 | `nix.yml` | pushes to `nightly` | build the flake and check the installed package independently of CI and publication |
-| `ci-images.yml` | called first by `ci.yml`; 00:17 UTC daily and manual | check the prebuilt images the container jobs run in and build any whose inputs changed; daily, build the new week's images ([CI images](#ci-images)) |
+| `ci-images.yml` | called first by `ci.yml`, `nightly.yml` and `sanitizer-build.yml`; 00:17 UTC daily and manual | check the prebuilt images the container jobs run in and build any whose inputs changed; daily, build the new week's images ([CI images](#ci-images)) |
 | `package.yml` | called by `ci.yml` | five native packages, AppImage, their SBOMs and vulnerability scan, and with a tag the collected `release-assets` |
 | `nightly.yml` | 10:23 UTC daily and manual | skip unchanged source, or tag the commit and publish the packages push CI built for it (testing and packaging here when it can't), then notify put.gd-site; run every test under clang ASan/UBSan; re-scan the latest stable release's SBOMs |
+| `nightly-publish.yml` | called by `nightly.yml` | hold the `nightly-publication` lock while it tags, publishes and prunes, one nightly at a time |
+| `sanitizer-build.yml` | pushes to `nightly` | compile all targets with Clang, ASan and UBSan, save the compiler cache and report failures in a tracking issue |
+| `ui-catalog.yml` | called by `nightly.yml`, and by a manual `ci.yml` run with the `package_only` input | render the [UI catalog](../design/ui-catalog.md) |
 | `map-redraw.yml` | manual, or started by `tools/lab/surface_map/evidence_results.py publish` | draw [map.put.gd](https://map.put.gd) again for the newest published nightly, with the automated test results recorded in put.gd-evidence since; it does nothing while a nightly is running, and `-f dry_run=true` uploads nothing. Like the nightly, it writes the front page as `index.html` and the detailed map as `details.html`. If the front page can't be drawn or its numbers don't match the data, the run warns and the detailed map is published as both |
 | `release.yml` | pushes to `main` and manual | tag the stable merge commit, test, package and stage a draft |
 | `renovate.yml` | 04:17 UTC Mondays and manual; pull requests that change it | open dependency-update pull requests against `nightly`; on pull requests, a read-only lookup ([dependency updates](#dependency-updates)) |
@@ -38,16 +41,24 @@ packages. The nightly publishes that push's packages only when `CI` and every
 package job succeeded ([below](#nightly-package-reuse)). Everywhere else, `CI` still
 needs the selected packages.
 
+Runs on `nightly` go one at a time. A new push never cancels the running one, so that
+run finishes and saves its caches. The newest push waits for it. If another push
+arrives meanwhile, it takes the waiting one's place, and GitHub marks the replaced run
+as cancelled. The nightly waits for the push run of its commit while that run is
+waiting or running. If a later push replaced it, the nightly builds everything itself,
+so after starting one, merge nothing until its push run has started. A new commit on a
+pull request still cancels that pull request's old run.
+
 ## Job selection
 
 `tools/ci/changes.py` classifies a pull request's changed paths. Pushes, the
 schedule, manual runs and stable release callers select everything by default.
-A manual run with the test-only `full_sanitizers` input selects only contracts and
-one `sanitizers (clang ASan/UBSan, all)` job, which runs every test as the nightly does
+A manual run with the test-only `full_sanitizers` input selects the contracts jobs
+and the same six sanitizer jobs and coverage report as the nightly
 ([below](#every-test-under-the-sanitizers-nightly)).
 The nightly caller sets `reuse_source_ci: true`: `tools/ci/reuse_ci.py` looks for
 a successful `ci.yml` push run on `nightly` at the exact commit. It requires
-contracts, all ten Linux jobs, all six sanitizer jobs and `CI` to
+both contracts jobs, all ten Linux jobs, all seven sanitizer test jobs and `CI` to
 have succeeded in that run's successful attempt. Only then are source builds
 and sanitizers skipped. Contracts, tagged packages, AppImage checks, source
 delivery and scans still run. Missing, cancelled, incomplete, unrelated or
@@ -67,10 +78,13 @@ The build, audit, AppImage update information, debug symbols and SBOM scan then
 run as on a tagged build. Nothing pushes the tag: the package jobs hold a
 read-only token. Pull requests and release callers never stamp.
 
-The nightly `plan` job tags HEAD, then runs `tools/ci/reuse_ci.py packages`. It
+The read-only `plan` job checks whether the triggering commit already has a
+verified public nightly. Otherwise `nightly-publish.yml` takes the
+`nightly-publication` lock. Its own `plan` checks again, reserves the installer
+and source tags in one atomic push and runs `tools/ci/reuse_ci.py packages`. It
 accepts only a `ci.yml` run of this repository with event `push`, branch
-`nightly` and exactly this commit, whose successful attempt passed contracts,
-all ten Linux jobs, all six sanitizer jobs, the five native package builds, `arch`,
+`nightly` and exactly this commit, whose successful attempt passed both contracts jobs,
+all ten Linux jobs, all seven sanitizer test jobs, the five native package builds, `source-build`, `arch`,
 `arch-install`, `appimage`, `appimage-sources`, `appimage-pipewire`, `sbom` and
 `CI` (`collect` runs only in tagged builds). Each package, SBOM and source
 artifact must exist once, unexpired, in that run, and `plan` records their IDs.
@@ -92,7 +106,7 @@ and the bundled sources must match the AppImage receipt) and publishes them with
 `publish.py --nightly --built-by`. The release notes name the push-CI run as the
 build and its debug symbols' home, and the nightly run as the publisher; the
 publication receipt records both. The run's record is the nightly run's
-`source-ci-provenance` artifact, which `surface-map` also reads for the UI catalog.
+`source-ci-provenance` artifact.
 
 A green PR run that deferred `appimage-sources` cannot supply the job and
 artifact required by `--rehearse-run`. For a complete rehearsal, use a
@@ -113,11 +127,28 @@ rehearsal record.
 | Anything else, including `src/`, C++ tests, schemas and new directories | yes | yes | no |
 | `packaging/`, `tools/releases/`, `tools/proton/`, `tools/ci/`, `cmake/`, `integrations/`, `.github/workflows/`, root CMake files, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `.gitignore`, `docs/release/build.md`, `docs/user/proton-drive.md` | yes | yes | yes |
 
-Two path exceptions apply only to pull requests into `nightly`. The weekly stress
-driver (`tools/ci/stress_weekly.py`) needs contracts alone. The scroll test
-definitions (`cmake/TestsScroll.cmake`) select Linux and sanitizers. A recorder
-edit alongside them still selects PipeWire. Any other packaging input in the
-same change still selects packages.
+Pull requests into `nightly` narrow the last row for files that no package reads:
+
+| Changed files | Jobs |
+| --- | --- |
+| CI helpers that only contracts, the nightly or the release use, `nightly.yml`, `nix.yml`, `release.yml`, `map-redraw.yml`, `ui-catalog.yml`, `docs/release/build.md`, `docs/user/proton-drive.md` | contracts |
+| CTest helpers, the test SDK scripts, CMake files that only define tests | contracts, Linux, sanitizers |
+
+`PR_CONTRACT_FILES`, `PR_TEST_FILES` and `PR_TEST_CMAKE` in `tools/ci/changes.py` list
+them. A file that isn't listed there selects what its folder does, and any other
+packaging input in the same change still selects packages. A test fails when a skipped
+job starts to read a listed file.
+
+When such a pull request does build packages, it leaves three follow-up jobs to the
+push if its files can't change their result (`deferred()`):
+
+| Job | Still runs for |
+| --- | --- |
+| `appimage-sources` | anything but ordinary source and test files, `cmake/Recording.cmake` and the narrowed files |
+| `sbom` | anything but ordinary source and test files, the GNOME extension and the narrowed files |
+| `appimage-pipewire` | anything but ordinary source and test files outside `src/record/`, `src/core/` and `tests/native/pipewire/`, the GNOME extension, `packaging/linux/`, `packaging/nix/`, `tools/proton/` and the narrowed files |
+
+Pushes, planned nightlies, releases and pull requests into `main` never skip them.
 
 Unknown paths select the build by default. Changes to `.github/actions/`,
 `src/filemanager/` and `tools/verify_dependencies.py` also select packages.
@@ -128,12 +159,13 @@ or `tools/proton/` selects package builds.
 A pull request selects the union of its rows, so a documentation edit pushed to a
 code pull request re-runs that pull request's whole build. Keep documentation in
 its own pull request (see `AGENTS.md`): a documentation-only pull request runs
-`contracts` alone, unless it touches `docs/release/build.md` or `docs/user/proton-drive.md`.
+only the two contracts jobs. Into `main`, `docs/release/build.md` and `docs/user/proton-drive.md` still
+select packages, because the source archive carries them.
 
 The **sanitizers** jobs run for changes to `src/core/`, `src/app/`, `src/ipc/`
 and non-Python files under `tests/unit/`, `tests/integration/`, `tests/fixtures/`,
 `tests/fuzz/` and `tests/sanitizer/`. They also run for `cmake/`, `tools/ci/`
-(with the weekly stress exception above), `.github/actions/sanitizers/`,
+(except the files above that select only contracts), `.github/actions/sanitizers/`,
 `CMakeLists.txt`, `CMakePresets.json` and `.github/workflows/ci.yml`.
 
 The **pipewire** check runs whenever packages are selected or a change touches
@@ -154,18 +186,33 @@ for four groups:
   nor its topic's entry page links, or a file under `docs/evidence` outside the
   two kept directories.
 - `proton`: the helper source and redistribution suites in `tools/proton`.
-- `lab`: the desktop and maintenance Python suites except the separate
-  pytest group below. QEMU disk utilities are installed so overlay tests run.
+- `lab`: the desktop and maintenance Python suites except the
+  `surface` group below. QEMU disk utilities are installed so overlay tests run.
 - `evidence`: the saved historical live-S3 numeric replay, which is historical
   validation rather than a fresh cloud or desktop run.
 
-The lab group leaves surface tests and adversarial review to a separate
-pytest step. Another step checks the pinned encrypted-link viewer and runs
+Another step checks the pinned encrypted-link viewer and runs
 its vectors in Firefox and Chromium.
 
-Each script group writes a JSON report and log to the `contracts` artifact. A failing
+**contracts (surface)** runs beside it with the same packages. It runs the `surface` group
+(the map's surface driver, map, fixture, redact and recipe suites, and its adversarial
+review), compares the pinned harness with the desktop driver, checks desktop Git
+provenance, and runs the recipe tests against the current app sources. Documentation
+pull requests run it too, because every change runs both jobs.
+
+`contracts.py` gives each suite its own process and runs one per processor at a time, the
+largest files first. `contracts.py tests TEST... --name NAME` does the same for named test
+files and patterns; the provenance checks and the recipe tests use it. Don't use pytest-xdist:
+its workers sometimes run a test outside the main thread, where the test can't set a signal,
+and a test that then fails now and then can pass any number of repeat runs. A contract keeps it
+out of the workflows. For a new way of running tests side by side, repeat every step of the
+changed jobs at least ten times before merging.
+
+Each group writes a JSON report and log to its job's artifact, `contracts` or
+`contracts-surface`. In the second, every suite also writes a JUnit file, under `surface-tests/`,
+`provenance-tests/` or `recipes-tests/`. A failing
 suite's output, with its failing cases and tracebacks, is also printed in the
-job log. The job also runs `actionlint` 1.7.12, pinned by SHA-256, on every workflow.
+job log. **contracts** also runs `actionlint` 1.7.12, pinned by SHA-256, on every workflow.
 
 A failed step doesn't stop the later ones, but cancelling the run does. Write such a
 condition as `!cancelled()`, not `always()`. GitHub gives a step that runs after a
@@ -212,9 +259,16 @@ runs all cases in one process. The contract in `tests/ci/test_release_channels.p
 compares every group name in the C++ table with the CTest registrations and
 checks that the sanitizer preset selects each one.
 
-The regular sanitizer matrix runs six jobs in parallel. `sanitizers (clang ASan/UBSan, core)`
-builds every target. It runs every test in the contract preset except the
-ones labelled `asan-scroll-1` through `asan-scroll-5`. The five jobs named
+When selected on a pull request or a push to `nightly`, all seven sanitizer test jobs
+must pass. `resident` runs the contract labelled `asan-resident`
+(`storage_locations_integration`). `core` runs every contract outside the resident and
+scroll groups. Both jobs take their build targets from the selected CTest commands.
+Ninja builds their dependencies, including the app programs the tests start. A planned
+rehearsal uses the same seven jobs and still builds every target in `core`. Other manual
+and tagged contract runs build every target in `core` and include the resident test
+there.
+
+The five jobs named
 `sanitizers (clang ASan/UBSan, scroll-1)` through `scroll-5` each build
 `test_scroll_tracker` and its dependencies and run one column of the group
 list in `cmake/TestsScroll.cmake`. Each group gets exactly one label in
@@ -222,10 +276,18 @@ rotation. A new unlabelled contract stays in the core job. Each job fails
 if it selects no tests. A failure leaves the other jobs running so their
 reports are still available.
 
-Only the full build on a push to `nightly` saves the sanitizer compiler
-cache. Its 1 GB limit leaves room for the current build until the job drops
-older entries. The partial builds only read caches. On an SDK or QtCore
-cache miss, only the full build can save a replacement.
+The separate `sanitizer-build.yml` workflow compiles every target on pushes to
+`nightly`. It alone saves the 1 GB sanitizer compiler cache, dropping old entries first.
+A newer push lets the active build finish saving, and only the newest pending push
+waits. Test jobs can use the previous cache. On a push to `nightly`, the full build also
+saves the SDK and instrumented QtCore caches on a miss. On `main`, `core` still saves
+those two caches.
+
+A full build failure opens or updates a tracking issue. Neither `CI` nor publication
+waits for this separate build. Both required Linux builds still compile every target. A
+target outside the sanitizer tests that builds normally and fails only under Clang with
+sanitizers can therefore be reported after publication. The daily suite also requires a
+full sanitizer build.
 
 The sanitizer steps live in the composite action
 `.github/actions/sanitizers`, which the nightly run of every test shares.
@@ -248,23 +310,24 @@ instrumented QtCore is a CI-only test library: no package, AppImage or release b
 uses it, and release builds stay on distro Qt. `json_ref_lifetime_contract` still
 rejects the #76 pattern in source.
 
-**nix** runs on pull requests that select Linux. On ordinary source and
-test changes into `nightly`, it evaluates `checks.x86_64-linux.putgd.drvPath`.
-This forces the three NixOS module assertions and checks that Nix can produce
-the package derivation. The test-only exception includes `cmake/TestsScroll.cmake`
-because the flake turns off `BUILD_TESTING`. Packaging inputs, the flake,
-unknown inputs and builds targeting `main` keep
-the full build and install checks. Changes to the public modules in
-`packaging/nix/` also select package builds.
+**nix** runs on pull requests that select Linux. Into `nightly`, most of them only
+evaluate `checks.x86_64-linux.putgd.drvPath`. This forces the three NixOS module
+assertions and checks that Nix can produce the package derivation. Ordinary source and
+test changes do this, and so do `tools/ci/`, the workflows and the sanitizer action,
+which the flake doesn't read. The flake and its Nix files, other CMake files, packaging inputs,
+unknown inputs and pull requests into `main` keep the full build and install checks,
+about 17 minutes. Changes to the public modules in `packaging/nix/` also select package
+builds.
 
 The `contracts` job [checks that the selected desktop commit's `flake.nix`](https://github.com/putgd/test-harness/blob/02eb33be4cab56e5622460b1324613cc3fd69b98/tests/desktop/test_nightly_nix.py)
 declares the expected cache URL and public signing key.
 
-Every push to `nightly` runs the full build independently in `nix.yml`. This
+`nix.yml` runs the full build for pushes to `nightly`, independently of CI. This
 can catch source-only compilation or installed-package failures after merge.
 The install check exercises the helpers, OCR models, Proton runtime hash and
-recording plugins. A failed build appears on the branch and leaves push CI
-reuse intact. Neither publication nor the nightly plan waits for it. Only
+recording plugins. Builds run one at a time, and only the newest push waits. A failed
+build opens the issue "The Nix package does not build on nightly", or adds a comment
+if it is open, and leaves push CI reuse intact. Neither publication nor the nightly plan waits for it. Only
 the [release cache jobs](release.md#nix-flake-and-cachix) write to Cachix,
 after verifying the published tag.
 
@@ -355,14 +418,15 @@ through ccache: Arch rolls, so an exact SDK prefix cache would rarely hit.
 Until #1724 the cap was 256 MB (384 MB on Arch), less than a build plus the restored cache,
 so ccache cleaned up mid-build and rebuilt only 53-79% of native objects from
 cache. Arch's key names only the distro, so a restore can cross a dependency update; ccache's own hashing of the compiler and headers keeps stale objects from being reused. The
-source export compiled on Ubuntu 24.04 has its own compiler cache, saved even when a newer push cancels the compile. Only `nightly` pushes save them; other runs
+source export that `source-build` compiles has its own compiler cache, saved even when the compile is cancelled. Only `nightly` pushes save them; other runs
 restore them. Superseded entries are pruned by the existing cache maintenance.
 No application build directory or version manifest is reused.
 
 On pull requests into `nightly` that select packages only through known
 source changes such as `cmake/Recording.cmake` or file-manager C++ code,
 CI defers collecting the AppImage component sources to push CI. The package
-audits, SBOM and PipeWire checks still run. Packaging, release tooling,
+audits still run, and the SBOM and PipeWire checks follow the table in
+[job selection](#job-selection). Packaging, release tooling,
 dependency locks, CI images, workflows and unknown inputs keep collection on
 the PR. Every publishable build requires the exact sources.
 
@@ -377,9 +441,9 @@ It runs alongside image checks and SBOM generation.
 Its tarball uses gzip level 1; installers keep their existing compression.
 
 Downstream package checks download installers and receipts only. Debug symbols
-are separate per-build artifacts retained for 90 days. The source archive is
-compiled on untagged package runs, avoiding another production compilation for
-each tagged nightly. Already compressed package/source handoffs use artifact
+are separate per-build artifacts retained for 90 days. `source-build` compiles the
+source archive in its own job beside the packages. It exports the archive again from the
+same commit, and collection accepts its result only for the archive that is published. Already compressed package/source handoffs use artifact
 compression level 0. Collection no longer runs cross-build DWARF deduplication
 or makes a duplicate all-in-one release ZIP.
 
@@ -510,7 +574,7 @@ builds its links from this repository's releases. Its deploy workflow
 `repository_dispatch` of type `release-published`, when it regenerates
 `releases.json` within about a minute.
 
-`nightly.yml`'s `publish` job sends that event after `publish.py --nightly` has
+`nightly-publish.yml`'s `publish` job sends that event after `publish.py --nightly` has
 published the prerelease. The `Notify put.gd-site` step posts
 `repos/putgd/put.gd-site/dispatches` with the payload `tag` (the nightly
 tag) and `prerelease: true`.
@@ -536,11 +600,18 @@ the operator's own `gh` login (see [releases](release.md#stable)).
 
 The subset leaves most tests unchecked: the first run of the whole set (#2065) found a
 heap-use-after-free in the image editor (#2067), in a test the per-PR job doesn't run. So
-`nightly.yml`'s `sanitizers (every test, clang ASan/UBSan)` job builds the same
-`clang-asan` tree and runs the `clang-asan-all` test preset: every registered test, the
-`nightly` label included, with the linux job's CPU pool and the same retry policy. It
-runs whenever `plan` doesn't skip, so it doesn't run on a day whose source is already a
-published nightly, and a run started again for the same source runs it again.
+`nightly.yml` runs the `clang-asan-all` test preset whenever the read-only
+`plan` finds work. This includes tests labelled `nightly`, with the Linux
+job's CPU pool and the same retry policy. The daily suite starts from the
+exact commit of the run while the publisher waits for push CI.
+
+The `sanitizers (every test, clang ASan/UBSan, all-build)` job builds all
+targets and records the preset's full test list. In parallel, `all-1` through
+`all-5` each build and run one group of tests and their runtime helpers.
+`tools/ci/asan-seconds.json` supplies the measured times used to balance the
+groups. A new test gets the median time until it has a measurement.
+`sanitizer-report` compares the five ledgers with the full list. Missing,
+duplicate or unexpected tests and unreadable reports fail the run.
 
 - **A failure shows.** The job fails, which fails the nightly workflow run. A workflow
   error names the failed tests; the job summary lists each with its first report lines.
@@ -551,9 +622,10 @@ published nightly, and a run started again for the same source runs it again.
   a test whose sanitizer report only its retry hid. Manual `full_sanitizers` runs on a
   branch comment on the same issue, naming their branch. Close it after a full run that
   contains the fix passes; the next failure opens a new one.
-- **It never gates publication.** `publish` doesn't wait for it. The run holds the
-  `nightly-publication` concurrency group while it runs, so a manual nightly started
-  meanwhile waits for it.
+- **It never gates publication.** Only the publisher holds the
+  `nightly-publication` lock, from tag reservation through retention.
+  A later nightly can publish while these tests, the UI catalog, the
+  surface map or the Nix cache upload are still running.
 
 What the full set doesn't cover:
 
@@ -585,12 +657,12 @@ the compressed compiler cache was 372 MiB. Instrumented QtCore used 29 MiB.
 Its key is `qt-asan-core-26.04-qt<distro Qt package version>-clang<version>-<recipe hash>`.
 Changing Qt, clang or the recipe triggers a rebuild. Changing the archive format
 in the container also causes a miss, even when the key matches. If several jobs
-miss the same entry, each builds what it needs and the full build saves it.
+miss the same entry, each builds what it needs. On `nightly` the full build saves it, elsewhere `core` does.
 
 Measured run times from 2026-10-19 are in [the CI records](../history/ci-records.md#sanitizers-job-runtime-2026-10-19).
 
 The nightly run of every test restores these same caches. It saves no compiler cache,
-and saves the SDK prefix or QtCore only when one is missing, like the per-PR job. On 2026-11-25 its
+and saves the SDK prefix or QtCore only when one is missing, like the full sanitizer build. On 2026-11-25 its
 job took 520 s with warm caches, 347 s of it testing 170 tests at `--parallel 4`.
 
 ## Speed measures
@@ -617,7 +689,7 @@ job took 520 s with warm caches, 347 s of it testing 170 tests at `--parallel 4`
   used; every other run restores the newest `nightly` cache and does not save.
   See [cache budget](#cache-budget). The build-identity source changes every
   commit and is always recompiled. Package builders use their own caches ([below](#nightly-runtime-and-artifact-transfers)); on a cache hit ccache still hashes each source and header, so a source or header that the compile needs but the source export lacks fails the build. Files the compile doesn't read, such as the SDK provisioning script, aren't exercised by this check.
-- **No second compile on pull requests to `nightly`.** They check the source export instead of compiling it: `check_source_build.py --inputs-of` configures the extracted export, dry-runs Ninja and compares the package build's recorded inputs with the archive, in about 15 seconds. Pushes to `nightly`, pull requests to `main` and stable tags still compile it, and only that compile writes the receipt a stable release requires.
+- **No second compile on pull requests to `nightly`.** They check the source export instead of compiling it: `check_source_build.py --inputs-of` configures the extracted export, dry-runs Ninja and compares the package build's recorded inputs with the archive, in about 15 seconds. Pushes to `nightly`, pull requests to `main` and every tagged build compile it in `packages / source-build`, and only that compile writes the receipt a release requires.
 - **Parallel builds.** Application and SDK builds use every runner CPU.
 - **Side by side, longest first.** Four jobs per Ubuntu release share the tests, and
   CTest runs twelve at once in each, longest first. See
@@ -628,7 +700,8 @@ job took 520 s with warm caches, 347 s of it testing 170 tests at `--parallel 4`
   tests and audits it again. The package builds make their own.
 - **Commits without old files.** The Linux jobs clone every commit, because the version
   counts them, but only the files of the commit they test (`filter: tree:0`).
-- **One contracts job.** Python suites that previously ran in eight jobs run once.
+- **Two contracts jobs.** Python suites that previously ran in eight jobs run once, split so
+  that neither job runs long.
 
 Cache hits are dependency reuse, never application acceptance evidence.
 Application binaries, build identities, test results, credentials and desktop runs
@@ -646,7 +719,7 @@ reads the newest one on a ref. Three rules keep the total bounded:
 
 - **One saver per compiler cache.** Only a push to `nightly` saves ccache; pull
   requests, manual runs and the nightly and release callers restore the newest
-  `nightly` entry. A cancelled run doesn't save.
+  `nightly` entry. A cancelled run doesn't save, except the source export's compile.
 - **Trimmed and capped.** The build step records its start time, and afterwards
   `ccache --evict-older-than` drops every entry the build neither hit nor stored,
   so the saved cache is one build's working set, not every object since the first
@@ -654,8 +727,8 @@ reads the newest one on a ref. Three rules keep the total bounded:
   `CCACHE_MAXSIZE` caps each job in case the working set grows. The Linux,
   sanitizer and package jobs and the source-export compile all trim this way.
 - **Pruning on every `nightly` push.** The `prune caches` job in `ci.yml` runs
-  `tools/ci/cache_prune.py` after the Linux, sanitizer and package jobs. A push that a
-  newer one cancels never gets that far, so `prune caches left by earlier pushes` runs
+  `tools/ci/cache_prune.py` after the Linux, sanitizer and package jobs. A run that
+  fails or is cancelled may never get that far, so `prune caches left by earlier pushes` runs
   the same script at the start of every push. Both use the run's
   `GITHUB_TOKEN` (`actions: write`, `pull-requests: read`; the nightly and release
   callers grant them, and the jobs run only on `nightly` pushes). The script deletes, by id:
@@ -852,6 +925,25 @@ python3 tools/ci/ctest_shard.py --seconds tools/ci/test-seconds.json \
   --record ctest-linux-*/dev/flake-ledger.json
 ```
 
+No job can finish before its longest test does, so keep each test under a minute. First
+look for time it wastes. If the time is really needed, split the test into parts that can
+run side by side:
+
+1. Write `PUTGD_TEST_MAIN_IN_PARTS(TestClass)` from `tests/fixtures/Parts.h` instead of `QTEST_MAIN`.
+   A test without widgets (`QTEST_GUILESS_MAIN`) needs its own `main` that calls `runInParts`.
+2. Register the program with `putgd_add_test_parts` (`cmake/TestParts.cmake`) instead of `add_test`.
+   Give it the test's `TIMEOUT` and `ENVIRONMENT`, and remove the `set_tests_properties` calls for the old name.
+3. Search the repository for the old name and give each part what the old test had. `cmake/TestPolicy.cmake`
+   lists the unit tests and the tests that need a CPU slot or run alone. The `clang-asan` test preset
+   in `CMakePresets.json` picks tests by their whole name. CMake doesn't report a missing name. The part
+   then counts as an integration test, runs without its CPU slot, or isn't tested under ASan on pull requests.
+4. Replace its entry in `tools/ci/test-seconds.json` and `tools/ci/asan-seconds.json` with one for each part.
+
+The parts are named `NAME_part_a`, `NAME_part_b` and so on, up to nine. They take turns through the
+program's test functions, so a new function lands in one of them by itself.
+Started by hand, the program runs everything. `PUTGD_TEST_PART=2/3` runs only the second
+of three parts. `gui_settings_destination_drafts` is the example to copy.
+
 To change the number of jobs, edit the `part` list and the `/4` of the `--shard` option in
 `ci.yml`, `LINUX_JOBS` in `tools/ci/reuse_ci.py` and the same list in
 `tests/ci/test_reuse_ci.py`. The CI tests fail when they don't match.
@@ -953,13 +1045,14 @@ in that test's [`flaky-test`](https://github.com/putgd/put.gd-desktop/issues?q=l
 issue: one issue per test, titled `Flaky test: NAME`, with a comment per
 occurrence (run link, job, commit, first failure lines). A recurrence reopens
 a closed issue. The `linux` and `sanitizers` jobs need `issues: write`, so
-`nightly.yml` and `release.yml` grant it to their `ci` call. Fork pull
+`nightly-publish.yml` and `release.yml` grant it to their `ci` call. Fork pull
 requests get a read-only token; their flaky tests still appear in the job
 summary, with a warning that the tracker wasn't updated.
 
 The ledger (`flake-ledger.json`) and the retry's JUnit
 (`ctest-results-retry.xml`) are kept in the `ctest-linux-*`,
-`ctest-clang-asan`, `ctest-clang-asan-scroll-*` and `ctest-clang-asan-all`
+`ctest-clang-asan`, `ctest-clang-asan-resident`, `ctest-clang-asan-scroll-*`
+and `ctest-clang-asan-all-1` through `ctest-clang-asan-all-5`
 artifacts. Nightly publication is unchanged. The `publish` job still
 needs the whole `ci.yml` call to succeed, so a test that fails twice blocks it
 and a test that passed its retry doesn't. Test `TIMEOUT`s are hang guards and
@@ -1092,7 +1185,7 @@ and the paths under it).
 ## Package installs
 
 `tools/ci/install-packages.sh` (dnf or apt-get; Arch uses pacman directly) installs the profiles'
-packages at image build time. The `contracts`, `appimage-sources` and `sbom` jobs
+packages at image build time. Both contracts jobs, `appimage-sources`, `sbom` and the nightly's `publish`
 still call it directly on the hosted runner for their few packages. It works in three
 layers:
 
@@ -1139,10 +1232,11 @@ The helper can still restore and save an offline package snapshot
 `putgd-pkgs-v1-*` snapshots. The 2026-10-22 mirror incident behind this design and its
 demonstration are in [the CI records](../history/ci-records.md#fedora-mirror-incident-and-retry-demonstration-368).
 
-In `package.yml`'s native and AppImage jobs, `npm ci` in the Proton helper step runs
-with `npm_config_fetch_retries=5`. `ci.yml`'s `linux` job runs the same step with npm's
-default of 2 retries. All three have a 15-minute step limit. That step's exit-152
-failure ([#332](https://github.com/putgd/put.gd-desktop/issues/332)) is
+In `package.yml`'s native, source build and AppImage jobs, `npm ci` for the Proton helper runs
+with `npm_config_fetch_retries=5`, beside the check of the pinned SDK source. `ci.yml`'s `linux` job runs the same step with npm's
+default of 2 retries. The step limit is 15 minutes there and 20 in
+the package jobs. The helper step's exit-152 failure
+([#332](https://github.com/putgd/put.gd-desktop/issues/332)) is
 128 + 24, SIGXCPU, which points to a CPU-time limit rather than a network error.
 It was last seen on 2026-10-21, and the issue was closed as stale with the cause
 unconfirmed.
@@ -1174,17 +1268,22 @@ run time and above its worst bounded install path (four stopped attempts plus
 | Job | Normal run (min) | `timeout-minutes` |
 | --- | --- | --- |
 | `images / build` | 3–20 | 100 |
-| `images / plan`, both `prune caches` jobs, release `tag` | under 1 | 10–15 |
-| nightly `plan` | under 1 plus any wait for the commit’s push CI to finish | 240 |
-| `packages / native` (5 targets), `packages / arch` | 3–7 | 90 |
-| `packages / appimage` | 4–5 with a warm compiler cache, 17 cold | 180 |
-| `packages / appimage-sources` | 4 | 45 |
+| `images / plan`, both `prune caches` jobs, release `tag` | under 1 | 15–25 |
+| nightly read-only `plan` | under 1 | 25 |
+| `nightly-publish.yml` `plan` | under 1 plus any wait for the commit’s push CI to finish | 240 |
+| `packages / native` (5 targets), `packages / arch` | 3–5, or up to 7 when much must be compiled again | 90 |
+| `packages / appimage` | 5–6 with a warm compiler cache, 17 cold | 180 |
+| `packages / appimage-sources` | 3–4 | 45 |
+| `packages / source-build` | 3–4 with a warm compiler cache, up to 20 after a change to many source files | 90 |
 | `packages / collect` | 5–8 | 75 |
-| `contracts` | 4 | 75 |
+| `contracts` | 6–7 | 75 |
+| `contracts (surface)` | 3 | 30 |
 | `linux` (2 releases, 5 jobs each) | 3–5, or 8–13 when a widely used header changed since `nightly` last saved its compiler cache | 60 |
-| `sanitizers`, `core` | 18 with 62% compiler cache hits, not yet measured with a full cache; more when QtCore is rebuilt | 90 |
+| `sanitizer-build.yml` `build` | 5–6 with a full compiler cache, 13–18 after a change to many source files; more when QtCore is rebuilt | 90 |
+| `sanitizers`, `core` and `resident` | 2–7, by how much must be compiled again | 90 |
 | `sanitizers`, `scroll-1` to `scroll-5` | 3–5 | 90 |
-| nightly `sanitizers (every test)` | 9–11, about 8 more when QtCore is rebuilt | 60 |
+| nightly `sanitizers`, `all-build` and `all-1` through `all-5` | 14–16 for the full build and first group with 70–74% compiler cache hits in [the daily trial](https://github.com/putgd/put.gd-desktop/actions/runs/52452950171) | 60 |
+| `sanitizer-report` | under 1 | 20 |
 | `pipewire`, `packages / appimage-pipewire` | 1–2 | 30 |
 | nightly `publish`, release `draft` | 7–8 (including collection when it reuses push CI) / 6 | 60 |
 
@@ -1192,10 +1291,14 @@ The job limits still allow for the old installs; most can come down once the ima
 have run for a while.
 
 Steps that clone or download outside the helper have step limits:
-"Verify pinned SDK source" 20 minutes, "Provision pinned Proton helper" 15,
-"Provision pinned AWS SDK" 30. The actionlint download uses `curl --retry 3
---connect-timeout 30 --max-time 300`, and `portable_appimage.py` downloads the
-AppImage tools with a 120 s socket timeout. The remaining gap is
+the package jobs' SDK source and Proton helper step 20 minutes, "Provision pinned Proton
+helper" in the `linux` jobs 15, "Provision pinned AWS SDK" 30. The actionlint and gitleaks downloads
+use `tools/releases/http_retry.py`, which gives up after seven minutes, and `portable_appimage.py` downloads the
+AppImage tools with a 120 s socket timeout. Each `actions/checkout` step in the
+pull request, package, image, UI catalog, nightly, full sanitizer build and Nix workflows may take 12
+minutes. In that step only, git gives up after 30 seconds of silence, and the action
+tries twice more. That limit doesn't cover a connection that hangs while it is set up, which
+now and then lasts minutes although a new one works at once. The remaining gap is
 `provision-qt-asan.sh`'s curl
 ([#502](https://github.com/putgd/put.gd-desktop/issues/502)).
 

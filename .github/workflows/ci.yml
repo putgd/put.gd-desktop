@@ -119,7 +119,19 @@ jobs:
       - name: Install QEMU disk utilities and dwz for the contracts
         env:
           PUTGD_PKG_LABEL: contracts
-        run: sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_LABEL bash tools/ci/install-packages.sh --no-install-recommends qemu-utils dwz nodejs psmisc ffmpeg fontconfig fonts-noto-core python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr
+          PUTGD_PKG_TIMEOUT: '120'
+          PUTGD_PKG_ATTEMPTS: '3'
+          PUTGD_PKG_BACKOFF: '5'
+          PUTGD_APT_LAST_RESORT_MIRRORS: tools/ci/apt-last-resort-mirrors.txt
+          PUTGD_PKG_LAST_RESORT_TIMEOUT: '600'
+        run: |
+          # The runner names one Ubuntu mirror, and a slow one held this step for 23 minutes. Start on the
+          # fastest of four, and go to the next after 2 minutes, when the download normally takes seconds.
+          # The packages a slow mirror did deliver are kept for the next try.
+          sudo python3 tools/ci/hosted_apt_mirrors.py
+          sudo bash tools/ci/ubuntu-mirrors.sh
+          sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_LABEL,PUTGD_PKG_TIMEOUT,PUTGD_PKG_ATTEMPTS,PUTGD_PKG_BACKOFF,PUTGD_APT_LAST_RESORT_MIRRORS,PUTGD_PKG_LAST_RESORT_TIMEOUT \
+            bash tools/ci/install-packages.sh --no-install-recommends qemu-utils dwz nodejs psmisc ffmpeg fontconfig fonts-noto-core python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr
       - name: Release, packaging and CI tool contracts
         if: ${{ !cancelled() }}
         run: python3 tools/ci/contracts.py release
@@ -204,7 +216,17 @@ jobs:
       - name: Install the packages of the contracts job, so no suite skips for a missing tool
         env:
           PUTGD_PKG_LABEL: contracts
-        run: sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_LABEL bash tools/ci/install-packages.sh --no-install-recommends qemu-utils dwz nodejs psmisc ffmpeg fontconfig fonts-noto-core python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr
+          PUTGD_PKG_TIMEOUT: '120'
+          PUTGD_PKG_ATTEMPTS: '3'
+          PUTGD_PKG_BACKOFF: '5'
+          PUTGD_APT_LAST_RESORT_MIRRORS: tools/ci/apt-last-resort-mirrors.txt
+          PUTGD_PKG_LAST_RESORT_TIMEOUT: '600'
+        run: |
+          # The fastest of four mirrors, and the next one after 2 minutes, as in the contracts job.
+          sudo python3 tools/ci/hosted_apt_mirrors.py
+          sudo bash tools/ci/ubuntu-mirrors.sh
+          sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_LABEL,PUTGD_PKG_TIMEOUT,PUTGD_PKG_ATTEMPTS,PUTGD_PKG_BACKOFF,PUTGD_APT_LAST_RESORT_MIRRORS,PUTGD_PKG_LAST_RESORT_TIMEOUT \
+            bash tools/ci/install-packages.sh --no-install-recommends qemu-utils dwz nodejs psmisc ffmpeg fontconfig fonts-noto-core python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr
       - name: Check out the map's pinned test harness
         id: harness
         run: python3 tools/maintenance/harness.py "$RUNNER_TEMP/test-harness"
@@ -475,10 +497,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Only PRs split the resident out of core. Pushes build every program in core.
+        # PRs, nightly pushes and rehearsals need the same seven test jobs. On pushes,
+        # sanitizer-build.yml also compiles all targets and saves the compiler cache.
+        # Manual and release builds keep their full compile in core.
         part: >-
-          ${{ fromJSON(inputs.full_sanitizers && '["all"]' ||
-              github.event_name == 'pull_request' && '["core","resident","scroll-1","scroll-2","scroll-3","scroll-4","scroll-5"]' ||
+          ${{ fromJSON(inputs.full_sanitizers && '["all-build","all-1","all-2","all-3","all-4","all-5"]' ||
+              (inputs.planned_nightly || github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/nightly')) &&
+              '["core","resident","scroll-1","scroll-2","scroll-3","scroll-4","scroll-5"]' ||
               '["core","scroll-1","scroll-2","scroll-3","scroll-4","scroll-5"]') }}
     permissions:
       contents: read
@@ -504,14 +529,37 @@ jobs:
           ref: ${{ inputs.release_tag || github.sha }}
       - name: Build and test under ASan/UBSan
         uses: ./.github/actions/sanitizers
+        env:
+          PUTGD_PLANNED_NIGHTLY: ${{ inputs.planned_nightly == true }}
         with:
           # The core contracts; a manual run with full_sanitizers runs every test
           # and files its failures, as nightly.yml's daily run does (#2065).
           scope: ${{ inputs.full_sanitizers && 'all' || 'contracts' }}
           part: ${{ matrix.part }}
-          track-failures: ${{ inputs.full_sanitizers && 'true' || 'false' }}
           job: sanitizers (clang ASan/UBSan, ${{ matrix.part }})
           head-sha: ${{ github.event.pull_request.head.sha || github.sha }}
+          token: ${{ github.token }}
+
+  sanitizer-report:
+    needs: sanitizers
+    if: ${{ !cancelled() && inputs.full_sanitizers && (!inputs.package_only || inputs.package_only == 'off') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 12
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/sanitizers/report
+            tools/ci
+      - uses: ./.github/actions/sanitizers/report
+        with:
+          suite-result: ${{ needs.sanitizers.result }}
           token: ${{ github.token }}
 
   stale-caches:
@@ -698,9 +746,9 @@ jobs:
   ci:
     name: ${{ inputs.package_only && inputs.package_only != 'off' && 'Full CI (not selected)' || 'CI' }}
     if: ${{ always() && (!inputs.package_only || inputs.package_only == 'off') }}
-    # This needs the whole sanitizer matrix, including the resident job on a PR.
+    # This needs the whole sanitizer matrix, including resident on PRs and nightly pushes.
     # A release checks nightly-packages separately.
-    needs: [changes, contracts, contracts-surface, linux, sanitizers, packages, pipewire]
+    needs: [changes, contracts, contracts-surface, linux, sanitizers, sanitizer-report, packages, pipewire]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -710,6 +758,7 @@ jobs:
       - name: Require every selected job
         env:
           NEEDS: ${{ toJSON(needs) }}
+          FULL_SANITIZERS: ${{ inputs.full_sanitizers }}
           PACKAGES_BESIDE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/nightly' }}
         run: |
           python3 - <<'PY'
@@ -717,6 +766,7 @@ jobs:
           needs = json.loads(os.environ['NEEDS'])
           selected = needs['changes'].get('outputs', {})
           expected = {'changes': 'success', 'contracts': 'success', 'contracts-surface': 'success',
+                      'sanitizer-report': 'success' if os.environ['FULL_SANITIZERS'] == 'true' else 'skipped',
                       'linux': 'success' if selected.get('build') == 'true' else 'skipped',
                       'sanitizers': 'success' if selected.get('sanitizers') == 'true' else 'skipped',
                       'packages': 'success' if selected.get('packages') == 'true'

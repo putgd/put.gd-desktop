@@ -72,6 +72,43 @@ COMMITTED = '2026-10-21T23:30:00-0500'
 TAG = 'v26.1022.1'
 
 
+class BundledSources(unittest.TestCase):
+    def test_verify_in_archive_order_even_when_the_catalog_comes_last(self):
+        from complete_source_fixture import add_inventory, write_source
+        sources = collect.appimage_complete_sources
+        image = add_inventory({'build': {'gitCommit': 'c' * 40, 'version': TAG[1:]},
+                               'artifact': {'file': 'fixture.AppImage', 'sha256': 'a' * 64}})
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            receipt = write_source(directory, image)
+            path = directory / receipt['file']
+            # Looking up a member by name first decompresses the entire archive.
+            with patch.object(tarfile.TarFile, 'getmember', side_effect=AssertionError('member lookup')), \
+                    patch.object(tarfile.TarFile, 'getmembers', side_effect=AssertionError('archive scan')):
+                self.assertEqual(sources.verify(directory, receipt, image), path)
+            with tarfile.open(path) as packed:
+                entries = [(member.name, packed.extractfile(member).read()) for member in packed]
+            name, data = entries[0]
+            self.assertTrue(name.endswith('/source.tar'))
+            for changed, error in (
+                    ([(name, b'x' * len(data)), *entries[1:]], 'differs from catalog'),
+                    (entries[1:], 'missing from catalog'),
+                    ([entry for entry in entries if entry[0] != 'SOURCES.json'], 'catalog differs from receipt'),
+                    (entries + [('extra/file', data)], 'differs from catalog'),
+                    (entries + [entries[0]], 'Unsafe source archive member'),
+                    (entries + [('../source', data)], 'Unsafe source archive member')):
+                with self.subTest(error=error):
+                    with tarfile.open(path, 'w:gz') as packed:
+                        for filename, content in changed:
+                            info = tarfile.TarInfo(filename)
+                            info.size = len(content)
+                            packed.addfile(info, io.BytesIO(content))
+                    # Even a matching outer receipt cannot excuse a bad member.
+                    receipt.update(sha256=sources.sha256(path), bytes=path.stat().st_size)
+                    with self.assertRaisesRegex(ValueError, error):
+                        sources.verify(directory, receipt, image)
+
+
 class ReleaseCollection(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix='pgrel-')

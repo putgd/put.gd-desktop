@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -266,16 +267,56 @@ class Repositories(unittest.TestCase):
 
 class Workflow(unittest.TestCase):
     def test_pruning_runs_only_after_successful_publication_with_existing_write_token(self):
-        text = (Path(__file__).resolve().parents[2] / '.github/workflows/nightly.yml').read_text()
-        publish = text.split('\n  publish:\n')[1].split('\n  surface-map:\n')[0]
+        text = (Path(__file__).resolve().parents[2] / '.github/workflows/nightly-publish.yml').read_text()
+        publish = text.split('\n  publish:\n')[1]
         self.assertLess(publish.index('publish.py --tag'), publish.index('prune_nightlies.py'))
         self.assertIn('GH_TOKEN: ${{ github.token }}', publish)
         self.assertIn('contents: write', publish)
         step = publish.split('- name: Prune older nightly')[1].split('- name: Retain nightly')[0]
         self.assertNotIn('if: always()', step)
         self.assertNotIn('--dry-run', step)
-        self.assertIn('zstd', step)
+        self.assertLess(step.index('bash tools/ci/ensure-zstd.sh'),
+                        step.index('python3 tools/releases/prune_nightlies.py'))
         self.assertIn('if: always()', publish.split('- name: Retain nightly retention plan')[1])
+
+    def test_retention_reuses_only_patched_working_zstd(self):
+        # Use dpkg's real version comparison. Simulate the packages, codec and
+        # installer so even a failed repair cannot change the test environment.
+        probe = r"""
+            state=$1
+            after=$2
+            dpkg-query() {
+              case "$state:${!#}" in
+                missing:zstd:*) return 1 ;;
+                removed:libzstd1:*) echo 'config-files 1.5.5+dfsg2-2ubuntu0.1' ;;
+                old:zstd:*|old-lib:libzstd1:*) echo 'installed 1.5.5+dfsg2-2build1.1' ;;
+                newer:*) echo 'installed 1.5.5+dfsg2-2ubuntu0.2' ;;
+                *) echo 'installed 1.5.5+dfsg2-2ubuntu0.1' ;;
+              esac
+            }
+            zstd() {
+              if [[ "$*" == '-q -d -c' && $state == broken ]]; then
+                cat >/dev/null
+                echo wrong
+              else
+                cat
+              fi
+            }
+            sudo() {
+              echo "$*"
+              state=$after
+            }
+            source tools/ci/ensure-zstd.sh
+        """
+        install = 'bash tools/ci/install-packages.sh --no-install-recommends zstd libzstd1'
+        for state, after in [('patched', 'patched'), ('newer', 'newer'), ('old', 'patched'),
+                             ('old-lib', 'patched'), ('missing', 'patched'), ('broken', 'patched'),
+                             ('removed', 'patched'), ('old', 'old'), ('broken', 'broken')]:
+            with self.subTest(state=state, after=after):
+                result = subprocess.run(['bash', '-c', probe, 'test', state, after],
+                                        cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True)
+                self.assertEqual(result.stdout.splitlines(), [] if state in ('patched', 'newer') else [install])
+                self.assertEqual(result.returncode, 1 if after in ('broken', 'old') else 0, result.stderr)
 
 
 if __name__ == '__main__':
