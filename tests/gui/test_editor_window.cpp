@@ -830,6 +830,105 @@ private slots:
   QCOMPARE(promptState["choices"].toArray(),QJsonArray({"saveCopy","cancel"}));
   prompt.close();
  }
+ // #4100: on default settings, clicking or moving an existing mark never hijacks the active tool's style,
+ // editing a mark of another kind edits only that mark, editing a mark of the current tool updates that tool
+ // (matching draw-then-pick on nightly), and shared defaults still carry over across drawing tools.
+ void selectingOrEditingMarkKeepsToolStyleOnDefaultSettings(){
+  EditDocument doc(canvasImage());EditorWindow window(doc);
+  auto* widthBox=window.findChild<QComboBox*>("lineWidth");QVERIFY(widthBox);
+  // 1. Draw a red rectangle, switch to Highlight (yellow), select (and even recolor) the rectangle: Highlight stays yellow.
+  window.selectTool(Tool::Rectangle);
+  const quint64 rectId=window.canvas().placeMark();QVERIFY(rectId);
+  QCOMPARE(doc.find(rectId)->color,QColor("#dc2626"));
+  window.selectTool(Tool::Highlight);
+  QCOMPARE(window.canvas().style().color,QColor("#facc15"));
+  window.canvas().select(rectId);
+  QCOMPARE(window.canvas().style().color,QColor("#dc2626"));
+  window.findChild<QToolButton*>("colorSwatchGreen")->click();
+  QCOMPARE(doc.find(rectId)->color,QColor("#22c55e"));
+  const quint64 hlId=window.canvas().placeMark();QVERIFY(hlId);
+  QCOMPARE(doc.find(hlId)->color,QColor("#facc15"));
+  // Deselecting restores the active tool's own controls.
+  window.canvas().select(rectId);
+  window.canvas().select(0);
+  QCOMPARE(window.canvas().style().color,QColor("#facc15"));
+  // 2. Plain draw-pick-draw flow on Arrow: draw a red arrow, pick Blue + Thick (8 px) while it stays selected,
+  //    then draw again -> arrow1 turns Blue + 8 px and arrow2 also draws Blue + 8 px.
+  window.selectTool(Tool::Arrow);
+  const quint64 arrow1=window.canvas().placeMark();QVERIFY(arrow1);
+  QCOMPARE(doc.find(arrow1)->color,QColor("#dc2626"));
+  QCOMPARE(doc.find(arrow1)->width,4);
+  window.findChild<QToolButton*>("colorSwatchBlue")->click();
+  widthBox->setCurrentIndex(widthBox->findData(8));
+  QCOMPARE(doc.find(arrow1)->color,QColor("#3b82f6"));
+  QCOMPARE(doc.find(arrow1)->width,8);
+  const quint64 arrow2=window.canvas().placeMark();QVERIFY(arrow2);
+  QCOMPARE(doc.find(arrow2)->color,QColor("#3b82f6"));
+  QCOMPARE(doc.find(arrow2)->width,8);
+  // 3. On default settings, color and width chosen on Arrow carry over to Rectangle (same as nightly).
+  window.selectTool(Tool::Rectangle);
+  QCOMPARE(window.canvas().style().color,QColor("#3b82f6"));
+  QCOMPARE(window.canvas().style().width,8);
+  const quint64 rect2=window.canvas().placeMark();QVERIFY(rect2);
+  QCOMPARE(doc.find(rect2)->color,QColor("#3b82f6"));
+  QCOMPARE(doc.find(rect2)->width,8);
+  // 4. Selecting (without editing) an existing different-style mark of the same kind, a highlight, or a redaction
+  //    never hijacks Arrow's Blue + 8 px style.
+  window.selectTool(Tool::Arrow);
+  Shape thinOrange;thinOrange.kind=Shape::Kind::Arrow;thinOrange.from=QPoint(10,10);thinOrange.to=QPoint(80,40);thinOrange.color=QColor("#f59e0b");thinOrange.width=2;
+  const quint64 oldArrow=doc.add(thinOrange);
+  window.canvas().select(oldArrow);
+  QCOMPARE(window.canvas().style().color,QColor("#f59e0b"));
+  QCOMPARE(window.canvas().style().width,2);
+  const quint64 arrow3=window.canvas().placeMark();QVERIFY(arrow3);
+  QCOMPARE(doc.find(arrow3)->color,QColor("#3b82f6"));
+  QCOMPARE(doc.find(arrow3)->width,8);
+  window.canvas().select(hlId);
+  QCOMPARE(window.canvas().style().color,QColor("#facc15"));
+  const quint64 arrow4=window.canvas().placeMark();QVERIFY(arrow4);
+  QCOMPARE(doc.find(arrow4)->color,QColor("#3b82f6"));
+  QCOMPARE(doc.find(arrow4)->width,8);
+  window.selectTool(Tool::Redact);
+  const quint64 redactId=window.canvas().placeMark();QVERIFY(redactId);
+  window.selectTool(Tool::Arrow);
+  window.canvas().select(redactId);
+  const quint64 arrow5=window.canvas().placeMark();QVERIFY(arrow5);
+  QCOMPARE(doc.find(arrow5)->color,QColor("#3b82f6"));
+  QCOMPARE(doc.find(arrow5)->width,8);
+  // 5. Blur: draw blur1, switch it to Pixelate + strength 24 while selected -> blur1 and blur2 are both Pixelate + 24;
+  //    selecting a smooth blur (without editing) keeps Blur at Pixelate + 24.
+  window.selectTool(Tool::Blur);
+  const quint64 blur1=window.canvas().placeMark();QVERIFY(blur1);
+  QVERIFY(!doc.find(blur1)->pixelate);
+  window.findChild<QToolButton*>("blurStylePixelate")->click();
+  window.findChild<QSpinBox*>("blurStrengthValue")->setValue(24);
+  QVERIFY(doc.find(blur1)->pixelate);
+  QCOMPARE(doc.find(blur1)->strength,24);
+  const quint64 blur2=window.canvas().placeMark();QVERIFY(blur2);
+  QVERIFY(doc.find(blur2)->pixelate);
+  QCOMPARE(doc.find(blur2)->strength,24);
+  Shape smoothBlur;smoothBlur.kind=Shape::Kind::Blur;smoothBlur.rect=QRect(20,20,60,40);smoothBlur.strength=6;smoothBlur.pixelate=false;
+  const quint64 oldBlur=doc.add(smoothBlur);
+  window.canvas().select(oldBlur);
+  const quint64 blur3=window.canvas().placeMark();QVERIFY(blur3);
+  QVERIFY(doc.find(blur3)->pixelate);
+  QCOMPARE(doc.find(blur3)->strength,24);
+  // 6. Text: selecting an existing 18 px label (without editing) keeps Text at 40 px; editing a selected label
+  //    while on Text updates both that label and Text's size for new labels.
+  window.selectTool(Tool::Text);
+  window.findChild<QSpinBox*>("textSize")->setValue(40);
+  Shape existingText;existingText.kind=Shape::Kind::Text;existingText.text=QStringLiteral("Old");existingText.color=QColor("#22c55e");existingText.fontPixels=18;existingText.rect=QRect(20,20,80,24);
+  const quint64 textId=doc.add(existingText);
+  window.canvas().select(textId);
+  QCOMPARE(window.canvas().style().fontPixels,18);
+  window.canvas().select(0);
+  QCOMPARE(window.canvas().style().fontPixels,40);
+  window.canvas().select(textId);
+  window.findChild<QSpinBox*>("textSize")->setValue(64);
+  QCOMPARE(doc.find(textId)->fontPixels,64);
+  window.canvas().select(0);
+  QCOMPARE(window.canvas().style().fontPixels,64);
+ }
 };
 QTEST_MAIN(EditorWindowTest)
 #include "test_editor_window.moc"
