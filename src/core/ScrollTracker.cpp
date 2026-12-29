@@ -6130,6 +6130,15 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
       const int needed = shift_ || !apart[0].empty() ? 12 : 24;
       bool unpinned = false;
       for (int c = 1; c + 1 < C; ++c) {
+        // This check can only clear a blocked or weak vote or release a pin.
+        const auto canClear = [&](int r) {
+          const size_t i = size_t(r) * C + c;
+          return !beyond[size_t(r)] && !ghost_[i] && !excl_[i] && !weakHold_[i] &&
+                 (blocked_[i] || weak[i] || pinned_[i]);
+        };
+        int first = 0;
+        while (first < blockRowCount_ && !canClear(first)) ++first;
+        if (first == blockRowCount_) continue;
         int hits = 0, changes = 0, transitions = 0, previous = -1;
         for (int y = std::max(1, 1 - d); y < std::min(H - 1, H - 1 - d); ++y) {
           const int z = y + d;
@@ -6167,10 +6176,9 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
           }
           if (beside < 24) continue;
         }
-        for (int r = 0; r < blockRowCount_; ++r) {
+        for (int r = first; r < blockRowCount_; ++r) {
+          if (!canClear(r)) continue;
           const size_t i = size_t(r) * C + c;
-          if (beyond[size_t(r)] || ghost_[i] || excl_[i]) continue;
-          if (weakHold_[i]) continue;
           // Check both ends of the step before overriding stationary votes.
           bool movedHere = false, hidden = false, changedHere = false;
           for (int y = r * R; y < std::min(H, (r + 1) * R); ++y) {
