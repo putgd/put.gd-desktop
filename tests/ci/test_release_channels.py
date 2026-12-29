@@ -381,10 +381,10 @@ exit "$STATUS"
                       publish)
         self.assertIn('publish.py --tag "$TAG" --directory build/publish --nightly', publish)
         self.assertIn('collect.py --tag "$TAG" --inputs build/downloaded --output build/publish --installers-only', publish)
-        self.assertEqual(publish.count('run-id: ${{ env.REUSED_RUN }}'), 2)
+        self.assertEqual(publish.count('run-id: ${{ env.REUSED_RUN }}'), 1)
         # Exactly the artifacts `plan` checked, never the newest of a name.
-        self.assertIn('artifact-ids: ${{ needs.plan.outputs.package_artifact_ids }}', publish)
-        self.assertIn('artifact-ids: ${{ needs.plan.outputs.sources_artifact_id }}', publish)
+        self.assertIn('artifact-ids: ${{ needs.plan.outputs.sources_artifact_id }},${{ needs.plan.outputs.package_artifact_ids }}\n', publish)
+        self.assertNotIn('merge-multiple: true', publish)
         self.assertNotIn('pattern:', publish.split('Download the push-CI run', 1)[1])
         self.assertIn('published_tag: ${{ steps.summary.outputs.published_tag }}', publish)
         self.assertLess(publish.index('publish.py --tag'), publish.index('echo "published_tag=$TAG" >> "$GITHUB_OUTPUT"'))
@@ -408,6 +408,30 @@ exit "$STATUS"
         self.assertNotIn('/dispatches', workflow('release.yml'))
         self.assertIn('contents: write', job(locked, 'plan'))
         self.assertIn('contents: read', ci)
+
+    def test_only_the_downloaded_source_pair_can_be_collected_beside_the_appimage(self):
+        publish = job(workflow('nightly-publish.yml'), 'publish')
+        step = publish.split('- name: Verify and collect exact release assets', 1)[1]
+        script = textwrap.dedent(step.split('run: |\n', 1)[1].split('          python3 tools/releases/collect.py', 1)[0])
+        tag = 'v26.1229.12-nightly'
+        names = ('appimage-complete-source.json', f'putgd-{tag[1:]}-appimage-complete-source.tar.gz')
+        for missing in (None, *names):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / 'build/downloaded'
+                sources, image = root / 'appimage-sources', root / 'release-appimage'
+                sources.mkdir(parents=True)
+                image.mkdir()
+                for name in names:
+                    if name != missing:
+                        (sources / name).write_text(name)
+                def stage():
+                    return subprocess.run(['bash', '-ec', script], cwd=tmp, env=dict(os.environ, TAG=tag),
+                                          capture_output=True).returncode
+                self.assertEqual(stage() == 0, missing is None)
+                if not missing:
+                    for name in names:
+                        self.assertEqual((image / name).read_text(), name)
+                    self.assertNotEqual(stage(), 0)
 
     def test_a_late_catalog_cannot_overwrite_a_newer_nightly_map(self):
         surface = job(workflow('nightly.yml'), 'surface-map')
