@@ -275,7 +275,7 @@ exit "$STATUS"
     def test_a_push_to_nightly_never_cancels_the_one_before_it(self):
         # Seven merges in a row cancelled each other's runs, so none saved a compiler cache.
         ci = workflow('ci.yml').split('\njobs:\n', 1)[0] + '\n'
-        self.assertIn("\n  cancel-in-progress: ${{ !inputs.release_tag && github.ref != 'refs/heads/nightly' }}\n", ci)
+        self.assertIn("\n  cancel-in-progress: ${{ github.ref != 'refs/heads/nightly' && !inputs.release_tag }}\n", ci)
         self.assertIn("format('ci-{0}-{1}', github.event_name, "
                       "inputs.release_tag || github.event.pull_request.number || github.ref) }}\n", ci)
         self.assertIn('\n  group: nix-nightly\n  cancel-in-progress: false\n', workflow('nix.yml'))
