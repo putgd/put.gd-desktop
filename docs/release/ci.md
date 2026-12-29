@@ -561,12 +561,12 @@ sanitizer run when the report covers `clang-asan-all`. The hosted workflow's
 
 ### Sanitizers job runtime
 
-Caches: the instrumented QtCore is 29 MiB compressed, the SDK prefix 4 MiB and the
-compiler cache 97 MiB. The QtCore key is
-`qt-asan-core-26.04-qt<distro Qt package version>-clang<version>-<recipe hash>`, so a
-new distro Qt or clang package, or an edit to the recipe, rebuilds it once (about
-7:35). Runner image updates don't change it, since the job runs in its own
-container.
+In [the December 29 push](https://github.com/putgd/put.gd-desktop/actions/runs/52431472080),
+the compressed compiler cache was 372 MiB. Instrumented QtCore used 29 MiB.
+Its key is `qt-asan-core-26.04-qt<distro Qt package version>-clang<version>-<recipe hash>`.
+Changing Qt, clang or the recipe triggers a rebuild. Changing the archive format
+in the container also causes a miss, even when the key matches. If several jobs
+miss the same entry, each builds what it needs and the full build saves it.
 
 Measured run times from 2026-10-19 are in [the CI records](../history/ci-records.md#sanitizers-job-runtime-2026-10-19).
 
