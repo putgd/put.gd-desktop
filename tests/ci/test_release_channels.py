@@ -43,7 +43,7 @@ class Workflows(unittest.TestCase):
         for command in ('plan $ONLY_NEW', 'clear "$TAG"'):
             self.assertIn(f'run: python3 -I -B -S tools/ci/redraw.py {command} --output "$GITHUB_OUTPUT"', redraw)
         self.assertNotIn('surface_map/redraw.py', redraw)
-        for name, count in (('ci.yml', 2), ('nightly.yml', 1), ('ui-catalog.yml', 1)):
+        for name, count in (('ci.yml', 3), ('nightly.yml', 1), ('ui-catalog.yml', 1)):
             self.assertEqual(workflow(name).count('tools/maintenance/harness.py "$RUNNER_TEMP/test-harness"'), count)
             self.assertNotIn('surface_map/harness.py', workflow(name))
 
@@ -161,11 +161,12 @@ exit "$STATUS"
                 (False, False, False, False, False), (True, False, False, False, False),
                 (True, True, False, False, False), (False, False, False, True, False),
                 (True, True, True, True, False), (True, True, True, True, True)):
-            expected = {'changes': 'success', 'contracts': 'success',
+            expected = {'changes': 'success', 'contracts': 'success', 'contracts-surface': 'success',
                         'linux': 'success' if build else 'skipped',
                         'sanitizers': 'success' if sanitizers else 'skipped',
                         'packages': 'success' if packages and not beside else 'skipped',
                         'pipewire': 'success' if pipewire and not packages else 'skipped'}
+            self.assertCountEqual(re.search(r'\n    needs: \[(.+)\]\n', summary)[1].split(', '), expected)
             needs = {name: {'result': result} for name, result in expected.items()}
             needs['changes']['outputs'] = {name: str(value).lower() for name, value in
                                            (('build', build), ('sanitizers', sanitizers), ('packages', packages),
@@ -281,8 +282,8 @@ exit "$STATUS"
 
     def test_a_cancelled_run_stops_at_once(self):
         # GitHub waits five minutes for a step that runs after a cancellation, and so does the next push.
-        contracts = job(workflow('ci.yml'), 'contracts')
-        self.assertNotRegex(contracts, r'if: .*always\(\)')
+        for name in ('contracts', 'contracts-surface'):
+            self.assertNotRegex(job(workflow('ci.yml'), name), r'if: .*always\(\)')
 
     def test_packages_build_every_format_and_collect_only_tagged_runs(self):
         packages = workflow('package.yml')
@@ -395,21 +396,38 @@ exit "$STATUS"
         ci = job(workflow('ci.yml'), 'sanitizers')
         self.assertIn('fail-fast: false', ci)
         self.assertIn('part: ${{ matrix.part }}', ci)
-        full, regular = re.search(r"""fromJSON\(inputs.full_sanitizers && '([^']+)' \|\| '([^']+)'\)""", ci).groups()
+        full, pull_request, regular = re.search(
+            r"fromJSON\(inputs.full_sanitizers && '([^']+)' \|\|\s+"
+            r"github.event_name == 'pull_request' && '([^']+)' \|\|\s+'([^']+)'\)", ci).groups()
         self.assertEqual(json.loads(full), ['all'])
         parts = json.loads(regular)
         self.assertCountEqual(parts, ['core', *(f'scroll-{i}' for i in range(1, 6))])
+        self.assertCountEqual(json.loads(pull_request), [*parts, 'resident'])
         cmake = (ROOT / 'cmake/TestsScroll.cmake').read_text()
         self.assertIn('LABELS "asan-scroll-${scroll_shard}"', cmake)
         self.assertIn('math(EXPR scroll_shard "${scroll_shard} % 5 + 1")', cmake)
         action = (ROOT / '.github/actions/sanitizers/action.yml').read_text()
         self.assertIn('scroll-*) selection=(-L "^asan-$PART$")', action)
-        excluded = re.search(r"core\) selection=\(-LE '([^']+)'\)", action)[1]
+        excluded = re.search(r"core\|resident\)\s+selection=\(-LE '([^']+)'\)", action)[1]
+        core = re.search(r"core\) filter=\(-LE '([^']+)'\)", action)[1]
+        resident = re.search(r"resident\) filter=\(-L '([^']+)'\)", action)[1]
         for part in parts:
             self.assertEqual(bool(re.fullmatch(excluded, 'asan-' + part)), part != 'core')
+            self.assertEqual(bool(re.fullmatch(core, 'asan-' + part)), part != 'core')
+            self.assertIsNone(re.fullmatch(resident, 'asan-' + part))
+        self.assertIsNone(re.fullmatch(excluded, 'asan-resident'))
+        self.assertRegex('asan-resident', core)
+        self.assertRegex('asan-resident', resident)
+        contracts = (ROOT / 'cmake/TestsContracts.cmake').read_text()
+        self.assertIn('TEST storage_locations_integration APPEND PROPERTY LABELS asan-resident', contracts)
         self.assertIn('--preset "$PUTGD_SANITIZER_PRESET" --parallel 4 --no-tests=error "${selection[@]}"', action)
         self.assertIn("if: inputs.part == 'core' && github.event_name == 'push'", action)
+        self.assertEqual(action.count("(inputs.part == 'core' || inputs.part == 'all')"), 2)
         self.assertIn('targets=(--target test_scroll_tracker)', action)
+        self.assertIn('if [[ "$GITHUB_EVENT_NAME" == pull_request && ( "$PART" == core || "$PART" == resident ) ]]; then', action)
+        self.assertIn('--shard 1/1 --only-test-programs', action)
+        self.assertIn('--preset "$PUTGD_SANITIZER_PRESET" "${filter[@]}"', action)
+        self.assertIn('tests=(--tests build/clang-asan/shard/tests.txt)', action)
 
     def test_nightly_runs_every_test_under_the_sanitizers_without_gating_publication(self):
         # #2065: once a day, the whole set under ASan/UBSan; the pull-request job keeps the core contracts.
@@ -487,7 +505,7 @@ exit "$STATUS"
             with self.subTest(caller=caller):
                 for name in secret_names:
                     self.assertIn(f'{name}: ${{{{ secrets.{name} }}}}', block)
-        for non_package_job in ('changes', 'images', 'contracts', 'linux', 'sanitizers', 'stale-caches', 'caches', 'pipewire', 'ci',
+        for non_package_job in ('changes', 'images', 'contracts', 'contracts-surface', 'linux', 'sanitizers', 'stale-caches', 'caches', 'pipewire', 'ci',
                                 'branch-images', 'branch-packages', 'branch-catalog'):
             block = job(ci, non_package_job)
             for name in secret_names:

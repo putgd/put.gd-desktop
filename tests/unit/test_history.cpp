@@ -595,6 +595,80 @@ private slots:
   QVERIFY(!store.saveSharing(shareDoc));
   QCOMPARE(store.errorEntry("err-retained-sharing")["nextSteps"].toArray(),QJsonArray({"remove_from_history","show_in_history"}));
  }
+ // #4115: recover() marks crashed upload items failed/unknown with the quit reason without affecting
+ // local-only saves, and normalizes legacy cancelled operations' unstarted stored/pending items to cancelled.
+ void recoverDistinguishesUploadsLocalSavesAndLegacyCancelledItems() {
+  QTemporaryDir d;
+  const auto path = d.filePath("history.sqlite");
+  {
+   HistoryStore store(path);
+   QVERIFY(!store.error());
+   auto makeItem = [](const QString& id, const QString& name, const QString& status) {
+    OperationItem item;
+    item.artifact.id = id; item.artifact.name = name; item.artifact.mime = "image/png";
+    item.artifact.category = "images"; item.uploadStatus = status; item.phase = status;
+    return item;
+   };
+   // 1) Crashed upload batch (Running: 1 uploaded, 1 uploading, 1 stored).
+   Operation crashedUpload;
+   crashedUpload.id = "crashed-upload"; crashedUpload.restore(OperationState::Running);
+   crashedUpload.settings = Settings::fromValidated(Settings::defaults());
+   crashedUpload.destination.profileId = "dest-1";
+   crashedUpload.items = {makeItem("cu-1", "a.png", "uploaded"), makeItem("cu-2", "b.png", "uploading"), makeItem("cu-3", "c.png", "stored")};
+   QVERIFY(!store.saveOperation(crashedUpload));
+
+   // 2) Crashed local-only save (Stored, empty destination.profileId): must NOT become a failed upload.
+   Operation crashedLocal;
+   crashedLocal.id = "crashed-local"; crashedLocal.restore(OperationState::Stored);
+   crashedLocal.settings = Settings::fromValidated(Settings::defaults());
+   crashedLocal.items = {makeItem("cl-1", "local.png", "stored")};
+   QVERIFY(!store.saveOperation(crashedLocal));
+
+   // 3) Legacy cancelled batch (Cancelled, cancelled=true) with an unstarted 'stored' file and a 'pending' file,
+   //    plus a legacy quit-interrupted 'failed' file that must stay failed.
+   Operation legacyBatch;
+   legacyBatch.id = "legacy-cancelled-batch"; legacyBatch.restore(OperationState::Cancelled);
+   legacyBatch.cancelled = true; legacyBatch.settings = Settings::fromValidated(Settings::defaults());
+   legacyBatch.destination.profileId = "dest-1";
+   legacyBatch.items = {makeItem("lb-1", "done.png", "uploaded"), makeItem("lb-2", "failed.png", "failed"), makeItem("lb-3", "unstarted.png", "stored"), makeItem("lb-4", "queued.png", "pending")};
+   QVERIFY(!store.saveOperation(legacyBatch));
+  }
+  HistoryStore reopened(path);
+  Error err;
+  reopened.recover(&err);
+  QVERIFY(!err);
+
+  const auto cu = reopened.operation("crashed-upload");
+  QCOMPARE(cu.stateName(), QString("interrupted"));
+  QCOMPARE(cu.error.code, QString("operation_interrupted"));
+  QCOMPARE(cu.error.message, QString("put.gd quit during this upload."));
+  QCOMPARE(cu.items[0].uploadStatus, QString("uploaded"));
+  QCOMPARE(cu.items[1].uploadStatus, QString("unknown"));
+  QCOMPARE(cu.items[2].uploadStatus, QString("failed"));
+  QCOMPARE(cu.items[2].error.message, QString("put.gd quit during this upload."));
+
+  const auto cl = reopened.operation("crashed-local");
+  QCOMPARE(cl.stateName(), QString("interrupted"));
+  QVERIFY(!cl.error);
+  QCOMPARE(cl.items[0].uploadStatus, QString("stored"));
+
+  const auto lb = reopened.operation("legacy-cancelled-batch");
+  QCOMPARE(lb.stateName(), QString("cancelled"));
+  QCOMPARE(lb.items[0].uploadStatus, QString("uploaded"));
+  QCOMPARE(lb.items[1].uploadStatus, QString("failed"));
+  QCOMPARE(lb.items[2].uploadStatus, QString("cancelled"));
+  QCOMPARE(lb.items[3].uploadStatus, QString("cancelled"));
+
+  // Idempotent on second recover().
+  QVERIFY(reopened.recover(&err).isEmpty());
+  QVERIFY(!err);
+
+  // Default hidden query excludes the two normalized cancelled rows and counts failed+unknown accurately.
+  HistoryQuery hidden; hidden.includeCancelled = false;
+  const auto counts = reopened.counts(hidden, {});
+  QCOMPARE(counts["categories"].toObject()["failed"].toInt(), 3); // cu-2 (unknown), cu-3 (failed), lb-2 (failed)
+  QCOMPARE(reopened.list(hidden).total, qint64(6)); // 8 items minus lb-3 and lb-4
+ }
 };
 QTEST_GUILESS_MAIN(HistoryTest)
 #include "test_history.moc"
