@@ -13,6 +13,7 @@
 #include "core/ImageFormat.h"
 #include <QApplication>
 #include "core/ScreenReading.h"
+#include "core/Settings.h"
 #include <QWindow>
 #include <QScreen>
 #include <QSurfaceFormat>

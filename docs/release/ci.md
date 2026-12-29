@@ -727,8 +727,8 @@ reads the newest one on a ref. Three rules keep the total bounded:
   `CCACHE_MAXSIZE` caps each job in case the working set grows. The Linux,
   sanitizer and package jobs and the source-export compile all trim this way.
 - **Pruning on every `nightly` push.** The `prune caches` job in `ci.yml` runs
-  `tools/ci/cache_prune.py` after the Linux, sanitizer and package jobs. A run that
-  fails or is cancelled may never get that far, so `prune caches left by earlier pushes` runs
+  `tools/ci/cache_prune.py` after the Linux, sanitizer and package jobs. A
+  cancelled run may never get that far, so `prune caches left by earlier pushes` runs
   the same script at the start of every push. Both use the run's
   `GITHUB_TOKEN` (`actions: write`, `pull-requests: read`; the nightly and release
   callers grant them, and the jobs run only on `nightly` pushes). The script deletes, by id:
@@ -751,7 +751,8 @@ Each `Failed to save:` or `Failed to restore:` warning in the current run attemp
 becomes an error annotation on the job that ran the report and a row in its summary. The
 report never fails the run, so a cache service outage can't block a merge. If it
 can't read the annotations, it leaves a warning instead of the table. A re-run
-reports only its own attempt.
+reports only its own attempt. When a job before it was cancelled or ran out of time, `CI`
+skips the report, so the next push to `nightly` starts sooner.
 
 The sanitizer compiler cache now has a 1 GB limit. The table records the
 older 400 MB limit for comparison.
@@ -1296,11 +1297,20 @@ helper" in the `linux` jobs 15, "Provision pinned AWS SDK" 30. The actionlint an
 use `tools/releases/http_retry.py`, which gives up after seven minutes, and `portable_appimage.py` downloads the
 AppImage tools with a 120 s socket timeout. Each `actions/checkout` step in the
 pull request, package, image, UI catalog, nightly, full sanitizer build and Nix workflows may take 12
-minutes. In that step only, git gives up after 30 seconds of silence, and the action
-tries twice more. That limit doesn't cover a connection that hangs while it is set up, which
-now and then lasts minutes although a new one works at once. The remaining gap is
-`provision-qt-asan.sh`'s curl
+minutes (the one for `CI`'s cache report, one minute). In these checkout steps only, git gives
+up after 30 seconds of silence, and the action repeats a failed `git fetch` twice.
+The remaining gap is `provision-qt-asan.sh`'s curl
 ([#502](https://github.com/putgd/put.gd-desktop/issues/502)).
+
+Now and then a connection hangs for minutes while it is set up, although a new one works at
+once. git's 30 seconds don't cover that. A checkout can hang there twice: in `git fetch`, and
+in `git checkout` when the fetch left the files out (`filter: tree:0`), which the action never
+repeats. So in `ci.yml`, `package.yml`, `ci-images.yml`, `nightly.yml` and
+`nightly-publish.yml`, the jobs that a pull request, nightly or release waits for have a
+`*quick-fetch` step before the checkout. It stops the first try of either download after 45
+seconds and starts a second one, which has only the checkout step's own limits. Add
+`*quick-fetch` to any new job of that kind, and set `GIT_HTTP_LOW_SPEED_TIME: 30` on its
+checkout, which switches the 45 seconds on.
 
 The stalled-install demonstration is in [the CI records](../history/ci-records.md#stalled-install-demonstration-467).
 

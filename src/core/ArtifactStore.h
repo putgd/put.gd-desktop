@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 namespace putgd {
+struct Settings;
 struct Artifact {
  QString id,path,name,mime,category,sha256;
  qint64 bytes=0;
@@ -39,8 +40,9 @@ public:
  // `destination` is what the destination takes per file (empty: anything). Both it and
  // free disk space are checked before any byte is copied.
  Acquisition acquire(const QString& operationId,const ClipboardPayload&,const ResourceLimits&,
-                     const QString& action="clipboard",const Settings& = Settings::fromValidated(Settings::defaults()),
-                     const QDateTime& actionTime = {},const FileRule& destination={});
+                     const QString& action,const Settings&,const QDateTime& actionTime = {},const FileRule& destination={});
+ // The same with the default settings.
+ Acquisition acquire(const QString& operationId,const ClipboardPayload&,const ResourceLimits&,const QString& action="clipboard");
  // The disk under the artifact root. The reserve is min(5% of the filesystem, 4 GiB)
  // and never under 1 GiB: GNOME warns of low space at 5% free, and 1 GiB keeps logs,
  // the session and updates working on a small disk, so imports and recordings never
