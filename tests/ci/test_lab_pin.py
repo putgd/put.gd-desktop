@@ -116,6 +116,24 @@ class RunGroup(unittest.TestCase):
             with self.subTest(wrong), self.assertRaisesRegex(ValueError, 'No test file matches'):
                 contracts.run_tests('some', [wrong], self.root, self.root)
 
+    def test_a_long_suite_is_dealt_out_and_every_test_runs_once(self):
+        suite = 'tests/desktop/test_surface_a.py'
+        names = [f'test_{number}' for number in range(7)]
+        text = 'import pytest\nclass Drive:\n    pass\n@pytest.fixture\ndef start():\n    pass\n'
+        text += ''.join(f'@pytest.mark.parametrize("n", [1, 2])\ndef {name}(n):\n    pass\n' for name in names)
+        (self.root / suite).write_text(text)
+        with patch.dict(contracts.PARTS, {suite: 3}, clear=True):
+            commands = contracts.suite_commands(suite, self.root)
+            self.assertEqual(len(commands), 3)
+            self.assertCountEqual([word for command in commands for word in command if '::' in word],
+                                  [f'{suite}::{name}' for name in names])
+            self.assertFalse(any(suite in command for command in commands), 'a part also runs the whole file')
+            for wrong in ('class TestMore:\n    pass\n', 'class More(unittest.TestCase):\n    pass\n'):
+                (self.root / suite).write_text(text + wrong)
+                with self.assertRaisesRegex(ValueError, 'has a test class'):
+                    contracts.suite_commands(suite, self.root)
+        self.assertEqual(len(contracts.suite_commands('tests/desktop/test_surface_b.py', self.root)), 1)
+
     def test_only_named_tests_take_names_and_a_root(self):
         for wrong in (['release', 'extra'], ['release', '--name', 'some'], ['release', '--root', '/'],
                       ['tests', '--name', 'some'], ['tests', 'tests/ci/test_lab_pin.py']):

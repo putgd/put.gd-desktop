@@ -2,8 +2,8 @@
 """Run one group of hosted Python contract suites and retain a structured report.
 
 Every suite in a group runs even after an earlier failure, one per processor at a time. The tests
-inside a suite run one after another: some have only seconds to finish, and some search all processes
-for one that another test of the same suite starts too. The report records each command and exit code
+inside a suite run one after another, unless PARTS deals them out: some have only seconds to finish, and
+some search all processes for one that another test of the same suite starts too. The report records each command and exit code
 in suite order; the process exits with the first failing code.
 
 `contracts.py tests TEST... --name NAME` does the same for the named test files, pytest node ids or
@@ -51,6 +51,8 @@ GROUPS = {
         'scope': 'Surface driver, map, fixture, redact and recipe contracts; no graphical desktop acceptance',
     },
 }
+# Suites that take minutes, and the number of processes their tests are dealt out to.
+PARTS = {'tests/desktop/test_map_suite_proton.py': 12}
 
 
 def suites(group, root=ROOT):
@@ -84,6 +86,21 @@ def suite_command(suite, root=ROOT, report=None):
     return [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', *junit, suite]
 
 
+def suite_commands(suite, root=ROOT, report=None):
+    """One command, or one per part for a suite in PARTS. Every test function is in exactly one part."""
+    if report or suite not in PARTS:
+        return [suite_command(suite, root, report)]
+    body = ast.parse((root / suite).read_text(), suite).body
+    if any(isinstance(node, ast.ClassDef) and (node.bases or node.name.startswith('Test')) for node in body):
+        raise ValueError(f'{suite} has a test class, and only test functions are dealt out')
+    tests = [f'{suite}::{node.name}' for node in body
+             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith('test')]
+    if not tests:
+        raise ValueError(f'{suite} has no test function')
+    return [[*suite_command(suite, root)[:-1], *tests[part::PARTS[suite]]]
+            for part in range(min(PARTS[suite], len(tests)))]
+
+
 def run_suite(command, root, extra):
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix='putgd-tests-', ignore_cleanup_errors=True) as runtime:
@@ -91,7 +108,9 @@ def run_suite(command, root, extra):
         result = subprocess.run(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, env=dict(environment, PYTHONDONTWRITEBYTECODE='1', **extra))
     seconds = round(time.monotonic() - started, 2)
-    print(f"{'ok  ' if result.returncode == 0 else 'FAIL'} {command[-1]} ({seconds}s)", flush=True)
+    others = sum('::' in argument for argument in command[:-1])
+    name = command[-1] + (f' and {others} more' if others else '')
+    print(f"{'ok  ' if result.returncode == 0 else 'FAIL'} {name} ({seconds}s)", flush=True)
     return {'command': command[1:], 'exitCode': result.returncode, 'seconds': seconds}, result.stdout
 
 
@@ -101,7 +120,7 @@ def run_group(group, output, root=ROOT, report=None, **extra):
 
 
 def run_suites(name, found, scope, output, root, report, **extra):
-    commands = [suite_command(suite, root, report) for suite in found]
+    commands = [command for suite in found for command in suite_commands(suite, root, report)]
     with ThreadPoolExecutor(os.cpu_count()) as pool:
         # The largest files first, so a long suite doesn't start last and run on alone.
         running = {command[-1]: pool.submit(run_suite, command, root, extra)
