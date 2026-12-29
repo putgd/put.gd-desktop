@@ -9,6 +9,7 @@ from urllib.parse import quote, unquote, urlsplit
 from audit_native import sha256
 from github_api import full_sha, remote_tag_commit, tag_exists
 import repository_names
+import shared_sources
 
 LAYOUT = 'installers-v2'
 # installers-v1 releases have no Fedora 45 RPM; each published release keeps the layout it was made with.
@@ -39,23 +40,27 @@ def inventory(version, layout=LAYOUT):
         'SHA256SUMS', 'release-builds.json', 'source-delivery.json', 'proton-source-catalog.json'}
 
 
-def describe(directory, release, repository):
-    """Bind source downloads to this exact release and include their checksum file."""
+def describe(directory, release, repository, shared=None):
+    """Bind source downloads to this exact release and include their checksum file.
+
+    shared names the third-party sources this nightly's image needs from the permanent release.
+    """
     tag = source_tag(release)
     assets = {p.name: {'sha256': sha256(p), 'bytes': p.stat().st_size}
               for p in sorted(directory.iterdir()) if p.is_file() and not p.is_symlink()}
     checksums = directory / 'SHA256SUMS'
     checksums.write_text(''.join(f'{item["sha256"]}  {name}\n' for name, item in assets.items()))
     assets[checksums.name] = {'sha256': sha256(checksums), 'bytes': checksums.stat().st_size}
-    return {'schemaVersion': 1, 'repository': repository, 'tag': tag,
-            'gitCommit': release['gitCommit'],
-            'url': f'https://github.com/{repository}/releases/tag/{tag}', 'assets': assets}
+    delivery = {'schemaVersion': 1, 'repository': repository, 'tag': tag,
+                'gitCommit': release['gitCommit'],
+                'url': f'https://github.com/{repository}/releases/tag/{tag}', 'assets': assets}
+    return delivery if shared is None else {**delivery, 'schemaVersion': 2, 'shared': shared}
 
 
 def validate(delivery, release, repository):
     # A delivery recorded before the move to putgd (#2554) names the old owner.
     recorded = delivery.get('repository')
-    if (delivery.get('schemaVersion') != 1 or not repository_names.same(recorded, repository)
+    if (delivery.get('schemaVersion') != (2 if 'shared' in delivery else 1) or not repository_names.same(recorded, repository)
             or delivery.get('tag') != source_tag(release)
             or delivery.get('gitCommit') != full_sha(release['gitCommit'])
             or delivery.get('url') != f'https://github.com/{recorded}/releases/tag/{delivery["tag"]}'):
@@ -69,6 +74,10 @@ def validate(delivery, release, repository):
         if (type(item.get('bytes')) is not int or item['bytes'] <= 0
                 or not re.fullmatch('[0-9a-f]{64}', str(item.get('sha256', '')))):
             raise ValueError('Invalid source delivery checksum or size')
+    if 'shared' in delivery:
+        shared_sources.validate(delivery['shared'])
+        if release.get('channel') == 'stable' or not repository_names.same(delivery['shared']['repository'], repository):
+            raise ValueError('Only a nightly may name shared sources, and only from its own repository')
 
 
 def verify_asset(api, asset, expected):
@@ -131,6 +140,44 @@ def verify_proton(api, catalog):
             raise ValueError('Proton source release changed during verification')
 
 
+def shared_assets(api):
+    """The permanent shared release's files by name."""
+    metadata = api.json('releases/tags/' + quote(shared_sources.TAG, safe=''))
+    if metadata.get('draft') is not False or metadata.get('prerelease') is not True:
+        raise ValueError('Shared sources must be publicly available as a prerelease, never stable/Latest')
+    return {asset['name']: asset for asset in metadata['assets']}
+
+
+def verify_shared(api, shared):
+    """Both files of the set a nightly names are public with the exact bytes it recorded."""
+    assets = shared_assets(api)
+    for name, expected in shared['assets'].items():
+        if name not in assets:
+            raise ValueError('Shared source file is not published: ' + name)
+        verify_asset(api, assets[name], expected)
+
+
+def publish_shared(api, shared, directory):
+    """Add a new set to the permanent release; never replace or remove a finished file."""
+    assets = shared_assets(api)
+    # The manifest goes last: later runs rely on a set as soon as its manifest is there.
+    for name in (shared['archive'], shared['manifest']):
+        expected, asset = shared['assets'][name], assets.get(name)
+        if asset and asset.get('state') == 'uploaded':
+            verify_asset(api, asset, expected)
+            continue
+        path = directory / name
+        if (path.is_symlink() or not path.is_file() or path.stat().st_size != expected['bytes']
+                or sha256(path) != expected['sha256']):
+            raise ValueError('Shared source file is neither published nor collected: ' + name)
+        if asset:
+            # An interrupted upload keeps the name and never becomes a download.
+            api.json('releases/assets/' + str(asset['id']), method='DELETE')
+        subprocess.run(['gh', 'release', 'upload', shared_sources.TAG, '--repo', api.repository, str(path)],
+                       check=True, timeout=1800)
+    verify_shared(api, shared)
+
+
 def publish(api, delivery, release, directory):
     """Resume a matching source draft; never replace existing tags or assets."""
     validate(delivery, release, api.repository)
@@ -140,6 +187,9 @@ def publish(api, delivery, release, directory):
         if (path.is_symlink() or not path.is_file() or path.stat().st_size != item['bytes']
                 or sha256(path) != item['sha256']):
             raise ValueError('Local source asset differs from collected bytes')
+    shared = delivery.get('shared')
+    if shared:
+        publish_shared(api, shared, directory.parent / 'shared-sources')
     if not tag_exists(api, tag):
         # Nightly reserved both tags in plan, before the branch could move.
         # Only stable builds still create their source tag during staging.
@@ -159,6 +209,8 @@ def publish(api, delivery, release, directory):
             'body': 'Corresponding sources and optional GNOME extension for '
                     f'[{release["tag"]}](https://github.com/{api.repository}/releases/tag/{release["tag"]}). '
                     'Installers are on that release. Verify SHA256SUMS before use. '
+                    + (f'The sources of the AppImage\'s third-party components are in [{shared["archive"]}]({shared["url"]}). '
+                       if shared else '') +
                     'The Proton source catalog on the installer release links the unchanged dependency sources.'})
     else:
         metadata = matches[0]
@@ -184,6 +236,8 @@ def publish(api, delivery, release, directory):
 
 def verify_public(api, delivery, release):
     validate(delivery, release, api.repository)
+    if 'shared' in delivery:
+        verify_shared(api, delivery['shared'])
     metadata = api.json('releases/tags/' + quote(delivery['tag'], safe=''))
     if metadata.get('draft') is not False or metadata.get('prerelease') is not True:
         raise ValueError('Corresponding sources are not published')

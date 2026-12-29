@@ -130,6 +130,105 @@ class Sources(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 sources.validate({**self.delivery, field: value}, self.release, 'owner/repo')
 
+    def shared(self):
+        """Name a synthetic shared set in the delivery; its files wait in shared-sources."""
+        directory = self.directory.parent / 'shared-sources'
+        directory.mkdir()
+        packed = b'synthetic third-party sources'
+        manifest = {'format': sources.shared_sources.FORMAT, 'contents': {}, 'files': [],
+                    'archive': {'sha256': hashlib.sha256(packed).hexdigest(), 'bytes': len(packed)}}
+        data = sources.shared_sources.encode(manifest)
+        shared = sources.shared_sources.reference('owner/repo', data, manifest)
+        (directory / shared['manifest']).write_bytes(data)
+        (directory / shared['archive']).write_bytes(packed)
+        self.delivery = sources.describe(self.directory, self.release, 'owner/repo', shared)
+        return shared, directory
+
+    def shared_release(self, shared, uploaded):
+        """Serve the permanent release, and let a fake upload add to it."""
+        permanent = {'id': 9, 'draft': False, 'prerelease': True, 'assets': []}
+
+        def add(name):
+            item = shared['assets'][name]
+            permanent['assets'].append({'id': 100 + len(permanent['assets']), 'name': name, 'state': 'uploaded',
+                                        'size': item['bytes'], 'digest': 'sha256:' + item['sha256']})
+        for name in uploaded:
+            add(name)
+        real = self.api.json
+
+        def answer(path, **kwargs):
+            if path == 'releases/tags/' + sources.shared_sources.TAG:
+                return copy.deepcopy(permanent)
+            if kwargs.get('method') == 'DELETE':
+                self.api.mutations.append((path, kwargs))
+                permanent['assets'] = [a for a in permanent['assets'] if path != f'releases/assets/{a["id"]}']
+                return None
+            return real(path, **kwargs)
+        self.api.json = answer
+        uploads = []
+
+        def run(command, **_):
+            self.assertEqual(command[:4], ['gh', 'release', 'upload', sources.shared_sources.TAG])
+            uploads.append(Path(command[-1]).name)
+            add(uploads[-1])
+        upload = patch.object(sources.subprocess, 'run', side_effect=run)
+        upload.start()
+        self.addCleanup(upload.stop)
+        return permanent, uploads
+
+    def test_a_new_shared_set_is_published_once_with_its_manifest_last(self):
+        shared, _ = self.shared()
+        _, uploads = self.shared_release(shared, ())
+        sources.publish(self.api, self.delivery, self.release, self.directory)
+        self.assertEqual(uploads, [shared['archive'], shared['manifest']])
+        sources.publish(self.api, self.delivery, self.release, self.directory)
+        self.assertEqual(len(uploads), 2)
+
+    def test_a_published_shared_set_needs_no_local_copy(self):
+        shared, directory = self.shared()
+        _, uploads = self.shared_release(shared, shared['assets'])
+        (directory / shared['archive']).unlink()
+        sources.publish(self.api, self.delivery, self.release, self.directory)
+        self.assertFalse(uploads)
+
+    def test_a_shared_set_neither_published_nor_collected_blocks_everything(self):
+        shared, directory = self.shared()
+        _, uploads = self.shared_release(shared, ())
+        self.api.has_release = False
+        (directory / shared['archive']).unlink()
+        with self.assertRaisesRegex(ValueError, 'neither published nor collected'):
+            sources.publish(self.api, self.delivery, self.release, self.directory)
+        self.assertFalse(uploads or self.api.mutations)
+
+    def test_only_an_unfinished_shared_upload_is_replaced(self):
+        shared, _ = self.shared()
+        permanent, uploads = self.shared_release(shared, [shared['archive']])
+        permanent['assets'][0]['state'] = 'starter'
+        sources.publish(self.api, self.delivery, self.release, self.directory)
+        self.assertEqual([path for path, _ in self.api.mutations], ['releases/assets/100'])
+        self.assertEqual(uploads, [shared['archive'], shared['manifest']])
+        permanent['assets'][0]['digest'] = 'sha256:' + '0' * 64
+        with self.assertRaisesRegex(ValueError, 'digest differs'):
+            sources.publish(self.api, self.delivery, self.release, self.directory)
+        self.assertEqual((len(uploads), len(self.api.mutations)), (2, 1))
+
+    def test_a_public_nightly_without_its_shared_sources_is_not_complete(self):
+        shared, _ = self.shared()
+        permanent, _ = self.shared_release(shared, shared['assets'])
+        sources.verify_public(self.api, self.delivery, self.release)
+        permanent['assets'].pop()
+        with self.assertRaisesRegex(ValueError, 'not published'):
+            sources.verify_public(self.api, self.delivery, self.release)
+
+    def test_only_a_nightly_may_name_shared_sources(self):
+        self.shared()
+        sources.validate(self.delivery, self.release, 'owner/repo')
+        for change, release in (({}, {**self.release, 'channel': 'stable'}), ({'schemaVersion': 1}, self.release),
+                                ({'shared': {**self.delivery['shared'], 'repository': 'other/repo'}}, self.release),
+                                ({'shared': {**self.delivery['shared'], 'tag': 'v26.1026.7-nightly'}}, self.release)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                sources.validate({**self.delivery, **change}, release, 'owner/repo')
+
     def test_proton_links_must_match_public_checksum_pinned_parts(self):
         asset = self.api.metadata['assets'][0]
         part = {'file': asset['name'], 'bytes': asset['size'], 'sha256': asset['digest'][7:],

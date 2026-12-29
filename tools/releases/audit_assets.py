@@ -23,6 +23,7 @@ import appimage_notices
 from audit_native import sha256, validate_inventory
 from audit_proton import audit_proton
 from collect import identity_matches, verified_source
+from github_api import GitHub
 from native import package_metadata
 import proton_sources
 import repository_names
@@ -349,7 +350,24 @@ def audit(args):
         if built is None:
             result['errors'].append('No exact-source production rebuild receipt')
         print('Verifying complete corresponding source', flush=True)
-        appimage_complete_sources.verify(sources, receipts['appimageCompleteSource'], receipts['appimage'])
+        shared = receipts['appimageCompleteSource'].get('shared')
+        shared_directory = output / 'shared-sources'
+        if shared != delivery.get('shared'):
+            raise ValueError('Shared source references differ')
+        if shared is not None:
+            shared_directory.mkdir()
+            for name in shared['assets']:
+                if args.reuse_downloads:
+                    cached = args.reuse_downloads / 'shared-sources' / name
+                    if cached.is_symlink() or not cached.is_file():
+                        raise ValueError('Invalid cached source download')
+                    os.link(cached, shared_directory / name)
+                else:
+                    run('gh', 'release', 'download', shared['tag'], '--repo', args.repository, '--pattern', name,
+                        '--dir', shared_directory)
+            support_assets.verify_shared(GitHub(args.repository), shared)
+        appimage_complete_sources.verify(sources, receipts['appimageCompleteSource'], receipts['appimage'],
+                                         shared_directory, whole=True)
         checks['completeSource'] = receipts['appimageCompleteSource']
         catalog = proton_sources.catalog_value(directory / proton_sources.CATALOG_NAME)
         verify_source_catalog(checks['sourceExport'], directory / proton_sources.CATALOG_NAME)

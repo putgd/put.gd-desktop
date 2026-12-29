@@ -380,6 +380,12 @@ exit "$STATUS"
         self.assertIn("if: inputs.release_tag != ''", collect)
         self.assertIn('needs: [native, source-build, arch, arch-install, appimage, appimage-sources, sbom]', collect)
         self.assertIn("pattern: 'release-{native-*,source-build,appimage,sbom}'", collect)
+        # Only nightly packages may leave third-party sources to the shared release.
+        gather = job(packages, 'appimage-sources')
+        self.assertIn("if: inputs.release_tag == '' && (inputs.planned_nightly || github.ref == 'refs/heads/nightly' || "
+                      "github.base_ref == 'nightly')\n        id: shared\n", gather)
+        self.assertEqual(gather.count("if: steps.shared.outputs.state != 'published'"), 4)
+        self.assertIn('build/appimage-output/appimage-third-party-source-*\n', gather)
         # Every run but a pull request into nightly compiles the exported source.
         self.assertIn("    if: inputs.package_target == '' && (github.event_name != 'pull_request' || github.base_ref == 'main')\n",
                       job(packages, 'source-build'))

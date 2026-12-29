@@ -13,6 +13,7 @@ import proton_sources
 import appimage_complete_sources
 import appimage_update
 import debug_symbols
+import repository_names
 import support_assets
 from release_bundle import create_gnome_zip, create_release_bundle
 
@@ -141,7 +142,14 @@ def collect(root, inputs, output, tag, repository=appimage_update.REPOSITORY, *,
     selected += sboms
     # The image is a GPL combined work: its codec sources ship beside it.
     media_receipt = json.loads((directory / appimage_complete_sources.RECEIPT_NAME).read_text())
-    media_source = appimage_complete_sources.verify(directory, media_receipt, receipt)
+    shared = media_receipt.get('shared')
+    shared_directory = inputs / 'appimage-sources'
+    if not shared_directory.is_dir():
+        shared_directory = directory
+    if shared is not None and (not installers_only or release['channel'] == 'stable'
+                               or not repository_names.same(shared.get('repository'), repository)):
+        raise ValueError('This release must carry its complete AppImage sources itself')
+    media_source = appimage_complete_sources.verify(directory, media_receipt, receipt, shared_directory)
     selected.append((media_source, appimage_complete_sources.archive_name(release['version'])))
     receipts['appimageCompleteSource'] = media_receipt
     source, source_receipt, source_build = verified_source(inputs / 'release-native-ubuntu24.04', release,
@@ -183,7 +191,13 @@ def collect(root, inputs, output, tag, repository=appimage_update.REPOSITORY, *,
         for path, name in selected:
             shutil.copy2(path, (sources if name.endswith('-source.tar.gz') else output) / name)
         create_gnome_zip(root, sources / ('putgd-gnome50-' + release['version'] + '.zip'), timestamp)
-        delivery = support_assets.describe(sources, release, repository)
+        if shared is not None:
+            # Published in the permanent shared release. An archive it already holds was not collected again.
+            (output / 'shared-sources').mkdir()
+            for name in shared['assets']:
+                if (shared_directory / name).exists():
+                    shutil.copy2(shared_directory / name, output / 'shared-sources' / name)
+        delivery = support_assets.describe(sources, release, repository, shared)
         support_assets.validate(delivery, release, repository)
         (output / 'source-delivery.json').write_text(json.dumps(delivery, indent=2) + '\n')
         (output / 'release-builds.json').write_text(json.dumps({

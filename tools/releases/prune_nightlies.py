@@ -23,6 +23,7 @@ import xml.etree.ElementTree as ET
 from github_api import GitHub
 import repository_names
 from release_identity import parse_tag, parse_version
+import shared_sources
 from support_assets import snapshot
 
 REPOSITORY = repository_names.CURRENT
@@ -224,7 +225,9 @@ def links(api, release, by_tag):
         if asset.get('digest') and asset['digest'] != 'sha256:' + hashlib.sha256(data).hexdigest():
             raise ValueError('Source manifest digest mismatch')
         manifest = json.loads(data)
-        if manifest['schemaVersion'] != 1:
+        # A source delivery that names shared third-party sources is schema 2.
+        shared = manifest.get('shared') if asset['name'] == 'source-delivery.json' else None
+        if manifest['schemaVersion'] != (1 if shared is None else 2):
             raise ValueError('Unknown source manifest schema')
         if asset['name'] == 'source-delivery.json':
             # Releases published before the move to putgd (#2554) record the old owner.
@@ -232,6 +235,10 @@ def links(api, release, by_tag):
                 raise ValueError('Invalid source delivery')
             for name in manifest['assets']:
                 target(manifest['tag'], name)
+            if shared is not None:
+                shared_sources.validate(shared)
+                for name in shared['assets']:
+                    target(shared['tag'], name)
             if manifest['url'] != f'https://github.com/{manifest["repository"]}/releases/tag/{manifest["tag"]}':
                 raise ValueError('Source delivery URL differs from its tag')
         else:

@@ -25,7 +25,7 @@ EXACT_PATHS = frozenset({
     'tools/releases/appimage_gst.py',
     'tools/maintenance/refresh_pins.py', 'tools/ci/sdk_cache.py', 'tools/ci/sdk-source.sh',
     'tools/ci/install-packages.sh',
-    'tools/releases/appimage_complete_sources.py', 'tools/releases/audit_native.py',
+    'tools/releases/appimage_complete_sources.py', 'tools/releases/shared_sources.py', 'tools/releases/audit_native.py',
     'tools/releases/audit_proton.py', 'tools/releases/release_identity.py',
     # The build generates the string catalog's outputs from src/strings/en/ (cmake/Strings.cmake).
     'tools/strings/generate.py',

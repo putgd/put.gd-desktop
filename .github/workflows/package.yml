@@ -616,7 +616,20 @@ jobs:
         with:
           name: appimage-source-receipt
           path: build/appimage-output
+      - name: Look for the third-party sources in the shared release
+        # Nightly packages may name sources that the permanent shared release holds. A build for an
+        # exact tag, and anything headed for main, carries every source itself.
+        if: inputs.release_tag == '' && (inputs.planned_nightly || github.ref == 'refs/heads/nightly' || github.base_ref == 'nightly')
+        id: shared
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          state=$(python3 tools/releases/appimage_complete_sources.py --receipt build/appimage-output/appimage-build.json \
+            --output-dir build/appimage-output --find-shared "$GITHUB_REPOSITORY")
+          echo "Third-party sources in the shared release: $state"
+          echo "state=$state" >> "$GITHUB_OUTPUT"
       - name: Signed Ubuntu source indexes
+        if: steps.shared.outputs.state != 'published'
         env:
           PUTGD_PKG_TIMEOUT: '300'
           PUTGD_PKG_STALL: '120'
@@ -633,12 +646,14 @@ jobs:
           fi
           sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_TIMEOUT,PUTGD_PKG_STALL,PUTGD_PKG_ATTEMPTS bash tools/ci/install-packages.sh
       - name: Key distro source downloads by the bundled Ubuntu packages
+        if: steps.shared.outputs.state != 'published'
         id: source-key
         run: |
           # Keep the assignment separate: a failing command inside echo's $() would not fail the step.
           key=$(python3 tools/releases/appimage_complete_sources.py --receipt build/appimage-output/appimage-build.json --print-cache-key)
           echo "value=$key" >> "$GITHUB_OUTPUT"
       - name: Restore authenticated distro source downloads
+        if: steps.shared.outputs.state != 'published'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: source-cache
         with:
@@ -650,11 +665,15 @@ jobs:
             appimage-distro-sources-v1-${{ steps.source-key.outputs.value }}-
             appimage-distro-sources-v1-
       - name: Collect exact bundled-component sources
+        env:
+          SHARED: ${{ contains(fromJSON('["published", "new"]'), steps.shared.outputs.state) }}
         run: |
+          shared=()
+          if [ "$SHARED" = true ]; then shared=(--shared-repository "$GITHUB_REPOSITORY"); fi
           python3 tools/releases/appimage_complete_sources.py --receipt build/appimage-output/appimage-build.json \
-            --output-dir build/appimage-output --timestamp "$(git show -s --format=%ct HEAD)"
+            --output-dir build/appimage-output --timestamp "$(git show -s --format=%ct HEAD)" "${shared[@]}"
       - name: Save authenticated distro source downloads
-        if: inputs.package_target == '' && github.event_name == 'push' && github.ref == 'refs/heads/nightly'
+        if: steps.shared.outputs.state != 'published' && inputs.package_target == '' && github.event_name == 'push' && github.ref == 'refs/heads/nightly'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/dependencies/appimage-complete-source/ubuntu
@@ -665,6 +684,7 @@ jobs:
           path: |
             build/appimage-output/appimage-complete-source.json
             build/appimage-output/*-appimage-complete-source.tar.gz
+            build/appimage-output/appimage-third-party-source-*
           compression-level: 0
           if-no-files-found: error
           retention-days: 14

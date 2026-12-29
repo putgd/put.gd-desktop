@@ -237,12 +237,15 @@ def installer_notes(directory, release, producer):
     delivery = json.loads((directory / 'source-delivery.json').read_text())
     catalog = proton_sources.catalog_value(directory / proton_sources.CATALOG_NAME)
     links = '\n'.join(f'- [{part["file"]}]({part["url"]})' for part in catalog['delivery']['parts'])
+    shared = delivery.get('shared')
+    third_party = (f'The sources of the AppImage\'s third-party components are in [{shared["archive"]}]({shared["url"]}). '
+                   if shared else '')
     return ('Downloads: AppImage, Ubuntu 24.04/26.04 and Debian 13 DEBs, and Fedora 44 and 45 RPMs. '
             'Checksums, update metadata and package SBOMs accompany the installers.\n\n'
             f'AppImage bundles dynamically linked Qt {APPIMAGE_QT} and requires glibc 2.39 or newer. '
             'Its GPL-2.0-or-later codec/runtime sources and put.gd source snapshot are available from '
             f'[corresponding sources]({delivery["url"]}), together with the optional GNOME extension. '
-            'Verify that release\'s SHA256SUMS. Developers can also clone this release tag.\n\n'
+            'Verify that release\'s SHA256SUMS. ' + third_party + 'Developers can also clone this release tag.\n\n'
             'Unchanged Proton dependency sources (checksums in proton-source-catalog.json; concatenate '
             'part1 then part2 before unpacking):\n\n' + links + '\n\n'
             f'Debug symbols are retained per build in [CI artifacts]({producer["url"]}) for 90 days.\n\n')

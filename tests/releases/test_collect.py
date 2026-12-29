@@ -281,6 +281,56 @@ class ReleaseCollection(unittest.TestCase):
         self.assertEqual(manifest['assetLayout'], support_assets.LAYOUT)
         self.assertEqual(manifest['sources'], delivery)
 
+    def shared_nightly(self, *, published):
+        """Rebuild the fixture as a nightly whose image names a shared set of third-party sources."""
+        nightly = patch.dict(globals(), TAG=TAG.removesuffix('-nightly') + '-nightly')
+        nightly.start()
+        self.addCleanup(nightly.stop)
+        self.setUp()
+        from complete_source_fixture import build_source
+        image = json.loads((self.inputs / 'release-appimage/appimage-build.json').read_text())
+        built = self.inputs / 'appimage-sources'
+        receipt = build_source(built, image, self.root / 'build/cache', shared_repository=appimage_update.REPOSITORY)
+        (built / 'appimage-build.json').unlink()
+        for name in ('appimage-complete-source.json', receipt['file']):
+            shutil.copy2(built / name, self.inputs / 'release-appimage' / name)
+        if published:
+            (built / receipt['shared']['archive']).unlink()
+        return receipt['shared']
+
+    def test_a_nightly_delivers_a_new_shared_set_and_only_names_a_published_one(self):
+        import support_assets
+        for published in (False, True):
+            with self.subTest(published=published):
+                shared = self.shared_nightly(published=published)
+                collect.collect(self.root, self.inputs, self.output, TAG, installers_only=True)
+                self.assertEqual({p.name for p in (self.output / 'shared-sources').iterdir()},
+                                 {shared['manifest']} | (set() if published else {shared['archive']}))
+                delivery = json.loads((self.output / 'source-delivery.json').read_text())
+                support_assets.validate(delivery, self.release, appimage_update.REPOSITORY)
+                self.assertEqual(delivery['shared'], shared)
+                files = {p.name for p in self.output.iterdir() if p.is_file()}
+                self.assertEqual(files, support_assets.inventory(self.release['version']))
+
+    def test_a_shared_set_that_does_not_fit_the_image_is_not_collected(self):
+        shared = self.shared_nightly(published=False)
+        archive = self.inputs / 'appimage-sources' / shared['archive']
+        archive.write_bytes(archive.read_bytes()[:-1] + b'x')
+        with self.assertRaisesRegex(ValueError, 'Shared source archive differs'):
+            collect.collect(self.root, self.inputs, self.output, TAG, installers_only=True)
+        archive.unlink()
+        (self.inputs / 'appimage-sources' / shared['manifest']).unlink()
+        with self.assertRaisesRegex(ValueError, 'manifest is missing'):
+            collect.collect(self.root, self.inputs, self.output, TAG, installers_only=True)
+        self.assertFalse(self.output.exists())
+
+    def test_a_stable_release_must_carry_every_source_itself(self):
+        path = self.inputs / 'release-appimage/appimage-complete-source.json'
+        path.write_text(json.dumps({**json.loads(path.read_text()), 'shared': {'repository': appimage_update.REPOSITORY}}))
+        with self.assertRaisesRegex(ValueError, 'complete AppImage sources itself'):
+            collect.collect(self.root, self.inputs, self.output, TAG, installers_only=True)
+        self.assertFalse(self.output.exists())
+
     def test_installer_layout_still_requires_exact_appimage_source_bytes(self):
         path = next((self.inputs / 'release-appimage').glob('*-appimage-complete-source.tar.gz'))
         path.write_bytes(b'corrupt sources')

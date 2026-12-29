@@ -110,6 +110,23 @@ class Retention(unittest.TestCase):
         self.assertEqual(self.deleted(), {'v26.1031.1-nightly'})
         self.assertIn(source['tag_name'], self.plan()['keep'])
 
+    def test_shared_sources_must_exist_and_are_never_deleted(self):
+        stem = prune.shared_sources.PREFIX + 'a' * 16 + '-' + 'b' * 16
+        tag, manifest, archive = prune.shared_sources.TAG, stem + '.json', stem + '.tar.gz'
+        source = release(prune.source_tag(self.releases[-1]['tag_name']), 10, assets=[{'name': 'source.tar.gz'}])
+        permanent = release(tag, 11, assets=[{'name': manifest}, {'name': archive}])
+        self.releases += [source, permanent]
+        self.api.manifest(self.releases[6], 'source-delivery.json', {
+            'schemaVersion': 2, 'repository': 'owner/repo', 'tag': source['tag_name'],
+            'url': 'https://github.com/owner/repo/releases/tag/' + source['tag_name'], 'assets': {'source.tar.gz': {}},
+            'shared': {'repository': 'owner/repo', 'tag': tag, 'url': 'https://github.com/owner/repo/releases/tag/' + tag,
+                       'manifest': manifest, 'archive': archive,
+                       'assets': {manifest: {'sha256': 'b' * 64, 'bytes': 1}, archive: {'sha256': 'c' * 64, 'bytes': 1}}}})
+        self.assertEqual(self.deleted(), {'v26.1031.1-nightly', 'v26.1031.2-nightly'})
+        permanent['assets'].pop()
+        with self.assertRaisesRegex(ValueError, 'no asset'):
+            self.plan()
+
     def test_broken_or_missing_manifests_and_links_abort(self):
         self.api.manifest(self.releases[-1], 'source-delivery.json', {
             'schemaVersion': 1, 'repository': self.api.repository, 'tag': 'absent', 'assets': {'source': {}}})

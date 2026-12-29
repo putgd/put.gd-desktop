@@ -28,6 +28,7 @@ from urllib.parse import urlencode, urlsplit
 
 import appimage_gst
 from audit_native import sha256
+import shared_sources
 
 RECEIPT_NAME = 'appimage-complete-source.json'
 ROOT = Path(__file__).resolve().parents[2]
@@ -389,106 +390,223 @@ def fetch_archive(item, target):
     raise ValueError('Cannot obtain runtime source with its pinned checksum: ' + item['file'])
 
 
-def build(receipt_path, output, timestamp, cache, runtime_lock, *, git=git_source, apt=apt_source, fetch=fetch_archive):
+def component_directory(item):
+    """Where a bundled component's source sits in the archive that holds it."""
+    if item['id'].startswith('ubuntu:'):
+        source = item['source']
+        return 'ubuntu/' + source['sourcePackage'] + '-' + distro_cache_entry(distro_source_key(source))[:12]
+    return 'upstream/' + item['id']
+
+
+def third_party(components, closure):
+    """What a shared source set must cover for this image, and nothing that changes with each build."""
+    bundled = [item for item in components if 'external' not in item]
+    return {'ubuntu': sorted({distro_source_key(item['source']) for item in bundled if item['id'].startswith('ubuntu:')}),
+            'upstream': {item['id']: item['source'] for item in bundled if not item['id'].startswith('ubuntu:')},
+            'runtime': closure}
+
+
+def collect_third_party(stage, components, closure, cache, git, apt, fetch):
+    """Put every bundled component's source under stage; return the git trees and Ubuntu downloads."""
+    for name in ('upstream', 'runtime'):
+        (stage / name).mkdir()
+    bundled = [item for item in components if 'external' not in item]
+    upstream = [item for item in bundled if not item['id'].startswith('ubuntu:')]
+    trees = archive_git_sources(
+        [(item['source'], stage / component_directory(item)) for item in upstream]
+        + [(item, stage / 'runtime' / item['id']) for item in closure['recipes']], cache, git)
+    with ThreadPoolExecutor(FETCH_WORKERS) as pool:
+        list(pool.map(lambda item: fetch(item, stage / 'runtime' / item['file']), closure['archives']))
+    downloads, entries = {}, set()
+    for item in bundled:
+        source = item['source']
+        if not item['id'].startswith('ubuntu:') or distro_source_key(source) in downloads:
+            continue
+        key = distro_source_key(source)
+        target = stage / component_directory(item)
+        target.mkdir(parents=True)
+        entry = distro_cache_entry(key)
+        entries.add(entry)
+        cached = cache / 'ubuntu' / entry
+        downloads[key] = distro_download(cached, source['sourcePackage'], source['sourceVersion'], apt)
+        if source['sourcePackage'] == 'gst-plugins-bad1.0':
+            for filename, digest in appimage_gst.INPUTS.items():
+                appimage_gst.check(cached / 'files' / filename, digest)
+        for path in (cached / 'files').iterdir():
+            shutil.copyfile(path, target / path.name)
+    prune_distro_cache(cache, entries)
+    (stage / 'runtime/source-lock.json').write_text(json.dumps(closure, indent=2) + '\n')
+    return {item['id']: trees[stage / component_directory(item)] for item in upstream}, downloads
+
+
+def add_recipes(stage, commit):
+    # Include exact build recipes, patches and configure options from the
+    # release commit; never scrape arbitrary worktree files or payloads.
+    recipes = ['tools/releases/provision-appimage.py', 'tools/releases/provision-ort.py',
+               'tools/releases/build-appimage.sh', 'packaging/appimage/icu-23572.patch',
+               'packaging/appimage/icu-check.cpp',
+               'packaging/appimage/tools.lock.json', 'packaging/appimage/media.json',
+               'tools/releases/appimage_gst.py', 'tools/releases/http_retry.py',
+               'packaging/appimage/gst-plugins-bad-CVE-2025-3887.patch',
+               'packaging/appimage/components.json', 'packaging/appimage/BSD-3-Clause.txt',
+               'cmake/dependency-lock.json']
+    for name in recipes:
+        path = stage / 'build-recipes' / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(_run('git', '-C', str(ROOT), 'show', commit + ':' + name).stdout)
+
+
+def staged_files(stage):
+    return [{'file': path.relative_to(stage).as_posix(), 'sha256': sha256(path), 'bytes': path.stat().st_size}
+            for path in sorted(stage.rglob('*')) if path.is_file()]
+
+
+def pack(stage, archive, timestamp):
+    with archive.open('wb') as stream, gzip.GzipFile(filename='', fileobj=stream, mode='wb', mtime=0, compresslevel=1) as zipped:
+        with tarfile.open(fileobj=zipped, mode='w|', format=tarfile.PAX_FORMAT) as packed:
+            for path in sorted(stage.rglob('*')):
+                if path.is_file():
+                    info = packed.gettarinfo(str(path), path.relative_to(stage).as_posix())
+                    info.uid = info.gid = 0
+                    info.uname = info.gname = 'root'
+                    info.mtime = timestamp
+                    info.mode = 0o644
+                    with path.open('rb') as data:
+                        packed.addfile(info, data)
+
+
+LAYOUT_NOTES = (
+    'upstream/*/TREES.json maps each git archive to its original submodule path; extract each\n'
+    'archive there (root first). Ubuntu .dsc + orig/debian archives unpack with dpkg-source -x.\n')
+RUNTIME_NOTES = (
+    'include their embedded third-party sources. Runtime source includes its build scripts,\n'
+    'libfuse patch, static-library sources and Alpine packaging recipes/patches. See runtime/\n'
+    'source-lock.json for the upstream binary identity and version/provenance evidence.\n')
+
+
+def find_shared(receipt, output, runtime_lock, api):
+    """Say whether the shared release holds this image's third-party sources, and keep the set's manifest.
+
+    published: nothing to download. new: the set must be packed. none: there is no usable shared
+    release, so the image gets its own full archive.
+    """
+    contents = third_party(inventory(receipt), runtime_inputs(receipt, runtime_lock))
+    usable, found = shared_sources.available(api, contents)
+    if found:
+        output.mkdir(parents=True, exist_ok=True)
+        (output / shared_sources.names(found[0], contents)[0]).write_bytes(found[0])
+    return 'published' if found else 'new' if usable else 'none'
+
+
+def build_shared(output, contents, collect):
+    """Pack a new shared set and write it, manifest beside archive, under its permanent names."""
+    with tempfile.TemporaryDirectory(prefix='pgsrc-') as temp:
+        stage = Path(temp)
+        trees, downloads = collect(stage)
+        manifest = {'schemaVersion': 1, 'format': shared_sources.FORMAT, 'contents': contents,
+                    'trees': trees, 'downloads': downloads, 'files': staged_files(stage)}
+        # Named apart from an image's own README.txt and SOURCES.json: both archives unpack into one folder.
+        (stage / 'THIRD-PARTY-SOURCES.json').write_bytes(shared_sources.encode(manifest))
+        (stage / 'THIRD-PARTY-README.txt').write_text(
+            'Third-party sources of the components bundled in put.gd AppImages.\n'
+            'Each image\'s own source archive names the set it needs, and its SOURCES.json maps every\n'
+            'component to a directory here. THIRD-PARTY-SOURCES.json lists what this set covers and\n'
+            'its file checksums.\n' + LAYOUT_NOTES +
+            'The image\'s own source archive holds the build scripts and configure options. Qt modules\n' + RUNTIME_NOTES)
+        manifest['files'] = staged_files(stage)
+        packed = output / (shared_sources.PREFIX + 'new.tar.gz')
+        # One set serves many commits, so its bytes carry no commit's time.
+        pack(stage, packed, 0)
+    manifest['archive'] = {'sha256': sha256(packed), 'bytes': packed.stat().st_size}
+    data = shared_sources.encode(manifest)
+    packed.rename(output / shared_sources.names(data, contents)[1])
+    return data, manifest
+
+
+def build(receipt_path, output, timestamp, cache, runtime_lock, *, git=git_source, apt=apt_source, fetch=fetch_archive,
+          shared_repository=None):
+    """Write the image's source archive and receipt.
+
+    With shared_repository, the third-party sources stay out of the archive: it names the shared set
+    whose manifest find_shared() put in output, or packs a new set there for publication.
+    """
     receipt = json.loads(receipt_path.read_text())
     components = inventory(receipt)
     closure = runtime_inputs(receipt, runtime_lock)
     output.mkdir(parents=True, exist_ok=True)
     cache.mkdir(parents=True, exist_ok=True)
+
+    def collect(stage):
+        return collect_third_party(stage, components, closure, cache, git, apt, fetch)
+
+    shared = None
+    if shared_repository is not None:
+        contents = third_party(components, closure)
+        found = list(output.glob(shared_sources.PREFIX + '*.json'))
+        if found:
+            data, = (path.read_bytes() for path in found)
+            manifest = json.loads(data)
+        else:
+            data, manifest = build_shared(output, contents, collect)
+            (output / shared_sources.names(data, contents)[0]).write_bytes(data)
+        shared = shared_sources.reference(shared_repository, data, manifest)
+        shared_sources.load_manifest(output / shared['manifest'], shared, contents)
     with tempfile.TemporaryDirectory(prefix='pgsrc-') as temp:
         stage = Path(temp)
-        for name in ('upstream', 'runtime'):
-            (stage / name).mkdir()
-        trees = archive_git_sources(
-            [(item['source'], stage / 'upstream' / item['id']) for item in components
-             if 'external' not in item and not item['id'].startswith('ubuntu:')]
-            + [(item, stage / 'runtime' / item['id']) for item in closure['recipes']], cache, git)
-        with ThreadPoolExecutor(FETCH_WORKERS) as pool:
-            list(pool.map(lambda item: fetch(item, stage / 'runtime' / item['file']), closure['archives']))
-        files = []
-        sources = []
-        distro_entries = set()
+        trees, downloads = ({}, {}) if shared else collect(stage)
+        sources, listed = [], set()
         for item in components:
             if 'external' in item:
                 sources.append(item)
                 continue
-            source = item['source']
+            record = {**item, 'directory': component_directory(item)}
             if item['id'].startswith('ubuntu:'):
-                key = distro_source_key(source)
-                previous = next((s for s in sources if s.get('sourceKey') == key), None)
-                if previous:
-                    sources.append({**item, 'sourceKey': key, 'directory': previous['directory']})
-                    continue
-                name = 'ubuntu/' + source['sourcePackage'] + '-' + hashlib.sha256(key.encode()).hexdigest()[:12]
-                target = stage / name
-                target.mkdir(parents=True)
-                entry = distro_cache_entry(key)
-                distro_entries.add(entry)
-                cached = cache / 'ubuntu' / entry
-                download = distro_download(cached, source['sourcePackage'], source['sourceVersion'], apt)
-                if source['sourcePackage'] == 'gst-plugins-bad1.0':
-                    for filename, digest in appimage_gst.INPUTS.items():
-                        appimage_gst.check(cached / 'files' / filename, digest)
-                for path in (cached / 'files').iterdir():
-                    shutil.copyfile(path, target / path.name)
-                sources.append({**item, 'sourceKey': key, 'directory': name, 'download': download})
-            else:
-                name = 'upstream/' + item['id']
-                sources.append({**item, 'directory': name, 'trees': trees[stage / name]})
-        prune_distro_cache(cache, distro_entries)
-        (stage / 'runtime/source-lock.json').write_text(json.dumps(closure, indent=2) + '\n')
-        # Include exact build recipes, patches and configure options from the
-        # release commit; never scrape arbitrary worktree files or payloads.
-        recipes = ['tools/releases/provision-appimage.py', 'tools/releases/provision-ort.py',
-                   'tools/releases/build-appimage.sh', 'packaging/appimage/icu-23572.patch',
-                   'packaging/appimage/icu-check.cpp',
-                   'packaging/appimage/tools.lock.json', 'packaging/appimage/media.json',
-                   'tools/releases/appimage_gst.py', 'tools/releases/http_retry.py',
-                   'packaging/appimage/gst-plugins-bad-CVE-2025-3887.patch',
-                   'packaging/appimage/components.json', 'packaging/appimage/BSD-3-Clause.txt',
-                   'cmake/dependency-lock.json']
-        for name in recipes:
-            data = _run('git', '-C', str(ROOT), 'show', receipt['build']['gitCommit'] + ':' + name).stdout
-            path = stage / 'build-recipes' / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
-        for path in sorted(stage.rglob('*')):
-            if path.is_file():
-                files.append({'file': path.relative_to(stage).as_posix(), 'sha256': sha256(path), 'bytes': path.stat().st_size})
+                key = record['sourceKey'] = distro_source_key(item['source'])
+                if key in downloads and key not in listed:
+                    record['download'] = downloads[key]
+                listed.add(key)
+            elif item['id'] in trees:
+                record['trees'] = trees[item['id']]
+            sources.append(record)
+        add_recipes(stage, receipt['build']['gitCommit'])
         catalog = {'schemaVersion': 1, 'appImage': receipt['artifact'], 'components': sources,
-                   'runtime': closure, 'files': files}
+                   'runtime': closure, 'files': staged_files(stage)}
+        if shared:
+            catalog['shared'] = shared
         (stage / 'SOURCES.json').write_text(json.dumps(catalog, indent=2) + '\n')
+        third_party_note = (
+            'The sources of the bundled third-party components are a second download, which many put.gd\n'
+            'nightlies share. Both archives together are the complete source. Get\n'
+            f'  {shared["archive"]}\n'
+            f'from {shared["url"]}\n'
+            f'SHA-256 {shared["assets"][shared["archive"]]["sha256"]}\n'
+            'and unpack it beside this file. The directories named below are in it.\n' if shared else '')
         (stage / 'README.txt').write_text(
             'Complete bundled-component source for put.gd AppImage ' + receipt['build']['version'] + '.\n'
+            + third_party_note +
             'SOURCES.json binds every component to its exact image/source and lists file checksums.\n'
             'put.gd itself accompanies this archive in the linked sources release. The installer\n'
             'release carries proton-source-catalog.json with permanent, checksum-pinned Proton links.\n'
-            'upstream/*/TREES.json maps each git archive to its original submodule path; extract each\n'
-            'archive there (root first). Ubuntu .dsc + orig/debian archives unpack with dpkg-source -x.\n'
-            'Build the image with the exact scripts/configure options in build-recipes; Qt modules\n'
-            'include their embedded third-party sources. Runtime source includes its build scripts,\n'
-            'libfuse patch, static-library sources and Alpine packaging recipes/patches. See runtime/\n'
-            'source-lock.json for the upstream binary identity and version/provenance evidence.\n')
+            + LAYOUT_NOTES +
+            'Build the image with the exact scripts/configure options in build-recipes; Qt modules\n' + RUNTIME_NOTES)
         archive = output / archive_name(receipt['build']['version'])
-        with archive.open('wb') as stream, gzip.GzipFile(filename='', fileobj=stream, mode='wb', mtime=0, compresslevel=1) as zipped:
-            with tarfile.open(fileobj=zipped, mode='w|', format=tarfile.PAX_FORMAT) as packed:
-                for path in sorted(stage.rglob('*')):
-                    if path.is_file():
-                        info = packed.gettarinfo(str(path), path.relative_to(stage).as_posix())
-                        info.uid = info.gid = 0
-                        info.uname = info.gname = 'root'
-                        info.mtime = timestamp
-                        info.mode = 0o644
-                        with path.open('rb') as data:
-                            packed.addfile(info, data)
+        pack(stage, archive, timestamp)
         result = {'schemaVersion': 1, 'format': 'appimage-complete-source', 'appImage': receipt['artifact'],
                   'file': archive.name, 'sha256': sha256(archive), 'bytes': archive.stat().st_size,
                   'components': components, 'runtime': closure}
+        if shared:
+            result['shared'] = shared
         (output / RECEIPT_NAME).write_text(json.dumps(result, indent=2) + '\n')
         return result
 
 
-def verify(directory, receipt, image):
+def verify(directory, receipt, image, shared_directory=None, *, whole=False):
+    """Check the source archive, and the shared set it names, against the image.
+
+    The shared archive's members are read when it is present, as a new one is before it is
+    published. A set published earlier is known by the digest GitHub reports for it
+    (support_assets.verify_shared), unless whole asks for its bytes too.
+    """
     path = directory / archive_name(image['build']['version'])
     if receipt.get('format') != 'appimage-complete-source' or receipt.get('file') != path.name:
         raise ValueError('Complete AppImage source asset is required')
@@ -515,6 +633,17 @@ def verify(directory, receipt, image):
                     measured[member.name] = (member.size, hashlib.file_digest(stream, 'sha256').hexdigest())
     if not catalog or catalog['appImage'] != image['artifact'] or catalog['runtime'] != receipt['runtime']:
         raise ValueError('Archived source catalog differs from receipt')
+    shared, elsewhere = receipt.get('shared'), set()
+    if catalog.get('shared') != shared:
+        raise ValueError('Archived source catalog names another shared set')
+    if shared is not None:
+        shared_directory = shared_directory or directory
+        manifest = shared_sources.load_manifest(shared_directory / str(shared.get('manifest')), shared,
+                                                third_party(receipt['components'], receipt['runtime']))
+        packed_set = shared_directory / shared['archive']
+        if whole or packed_set.exists() or packed_set.is_symlink():
+            shared_sources.verify_archive(packed_set, shared, manifest)
+        elsewhere = {item['file'] for item in manifest['files']}
     projected = [{k: v for k, v in item.items() if k in ('id', 'source', 'external')}
                  for item in catalog['components']]
     if projected != receipt['components']:
@@ -530,7 +659,8 @@ def verify(directory, receipt, image):
     if found != set(expected) | {'SOURCES.json', 'README.txt'}:
         raise ValueError('Archived source files missing from catalog')
     for item in catalog['components']:
-        if 'external' not in item and not any(name.startswith(item['directory'] + '/') for name in found):
+        if 'external' not in item and not any(name.startswith(item['directory'] + '/')
+                                              for name in (elsewhere if shared is not None else found)):
             raise ValueError('Bundled component source is empty')
     return path
 
@@ -541,15 +671,26 @@ def main():
     p.add_argument('--output-dir', type=Path)
     p.add_argument('--timestamp', type=int)
     p.add_argument('--print-cache-key', action='store_true', help='Print the Ubuntu source cache key and exit')
+    p.add_argument('--shared-repository', metavar='OWNER/NAME',
+                   help="Name third-party sources in this repository's permanent shared release instead of packing them here")
+    p.add_argument('--find-shared', metavar='OWNER/NAME',
+                   help='Print published, new or none for this image\'s third-party sources and exit; needs --output-dir')
     p.add_argument('--cache', type=Path, default=ROOT / 'build/dependencies/appimage-complete-source')
     p.add_argument('--runtime-lock', type=Path, default=ROOT / 'packaging/appimage/runtime-source.json')
     a = p.parse_args()
     if a.print_cache_key:
         print(distro_cache_key(json.loads(a.receipt.read_text())))
         return
+    if a.find_shared:
+        if a.output_dir is None:
+            p.error('--output-dir is required with --find-shared')
+        from github_api import GitHub  # Only CI asks for this; the curated source export leaves it out.
+        print(find_shared(json.loads(a.receipt.read_text()), a.output_dir, a.runtime_lock, GitHub(a.find_shared)))
+        return
     if a.output_dir is None or a.timestamp is None:
         p.error('--output-dir and --timestamp are required to collect sources')
-    print(json.dumps(build(a.receipt, a.output_dir, a.timestamp, a.cache, a.runtime_lock)))
+    print(json.dumps(build(a.receipt, a.output_dir, a.timestamp, a.cache, a.runtime_lock,
+                           shared_repository=a.shared_repository)))
 
 
 if __name__ == '__main__':

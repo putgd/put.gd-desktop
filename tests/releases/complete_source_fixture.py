@@ -3,7 +3,9 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import tarfile
+from unittest.mock import patch
 
 import appimage_complete_sources as complete
 
@@ -53,3 +55,39 @@ def write_source(directory, image):
                'bytes': path.stat().st_size, 'appImage': image['artifact'], 'components': components, 'runtime': runtime}
     (directory / complete.RECEIPT_NAME).write_text(json.dumps(receipt))
     return receipt
+
+
+def build_source(output, image, cache, *, calls=None, **options):
+    """Run the real collector on synthetic downloads; calls records which sources it fetched."""
+    calls = [] if calls is None else calls
+
+    def git(source, _cache, target):
+        calls.append(source['repository'])
+        target.mkdir()
+        (target / 'tree.tar').write_bytes(source['commit'].encode())
+        (target / 'TREES.json').write_text('[]\n')
+        return [{'file': 'tree.tar', 'treePath': '', 'commit': source['commit']}]
+
+    def apt(package, version, target):
+        calls.append(package)
+        data = b'synthetic distro source'
+        (target / 'source.tar.xz').write_bytes(data)
+        (target / 'source.dsc').write_text(f'Source: {package}\nVersion: {version}\nChecksums-Sha256:\n '
+                                           f'{hashlib.sha256(data).hexdigest()} {len(data)} source.tar.xz\n')
+        return {'method': 'synthetic'}
+
+    def fetch(item, target):
+        calls.append(item['file'])
+        target.write_bytes(item['file'].encode())
+
+    def show(*args, **_):
+        # Build recipes come from the image's commit, which a synthetic image does not have.
+        assert args[3] == 'show' and args[4].startswith(image['build']['gitCommit'] + ':'), args
+        return subprocess.CompletedProcess(args, 0, args[4].encode())
+
+    output.mkdir(parents=True, exist_ok=True)
+    receipt = output / 'appimage-build.json'
+    receipt.write_text(json.dumps(image))
+    with patch.object(complete, '_run', show):
+        return complete.build(receipt, output, 1, cache, complete.ROOT / 'packaging/appimage/runtime-source.json',
+                              git=git, apt=apt, fetch=fetch, **options)
