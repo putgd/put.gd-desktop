@@ -543,10 +543,11 @@ void HistoryWindow::metadataDocument(QTextDocument& document,const QModelIndex& 
  auto facts=failed?HistoryModel::statusFacts(record,{},HistoryModel::Presentation::Row):rowFactsOf(index);
  if(failed)for(auto& fact:facts)fact.outcome=true;
  Q_UNUSED(createdColumn);
- // A wide row's one detail line: kind · size · destination · state. State
- // words are never cut; the destination elides first (or goes, rather than
- // shrink below its first word), then the size and the file count go, and
- // last the kind by the destination's rule, so no "Re…" stub is left.
+ // A wide row's one detail line: kind · size · destination · state. The
+ // destination elides first (or goes, rather than shrink below its first word),
+ // then the size and the file count go, then the kind by the destination's rule,
+ // so no "Re…" stub is left, and last the state facts elide if they still exceed
+ // width.
  if(bounded&&!compact&&!separated&&!failed){
   // Which parts may give way: 0 kind, 1 size, 2 file count, 3 destination; the rest are state words.
   QList<std::pair<int,Fact>> shown;bool seenDestination=false;
@@ -567,6 +568,25 @@ void HistoryWindow::metadataDocument(QTextDocument& document,const QModelIndex& 
    for(const int role:{1,2})if(measure(shown)>width)shown=without(role);
    if(measure(shown)>width)for(auto& [role,fact]:shown)if(role==0){const auto others=without(0);const auto elided=metrics.elidedText(fact.text,Qt::ElideRight,qMax(0,int(width-measure(others)-metrics.horizontalAdvance(" · "))));const auto first=fact.text.section(' ',0,0);fact.text=elided.size()>first.size()||elided==fact.text?elided:QString{};}
    shown.erase(std::remove_if(shown.begin(),shown.end(),[](const auto& part){return part.second.text.isEmpty();}),shown.end());
+   for(const int role:{3,0})if(measure(shown)>width)if(const auto rest=without(role);!rest.isEmpty())shown=rest;
+   if(measure(shown)>width){
+    if(width<=0)shown.clear();
+    else{
+     QList<Fact> remaining;bool hasOutcome=false;
+     for(const auto& [role,fact]:std::as_const(shown)){remaining.append(fact);hasOutcome=hasOutcome||(role==4&&fact.outcome);}
+     const QFontMetrics stateMetrics(hasOutcome?outcomeFont():document.defaultFont());
+     int limit=width;
+     for(int attempt=0;attempt<8&&measure(shown)>width&&limit>0;++attempt){
+      QList<std::pair<int,Fact>> fitted;
+      for(const auto& fact:elidedFacts(remaining,stateMetrics,limit,true))fitted.append({4,fact});
+      shown=std::move(fitted);
+      const qreal over=measure(shown)-width;
+      if(over<=0)break;
+      limit-=qMax(1,int(std::ceil(over)));
+     }
+     if(measure(shown)>width)shown.clear();
+    }
+   }
   }
   option.setWrapMode(QTextOption::NoWrap);document.setDefaultTextOption(option);document.setHtml(html(shown));document.setTextWidth(qMax(20,width));return;
  }
@@ -796,14 +816,15 @@ public:
   if(captions_.size()>4096)captions_.clear();
   const auto caption=layoutGalleryCaption(i,width);captions_.insert({i.row(),width},{source,caption});return caption;
  }
- static int galleryTimeWidth(const QModelIndex& i){return QFontMetrics(Ui::font(Ui::Type::technical)).horizontalAdvance(i.data(HistoryModel::CreatedRole).toString());}
+ static int galleryTimeWidth(const QModelIndex& i){const auto text=i.data(HistoryModel::CreatedRole).toString();return text.isEmpty()?0:int(std::ceil(QFontMetricsF(Ui::font(Ui::Type::technical)).horizontalAdvance(text)));}
+ static int galleryDetailWidth(const QModelIndex& i,int width){const int time=galleryTimeWidth(i);return time>0?qMax(0,width-time-space(Space::s)):width;}
  GalleryCaption layoutGalleryCaption(const QModelIndex& i,int width)const{
   GalleryCaption caption;const auto titleFont=historyTitleFont();const QFontMetrics title(titleFont);const auto name=i.data().toString();const bool failed=i.data(HistoryModel::FailedRole).toBool();
   const int meta=QFontMetrics(Ui::font(Ui::Type::technical)).height(),time=galleryTimeWidth(i);
   if(failed)caption.title={title.elidedText(name,titleElision(name),width)};
   else{QTextLayout layout(name,titleFont);QTextOption option;option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);layout.setTextOption(option);layout.beginLayout();auto line=layout.createLine();line.setLineWidth(width);const int end=line.textStart()+line.textLength();layout.endLayout();
    const auto rest=name.mid(end).trimmed();caption.title=rest.isEmpty()?QStringList{name}:QStringList{name.left(end).trimmed(),title.elidedText(rest,titleElision(name),width)};}
-  if(!failed){caption.detail=std::make_shared<QTextDocument>();HistoryWindow::metadataDocument(*caption.detail,i,qMax(20,width-time-space(Space::s)),false,true,false,false,0,true);caption.height=2*title.height()+space(Space::xs)+meta;return caption;}
+  if(!failed){caption.detail=std::make_shared<QTextDocument>();HistoryWindow::metadataDocument(*caption.detail,i,galleryDetailWidth(i,width),false,true,false,false,0,true);caption.height=2*title.height()+space(Space::xs)+meta;return caption;}
   const auto body=Ui::font(Ui::Type::body);const QFontMetrics bodyMetrics(body);const auto& t=Theme::current();auto facts=rowFactsOf(i);if(facts.isEmpty())facts=HistoryModel::statusFacts(i.data(HistoryModel::RecordRole).toJsonObject(),{},HistoryModel::Presentation::Row);const auto line=HistoryModel::joined(facts);const auto label=facts.value(0).text;
   const auto withDetails=[&](const QString& detail){return HistoryModel::joined({facts.value(0),Fact{detail}});};
   const auto lay=[&](const QString& text,bool room=true){
@@ -1033,7 +1054,7 @@ public:
    int lock=0;if(i.data(HistoryModel::RecordRole).toJsonObject()["encrypted"].toBool()){lock=titleMetrics.height()-2;Ui::icon("lock").paint(p,QRect(body.left(),y+1,lock,lock));lock+=space(Space::xs);}
    for(const auto& line:caption.title){Ui::paintText(*p,QRectF(body.left()+lock,y,body.width()-lock,titleMetrics.height()),line,t.text,titleFont,Qt::AlignLeft|Qt::AlignVCenter,lock?Qt::ElideRight:Qt::ElideNone);y+=titleMetrics.height();lock=0;}
    const int metaHeight=QFontMetrics(metaFont).height();
-   if(caption.detail){const int top=body.top()+body.height()-metaHeight;p->save();p->translate(body.left(),top);p->setClipRect(QRectF(0,0,body.width(),metaHeight));caption.detail->drawContents(p);p->restore();Ui::paintText(*p,QRectF(body.left(),top,body.width(),metaHeight),i.data(HistoryModel::CreatedRole).toString(),t.textSecondary,metaFont,Qt::AlignRight|Qt::AlignVCenter);}
+   if(caption.detail){const int top=body.top()+body.height()-metaHeight,detailWidth=galleryDetailWidth(i,body.width());if(detailWidth>0){p->save();p->translate(body.left(),top);p->setClipRect(QRectF(0,0,detailWidth,metaHeight));caption.detail->drawContents(p);p->restore();}Ui::paintText(*p,QRectF(body.left(),top,body.width(),metaHeight),i.data(HistoryModel::CreatedRole).toString(),t.textSecondary,metaFont,Qt::AlignRight|Qt::AlignVCenter);}
    else if(caption.failure){const int top=body.top()+titleMetrics.height()+space(Space::xs);caption.failure->draw(p,QPointF(body.left(),top));const auto last=caption.failure->lineAt(caption.failure->lineCount()-1);const int lineHeight=QFontMetrics(Ui::font(Ui::Type::body)).height();
     if(caption.time)Ui::paintText(*p,QRectF(body.left(),top+(caption.timeBelow?1:caption.failure->lineCount()-1)*lineHeight,body.width(),lineHeight),i.data(HistoryModel::CreatedRole).toString(),t.textSecondary,metaFont,Qt::AlignRight|Qt::AlignVCenter);Q_UNUSED(last);}
   }
