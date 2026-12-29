@@ -18,6 +18,9 @@ inline constexpr unsigned kTileCells = 4;
 
 inline constexpr int kWalk = 32;
 
+// Offsets closer than this are the same place.
+inline constexpr int kSamePlaceRows = 8;
+
 inline int sliverRows(const TrackerOptions& o, int h) {
   return std::max(o.minOverlapRows, int(std::ceil(o.minOverlapFraction * h)));
 }
