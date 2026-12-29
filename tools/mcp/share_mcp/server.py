@@ -1111,16 +1111,18 @@ def create_server(adapter: CliAdapter) -> MCPServer:
                            mime: str | None = None, profile_id: str | None = None,
                            upload_status: str | None = None, local_status: str | None = None,
                            remote_status: str | None = None, from_date: str | None = None,
-                           to_date: str | None = None) -> Json:
+                           to_date: str | None = None, include_cancelled: bool | None = None) -> Json:
         """Read offline history with pagination, literal name search, category/MIME/destination/outcome/date filters."""
         if (limit is not None and (type(limit) is not int or not 1 <= limit <= 200) or
-            offset is not None and (type(offset) is not int or not 0 <= offset <= 2147483647)):
+            offset is not None and (type(offset) is not int or not 0 <= offset <= 2147483647) or
+            include_cancelled is not None and type(include_cancelled) is not bool):
             return invalid()
         params = {k: v for k, v in {'limit': limit, 'offset': offset, 'search': search,
                   'category': category, 'mime': mime, 'profileId': profile_id,
                   'uploadStatus': upload_status, 'localStatus': local_status,
-                  'remoteStatus': remote_status, 'from': from_date, 'to': to_date}.items() if v is not None}
-        if any(not isinstance(v, str) or len(v) > 256 for k, v in params.items() if k not in {'limit', 'offset'}):
+                  'remoteStatus': remote_status, 'from': from_date, 'to': to_date,
+                  'includeCancelled': include_cancelled}.items() if v is not None}
+        if any(not isinstance(v, str) or len(v) > 256 for k, v in params.items() if k not in {'limit', 'offset', 'includeCancelled'}):
             return invalid()
         return await adapter.call('history.list', params)
 
@@ -1129,12 +1131,15 @@ def create_server(adapter: CliAdapter) -> MCPServer:
                             mime: str | None = None, profile_id: str | None = None,
                             upload_status: str | None = None, local_status: str | None = None,
                             remote_status: str | None = None, from_date: str | None = None,
-                            to_date: str | None = None, days: list[dict[str, str]] | None = None) -> Json:
+                            to_date: str | None = None, days: list[dict[str, str]] | None = None,
+                            include_cancelled: bool | None = None) -> Json:
         """Count offline history as History's page does: categories (all, images, videos, text+other, links, failed) totals every stored item regardless of the filters; total counts the files matching the filters (list_history's filters, no paging); days gives the matching files in each {from, to} ISO time range (at most 64, in order)."""
+        if include_cancelled is not None and type(include_cancelled) is not bool:
+            return invalid()
         params = {k: v for k, v in {'search': search, 'category': category, 'mime': mime, 'profileId': profile_id,
                   'uploadStatus': upload_status, 'localStatus': local_status, 'remoteStatus': remote_status,
-                  'from': from_date, 'to': to_date}.items() if v is not None}
-        if any(not isinstance(v, str) or len(v) > 256 for v in params.values()):
+                  'from': from_date, 'to': to_date, 'includeCancelled': include_cancelled}.items() if v is not None}
+        if any(not isinstance(v, str) or len(v) > 256 for k, v in params.items() if k != 'includeCancelled'):
             return invalid()
         if days is not None:
             if (not isinstance(days, list) or len(days) > 64 or

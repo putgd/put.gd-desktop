@@ -520,7 +520,7 @@ private:
  QList<std::function<void()>> afterCleanup_;
  QJsonObject lastCleanup_;
  // localOnly (#1804): a capture whose sensitive text check was cancelled keeps only its local copy.
- struct Job {Operation op;ClipboardPayload payload;bool acquire=false;std::shared_ptr<std::atomic_bool> cancelled;std::shared_ptr<qint64> payloadLease;QStringList origins={};bool sharingOnly=false;bool localOnly=false;
+ struct Job {Operation op;ClipboardPayload payload;bool acquire=false;std::shared_ptr<std::atomic_bool> cancelled;std::shared_ptr<qint64> payloadLease;QStringList origins={};bool sharingOnly=false;bool localOnly=false;std::shared_ptr<std::atomic_bool> interrupted={};
   // #1804: each checked file's identity (device, inode, size, mtime in ns) when it was checked; the upload refuses one that changed.
   QHash<QString,QString> checkedFiles={};
   // #1820: a covered upload. `original` is the capture before covering, saved locally with Keep a local copy on;
@@ -670,6 +670,7 @@ private:
  QQueue<Job> queue_;
  std::shared_ptr<std::atomic<qint64>> payloadBytes_=std::make_shared<std::atomic<qint64>>(0);
  QHash<QString,std::shared_ptr<std::atomic_bool>> active_;
+ QHash<QString,std::shared_ptr<std::atomic_bool>> activeInterrupted_;
  QHash<QString,std::function<void(const Operation&)>> finishWatchers_;
  QHash<QString,std::weak_ptr<std::timed_mutex>> locks_;
  QHash<QString,std::weak_ptr<DestinationLease>> leases_;
@@ -677,8 +678,10 @@ private:
  // Upload slots shared by every operation, and each active item's own cancellation.
  UploadSlots uploadSlots_;
  std::shared_ptr<std::atomic_bool> itemCancellation(const QString& operation,const QString& item);
+ std::pair<std::shared_ptr<std::atomic_bool>,std::shared_ptr<std::atomic_bool>> itemControl(const QString& operation,const QString& item,const std::shared_ptr<std::atomic_bool>& jobInterrupted);
  void forgetItemCancellations(const QString& operation);
  mutable std::mutex itemCancelsMutex_;QHash<QString,QHash<QString,std::shared_ptr<std::atomic_bool>>> itemCancels_;
+ QHash<QString,QHash<QString,std::shared_ptr<std::atomic_bool>>> itemInterrupted_;
 
  QTimer heapReclamationTimer_,imagePageTimer_,observationTimer_;
  mutable std::mutex observationsMutex_;QHash<QString,QJsonObject> observations_;QSet<QString> observationsDirty_;bool observationScheduled_=false;
@@ -770,7 +773,7 @@ private:
  // item only once it is encrypted.
  // #2179: a page sends only its built file; a page not built is never sent.
  static bool sendable(const OperationItem& item,bool encryptWanted) {if(item.isPage()&&item.page.value("file").toObject().isEmpty())return false;return !encryptWanted||item.encrypted();}
- bool encryptItems(Operation& op,const ProviderCapabilities&,const QString& publicationMode,const QString& requestPassphrase,const std::shared_ptr<std::atomic_bool>& cancelled,const std::function<bool(const OperationItem&)>& saveItem);
+ bool encryptItems(Operation& op,const ProviderCapabilities&,const QString& publicationMode,const QString& requestPassphrase,const std::shared_ptr<std::atomic_bool>& cancelled,const std::shared_ptr<std::atomic_bool>& interrupted,const std::function<bool(const OperationItem&)>& saveItem);
  Error startupError_;
  // Recovers the journal on a worker; a failure (a full disk, an I/O error, a database another tool holds, or a lock that cannot be taken: QLockFile
  // reports a stale lock it failed to remove the same way as a live owner) is retried with a growing pause until it succeeds, so a fault that

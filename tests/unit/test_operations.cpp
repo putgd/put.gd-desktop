@@ -1207,6 +1207,184 @@ private slots:
    ops.shutdown();
   }
  }
+ // #4115: quitting put.gd during an upload marks it interrupted (not cancelled) with a plain reason
+ // and retains the artifact for Retry even with Keep a local copy turned off; a person's manual Cancel
+ // stays cancelled and never counts as Failed.
+ void quitDuringUploadMarksInterruptedAndManualCancelStaysCancelled() {
+  struct BlockingProvider final : public StorageProvider {
+   OpaqueProvider inner;
+   std::atomic_bool blockUpload{false};
+   std::atomic_int uploadStarted{0};
+   std::atomic_int failOnCancelCount{0};
+   QString blockName;
+   ProviderCapabilities capabilities(const Destination& d) const override { return inner.capabilities(d); }
+   int maximumConcurrentRequests(const Destination& d) const override { return inner.maximumConcurrentRequests(d); }
+   QString serializationKey(const Destination& d, const QJsonObject& o, const QString& n) const override { return inner.serializationKey(d, o, n); }
+   Error validateSettings(const QJsonObject& s) const override { return inner.validateSettings(s); }
+   void checkName(const Destination& d, const QString& n, std::function<void(NameCheck)> cb, std::shared_ptr<std::atomic_bool> c = {}) override { inner.checkName(d, n, cb, c); }
+   void stat(const StorageReceipt& r, std::function<void(StatResult)> cb) override { inner.stat(r, cb); }
+   void reconcile(const UploadRequest& r, std::function<void(StatResult)> cb) override { inner.reconcile(r, cb); }
+   void remove(const DeleteRequest& r, DurableCheckpoint d, std::function<void(DeleteResult)> cb) override { inner.remove(r, d, cb); }
+   void upload(const UploadRequest& r, std::function<void(UploadResult)> cb) override {
+    const bool shouldBlock = blockUpload.load() && (blockName.isEmpty() || r.candidate.contains(blockName));
+    if (!shouldBlock) { inner.upload(r, std::move(cb)); return; }
+    ++uploadStarted;
+    while (blockUpload.load() && (!r.cancellation || !r.cancellation->load())) QThread::msleep(10);
+    if (r.cancellation && r.cancellation->load()) {
+     ++failOnCancelCount;
+     cb({"failed", {}, {"cancelled", "Upload cancelled. Requests already sent to the server cannot be recalled.", {}}});
+     return;
+    }
+    inner.upload(r, std::move(cb));
+   }
+  };
+  const auto noLocalCopyConfig = [](const QString& root, int concurrency = 1) {
+   auto doc = configuration(root, false);
+   auto archive = doc["archive"].toObject();
+   archive["keepUploads"] = false;
+   doc["archive"] = archive;
+   auto limits = doc["limits"].toObject();
+   limits["concurrentUploads"] = concurrency;
+   doc["limits"] = limits;
+   return doc;
+  };
+
+  // 1) Quit during single-file capture upload with Keep a local copy OFF:
+  //    interrupted (not cancelled), plain quit reason, artifact retained, Retry uploads the bytes.
+  {
+   QTemporaryDir d;
+   ProviderRegistry registry;
+   auto provider = std::make_shared<BlockingProvider>();
+   provider->blockUpload.store(true);
+   registry.add("opaque", provider);
+   SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
+   QVERIFY(settings.save(noLocalCopyConfig(d.path()), {}));
+   Source source;
+   QImage img(24, 16, QImage::Format_RGB32);
+   img.fill(QColor(10, 90, 180));
+   QByteArray png;
+   { QBuffer buf(&png); QVERIFY(buf.open(QIODevice::WriteOnly)); QVERIFY(img.save(&buf, "PNG")); }
+   source.payload.kind = "png"; source.payload.mime = "image/png"; source.payload.bytes = png;
+   QString id;
+   {
+    OperationService ops(d.filePath("data"), settings, registry, source);
+    PUTGD_TRY_VERIFY(ops.ready());
+    ops.invoke("region", [&](Error e, QJsonObject r) { QVERIFY(!e); id = r["operationId"].toString(); });
+    PUTGD_TRY_VERIFY(!id.isEmpty());
+    PUTGD_TRY_COMPARE(provider->uploadStarted.load(), 1);
+    ops.shutdown();
+   }
+   HistoryStore journal(d.filePath("data/history.sqlite"));
+   const auto interrupted = journal.operation(id);
+   QCOMPARE(interrupted.stateName(), QString("interrupted"));
+   QVERIFY(!interrupted.cancelled);
+   QCOMPARE(interrupted.items.size(), 1);
+   QCOMPARE(interrupted.items[0].uploadStatus, QString("failed"));
+   QCOMPARE(interrupted.items[0].local.status, QString("disabled"));
+   QCOMPARE(interrupted.items[0].error.code, QString("operation_interrupted"));
+   QVERIFY2(interrupted.items[0].error.message.contains("put.gd quit during this upload."), qPrintable(interrupted.items[0].error.message));
+   QVERIFY(QFileInfo::exists(interrupted.items[0].artifact.path));
+   QCOMPARE(QFileInfo(interrupted.items[0].artifact.path).size(), qint64(png.size()));
+   HistoryQuery hidden; hidden.includeCancelled = false;
+   QCOMPARE(journal.list(hidden).total, qint64(1));
+   QCOMPARE(journal.counts(hidden, {}).value("categories").toObject().value("failed").toInt(), 1);
+
+   // Restart and Retry upload -> really uploads the retained PNG bytes.
+   provider->blockUpload.store(false);
+   OperationService restarted(d.filePath("data"), settings, registry, source);
+   PUTGD_TRY_VERIFY(restarted.ready());
+   bool retried = false;
+   restarted.retry(id, [&](Error e, QJsonObject) { QVERIFY2(!e, qPrintable(e.code + ": " + e.message)); retried = true; });
+   PUTGD_TRY_VERIFY(retried);
+   PUTGD_TRY_COMPARE(journal.operation(id).stateName(), QString("completed"));
+   QCOMPARE(journal.operation(id).items[0].uploadStatus, QString("uploaded"));
+   QCOMPARE(provider->inner.uploads.load(), 1);
+   restarted.shutdown();
+  }
+
+  // 2) Quit during a 3-file batch upload (1 uploaded, 1 cut mid-upload, 1 still queued)
+  //    AND a separate manual cancel by hand:
+  //    quit batch marks files 2 & 3 failed with quit reason (Retry finishes only them);
+  //    manual cancel marks its item cancelled, hidden from default queries, never counted as Failed.
+  {
+   QTemporaryDir d;
+   ProviderRegistry registry;
+   auto provider = std::make_shared<BlockingProvider>();
+   provider->blockUpload.store(true);
+   provider->blockName = QStringLiteral("second");
+   registry.add("opaque", provider);
+   SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
+   QVERIFY(settings.save(noLocalCopyConfig(d.path(), 1), {}));
+   Source source;
+   source.payload.kind = "files";
+   source.payload.files = {
+    fixture(d.path(), "first.txt", "batch one"),
+    fixture(d.path(), "second.txt", "batch two"),
+    fixture(d.path(), "third.txt", "batch three")
+   };
+   QString batchId, manualId;
+   {
+    OperationService ops(d.filePath("data"), settings, registry, source);
+    PUTGD_TRY_VERIFY(ops.ready());
+    ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); batchId = r["operationId"].toString(); });
+    PUTGD_TRY_VERIFY(!batchId.isEmpty());
+    PUTGD_TRY_COMPARE(provider->inner.uploads.load(), 1);
+    PUTGD_TRY_COMPARE(provider->uploadStarted.load(), 1);
+    ops.shutdown();
+   }
+   HistoryStore journal(d.filePath("data/history.sqlite"));
+   const auto batchOp = journal.operation(batchId);
+   QCOMPARE(batchOp.stateName(), QString("interrupted"));
+   QVERIFY(!batchOp.cancelled);
+   QCOMPARE(batchOp.items.size(), 3);
+   QCOMPARE(batchOp.items[0].uploadStatus, QString("uploaded"));
+   QCOMPARE(batchOp.items[1].uploadStatus, QString("failed"));
+   QCOMPARE(batchOp.items[2].uploadStatus, QString("failed"));
+   QVERIFY(batchOp.items[1].error.message.contains("put.gd quit during this upload."));
+   QVERIFY(batchOp.items[2].error.message.contains("put.gd quit during this upload."));
+
+   // Manual cancel on a new single-file upload while in flight.
+   provider->blockUpload.store(true);
+   provider->blockName.clear();
+   provider->uploadStarted.store(0);
+   source.payload = textPayload();
+   OperationService ops2(d.filePath("data"), settings, registry, source);
+   PUTGD_TRY_VERIFY(ops2.ready());
+   ops2.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); manualId = r["operationId"].toString(); });
+   PUTGD_TRY_VERIFY(!manualId.isEmpty());
+   PUTGD_TRY_COMPARE(provider->uploadStarted.load(), 1);
+   bool cancelAck = false;
+   ops2.cancel(manualId, [&](Error e, QJsonObject) { QVERIFY(!e); cancelAck = true; });
+   PUTGD_TRY_VERIFY(cancelAck);
+   PUTGD_TRY_COMPARE(ops2.diagnostics()["activeOperations"].toInt(), 0);
+   const auto manualOp = journal.operation(manualId);
+   QCOMPARE(manualOp.stateName(), QString("cancelled"));
+   QVERIFY(manualOp.cancelled);
+   QCOMPARE(manualOp.items.size(), 1);
+   QCOMPARE(manualOp.items[0].uploadStatus, QString("cancelled"));
+
+   // Default History query excludes the manually cancelled item; Failed counts only the 2 interrupted batch items.
+   HistoryQuery hidden; hidden.includeCancelled = false;
+   const auto hiddenCounts = journal.counts(hidden, {});
+   QCOMPARE(journal.list(hidden).total, qint64(3));
+   QCOMPARE(hiddenCounts["categories"].toObject()["all"].toInt(), 3);
+   QCOMPARE(hiddenCounts["categories"].toObject()["failed"].toInt(), 2);
+   HistoryQuery shown; shown.includeCancelled = true;
+   const auto shownCounts = journal.counts(shown, {});
+   QCOMPARE(journal.list(shown).total, qint64(4));
+   QCOMPARE(shownCounts["categories"].toObject()["all"].toInt(), 4);
+   QCOMPARE(shownCounts["categories"].toObject()["failed"].toInt(), 2);
+
+   // Retry the interrupted batch -> uploads only the 2 remaining files (3 total).
+   provider->blockUpload.store(false);
+   bool retried = false;
+   ops2.retry(batchId, [&](Error e, QJsonObject) { QVERIFY2(!e, qPrintable(e.code + ": " + e.message)); retried = true; });
+   PUTGD_TRY_VERIFY(retried);
+   PUTGD_TRY_COMPARE(journal.operation(batchId).stateName(), QString("completed"));
+   QCOMPARE(provider->inner.uploads.load(), 3);
+   ops2.shutdown();
+  }
+ }
 };
 QTEST_GUILESS_MAIN(OperationsTest)
 #include "test_operations.moc"

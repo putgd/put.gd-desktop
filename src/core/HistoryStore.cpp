@@ -481,9 +481,11 @@ QList<Operation> HistoryStore::recover(Error* error) {
   else if(state==OperationState::Recording) {op.error={"recording_interrupted",putgd::strings::core::history_store::recording_was_interrupted_the_upload(),{}};}
   // Text recognition (#1428) is never rerun, and nothing it read was ever stored.
   else if(state==OperationState::Recognizing) {op.error={"text_interrupted",putgd::strings::core::history_store::text_recognition_was_interrupted_nothing(),{}};}
+  else if((state==OperationState::Stored||state==OperationState::Running)&&!op.error) {op.error={"operation_interrupted",putgd::strings::core::history_store::upload_interrupted_by_quit(),{}};}
   if(op.active()) {op.advance(OperationState::Interrupted);changed=true;}
   for(auto& i:op.items) {
    if(i.uploadStatus=="uploading") {i.uploadStatus="unknown";changed=true;}
+   else if((state==OperationState::Stored||state==OperationState::Running)&&(i.uploadStatus=="pending"||i.uploadStatus=="stored")) {i.uploadStatus="failed";if(!i.error)i.error=op.error;changed=true;}
    // #2079: a split encrypted link's data file in flight is reconciled like the page, never resent blindly.
    if(auto data=i.encrypt.value("data").toObject();data.value("uploadStatus")=="uploading"){data["uploadStatus"]="unknown";i.encrypt["data"]=data;if(i.uploadStatus!="uploaded")i.uploadStatus="unknown";changed=true;}
   }
@@ -521,6 +523,7 @@ void historyWhere(const HistoryQuery& query,QString& where,QVariantList& values)
  // tray calls an unknown outcome failed, so the page it opens lists both. A plain
  // "failed" or "unknown" still matches exactly, for technical queries.
  if(query.uploadStatus=="failed+unknown")where+=" AND upload_status IN ('failed','unknown')";else filter("upload_status",query.uploadStatus);filter("local_status",query.localStatus);
+ if(!query.includeCancelled&&query.uploadStatus!=QLatin1String("cancelled"))where+=" AND upload_status<>'cancelled'";
  // Friendly History groups retain exact recorded states for technical queries.
  if(query.remoteStatus=="available")where+=" AND (upload_status='uploaded' OR category='links') AND remote_status IN ('present','not_requested')";
  else if(query.remoteStatus=="deleted")where+=" AND remote_status IN ('removed','already_missing')";
@@ -584,7 +587,9 @@ QJsonObject HistoryStore::counts(const HistoryQuery& query,const QList<std::pair
  // Category totals ignore the search and filters: History's sidebar and the
  // denominator of "12 of 168 items".
  auto q=forwardQuery(db_);
- if(!q.exec("SELECT count(*),coalesce(sum(category='images'),0),coalesce(sum(category='videos'),0),coalesce(sum(category IN ('text','other')),0),coalesce(sum(upload_status IN ('failed','unknown')),0),coalesce(sum(category='links'),0) FROM history")||!q.next()) {if(error)*error=sqlError();return {};}
+ const bool includeCancelled=query.includeCancelled||query.uploadStatus==QLatin1String("cancelled");
+ const QString categoryWhere=includeCancelled?QString():QStringLiteral(" WHERE upload_status<>'cancelled'");
+ if(!q.exec("SELECT count(*),coalesce(sum(category='images'),0),coalesce(sum(category='videos'),0),coalesce(sum(category IN ('text','other')),0),coalesce(sum(upload_status IN ('failed','unknown')),0),coalesce(sum(category='links'),0) FROM history"+categoryWhere)||!q.next()) {if(error)*error=sqlError();return {};}
  const QJsonObject categories{{"all",double(q.value(0).toLongLong())},{"images",double(q.value(1).toLongLong())},{"videos",double(q.value(2).toLongLong())},{"text+other",double(q.value(3).toLongLong())},{"failed",double(q.value(4).toLongLong())},{"links",double(q.value(5).toLongLong())}};
  q.finish();
  // Each day is a [from, to] range of ISO times the caller derives from its own

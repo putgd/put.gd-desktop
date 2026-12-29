@@ -769,6 +769,10 @@ context = "User feedback and command results for the History database."
 text = "Text recognition was interrupted. Nothing was copied."
 context = "User feedback and command results for the History database."
 
+[core.history_store.upload_interrupted_by_quit]
+text = "put.gd quit during this upload."
+context = "User-facing reason shown in History when put.gd quit while an upload was in progress."
+
 [core.history_store.that_error_log_entry_no]
 text = "That error log entry no longer exists"
 context = "User feedback and command results for the History database."

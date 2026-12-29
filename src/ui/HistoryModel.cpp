@@ -286,7 +286,7 @@ bool HistoryModel::failed(const QJsonObject& r){if(r["uploadStatus"]=="local_onl
 bool HistoryModel::retryUpload(const QJsonObject& r){const auto state=shownOperation(r).value("state");
  // #2287: a file cancelled on its own while its batch ran is sent again by the batch's Retry (OperationService::retry).
  const auto batchState=r.value("item").isObject()?r["operation"].toObject()["state"].toString():r["batch"].toObject()["state"].toString();
- const bool cancelledInBatch=(r.value("item").isObject()||r.value("batch").isObject())&&r["uploadStatus"]=="cancelled"&&QStringList{"failed","partial"}.contains(batchState);
+ const bool cancelledInBatch=(r.value("item").isObject()||r.value("batch").isObject())&&r["uploadStatus"]=="cancelled"&&QStringList{"failed","partial","interrupted"}.contains(batchState);
  return !settlingRow(r)&&(r["uploadStatus"]=="failed"||r["uploadStatus"]=="unknown"||state=="failed"||state=="partial"||cancelledInBatch)&&!active(r)&&r["uploadStatus"]!="local_only"&&r["uploadStatus"]!="uploaded"&&!r["operationId"].toString().isEmpty()&&!storedNothing(r);}
 namespace {
 bool terminalUpload(const QString& s){return s=="uploaded"||s=="skipped"||s=="conflict"||s=="local_only";}
@@ -518,7 +518,7 @@ QList<HistoryModel::Fact> HistoryModel::statusFactsOf(const QJsonObject& r,const
  if(r["uploadStatus"]=="failed"||r["uploadStatus"]=="unknown"||state=="failed"||state=="partial"){
   // A recovery button supplies the next step. Older records have only the
   // original message, which stays intact even when it names the button.
-  if(presentation==Presentation::Row&&isPage(r)&&pageRecoveryAction(r)!=RowAction::None){
+  if(presentation==Presentation::Row&&((isPage(r)&&pageRecoveryAction(r)!=RowAction::None)||(error["code"]=="operation_interrupted"&&retryUpload(r)))){
    const auto reason=error["details"].toObject()["recovery"].toObject()["reason"].toString();
    if(!reason.isEmpty())message=reason;
   }
@@ -533,7 +533,7 @@ QList<HistoryModel::Fact> HistoryModel::statusFactsOf(const QJsonObject& r,const
   if(r["local"].toObject()["status"]=="saved")facts+=localCopyUnavailable(r)?unavailable:QList<F>{savedLocally()};
   return facts;
  }
- if(state=="cancelled"||op["cancelled"].toBool()||r["uploadStatus"]=="cancelled")return {state_(strings::history::status::cancelled(),"cancelled")};
+ if(r["uploadStatus"]!="uploaded"&&(state=="cancelled"||op["cancelled"].toBool()||r["uploadStatus"]=="cancelled"))return {state_(strings::history::status::cancelled(),"cancelled")};
  const auto uploaded=state_(strings::history::status::uploaded(),"uploaded");
  // #2436: a page whose link wasn't given out (the destination answered with plain http) says so, with the reason.
  if(r["uploadStatus"]=="uploaded"&&r["error"].toObject()["code"]=="page_link_insecure")return {uploaded,state_(strings::history::status::link_not_given_out(),"link_not_given_out")};
@@ -603,7 +603,7 @@ QVariant HistoryModel::data(const QModelIndex& i,int role)const{
 }
 void HistoryModel::setQuery(const UiHistoryQuery& query){query_=query;query_.limit=qBound(1,query.limit,200);query_.offset=qMax(0,query.offset);++request_;queryBusy_=true;initialLoading_=false;emit busyChanged(true);beginResetModel();rows_.clear();createdAt_.clear();facts_.clear();dayLabelsFor_={};multipleDestinations_=false;records_={};total_=0;noFileRows_=0;noFileByDate_.clear();dayCounts_.clear();continued_={};countsKey_.clear();++countsRequest_;endResetModel();refresh();}
 void HistoryModel::retryLoad(bool filtered){if(!rows_.isEmpty()&&!busy()){refresh();return;}if(filtered){queryBusy_=true;initialLoading_=false;}else{initialLoading_=true;queryBusy_=false;}emit busyChanged(true);refresh();}
-void HistoryModel::setShowCancelled(bool show){if(showCancelled_==show)return;showCancelled_=show;if(!busy())rebuild();}
+void HistoryModel::setShowCancelled(bool show){if(showCancelled_==show)return;showCancelled_=show;++request_;countsKey_.clear();refresh();}
 void HistoryModel::refresh(){
  if(loadInFlight_){loadPending_=true;return;}const auto seq=request_;loadInFlight_=true;
  // Show "Loading history…" only once a real initial load is dispatched (never if HistoryWindow returned early on a journal error, #3259).
@@ -615,7 +615,8 @@ void HistoryModel::refresh(){
   if(!g)return;
   if(!operationError){g->operations_=recent["operations"].toArray();emit g->activityChanged();}
   const auto query=g->query_;
-  g->history_.request("history.list",{{"limit",query.limit},{"offset",query.offset},{"search",query.search},{"category",query.category},{"mime",query.mime},{"profileId",query.profileId},{"uploadStatus",storeUploadStatus(query.uploadStatus)},{"localStatus",query.localStatus},{"remoteStatus",query.remoteStatus},{"from",query.from},{"to",query.to}},g,[g,seq,operationError](Error e,QJsonObject data){
+  const bool includeCancelled=g->showCancelled_||query.uploadStatus==QLatin1String("cancelled");
+  g->history_.request("history.list",{{"limit",query.limit},{"offset",query.offset},{"search",query.search},{"category",query.category},{"mime",query.mime},{"profileId",query.profileId},{"uploadStatus",storeUploadStatus(query.uploadStatus)},{"localStatus",query.localStatus},{"remoteStatus",query.remoteStatus},{"from",query.from},{"to",query.to},{"includeCancelled",includeCancelled}},g,[g,seq,operationError](Error e,QJsonObject data){
    if(!g)return;
    g->loadInFlight_=false;const bool again=std::exchange(g->loadPending_,false);
    if(g->request_==seq){g->hasLoadedOnce_=true;if(g->queryBusy_||g->initialLoading_){g->queryBusy_=false;g->initialLoading_=false;emit g->busyChanged(false);}if(e)emit g->error(e.message);else{g->records_=data["records"].toArray();g->total_=data["total"].toInteger();g->rebuild();if(operationError)emit g->error(strings::history::model::recent_unavailable(operationError.message));}}
@@ -666,7 +667,7 @@ void HistoryModel::rebuild(){
  if(noFileBefore!=std::make_tuple(allNoFileRows_,noFileRows_,noFileByDate_))QMetaObject::invokeMethod(this,[g=QPointer<HistoryModel>(this)]{if(g){if(g->rowCount())emit g->dataChanged(g->index(0),g->index(g->rowCount()-1),{DayCountRole});emit g->countsChanged();}},Qt::QueuedConnection);
  std::stable_sort(groups.begin(),groups.end(),[](const auto& a,const auto& b){if(rowActive(a)!=rowActive(b))return rowActive(a);return a["created"].toString()>b["created"].toString();});
  QList<QJsonObject> rows;QList<QDateTime> createdAt;QList<RowFacts> facts;
- for(auto group:std::as_const(groups)){const auto op=shownOperation(group);const bool cancelled=op["state"]=="cancelled"||op["cancelled"].toBool()||group["uploadStatus"]=="cancelled";if(cancelled&&!showCancelled_)continue;rows.append(group);createdAt.append(created(group));facts.append(rowFacts(group));}
+ for(auto group:std::as_const(groups)){const auto op=shownOperation(group);const bool storedFile=!group["records"].toArray().isEmpty();const bool cancelled=storedFile?group["uploadStatus"]=="cancelled":(op["state"]=="cancelled"||op["cancelled"].toBool());if(cancelled&&!showCancelled_&&query_.uploadStatus!=QLatin1String("cancelled"))continue;rows.append(group);createdAt.append(created(group));facts.append(rowFacts(group));}
  // A live operation republishes up to four times a second, usually without
  // moving anything a row is laid out from. Update such rows where they are: a
  // reset repaints every visible tile and drops a press, for one row's facts.
@@ -691,7 +692,7 @@ void HistoryModel::rebuild(){
 }
 void HistoryModel::requestCounts(){
  // The page's files decide every count; live progress never does.
- QStringList key{query_.search,query_.category,query_.mime,query_.profileId,query_.uploadStatus,query_.localStatus,query_.remoteStatus,query_.from,query_.to,QString::number(query_.offset),QString::number(query_.limit),QString::number(total_),QDate::currentDate().toString(Qt::ISODate)};
+ QStringList key{query_.search,query_.category,query_.mime,query_.profileId,query_.uploadStatus,query_.localStatus,query_.remoteStatus,query_.from,query_.to,showCancelled_?QStringLiteral("1"):QStringLiteral("0"),QString::number(query_.offset),QString::number(query_.limit),QString::number(total_),QDate::currentDate().toString(Qt::ISODate)};
  for(const auto& value:std::as_const(records_)){const auto file=value.toObject();key<<file["id"].toString()+'/'+file["uploadStatus"].toString();}
  // Totals also move when something outside this page changes (an upload into
  // another category, expiry): an operation changing state is part of the key,
@@ -703,16 +704,16 @@ void HistoryModel::requestCounts(){
  for(const auto& date:std::as_const(dates))key<<date.toString(Qt::ISODate);
  const auto joined=key.join(QChar(0x1f));if(joined==countsKey_&&countsAge_.isValid()&&countsAge_.elapsed()<30000)return;countsKey_=joined;countsAge_.start();
  QJsonArray days;if(daySections())for(const auto& date:std::as_const(dates).mid(0,64))days.append(QJsonObject{{"from",QDateTime(date,QTime(0,0)).toUTC().toString(Qt::ISODateWithMs)},{"to",QDateTime(date,QTime(23,59,59,999)).toUTC().toString(Qt::ISODateWithMs)}});
- const auto query=query_;const auto seq=++countsRequest_;
- QJsonObject params{{"search",query.search},{"category",query.category},{"mime",query.mime},{"profileId",query.profileId},{"uploadStatus",storeUploadStatus(query.uploadStatus)},{"localStatus",query.localStatus},{"remoteStatus",query.remoteStatus},{"from",query.from},{"to",query.to},{"days",days}};
- history_.request("history.counts",params,this,[g=QPointer<HistoryModel>(this),seq,dates,query,first](Error e,QJsonObject data){
+ const auto query=query_;const bool includeCancelled=showCancelled_||query.uploadStatus==QLatin1String("cancelled");const auto seq=++countsRequest_;
+ QJsonObject params{{"search",query.search},{"category",query.category},{"mime",query.mime},{"profileId",query.profileId},{"uploadStatus",storeUploadStatus(query.uploadStatus)},{"localStatus",query.localStatus},{"remoteStatus",query.remoteStatus},{"from",query.from},{"to",query.to},{"days",days},{"includeCancelled",includeCancelled}};
+ history_.request("history.counts",params,this,[g=QPointer<HistoryModel>(this),seq,dates,query,first,includeCancelled](Error e,QJsonObject data){
   if(!g||g->countsRequest_!=seq)return;
   if(e){g->countsKey_.clear();g->categoryTotals_={};g->dayCounts_.clear();g->continued_={};g->dayLabelsFor_={};emit g->countsChanged();return;}
   g->categoryTotals_=data["categories"].toObject();g->dayCounts_.clear();const auto counts=data["days"].toArray();for(int i=0;i<counts.size()&&i<dates.size();++i)g->dayCounts_.insert(dates[i],counts[i].toInteger());
   auto finish=[g](const QDate& continued){g->continued_=continued;g->dayLabelsFor_={};if(g->rowCount())emit g->dataChanged(g->index(0),g->index(g->rowCount()-1),{DayRole,SectionRole,DayCountRole});emit g->countsChanged();};
   // Whether the first day began on an earlier page: the stored file just before this page.
   if(query.offset<=0||!first.isValid()||!g->daySections()){finish({});return;}
-  g->history_.request("history.list",{{"limit",1},{"offset",query.offset-1},{"search",query.search},{"category",query.category},{"mime",query.mime},{"profileId",query.profileId},{"uploadStatus",storeUploadStatus(query.uploadStatus)},{"localStatus",query.localStatus},{"remoteStatus",query.remoteStatus},{"from",query.from},{"to",query.to}},g,[g,seq,first,finish](Error e,QJsonObject page){
+  g->history_.request("history.list",{{"limit",1},{"offset",query.offset-1},{"search",query.search},{"category",query.category},{"mime",query.mime},{"profileId",query.profileId},{"uploadStatus",storeUploadStatus(query.uploadStatus)},{"localStatus",query.localStatus},{"remoteStatus",query.remoteStatus},{"from",query.from},{"to",query.to},{"includeCancelled",includeCancelled}},g,[g,seq,first,finish](Error e,QJsonObject page){
    if(!g||g->countsRequest_!=seq)return;const auto before=page["records"].toArray();finish(!e&&!before.isEmpty()&&created(before.first().toObject()).date()==first.date()?first.date():QDate{});
   });
  });
