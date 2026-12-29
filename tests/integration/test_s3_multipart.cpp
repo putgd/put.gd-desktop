@@ -361,7 +361,8 @@ private slots:
     // name another object took meanwhile is still a collision. Within one worker only the first
     // request of each kind and header carries its condition; the rest go straight to the check.
     void conditionRefusingServiceUploadsReplacesAndDeletes() {
-        S3Fixture f(policy);
+        // One lane: a refusal is remembered per lane, and a request can start before the last one gave its lane back.
+        S3Fixture f(policy, 1);
         f.reset({{"versioning", "Enabled"}, {"refuseConditions", true}});
         const auto session = f.provider.openSession(f.destination);
         const auto small = f.upload(f.request("small.txt", "synthetic"));
@@ -397,7 +398,7 @@ private slots:
     // #2398: a service that refuses only the conditional completion keeps If-None-Match on
     // PutObject, and a refusal is remembered only once the request without it succeeded.
     void refusalIsRememberedOnlyWhereItHelped() {
-        S3Fixture f(policy);
+        S3Fixture f(policy, 1);
         f.reset({{"refuseConditions", QJsonArray{"POST"}}});
         const auto session = f.provider.openSession(f.destination);
         auto first = f.request("first.bin", synthetic(11 * mib));
