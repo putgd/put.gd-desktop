@@ -1305,7 +1305,7 @@ void TrayController::invokeAction(const QString& action, bool fromShortcut, cons
    if (error.code != "busy_selecting") guard->logError(ErrorLog::kindForAction(action),error,"action.invoke:"+action,action);
    // A second Copy text press while one runs: say so and change nothing else.
    if (error.code == "text_busy") { if (guard->operations_.settingsSnapshot().notifications) guard->notifyMessage("text_busy", putgd::strings::tray::tray_controller::copy_text(), error.message, false); return; }
-   if (error.code == "copy_image_busy") { if (guard->operations_.settingsSnapshot().notifications) guard->notifyMessage("copy_image_busy", action=="pin"?strings::core::pins::action():putgd::strings::tray::tray_controller::copy_image(), error.message, false); return; }
+   if (error.code == "copy_image_busy") { if (guard->operations_.settingsSnapshot().notifications) guard->notifyMessage("copy_image_busy", Settings::actionLabel(action), error.message, false); return; }
    if (fromShortcut) {
     // Re-entry must not map a view over selection or startup recovery.
     if (error.code == "busy_selecting" || error.code == "initializing") return;

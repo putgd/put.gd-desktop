@@ -61,6 +61,10 @@ class Surface final:public QWidget {
  PinGeometry& g_;
  QRect output_,area_;
  bool dragging_=false;
+#ifdef PUTGD_PIN_LAYER_SHELL
+ bool awaitingFrame_=false;
+ bool acceptsKeyboard_=false;
+#endif
  QPoint grab_;
  Ui::Surface* tools_;
  QToolButton *close_,*copy_;
@@ -113,7 +117,10 @@ public:
    layer->setScope("putgd-pin");layer->setLayer(Layer::LayerTop);
    layer->setAnchors(Layer::Anchors(Layer::AnchorTop)|Layer::AnchorBottom|Layer::AnchorLeft|Layer::AnchorRight);
    layer->setExclusiveZone(-1);
-   layer->setKeyboardInteractivity(Layer::KeyboardInteractivityOnDemand);
+   // labwc gives a top layer keyboard focus on map even in on-demand
+   // mode. Enable click-to-focus only after the first frame is on screen.
+   layer->setKeyboardInteractivity(Layer::KeyboardInteractivityNone);
+   windowHandle()->installEventFilter(this);
   }
 #endif
  }
@@ -139,6 +146,26 @@ public:
   show();update(QRegion(old)|area_);
  }
 protected:
+#ifdef PUTGD_PIN_LAYER_SHELL
+ bool eventFilter(QObject* object,QEvent* event)override{
+  if(object==windowHandle()&&event->type()==QEvent::UpdateRequest&&awaitingFrame_){
+   awaitingFrame_=false;
+   acceptsKeyboard_=true;
+   using Layer=LayerShellQt::Window;
+   Layer::get(windowHandle())->setKeyboardInteractivity(Layer::KeyboardInteractivityOnDemand);
+   update();
+  }
+  return QWidget::eventFilter(object,event);
+ }
+ void hideEvent(QHideEvent* event)override{
+  if(pin_.layer&&windowHandle()){
+   awaitingFrame_=acceptsKeyboard_=false;
+   using Layer=LayerShellQt::Window;
+   Layer::get(windowHandle())->setKeyboardInteractivity(Layer::KeyboardInteractivityNone);
+  }
+  QWidget::hideEvent(event);
+ }
+#endif
  void paintEvent(QPaintEvent*)override{
   QPainter p(this);
   p.setCompositionMode(QPainter::CompositionMode_Source);p.fillRect(rect(),Qt::transparent);
@@ -146,6 +173,13 @@ protected:
   p.setRenderHint(QPainter::SmoothPixmapTransform);
   p.setOpacity(g_.opacity/100.);p.drawImage(area_,pin_.image);
   p.setPen(QPen(palette().color(QPalette::Mid),0));p.drawRect(area_.adjusted(0,0,-1,-1));
+#ifdef PUTGD_PIN_LAYER_SHELL
+  // Like the region selector, wait for Qt Wayland's frame callback.
+  if(pin_.layer&&!acceptsKeyboard_&&!awaitingFrame_){
+   awaitingFrame_=true;
+   windowHandle()->requestUpdate();
+  }
+#endif
  }
  void enterEvent(QEnterEvent*)override{controls(true);}
  void leaveEvent(QEvent*)override{controls(false);}

@@ -541,7 +541,8 @@ void GnomeAdapter::setShortcutRecording(bool active,std::function<void(Error)> r
 }
 bool GnomeAdapter::supportsShortcut(const QString& action)const{
  const int version=helper_["extensionVersion"].toInt();
- if(action=="pin"||Settings::screenTool(action))return version>=34;
+ if(action=="pin")return version>=34&&helper_["pinVersion"].toInt()==1;
+ if(Settings::screenTool(action))return version>=34;
  if(action==Settings::shortenActionName())return version>=30;
  if(Settings::extraShortcutActionNames().contains(action))return version>=28;
  if(action==Settings::scrollEditActionName())return version>=27;
