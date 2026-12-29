@@ -1,0 +1,80 @@
+// The scrolling capture band matcher (#1515) builds on wayscrollshot and mark-shot.
+// See ScrollTracker.h for the original copyrights and full MIT license.
+#pragma once
+
+#include "ScrollFrame.h"
+
+#include <cmath>
+
+namespace putgd::scroll {
+
+// Rows of a tile: what may disagree as one piece (a sticky header strip that
+// moved by its own distance, a box, a side bar) without the page around it
+// failing the acceptance.
+inline constexpr int kTileRows = 32;
+
+// A tile counts as explained where at least this many cells were compared.
+inline constexpr unsigned kTileCells = 4;
+
+inline constexpr int kWalk = 32;
+
+inline int sliverRows(const TrackerOptions& o, int h) {
+  return std::max(o.minOverlapRows, int(std::ceil(o.minOverlapFraction * h)));
+}
+
+// Lanes where x is set and y is not.
+inline unsigned countAndNot(const uint16_t* x, const uint16_t* y, int n) {
+  unsigned total = 0;
+  int k = 0;
+#if defined(__SSE2__)
+  __m128i sum = _mm_setzero_si128();
+  for (; k + 8 <= n; k += 8) sum = _mm_add_epi16(sum, _mm_andnot_si128(ld(y + k), ld(x + k)));
+  total = hsum(sum);
+#endif
+  for (; k < n; ++k) total += unsigned(x[k]) & unsigned(!y[k]);
+  return total;
+}
+
+// One pair of rows: agreeing and informative lanes (all lanes 16 bits; the
+// texture and inclusion lanes are 0 or 1). Eight lanes at a time with SSE2.
+inline void lanes(const uint16_t* a, const uint16_t* b, const uint16_t* ta, const uint16_t* tb,
+                  const uint16_t* ia, const uint16_t* ib, int n, unsigned tol, unsigned& agree, unsigned& inf) {
+  unsigned A = 0, I = 0;
+  int k = 0;
+#if defined(__SSE2__)
+  {
+    const __m128i vtol = _mm_set1_epi16(short(std::min(tol, 0x7FFFu)));
+    const __m128i zero = _mm_setzero_si128();
+    __m128i accA = zero, accI = zero;
+    for (; k + 8 <= n; k += 8) {
+      const __m128i va = _mm_loadu_si128(reinterpret_cast<const __m128i*>(a + k));
+      const __m128i vb = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b + k));
+      const __m128i d = _mm_or_si128(_mm_subs_epu16(va, vb), _mm_subs_epu16(vb, va));
+      const __m128i ok = _mm_cmpeq_epi16(_mm_subs_epu16(d, vtol), zero);
+      const __m128i tex = _mm_or_si128(_mm_loadu_si128(reinterpret_cast<const __m128i*>(ta + k)),
+                                       _mm_loadu_si128(reinterpret_cast<const __m128i*>(tb + k)));
+      const __m128i use = _mm_and_si128(_mm_and_si128(tex, _mm_loadu_si128(reinterpret_cast<const __m128i*>(ia + k))),
+                                        _mm_loadu_si128(reinterpret_cast<const __m128i*>(ib + k)));
+      accI = _mm_add_epi16(accI, use);
+      accA = _mm_add_epi16(accA, _mm_and_si128(use, ok));
+    }
+    alignas(16) uint16_t va[8], vi[8];
+    _mm_store_si128(reinterpret_cast<__m128i*>(va), accA);
+    _mm_store_si128(reinterpret_cast<__m128i*>(vi), accI);
+    for (int j = 0; j < 8; ++j) {
+      A += va[j];
+      I += vi[j];
+    }
+  }
+#endif
+  for (; k < n; ++k) {
+    const unsigned d = absDiff(a[k], b[k]);
+    const unsigned use = unsigned(ta[k] | tb[k]) & ia[k] & ib[k];
+    I += use;
+    A += use & unsigned(d <= tol);
+  }
+  agree += A;
+  inf += I;
+}
+
+}  // namespace putgd::scroll
