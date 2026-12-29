@@ -1,8 +1,17 @@
 #pragma once
 #include <QRect>
 #include <QList>
+#include <QString>
 
 namespace putgd {
+enum class PinBackend { Unsupported, X11, LayerShell, Gnome };
+inline PinBackend pinBackend(const QString& adapter) {
+ if(adapter=="cinnamon-x11"||adapter=="cinnamon-core-x11")return PinBackend::X11;
+ if(adapter=="kde-wayland"||adapter=="hyprland-wayland"||adapter=="budgie-wayland")return PinBackend::LayerShell;
+ if(adapter=="gnome-wayland")return PinBackend::Gnome;
+ return PinBackend::Unsupported;
+}
+
 // A pin is sized in desktop coordinates. A 300 px image selected across
 // 200 logical pixels must still cover 200 at 100%, even on another output.
 struct PinGeometry {

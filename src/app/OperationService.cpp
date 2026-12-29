@@ -3807,7 +3807,7 @@ void OperationService::cancel(const QString& id,JsonReply reply,const QString& i
  // Copy image (#2178): the selector closes and nothing is copied.
  if(imageCopy_&&imageCopy_->op.id==id){imageCopy_->cancel->store(true);if(!imageCopy_->delivered)source_.cancelAcquisition();
   // A native copy of this image still being transferred (GNOME's chunked copy) is told to stop before it commits.
-  if(imageCopy_->nativeCopy)source_.invalidateCopyEligibility();reply({},{{"operationId",id},{"cancellationRequested",true},{"effect",imageCopy_->delivered?putgd::strings::resident::operation_service::nothing_is_copied_unless_the():putgd::strings::resident::operation_service::the_selection_ends_nothing_is()}});return;}
+  if(imageCopy_->nativeCopy)source_.invalidateCopyEligibility();reply({},{{"operationId",id},{"cancellationRequested",true},{"effect",imageCopy_->op.action=="pin"?strings::core::pins::cancel():imageCopy_->delivered?putgd::strings::resident::operation_service::nothing_is_copied_unless_the():putgd::strings::resident::operation_service::the_selection_ends_nothing_is()}});return;}
  if(QJsonObject record;inspectImageCopy(id,record)){reply({"operation_inactive",putgd::strings::resident::operation_service::copy_image_operation_has_already(),{{"state",record.value("state")}}},{});return;}
  if(text_&&text_->activeId()==id){text_->cancel(id,[](Error,QJsonObject){});reply({},{{"operationId",id},{"cancellationRequested",true},{"effect",putgd::strings::resident::operation_service::text_recognition_stops_nothing_is()}});return;}
  if(recording_&&recording_->activeId()==id){recording_->command("cancel",{{"id",id}},[reply,id](Error error,QJsonObject){reply(error,error?QJsonObject{}:QJsonObject{{"operationId",id},{"cancellationRequested",true},{"effect",putgd::strings::resident::operation_service::the_recording_its_working_clip()}});});return;}
@@ -4015,6 +4015,8 @@ static QJsonObject readHistoryImage(const QString& path,const QString& id,const 
 }
 
 void OperationService::pinHistoryImage(const QString& id,JsonReply reply) {
+ if(!ready_){reply(notReadyError(),{});return;}
+ if(workersClosed_||stopping_){reply({"pin_failed",strings::core::pins::failed(),{}},{});return;}
  const auto prepared=std::make_shared<CopyPayload>();
  background([path=databasePath(),id,prepared,cancel=shutdownCancel_](Error& e){
   return readHistoryImage(path,id,prepared,cancel,e);

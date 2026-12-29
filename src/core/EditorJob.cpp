@@ -57,12 +57,12 @@ QString EditorSession::takeAppearance(){std::lock_guard lock(mutex_);return std:
 QString EditorSession::phase() const {std::lock_guard lock(mutex_);return phase_;}
 void EditorSession::setPhase(const QString& phase){std::lock_guard lock(mutex_);phase_=phase;}
 QList<EditorSession::Pending> EditorSession::take(){std::lock_guard lock(mutex_);return std::exchange(queue_,{});}
-void EditorSession::setPinHandler(CopyHandler handler){std::lock_guard lock(mutex_);pinHandler_=std::move(handler);}
-EditorSession::CopyHandler EditorSession::pinHandler() const {std::lock_guard lock(mutex_);return pinHandler_;}
+void EditorSession::setPinHandler(PinHandler handler){std::lock_guard lock(mutex_);pinHandler_=std::move(handler);}
+EditorSession::PinHandler EditorSession::pinHandler() const {std::lock_guard lock(mutex_);return pinHandler_;}
 void EditorSession::setCopyHandler(CopyHandler handler){std::lock_guard lock(mutex_);copyHandler_=std::move(handler);}
 EditorSession::CopyHandler EditorSession::copyHandler() const {std::lock_guard lock(mutex_);return copyHandler_;}
-void EditorSession::finishCopy(Error error){std::lock_guard lock(mutex_);copyResult_=std::move(error);}
-std::optional<Error> EditorSession::takeCopyResult(){std::lock_guard lock(mutex_);return std::exchange(copyResult_,std::nullopt);}
+void EditorSession::finishCopy(Error error,const QString& pinId){std::lock_guard lock(mutex_);newPinId_=pinId;copyResult_=std::move(error);}
+std::optional<Error> EditorSession::takeCopyResult(QString& pinId){std::lock_guard lock(mutex_);pinId=std::exchange(newPinId_,{});return std::exchange(copyResult_,std::nullopt);}
 void EditorSession::setEncryptHandler(EncryptHandler handler){std::lock_guard lock(mutex_);encryptHandler_=std::move(handler);}
 EditorSession::EncryptHandler EditorSession::encryptHandler() const {std::lock_guard lock(mutex_);return encryptHandler_;}
 void EditorSession::setDestinationHandler(DestinationHandler handler){std::lock_guard lock(mutex_);destinationHandler_=std::move(handler);}
@@ -385,7 +385,14 @@ EditorResult EditorJob::supervise(const std::function<bool(QFile&)>& stage,const
     return;
    }
    copying=true;copyId=payload["copyId"].toString();QByteArray bytes;auto error=takeCopy(payload,bytes);
-   const auto handler=type=="pinImage"?session->pinHandler():session->copyHandler();
+   if(type=="pinImage"){
+    const auto handler=session->pinHandler();
+    if(!error&&!handler)error={"pin_unsupported",strings::core::pins::unsupported(),{}};
+    if(error){session->finishCopy(error);return;}
+    handler(std::move(bytes),[session](Error result,QString pinId){session->finishCopy(std::move(result),pinId);});
+    return;
+   }
+   const auto handler=session->copyHandler();
    if(!error&&!handler)error={"clipboard_unavailable",putgd::strings::core::editor_job::the_clipboard_is_not_available(),{}};
    if(error){session->finishCopy(error);return;}
    handler(std::move(bytes),[session](Error result){session->finishCopy(std::move(result));});
@@ -471,8 +478,10 @@ EditorResult EditorJob::supervise(const std::function<bool(QFile&)>& stage,const
    const auto scheme=session->takeAppearance();
    if(!scheme.isEmpty()){auto frame=envelope(nonce);frame["scheme"]=scheme;if(control.send("appearance",frame).isEmpty()){protocolFailed=true;break;}}
   }
-  if(copying)if(const auto copied=session->takeCopyResult()){
+  QString pinId;
+  if(copying)if(const auto copied=session->takeCopyResult(pinId)){
    copying=false;auto frame=envelope(nonce);frame["copyId"]=copyId;frame["ok"]=!*copied;
+   if(!pinId.isEmpty())frame["pinId"]=pinId;
    if(*copied){frame["code"]=copied->code.left(64);frame["message"]=copied->message.left(256);}
    if(!checkpoint&&control.send("copyResult",frame).isEmpty()){protocolFailed=true;break;}
   }

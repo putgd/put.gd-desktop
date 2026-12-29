@@ -1,3 +1,4 @@
+#include "core/PinGeometry.h"
 #include "OperationService.h"
 #include "putgd/strings/core.h"
 #include <QCoreApplication>
@@ -24,23 +25,24 @@ struct OperationService::Pin {
  QJsonObject state;
  JsonReply pending;
  bool gnome=false;
+ quint64 change=0;
 };
 
 void OperationService::setPinHandler(const std::shared_ptr<EditorSession>& session) {
- session->setPinHandler([owner=QPointer<OperationService>(this)](QByteArray png,std::function<void(Error)> done){
+ session->setPinHandler([owner=QPointer<OperationService>(this)](QByteArray png,std::function<void(Error,QString)> done){
   QMetaObject::invokeMethod(QCoreApplication::instance(),[owner,png=std::move(png),done=std::move(done)]() mutable {
-   if(!owner||owner->stopping_){done(pinFailed());return;}
-   owner->showPin(std::move(png),{},[done](Error e,QJsonObject){done(e);});
+   if(!owner||owner->stopping_){done(pinFailed(),{});return;}
+   owner->showPin(std::move(png),{},[done](Error e,QJsonObject result){done(e,result["id"].toString());});
   },Qt::QueuedConnection);
  });
 }
 
 void OperationService::showPin(QByteArray png,QRect rect,JsonReply reply) {
  if(stopping_||png.isEmpty()){reply(pinFailed(),{});return;}
- const auto adapter=source_.capabilities()["adapter"].toString();
- const bool layer=QStringList{"kde-wayland","hyprland-wayland","budgie-wayland"}.contains(adapter);
- const bool gnome=adapter=="gnome-wayland";
- if(!layer&&!gnome&&!adapter.startsWith("cinnamon-")){
+ const auto backend=pinBackend(source_.capabilities()["adapter"].toString());
+ const bool layer=backend==PinBackend::LayerShell;
+ const bool gnome=backend==PinBackend::Gnome;
+ if(backend==PinBackend::Unsupported){
   reply({"pin_unsupported",label::unsupported(),{}},{});return;
  }
  qsizetype total=png.size();
@@ -87,8 +89,9 @@ void OperationService::readPin(const QString& id) {
    continue;
   }
   if(msg["event"]=="copy"){
-   pinCommand("copy",{{"id",id}},[this,id](Error e,QJsonObject){
-    if(auto p=screenPins_.value(id))p->process->write(line({{"copied",!e}}));
+   pinCommand("copy",{{"id",id}},[guard=QPointer<OperationService>(this),id](Error e,QJsonObject){
+    if(!guard)return;
+    if(auto p=guard->screenPins_.value(id))p->process->write(line({{"copied",!e}}));
    });
    continue;
   }
@@ -111,6 +114,11 @@ void OperationService::closePin(const QString& id) {
   QTimer::singleShot(1000,process,[process]{if(process->state()!=QProcess::NotRunning)process->kill();});
  }
  if(pin->pending&&!stopping_)pin->pending(pinFailed(),{});
+}
+
+void OperationService::updatePinAppearance(){
+ for(const auto& pin:std::as_const(screenPins_))
+  pin->process->write(line({{"appearance",editorAppearance_}}));
 }
 
 void OperationService::closePins() {
@@ -146,8 +154,13 @@ void OperationService::pinCommand(const QString& command,const QJsonObject& para
   return v.isUndefined()||(v.isDouble()&&v.toDouble()==v.toInt()&&v.toInt()>=min&&v.toInt()<=max);
  };
  if(change.isEmpty()||change.contains("x")!=change.contains("y")||!take("x",-100000,100000)||!take("y",-100000,100000)
-    ||!take("zoom",10,800)||!take("opacity",10,100)||!change.isEmpty()||pin->pending){reply(invalidPin(),{});return;}
+    ||!take("zoom",10,800)||!take("opacity",10,100)||!change.isEmpty()){reply(invalidPin(),{});return;}
+ if(pin->pending){reply({"pin_busy",label::updating(),{}},{});return;}
  pin->pending=std::move(reply);
+ const auto changeId=++pin->change;
+ QTimer::singleShot(5000,pin->process,[this,id,changeId]{
+  if(auto p=screenPins_.value(id);p&&p->change==changeId&&p->pending)closePin(id);
+ });
  pin->process->write(line(params));
 }
 }

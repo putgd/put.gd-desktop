@@ -40,6 +40,28 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         await server.call_tool('refresh_proton_folders', {'profile_id': 'proton', 'expected_revision': 'revision'})
         adapter.call.assert_awaited_once_with('setup.inspectAccount', {'profileId': 'proton', 'expectedRevision': 'revision'})
 
+    async def test_pin_sources_and_controls(self):
+        from unittest.mock import AsyncMock
+        adapter = CliAdapter('/does/not/exist')
+        adapter.call = AsyncMock(return_value={'ok': True})
+        server = create_server(adapter)
+        for params in [{'action': 'closeAll', 'id': 'one'}, {'action': 'copy'},
+                       {'action': 'set', 'id': 'one', 'x': 28},
+                       {'action': 'set', 'id': 'one', 'opacity': 0}]:
+            await server.call_tool('manage_pins', params)
+        await server.call_tool('perform_action', {'action': 'pin', 'encrypt': True})
+        adapter.call.assert_not_awaited()
+        await server.call_tool('perform_action', {'action': 'pin', 'delay_seconds': 3})
+        adapter.call.assert_awaited_once_with('action.invoke', {'action': 'pin', 'delaySeconds': 3})
+        for action, method, values in [
+                ('list', 'pin.list', {}), ('closeAll', 'pin.closeAll', {}),
+                ('history', 'history.pin', {'id': 'one'}), ('editor', 'editor.pin', {'id': 'two'}),
+                ('copy', 'pin.copy', {'id': 'one'}), ('close', 'pin.close', {'id': 'two'}),
+                ('set', 'pin.set', {'id': 'one', 'x': -300, 'y': 40, 'opacity': 70, 'zoom': 120})]:
+            adapter.call.reset_mock()
+            await server.call_tool('manage_pins', {'action': action, **values})
+            adapter.call.assert_awaited_once_with(method, values)
+
     async def test_history_preview_consent(self):
         from unittest.mock import AsyncMock
         adapter = CliAdapter('/does/not/exist')

@@ -2586,8 +2586,8 @@ text = "Finish selecting an image first."
 context = "Pin to screen. Busy for a floating picture."
 
 [core.pins.cancel]
-text = "Close pin"
-context = "Pin to screen. Cancel for a floating picture."
+text = "The selection ends without opening a pin."
+context = "Result of cancelling a pending Pin to screen request."
 
 [core.pins.copy_failed]
 text = "Couldn't copy the pinned image"
@@ -2596,3 +2596,7 @@ context = "Pin to screen. Copy failed for a floating picture."
 [core.pins.bad_options]
 text = "Pin to screen takes only delaySeconds."
 context = "Pin to screen. Bad options for a floating picture."
+
+[core.pins.updating]
+text = "The pin is still moving. Try again."
+context = "Pin to screen. A position or size change is in progress."

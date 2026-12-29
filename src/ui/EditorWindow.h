@@ -219,7 +219,7 @@ public:
  // `stage` runs on the worker after encoding (the host writes and hashes the
  // staged file there); `done` gets the PNG, its size and stage's result.
  using ExportDone=std::function<void(const QByteArray& png,const QSize& size,const QString& staged)>;
- bool exportForCopy(ExportDone done,std::function<QString(const QByteArray&)> stage={});
+ bool exportForCopy(ExportDone done,std::function<QString(const QByteArray&)> stage={},bool pin=false);
  bool copying() const {return copying_;}
  void showCopied(bool pin=false);
  void showCopyFailed(const QString& reason,bool pin=false);

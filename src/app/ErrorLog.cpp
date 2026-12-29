@@ -68,7 +68,7 @@ ErrorLog::ErrorLog(OperationService& operations,QObject* parent):QObject(parent)
  // Copy image (#2178) leaves no journal row: a failure is listed from its terminal record.
  connect(&operations_,&OperationService::imageCopyFinished,this,[this](const QString& id,const QJsonObject& record){
   if(record["state"]!="failed")return;
-  Entry context;context.action=Settings::imageCopyActionName();context.operationId=id;context.subject="copyimage:"+id;
+  Entry context;context.action=record["action"].toString();context.operationId=id;context.subject=context.action+":"+id;
   // "capture": there is nothing kept to retry from, so the entry offers no Retry.
   this->record("capture",errorFrom(record["error"].toObject()),context);
  });

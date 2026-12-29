@@ -996,14 +996,14 @@ bool EditorWindow::requestCopy(){
  if(busy_||savingCopy_||copying_)return false;
  emit copyRequested();return true;
 }
-bool EditorWindow::exportForCopy(ExportDone done,std::function<QString(const QByteArray&)> stage){
+bool EditorWindow::exportForCopy(ExportDone done,std::function<QString(const QByteArray&)> stage,bool pin){
  if(busy_||savingCopy_||copying_)return false;
  finishPendingEdits();
  // The same snapshot and render as Save a copy, off the GUI thread.
  auto snapshot=doc_.snapshotForExport();
- copying_=true;lastCopy_={{"status","copying"}};
+ copying_=true;lastCopy_={{"status",pin?"pinning":"copying"}};
  for(auto* button:{save_,saveInstead_,chooseAnother_,upload_,cancel_,pinImage_,copyImage_,encrypt_})button->setEnabled(false);
- copyImage_->setMinimumWidth(copyImage_->sizeHint().width());copyImage_->setText(putgd::strings::editor::editor_window::copying());
+ if(!pin){copyImage_->setMinimumWidth(copyImage_->sizeHint().width());copyImage_->setText(putgd::strings::editor::editor_window::copying());}
  struct Result {QByteArray png;QSize size;QString staged;};
  auto result=std::make_shared<Result>();
  auto* thread=QThread::create([snapshot=std::move(snapshot),result,stage=std::move(stage)]{result->png=snapshot.exportPng();result->size=snapshot.exportSize();if(stage&&!result->png.isEmpty())result->staged=stage(result->png);});
@@ -1019,6 +1019,7 @@ void EditorWindow::showCopied(bool pin){
  for(auto* button:{save_,saveInstead_,chooseAnother_,upload_,cancel_,pinImage_,copyImage_})button->setEnabled(!busy_);encrypt_->setEnabled(!busy_);
  if(pin){
   lastCopy_={{"status","pinned"}};copyImage_->setText(putgd::strings::editor::editor_window::copy_image());
+  copyImage_->setAccessibleName(putgd::strings::editor::editor_window::copy_image());
   return;
  }
  // Brief confirmation on the button itself; its width holds still.
@@ -1076,10 +1077,6 @@ void EditorWindow::showSaveFailed(const QString& path,const QString& reason){
 bool EditorWindow::copySavedPath(){
  if(lastSave_.value("status")!="saved")return false;
  lastCopiedPath_=lastSave_["path"].toString();QGuiApplication::clipboard()->setText(lastCopiedPath_);
- if(pin){
-  lastCopy_={{"status","pinned"}};copyImage_->setText(putgd::strings::editor::editor_window::copy_image());
-  return;
- }
  // Brief confirmation on the button itself; its width holds still.
  const int before=copyPath_->sizeHint().width();copyPath_->setText(putgd::strings::editor::editor_window::path_copied());copyPath_->setMinimumWidth(std::max(before,copyPath_->sizeHint().width()));
  QTimer::singleShot(1600,copyPath_,[button=copyPath_]{button->setText(putgd::strings::editor::editor_window::copy_path());});

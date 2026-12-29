@@ -212,7 +212,7 @@ struct Settings {
     static QString albumImagesActionName();
     static QString shortenActionName();
     static QStringList extraShortcutActionNames();
-    // Settings → Hotkeys groups (Option A, 2026-12-03): Screen capture (10), Copy to clipboard (3),
+    // Settings → Hotkeys groups (Option A, 2026-12-03): Screen capture (11), Copy to clipboard (3),
     // Upload (3), Albums (2). Used by Settings → Hotkeys only; tray and action bar keep actionTable().
     struct HotkeyGroup { QString title; QStringList actions; };
     static const QList<HotkeyGroup>& hotkeyGroups();

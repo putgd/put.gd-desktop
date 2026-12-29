@@ -1,3 +1,4 @@
+#include "putgd/strings/core.h"
 #include "ImageEditor.h"
 #include "core/ByteSize.h"
 #include "core/SaveFile.h"
@@ -249,11 +250,11 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
    auto frame=envelope(nonce);frame["copyId"]=copyId;frame["bytes"]=QString::number(png.size());frame["sha256"]=digest;frame["width"]=size.width();frame["height"]=size.height();
    if(control.send(pinning?"pinImage":"copyImage",frame).isEmpty()){fail();return;}
    copyDeadline.start();
-  },[&files](const QByteArray& png){return png.size()>copyBytes?QString():files.writeCopy(png);});
+  },[&files](const QByteArray& png){return png.size()>copyBytes?QString():files.writeCopy(png);},pin);
   if(started){pinning=pin;copyPending=true;copyReply=std::move(reply);}
   return started;
  };
- QObject::connect(&copyDeadline,&QTimer::timeout,&app,[&]{if(copyPending)copyFailed("editor_timeout",putgd::strings::editor::image_editor::the_clipboard_did_not_answer());});
+ QObject::connect(&copyDeadline,&QTimer::timeout,&app,[&]{if(copyPending)copyFailed("editor_timeout",pinning?strings::core::pins::failed():putgd::strings::editor::image_editor::the_clipboard_did_not_answer());});
  // Copy text (#1428): each copy waits for the resident's copyResult by its copyId.
  QHash<QString,std::function<void(Error)>> textCopies;
  // An agent's indexed action names the result it read; any other is stale.
@@ -526,7 +527,7 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
   }
   if(name=="copy"||name=="pin"){
    // Copy image as Ctrl+Shift+C does: the sanitized PNG to the clipboard.
-   if(!params.isEmpty())return denied("invalid_request",putgd::strings::editor::image_editor::copy_has_no_parameters());
+   if(!params.isEmpty())return denied("invalid_request",name=="pin"?strings::core::pins::invalid():putgd::strings::editor::image_editor::copy_has_no_parameters());
    if(!open)return denied("editor_finalizing",putgd::strings::editor::image_editor::the_edit_was_already_submitted());
    deferred=startCopy([done](QJsonObject result,QString code,QString message){done(std::move(result),std::move(code),std::move(message));},name=="pin");
    if(!deferred)return denied("editor_busy",putgd::strings::editor::image_editor::copy_in_progress());
@@ -706,11 +707,15 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
   }
   if(type=="copyResult"&&active&&window){
    // The resident's answer for the staged copy; copy.png is already gone.
-   if(!object["ok"].isBool()||!object["copyId"].isString()||object.size()!=(object["ok"].toBool()?5:7)||(!object["ok"].toBool()&&(!object["code"].isString()||!object["message"].isString()))){fail();return;}
+   if(!object["ok"].isBool()||!object["copyId"].isString()||object.size()!=(object["ok"].toBool()?(object.contains("pinId")?6:5):7)||(!object["ok"].toBool()&&(!object["code"].isString()||!object["message"].isString()))){fail();return;}
    if(auto text=textCopies.take(object["copyId"].toString())){text(object["ok"].toBool()?Error{}:Error{object["code"].toString().left(64),object["message"].toString().left(256),{}});return;}
    // An answer for a copy that already timed out here is dropped.
    if(!copyPending||object["copyId"].toString()!=copyId)return;
    if(!object["ok"].toBool()){copyFailed(object["code"].toString().left(64),object["message"].toString().left(256));return;}
+   if(pinning){
+    if(QUuid(object["pinId"].toString()).isNull()){fail();return;}
+    copyInfo["pinId"]=object["pinId"];
+   }
    copyPending=false;copyDeadline.stop();copyId.clear();window->showCopied(pinning);
    if(auto reply=std::exchange(copyReply,{})){auto result=copyInfo;result[pinning?"pinned":"copied"]=true;reply(result,{},{});}
    return;

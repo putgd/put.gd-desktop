@@ -49,6 +49,17 @@ private slots:
         pin.keepVisible({outputs.first()});
         QCOMPARE(pin.rect.center(), outputs.first().center());
     }
+    void pinsRequireAStackingBackend() {
+        using namespace putgd;
+        QCOMPARE(pinBackend("cinnamon-core-x11"), PinBackend::X11);
+        QCOMPARE(pinBackend("cinnamon-x11"), PinBackend::X11);
+        QCOMPARE(pinBackend("hyprland-wayland"), PinBackend::LayerShell);
+        QCOMPARE(pinBackend("kde-wayland"), PinBackend::LayerShell);
+        QCOMPARE(pinBackend("budgie-wayland"), PinBackend::LayerShell);
+        QCOMPARE(pinBackend("gnome-wayland"), PinBackend::Gnome);
+        QCOMPARE(pinBackend("cinnamon-wayland"), PinBackend::Unsupported);
+        QCOMPARE(pinBackend("unknown"), PinBackend::Unsupported);
+    }
     void pinOnlyTakesAnOptionalHotkey() {
         auto doc=putgd::SettingsService::defaults();
         auto actions=doc["actions"].toObject();

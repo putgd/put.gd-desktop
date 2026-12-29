@@ -4,7 +4,6 @@
 #include "core/PinGeometry.h"
 #include "putgd/strings/core.h"
 #include <QApplication>
-#include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
@@ -30,6 +29,8 @@ struct Picture {
  QImage image;
  PinGeometry geometry;
  bool layer=false,gnome=false,placing=false,ack=false;
+ bool mapped=false,correcting=false;
+ QJsonObject queuedUpdate;
  std::vector<std::unique_ptr<Surface>> views;
  QByteArray output;
  explicit Picture(QIODevice& device):pipe(device){}
@@ -48,6 +49,7 @@ struct Picture {
  }
  void display(bool applied=false,bool placed=false);
  void report();
+ void apply(const QJsonObject& msg);
  void copy(){send({{"event","copy"}});}
 };
 
@@ -61,12 +63,18 @@ class Surface final:public QWidget {
  bool dragging_=false;
  QPoint grab_;
  Ui::Surface* tools_;
- QToolButton* copy_;
+ QToolButton *close_,*copy_;
  void controls(bool on) {
   if(!on||dragging_){tools_->hide();return;}
-  const int count=qBound(1,area_.width()/32,3);
-  tools_->resize(count*32,32);
-  tools_->move(area_.right()+1-tools_->width(),area_.top());
+  const QRect visible=area_.intersected(rect());
+  if(visible.isEmpty()){tools_->hide();return;}
+  // Keep a drag target beside the buttons even on a small selection.
+  const int edge=qMin(32,qMin(visible.height(),visible.width()/2));
+  if(edge<12){tools_->hide();return;}
+  const int count=edge<32?1:qBound(1,(visible.width()-12)/32,3);
+  close_->setGeometry(0,0,edge,edge);
+  tools_->resize(count*edge,edge);
+  tools_->move(qMax(visible.left(),visible.right()+1-tools_->width()),visible.top());
   tools_->show();
  }
  QPoint desktop(QMouseEvent* e)const{
@@ -89,10 +97,10 @@ public:
    b->setIcon(icon);b->setToolTip(text);b->setAccessibleName(text);b->setGeometry(x,0,32,32);
    return b;
   };
-  auto* close=button(0,Ui::chromeIcon("close"),label::close());
+  close_=button(0,Ui::chromeIcon("close"),label::close());
   copy_=button(32,Ui::icon("copy"),label::copy());
   auto* opacity=button(64,Ui::icon("eye"),label::opacity());
-  connect(close,&QToolButton::clicked,this,[]{QCoreApplication::quit();});
+  connect(close_,&QToolButton::clicked,this,[]{QCoreApplication::quit();});
   connect(copy_,&QToolButton::clicked,this,[this]{pin_.copy();});
   connect(opacity,&QToolButton::clicked,this,[this]{
    g_.opacity=g_.opacity<=25?100:g_.opacity-25;pin_.display();
@@ -109,9 +117,11 @@ public:
   }
 #endif
  }
+ bool mapped()const{return isVisible()&&windowHandle()&&windowHandle()->isExposed();}
  void copied(bool ok){
-  copy_->setIcon(Ui::icon(ok?"check":"warning"));
-  QTimer::singleShot(1400,this,[this]{copy_->setIcon(Ui::icon("copy"));});
+  copy_->setIcon(ok?Ui::icon("check"):Ui::chromeIcon("close"));
+  copy_->setToolTip(ok?label::copy():label::copy_failed());
+  QTimer::singleShot(1400,this,[this]{copy_->setIcon(Ui::icon("copy"));copy_->setToolTip(label::copy());});
  }
  void sync(){
   const auto old=area_;
@@ -164,7 +174,7 @@ protected:
  }
  void wheelEvent(QWheelEvent* e)override{
   const int delta=e->angleDelta().y();
-  if(!delta||pin_.placing)return;
+  if(!delta||pin_.placing||dragging_)return;
   if(e->modifiers().testFlag(Qt::ControlModifier))g_.opacity=qBound(10,g_.opacity+(delta>0?5:-5),100);
   else g_.scale(g_.zoom+(delta>0?10:-10),g_.rect.topLeft()+e->position().toPoint()-area_.topLeft());
   pin_.display();
@@ -179,9 +189,24 @@ protected:
 void Picture::display(bool applied,bool placed){
  QList<QRect> screens;
  for(auto* screen:QGuiApplication::screens())screens.append(screen->geometry());
+ const auto before=geometry.rect;
  geometry.keepVisible(screens);
+ if(gnome&&placed){
+  if(before!=geometry.rect){
+   if(correcting){QCoreApplication::exit(2);return;}
+   correcting=true;placed=false;
+  }else correcting=false;
+ }
  for(auto& view:views)view->sync();
  ack|=applied;
+ if(!mapped){
+  // A role request alone doesn't mean the compositor mapped the surface.
+  for(const auto& view:views)if(view->mapped())mapped=true;
+  if(!mapped){
+   QTimer::singleShot(25,&pipe,[this]{display();});
+   return;
+  }
+ }
  if(gnome&&!placed){
   if(placing)return;
   placing=true;
@@ -189,6 +214,15 @@ void Picture::display(bool applied,bool placed){
   return;
  }
  report();
+}
+
+void Picture::apply(const QJsonObject& msg){
+ if(placing){queuedUpdate=msg;return;}
+ auto& g=geometry;
+ if(msg.contains("zoom"))g.scale(msg["zoom"].toInt(),g.rect.center());
+ if(msg.contains("x"))g.rect.moveTopLeft({msg["x"].toInt(),msg["y"].toInt()});
+ if(msg.contains("opacity"))g.opacity=msg["opacity"].toInt();
+ display(true);
 }
 
 void Picture::report(){
@@ -226,6 +260,7 @@ int runPin(QApplication& app,QIODevice& pipe){
    auto& g=pin.geometry;
    g.rect=QRect(header["x"].toInt(),header["y"].toInt(),header["width"].toInt(),header["height"].toInt());
    auto* primary=app.primaryScreen();
+   if(!primary){app.exit(2);return;}
    if(g.rect.isEmpty()){
     auto size=pin.image.size();const auto available=primary->availableGeometry();
     if(size.width()>available.width()/2||size.height()>available.height()/2)
@@ -234,22 +269,31 @@ int runPin(QApplication& app,QIODevice& pipe){
    }
    g.original=g.rect.size();
    if(pin.layer){
-    for(auto* screen:app.screens())pin.views.push_back(std::make_unique<Surface>(pin,screen));
+    // Layer roles are bound to one output for the life of a surface.
+    // Discard stale masks before they could intercept input on a new layout.
+    const auto layoutChanged=[&app]{app.quit();};
+    QObject::connect(&app,&QGuiApplication::screenAdded,&pipe,layoutChanged);
+    QObject::connect(&app,&QGuiApplication::screenRemoved,&pipe,layoutChanged);
+    for(auto* screen:app.screens()){
+     QObject::connect(screen,&QScreen::geometryChanged,&pipe,layoutChanged);
+     pin.views.push_back(std::make_unique<Surface>(pin,screen));
+    }
    }else pin.views.push_back(std::make_unique<Surface>(pin,primary));
    pin.display();
   }
   while(input.contains('\n')){
    const auto end=input.indexOf('\n');const auto msg=QJsonDocument::fromJson(input.left(end)).object();input.remove(0,end+1);
+   if(msg.contains("appearance")){
+    Theme::setScheme(msg["appearance"]=="light"?Theme::Scheme::Light:Theme::Scheme::Dark);
+    continue;
+   }
    if(msg.contains("copied")){for(auto& view:pin.views)view->copied(msg["copied"].toBool());continue;}
-   auto& g=pin.geometry;
    if(msg["placed"].toBool()){
     pin.placing=false;
-    g.rect.moveTopLeft({msg["x"].toInt(),msg["y"].toInt()});pin.display(false,true);continue;
-   }
-   if(msg.contains("zoom"))g.scale(msg["zoom"].toInt(),g.rect.center());
-   if(msg.contains("x"))g.rect.moveTopLeft({msg["x"].toInt(),msg["y"].toInt()});
-   if(msg.contains("opacity"))g.opacity=msg["opacity"].toInt();
-   pin.display(true);
+    pin.geometry.rect.moveTopLeft({msg["x"].toInt(),msg["y"].toInt()});
+    pin.display(false,true);
+    if(!pin.queuedUpdate.isEmpty())pin.apply(std::exchange(pin.queuedUpdate,{}));
+   }else pin.apply(msg);
   }
  });
  return app.exec();

@@ -43,11 +43,12 @@ public:
  // and calls `done` once (from any thread); the worker relays the outcome.
  using CopyHandler=std::function<void(QByteArray png,std::function<void(Error)> done)>;
  void setCopyHandler(CopyHandler);
- void setPinHandler(CopyHandler);
- CopyHandler pinHandler() const;
+ using PinHandler=std::function<void(QByteArray,std::function<void(Error,QString)>)>;
+ void setPinHandler(PinHandler);
+ PinHandler pinHandler() const;
  CopyHandler copyHandler() const;
- void finishCopy(Error);
- std::optional<Error> takeCopyResult();
+ void finishCopy(Error,const QString& pinId={});
+ std::optional<Error> takeCopyResult(QString& pinId);
  // Copy text (#1428): the editor's recognized text or a code's content, which
  // the resident copies as an explicit copy; `done` once, from any thread.
  using TextCopyHandler=std::function<void(QString text,std::function<void(Error)> done)>;
@@ -85,7 +86,7 @@ private:
  ReportHandler reportHandler_;QList<ReportResult> reportResults_;
  mutable std::mutex mutex_;
  QList<Pending> queue_;
- CopyHandler copyHandler_,pinHandler_;std::optional<Error> copyResult_;
+ CopyHandler copyHandler_;PinHandler pinHandler_;QString newPinId_;std::optional<Error> copyResult_;
  TextCopyHandler textCopyHandler_;QList<std::pair<QString,Error>> textCopyResults_;
  QString phase_="starting",pendingAppearance_;
  std::atomic_bool cancelled_{false};

@@ -528,7 +528,7 @@ QString TrayController::diagnosticsActionText(const QJsonObject& operation) {
  if(uploaded)return putgd::strings::tray::tray_controller::save_diagnostics_upload();
  // #2427: it names what the person did, never "operation" (voice rule 2).
  const auto action=operation["action"].toString();
- if(QStringList{"region","window","desktop","edit","monitor","scroll","scrolledit","regionencrypted","repeat"}.contains(action))return putgd::strings::tray::tray_controller::save_diagnostics_capture();
+ if(QStringList{"region","window","desktop","edit","monitor","scroll","scrolledit","regionencrypted","repeat","pin"}.contains(action))return putgd::strings::tray::tray_controller::save_diagnostics_capture();
  if(action=="record")return putgd::strings::tray::tray_controller::save_diagnostics_recording();
  if(action=="text")return putgd::strings::tray::tray_controller::save_diagnostics_text_recognition();
  if(action=="copyimage")return putgd::strings::tray::tray_controller::save_diagnostics_image_copy();
@@ -1301,7 +1301,7 @@ void TrayController::invokeAction(const QString& action, bool fromShortcut, cons
    if (error.code != "busy_selecting") guard->logError(ErrorLog::kindForAction(action),error,"action.invoke:"+action,action);
    // A second Copy text press while one runs: say so and change nothing else.
    if (error.code == "text_busy") { if (guard->operations_.settingsSnapshot().notifications) guard->notifyMessage("text_busy", putgd::strings::tray::tray_controller::copy_text(), error.message, false); return; }
-   if (error.code == "copy_image_busy") { if (guard->operations_.settingsSnapshot().notifications) guard->notifyMessage("copy_image_busy", putgd::strings::tray::tray_controller::copy_image(), error.message, false); return; }
+   if (error.code == "copy_image_busy") { if (guard->operations_.settingsSnapshot().notifications) guard->notifyMessage("copy_image_busy", action=="pin"?strings::core::pins::action():putgd::strings::tray::tray_controller::copy_image(), error.message, false); return; }
    if (fromShortcut) {
     // Re-entry must not map a view over selection or startup recovery.
     if (error.code == "busy_selecting" || error.code == "initializing") return;
