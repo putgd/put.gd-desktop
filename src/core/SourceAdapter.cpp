@@ -1,8 +1,11 @@
 #include "SourceAdapter.h"
+#include "Settings.h"
 #include "putgd/strings/core.h"
 
 namespace putgd {
 namespace texts=strings::core::source_adapter;
+bool SourceAdapter::regionOnly(const QString& action) { return action=="pin"||action==Settings::textActionName()||action==Settings::imageCopyActionName()||Settings::screenTool(action); }
+bool SourceAdapter::selectsRegion(const QString& action) { return action=="region"||action=="edit"||(regionOnly(action)&&!Settings::screenTool(action)); }
 void SourceAdapter::placePin(const QJsonObject&,std::function<void(Error,QJsonObject)> done) {
  done({"pin_unsupported",strings::core::pins::unsupported(),{}},{});
 }

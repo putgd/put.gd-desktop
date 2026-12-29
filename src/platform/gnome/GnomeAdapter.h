@@ -5,6 +5,7 @@
 #include "platform/gnome/GnomeExtensionSetup.h"
 #include <QDBusConnection>
 #include <QDBusServiceWatcher>
+#include <QHash>
 #include <QJsonArray>
 #include <QPointer>
 #include <QTimer>

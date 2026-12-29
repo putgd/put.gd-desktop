@@ -1,12 +1,14 @@
 #pragma once
 #include "platform/Geometry.h"
-#include "core/Settings.h"
+#include "core/Error.h"
+#include "core/ResourceLimits.h"
 #include <QObject>
 #include <QJsonObject>
 #include <QVariantMap>
 #include <QDBusServiceWatcher>
 #include <QPointer>
 #include <QThread>
+#include <functional>
 #include "putgd/strings/platform.h"
 namespace putgd {
 class KWinCapture final:public QObject {

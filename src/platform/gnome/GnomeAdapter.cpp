@@ -11,6 +11,7 @@
 #include "core/ImageJob.h"
 #include "core/RecordingModel.h"
 #include "core/Log.h"
+#include "core/Settings.h"
 #include <QThread>
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>

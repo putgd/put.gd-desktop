@@ -1,4 +1,5 @@
 #include "LocalArchive.h"
+#include "Settings.h"
 #include "UploadNaming.h"
 #include <QDir>
 #include <QFile>

@@ -1,5 +1,6 @@
 #pragma once
-#include "core/Settings.h"
+#include "core/Error.h"
+#include "core/ResourceLimits.h"
 #include "platform/Geometry.h"
 #include <QHash>
 #include <QObject>
