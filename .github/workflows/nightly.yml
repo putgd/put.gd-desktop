@@ -20,6 +20,27 @@ jobs:
       source_sha: ${{ steps.plan.outputs.source_sha }}
       skip: ${{ steps.plan.outputs.skip }}
     steps:
+      - &quick-fetch
+        name: Limit a checkout's first downloads to 45 seconds
+        # Now and then a connection hangs for minutes while it is set up, and a new one works at once.
+        # So a checkout's downloads get 45 seconds, then a second try with only the step's own limit,
+        # for a day when GitHub is slow. git fetch brings the commits, and git checkout the files where
+        # the fetch left them out; the action never repeats that one. Only the checkout step sets
+        # GIT_HTTP_LOW_SPEED_TIME; every other git command passes through unchanged.
+        run: |
+          dir="$RUNNER_TEMP/quick-fetch" git=$(command -v git)
+          mkdir "$dir"
+          cat > "$dir/git" <<EOF
+          #!/bin/sh
+          case "\$GIT_HTTP_LOW_SPEED_TIME: \$* " in
+            30:*' fetch '*|30:*' checkout '*)
+              timeout 45 $git "\$@" && exit
+              echo "Trying again, without the 45 second limit" >&2 ;;
+          esac
+          exec $git "\$@"
+          EOF
+          chmod +x "$dir/git"
+          echo "$dir" >> "$GITHUB_PATH"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
@@ -220,6 +241,7 @@ jobs:
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
     steps:
+      - *quick-fetch
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
