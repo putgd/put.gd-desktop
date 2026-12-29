@@ -31,7 +31,7 @@ class Workflows(unittest.TestCase):
     def test_known_workflows_and_no_tag_or_cross_workflow_triggers(self):
         self.assertEqual(sorted(path.name for path in WORKFLOWS.glob('*.yml')),
                          ['ci-images.yml', 'ci.yml', 'map-redraw.yml', 'nightly-publish.yml', 'nightly.yml', 'nix.yml', 'package.yml',
-                          'release.yml', 'renovate.yml', 'ui-catalog.yml'])
+                          'release.yml', 'renovate.yml', 'sanitizer-build.yml', 'ui-catalog.yml'])
         for path in WORKFLOWS.glob('*.yml'):
             text = path.read_text()
             with self.subTest(workflow=path.name):
@@ -270,7 +270,8 @@ exit "$STATUS"
         # minutes ended the step just before that, so the second try never came.
         limits = ('\n        timeout-minutes: 12\n'
                   '        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}\n')
-        for name in ('ci.yml', 'package.yml', 'ci-images.yml', 'ui-catalog.yml', 'nightly.yml', 'nightly-publish.yml', 'nix.yml'):
+        for name in ('ci.yml', 'package.yml', 'ci-images.yml', 'ui-catalog.yml', 'nightly.yml', 'nightly-publish.yml',
+                     'nix.yml', 'sanitizer-build.yml'):
             text = workflow(name)
             with self.subTest(workflow=name):
                 checkouts = re.findall(r'\n      - uses: actions/checkout@[^\n]*' + re.escape(limits), text)
@@ -444,13 +445,14 @@ exit "$STATUS"
         ci = job(workflow('ci.yml'), 'sanitizers')
         self.assertIn('fail-fast: false', ci)
         self.assertIn('part: ${{ matrix.part }}', ci)
-        full, pull_request, regular = re.search(
+        full, split, regular = re.search(
             r"fromJSON\(inputs.full_sanitizers && '([^']+)' \|\|\s+"
-            r"github.event_name == 'pull_request' && '([^']+)' \|\|\s+'([^']+)'\)", ci).groups()
+            r"\(github.event_name == 'pull_request' \|\| \(github.event_name == 'push' && github.ref == 'refs/heads/nightly'\)\)"
+            r" &&\s+'([^']+)' \|\|\s+'([^']+)'\)", ci).groups()
         self.assertEqual(json.loads(full), ['all-build', *(f'all-{i}' for i in range(1, 6))])
         parts = json.loads(regular)
         self.assertCountEqual(parts, ['core', *(f'scroll-{i}' for i in range(1, 6))])
-        self.assertCountEqual(json.loads(pull_request), [*parts, 'resident'])
+        self.assertCountEqual(json.loads(split), [*parts, 'resident'])
         cmake = (ROOT / 'cmake/TestsScroll.cmake').read_text()
         self.assertIn('LABELS "asan-scroll-${scroll_shard}"', cmake)
         self.assertIn('math(EXPR scroll_shard "${scroll_shard} % 5 + 1")', cmake)
@@ -469,13 +471,53 @@ exit "$STATUS"
         contracts = (ROOT / 'cmake/TestsContracts.cmake').read_text()
         self.assertIn('TEST storage_locations_integration APPEND PROPERTY LABELS asan-resident', contracts)
         self.assertIn('--preset "$PUTGD_SANITIZER_PRESET" --parallel 4 --no-tests=error "${selection[@]}"', action)
-        self.assertIn("if: inputs.part == 'core' && github.event_name == 'push'", action)
         self.assertEqual(action.count("(inputs.part == 'core' || inputs.part == 'all-build')"), 2)
         self.assertIn('targets=(--target test_scroll_tracker)', action)
-        self.assertIn('if [[ "$GITHUB_EVENT_NAME" == pull_request && ( "$PART" == core || "$PART" == resident ) ]]; then', action)
+        self.assertIn('if [[ "${PUTGD_SPLIT_CONTRACTS:-false}" == true ]]; then', action)
+        self.assertIn('if [[ "$PUTGD_SPLIT_CONTRACTS" == true ]]; then', action)
         self.assertIn('--shard 1/1 --only-test-programs', action)
         self.assertIn('--preset "$PUTGD_SANITIZER_PRESET" "${filter[@]}"', action)
         self.assertIn('tests=(--tests build/clang-asan/shard/tests.txt)', action)
+
+    def test_push_and_pr_select_both_halves_of_the_same_contract_list(self):
+        action = (ROOT / '.github/actions/sanitizers/action.yml').read_text()
+        select = textwrap.dedent(action.split('      run: |\n', 1)[1].split('\n    - name:', 1)[0])
+        for event, ref, split in (('push', 'nightly', True), ('pull_request', 'topic', True),
+                                  ('push', 'main', False), ('workflow_dispatch', 'nightly', False)):
+            for part in ('core', 'resident'):
+                with self.subTest(event=event, ref=ref, part=part), tempfile.TemporaryDirectory() as tmp:
+                    output = Path(tmp) / 'env'
+                    result = subprocess.run(['bash', '-ec', select], env=dict(os.environ, SCOPE='contracts', PART=part,
+                        GITHUB_ENV=str(output), GITHUB_EVENT_NAME=event, GITHUB_REF='refs/heads/' + ref))
+                    if not split and part == 'resident':
+                        self.assertNotEqual(result.returncode, 0)
+                    else:
+                        self.assertEqual(result.returncode, 0)
+                        self.assertIn('PUTGD_SPLIT_CONTRACTS=' + str(split).lower(), output.read_text().splitlines())
+
+    def test_only_the_independent_full_push_build_saves_the_sanitizer_cache(self):
+        push = workflow('sanitizer-build.yml')
+        self.assertIn('push:\n    branches: [nightly]', push)
+        self.assertIn('group: sanitizer-build-nightly\n  cancel-in-progress: false', push)
+        self.assertIn('uses: ./.github/workflows/ci-images.yml', job(push, 'images'))
+        build = job(push, 'build')
+        self.assertIn('uses: ./.github/actions/sanitizers', build)
+        self.assertIn('scope: all\n          part: all-build', build)
+        self.assertNotIn('continue-on-error', build)
+        report = job(push, 'report')
+        self.assertIn('needs: [images, build]', report)
+        self.assertIn("needs.images.result != 'success' || needs.build.result != 'success'", report)
+        self.assertIn('issues: write', report)
+        self.assertIn('gh issue create', report)
+        self.assertIn('gh issue comment', report)
+        self.assertIn('tools/ci/cache_report.py --repo', report)
+        for name in ('ci.yml', 'nightly.yml', 'nightly-publish.yml'):
+            self.assertNotIn('uses: ./.github/workflows/sanitizer-build.yml', workflow(name))
+        action = (ROOT / '.github/actions/sanitizers/action.yml').read_text()
+        save = action.split('- name: Save compiler cache', 1)[1].split('- name:', 1)[0]
+        self.assertIn("if: inputs.part == 'all-build' && github.event_name == 'push' && github.ref == 'refs/heads/nightly'", save)
+        self.assertIn('restore-keys: ccache-clang-asan-26.04-', action)
+        self.assertIn('key: ccache-clang-asan-26.04-${{ github.run_id }}-${{ github.run_attempt }}', save)
 
     def test_nightly_runs_every_test_under_the_sanitizers_without_gating_publication(self):
         # #2065: once a day, the whole set under ASan/UBSan; the pull-request job keeps the core contracts.

@@ -8,7 +8,7 @@ inputs:
     description: "`contracts`: the clang-asan test preset's core contracts. `all`: every test (clang-asan-all)."
     required: true
   part:
-    description: "core, resident on PRs and scroll-N split the contracts. all-build checks every build target and all-N runs a shard of the full preset."
+    description: "core, resident on PRs and nightly pushes, and scroll-N split the contracts. all-build checks every build target and all-N runs a shard of the full preset."
     required: true
   job:
     description: The job name the flake ledger and the tracker comments show
@@ -38,8 +38,15 @@ runs:
           *) echo "::error::Unknown sanitizer scope '$SCOPE'"; exit 1 ;;
         esac
         case "$SCOPE/$PART" in
-          contracts/resident) [[ "$GITHUB_EVENT_NAME" == pull_request ]] ;;
-          contracts/core|contracts/scroll-[1-5]|all/all-build|all/all-[1-5]) ;;
+          contracts/core|contracts/resident)
+            if [[ "$GITHUB_EVENT_NAME" == pull_request || ( "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/nightly ) ]]; then
+              echo "PUTGD_SPLIT_CONTRACTS=true" >> "$GITHUB_ENV"
+            else
+              [[ "$PART" == core ]]
+              echo "PUTGD_SPLIT_CONTRACTS=false" >> "$GITHUB_ENV"
+            fi
+            ;;
+          contracts/scroll-[1-5]|all/all-build|all/all-[1-5]) ;;
           *) echo "::error::Unknown sanitizer selection '$SCOPE/$PART'"; exit 1 ;;
         esac
     - name: Trust container checkout for build identity
@@ -124,9 +131,9 @@ runs:
           -DPUTGD_AWS_SOURCE_DIR="$PWD/build/sdk/share/putgd-ci/aws-sdk-source-licenses" \
           -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
         targets=()
-        # Pushes still build every target. On a PR let Ninja follow the selected
+        # On PRs and nightly pushes let Ninja follow the selected
         # tests' dependencies, including putgd, putgd-cli and putgd-ui.
-        if [[ "$GITHUB_EVENT_NAME" == pull_request && ( "$PART" == core || "$PART" == resident ) ]]; then
+        if [[ "${PUTGD_SPLIT_CONTRACTS:-false}" == true ]]; then
           case "$PART" in
             core) filter=(-LE '^asan-(resident|scroll-[1-5])$') ;;
             resident) filter=(-L '^asan-resident$') ;;
@@ -154,16 +161,15 @@ runs:
         fi
     - name: Keep only this build's compiler cache entries
       # Entries this build neither hit nor stored would only grow the saved cache.
-      if: inputs.part == 'core'
+      if: inputs.part == 'all-build' && github.event_name == 'push' && github.ref == 'refs/heads/nightly'
       shell: bash
       run: |
         ccache --evict-older-than "$(( $(date +%s) - CCACHE_BUILD_START + 60 ))s"
         ccache --show-stats
     - name: Save compiler cache
-      # Only nightly pushes save; pull requests and other runs, the daily run of
-      # every test included, restore the newest nightly cache. The prune-caches
-      # job deletes the entry this one supersedes.
-      if: inputs.part == 'core' && github.event_name == 'push' && github.ref == 'refs/heads/nightly'
+      # Only the independent full build saves. A test job can never replace
+      # that cache with just its subset of objects.
+      if: inputs.part == 'all-build' && github.event_name == 'push' && github.ref == 'refs/heads/nightly'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: build/ccache
@@ -187,7 +193,7 @@ runs:
         case "$PART" in
           core|resident)
             selection=(-LE '^asan-scroll-[1-5]$')
-            if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            if [[ "$PUTGD_SPLIT_CONTRACTS" == true ]]; then
               tests=(--tests build/clang-asan/shard/tests.txt)
             fi
             ;;
