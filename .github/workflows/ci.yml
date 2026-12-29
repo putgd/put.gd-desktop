@@ -510,8 +510,8 @@ jobs:
   pipewire:
     # Package runs test their own image immediately after assembly. Only
     # recorder/check-only PRs need the last published image here.
-    needs: [changes, images, packages]
-    if: ${{ always() && needs.changes.outputs.pipewire == 'true' && needs.changes.outputs.packages != 'true' && needs.images.result == 'success' }}
+    needs: [changes, images]
+    if: needs.changes.outputs.pipewire == 'true' && needs.changes.outputs.packages != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

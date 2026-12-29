@@ -204,6 +204,18 @@ exit "$STATUS"
         self.assertIn('planned_nightly: true', beside)
         self.assertNotIn('defer_sources', beside)
         self.assertNotIn('nightly-packages', job(ci, 'ci').split('steps:', 1)[0].split('needs:', 1)[1])
+        self.assertIn('PACKAGES_BESIDE: ${{ %s }}\n' % push, job(ci, 'ci'))
+        self.assertIn("if: needs.changes.outputs.pipewire == 'true' && needs.changes.outputs.packages != 'true'\n",
+                      job(ci, 'pipewire'))
+        # The push prunes old caches before its jobs save new ones, and again after its packages.
+        first, last = job(ci, 'stale-caches'), job(ci, 'caches')
+        self.assertIn(f'    if: {push}\n', first)
+        self.assertNotIn('needs:', first)
+        self.assertIn('needs: [linux, sanitizers, nightly-packages]', last)
+        for block in (first, last):
+            self.assertIn('python3 tools/ci/cache_prune.py', block)
+        self.assertIn('checks: read', last)
+        self.assertIn('python3 tools/ci/cache_report.py', last)
         packages = workflow('package.yml')
         for name in ('native', 'appimage', 'sbom'):
             self.assertIn('if: inputs.planned_nightly\n        run: python3 tools/releases/nightly.py stamp\n',
@@ -405,7 +417,7 @@ exit "$STATUS"
             with self.subTest(caller=caller):
                 for name in secret_names:
                     self.assertIn(f'{name}: ${{{{ secrets.{name} }}}}', block)
-        for non_package_job in ('changes', 'images', 'contracts', 'linux', 'sanitizers', 'caches', 'pipewire', 'ci'):
+        for non_package_job in ('changes', 'images', 'contracts', 'linux', 'sanitizers', 'stale-caches', 'caches', 'pipewire', 'ci'):
             block = job(ci, non_package_job)
             for name in secret_names:
                 self.assertNotIn(name, block)
