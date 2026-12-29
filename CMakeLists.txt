@@ -59,6 +59,8 @@ include(cmake/Platform.cmake)
 include(cmake/Ui.cmake)
 # The product executables and their install rules, apart from the helpers with their own file.
 include(cmake/Executables.cmake)
+# putgd_add_test_parts, which runs one long test program as several tests.
+include(cmake/TestParts.cmake)
 # The putgd-record helper and the tests built from its sources.
 include(cmake/Recording.cmake)
 # The putgd-ocr text recognition helper.
