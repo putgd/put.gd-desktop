@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -77,7 +78,9 @@ def suite_command(suite, root=ROOT, report=None):
     pytest and writes its JUnit report into that folder."""
     if report is None and is_script(suite, root):
         return [sys.executable, suite]
-    junit = [f'--junitxml={report / Path(suite).stem}.xml'] if report else []
+    path, _, node = suite.partition('::')
+    name = Path(path).stem + (re.sub(r'\W+', '-', '-' + node) if node else '')
+    junit = [f'--junitxml={report / name}.xml'] if report else []
     return [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', *junit, suite]
 
 
@@ -122,10 +125,11 @@ def run_tests(name, wanted, output, root):
     """Run the wanted test files, node ids or patterns, each in its own pytest process."""
     found = []
     for test in wanted:
-        matches = sorted(path.relative_to(root).as_posix() for path in root.glob(test)) if '*' in test else [test]
-        if not matches:
-            raise ValueError('No test file matches ' + test)
-        found += matches
+        path, node, _ = test.partition('::')
+        matches = [root / path] if node else sorted(root.glob(path)) if path else []
+        if not matches or not all(match.is_file() for match in matches):
+            raise ValueError(f'No test file matches {test!r}')
+        found += [test] if node else [match.relative_to(root).as_posix() for match in matches]
     report = output.resolve() / (name + '-tests')
     report.mkdir(parents=True, exist_ok=True)
     return run_suites(name, found, 'The named tests, each file in its own process', output, root, report)
@@ -178,7 +182,7 @@ def main():
     parser.add_argument('group', choices=(*GROUPS, 'evidence', 'tests'))
     parser.add_argument('tests', nargs='*', metavar='TEST')
     parser.add_argument('--name')
-    parser.add_argument('--root', type=Path, default=ROOT)
+    parser.add_argument('--root', type=Path)
     parser.add_argument('--harness', type=Path)
     parser.add_argument('--output', type=Path, default=ROOT / 'build/contracts')
     args = parser.parse_args()
@@ -186,11 +190,13 @@ def main():
         parser.error('--harness only applies to lab and surface')
     if args.group == 'surface' and args.harness is None:
         parser.error('surface requires --harness')
-    if (args.group == 'tests') != bool(args.name and args.tests):
-        parser.error('tests requires --name and at least one TEST; no other group takes them')
+    if args.group == 'tests' and not (args.name and args.tests):
+        parser.error('tests requires --name and at least one TEST')
+    if args.group != 'tests' and (args.name or args.tests or args.root):
+        parser.error('only tests takes TEST, --name and --root')
     args.output.mkdir(parents=True, exist_ok=True)
     if args.group == 'tests':
-        raise SystemExit(run_tests(args.name, args.tests, args.output, args.root.resolve()))
+        raise SystemExit(run_tests(args.name, args.tests, args.output, (args.root or ROOT).resolve()))
     if args.group in ('lab', 'surface'):
         raise SystemExit(run_pinned(args.group, args.output, args.harness.absolute() if args.harness else None))
     if args.group == 'evidence':

@@ -103,16 +103,26 @@ class RunGroup(unittest.TestCase):
             return {'command': command[1:], 'exitCode': 0, 'seconds': 1}, ''
         with patch.object(contracts, 'run_suite', side_effect=run_suite):
             self.assertEqual(contracts.run_tests(
-                'some', ['tests/desktop/test_surface_a.py::Case', 'tests/desktop/test_surface_[bc]*.py'],
-                self.root, self.root), 0)
+                'some', ['tests/desktop/test_surface_a.py::One', 'tests/desktop/test_surface_a.py::Two::test_x[1.5]',
+                         'tests/desktop/test_surface_[bc].py'], self.root, self.root), 0)
         self.assertCountEqual([command[-1] for command in commands], [
-            'tests/desktop/test_surface_a.py::Case', 'tests/desktop/test_surface_b.py', 'tests/desktop/test_surface_c.py'])
-        self.assertEqual(len({command[-2] for command in commands}), 3, 'two processes write the same report')
+            'tests/desktop/test_surface_a.py::One', 'tests/desktop/test_surface_a.py::Two::test_x[1.5]',
+            'tests/desktop/test_surface_b.py', 'tests/desktop/test_surface_c.py'])
+        self.assertEqual(len({command[-2] for command in commands}), 4, 'two processes write the same report')
         for command in commands:
             self.assertIn('pytest', command)
             self.assertNotIn('-n', command)
-        with self.assertRaisesRegex(ValueError, 'No test file matches'):
-            contracts.run_tests('some', ['tests/desktop/test_gone_*.py'], self.root, self.root)
+        for wrong in ('tests/desktop/test_gone_*.py', 'tests/desktop/test_gone.py::Case', 'tests/desktop', '', '::Case'):
+            with self.subTest(wrong), self.assertRaisesRegex(ValueError, 'No test file matches'):
+                contracts.run_tests('some', [wrong], self.root, self.root)
+
+    def test_only_named_tests_take_names_and_a_root(self):
+        for wrong in (['release', 'extra'], ['release', '--name', 'some'], ['release', '--root', '/'],
+                      ['tests', '--name', 'some'], ['tests', 'tests/ci/test_lab_pin.py']):
+            with self.subTest(wrong), patch.object(sys, 'argv', ['contracts.py', *wrong]), \
+                    patch.object(sys, 'stderr'), self.assertRaises(SystemExit) as stop:
+                contracts.main()
+            self.assertEqual(stop.exception.code, 2)
 
     def test_no_job_shares_a_suite_between_pytest_workers(self):
         # pytest-xdist runs some tests outside the main thread, where they can't set a signal (#4156).
