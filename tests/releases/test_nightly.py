@@ -127,6 +127,22 @@ class NightlyPlan(Fixture):
                 self.assertTrue(result['skip'])
             self.assertEqual(verify.call_count, 2)
 
+    def test_preview_rechecks_a_tag_reserved_between_reads(self):
+        read = self.api.json
+        def reserve_after_lookup(path, **kwargs):
+            response = read(path, **kwargs)
+            if path == 'git/matching-refs/tags/' + self.tag():
+                self.api.tags[self.tag()] = owner
+            return response
+        self.api.json = reserve_after_lookup
+        owner = self.sha
+        self.assertFalse(nightly.plan(self.api, self.root, nightly.NIGHTLY_REF, preview=True)['skip'])
+        del self.api.tags[self.tag()]
+        owner = 'b' * 40
+        with self.assertRaisesRegex(ValueError, 'another source'):
+            nightly.plan(self.api, self.root, nightly.NIGHTLY_REF, preview=True)
+        self.assertEqual(self.api.created, [])
+
     def test_failed_cut_can_resume_and_does_not_block_the_next_commit(self):
         self.local_origin()
         for count in (1, 2):

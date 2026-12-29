@@ -182,16 +182,19 @@ def plan(api, root, ref, *, preview=False):
     tag = prepared['tag']
     sha = prepared['sourceSha']
     existing = tag_exists(api, tag)
+    if not existing:
+        newest = newest_nightly(api)
+        # Another cut can reserve our name between the two reads in preview.
+        # Verify it like any existing tag, including its exact source commit.
+        if newest == tag:
+            existing = True
+        elif newest and parse_tag(newest).key >= parse_tag(tag).key:
+            raise ValueError(f'{tag} would not sort after the existing nightly {newest}; '
+                             'check the committer date of nightly HEAD')
     if existing:
         public = published_nightly(api, tag, ensure_tag(api, root, tag, sha, create=False))
         if public:
             return {**prepared, 'skip': True, 'publishedNightly': public}
-    else:
-        # A rewritten committer date could name a version older than a published nightly.
-        newest = newest_nightly(api)
-        if newest and parse_tag(newest).key >= parse_tag(tag).key:
-            raise ValueError(f'{tag} would not sort after the existing nightly {newest}; '
-                             'check the committer date of nightly HEAD')
     # GitHub can refuse to tag this commit after a workflow change lands on
     # nightly. Reserve both names in one push, before waiting for the build.
     # An older failed cut may already have just the installer tag.
