@@ -65,9 +65,10 @@ jobs:
         name: ${{ fromJSON(inputs.package_target != '' && inputs.package_target != 'all' && format('["{0}"]', inputs.package_target) || '["ubuntu24.04","ubuntu26.04","debian13","fedora44","fedora45"]') }}
     steps:
       # git waits forever on a silent connection. Give up after 30 seconds, and the action tries again.
+      # A connection that never completes takes git five minutes to give up, so 12 leaves time for two more tries.
       # Only here: other git downloads in this file may have no second try.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 5
+        timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: ${{ inputs.package_target == '' }}
@@ -268,7 +269,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 5
+        timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: ${{ inputs.package_target == '' }}
@@ -357,7 +358,7 @@ jobs:
     steps:
       - run: pacman -Syu --noconfirm --needed git ca-certificates python
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 5
+        timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -384,7 +385,7 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 5
+        timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: ${{ inputs.package_target == '' }}
@@ -506,7 +507,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 5
+        timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           ref: ${{ inputs.release_tag || github.sha }}
@@ -575,7 +576,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 5
+        timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           ref: ${{ inputs.release_tag || github.sha }}
@@ -608,7 +609,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 5
+        timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: ${{ inputs.package_target == '' }}
@@ -680,7 +681,7 @@ jobs:
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 5
+        timeout-minutes: 12
         env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
         with:
           persist-credentials: ${{ inputs.package_target == '' }}

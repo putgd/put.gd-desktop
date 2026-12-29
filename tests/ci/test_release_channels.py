@@ -261,7 +261,9 @@ exit "$STATUS"
     def test_a_stalled_checkout_gives_up_and_tries_again(self):
         # One checkout hung for 50 minutes and held its whole run. Only actions/checkout tries again,
         # so no other git command may get these limits.
-        limits = ('\n        timeout-minutes: 5\n'
+        # git gives up on a connection that never completes after five minutes. A limit of five
+        # minutes ended the step just before that, so the second try never came.
+        limits = ('\n        timeout-minutes: 12\n'
                   '        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}\n')
         for name in ('ci.yml', 'package.yml', 'ci-images.yml', 'ui-catalog.yml', 'nightly.yml', 'nix.yml'):
             text = workflow(name)
