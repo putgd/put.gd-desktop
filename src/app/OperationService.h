@@ -79,7 +79,7 @@ public:
  void setRecordingBackend(std::unique_ptr<RecordingBackend> backend) {recording_->setBackend(std::move(backend));}
  // The interface's resolved scheme ("dark" or "light"), passed to each editor
  // helper so Edit image matches the other windows (#198's rule for putgd-record).
- void setEditorAppearance(const QString& scheme) {editorAppearance_=scheme=="light"?QStringLiteral("light"):QStringLiteral("dark");if(editor_)editor_->setAppearance(editorAppearance_);}
+ void setEditorAppearance(const QString& scheme) {editorAppearance_=scheme=="light"?QStringLiteral("light"):QStringLiteral("dark");if(editor_)editor_->setAppearance(editorAppearance_);updatePinAppearance();}
  ScrollCaptureService& scroll() {return *scroll_;}
  void scrollCommand(const QString& command,const QJsonObject& params,JsonReply reply) {if(command=="prepare"){emit explicitRequest();if(!scroll_->active())scrollSensitiveMode_=QStringLiteral("report");}scroll_->command(command,params,std::move(reply));}
  void setScrollBackend(std::unique_ptr<ScrollBackend> backend) {scroll_->setBackend(std::move(backend));}
@@ -111,6 +111,8 @@ public:
  // Answers {operationId, state: "accepted"}; operation.inspect and operation.cancel
  // follow it from memory (the last 32 are kept, nothing on disk).
  void copyRegionImage(const QJsonObject& options,JsonReply,const QString& action=Settings::imageCopyActionName());
+ void pinCommand(const QString& command,const QJsonObject& params,JsonReply);
+ void closePins();
  // The live or terminal record of a Copy image operation; false when the ID is not one.
  bool inspectImageCopy(const QString& id,QJsonObject& record) const;
  // The internal action of a diagnostics package upload (#123), outside the
@@ -367,6 +369,7 @@ public:
  void retry(const QString& id,JsonReply,bool sharingOnly=false);
  void retryLocalSave(const QString& id,JsonReply);
  void copyResult(const QString& id,JsonReply);
+ void pinHistoryImage(const QString& id,JsonReply);
  void copyHistoryImage(const QString& id,JsonReply);
  void copyHistoryUrl(const QString& url,JsonReply,quint64 ticket=0);
  // History's QR code image (#1428): an explicit copy of a PNG the caller made,
@@ -711,6 +714,13 @@ private:
  struct ImageCopy {Operation op;std::shared_ptr<std::atomic_bool> cancel;bool delivered=false,nativeCopy=false;};
  std::optional<ImageCopy> imageCopy_;QHash<QString,QJsonObject> imageCopyRecords_;QStringList imageCopyOrder_;
  Error imageCopySourceError(const QString& action) const;
+ struct Pin;
+ QHash<QString,std::shared_ptr<Pin>> screenPins_;
+ void showPin(QByteArray png,QRect rect,JsonReply);
+ void closePin(const QString& id);
+ void setPinHandler(const std::shared_ptr<EditorSession>&);
+ void readPin(const QString& id);
+ void updatePinAppearance();
  Error desktopLoginRefusal() const;
  void copySelection(const QString& id,CopyPayload copy,const QJsonObject& facts);
  void imageCopyAcquired(const QString& id,PayloadResult result);

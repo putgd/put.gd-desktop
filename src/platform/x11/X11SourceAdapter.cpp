@@ -54,7 +54,7 @@ QJsonObject X11SourceAdapter::capabilities()const {
  const auto captureStatus=QJsonObject{{"available",capture_.available()},{"mode","visible-pixels"},{"consent","none"}};
  const auto clipboardStatus=QJsonObject{{"available",clipboard_.available()},{"types",QJsonArray{"files","image","text"}},{"import","asynchronous-x11-selection"},{"result","qt-ownership"}};
  auto repeat=captureStatus;repeat["remembered"]=lastRegion_.has_value();
- return {{"adapter","cinnamon-x11"},{"capture",QJsonObject{{"region",captureStatus},{"text",captureStatus},{"copyimage",captureStatus},{"pickcolor",captureStatus},{"ruler",captureStatus},{"window",captureStatus},{"desktop",captureStatus},{"monitor",captureStatus},{"repeat",repeat}}},{"delay",QJsonObject{{"available",capture_.available()},{"seconds",QJsonArray{3,5,10}},{"indicator","window"}}},{"clipboard",clipboardStatus},{"shortcuts",QJsonObject{{"holder","x11"},{"available",shortcuts_.available()},{"bindings",shortcuts_.status()},{"keyPaths",shortcuts_.keyPaths()}}}};
+ return {{"adapter","cinnamon-x11"},{"capture",QJsonObject{{"region",captureStatus},{"text",captureStatus},{"copyimage",captureStatus},{"pickcolor",captureStatus},{"ruler",captureStatus},{"pin",captureStatus},{"window",captureStatus},{"desktop",captureStatus},{"monitor",captureStatus},{"repeat",repeat}}},{"delay",QJsonObject{{"available",capture_.available()},{"seconds",QJsonArray{3,5,10}},{"indicator","window"}}},{"clipboard",clipboardStatus},{"shortcuts",QJsonObject{{"holder","x11"},{"available",shortcuts_.available()},{"bindings",shortcuts_.status()},{"keyPaths",shortcuts_.keyPaths()}}}};
 }
 SourceAdapter::PreparedAcquisition X11SourceAdapter::prepareAcquisition(const QString& requested) {
  const bool text=SourceAdapter::regionOnly(requested);const QString action=text?QStringLiteral("region"):requested;
@@ -232,6 +232,7 @@ void X11SourceAdapter::acquireSelectedRegionFrozen(const X11Target& target,const
  const auto error=selectionError(target,selection.rectangle,limits);if(error){cb({{},error});return;}
  // Repeat last region (#1363) remembers a region that was captured, here in memory only.
  cb=[this,target,rectangle=selection.rectangle,cb=std::move(cb)](PayloadResult result)mutable{
+  result.payload.selection=rectangle;
   if(!result.error&&target.rememberRegion){auto layout=target.layout;for(auto& frame:layout)frame.pixels={};lastRegion_=RegionMemory{rectangle,std::move(layout)};}
   cb(std::move(result));
  };
