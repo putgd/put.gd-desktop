@@ -49,7 +49,7 @@ concurrency:
   # that one finishes and saves its caches, and only the newest push waits. A manual run never takes
   # the waiting push's place.
   group: ${{ inputs.package_only && inputs.package_only != 'off' && format('ci-packages-{0}', github.run_id) || format('ci-{0}-{1}', github.event_name, inputs.release_tag || github.event.pull_request.number || github.ref) }}
-  cancel-in-progress: ${{ !inputs.release_tag && github.ref != 'refs/heads/nightly' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/nightly' && !inputs.release_tag }}
 jobs:
   changes:
     if: ${{ !inputs.package_only || inputs.package_only == 'off' }}
