@@ -265,6 +265,14 @@ exit "$STATUS"
                 for step in steps:
                     self.assertIn('timeout-minutes: 5\n', step)
 
+    def test_a_push_to_nightly_never_cancels_the_one_before_it(self):
+        # Seven merges in a row cancelled each other's runs, so none saved a compiler cache.
+        ci = workflow('ci.yml').split('\njobs:\n', 1)[0]
+        self.assertIn("\n  cancel-in-progress: ${{ !inputs.release_tag && github.ref != 'refs/heads/nightly' }}\n", ci)
+        self.assertIn("format('ci-{0}-{1}', github.event_name, "
+                      "inputs.release_tag || github.event.pull_request.number || github.ref) }}\n", ci)
+        self.assertIn('\n  group: nix-nightly\n  cancel-in-progress: false\n', workflow('nix.yml'))
+
     def test_a_cancelled_run_stops_at_once(self):
         # GitHub waits five minutes for a step that runs after a cancellation, and so does the next push.
         contracts = job(workflow('ci.yml'), 'contracts')
