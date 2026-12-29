@@ -14,6 +14,8 @@
 #include <QJsonDocument>
 #include <QScopeGuard>
 #include <QSemaphore>
+#include <optional>
+#include "fixtures/FileSizeLimit.h"
 #include "fixtures/Waits.h"
 using namespace putgd;using namespace putgd::test;
 
@@ -669,6 +671,24 @@ private slots:
  // Sol R1 S2/S3: cancelling an in-progress saveCopy through recording.review cancelExport
  // is allowed while exporting and returns the recording cleanly to review without a failure
  // or retry banner.
+ // Save a copy over an existing file, when the new one can't be written whole: the old file stays as it was.
+ void failedCopyKeepsTheFileItWouldReplace(){
+  Harness h(true);PUTGD_TRY_VERIFY(h.operations->ready());const auto id=reviewing(h);QVERIFY(!id.isEmpty());
+  const auto folder=h.dir.filePath("clips"),target=folder+"/holiday.mp4";QVERIFY(QDir().mkpath(folder));
+  const QByteArray old="the clip that was here before";{QFile f(target);QVERIFY(f.open(QIODevice::WriteOnly));QCOMPARE(f.write(old),old.size());}
+  // Files stop growing at half the clip's size, as they do on a full disk.
+  h.backend->exportBytes=QByteArray(4<<20,'r');std::optional<FileSizeLimit> full;h.backend->onExported=[&]{full.emplace(2<<20);};
+  QVERIFY(!h.rec("saveCopy",{{"id",id},{"path",target},{"overwrite",true}}).error);PUTGD_TRY_COMPARE(h.state(id),QString("reviewing"));
+  QVERIFY(full&&full->set);full.reset();
+  QCOMPARE(h.rec("inspect",{{"id",id}}).result["lastExport"].toObject()["status"].toString(),QString("failed"));
+  {QFile f(target);QVERIFY(f.open(QIODevice::ReadOnly));QCOMPARE(f.readAll(),old);}
+  QCOMPARE(QDir(folder).entryList(QDir::Files|QDir::Hidden),QStringList{"holiday.mp4"});
+  // With room again the same request replaces it.
+  h.backend->onExported={};
+  QVERIFY(!h.rec("saveCopy",{{"id",id},{"path",target},{"overwrite",true}}).error);PUTGD_TRY_COMPARE(h.state(id),QString("reviewing"));
+  {QFile f(target);QVERIFY(f.open(QIODevice::ReadOnly));QVERIFY(f.readAll()==h.backend->exportBytes);}
+  QCOMPARE(QDir(folder).entryList(QDir::Files|QDir::Hidden),QStringList{"holiday.mp4"});
+ }
  // #3749: Clear history never deletes files on disk or breaks access to an active
  // recording in review (including after failed saveCopy/export) or a recording/screenshot
  // whose local save failed with its only copy still in artifacts/<opId>/.
