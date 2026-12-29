@@ -61,12 +61,18 @@ private slots:
         QCOMPARE(pinBackend("unknown"), PinBackend::Unsupported);
     }
     void pinOnlyTakesAnOptionalHotkey() {
-        auto doc=putgd::SettingsService::defaults();
-        auto actions=doc["actions"].toObject();
-        actions.remove("pin");doc["actions"]=actions;
-        const auto normalized=putgd::Settings::normalized(doc);
+        auto doc = putgd::SettingsService::defaults();
+        auto actions = doc["actions"].toObject();
+        actions.remove("pin");
+        doc["actions"] = actions;
+        const auto normalized = putgd::Settings::normalized(doc);
         QCOMPARE(normalized["actions"].toObject()["pin"].toObject(), (QJsonObject{{"shortcut", QString{}}}));
-        actions["pin"]=actions["region"];doc["actions"]=actions;
+        actions["pin"] = QJsonObject{{"shortcut", "Ctrl+Shift+8"}};
+        doc["actions"] = actions;
+        QVERIFY(!putgd::Settings::validate(doc));
+        actions["pin"] = actions.value("region");
+        doc["actions"] = actions;
+        QVERIFY(actions.value("pin").toObject().contains("destination"));
         QCOMPARE(putgd::Settings::validate(doc).details["path"].toString(), QStringLiteral("/actions/pin"));
     }
     void shortenerCannotReceiveAccessLinksOrReuseAKeyOnAnotherServer() {
