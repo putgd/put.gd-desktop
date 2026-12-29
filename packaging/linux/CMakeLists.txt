@@ -396,6 +396,8 @@ set(putgd_rpm_private_dirs "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/putg
 list(JOIN putgd_rpm_private_dirs "|" putgd_rpm_private_dirs)
 set(CPACK_RPM_SPEC_MORE_DEFINE
   "%global __provides_exclude_from ^(${putgd_rpm_private_dirs})/.*$\n%global __requires_exclude ^(libaws[-A-Za-z0-9_]*|libs2n|libnautilus-extension|libcaja-extension|libKF6[A-Za-z]+)[.]so.*$\n%define __spec_install_post /bin/true")
+# Fedora's own level, zstd 19, on every core: one core took 150 seconds.
+string(APPEND CPACK_RPM_SPEC_MORE_DEFINE "\n%global _binary_payload w19T0.zstdio")
 if(TARGET putgd-ocr)
   string(APPEND CPACK_DEBIAN_PACKAGE_DEPENDS ", tesseract-ocr-eng")
   string(APPEND CPACK_RPM_PACKAGE_REQUIRES ", tesseract-langpack-eng")
