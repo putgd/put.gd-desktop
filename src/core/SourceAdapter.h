@@ -24,7 +24,7 @@ public:
  virtual ~SourceAdapter()=default;
  // Copy text (#1428) and Copy image (#2178) select exactly as a region does, from
  // their own hotkey, and never replace the rectangle Repeat last region remembers.
- static bool regionOnly(const QString& action) { return action==Settings::textActionName()||action==Settings::imageCopyActionName(); }
+ static bool regionOnly(const QString& action) { return action=="pin"||action==Settings::textActionName()||action==Settings::imageCopyActionName(); }
  // The hotkeys that open the region selector: a region, Edit & upload's default
  // source, Copy text and Copy image.
  static bool selectsRegion(const QString& action) { return action=="region"||action=="edit"||regionOnly(action); }

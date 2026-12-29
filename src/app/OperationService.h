@@ -110,7 +110,9 @@ public:
  // listed in History, and no sensitive text check runs, because nothing is shared.
  // Answers {operationId, state: "accepted"}; operation.inspect and operation.cancel
  // follow it from memory (the last 32 are kept, nothing on disk).
- void copyRegionImage(const QJsonObject& options,JsonReply);
+ void copyRegionImage(const QJsonObject& options,JsonReply,bool pin=false);
+ void pinCommand(const QString& command,const QJsonObject& params,JsonReply);
+ void closePins();
  // The live or terminal record of a Copy image operation; false when the ID is not one.
  bool inspectImageCopy(const QString& id,QJsonObject& record) const;
  // The internal action of a diagnostics package upload (#123), outside the
@@ -367,6 +369,7 @@ public:
  void retry(const QString& id,JsonReply,bool sharingOnly=false);
  void retryLocalSave(const QString& id,JsonReply);
  void copyResult(const QString& id,JsonReply);
+ void pinHistoryImage(const QString& id,JsonReply);
  void copyHistoryImage(const QString& id,JsonReply);
  void copyHistoryUrl(const QString& url,JsonReply,quint64 ticket=0);
  // History's QR code image (#1428): an explicit copy of a PNG the caller made,
@@ -710,7 +713,13 @@ private:
  // Copy image from region (#2178): one at a time, in memory only.
  struct ImageCopy {Operation op;std::shared_ptr<std::atomic_bool> cancel;bool delivered=false,nativeCopy=false;};
  std::optional<ImageCopy> imageCopy_;QHash<QString,QJsonObject> imageCopyRecords_;QStringList imageCopyOrder_;
- Error imageCopySourceError() const;
+ Error imageCopySourceError(const QString& action) const;
+ struct Pin;
+ QHash<QString,std::shared_ptr<Pin>> pins_;
+ void showPin(QByteArray png,QRect rect,JsonReply);
+ void closePin(const QString& id);
+ void setPinHandler(const std::shared_ptr<EditorSession>&);
+ void readPin(const QString& id);
  Error desktopLoginRefusal() const;
  void imageCopyAcquired(const QString& id,PayloadResult result);
  void endImageCopy(const QString& id,const QString& state,Error error,const QString& copyStatus,QJsonObject facts={});

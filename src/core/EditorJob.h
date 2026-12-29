@@ -43,6 +43,8 @@ public:
  // and calls `done` once (from any thread); the worker relays the outcome.
  using CopyHandler=std::function<void(QByteArray png,std::function<void(Error)> done)>;
  void setCopyHandler(CopyHandler);
+ void setPinHandler(CopyHandler);
+ CopyHandler pinHandler() const;
  CopyHandler copyHandler() const;
  void finishCopy(Error);
  std::optional<Error> takeCopyResult();
@@ -83,7 +85,7 @@ private:
  ReportHandler reportHandler_;QList<ReportResult> reportResults_;
  mutable std::mutex mutex_;
  QList<Pending> queue_;
- CopyHandler copyHandler_;std::optional<Error> copyResult_;
+ CopyHandler copyHandler_,pinHandler_;std::optional<Error> copyResult_;
  TextCopyHandler textCopyHandler_;QList<std::pair<QString,Error>> textCopyResults_;
  QString phase_="starting",pendingAppearance_;
  std::atomic_bool cancelled_{false};

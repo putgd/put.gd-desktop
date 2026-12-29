@@ -2516,3 +2516,83 @@ context = "Link shorteners. shorteners clipboard action."
 [core.shorteners.link_changed]
 text = "This link changed or was removed from History."
 context = "Link shorteners. shorteners link changed."
+
+[core.pins.action]
+text = "Pin to screen"
+context = "Pin to screen. Action for a floating picture."
+
+[core.pins.close_all]
+text = "Close all pins"
+context = "Pin to screen. Close all for a floating picture."
+
+[core.pins.close]
+text = "Close pin (Esc)"
+context = "Pin to screen. Close for a floating picture."
+
+[core.pins.copy]
+text = "Copy image (Ctrl+C)"
+context = "Pin to screen. Copy for a floating picture."
+
+[core.pins.opacity]
+text = "Change opacity (Ctrl+scroll)"
+context = "Pin to screen. Opacity for a floating picture."
+
+[core.pins.hint]
+text = "Drag to move. Scroll to zoom. Ctrl+scroll changes opacity."
+context = "Pin to screen. Hint for a floating picture."
+
+[core.pins.select]
+text = "Select a region to keep above other windows"
+context = "Pin to screen. Select for a floating picture."
+
+[core.pins.outcome]
+text = "Pins the image to the screen"
+context = "Pin to screen. Outcome for a floating picture."
+
+[core.pins.failed]
+text = "Couldn't pin the image"
+context = "Pin to screen. Failed for a floating picture."
+
+[core.pins.unsupported]
+text = "This desktop can't keep a picture above other windows."
+context = "Pin to screen. Unsupported for a floating picture."
+
+[core.pins.logout]
+text = "Log out and back in to load the updated put.gd extension, then try again."
+context = "Pin to screen. Logout for a floating picture."
+
+[core.pins.missing]
+text = "This pin is closed."
+context = "Pin to screen. Missing for a floating picture."
+
+[core.pins.invalid]
+text = "Choose a pin and a valid position, zoom or opacity."
+context = "Pin to screen. Invalid for a floating picture."
+
+[core.pins.limit]
+text = "Close a pin before adding another."
+context = "Pin to screen. Limit for a floating picture."
+
+[core.pins.title]
+text = "Pinned image"
+context = "Pin to screen. Title for a floating picture."
+
+[core.pins.pinned]
+text = "Image pinned"
+context = "Pin to screen. Pinned for a floating picture."
+
+[core.pins.busy]
+text = "Finish selecting an image first."
+context = "Pin to screen. Busy for a floating picture."
+
+[core.pins.cancel]
+text = "Close pin"
+context = "Pin to screen. Cancel for a floating picture."
+
+[core.pins.copy_failed]
+text = "Couldn't copy the pinned image"
+context = "Pin to screen. Copy failed for a floating picture."
+
+[core.pins.bad_options]
+text = "Pin to screen takes only delaySeconds."
+context = "Pin to screen. Bad options for a floating picture."

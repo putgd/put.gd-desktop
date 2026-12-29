@@ -221,8 +221,8 @@ public:
  using ExportDone=std::function<void(const QByteArray& png,const QSize& size,const QString& staged)>;
  bool exportForCopy(ExportDone done,std::function<QString(const QByteArray&)> stage={});
  bool copying() const {return copying_;}
- void showCopied();
- void showCopyFailed(const QString& reason);
+ void showCopied(bool pin=false);
+ void showCopyFailed(const QString& reason,bool pin=false);
  // Copy text (#1428): the tool's recognition and selection.
  EditorTextRecognition& text() {return *text_;}
  // The resident owns the clipboard: the host sends it the text and `done`
@@ -284,6 +284,7 @@ signals:
  void uploadRequested();
  void cancelRequested();
  void copyRequested();
+ void pinRequested();
 protected:
  void closeEvent(QCloseEvent*) override;
  void showEvent(QShowEvent*) override;
@@ -347,7 +348,7 @@ private:
  QWidget *geometryFields_=nullptr,*geometryRow_=nullptr,*placeRow_=nullptr,*sizeLabels_=nullptr,*optionsRule_=nullptr;
  bool syncingGeometry_=false;
  Ui::WindowHeader* header_=nullptr;
- QPushButton *copyImage_=nullptr;QJsonObject lastCopy_;
+ QPushButton *pinImage_=nullptr,*copyImage_=nullptr;QJsonObject lastCopy_;
  QGridLayout* toolbarGrid_=nullptr;QBoxLayout *toolsLayout_=nullptr,*actionsLayout_=nullptr;QWidget* actionsSeparator_=nullptr;bool toolbarWrapped_=false;
  QPushButton* encrypt_=nullptr;QString encryptReason_;bool encryptAvailable_=false;bool encryptUnsupported_=false;
  void describeEncrypt();void showEncryptReason();

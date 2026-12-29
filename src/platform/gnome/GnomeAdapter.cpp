@@ -207,7 +207,7 @@ QJsonObject GnomeAdapter::capabilities()const{
  QJsonObject delay{{"available",monitor["available"].toBool()},{"seconds",QJsonArray{3,5,10}},{"indicator","shell-actor"}};if(!monitor["available"].toBool())delay["error"]=monitor["error"];
  QJsonObject shortcuts{{"holder","gnome"},{"available",ready_},{"bindings",shortcutStatus()}};
  if(!ready_&&!helperError.message.isEmpty())shortcuts["error"]=helperError.message;
- return {{"adapter","gnome-wayland"},{"helper",QJsonObject{{"available",ready_},{"uuid","putgd@put.gd"},{"protocol",gnome::protocolVersion},{"shellMajor",helper_["shellMajor"]},{"extensionVersion",helper_["extensionVersion"]},{"packagedExtensionVersion",gnome::extensionVersion},{"outdated",outdated()},{"recordingVersion",helper_["recordingVersion"].toInt()},{"captureVersion",helper_["captureVersion"].toInt()},{"previewVersion",helper_["previewVersion"].toInt()},{"bannerDismissVersion",helper_["bannerDismissVersion"].toInt()},{"error",helperError.toJson()},{"setup",currentSetup().toJson()}}},{"capture",QJsonObject{{"region",region},{"text",region},{"copyimage",region},{"window",capture("window")},{"desktop",capture("desktop")},{"monitor",monitor},{"repeat",repeat}}},{"delay",delay},{"clipboard",clipboard},{"shortcuts",shortcuts}};
+ return {{"adapter","gnome-wayland"},{"helper",QJsonObject{{"available",ready_},{"uuid","putgd@put.gd"},{"protocol",gnome::protocolVersion},{"shellMajor",helper_["shellMajor"]},{"extensionVersion",helper_["extensionVersion"]},{"packagedExtensionVersion",gnome::extensionVersion},{"outdated",outdated()},{"recordingVersion",helper_["recordingVersion"].toInt()},{"captureVersion",helper_["captureVersion"].toInt()},{"previewVersion",helper_["previewVersion"].toInt()},{"bannerDismissVersion",helper_["bannerDismissVersion"].toInt()},{"error",helperError.toJson()},{"setup",currentSetup().toJson()}}},{"capture",QJsonObject{{"region",region},{"text",region},{"copyimage",region},{"pin",region},{"window",capture("window")},{"desktop",capture("desktop")},{"monitor",monitor},{"repeat",repeat}}},{"delay",delay},{"clipboard",clipboard},{"shortcuts",shortcuts}};
 }
 QJsonArray GnomeAdapter::ownNotificationIdsJson()const{
  if(!hidesOwnBanners()||!ownNotificationIds_)return {};
@@ -359,6 +359,7 @@ void GnomeAdapter::decode(const std::shared_ptr<Transfer>& transfer){
  connect(worker,&QThread::finished,this,[this,worker,transfer,result]{workers_.removeOne(worker);worker->deleteLater();if(!transfers_.remove(transfer->id))return;auto reply=std::move(transfer->reply);if(transfer->generation!=generation_){reply({{},{"cancelled",putgd::strings::platform::gnome_adapter::gnome_transfer_cancelled(),{}}});return;}
   // Repeat last region remembers a region that was captured, here in memory only.
   const auto selection=transfer->metadata["selection"].toArray();const auto key=transfer->metadata["layoutKey"].toString();
+  if(selection.size()==4)result->payload.selection=QRectF(selection[0].toDouble(),selection[1].toDouble(),selection[2].toDouble(),selection[3].toDouble());
   if(!result->error&&transfer->remember&&transfer->action=="region"&&selection.size()==4&&!key.isEmpty())lastRegion_=RegionMemory{selection,key};
   reply(std::move(*result));});worker->start();
 }

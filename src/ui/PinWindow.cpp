@@ -1,0 +1,230 @@
+#include "PinWindow.h"
+#include "Ui.h"
+#include "core/PinGeometry.h"
+#include "putgd/strings/core.h"
+#include <QApplication>
+#include <QHBoxLayout>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QScreen>
+#include <QTimer>
+#include <QToolButton>
+#include <QWindow>
+#include <memory>
+#include <vector>
+#ifdef PUTGD_PIN_LAYER_SHELL
+#include <LayerShellQt/Window>
+#endif
+
+namespace putgd {
+namespace {
+namespace label=strings::core::pins;
+class Surface;
+struct Picture {
+ QIODevice& pipe;
+ QImage image;
+ PinGeometry geometry;
+ bool layer=false,gnome=false;
+ std::vector<std::unique_ptr<Surface>> views;
+ QByteArray output;
+ explicit Picture(QIODevice& device):pipe(device){}
+ void flush(){
+  while(!output.isEmpty()){
+   const auto n=pipe.write(output);
+   if(n<0){QCoreApplication::exit(1);return;}
+   if(!n)return;
+   output.remove(0,n);
+  }
+ }
+ void send(const QJsonObject& message){
+  output+=QJsonDocument(message).toJson(QJsonDocument::Compact)+'\n';
+  if(output.size()>65536)QCoreApplication::exit(1);
+  else flush();
+ }
+ void display(bool applied=false);
+ void copy(){send({{"event","copy"}});}
+};
+
+// A fixed coordinate system while dragging, even across outputs. Only the
+// painted part of a layer accepts input. The selector uses the higher Overlay
+// layer and sees presses over a pin just as it does over other windows.
+class Surface final:public QWidget {
+ Picture& pin_;
+ PinGeometry& g_;
+ QRect output_,area_;
+ bool dragging_=false;
+ QPoint grab_;
+ Ui::Surface* tools_;
+ QToolButton* copy_;
+ void controls(bool on) {
+  if(!on||dragging_){tools_->hide();return;}
+  const int count=qBound(1,area_.width()/32,3);
+  tools_->resize(count*32,32);
+  tools_->move(area_.right()+1-tools_->width(),area_.top());
+  tools_->show();
+ }
+ QPoint desktop(QMouseEvent* e)const{
+  return pin_.layer?output_.topLeft()+e->position().toPoint():e->globalPosition().toPoint();
+ }
+public:
+ Surface(Picture& pin,QScreen* screen)
+  :QWidget(nullptr,Qt::Tool|Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint),
+   pin_(pin),g_(pin.geometry),output_(screen->geometry()){
+  setAttribute(Qt::WA_TranslucentBackground);
+  setAttribute(Qt::WA_ShowWithoutActivating);
+  setFocusPolicy(Qt::StrongFocus);
+  setCursor(Qt::OpenHandCursor);
+  setWindowTitle(strings::core::window::title(label::title()));
+  setAccessibleName(label::title());setAccessibleDescription(label::hint());
+  setScreen(screen);
+  tools_=new Ui::Surface("raised",{},this);tools_->setCursor(Qt::ArrowCursor);tools_->hide();
+  const auto button=[this](int x,const QIcon& icon,const QString& text){
+   auto* b=Ui::toolButton({},{},"quiet",tools_);
+   b->setIcon(icon);b->setToolTip(text);b->setAccessibleName(text);b->setGeometry(x,0,32,32);
+   return b;
+  };
+  auto* close=button(0,Ui::chromeIcon("close"),label::close());
+  copy_=button(32,Ui::icon("copy"),label::copy());
+  auto* opacity=button(64,Ui::icon("eye"),label::opacity());
+  connect(close,&QToolButton::clicked,this,[]{QCoreApplication::quit();});
+  connect(copy_,&QToolButton::clicked,this,[this]{pin_.copy();});
+  connect(opacity,&QToolButton::clicked,this,[this]{
+   g_.opacity=g_.opacity<=25?100:g_.opacity-25;pin_.display();
+  });
+#ifdef PUTGD_PIN_LAYER_SHELL
+  if(pin.layer){
+   setGeometry(output_);winId();
+   using Layer=LayerShellQt::Window;
+   auto* layer=Layer::get(windowHandle());
+   layer->setScope("putgd-pin");layer->setLayer(Layer::LayerTop);
+   layer->setAnchors(Layer::Anchors(Layer::AnchorTop)|Layer::AnchorBottom|Layer::AnchorLeft|Layer::AnchorRight);
+   layer->setExclusiveZone(-1);
+   layer->setKeyboardInteractivity(Layer::KeyboardInteractivityOnDemand);
+  }
+#endif
+ }
+ void copied(bool ok){
+  copy_->setIcon(Ui::icon(ok?"check":"warning"));
+  QTimer::singleShot(1400,this,[this]{copy_->setIcon(Ui::icon("copy"));});
+ }
+ void sync(){
+  const auto old=area_;
+  if(pin_.layer){
+   area_=g_.rect.translated(-output_.topLeft());
+   const QRect visible=area_.intersected(QRect(QPoint(),output_.size()));
+   if(visible.isEmpty()&&!dragging_){hide();return;}
+   // An empty Wayland input mask means the entire surface.
+   windowHandle()->setMask(visible.isEmpty()?QRegion(-2,-2,1,1):QRegion(visible));
+  }else{
+   area_=QRect(QPoint(),g_.rect.size());
+   setGeometry(g_.rect);
+  }
+  if(!tools_->isHidden())controls(true);
+  show();update(QRegion(old)|area_);
+ }
+protected:
+ void paintEvent(QPaintEvent*)override{
+  QPainter p(this);
+  p.setCompositionMode(QPainter::CompositionMode_Source);p.fillRect(rect(),Qt::transparent);
+  p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+  p.setRenderHint(QPainter::SmoothPixmapTransform);
+  p.setOpacity(g_.opacity/100.);p.drawImage(area_,pin_.image);
+  p.setPen(QPen(palette().color(QPalette::Mid),0));p.drawRect(area_.adjusted(0,0,-1,-1));
+ }
+ void enterEvent(QEnterEvent*)override{controls(true);}
+ void leaveEvent(QEvent*)override{controls(false);}
+ void closeEvent(QCloseEvent*)override{QCoreApplication::quit();}
+ void mousePressEvent(QMouseEvent* e)override{
+  if(e->button()==Qt::MiddleButton){QCoreApplication::quit();return;}
+  if(e->button()!=Qt::LeftButton)return;
+  setFocus();dragging_=true;grab_=desktop(e)-g_.rect.topLeft();
+  controls(false);setCursor(Qt::ClosedHandCursor);
+ }
+ void mouseMoveEvent(QMouseEvent* e)override{
+  if(!dragging_)return;
+  g_.rect.moveTopLeft(desktop(e)-grab_);pin_.display();
+ }
+ void mouseReleaseEvent(QMouseEvent* e)override{
+  if(e->button()!=Qt::LeftButton||!dragging_)return;
+  dragging_=false;setCursor(Qt::OpenHandCursor);pin_.display();controls(underMouse());
+ }
+ void wheelEvent(QWheelEvent* e)override{
+  const int delta=e->angleDelta().y();
+  if(!delta)return;
+  if(e->modifiers().testFlag(Qt::ControlModifier))g_.opacity=qBound(10,g_.opacity+(delta>0?5:-5),100);
+  else g_.scale(g_.zoom+(delta>0?10:-10),g_.rect.topLeft()+e->position().toPoint()-area_.topLeft());
+  pin_.display();
+ }
+ void keyPressEvent(QKeyEvent* e)override{
+  if(e->key()==Qt::Key_Escape)QCoreApplication::quit();
+  else if(e->matches(QKeySequence::Copy))pin_.copy();
+  else QWidget::keyPressEvent(e);
+ }
+};
+
+void Picture::display(bool applied){
+ QList<QRect> screens;
+ for(auto* screen:QGuiApplication::screens())screens.append(screen->geometry());
+ geometry.keepVisible(screens);
+ for(auto& view:views)view->sync();
+ const auto r=geometry.rect;
+ send({{"event","state"},{"applied",applied},{"x",r.x()},{"y",r.y()},
+       {"width",r.width()},{"height",r.height()},{"zoom",geometry.zoom},{"opacity",geometry.opacity}});
+}
+}
+
+int runPin(QApplication& app,QIODevice& pipe){
+ Picture pin(pipe);
+ QByteArray input;QJsonObject header;
+ QObject::connect(&pipe,&QIODevice::readChannelFinished,&app,&QCoreApplication::quit);
+ QObject::connect(&pipe,&QIODevice::bytesWritten,&app,[&]{pin.flush();});
+ QObject::connect(&pipe,&QIODevice::readyRead,&app,[&]{
+  input+=pipe.readAll();
+  if(header.isEmpty()){
+   const auto end=input.indexOf('\n');
+   if(end<0)return;
+   header=QJsonDocument::fromJson(input.left(end)).object();input.remove(0,end+1);
+   if(header["bytes"].toInt()<=0||header["bytes"].toInt()>128*1024*1024){app.exit(2);return;}
+  }
+  if(pin.image.isNull()){
+   const auto bytes=header["bytes"].toInt();
+   if(input.size()<bytes)return;
+   pin.layer=header["layer"].toBool();pin.gnome=header["gnome"].toBool();
+#ifndef PUTGD_PIN_LAYER_SHELL
+   if(pin.layer){app.exit(2);return;}
+#endif
+   if(pin.gnome||pin.layer!=app.platformName().startsWith("wayland")){app.exit(2);return;}
+   pin.image=QImage::fromData(reinterpret_cast<const uchar*>(input.constData()),bytes,"PNG");
+   input=input.mid(bytes);
+   if(pin.image.isNull()){app.exit(2);return;}
+   auto& g=pin.geometry;
+   g.rect=QRect(header["x"].toInt(),header["y"].toInt(),header["width"].toInt(),header["height"].toInt());
+   auto* primary=app.primaryScreen();
+   if(g.rect.isEmpty()){
+    auto size=pin.image.size();const auto available=primary->availableGeometry();
+    if(size.width()>available.width()/2||size.height()>available.height()/2)
+     size.scale(available.size()/2,Qt::KeepAspectRatio);
+    g.rect=QRect(QPoint(),size.expandedTo(QSize(1,1)));g.rect.moveCenter(available.center());
+   }
+   g.original=g.rect.size();
+   if(pin.layer){
+    for(auto* screen:app.screens())pin.views.push_back(std::make_unique<Surface>(pin,screen));
+   }else pin.views.push_back(std::make_unique<Surface>(pin,primary));
+   pin.display();
+  }
+  while(input.contains('\n')){
+   const auto end=input.indexOf('\n');const auto msg=QJsonDocument::fromJson(input.left(end)).object();input.remove(0,end+1);
+   if(msg.contains("copied")){for(auto& view:pin.views)view->copied(msg["copied"].toBool());continue;}
+   auto& g=pin.geometry;
+   if(msg.contains("zoom"))g.scale(msg["zoom"].toInt(),g.rect.center());
+   if(msg.contains("x"))g.rect.moveTopLeft({msg["x"].toInt(),msg["y"].toInt()});
+   if(msg.contains("opacity"))g.opacity=msg["opacity"].toInt();
+   pin.display(true);
+  }
+ });
+ return app.exec();
+}
+}

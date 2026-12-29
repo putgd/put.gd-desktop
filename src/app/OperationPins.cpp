@@ -1,0 +1,134 @@
+#include "OperationService.h"
+#include "putgd/strings/core.h"
+#include <QCoreApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QPointer>
+#include <QProcess>
+#include <QUuid>
+
+namespace putgd {
+namespace {
+namespace label = strings::core::pins;
+Error missingPin() {return {"pin_closed",label::missing(),{}};}
+Error invalidPin() {return {"invalid_request",label::invalid(),{}};}
+Error pinFailed() {return {"pin_failed",label::failed(),{}};}
+QByteArray line(const QJsonObject& object) {return QJsonDocument(object).toJson(QJsonDocument::Compact)+'\n';}
+}
+
+// Each helper has its own lifetime and keyboard focus. Only compressed originals
+// stay here for explicit clipboard copies. Never accept pixel data from the UI.
+struct OperationService::Pin {
+ QProcess* process=nullptr;
+ QByteArray png;
+ QJsonObject state;
+ JsonReply pending;
+};
+
+void OperationService::setPinHandler(const std::shared_ptr<EditorSession>& session) {
+ session->setPinHandler([owner=QPointer<OperationService>(this)](QByteArray png,std::function<void(Error)> done){
+  QMetaObject::invokeMethod(QCoreApplication::instance(),[owner,png=std::move(png),done=std::move(done)]() mutable {
+   if(!owner||owner->stopping_){done(pinFailed());return;}
+   owner->showPin(std::move(png),{},[done](Error e,QJsonObject){done(e);});
+  },Qt::QueuedConnection);
+ });
+}
+
+void OperationService::showPin(QByteArray png,QRect rect,JsonReply reply) {
+ if(stopping_||png.isEmpty()){reply(pinFailed(),{});return;}
+ const auto adapter=source_.capabilities()["adapter"].toString();
+ const bool layer=QStringList{"kde-wayland","hyprland-wayland","budgie-wayland"}.contains(adapter);
+ const bool gnome=adapter=="gnome-wayland";
+ if(!layer&&!gnome&&!adapter.startsWith("cinnamon-")){
+  reply({"pin_unsupported",label::unsupported(),{}},{});return;
+ }
+ qsizetype total=png.size();
+ for(const auto& pin:std::as_const(pins_))total+=pin->png.size();
+ if(pins_.size()>=12||total>128*1024*1024){reply({"pin_limit",label::limit(),{}},{});return;}
+ const auto id=QUuid::createUuid().toString(QUuid::WithoutBraces);
+ auto pin=std::make_shared<Pin>();
+ auto* process=new QProcess(this);
+ pin->process=process;pin->png=std::move(png);pin->pending=std::move(reply);
+ pins_.insert(id,pin);
+ process->setStandardErrorFile(QProcess::nullDevice());
+ connect(process,&QProcess::readyReadStandardOutput,this,[this,id]{readPin(id);});
+ connect(process,&QProcess::finished,this,[this,id]{closePin(id);});
+ connect(process,&QProcess::errorOccurred,this,[this,id](QProcess::ProcessError){closePin(id);});
+ QTimer::singleShot(8000,process,[this,id]{if(auto p=pins_.value(id);p&&p->state.isEmpty())closePin(id);});
+ process->start(QCoreApplication::applicationDirPath()+"/putgd-ui",{"--pin"});
+ process->write(line({{"id",id},{"bytes",double(pin->png.size())},{"layer",layer},{"gnome",gnome},
+                      {"x",rect.x()},{"y",rect.y()},{"width",rect.width()},{"height",rect.height()}}));
+ process->write(pin->png);
+}
+
+void OperationService::readPin(const QString& id) {
+ const auto pin=pins_.value(id);
+ if(!pin)return;
+ auto* process=pin->process;
+ while(pins_.contains(id)&&process->canReadLine()){
+  const auto msg=QJsonDocument::fromJson(process->readLine(4096)).object();
+  if(msg["event"]=="copy"){
+   pinCommand("copy",{{"id",id}},[this,id](Error e,QJsonObject){
+    if(auto p=pins_.value(id))p->process->write(line({{"copied",!e}}));
+   });
+   continue;
+  }
+  if(msg["event"]!="state"||msg["width"].toInt()<=0||msg["height"].toInt()<=0){closePin(id);return;}
+  const bool opening=pin->state.isEmpty();
+  pin->state=msg;pin->state.remove("event");pin->state.remove("applied");pin->state["id"]=id;
+  if((opening||msg["applied"].toBool())&&pin->pending)std::exchange(pin->pending,{} )({},pin->state);
+ }
+ if(process->bytesAvailable()>4096)closePin(id);
+}
+
+void OperationService::closePin(const QString& id) {
+ auto pin=pins_.take(id);if(!pin)return;
+ auto* process=pin->process;
+ process->disconnect(this);
+ process->closeWriteChannel();
+ if(process->state()==QProcess::NotRunning)process->deleteLater();
+ else {
+  connect(process,&QProcess::finished,process,&QObject::deleteLater);
+  QTimer::singleShot(1000,process,[process]{if(process->state()!=QProcess::NotRunning)process->kill();});
+ }
+ if(pin->pending&&!stopping_)pin->pending(pinFailed(),{});
+}
+
+void OperationService::closePins() {
+ const auto ids=pins_.keys();
+ for(const auto& id:ids)closePin(id);
+}
+
+void OperationService::pinCommand(const QString& command,const QJsonObject& params,JsonReply reply) {
+ if(command=="list"&&params.isEmpty()){
+  QJsonArray list;
+  for(const auto& pin:std::as_const(pins_))if(!pin->state.isEmpty())list.append(pin->state);
+  reply({},{{"pins",list}});return;
+ }
+ if(command=="closeAll"&&params.isEmpty()){
+  const auto count=pins_.size();closePins();reply({},{{"closed",double(count)}});return;
+ }
+ const auto id=params["id"].toString();
+ if(id.isEmpty()||(!QStringList{"copy","close","set"}.contains(command))||(command!="set"&&params.size()!=1)){
+  reply(invalidPin(),{});return;
+ }
+ auto pin=pins_.value(id);
+ if(!pin||pin->state.isEmpty()){reply(missingPin(),{});return;}
+ if(command=="close"){closePin(id);reply({},{{"closed",true}});return;}
+ if(command=="copy"){
+  const auto ticket=invalidateCopyEligibility();
+  CopyPayload payload;payload.kind="image";payload.encodedImage=pin->png;
+  deliverCopy(payload,[reply](Error e){reply(e,{{"copied",!e}});},[this,ticket]{return ticket==invocation_;});
+  return;
+ }
+ auto change=params;change.remove("id");
+ const auto take=[&change](const QString& key,int min,int max){
+  const auto v=change.take(key);
+  return v.isUndefined()||(v.isDouble()&&v.toDouble()==v.toInt()&&v.toInt()>=min&&v.toInt()<=max);
+ };
+ if(change.isEmpty()||change.contains("x")!=change.contains("y")||!take("x",-100000,100000)||!take("y",-100000,100000)
+    ||!take("zoom",10,800)||!take("opacity",10,100)||!change.isEmpty()||pin->pending){reply(invalidPin(),{});return;}
+ pin->pending=std::move(reply);
+ pin->process->write(line(params));
+}
+}

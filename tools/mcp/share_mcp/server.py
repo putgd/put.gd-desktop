@@ -63,7 +63,7 @@ def safe_patch(value: Any) -> bool:
 EDITOR_SOURCES = {'scroll', 'region', 'window', 'desktop', 'clipboard', 'file'}
 # Delayed capture (#1363): the delays action.invoke accepts and the actions that take one.
 DELAY_SECONDS = {0, 3, 5, 10}
-DELAYABLE_ACTIONS = {'region', 'window', 'monitor', 'desktop', 'repeat', 'edit', 'text', 'copyimage'}
+DELAYABLE_ACTIONS = {'region', 'window', 'monitor', 'desktop', 'repeat', 'edit', 'text', 'copyimage', 'pin'}
 EDITOR_OPS = {'add', 'update', 'remove', 'crop', 'resetCrop', 'undo', 'redo', 'redactText', 'style'}
 # The editor window's view and selection controls, one per drive_editor call.
 EDITOR_VIEW_ACTIONS = {'inspect', 'tool', 'select', 'selectNext', 'selectPrevious', 'selectAffectedText', 'removeMark', 'removeSuggestions', 'place', 'geometry', 'applyCrop',
@@ -138,7 +138,7 @@ SETTINGS_PAGES = {'General', 'Capture', 'Output', 'Shorteners', 'Text', 'Shortcu
 HOTKEY_COMMANDS = {'inspect', 'set', 'clear', 'restore', 'check'}
 HOTKEY_ACTIONS = {
     'region', 'window', 'monitor', 'desktop', 'scroll', 'repeat', 'edit', 'scrolledit', 'regionencrypted', 'record',
-    'text', 'copyimage', 'shorten', 'clipboard', 'uploadfiles', 'uploadencrypted', 'album', 'albumimages',
+    'text', 'copyimage', 'pin', 'shorten', 'clipboard', 'uploadfiles', 'uploadencrypted', 'album', 'albumimages',
 }
 ERROR_LOG_ACTIONS = {'inspect', 'refresh', 'select', 'step', 'setFilter', 'clear', 'confirmClear', 'cancelClear', 'confirmRemove', 'cancelRemove', 'nextPage', 'previousPage'}
 # Share as one page (#2179), called an album wherever people see it: an album holds 1-50 items; a caption is up to
@@ -471,8 +471,8 @@ def create_server(adapter: CliAdapter) -> MCPServer:
 
     @server.tool(annotations=effect)
     async def perform_action(action: str, delay_seconds: int | None = None, encrypt: bool | None = None) -> Json:
-        """Use shorten to send the single clipboard URL to the selected service, save it in History and copy the result unless the clipboard changed. Acquire region/window/monitor/desktop/clipboard, then configured local save or public upload; may copy result. `monitor` captures the monitor the pointer is on. `repeat` captures the rectangle of the last region capture again with no selector (repeat_unavailable when there is none yet, repeat_layout_changed when the monitors changed since); its operation is a region capture. delay_seconds (3, 5 or 10; region, window, monitor, desktop, repeat, edit, text and copyimage only) shows a cancellable countdown first: a region is selected before it runs, every other target is taken when it ends, and a screen that is locked at that moment captures nothing (session_locked). cancel_operation ends a countdown. `edit` opens the editor after a region selection instead; use open_editor for other sources. `scroll` starts a scrolling region capture; invoking it again while capturing stops and keeps the image. `scrolledit` (Capture scrolling region & edit) is the same capture opened in the editor, as open_editor with source scroll; while it captures, invoking it again stops it. A capture over the editor's 24 MP admission opens the Too large to edit panel instead: get_editor shows phase too_large, submit_editor sends it on without editing (uploads it, or keeps it in the local archive on a local-only route), save_editor_copy saves it and cancel_editor discards it. `record` starts a screen recording from a dragged region (or raises the active one); drive it with the recording tools. `text` (Copy text from region) lets the user select a region and copies the text and codes in it to the clipboard; nothing is saved or uploaded, it has no output route, and get_text_recognition follows it. `copyimage` (Copy image from region, #2178) lets the user select a region and puts its image on the clipboard as a PNG with no metadata; nothing is saved, uploaded or listed in History, no sensitive text check runs, and get_operation follows it from memory (state; copyStatus pending while selecting, then copied, suppressed when the clipboard changed or a later copy took over first, not_copied after a cancel or a capture or encoding failure, or failed when the clipboard refused it; width, height and bytes once the image was encoded); cancel_operation ends its selection. encrypt true or false (a capture action) overrides the destination's Encrypted links setting for this upload (#2079): an encrypted upload is an encrypted page whose link carries its key after #, and it fails with encrypt_check_required or encrypt_unavailable rather than upload unencrypted. encrypt true where the destination hasn't passed Test upload and link's encrypted-page check is refused with encrypt_check_required before anything is captured; its message says what to do (drive_encrypted_links test)."""
-        if action not in {'region', 'window', 'monitor', 'desktop', 'repeat', 'clipboard', 'edit', 'record', 'scroll', 'text', 'copyimage', 'scrolledit', 'shorten'}:
+        """Use pin to keep a selected region above other windows until closed. No save, upload or clipboard change. Track it with get_operation and manage_pins. Use shorten to send the single clipboard URL to the selected service, save it in History and copy the result unless the clipboard changed. Acquire region/window/monitor/desktop/clipboard, then configured local save or public upload; may copy result. `monitor` captures the monitor the pointer is on. `repeat` captures the rectangle of the last region capture again with no selector (repeat_unavailable when there is none yet, repeat_layout_changed when the monitors changed since); its operation is a region capture. delay_seconds (3, 5 or 10; region, window, monitor, desktop, repeat, edit, text, copyimage and pin only) shows a cancellable countdown first: a region is selected before it runs, every other target is taken when it ends, and a screen that is locked at that moment captures nothing (session_locked). cancel_operation ends a countdown. `edit` opens the editor after a region selection instead; use open_editor for other sources. `scroll` starts a scrolling region capture; invoking it again while capturing stops and keeps the image. `scrolledit` (Capture scrolling region & edit) is the same capture opened in the editor, as open_editor with source scroll; while it captures, invoking it again stops it. A capture over the editor's 24 MP admission opens the Too large to edit panel instead: get_editor shows phase too_large, submit_editor sends it on without editing (uploads it, or keeps it in the local archive on a local-only route), save_editor_copy saves it and cancel_editor discards it. `record` starts a screen recording from a dragged region (or raises the active one); drive it with the recording tools. `text` (Copy text from region) lets the user select a region and copies the text and codes in it to the clipboard; nothing is saved or uploaded, it has no output route, and get_text_recognition follows it. `copyimage` (Copy image from region, #2178) lets the user select a region and puts its image on the clipboard as a PNG with no metadata; nothing is saved, uploaded or listed in History, no sensitive text check runs, and get_operation follows it from memory (state; copyStatus pending while selecting, then copied, suppressed when the clipboard changed or a later copy took over first, not_copied after a cancel or a capture or encoding failure, or failed when the clipboard refused it; width, height and bytes once the image was encoded); cancel_operation ends its selection. encrypt true or false (a capture action) overrides the destination's Encrypted links setting for this upload (#2079): an encrypted upload is an encrypted page whose link carries its key after #, and it fails with encrypt_check_required or encrypt_unavailable rather than upload unencrypted. encrypt true where the destination hasn't passed Test upload and link's encrypted-page check is refused with encrypt_check_required before anything is captured; its message says what to do (drive_encrypted_links test)."""
+        if action not in {'region', 'window', 'monitor', 'desktop', 'repeat', 'clipboard', 'edit', 'record', 'scroll', 'text', 'copyimage', 'pin', 'scrolledit', 'shorten'}:
             return invalid()
         params: Json = {'action': action}
         if delay_seconds is not None:
@@ -480,7 +480,7 @@ def create_server(adapter: CliAdapter) -> MCPServer:
                 return invalid()
             params['delaySeconds'] = delay_seconds
         if encrypt is not None:
-            if type(encrypt) is not bool or action in {'record', 'scroll', 'text', 'copyimage', 'scrolledit', 'shorten'}:
+            if type(encrypt) is not bool or action in {'record', 'scroll', 'text', 'copyimage', 'pin', 'scrolledit', 'shorten'}:
                 return invalid()
             params['encrypt'] = encrypt
         # The resident answers when the operation is accepted, before any countdown.
@@ -557,6 +557,25 @@ def create_server(adapter: CliAdapter) -> MCPServer:
             params['overwrite'] = True
         # A capture too large to edit is copied whole: its helper deadline is 65 s, the resident's 80 s (#2183).
         return await adapter.call('editor.saveCopy', params, timeout=90)
+
+    @server.tool(annotations=effect)
+    async def manage_pins(action: str, id: str | None = None, x: int | None = None, y: int | None = None,
+                          zoom: int | None = None, opacity: int | None = None) -> Json:
+        """Pin an image from history or editor by its entry or operation id. Use list for open pins, closeAll for all. With a pin id use copy for the original image, close, or set with logical screen x and y, zoom (10 to 800 percent) or opacity (10 to 100 percent)."""
+        params = {k: v for k, v in {'x': x, 'y': y, 'zoom': zoom, 'opacity': opacity}.items() if v is not None}
+        if action == 'set':
+            if not params or (x is None) != (y is None) or any(type(v) is not int for v in params.values()):
+                return invalid()
+            if any(abs(v) > 100000 for v in params.values()) or not 10 <= params.get('zoom', 100) <= 800 or not 10 <= params.get('opacity', 100) <= 100:
+                return invalid()
+        elif params or action not in {'history', 'editor', 'list', 'closeAll', 'copy', 'close'}:
+            return invalid()
+        if action in {'list', 'closeAll'}:
+            return await adapter.call('pin.' + action, {}) if id is None else invalid()
+        if not identifier(id):
+            return invalid()
+        method = action + '.pin' if action in {'history', 'editor'} else 'pin.' + action
+        return await adapter.call(method, {'id': id, **params})
 
     @server.tool(annotations=effect)
     async def copy_editor_image(id: str) -> Json:

@@ -1,3 +1,4 @@
+#include "putgd/strings/core.h"
 #include "platform/wayland/EventPump.h"
 #include "HyprlandShortcuts.h"
 #include "HyprlandIpc.h"
@@ -20,7 +21,7 @@ namespace {
 // labels or any other visible wording, so rewording a label can't strand a bind. Hyprland's own bind list shows them.
 const QString ownPrefix=QStringLiteral("put.gd: ");
 const QHash<QString,QString> labels{{"region","Region capture"},{"window","Window capture"},{"desktop","Desktop capture"},{"monitor","Monitor capture"},{"repeat","Repeat last region"},
- {"edit","Region capture and edit"},{"scroll","Capture scrolling region"},{"scrolledit","Scrolling region capture and edit"},{"text","Copy text from region"},{"copyimage","Copy image from region"},{"record","Record screen"},{"clipboard","Upload clipboard"},
+ {"edit","Region capture and edit"},{"scroll","Capture scrolling region"},{"scrolledit","Scrolling region capture and edit"},{"text","Copy text from region"},{"pin",putgd::strings::core::pins::action()},{"copyimage","Copy image from region"},{"record","Record screen"},{"clipboard","Upload clipboard"},
  {"regionencrypted","Capture region (encrypted)"},{"uploadfiles","Upload files…"},{"uploadencrypted","Upload encrypted files…"},{"album","Make an album"},{"albumimages","Make an album from images…"},{"shorten","Shorten clipboard link"}};
 // Qt keys whose xkb keysym name is not the character itself.
 const QHash<int,QString> namedKeys{{Qt::Key_Print,"Print"},{Qt::Key_Escape,"Escape"},{Qt::Key_Tab,"Tab"},{Qt::Key_Backspace,"BackSpace"},

@@ -155,7 +155,7 @@ QJsonObject HyprlandSourceAdapter::capabilities()const{
  QJsonObject shortcuts{{"holder","hyprland"},{"available",shortcuts_.available()},{"backend",shortcuts_.name()},{"bindings",shortcuts_.status()},{"hyprland",shortcuts_.diagnostics()}};
  if(!shortcuts_.error().isEmpty())shortcuts["error"]=shortcuts_.error();
  return {{"adapter","hyprland-wayland"},{"resident","qt-core"},{"captureHelper",helper},{"outputs",outputs},{"imageCopy",pixels},
-  {"capture",QJsonObject{{"region",region},{"text",region},{"copyimage",region},{"window",window},{"desktop",desktop},{"monitor",monitor},{"repeat",repeat}}},{"delay",delay},{"clipboard",clipboard_.status()},
+  {"capture",QJsonObject{{"region",region},{"text",region},{"copyimage",region},{"pin",region},{"window",window},{"desktop",desktop},{"monitor",monitor},{"repeat",repeat}}},{"delay",delay},{"clipboard",clipboard_.status()},
   {"shortcuts",shortcuts}};
 }
 void HyprlandSourceAdapter::captureActiveWindow(const ResourceLimits& limits,quint64 generation,std::function<void(QImage,Error)> complete){

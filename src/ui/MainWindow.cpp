@@ -336,6 +336,11 @@ MainWindow::MainWindow(UiSession& session,QWidget* parent):QMainWindow(parent),s
    // Copy image from region (#2178): the picture to the clipboard and nowhere else, so no output is needed.
    auto* copies=new QMenu(this);copies->setObjectName("copyTextMenu");copies->setToolTipsVisible(true);
    auto* copyImage=copies->addAction(Ui::icon("copy-image"),Settings::actionLabel(Settings::imageCopyActionName()));copyImage->setObjectName("copyRegionImage");copyImage->setToolTip(explanations.value(Settings::imageCopyActionName()));connect(copyImage,&QAction::triggered,this,[this]{if(blockUnavailableCapture())return;emit actionRequested(Settings::imageCopyActionName());});
+   auto* pin=copies->addAction(Ui::icon("pin"),strings::core::pins::action());
+   pin->setObjectName("pinRegion");pin->setToolTip(strings::core::pins::select());
+   connect(pin,&QAction::triggered,this,[this]{if(!blockUnavailableCapture())emit actionRequested("pin");});
+   auto* closePins=copies->addAction(Ui::chromeIcon("close"),strings::core::pins::close_all());
+   connect(closePins,&QAction::triggered,this,[this]{session_.request("pin.closeAll",{},this,[](Error,QJsonObject){});});
    button->setMenu(copies);button->setPopupMode(QToolButton::MenuButtonPopup);
   }
   if(action=="clipboard"){

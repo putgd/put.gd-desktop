@@ -28,10 +28,13 @@ QJsonObject X11CoreSourceAdapter::freeze(const QString& action,Error& error){
  return capture_.freeze(action,excluded,error,lastRegion_->selection,lastRegion_->layout);
 }
 std::function<void(PayloadResult)> X11CoreSourceAdapter::remembering(const QJsonObject& frozen,std::function<void(PayloadResult)> callback,bool remember){
- if(!remember||frozen["action"]!="region")return callback;
+ if(frozen["action"]!="region")return callback;
  QPointer<X11CoreSourceAdapter> guard(this);
- return [guard,callback=std::move(callback)](PayloadResult result)mutable{
-  if(guard&&!result.error)if(const auto selected=guard->helper_.selection())guard->lastRegion_=RegionMemory{QJsonArray{selected->x(),selected->y(),selected->width(),selected->height()},guard->helper_.selectionLayout()};
+ return [guard,remember,callback=std::move(callback)](PayloadResult result)mutable{
+  if(guard&&!result.error)if(const auto selected=guard->helper_.selection()){
+   result.payload.selection=*selected;
+   if(remember)guard->lastRegion_=RegionMemory{QJsonArray{selected->x(),selected->y(),selected->width(),selected->height()},guard->helper_.selectionLayout()};
+  }
   callback(std::move(result));
  };
 }
@@ -44,7 +47,7 @@ quint64 X11CoreSourceAdapter::clipboardRevision()const{return clipboard_.revisio
 QJsonObject X11CoreSourceAdapter::capabilities()const{
  const QJsonObject capture{{"available",capture_.available()},{"mode","visible-pixels"},{"consent","none"},{"helper",helper_.diagnostics()}};
  auto repeat=capture;repeat["remembered"]=lastRegion_.has_value();
- return {{"adapter","cinnamon-core-x11"},{"capture",QJsonObject{{"region",capture},{"text",capture},{"copyimage",capture},{"window",capture},{"desktop",capture},{"monitor",capture},{"repeat",repeat}}},{"delay",QJsonObject{{"available",capture_.available()},{"seconds",QJsonArray{3,5,10}},{"indicator","helper-window"}}},{"clipboard",QJsonObject{{"available",clipboard_.available()},{"types",QJsonArray{"files","image","text"}},{"import","asynchronous-x11-selection"},{"result","native-x11-ownership"}}},{"shortcuts",QJsonObject{{"holder","x11"},{"available",shortcuts_.available()},{"bindings",shortcuts_.status()},{"keyPaths",shortcuts_.keyPaths()}}}};
+ return {{"adapter","cinnamon-core-x11"},{"capture",QJsonObject{{"region",capture},{"text",capture},{"copyimage",capture},{"pin",capture},{"window",capture},{"desktop",capture},{"monitor",capture},{"repeat",repeat}}},{"delay",QJsonObject{{"available",capture_.available()},{"seconds",QJsonArray{3,5,10}},{"indicator","helper-window"}}},{"clipboard",QJsonObject{{"available",clipboard_.available()},{"types",QJsonArray{"files","image","text"}},{"import","asynchronous-x11-selection"},{"result","native-x11-ownership"}}},{"shortcuts",QJsonObject{{"holder","x11"},{"available",shortcuts_.available()},{"bindings",shortcuts_.status()},{"keyPaths",shortcuts_.keyPaths()}}}};
 }
 SourceAdapter::PreparedAcquisition X11CoreSourceAdapter::prepareAcquisition(const QString& requested){
  // Copy text (#1428) selects exactly as a region does; only Repeat's memory is left alone.

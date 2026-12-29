@@ -402,8 +402,8 @@ TrayController::TrayController(OperationService& operations,
   const bool notify=operations_.settingsSnapshot().notifications;
   if(record["state"]=="failed") {
    const auto error=record["error"].toObject();const Error failure{error["code"].toString(),error["message"].toString(),error["details"].toObject()};
-   latchFailure(failure,{{"id",id},{"action",Settings::imageCopyActionName()},{"state","failed"},{"error",error}});
-   if(notify)notifyMessage("operation_failed",putgd::strings::tray::tray_controller::copy_image_failed(),failure.message,true);
+   latchFailure(failure,{{"id",id},{"action",record["action"]},{"state","failed"},{"error",error}});
+   if(notify)notifyMessage("operation_failed",record["action"]=="pin"?strings::core::pins::failed():putgd::strings::tray::tray_controller::copy_image_failed(),failure.message,true);
    return;
   }
   if(record["state"]!="completed"||!notify)return;
@@ -901,7 +901,7 @@ void TrayController::retintMenu() {
  const auto tint=Theme::trayTints(panel_.light()).idle;
  // Menu entry IDs name actions, not glyphs: map each one, so an ID without its
  // own IconArt glyph never falls back to the generic file.
- static const QHash<QString,QString> glyphs{{"region","region"},{"other-captures","desktop"},{"trayRegionEncrypted","lock"},{"repeat","refresh"},{"edit","edit"},{"edit-sources","edit"},{"window","window"},{"monitor","monitor"},{"desktop","desktop"},{"scroll","scroll"},{"scrolledit","scroll"},{"copy-sources","copy"},{"text","copy-text"},{"copyimage","copy-image"},{"record","record"},{"trayShowRecording","record"},{"clipboard","clipboard"},{"files-and-albums","upload"},{"preferences","preferences"},{"history","history"},{"update","download"},{"trayShortenClipboard","open-external"},{"trayUploadFiles","upload"},{"trayUploadEncryptedFiles","lock"},{"trayAlbum","page-stack"},{"trayAlbumImages","images"},{"trayAlbumHost","preferences"}};
+ static const QHash<QString,QString> glyphs{{"region","region"},{"other-captures","desktop"},{"trayRegionEncrypted","lock"},{"repeat","refresh"},{"edit","edit"},{"edit-sources","edit"},{"window","window"},{"monitor","monitor"},{"desktop","desktop"},{"scroll","scroll"},{"scrolledit","scroll"},{"copy-sources","copy"},{"text","copy-text"},{"copyimage","copy-image"},{"pin","pin"},{"close-pins","close"},{"record","record"},{"trayShowRecording","record"},{"clipboard","clipboard"},{"files-and-albums","upload"},{"preferences","preferences"},{"history","history"},{"update","download"},{"trayShortenClipboard","open-external"},{"trayUploadFiles","upload"},{"trayUploadEncryptedFiles","lock"},{"trayAlbum","page-stack"},{"trayAlbumImages","images"},{"trayAlbumHost","preferences"}};
  for(auto* action:std::as_const(menuRows_))if(const auto glyph=glyphs.value(action->data().toString());!glyph.isEmpty())action->setIcon(Ui::icon(glyph,tint));
 }
 QJsonObject TrayController::trayTint()const {
@@ -1165,7 +1165,8 @@ void TrayController::runMenuCommand(const QString& action,const QString& token) 
  }
 }
 void TrayController::runCommand(const QString& action) {
- if (Settings::invocableActionNames().contains(action)) invokeAction(action);
+ if (action=="close-pins") operations_.closePins();
+ else if (Settings::invocableActionNames().contains(action)) invokeAction(action);
  else if (action.startsWith("delay-")) operations_.setCaptureDelayPreference(action.mid(6).toInt());
  // Raises the recording's bar or review window; with none running (it ended
  // while the menu was open) it does nothing rather than start one.
@@ -1335,7 +1336,7 @@ QList<uint> TrayController::openNotificationIds() const {
 }
 void TrayController::beginOwnBannerDismissal(const QString& source) {
 #ifdef Q_OS_LINUX
- static const QStringList screenSources{"region","region-encrypted","repeat","monitor","desktop","edit","text","copyimage"};
+ static const QStringList screenSources{"region","region-encrypted","repeat","monitor","desktop","edit","text","copyimage","pin"};
  if(!screenSources.contains(source)||!operations_.hasBannerGate()||operations_.sourceHidesOwnBanners()||!native_)return;
  const int windowMs=qMax(NativeTray::recentBannerWindowMs,NativeTray::notificationTimeoutMs(native_->notificationServer(),false)+1000);
  const quint64 generation=bannerDismissGeneration_+1;

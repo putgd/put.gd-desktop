@@ -57,6 +57,8 @@ QString EditorSession::takeAppearance(){std::lock_guard lock(mutex_);return std:
 QString EditorSession::phase() const {std::lock_guard lock(mutex_);return phase_;}
 void EditorSession::setPhase(const QString& phase){std::lock_guard lock(mutex_);phase_=phase;}
 QList<EditorSession::Pending> EditorSession::take(){std::lock_guard lock(mutex_);return std::exchange(queue_,{});}
+void EditorSession::setPinHandler(CopyHandler handler){std::lock_guard lock(mutex_);pinHandler_=std::move(handler);}
+EditorSession::CopyHandler EditorSession::pinHandler() const {std::lock_guard lock(mutex_);return pinHandler_;}
 void EditorSession::setCopyHandler(CopyHandler handler){std::lock_guard lock(mutex_);copyHandler_=std::move(handler);}
 EditorSession::CopyHandler EditorSession::copyHandler() const {std::lock_guard lock(mutex_);return copyHandler_;}
 void EditorSession::finishCopy(Error error){std::lock_guard lock(mutex_);copyResult_=std::move(error);}
@@ -372,7 +374,7 @@ EditorResult EditorJob::supervise(const std::function<bool(QFile&)>& stage,const
    handler(std::move(report),[session,id](Error error,QJsonObject saved){session->finishReport(id,std::move(error),std::move(saved));});
    return;
   }
-  if(type=="copyImage"&&editing&&!oversized&&!finalizing&&!checkpoint){
+  if((type=="copyImage"||type=="pinImage")&&editing&&!oversized&&!finalizing&&!checkpoint){
    if(payload.size()!=8||!payload["width"].isDouble()||!payload["height"].isDouble()||!payload["copyId"].isString()||payload["copyId"].toString().size()>64){protocolFailed=true;return;}
    if(copying){
     // The helper gave up on an earlier copy that the clipboard still holds:
@@ -383,7 +385,7 @@ EditorResult EditorJob::supervise(const std::function<bool(QFile&)>& stage,const
     return;
    }
    copying=true;copyId=payload["copyId"].toString();QByteArray bytes;auto error=takeCopy(payload,bytes);
-   const auto handler=session->copyHandler();
+   const auto handler=type=="pinImage"?session->pinHandler():session->copyHandler();
    if(!error&&!handler)error={"clipboard_unavailable",putgd::strings::core::editor_job::the_clipboard_is_not_available(),{}};
    if(error){session->finishCopy(error);return;}
    handler(std::move(bytes),[session](Error result){session->finishCopy(std::move(result));});

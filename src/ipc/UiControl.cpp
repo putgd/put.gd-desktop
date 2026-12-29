@@ -11,7 +11,7 @@ bool knownType(const QString& type){
   // Image editor helper: progress, agent commands and their results.
   "editing","finalizing","command","commandResult",
   // Image editor Copy image: the helper staged a sanitized PNG; the resident answers.
-  "copyImage","copyResult",
+  "copyImage","pinImage","copyResult",
   // Image editor Copy text (#1428): plain text the resident copies; copyResult answers.
   "copyText",
   // Image editor check mode (#1804): what the sensitive text check found, kinds and counts only.

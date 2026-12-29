@@ -229,14 +229,14 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
  // stages it as copy.png and the resident puts it on the clipboard through
  // its native adapter. One copy at a time; nothing is handed off for upload.
  static constexpr qint64 copyBytes=128LL*1024*1024;
- bool copyPending=false;std::function<void(QJsonObject,QString,QString)> copyReply;QJsonObject copyInfo;QString copyId;
+ bool copyPending=false,pinning=false;std::function<void(QJsonObject,QString,QString)> copyReply;QJsonObject copyInfo;QString copyId;
  // A copy the resident never answers fails here, so the window never stays busy.
  QTimer copyDeadline;copyDeadline.setSingleShot(true);copyDeadline.setInterval(30000);
  const auto copyFailed=[&](const QString& code,const QString& reason){
-  copyPending=false;copyDeadline.stop();copyId.clear();files.discardCopy();window->showCopyFailed(reason);
-  if(auto reply=std::exchange(copyReply,{}))reply({},code,putgd::strings::editor::failure::copy_failed(reason));
+  copyPending=false;copyDeadline.stop();copyId.clear();files.discardCopy();window->showCopyFailed(reason,pinning);
+  if(auto reply=std::exchange(copyReply,{}))reply({},code,pinning?reason:putgd::strings::editor::failure::copy_failed(reason));
  };
- const std::function<bool(std::function<void(QJsonObject,QString,QString)>)> startCopy=[&](std::function<void(QJsonObject,QString,QString)> reply)->bool{
+ const auto startCopy=[&](std::function<void(QJsonObject,QString,QString)> reply,bool pin=false)->bool{
   if(terminal||finalizing||!window||copyPending)return false;
   // Writing, flushing and hashing the staged copy run on the export worker.
   const bool started=window->exportForCopy([&](const QByteArray& png,const QSize& size,const QString& digest){
@@ -247,10 +247,10 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
    copyInfo={{"bytes",double(png.size())},{"sha256",digest},{"width",size.width()},{"height",size.height()}};
    copyId=QUuid::createUuid().toString(QUuid::WithoutBraces);
    auto frame=envelope(nonce);frame["copyId"]=copyId;frame["bytes"]=QString::number(png.size());frame["sha256"]=digest;frame["width"]=size.width();frame["height"]=size.height();
-   if(control.send("copyImage",frame).isEmpty()){fail();return;}
+   if(control.send(pinning?"pinImage":"copyImage",frame).isEmpty()){fail();return;}
    copyDeadline.start();
   },[&files](const QByteArray& png){return png.size()>copyBytes?QString():files.writeCopy(png);});
-  if(started){copyPending=true;copyReply=std::move(reply);}
+  if(started){pinning=pin;copyPending=true;copyReply=std::move(reply);}
   return started;
  };
  QObject::connect(&copyDeadline,&QTimer::timeout,&app,[&]{if(copyPending)copyFailed("editor_timeout",putgd::strings::editor::image_editor::the_clipboard_did_not_answer());});
@@ -524,11 +524,11 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
    if(!deferred)return denied("editor_busy",putgd::strings::editor::image_editor::a_copy_is_still_being());
    return {};
   }
-  if(name=="copy"){
+  if(name=="copy"||name=="pin"){
    // Copy image as Ctrl+Shift+C does: the sanitized PNG to the clipboard.
    if(!params.isEmpty())return denied("invalid_request",putgd::strings::editor::image_editor::copy_has_no_parameters());
    if(!open)return denied("editor_finalizing",putgd::strings::editor::image_editor::the_edit_was_already_submitted());
-   deferred=startCopy([done](QJsonObject result,QString code,QString message){done(std::move(result),std::move(code),std::move(message));});
+   deferred=startCopy([done](QJsonObject result,QString code,QString message){done(std::move(result),std::move(code),std::move(message));},name=="pin");
    if(!deferred)return denied("editor_busy",putgd::strings::editor::image_editor::copy_in_progress());
    return {};
   }
@@ -711,8 +711,8 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
    // An answer for a copy that already timed out here is dropped.
    if(!copyPending||object["copyId"].toString()!=copyId)return;
    if(!object["ok"].toBool()){copyFailed(object["code"].toString().left(64),object["message"].toString().left(256));return;}
-   copyPending=false;copyDeadline.stop();copyId.clear();window->showCopied();
-   if(auto reply=std::exchange(copyReply,{})){auto result=copyInfo;result["copied"]=true;reply(result,{},{});}
+   copyPending=false;copyDeadline.stop();copyId.clear();window->showCopied(pinning);
+   if(auto reply=std::exchange(copyReply,{})){auto result=copyInfo;result[pinning?"pinned":"copied"]=true;reply(result,{},{});}
    return;
   }
   // #2134: the resident's answer for a false-alarm report; its staged files are already gone.
@@ -809,6 +809,7 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
    if(hasStyle){document->setStyleLimit(styleMaxPixels);window->setSavedStyle(savedStyle);if(styleStart&&!checkMode){auto style=savedStyle;style.enabled=true;document->setInitialStyle(style);window->documentEdited();}}
    QObject::connect(window.get(),&EditorWindow::cancelRequested,&app,[&]{window->setBusy(putgd::strings::editor::image_editor::discarding());refuse("edit_cancelled");});
    QObject::connect(window.get(),&EditorWindow::uploadRequested,&app,submit);
+   QObject::connect(window.get(),&EditorWindow::pinRequested,&app,[&]{startCopy({},true);});
    QObject::connect(window.get(),&EditorWindow::copyRequested,&app,[&]{startCopy({});});
    // #2134: Not sensitive in the editor the check opened, as the panel's button.
    QObject::connect(window.get(),&EditorWindow::falseAlarmRequested,&app,[&]{QString code,message;reportFalseAlarm({},code,message);});

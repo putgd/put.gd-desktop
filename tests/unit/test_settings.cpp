@@ -1,4 +1,5 @@
 #include "core/SettingsService.h"
+#include "core/PinGeometry.h"
 #include "core/Shorteners.h"
 #include "core/CommandText.h"
 #include "core/TextJobProtocol.h"
@@ -36,6 +37,27 @@ class SettingsContract final : public QObject {
         return QDir(folder).entryList({"config.unreadable-*"}, QDir::Files | QDir::Hidden, QDir::Name);
     }
 private slots:
+    void pinUsesLogicalCoordinatesAndZoomAnchor() {
+        putgd::PinGeometry pin{QRect(-300, 140, 200, 100), QSize(200, 100)};
+        const QList<QRect> outputs{{0, 0, 1920, 1080}, {-1440, 0, 1440, 900}};
+        pin.keepVisible(outputs);
+        QCOMPARE(pin.rect, QRect(-300, 140, 200, 100));
+        pin.scale(150, {-260, 160});
+        QCOMPARE(pin.rect, QRect(-320, 130, 300, 150));
+        pin.scale(100, {-260, 160});
+        QCOMPARE(pin.rect, QRect(-300, 140, 200, 100));
+        pin.keepVisible({outputs.first()});
+        QCOMPARE(pin.rect.center(), outputs.first().center());
+    }
+    void pinOnlyTakesAnOptionalHotkey() {
+        auto doc=putgd::SettingsService::defaults();
+        auto actions=doc["actions"].toObject();
+        actions.remove("pin");doc["actions"]=actions;
+        const auto normalized=putgd::Settings::normalized(doc);
+        QCOMPARE(normalized["actions"].toObject()["pin"].toObject(), (QJsonObject{{"shortcut", QString{}}}));
+        actions["pin"]=actions["region"];doc["actions"]=actions;
+        QCOMPARE(putgd::Settings::validate(doc).details["path"].toString(), QStringLiteral("/actions/pin"));
+    }
     void shortenerCannotReceiveAccessLinksOrReuseAKeyOnAnotherServer() {
         using namespace putgd;
         const auto validator = [](auto, auto) { return Error{}; };

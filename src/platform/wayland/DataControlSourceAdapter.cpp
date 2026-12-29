@@ -24,7 +24,7 @@ std::optional<quint64> DataControlSourceAdapter::lastCopyRevision()const {
 }
 QJsonObject DataControlSourceAdapter::capabilities()const {
  const QJsonObject capture{{"available",false},{"error",captureUnavailable}};
- return {{"adapter","wayland-data-control"},{"capture",QJsonObject{{"region",capture},{"text",capture},{"copyimage",capture},{"window",capture},{"desktop",capture}}},{"clipboard",clipboard_.status()},{"shortcuts",QJsonObject{{"holder","none"},{"available",false}}}};
+ return {{"adapter","wayland-data-control"},{"capture",QJsonObject{{"region",capture},{"text",capture},{"copyimage",capture},{"pin",capture},{"window",capture},{"desktop",capture}}},{"clipboard",clipboard_.status()},{"shortcuts",QJsonObject{{"holder","none"},{"available",false}}}};
 }
 Error DataControlSourceAdapter::unavailable()const {
  return {"source_unsupported",clipboard_.status()["error"].toString(),{}};

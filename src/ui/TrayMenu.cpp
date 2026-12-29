@@ -1,3 +1,4 @@
+#include "putgd/strings/core.h"
 #include "TrayMenu.h"
 #include "core/CommandText.h"
 #include "core/Settings.h"
@@ -96,6 +97,8 @@ constexpr Row rows[] {
  // 63: under the album rows while no destination can show an album; opens Destinations (council 2026-12-08).
  /*63*/ {Kind::Command, "album-host", [](){return strings::tray::menu::album_host();}, 60, "trayAlbumHost"},
  /*64*/ {Kind::Command, "shorten", nullptr, 60, "trayShortenClipboard"},
+ /*65*/ {Kind::Command, "pin", nullptr, 59, "pin"},
+ /*66*/ {Kind::Command, "close-pins", [](){return strings::core::pins::close_all();}, 59, "close-pins"},
 };
 constexpr int total = sizeof(rows) / sizeof(rows[0]);
 // Output detail rows in order: the first six, then 38, 40 and 45.
@@ -128,7 +131,7 @@ QList<int> children(int id) {
  if (id == 13) return {52, 61, 14, 15};
  if (id == 23) return {24, 25, 26, 27, 28, 29, 38, 40, 45, 46, 30};
  if (id == 58) return {32, 2, 31, 3, 39, 50};
- if (id == 59) return {41, 51};
+ if (id == 59) return {41, 51, 65, 66};
  if (id == 60) return {54, 55, 64, 62, 56, 57, 63};
  QList<int> result;
  for (int child = 1; child <= total; ++child) if (row(child).parent == id) result.append(child);

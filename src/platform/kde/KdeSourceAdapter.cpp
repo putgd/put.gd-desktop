@@ -59,7 +59,7 @@ QJsonObject KdeSourceAdapter::capabilities()const{
  if(core_)region["helper"]=helper;
  QJsonObject shortcuts{{"holder","kde"},{"available",shortcuts_.available()},{"bindings",shortcuts_.status()}};
  if(!shortcuts_.available()&&!shortcuts_.error().isEmpty())shortcuts["error"]=shortcuts_.error();
- return {{"adapter","kde-wayland"},{"resident",core_?"qt-core":"qt-widgets"},{"captureHelper",helper},{"outputs",outputs},{"capture",QJsonObject{{"region",region},{"text",region},{"copyimage",region},{"window",window},{"desktop",desktop},{"monitor",monitor},{"repeat",repeat}}},{"delay",delay},{"clipboard",clipboard_.status()},{"shortcuts",shortcuts}};
+ return {{"adapter","kde-wayland"},{"resident",core_?"qt-core":"qt-widgets"},{"captureHelper",helper},{"outputs",outputs},{"capture",QJsonObject{{"region",region},{"text",region},{"copyimage",region},{"pin",region},{"window",window},{"desktop",desktop},{"monitor",monitor},{"repeat",repeat}}},{"delay",delay},{"clipboard",clipboard_.status()},{"shortcuts",shortcuts}};
 }
 SourceAdapter::PreparedAcquisition KdeSourceAdapter::prepareAcquisition(const QString& requested){
  // Copy text (#1428) selects exactly as a region does, with the same selector,
@@ -132,7 +132,7 @@ void KdeSourceAdapter::captureArea(QList<CaptureFrame> frozen,quint64 revision,Q
  captureScreens(std::move(frozen),revision,selection,limits,std::move(cb));
 }
 std::function<void(PayloadResult)> KdeSourceAdapter::remembering(QRectF selection,QList<CaptureFrame> layout,std::function<void(PayloadResult)> cb,bool remember){
- if(!remember)return cb;
+ if(!remember)return [selection,cb=std::move(cb)](PayloadResult result){result.payload.selection=selection;cb(std::move(result));};
  QPointer<KdeSourceAdapter> guard(this);for(auto& frame:layout)frame.pixels={};
  return [guard,selection,layout=std::move(layout),cb=std::move(cb)](PayloadResult result)mutable{
   if(guard&&!result.error)guard->lastRegion_=RegionMemory{selection,std::move(layout)};

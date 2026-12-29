@@ -84,7 +84,7 @@ void WaylandCaptureAdapter::captureArea(QList<CaptureFrame> frozen,quint64 revis
  captureScreens(std::move(frozen),revision,selection,limits,std::move(cb));
 }
 std::function<void(PayloadResult)> WaylandCaptureAdapter::remembering(QRectF selection,QList<CaptureFrame> layout,std::function<void(PayloadResult)> cb,bool remember){
- if(!remember)return cb;
+ if(!remember)return [selection,cb=std::move(cb)](PayloadResult result){result.payload.selection=selection;cb(std::move(result));};
  QPointer<WaylandCaptureAdapter> guard(this);for(auto& frame:layout)frame.pixels={};
  return [guard,selection,layout=std::move(layout),cb=std::move(cb)](PayloadResult result)mutable{
   if(guard&&!result.error)guard->lastRegion_=RegionMemory{selection,std::move(layout)};
