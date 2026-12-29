@@ -17,8 +17,9 @@ export DEBIAN_FRONTEND=noninteractive PUTGD_PKG_LABEL="CI image $profile"
 # After the ranked mirrors: a checked-in list of public HTTPS mirrors (#1668).
 export PUTGD_APT_LAST_RESORT_MIRRORS=$root/tools/ci/apt-last-resort-mirrors.txt
 
-# The packages the linux (24.04/26.04) and sanitizers jobs build and test with.
-test_packages=(build-essential ccache git ca-certificates passwd util-linux python3 cmake ninja-build pkg-config
+# The packages the linux (24.04/26.04) and sanitizers jobs build and test with. With zstd, actions/cache
+# writes archives that every other CI image and the hosted runner can restore.
+test_packages=(build-essential zstd ccache git ca-certificates passwd util-linux python3 cmake ninja-build pkg-config
   libtesseract-dev libleptonica-dev libzxing-dev tesseract-ocr-eng qt6-base-dev qt6-svg-dev qt6-base-dev-tools
   libqt6sql6-sqlite qt6-wayland-dev qtkeychain-qt6-dev libxcb1-dev libxcb-keysyms1-dev libxcb-util-dev
   libxcb-image0-dev libxcb-randr0-dev libxcb-xfixes0-dev libxcb-damage0-dev libxcb-shape0-dev libxcb-xinput-dev
@@ -37,7 +38,8 @@ fi
 
 case "$profile" in
   linux-24.04|linux-26.04)
-    packages=("${test_packages[@]}" qemu-utils nodejs npm gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+    # mold links the hundreds of test programs.
+    packages=("${test_packages[@]}" mold qemu-utils nodejs npm gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
       gstreamer1.0-plugins-ugly gstreamer1.0-pipewire gstreamer1.0-libav)
     if [ "$profile" = linux-26.04 ]; then
       # faketime pins the UI catalog clock; Pillow and numpy support shared image-diff tests.
@@ -54,18 +56,18 @@ case "$profile" in
   sanitizers)
     # nightly.yml runs every test here (#2065): the GStreamer plugins for the recording and
     # scroll-capture tests, and labwc for budgie_labwc_integration, which skips without it.
-    bash "$install" "${test_packages[@]}" clang libclang-rt-dev llvm curl liblayershellqtinterface-dev \
+    bash "$install" "${test_packages[@]}" clang lld libclang-rt-dev llvm curl liblayershellqtinterface-dev \
       gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-pipewire \
       gstreamer1.0-libav labwc wl-clipboard wlr-randr
     useradd --create-home --shell /bin/bash putgd-ci
     ;;
   native-*)
-    # git and ca-certificates for actions/checkout, then the release builder's packages. ubuntu24.04 also
-    # has zstd, so actions/cache writes what jobs outside any container can restore (#1652).
+    # git and ca-certificates for actions/checkout and zstd for actions/cache (#1652), then the release
+    # builder's packages.
     if [ "$ID" = arch ]; then
-      pacman -Syu --noconfirm --needed git ca-certificates
+      pacman -Syu --noconfirm --needed git ca-certificates zstd
     else
-      bash "$install" git ca-certificates $([ "$profile" != native-ubuntu24.04 ] || echo zstd)
+      bash "$install" git ca-certificates zstd
     fi
     bash "$root/tools/releases/install-native-deps.sh"
     # Fedora's zstd requires any libzstd.so.1, so the dependency install upgrades libzstd past the
