@@ -475,10 +475,12 @@ class NightlyPublicationTest(unittest.TestCase):
 
     def test_installer_release_publishes_only_installers_and_support_files(self):
         self.installer_fixture()
-        with patch.object(publish.support_assets, 'publish') as linked, \
+        with patch.object(self, 'changes', wraps=self.changes) as changelog, \
+                patch.object(publish.support_assets, 'publish') as linked, \
                 patch.object(publish.support_assets, 'verify_public'), \
                 patch.object(publish.support_assets, 'verify_proton'):
             self.invoke()
+        changelog.assert_called_once()
         linked.assert_called_once()
         self.assertEqual(set(self.remote_files), publish.support_assets.inventory(self.release['version']))
         self.assertEqual(len(self.remote_files), 19)
