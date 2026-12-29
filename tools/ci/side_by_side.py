@@ -14,14 +14,11 @@ import time
 def given_environment():
     """The environment this script was started with.
 
-    Where no locale is set, Python adds LC_CTYPE to its own. ccache then finds
-    nothing of what was compiled without it.
+    Where the locale is C or not set, Python changes LC_CTYPE in its own. ccache
+    then finds nothing of what was compiled without that.
     """
-    environment = dict(os.environ)
     with open('/proc/self/environ', 'rb') as given:
-        if not any(entry.startswith(b'LC_CTYPE=') for entry in given.read().split(b'\0')):
-            environment.pop('LC_CTYPE', None)
-    return environment
+        return dict(entry.split(b'=', 1) for entry in given.read().split(b'\0') if b'=' in entry)
 
 
 def run(commands):

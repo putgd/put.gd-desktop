@@ -32,8 +32,8 @@ class SideBySide(unittest.TestCase):
         self.assertLessEqual({'first', 'second'}, set(done.stdout.splitlines()))
 
     def test_commands_get_the_environment_of_the_step(self):
-        # Python adds LC_CTYPE where no locale is set, and that emptied the compiler cache's hits.
-        for given in ({}, {'LC_CTYPE': 'C.UTF-8'}, {'LANG': 'C.UTF-8', 'NAME': 'a value'}):
+        # Python changes LC_CTYPE where the locale is C or not set, and then the compiler cache had almost no hits.
+        for given in ({}, {'LC_CTYPE': 'C'}, {'LC_CTYPE': ''}, {'LC_CTYPE': 'C.UTF-8'}, {'LANG': 'C.UTF-8', 'NAME': 'a = value'}):
             with self.subTest(given=given):
                 environment = {'PATH': '/usr/bin:/bin'} | given
                 wanted = subprocess.run(['bash', '-ec', 'env'], env=environment, capture_output=True, text=True, check=True)
