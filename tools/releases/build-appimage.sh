@@ -16,7 +16,15 @@ cmake --preset release -DPUTGD_OCR=ON -DPUTGD_BUNDLE_PROTON=ON -DBUILD_TESTING=O
   -DPUTGD_RELEASE_TAG="$release_tag" -DPUTGD_PACKAGE_TARGET=appimage -DOpenGL_GL_PREFERENCE=LEGACY -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib \
   -DCMAKE_PREFIX_PATH="$PWD/build/appimage-deps;$QT_ROOT_DIR;$PWD/build/sdk"
 unset PUTGD_GDRIVE_OAUTH_CLIENT_ID PUTGD_GDRIVE_OAUTH_CLIENT_SECRET PUTGD_DROPBOX_APP_KEY
-cmake --build --preset release --parallel "${PUTGD_BUILD_JOBS:-2}"
+build="cmake --build --preset release --parallel ${PUTGD_BUILD_JOBS:-2}"
+if [ "${PUTGD_APPIMAGE_FETCH_NOTICES:-0}" = 1 ]; then
+  # build/appimage-deps came from the cache, without the sources that hold its
+  # notices. Compiling needs none of them, so they download beside it.
+  python3 tools/ci/side_by_side.py "$build" \
+    'exec timeout 20m python3 tools/releases/provision-appimage.py --qt-root "$QT_ROOT_DIR" --skip-build'
+else
+  $build
+fi
 # The helper must link the pinned FFmpeg, never the builder's distro libraries.
 # Each library's soname comes from the pinned build itself, so a new FFmpeg major
 # needs no edit here; a library missing from the prefix or linked at another

@@ -232,7 +232,7 @@ jobs:
         with:
           name: debug-symbols-${{ matrix.name }}
           path: build/debug-symbols/
-          compression-level: 1
+          compression-level: 0 # the symbols are compressed already
           if-no-files-found: error
           retention-days: 90
       - name: Stage flat native artifact evidence
@@ -511,19 +511,14 @@ jobs:
         run: |
           python3 tools/ci/sdk_cache.py verify --key '${{ steps.sdk-key.outputs.key }}'
           python3 tools/ci/sdk_cache.py verify --prefix build/appimage-deps --manifest build/appimage-deps-cache.json --key '${{ steps.sdk-key.outputs.key }}'
-      - name: Verify pinned SDK source, provision pinned Proton helper and fetch fresh notices
-        # None needs the others, so they download and build side by side.
+      - name: Verify pinned SDK source and provision pinned Proton helper
+        # Neither needs the other, so they download and build side by side.
         timeout-minutes: 20
         env:
-          DEPENDENCIES_RESTORED: ${{ steps.sdk-cache.outputs.cache-hit }}
           # npm's own per-request retries for registry errors (#368); #332's exit 152 is a CPU-time kill, not this.
           npm_config_fetch_retries: '5'
         run: |
-          set -- 'python3 tools/proton/provision_runtime.py' 'bash tools/ci/download-sdk-source.sh'
-          if [ "$DEPENDENCIES_RESTORED" = true ]; then
-            set -- "$@" 'python3 tools/releases/provision-appimage.py --qt-root "$QT_ROOT_DIR" --skip-build'
-          fi
-          python3 tools/ci/side_by_side.py "$@"
+          python3 tools/ci/side_by_side.py 'python3 tools/proton/provision_runtime.py' 'bash tools/ci/download-sdk-source.sh'
       - name: Standard upstream dependency builds
         if: steps.sdk-cache.outputs.cache-hit != 'true'
         run: |
@@ -556,6 +551,8 @@ jobs:
           PUTGD_GDRIVE_OAUTH_CLIENT_ID: ${{ secrets.PUTGD_GDRIVE_OAUTH_CLIENT_ID }}
           PUTGD_GDRIVE_OAUTH_CLIENT_SECRET: ${{ secrets.PUTGD_GDRIVE_OAUTH_CLIENT_SECRET }}
           PUTGD_DROPBOX_APP_KEY: ${{ secrets.PUTGD_DROPBOX_APP_KEY }}
+          # The dependency builds above leave the notices behind; restored dependencies come without them.
+          PUTGD_APPIMAGE_FETCH_NOTICES: ${{ steps.sdk-cache.outputs.cache-hit == 'true' && '1' || '0' }}
         run: |
           echo "CCACHE_BUILD_START=$(date +%s)" >> "$GITHUB_ENV"
           ccache --zero-stats
@@ -578,7 +575,7 @@ jobs:
         with:
           name: debug-symbols-appimage
           path: build/debug-symbols/
-          compression-level: 1
+          compression-level: 0 # the symbols are compressed already
           if-no-files-found: error
           retention-days: 90
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

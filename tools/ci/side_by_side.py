@@ -11,14 +11,26 @@ import sys
 import time
 
 
+def given_environment():
+    """The environment this script was started with.
+
+    Where the locale is C or not set, Python changes LC_CTYPE in its own. ccache
+    then finds nothing of what was compiled without that.
+    """
+    with open('/proc/self/environ', 'rb') as given:
+        return dict(entry.split(b'=', 1) for entry in given.read().split(b'\0') if b'=' in entry)
+
+
 def run(commands):
     signals = (signal.SIGINT, signal.SIGTERM)
     for number in signals:
         signal.signal(number, lambda received, _: sys.exit(128 + received))
+    environment = given_environment()
     started = []
     try:
         for command in commands:
-            started.append(subprocess.Popen(['bash', '-ec', command], stdin=subprocess.DEVNULL, start_new_session=True))
+            started.append(subprocess.Popen(['bash', '-ec', command], stdin=subprocess.DEVNULL, start_new_session=True,
+                                            env=environment))
         print(f'Started {len(started)} commands side by side', flush=True)
         while True:
             codes = [process.poll() for process in started]
