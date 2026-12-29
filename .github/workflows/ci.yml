@@ -532,6 +532,7 @@ jobs:
             tools/ci
       - uses: ./.github/actions/sanitizers/report
         with:
+          suite-result: ${{ needs.sanitizers.result }}
           token: ${{ github.token }}
 
   stale-caches:

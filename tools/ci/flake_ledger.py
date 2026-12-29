@@ -331,7 +331,8 @@ def failure_comment(found, ledger, job):
         lines.append(f"- `{name}`: {why}" if name else f"- {why}")
         if details:
             lines += ['', '  ```', *('  ' + line for line in details[:24]), '  ```']
-    lines += ['', 'Full output: the `ctest-clang-asan-all-*` artifacts of the run (`LastTest.log`).']
+    lines += ['', 'Check the workflow run for setup errors. When tests ran, their output is in '
+                  'the `ctest-clang-asan-all-*` artifacts (`LastTest.log`).']
     return '\n'.join(lines)[:60000] + '\n'
 
 
@@ -387,6 +388,7 @@ def main(argv=None):
     failed = sub.add_parser('failures')
     failed.add_argument('ledger', type=Path)
     failed.add_argument('--shards', type=int)
+    failed.add_argument('--suite-result', choices=('success', 'failure', 'cancelled', 'skipped'))
     failed.add_argument('--title', required=True)
     failed.add_argument('--job', required=True)
     failed.add_argument('--output', type=Path)
@@ -394,6 +396,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     token = os.environ.get('GITHUB_TOKEN') or os.environ.get('GH_TOKEN', '')
     if args.command == 'failures':
+        if args.suite_result == 'skipped':
+            return failures(None, args.title, args.job, args.repo, token, args.output,
+                            found=[(None, 'The sanitizer suite did not start. Check the prerequisite jobs in this run.', [])])
         if args.shards is not None:
             return failures(None, args.title, args.job, args.repo, token, args.output,
                             found=shard_failures(args.ledger, args.shards))

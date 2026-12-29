@@ -395,7 +395,8 @@ exit "$STATUS"
         self.assertIn("needs.ui-catalog.result == 'success'", job(nightly, 'surface-map'))
         self.assertIn("if: needs.plan.outputs.skip == 'false'", job(nightly, 'ui-catalog'))
         for name in ('ui-catalog', 'images', 'sanitizers', 'sanitizer-report'):
-            self.assertIn('ref: ${{ needs.plan.outputs.source_sha }}', job(nightly, name))
+            ref = 'needs.plan.outputs.source_sha' + (' || github.sha' if name == 'sanitizer-report' else '')
+            self.assertIn('ref: ${{ ' + ref + ' }}', job(nightly, name))
             self.assertNotIn('publish', job(nightly, name).split('needs: ', 1)[1].splitlines()[0])
         self.assertNotIn('ui-catalog', publish.split('runs-on:', 1)[0])
         notify = publish.split('- name: Notify put.gd-site\n', 1)[1].split('      - name:', 1)[0]
@@ -508,12 +509,16 @@ exit "$STATUS"
             self.assertIn('!cancelled()', report)
             self.assertIn('issues: write', report)
             self.assertIn('uses: ./.github/actions/sanitizers/report', report)
+            self.assertIn('suite-result: ${{ needs.sanitizers.result }}', report)
             self.assertNotIn('continue-on-error', report)
         self.assertIn('inputs.full_sanitizers', job(workflow('ci.yml'), 'sanitizer-report'))
         self.assertIn("(!inputs.package_only || inputs.package_only == 'off')", job(workflow('ci.yml'), 'sanitizer-report'))
-        self.assertIn('ref: ${{ needs.plan.outputs.source_sha }}', job(nightly, 'sanitizer-report'))
+        self.assertIn("if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' }}", job(nightly, 'sanitizer-report'))
         self.assertIn('sanitizer-report', job(workflow('ci.yml'), 'ci').split('runs-on:', 1)[0])
         report_action = (ROOT / '.github/actions/sanitizers/report/action.yml').read_text()
+        self.assertIn("if: inputs.suite-result != 'skipped'\n      uses: actions/download-artifact@", report_action)
+        self.assertIn('SUITE_RESULT: ${{ inputs.suite-result }}', report_action)
+        self.assertIn('--suite-result "$SUITE_RESULT"', report_action)
         self.assertIn('flake_ledger.py failures build/reports --shards 5', report_action)
         # clang-asan-all is the whole set but the two uninstrumented binaries; clang-asan keeps its subset.
         presets = {preset['name']: preset for preset in json.loads((ROOT / 'CMakePresets.json').read_text())['testPresets']}

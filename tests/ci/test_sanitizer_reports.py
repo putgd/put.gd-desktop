@@ -36,6 +36,24 @@ class SanitizerReports(unittest.TestCase):
         self.shard(2, 'two', 'passed_on_retry')
         self.assertEqual(flake_ledger.shard_failures(self.root, 2), [])
 
+    def test_skipped_matrix_alerts_once_even_when_no_reports_exist(self):
+        summary = self.root / 'summary.md'
+        env = dict(GITHUB_REPOSITORY='example/test', GITHUB_RUN_ID='42', GITHUB_TOKEN='fixture')
+        with patch.dict(flake_ledger.os.environ, env, clear=True), patch.object(flake_ledger, 'GitHub') as github:
+            call = github.return_value.call
+            call.side_effect = [{'items': [{'title': 'daily', 'number': 7, 'html_url': 'example'}]}, {}]
+            result = flake_ledger.main(['failures', str(self.root / 'absent'), '--shards', '5',
+                                        '--suite-result', 'skipped', '--job', 'suite', '--title', 'daily',
+                                        '--output', str(summary)])
+        self.assertEqual(result, 1)
+        self.assertEqual(call.call_count, 2)
+        self.assertEqual(call.call_args.args[:2], ('POST', '/repos/example/test/issues/7/comments'))
+        comment = call.call_args.args[2]['body']
+        self.assertIn('The sanitizer suite did not start', comment)
+        self.assertIn('actions/runs/42/attempts/1', comment)
+        self.assertNotIn('ledger', comment)
+        self.assertIn(comment, summary.read_text())
+
     def test_missing_or_invalid_artifact_blocks_success(self):
         for path in (self.first, self.second, self.preset):
             with self.subTest(path=path):
