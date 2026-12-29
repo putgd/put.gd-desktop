@@ -30,8 +30,14 @@ int deadlineMs(const QString& method) {
     if (method == "recording.capabilities" || method == "recording.microphones" || method == "recording.prepare") return recordingProbeReplyMs + transportMarginMilliseconds;
     if (method == "scroll.capabilities") return scrollProbeReplyMs + transportMarginMilliseconds;
     if (method == "recording.stop" || method == "scroll.stop") return recordingStopReplyMs + transportMarginMilliseconds;
-    // Unlocking can wait on a keyring prompt; an error log step may be that unlock (#1753).
-    if (method == "history.unlockCredentials" || method == "errors.act") return 300000 + transportMarginMilliseconds;
+    if (method == "history.copyLink" || method == "history.copyLinks" || method == "history.qr") return linkRefreshReplyMs + transportMarginMilliseconds;
+    if (method == "history.unlockCredentials" || method == "history.unlockLinkCredentials" || method == "errors.act") return keyringUnlockReplyMs + transportMarginMilliseconds;
+    if (method == "text.cancel" || method == "editor.apply") return textJobReplyMs + transportMarginMilliseconds;
+    if (method == "editor.saveCopy") return editorCopyReplyMs + transportMarginMilliseconds;
+    if (method == "update.check") return updateCheckReplyMs + transportMarginMilliseconds;
+    if (method == "text.status" || method == "text.downloadModel" || method == "text.cancelModelDownload" || method == "text.deleteModel") return textModelReplyMs + transportMarginMilliseconds;
+    if (method.startsWith("scroll.")) return scrollCommandReplyMs + transportMarginMilliseconds;
+    if (method.startsWith("recording.")) return recordingCommandReplyMs + transportMarginMilliseconds;
     return deadlineMilliseconds;
 }
 

@@ -31,6 +31,16 @@ inline constexpr int falseAlarmReplyMs = 90000;
 // Recording and scroll commands that may run the first capability probe before
 // answering (RecordingBackend.h / ScrollBackend.h, #3607).
 inline constexpr int recordingProbeReplyMs = 40000, recordingStopReplyMs = 30000, scrollProbeReplyMs = 30000, scrollPrepareReplyMs = 55000;
+// history.copyLink, history.copyLinks and history.qr ask the server first when a signed link has expired.
+inline constexpr int linkRefreshReplyMs = 630000;
+// Unlocking waits while a person answers the keyring's own prompt; an error log step may be that unlock (#1753).
+inline constexpr int keyringUnlockReplyMs = 300000;
+// text.cancel and editor.apply answer once recognition has stopped or finished; editor.saveCopy once a helper wrote the file.
+inline constexpr int textJobReplyMs = 35000, editorCopyReplyMs = 80000;
+// update.check waits for its child; the text.* model commands may verify or stop a download first (#293, #2364).
+inline constexpr int updateCheckReplyMs = 55000, textModelReplyMs = 45000;
+// The recording and scroll commands that wait for one answer from the helper.
+inline constexpr int recordingCommandReplyMs = 30000, scrollCommandReplyMs = 40000;
 namespace SessionProtocol {
 inline constexpr qsizetype maximumRequest = 1024 * 1024;
 inline constexpr qsizetype maximumResponse = 16 * 1024 * 1024;
