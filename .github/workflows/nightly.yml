@@ -235,7 +235,7 @@ jobs:
     needs: [plan, publish, ui-catalog]
     if: ${{ !cancelled() && needs.publish.result == 'success' && needs.ui-catalog.result == 'success' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
       id-token: write  # assume the putgd-map-publish role through OIDC
