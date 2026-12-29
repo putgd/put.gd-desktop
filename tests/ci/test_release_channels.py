@@ -26,10 +26,10 @@ def job(text, name):
 
 
 class Workflows(unittest.TestCase):
-    def test_exactly_eight_workflows_and_no_tag_or_cross_workflow_triggers(self):
+    def test_known_workflows_and_no_tag_or_cross_workflow_triggers(self):
         self.assertEqual(sorted(path.name for path in WORKFLOWS.glob('*.yml')),
                          ['ci-images.yml', 'ci.yml', 'map-redraw.yml', 'nightly.yml', 'nix.yml', 'package.yml',
-                          'release.yml', 'renovate.yml'])
+                          'release.yml', 'renovate.yml', 'ui-catalog.yml'])
         for path in WORKFLOWS.glob('*.yml'):
             text = path.read_text()
             with self.subTest(workflow=path.name):
@@ -43,8 +43,8 @@ class Workflows(unittest.TestCase):
         for command in ('plan $ONLY_NEW', 'clear "$TAG"'):
             self.assertIn(f'run: python3 -I -B -S tools/ci/redraw.py {command} --output "$GITHUB_OUTPUT"', redraw)
         self.assertNotIn('surface_map/redraw.py', redraw)
-        for name in ('ci.yml', 'nightly.yml'):
-            self.assertEqual(workflow(name).count('tools/maintenance/harness.py "$RUNNER_TEMP/test-harness"'), 2)
+        for name, count in (('ci.yml', 2), ('nightly.yml', 1), ('ui-catalog.yml', 1)):
+            self.assertEqual(workflow(name).count('tools/maintenance/harness.py "$RUNNER_TEMP/test-harness"'), count)
             self.assertNotIn('surface_map/harness.py', workflow(name))
 
     def test_redraw_bootstraps_the_selected_rules_and_stops_on_an_incomplete_pin(self):
@@ -179,7 +179,8 @@ exit "$STATUS"
 
     def test_nightly_publishes_push_ci_packages_only_from_a_verified_nightly_push(self):
         plan = job(workflow('nightly.yml'), 'plan')
-        self.assertIn('python3 tools/ci/reuse_ci.py packages --commit "$SOURCE_SHA" --wait-minutes 25', plan)
+        self.assertIn('python3 tools/ci/reuse_ci.py packages --commit "$SOURCE_SHA" --wait-for-completion', plan)
+        self.assertIn('timeout-minutes: 240', plan)
         self.assertIn('actions: read', plan)
         self.assertIn("if: steps.reuse.outputs.run_id != ''", plan.split('name: source-ci-provenance', 1)[0])
         # Push CI on nightly, and manual runs as a test, build under the planned nightly name; callers with a
@@ -227,7 +228,7 @@ exit "$STATUS"
     def test_packages_build_every_format_and_collect_only_tagged_runs(self):
         packages = workflow('package.yml')
         self.assertIn('  workflow_call:\n', packages)
-        for text in ('name: ubuntu24.04', 'name: ubuntu26.04', 'name: debian13', 'name: fedora44', 'name: fedora45',
+        for text in ('["ubuntu24.04","ubuntu26.04","debian13","fedora44","fedora45"]',
                      'python3 tools/releases/native.py', 'bash tools/releases/build-appimage.sh',
                      'python3 tools/releases/check_source_build.py', "if: matrix.name == 'ubuntu24.04'",
                      'check_source_build.py --inputs-of build/release'):
@@ -242,20 +243,43 @@ exit "$STATUS"
         self.assertIn('name: release-native-archlinux', install)
         self.assertIn('bash tools/releases/smoke-arch.sh', install)
         sources = job(packages, 'appimage-sources').split('steps:', 1)[0]
-        self.assertIn("if: github.event_name != 'pull_request' || github.base_ref != 'nightly' || "
-                      "!inputs.defer_sources || inputs.release_tag != '' || inputs.planned_nightly\n", sources)
+        self.assertIn("if: inputs.package_target == '' && (github.event_name != 'pull_request' || "
+                      "github.base_ref != 'nightly' || !inputs.defer_sources || "
+                      "inputs.release_tag != '' || inputs.planned_nightly)\n", sources)
         collect = job(packages, 'collect')
         self.assertIn("if: inputs.release_tag != ''", collect)
         self.assertIn('needs: [native, arch, arch-install, appimage, appimage-sources, sbom]', collect)
         self.assertIn('python3 tools/releases/collect.py', collect)
         self.assertIn('name: release-assets', collect)
-        # Every run, tagged or not, makes the SBOMs and their vulnerability report (#420).
+        # Full package runs make the SBOMs and their vulnerability report (#420).
         sbom = job(packages, 'sbom')
         self.assertIn('needs: [native, arch, arch-install, appimage]', sbom)
-        self.assertNotIn('if:', sbom.split('steps:', 1)[0])
+        self.assertIn("if: inputs.package_target == ''\n", sbom.split('steps:', 1)[0])
         for text in ('sbom.py tools', 'sbom.py database', 'sbom.py generate', 'sbom.py scan', '--release-tag "$RELEASE_TAG"',
                      'name: release-sbom', 'name: vulnerability-report'):
             self.assertIn(text, sbom)
+
+    def test_package_only_dispatch_has_its_own_check_and_cannot_publish_or_save_caches(self):
+        ci = workflow('ci.yml')
+        self.assertIn("format('ci-packages-{0}', github.run_id)", ci)
+        gate = job(ci, 'ci')
+        self.assertIn("inputs.package_only == 'off'", gate)
+        self.assertIn("'Full CI (not selected)' || 'CI'", gate)
+        for name in ('branch-images', 'branch-packages', 'branch-catalog'):
+            block = job(ci, name)
+            self.assertNotRegex(block, r'(?m)^ +(?:contents|packages): write$')
+            self.assertNotIn('secrets:', block)
+        builds = workflow('package.yml')
+        for name in ('native', 'arch', 'appimage'):
+            lines = job(builds, name).splitlines()
+            for index, line in enumerate(lines):
+                if 'actions/cache/save@' in line:
+                    guard = lines[index + 1] if lines[index + 1].strip().startswith('if:') else lines[index - 1]
+                    self.assertIn("if: inputs.package_target == '' &&", guard)
+        self.assertIn("if: inputs.release_tag != ''", job(builds, 'collect'))
+        catalog = workflow('ui-catalog.yml')
+        self.assertNotIn('actions/cache/save', catalog)
+        self.assertNotRegex(catalog, r'(?m)^ +(?:contents|packages): write$')
 
     def test_nightly_is_scheduled_skips_unchanged_source_and_gates_publication_on_ci(self):
         nightly = workflow('nightly.yml')
@@ -383,10 +407,14 @@ exit "$STATUS"
             with self.subTest(caller=caller):
                 for name in secret_names:
                     self.assertIn(f'{name}: ${{{{ secrets.{name} }}}}', block)
-        for non_package_job in ('changes', 'images', 'contracts', 'linux', 'sanitizers', 'caches', 'pipewire', 'ci'):
+        for non_package_job in ('changes', 'images', 'contracts', 'linux', 'sanitizers', 'caches', 'pipewire', 'ci',
+                                'branch-images', 'branch-packages', 'branch-catalog'):
             block = job(ci, non_package_job)
             for name in secret_names:
                 self.assertNotIn(name, block)
+
+        for name in secret_names:
+            self.assertNotIn(name, workflow('ui-catalog.yml'))
 
         # Only native, arch and appimage build steps receive the secrets; sources/sbom/collect never do.
         for pkg_job in ('native', 'arch', 'appimage'):
