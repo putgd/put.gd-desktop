@@ -107,19 +107,26 @@ class HostedPackages(unittest.TestCase):
         shortest = min(int(re.search(r'^    timeout-minutes: (\d+)', job('ci.yml', name), re.M)[1]) for name in CONTRACTS)
         self.assertLess(longest, 60 * shortest * 2 / 3)
 
-    def test_tools_the_runner_has_are_not_installed_again(self):
-        self.program('sudo', '#!/bin/bash\necho "$*" >> "$CALLS"\n')
-        for workflow, name, tools in (('package.yml', 'sbom', ('rpm2cpio', 'cpio')), ('nightly-publish.yml', 'publish', ('zstd',))):
-            line = next(line for line in install_step(workflow, name)['run'].splitlines() if INSTALL in line)
-            for present in (tools, *([tool for tool in tools if tool != gone] for gone in tools)):
-                with self.subTest(job=name, present=present):
+    def test_rpm_tools_the_runner_has_are_not_installed_again(self):
+        tools = ('rpm2cpio', 'cpio')
+        run = install_step('package.yml', 'sbom')['run']
+        for present in (tools, tools[:1], tools[1:], ()):
+            for installs in (True, False):
+                with self.subTest(present=present, installs=installs):
                     for tool in tools:
                         (self.bin / tool).unlink(missing_ok=True)
                     for tool in present:
                         self.program(tool)
+                    # The installer either brings both tools, or says it worked and brings none.
+                    self.program('sudo', '#!/bin/bash\necho "$*" >> "$CALLS"\n' + ''.join(
+                        f'printf "#!/bin/bash\\n" > {self.bin / tool}; /bin/chmod +x {self.bin / tool}\n' for tool in tools if installs))
                     self.calls.write_text('')
-                    subprocess.run(['/bin/bash', '-e', '-c', line], env={'PATH': str(self.bin), 'CALLS': str(self.calls)}, check=True)
-                    self.assertEqual(INSTALL in self.calls.read_text(), len(present) < len(tools))
+                    done = subprocess.run(['/bin/bash', '-e', '-c', run], env={'PATH': str(self.bin), 'CALLS': str(self.calls)},
+                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                    complete = present == tools
+                    self.assertEqual(INSTALL in self.calls.read_text(), not complete)
+                    self.assertEqual(done.returncode, 0 if complete or installs else 1, done.stdout)
+                    self.assertEqual('is missing' in done.stdout, not complete and not installs)
 
 
 if __name__ == '__main__':

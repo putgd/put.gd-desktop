@@ -215,8 +215,7 @@ jobs:
           retention-days: 90
       - name: Prune older nightly releases and unreferenced paired sources
         run: |
-          # The runner has zstd. Installing it again only waits for an Ubuntu mirror.
-          command -v zstd > /dev/null || sudo bash tools/ci/install-packages.sh --no-install-recommends zstd
+          sudo bash tools/ci/install-packages.sh --no-install-recommends zstd
           python3 tools/releases/prune_nightlies.py --output build/publish/nightly-retention.json
       - name: Retain nightly retention plan
         if: always()
