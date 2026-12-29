@@ -151,11 +151,13 @@ exit "$STATUS"
     def test_ci_summary_accepts_only_the_selected_successes(self):
         summary = job(workflow('ci.yml'), 'ci')
         script = textwrap.dedent(summary.split("python3 - <<'PY'\n", 1)[1].rsplit('          PY', 1)[0])
-        for build, packages, pipewire in ((False, False, False), (True, False, False),
-                                          (False, False, True), (True, True, True)):
+        # A push to nightly builds its packages beside the summary: `packages` must be skipped there.
+        for build, packages, pipewire, beside in ((False, False, False, False), (True, False, False, False),
+                                                  (False, False, True, False), (True, True, True, False),
+                                                  (True, True, True, True)):
             expected = {'changes': 'success', 'contracts': 'success',
                         'linux': 'success' if build else 'skipped',
-                        'packages': 'success' if packages else 'skipped',
+                        'packages': 'success' if packages and not beside else 'skipped',
                         'pipewire': 'success' if pipewire and not packages else 'skipped'}
             needs = {name: {'result': result} for name, result in expected.items()}
             needs['changes']['outputs'] = {name: str(value).lower() for name, value in
@@ -163,7 +165,8 @@ exit "$STATUS"
 
             def run():
                 return subprocess.run([sys.executable, '-c', script], capture_output=True, text=True,
-                                      env=dict(os.environ, NEEDS=json.dumps(needs)))
+                                      env=dict(os.environ, NEEDS=json.dumps(needs),
+                                               PACKAGES_BESIDE=str(beside).lower()))
 
             result = run()
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -171,7 +174,7 @@ exit "$STATUS"
                 for result in ('failure', 'cancelled', 'skipped', 'success'):
                     if result == want:
                         continue
-                    with self.subTest(build=build, packages=packages, pipewire=pipewire,
+                    with self.subTest(build=build, packages=packages, pipewire=pipewire, beside=beside,
                                       job=name, result=result):
                         needs[name]['result'] = result
                         self.assertNotEqual(run().returncode, 0)
@@ -185,9 +188,18 @@ exit "$STATUS"
         # Push CI on nightly, and manual runs as a test, build under the planned nightly name; callers with a
         # release tag and pull requests never do.
         ci = workflow('ci.yml')
-        self.assertIn("planned_nightly: ${{ !inputs.release_tag && ((github.event_name == 'push' && "
-                      "github.ref == 'refs/heads/nightly') || (github.event_name == 'workflow_dispatch' && "
-                      "inputs.planned_nightly == true)) }}", job(ci, 'packages'))
+        push = "github.event_name == 'push' && github.ref == 'refs/heads/nightly'"
+        self.assertIn("planned_nightly: ${{ !inputs.release_tag && github.event_name == 'workflow_dispatch' && "
+                      "inputs.planned_nightly == true }}", job(ci, 'packages'))
+        self.assertIn(f"if: needs.changes.outputs.packages == 'true' && !({push})\n", job(ci, 'packages'))
+        # reuse_ci.py finds the push's package jobs by the name `packages / ...`.
+        beside = job(ci, 'nightly-packages')
+        self.assertIn(f"    name: packages\n    needs: [changes, images]\n    if: {push} && "
+                      "needs.changes.outputs.packages == 'true'\n", beside)
+        self.assertIn('uses: ./.github/workflows/package.yml', beside)
+        self.assertIn('planned_nightly: true', beside)
+        self.assertNotIn('defer_sources', beside)
+        self.assertNotIn('nightly-packages', job(ci, 'ci').split('steps:', 1)[0].split('needs:', 1)[1])
         packages = workflow('package.yml')
         for name in ('native', 'appimage', 'sbom'):
             self.assertIn('if: inputs.planned_nightly\n        run: python3 tools/releases/nightly.py stamp\n',
@@ -212,7 +224,7 @@ exit "$STATUS"
         contracts = job(workflow('ci.yml'), 'contracts')
         self.assertIn('fetch-depth: 0', contracts.split('- name:', 1)[0])
         scan = contracts.split('- name: Scan every branch and tag for leaked secrets', 1)[1].split('- name:', 1)[0]
-        self.assertIn('if: always()', scan)
+        self.assertIn('if: ${{ !cancelled() }}', scan)
         self.assertRegex(scan, r'gitleaks/releases/download/v8\.\d+\.\d+/gitleaks_8\.\d+\.\d+_linux_x64\.tar\.gz')
         self.assertRegex(scan, r'echo "[0-9a-f]{64}  \$archive" \| sha256sum --check --strict')
         for text in ('--config .gitleaks.toml', '--log-opts=--all', '--redact', '--exit-code 1',
@@ -223,6 +235,11 @@ exit "$STATUS"
         config = (ROOT / '.gitleaks.toml').read_text()
         self.assertIn('useDefault = true', config)
         self.assertNotIn('regexTarget = "line"', config)
+
+    def test_a_cancelled_run_stops_at_once(self):
+        # GitHub waits five minutes for a step that runs after a cancellation, and so does the next push.
+        contracts = job(workflow('ci.yml'), 'contracts')
+        self.assertNotRegex(contracts, r'if: .*always\(\)')
 
     def test_packages_build_every_format_and_collect_only_tagged_runs(self):
         packages = workflow('package.yml')
@@ -378,6 +395,7 @@ exit "$STATUS"
 
         # Callers forward all OAuth secrets explicitly into ci.yml -> package.yml, and nowhere else.
         for caller, block in (('ci.yml:packages', job(ci, 'packages')),
+                              ('ci.yml:nightly-packages', job(ci, 'nightly-packages')),
                               ('nightly.yml:ci', job(nightly, 'ci')),
                               ('release.yml:ci', job(release, 'ci'))):
             with self.subTest(caller=caller):
