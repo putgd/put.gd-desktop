@@ -84,12 +84,12 @@ def exists(image):
     return result.returncode == 0
 
 
-def plan(registry, period, check, root=ROOT):
+def plan(registry, period, check, root=ROOT, *, profiles=None):
     """(images, missing, stale): the image each profile's jobs run, the profiles that have no usable
     image and must be built first, and those running an earlier week's image of the same inputs."""
     config = load(root / 'tools/ci/images/profiles.json')
     images, missing, stale = {}, [], []
-    for name in config['profiles']:
+    for name in config['profiles'] if profiles is None else profiles:
         current = f'{registry}:{tag(config, name, period, root)}'
         images[name] = current
         if not check or exists(current):
