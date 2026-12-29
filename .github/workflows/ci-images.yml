@@ -40,6 +40,28 @@ jobs:
       build: ${{ inputs.ci && steps.plan.outputs.missing || steps.plan.outputs.refresh }}
       week: ${{ steps.plan.outputs.week }}
     steps:
+      - &quick-fetch
+        name: Limit the checkout's first download to 45 seconds
+        # Now and then a connection hangs for minutes while it is set up, and a new one works at once.
+        # So the first download gets 45 seconds, then the action tries again. Later tries get longer,
+        # for a day when GitHub is slow. Only the checkout step sets GIT_HTTP_LOW_SPEED_TIME; every other
+        # git command passes through unchanged.
+        run: |
+          dir="$RUNNER_TEMP/quick-fetch" git=$(command -v git)
+          mkdir "$dir"
+          cat > "$dir/git" <<EOF
+          #!/bin/sh
+          case "\$GIT_HTTP_LOW_SPEED_TIME: \$* " in
+            30:*' fetch '*) ;;
+            *) exec $git "\$@" ;;
+          esac
+          limit=45
+          if [ -e "$dir/tried" ]; then limit=300; fi
+          : > "$dir/tried"
+          exec timeout \$limit $git "\$@"
+          EOF
+          chmod +x "$dir/git"
+          echo "$dir" >> "$GITHUB_PATH"
       # git waits forever on a silent connection. Give up after 30 seconds, and the action tries again.
       # A connection that never completes takes git five minutes to give up, so 12 leaves time for two more tries.
       # Only here: other git downloads in this file may have no second try.

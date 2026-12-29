@@ -268,11 +268,51 @@ exit "$STATUS"
                   '        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}\n')
         for name in ('ci.yml', 'package.yml', 'ci-images.yml', 'ui-catalog.yml', 'nightly.yml', 'nix.yml'):
             text = workflow(name)
+            if name == 'ci.yml':  # `CI` doesn't wait 12 minutes for a report it can pass without.
+                text, short = re.subn(r'timeout-minutes: 1  #.*', 'timeout-minutes: 12', text)
+                self.assertEqual(short, 1)
             with self.subTest(workflow=name):
                 checkouts = re.findall(r'\n      - uses: actions/checkout@[^\n]*' + re.escape(limits), text)
                 self.assertTrue(checkouts)
                 self.assertEqual(len(checkouts), text.count('actions/checkout@'))
-                self.assertEqual(len(checkouts), text.count('GIT_HTTP_LOW_SPEED_TIME'))
+                self.assertEqual(len(checkouts), text.count('env: {GIT_HTTP_LOW_SPEED_LIMIT'))
+
+    def test_a_hanging_checkout_is_cut_short_after_45_seconds(self):
+        steps = []
+        for name, jobs in {
+                'ci.yml': ('changes', 'contracts', 'contracts-surface', 'linux', 'sanitizers', 'pipewire', 'nix'),
+                'package.yml': ('native', 'arch', 'arch-install', 'appimage', 'appimage-sources',
+                                'appimage-pipewire', 'sbom'),
+                'ci-images.yml': ('plan',)}.items():
+            text = workflow(name)
+            for wanted in jobs:
+                with self.subTest(workflow=name, job=wanted):
+                    before = job(text, wanted).split('- uses: actions/checkout@', 1)[0]
+                    self.assertRegex(before, r'\n      - [&*]quick-fetch\n')
+            steps.append(textwrap.dedent(re.search(
+                r'      - &quick-fetch\n.*?        run: \|\n(.*?)(?=^      \S)', text, re.S | re.M)[1]))
+        self.assertEqual(len(set(steps)), 1, 'the three copies of the step differ')
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            tools = temp / 'tools'
+            tools.mkdir()
+            for name, body in {'git': 'echo "git $*"', 'timeout': 'echo "limit $1"; shift; exec "$@"'}.items():
+                (tools / name).write_text('#!/bin/sh\n' + body + '\n')
+                (tools / name).chmod(0o755)
+            env = {'PATH': f'{tools}:/usr/bin:/bin', 'RUNNER_TEMP': str(temp), 'GITHUB_PATH': str(temp / 'path')}
+            subprocess.run(['sh', '-e', '-c', steps[0]], env=env, check=True)
+            git = Path((temp / 'path').read_text().strip()) / 'git'
+
+            def run(*arguments, **extra):
+                return subprocess.run([git, *arguments], env=env | extra, check=True, capture_output=True,
+                                      text=True).stdout
+
+            checkout = {'GIT_HTTP_LOW_SPEED_TIME': '30'}
+            fetch = ('-c', 'protocol.version=2', 'fetch', 'origin')
+            self.assertEqual(run(*fetch), 'git -c protocol.version=2 fetch origin\n')
+            self.assertEqual(run('version', **checkout), 'git version\n')
+            self.assertEqual(run(*fetch, **checkout), 'limit 45\ngit -c protocol.version=2 fetch origin\n')
+            self.assertEqual(run(*fetch, **checkout), 'limit 300\ngit -c protocol.version=2 fetch origin\n')
 
     def test_a_push_to_nightly_never_cancels_the_one_before_it(self):
         # Seven merges in a row cancelled each other's runs, so none saved a compiler cache.
