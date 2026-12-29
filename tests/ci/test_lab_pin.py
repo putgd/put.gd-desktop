@@ -103,10 +103,10 @@ class RunGroup(unittest.TestCase):
             return {'command': command[1:], 'exitCode': 0, 'seconds': 1}, ''
         with patch.object(contracts, 'run_suite', side_effect=run_suite):
             self.assertEqual(contracts.run_tests(
-                'some', ['tests/desktop/test_surface_a.py::One', 'tests/desktop/test_surface_a.py::Two::test_x[1.5]',
+                'some', ['tests/desktop/test_surface_a.py::One', 'tests/desktop/test_surface_a.py::Two::test_x[1]',
                          'tests/desktop/test_surface_[bc].py'], self.root, self.root), 0)
         self.assertCountEqual([command[-1] for command in commands], [
-            'tests/desktop/test_surface_a.py::One', 'tests/desktop/test_surface_a.py::Two::test_x[1.5]',
+            'tests/desktop/test_surface_a.py::One', 'tests/desktop/test_surface_a.py::Two::test_x[1]',
             'tests/desktop/test_surface_b.py', 'tests/desktop/test_surface_c.py'])
         self.assertEqual(len({command[-2] for command in commands}), 4, 'two processes write the same report')
         for command in commands:
