@@ -252,6 +252,18 @@ exit "$STATUS"
         self.assertIn('useDefault = true', config)
         self.assertNotIn('regexTarget = "line"', config)
 
+    def test_a_stalled_checkout_gives_up_and_tries_again(self):
+        # One checkout hung for 50 minutes and held its whole run.
+        for name in ('ci.yml', 'package.yml', 'ci-images.yml', 'ui-catalog.yml'):
+            text = workflow(name)
+            with self.subTest(workflow=name):
+                self.assertRegex(text.split('\njobs:\n', 1)[0],
+                                 r'\n  GIT_HTTP_LOW_SPEED_LIMIT: 1000\n  GIT_HTTP_LOW_SPEED_TIME: 30\n')
+                steps = [step for step in re.split(r'\n      - ', text) if 'uses: actions/checkout@' in step]
+                self.assertTrue(steps)
+                for step in steps:
+                    self.assertIn('timeout-minutes: 5\n', step)
+
     def test_a_cancelled_run_stops_at_once(self):
         # GitHub waits five minutes for a step that runs after a cancellation, and so does the next push.
         contracts = job(workflow('ci.yml'), 'contracts')

@@ -40,6 +40,9 @@ on:
 permissions:
   contents: read
 env:
+  # git waits forever on a silent connection. Give up after 30 seconds; actions/checkout then tries again.
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000
+  GIT_HTTP_LOW_SPEED_TIME: 30
   RELEASE_TAG: ${{ inputs.release_tag }}
   CCACHE_DIR: ${{ github.workspace }}/build/ccache-package
   CCACHE_BASEDIR: ${{ github.workspace }}
@@ -65,6 +68,7 @@ jobs:
         name: ${{ fromJSON(inputs.package_target != '' && inputs.package_target != 'all' && format('["{0}"]', inputs.package_target) || '["ubuntu24.04","ubuntu26.04","debian13","fedora44","fedora45"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: ${{ inputs.package_target == '' }}
           fetch-depth: 0
@@ -264,6 +268,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: ${{ inputs.package_target == '' }}
           fetch-depth: 0
@@ -351,6 +356,7 @@ jobs:
     steps:
       - run: pacman -Syu --noconfirm --needed git ca-certificates python
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-native-archlinux
@@ -376,6 +382,7 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: ${{ inputs.package_target == '' }}
           fetch-depth: 0
@@ -496,6 +503,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           ref: ${{ inputs.release_tag || github.sha }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -563,6 +571,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           ref: ${{ inputs.release_tag || github.sha }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -594,6 +603,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: ${{ inputs.package_target == '' }}
           fetch-depth: 0
@@ -664,6 +674,7 @@ jobs:
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: ${{ inputs.package_target == '' }}
           fetch-depth: 0
