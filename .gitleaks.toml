@@ -1,4 +1,4 @@
-# gitleaks configuration for the CI secret scan (contracts job in
+# gitleaks configuration for the CI secret scan (contracts-secrets job in
 # .github/workflows/ci.yml). The default rules apply; the allowlists below name
 # the values this repository legitimately records that look like secrets.
 # Digest/UUID exceptions require both a false-positive rule ID and a verified path.

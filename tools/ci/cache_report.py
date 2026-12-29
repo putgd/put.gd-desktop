@@ -3,10 +3,10 @@
 
 actions/cache only logs a failed save or restore as a warning and the job still
 passes, so a cache that never saves goes unnoticed: Fedora's package jobs rebuilt
-everything from scratch on every run that way (#2161). The `CI` summary job runs
-this after every other job. It reads the run's job annotations, writes each
-failed save or restore to the job summary and turns it into an error annotation
-on the `CI` check. It never fails the run: a cache outage must not block a merge.
+everything from scratch on every run that way (#2161). The `cache report` job runs
+this beside `CI`, after the jobs that `CI` needs. It reads the run's job annotations,
+writes each failed save or restore to the job summary and turns it into an error
+annotation on its own check. It never fails the run: a cache outage must not block a merge.
 
     python3 tools/ci/cache_report.py --repo OWNER/NAME --run ID --attempt N
 """
