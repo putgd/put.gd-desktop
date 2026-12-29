@@ -187,7 +187,7 @@ private:
                 reading_["logical"] = QJsonArray{origin_.x(),origin_.y(),end.x(),end.y()};
         }
         if (!reading_.isEmpty()) screen::details(reading_,mode_,&lines_);
-        lines_ << (!ruler() ? screen::labels::pick_hint() : held_ ? screen::labels::copy_hint() : screen::labels::drag_hint());
+        lines_ << screen::hint(ruler(), held_);
     }
     const QList<CaptureFrame>& frames_;
     QString mode_;

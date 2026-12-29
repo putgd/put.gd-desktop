@@ -1,5 +1,6 @@
 #include "HistoryService.h"
 #include "core/PreviewSize.h"
+#include "putgd/strings/core.h"
 #include "putgd/strings/resident.h"
 #include <QCryptographicHash>
 #include <QDir>

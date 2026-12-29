@@ -8,6 +8,7 @@
 #include "ui/CountdownPill.h"
 #include "ui/FontconfigWarmup.h"
 #include "platform/CountdownProcess.h"
+#include "core/ScreenReading.h"
 #include "core/Settings.h"
 #include "core/BuildInfo.h"
 #include <QApplication>

@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QPointer>
 #include <future>
+#include "putgd/strings/core.h"
 #include "putgd/strings/storage.h"
 namespace putgd {
 namespace {

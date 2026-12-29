@@ -1,5 +1,6 @@
 #include "Annotation.h"
 #include "core/AnnotationDefaults.h"
+#include "core/ByteSize.h"
 #include "ReviewWindow.h"
 #include "core/StringsList.h"
 #include "ClipExporter.h"
