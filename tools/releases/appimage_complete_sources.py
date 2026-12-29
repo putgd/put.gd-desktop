@@ -243,8 +243,9 @@ def open_pack(pack, commit, repository):
     """Rebuild a repository from a pack, which may come from a cache.
 
     index-pack takes nothing on trust: it computes every object's ID from the object's bytes.
-    A changed object therefore no longer has the ID that the pinned commit leads to, and git
-    archive fails because that object is missing.
+    A changed object therefore no longer has the ID that the pinned commit leads to. fsck then
+    fails, as it does for an object left out. git archive alone would not always notice: it
+    ignores a missing .gitattributes, whose rules decide what it writes.
     """
     _run('git', 'init', '--quiet', '--bare', str(repository))
     with pack.open('rb') as stream:
@@ -254,10 +255,15 @@ def open_pack(pack, commit, repository):
     header = _run('git', '-C', str(repository), 'cat-file', 'commit', commit).stdout.split(b'\n\n', 1)[0]
     if b'\nparent ' in header:
         (repository / 'shallow').write_text(commit + '\n')
+    _run('git', '-C', str(repository), 'fsck', '--connectivity-only', '--no-dangling', '--no-progress', commit)
 
 
 def archive_packs(source, packs, target):
     """Archive the pinned tree and its recursive submodules, including sparse trees."""
+    for path in (packs, *packs.rglob('*')):
+        # A restored cache can hold links and pipes. This one was saved without any.
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            raise ValueError('not a plain file or directory: ' + path.name)
     target.mkdir()
     result = []
     with tempfile.TemporaryDirectory(prefix='pggit-') as temp:
@@ -462,7 +468,7 @@ def prune_cache(root, entries):
     The tree is restored across updates and saved again, so without this it would grow
     with every superseded version.
     """
-    if root.is_dir():
+    if root.is_dir() and not root.is_symlink():
         for path in root.iterdir():
             if path.name not in entries:
                 _discard(path)

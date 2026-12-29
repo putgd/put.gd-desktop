@@ -163,10 +163,10 @@ class GitSource(Directory):
         self.git(path, 'commit', '-m', 'pin')
         return self.git(path, 'rev-parse', 'HEAD').decode().strip()
 
-    def archive(self, name):
+    def archive(self, name, **source):
         target = self.root / name
         with contextlib.redirect_stderr(io.StringIO()) as warnings:
-            trees = sources.git_source({'repository': self.URL, 'commit': self.commit}, self.cache, target)
+            trees = sources.git_source({'repository': self.URL, 'commit': self.commit, **source}, self.cache, target)
         return trees, {path.name: path.read_bytes() for path in target.iterdir()}, warnings.getvalue()
 
     def pack(self):
@@ -213,9 +213,14 @@ class GitSource(Directory):
         def large_file():
             found, = self.cache.glob('git/*/lfs/*')
             return found
+        def linked():
+            # The bytes are right, but a restored link could name any file on the runner.
+            self.pack().rename(self.root / 'elsewhere')
+            (next(self.cache.glob('git/*')) / (self.commit + '.pack')).symlink_to(self.root / 'elsewhere')
         # The later files are intact in themselves, so only the pinned commit shows that they are wrong.
         cases = {'truncated': lambda: self.pack().write_bytes(self.pack().read_bytes()[:40]),
                  'damaged': damaged,
+                 'a link': linked,
                  'missing': lambda: self.pack().unlink(),
                  'large file missing': lambda: large_file().unlink(),
                  'large file replaced': lambda: large_file().write_bytes(b'other bytes'),
@@ -229,6 +234,17 @@ class GitSource(Directory):
                 self.assertEqual((again, files), (trees, fetched))
                 self.assertIn(f'::warning::Fetching {self.URL} again', warnings)
                 self.assertEqual(self.fetches, number)
+
+    def test_missing_attributes_cannot_change_what_a_partial_archive_holds(self):
+        # git archive itself ignores a missing .gitattributes that is not among the paths it writes.
+        paths = ['*.txt']
+        expected = self.archive('fetched', paths=paths)[:2]
+        listed = self.git(self.origin, 'rev-list', '--objects', self.commit).decode().splitlines()
+        self.replace_pack(self.origin, [line.split()[0] for line in listed if not line.endswith(' .gitattributes')])
+        *again, warnings = self.archive('again', paths=paths)
+        self.assertEqual(tuple(again), expected)
+        self.assertIn(f'::warning::Fetching {self.URL} again', warnings)
+        self.assertEqual(self.fetches, 2)
 
     def test_a_large_file_that_fails_to_download_is_tried_again(self):
         checkout = self.root / 'checkout'
