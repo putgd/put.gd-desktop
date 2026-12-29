@@ -81,7 +81,7 @@ verified public nightly. Otherwise `nightly-publish.yml` takes the
 and source tags in one atomic push and runs `tools/ci/reuse_ci.py packages`. It
 accepts only a `ci.yml` run of this repository with event `push`, branch
 `nightly` and exactly this commit, whose successful attempt passed both contracts jobs,
-all ten Linux jobs, all six sanitizer jobs, the five native package builds, `arch`,
+all ten Linux jobs, all six sanitizer jobs, the five native package builds, `source-build`, `arch`,
 `arch-install`, `appimage`, `appimage-sources`, `appimage-pipewire`, `sbom` and
 `CI` (`collect` runs only in tagged builds). Each package, SBOM and source
 artifact must exist once, unexpired, in that run, and `plan` records their IDs.
@@ -404,7 +404,7 @@ through ccache: Arch rolls, so an exact SDK prefix cache would rarely hit.
 Until #1724 the cap was 256 MB (384 MB on Arch), less than a build plus the restored cache,
 so ccache cleaned up mid-build and rebuilt only 53-79% of native objects from
 cache. Arch's key names only the distro, so a restore can cross a dependency update; ccache's own hashing of the compiler and headers keeps stale objects from being reused. The
-source export compiled on Ubuntu 24.04 has its own compiler cache, saved even when the compile is cancelled. Only `nightly` pushes save them; other runs
+source export that `source-build` compiles has its own compiler cache, saved even when the compile is cancelled. Only `nightly` pushes save them; other runs
 restore them. Superseded entries are pruned by the existing cache maintenance.
 No application build directory or version manifest is reused.
 
@@ -427,9 +427,9 @@ It runs alongside image checks and SBOM generation.
 Its tarball uses gzip level 1; installers keep their existing compression.
 
 Downstream package checks download installers and receipts only. Debug symbols
-are separate per-build artifacts retained for 90 days. The source archive is
-compiled on untagged package runs, avoiding another production compilation for
-each tagged nightly. Already compressed package/source handoffs use artifact
+are separate per-build artifacts retained for 90 days. `source-build` compiles the
+source archive in its own job beside the packages. It exports the archive again from the
+same commit, and collection accepts its result only for the archive that is published. Already compressed package/source handoffs use artifact
 compression level 0. Collection no longer runs cross-build DWARF deduplication
 or makes a duplicate all-in-one release ZIP.
 
@@ -675,7 +675,7 @@ job took 520 s with warm caches, 347 s of it testing 170 tests at `--parallel 4`
   used; every other run restores the newest `nightly` cache and does not save.
   See [cache budget](#cache-budget). The build-identity source changes every
   commit and is always recompiled. Package builders use their own caches ([below](#nightly-runtime-and-artifact-transfers)); on a cache hit ccache still hashes each source and header, so a source or header that the compile needs but the source export lacks fails the build. Files the compile doesn't read, such as the SDK provisioning script, aren't exercised by this check.
-- **No second compile on pull requests to `nightly`.** They check the source export instead of compiling it: `check_source_build.py --inputs-of` configures the extracted export, dry-runs Ninja and compares the package build's recorded inputs with the archive, in about 15 seconds. Pushes to `nightly`, pull requests to `main` and stable tags still compile it, and only that compile writes the receipt a stable release requires.
+- **No second compile on pull requests to `nightly`.** They check the source export instead of compiling it: `check_source_build.py --inputs-of` configures the extracted export, dry-runs Ninja and compares the package build's recorded inputs with the archive, in about 15 seconds. Pushes to `nightly`, pull requests to `main` and every tagged build compile it in `packages / source-build`, and only that compile writes the receipt a release requires.
 - **Parallel builds.** Application and SDK builds use every runner CPU.
 - **Side by side, longest first.** Four jobs per Ubuntu release share the tests, and
   CTest runs twelve at once in each, longest first. See
@@ -1240,6 +1240,7 @@ run time and above its worst bounded install path (four stopped attempts plus
 | `packages / native` (5 targets), `packages / arch` | 3–7 | 90 |
 | `packages / appimage` | 4–5 with a warm compiler cache, 17 cold | 180 |
 | `packages / appimage-sources` | 4 | 45 |
+| `packages / source-build` | 5–20, by how much must be compiled again | 90 |
 | `packages / collect` | 5–8 | 75 |
 | `contracts` | 4 | 75 |
 | `contracts (surface)` | 3 | 30 |

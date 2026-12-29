@@ -846,10 +846,10 @@ pinned AWS SDK separately. Extracted builds use the existing supplied-provenance
 CMake flags, retaining the original commit/count with a development version.
 They do not claim locally observed clean Git or an exact release-tag build.
 Official binary release assets continue to come from a clean tagged checkout.
-On untagged runs, the Ubuntu 24.04 packaging job compiles an extracted export
-with the normal release preset. Tagged builds export the exact committed source
-without repeating that compilation. Collection always verifies its identity,
-size and checksum; a source-build receipt, when present, must match as well.
+The `source-build` packaging job compiles an extracted export with the normal
+release preset on pushes to `nightly`, pull requests into `main` and tagged builds.
+Collection always verifies the archive's identity, size and checksum, and requires
+the job's receipt for that exact archive.
 
 ## SBOMs and vulnerability scans
 
