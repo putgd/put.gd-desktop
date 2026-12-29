@@ -43,7 +43,7 @@ class Workflows(unittest.TestCase):
         for command in ('plan $ONLY_NEW', 'clear "$TAG"'):
             self.assertIn(f'run: python3 -I -B -S tools/ci/redraw.py {command} --output "$GITHUB_OUTPUT"', redraw)
         self.assertNotIn('surface_map/redraw.py', redraw)
-        for name, count in (('ci.yml', 2), ('nightly.yml', 1), ('ui-catalog.yml', 1)):
+        for name, count in (('ci.yml', 3), ('nightly.yml', 1), ('ui-catalog.yml', 1)):
             self.assertEqual(workflow(name).count('tools/maintenance/harness.py "$RUNNER_TEMP/test-harness"'), count)
             self.assertNotIn('surface_map/harness.py', workflow(name))
 
@@ -161,11 +161,12 @@ exit "$STATUS"
                 (False, False, False, False, False), (True, False, False, False, False),
                 (True, True, False, False, False), (False, False, False, True, False),
                 (True, True, True, True, False), (True, True, True, True, True)):
-            expected = {'changes': 'success', 'contracts': 'success',
+            expected = {'changes': 'success', 'contracts': 'success', 'contracts-surface': 'success',
                         'linux': 'success' if build else 'skipped',
                         'sanitizers': 'success' if sanitizers else 'skipped',
                         'packages': 'success' if packages and not beside else 'skipped',
                         'pipewire': 'success' if pipewire and not packages else 'skipped'}
+            self.assertCountEqual(re.search(r'\n    needs: \[(.+)\]\n', summary)[1].split(', '), expected)
             needs = {name: {'result': result} for name, result in expected.items()}
             needs['changes']['outputs'] = {name: str(value).lower() for name, value in
                                            (('build', build), ('sanitizers', sanitizers), ('packages', packages),
@@ -261,7 +262,9 @@ exit "$STATUS"
     def test_a_stalled_checkout_gives_up_and_tries_again(self):
         # One checkout hung for 50 minutes and held its whole run. Only actions/checkout tries again,
         # so no other git command may get these limits.
-        limits = ('\n        timeout-minutes: 5\n'
+        # git gives up on a connection that never completes after five minutes. A limit of five
+        # minutes ended the step just before that, so the second try never came.
+        limits = ('\n        timeout-minutes: 12\n'
                   '        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}\n')
         for name in ('ci.yml', 'package.yml', 'ci-images.yml', 'ui-catalog.yml', 'nightly.yml', 'nix.yml'):
             text = workflow(name)
@@ -281,8 +284,8 @@ exit "$STATUS"
 
     def test_a_cancelled_run_stops_at_once(self):
         # GitHub waits five minutes for a step that runs after a cancellation, and so does the next push.
-        contracts = job(workflow('ci.yml'), 'contracts')
-        self.assertNotRegex(contracts, r'if: .*always\(\)')
+        for name in ('contracts', 'contracts-surface'):
+            self.assertNotRegex(job(workflow('ci.yml'), name), r'if: .*always\(\)')
 
     def test_packages_build_every_format_and_collect_only_tagged_runs(self):
         packages = workflow('package.yml')
@@ -487,7 +490,7 @@ exit "$STATUS"
             with self.subTest(caller=caller):
                 for name in secret_names:
                     self.assertIn(f'{name}: ${{{{ secrets.{name} }}}}', block)
-        for non_package_job in ('changes', 'images', 'contracts', 'linux', 'sanitizers', 'stale-caches', 'caches', 'pipewire', 'ci',
+        for non_package_job in ('changes', 'images', 'contracts', 'contracts-surface', 'linux', 'sanitizers', 'stale-caches', 'caches', 'pipewire', 'ci',
                                 'branch-images', 'branch-packages', 'branch-catalog'):
             block = job(ci, non_package_job)
             for name in secret_names:
