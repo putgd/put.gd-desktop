@@ -181,7 +181,14 @@ def submodules(repository, commit):
 
 
 def pack_checkout(checkout, commit, packs):
-    """Write a fetched commit and its recursive submodules as one git pack each."""
+    """Write a fetched commit and its recursive submodules as one git pack each, and their Git LFS files."""
+    # Git LFS downloads a file only when git archive writes it, and keeps it in the repository.
+    _run('git', '-C', str(checkout), 'archive', '--format=tar', '--output=/dev/null', commit)
+    directory = _run('git', '-C', str(checkout), 'rev-parse', '--path-format=absolute', '--git-common-dir')
+    for path in (Path(directory.stdout.decode().strip()) / 'lfs/objects').rglob('*'):
+        if path.is_file():
+            (packs / 'lfs').mkdir(exist_ok=True)
+            shutil.copyfile(path, packs / 'lfs' / path.name)
     with (packs / (commit + '.pack')).open('wb') as stream:
         subprocess.run(['git', '-C', str(checkout), 'pack-objects', '--revs', '--stdout', '--quiet'],
                        input=(commit + '\n').encode(), stdout=stream, check=True)
@@ -198,6 +205,21 @@ def fetch_packs(repository, commit, packs):
             raise ValueError('Source checkout differs from component commit')
         packs.mkdir(parents=True)
         pack_checkout(checkout, commit, packs)
+
+
+def open_lfs(packs, store):
+    """Lay out the Git LFS files kept with a source, each under the SHA-256 of its own bytes.
+
+    The pinned tree names an LFS file by its SHA-256, so git archive cannot find one that changed,
+    and fails: the rebuilt repository has no server to ask.
+    """
+    for path in (packs / 'lfs').glob('*'):
+        copy = store / 'copy'
+        shutil.copyfile(path, copy)
+        digest = sha256(copy)
+        target = store / 'objects' / digest[:2] / digest[2:4] / digest
+        target.parent.mkdir(parents=True, exist_ok=True)
+        copy.rename(target)
 
 
 def open_pack(pack, commit, repository):
@@ -222,10 +244,15 @@ def archive_packs(source, packs, target):
     target.mkdir()
     result = []
     with tempfile.TemporaryDirectory(prefix='pggit-') as temp:
+        store = Path(temp) / 'lfs'
+        store.mkdir()
+        open_lfs(packs, store)
+
         def archive_tree(commit, relative):
             repository = Path(temp) / commit
             if not repository.exists():
                 open_pack(packs / (commit + '.pack'), commit, repository)
+                (repository / 'lfs').symlink_to(store)
             file = target / (hashlib.sha256(relative.encode()).hexdigest()[:16] + '.tar')
             _run('git', '-C', str(repository), 'archive', '--format=tar', '--output=' + str(file), commit,
                  '--', *source.get('paths', []))

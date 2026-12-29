@@ -1,6 +1,7 @@
 """The AppImage's source collector fetches its pins side by side and never waits on a silent server."""
 import contextlib
 import gzip
+import hashlib
 import http.server
 import io
 import os
@@ -105,17 +106,32 @@ class GitSource(Directory):
     def setUp(self):
         super().setUp()
         count = int(os.environ.get('GIT_CONFIG_COUNT') or 0)
-        # The fixture's submodule is a local path, which git refuses by default.
-        environment = patch.dict(os.environ, {'GIT_CONFIG_COUNT': str(count + 1),
-                                              f'GIT_CONFIG_KEY_{count}': 'protocol.file.allow',
-                                              f'GIT_CONFIG_VALUE_{count}': 'always'})
+        # The fixture's submodule is a local path, which git refuses by default. large.bin goes through
+        # a filter that works as Git LFS does: the tree holds the SHA-256, and the bytes come from the
+        # repository's store, or else from its remote's server. The origin's own file holds just the ID.
+        self.server = self.root / 'server'
+        self.server.mkdir()
+        smudge = self.root / 'smudge.sh'
+        smudge.write_text(
+            'set -e\nread -r id\nstore=$(git rev-parse --path-format=absolute --git-common-dir)/lfs/objects\n'
+            'file=$store/$(echo "$id" | cut -c1-2)/$(echo "$id" | cut -c3-4)/$id\n'
+            'if [ ! -f "$file" ]; then\n  git config remote.origin.url > /dev/null\n'
+            f'  mkdir -p "${{file%/*}}"\n  cp "{self.server}/$id" "$file"\nfi\ncat "$file"\n')
+        settings = (('protocol.file.allow', 'always'), ('filter.store.clean', 'cat'),
+                    ('filter.store.smudge', f"sh '{smudge}'"), ('filter.store.required', 'true'))
+        environment = patch.dict(os.environ, {
+            'GIT_CONFIG_COUNT': str(count + len(settings)),
+            **{f'GIT_CONFIG_KEY_{count + n}': key for n, (key, _) in enumerate(settings)},
+            **{f'GIT_CONFIG_VALUE_{count + n}': value for n, (_, value) in enumerate(settings)}})
         environment.start()
         self.addCleanup(environment.stop)
         self.origin, child = self.root / 'origin', self.root / 'child'
         self.repository(child, {'inside.txt': 'submodule\n'})
+        large = hashlib.sha256(b'large file\n').hexdigest()
+        (self.server / large).write_bytes(b'large file\n')
         self.repository(self.origin, {
-            '.gitattributes': 'hidden.txt export-ignore\nversion.txt export-subst\n',
-            'hidden.txt': 'not exported\n', 'version.txt': '$Format:%H %d$\n', 'kept.txt': 'original\n'}, child)
+            '.gitattributes': 'hidden.txt export-ignore\nversion.txt export-subst\nlarge.bin filter=store\n',
+            'large.bin': large + '\n', 'hidden.txt': 'not exported\n', 'version.txt': '$Format:%H %d$\n', 'kept.txt': 'original\n'}, child)
         # A fetched pin has parents, which the fetch cuts off.
         self.git(self.origin, 'commit', '--allow-empty', '-m', 'pin with a parent')
         self.commit = self.git(self.origin, 'rev-parse', 'HEAD').decode().strip()
@@ -169,6 +185,7 @@ class GitSource(Directory):
         self.assertEqual(self.fetches, 1)
         with tarfile.open(self.root / 'cached' / trees[0]['file']) as packed:
             self.assertNotIn('hidden.txt', packed.getnames())
+            self.assertEqual(packed.extractfile('large.bin').read(), b'large file\n')
             self.assertEqual(packed.extractfile('version.txt').read().decode(), self.commit + '  (grafted, HEAD)\n')
 
     def test_the_archives_equal_those_of_the_checkout_itself(self):
@@ -192,10 +209,15 @@ class GitSource(Directory):
             data = bytearray(self.pack().read_bytes())
             data[len(data) // 2] ^= 1
             self.pack().write_bytes(data)
-        # The last three packs are intact, so only the pinned commit shows that they are wrong.
+        def large_file():
+            found, = self.cache.glob('git/*/lfs/*')
+            return found
+        # The later files are intact in themselves, so only the pinned commit shows that they are wrong.
         cases = {'truncated': lambda: self.pack().write_bytes(self.pack().read_bytes()[:40]),
                  'damaged': damaged,
                  'missing': lambda: self.pack().unlink(),
+                 'large file missing': lambda: large_file().unlink(),
+                 'large file replaced': lambda: large_file().write_bytes(b'other bytes'),
                  'another commit': lambda: self.replace_pack(self.root / 'other', [other]),
                  'a file left out': lambda: self.replace_pack(self.origin, [o for o in objects if o != kept]),
                  'a file replaced': lambda: self.replace_pack(self.origin, [replaced if o == kept else o for o in objects])}
