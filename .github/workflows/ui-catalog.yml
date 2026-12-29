@@ -10,6 +10,11 @@ on:
         required: true
 permissions:
   contents: read
+env:
+  # git waits forever on a silent connection. Give up after 30 seconds; actions/checkout then tries again.
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000
+  GIT_HTTP_LOW_SPEED_TIME: 30
+
 jobs:
   render:
     name: Render UI catalog
@@ -28,6 +33,7 @@ jobs:
       LC_ALL: C.UTF-8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: false
           fetch-depth: 0

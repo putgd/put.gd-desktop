@@ -45,8 +45,16 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ inputs.package_only && inputs.package_only != 'off' && format('ci-packages-{0}', github.run_id) || format('ci-{0}', inputs.release_tag || github.event.pull_request.number || github.ref) }}
-  cancel-in-progress: ${{ !inputs.release_tag }}
+  # A new commit cancels a pull request's run. A push to nightly never cancels the one before it:
+  # that one finishes and saves its caches, and only the newest push waits. A manual run never takes
+  # the waiting push's place.
+  group: ${{ inputs.package_only && inputs.package_only != 'off' && format('ci-packages-{0}', github.run_id) || format('ci-{0}-{1}', github.event_name, inputs.release_tag || github.event.pull_request.number || github.ref) }}
+  cancel-in-progress: ${{ !inputs.release_tag && github.ref != 'refs/heads/nightly' }}
+env:
+  # git waits forever on a silent connection. Give up after 30 seconds; actions/checkout then tries again.
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000
+  GIT_HTTP_LOW_SPEED_TIME: 30
+
 jobs:
   changes:
     if: ${{ !inputs.package_only || inputs.package_only == 'off' }}
@@ -63,6 +71,7 @@ jobs:
       defer: ${{ steps.select.outputs.defer }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           fetch-depth: 2
           ref: ${{ inputs.release_tag || github.sha }}
@@ -100,6 +109,7 @@ jobs:
     # GitHub waited five minutes for this job, and the push that cancelled it waited too.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: false
           # Full history and every branch and tag: the secret scan below reads
@@ -233,6 +243,7 @@ jobs:
         distribution: ['24.04', '26.04']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -413,6 +424,7 @@ jobs:
       LC_ALL: C.UTF-8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           fetch-depth: 0
           ref: ${{ inputs.release_tag || github.sha }}
@@ -440,6 +452,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           ref: ${{ github.sha }}
       - name: Delete superseded caches
@@ -463,6 +476,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           ref: ${{ github.sha }}
       - name: Delete superseded caches
@@ -489,6 +503,7 @@ jobs:
       images: ${{ steps.plan.outputs.images }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: false
       - name: Find the existing build images for the requested packages
@@ -575,6 +590,7 @@ jobs:
       packages: read  # the CI image
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           ref: ${{ inputs.release_tag || github.sha }}
       - name: The latest nightly's AppImage
@@ -663,6 +679,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: false
       - uses: ./.github/actions/nix-build
