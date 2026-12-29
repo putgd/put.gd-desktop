@@ -175,8 +175,9 @@ cancellation five more minutes, and the push that cancelled the run has to wait 
 24.04 (minimum distro Qt API) and Ubuntu 26.04 (LayerShellQt). Five jobs run side
 by side on each release:
 
-- `linux (24.04, build)` compiles every target, runs the Proton helper's install
-  test and saves the caches. A program no test uses still fails here when it doesn't compile.
+- `linux (24.04, build)` compiles every target and saves that release's caches. A program
+  no test uses still fails here when it doesn't compile. `linux (26.04, build)` also runs
+  the Proton helper's install test and saves the finished helper for every Linux job.
 - `linux (24.04, 1)` to `linux (24.04, 4)` share the registered CTest suite. Each test
   runs in exactly one of them. Each job builds the app's own programs and the test
   programs its tests use ([sharing out the tests](#sharing-out-the-tests)).
@@ -718,7 +719,7 @@ short private TMPDIR, configure with `-DPUTGD_TEST_TIMEOUT_SCALE=3`, then run
 `python3 tools/ci/ctest_retry.py --ledger LEDGER --junit PATH -- --preset dev
 --parallel 12 --resource-spec-file "$PWD/tools/ci/ctest-resources.json"`.
 To run what one hosted job ran, first pick its tests with `ctest_shard.py` as
-[below](#sharing-out-the-tests) and add `--tests FILE`.
+[below](#sharing-out-the-tests) and add `--tests build/dev/shard/tests.txt` before the `--`.
 Plain `ctest` works too, without the retry and ledger. Retain the exact command,
 registered tests, environment/version identity, JUnit and LastTest.log for each
 attempt. Preserve failures before retrying; never fix a long path by weakening
@@ -827,8 +828,8 @@ test to the job with the least work so far, then the next one, and counts a few
 seconds for each program a job has to link. The result depends only on the registered tests and
 `tools/ci/test-seconds.json`, so all four jobs reach the same answer without
 talking to each other. `tests/ci/test_ctest_shard.py` checks that no test is left out
-or run twice. `ctest_retry.py --tests FILE` fails when CTest registered other tests than the
-selection names, or when a selected test is missing from the report.
+or run twice. `ctest_retry.py --tests FILE` fails when `FILE` is empty or names a test CTest
+doesn't know, or when a selected test is missing from the report.
 
 Tests find the app's helpers beside the running program, so every job builds all of them.
 Any other program a test starts must be a CMake dependency of that test's program
@@ -848,11 +849,12 @@ artifacts of a green run and record that run again:
 
 ```sh
 python3 tools/ci/ctest_shard.py --seconds tools/ci/test-seconds.json \
-  --record */dev/flake-ledger.json
+  --record ctest-linux-*/dev/flake-ledger.json
 ```
 
-To change the number of jobs, edit the `part` list in `ci.yml` and `LINUX_JOBS` in
-`tools/ci/reuse_ci.py`; a test compares the two.
+To change the number of jobs, edit the `part` list and the `/4` of the `--shard` option in
+`ci.yml`, `LINUX_JOBS` in `tools/ci/reuse_ci.py` and the same list in
+`tests/ci/test_reuse_ci.py`. The CI tests fail when they don't match.
 
 ## Flaky tests
 
