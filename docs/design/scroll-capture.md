@@ -883,7 +883,8 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   - `findPlaceholders` finds exactly one flat placeholder box replaced by
     changed content between the last placed frame and the current frame, using
     the same box test as late-picture repair (`latePictures`,
-    [#3944](https://github.com/putgd/put.gd-desktop/issues/3944)).
+    [#3944](https://github.com/putgd/put.gd-desktop/issues/3944),
+    [#4078](https://github.com/putgd/put.gd-desktop/issues/4078)).
   - At least `recoverCells` (95%) of the non-dynamic, textured, included cells
     outside that box agree with the built image, with at least
     `4 * minEvidenceRows` compared cells and distinct agreeing rows (at least
@@ -1059,6 +1060,27 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   ([#3068](https://github.com/putgd/put.gd-desktop/issues/3068)). It takes nothing from the
   screen at the end: a tooltip or a link's address that comes up at rest changes in place
   too. A video can still be put together from more than one of its pictures.
+- When a picture loads or fades in over a flat, light placeholder
+  ([#3944](https://github.com/putgd/put.gd-desktop/issues/3944),
+  [#4078](https://github.com/putgd/put.gd-desktop/issues/4078)), `findPlaceholders()`
+  matches the box with a 2-level flat tolerance (using the saved placeholder colour
+  when available and skipping veiled or dynamic rows), and `latePictures()` tracks
+  it in page coordinates across moving and still frames while its pixels keep
+  changing. Once the whole box is visible and clear and its pixels stand still across
+  two moving steps (or one moving step at least 80 ms after the last change, one
+  moving step for a single-step load, or standing still at Done), `latePictures()`
+  clears overlapping dynamic marks on those bands and writes the settled picture
+  whole so boundary bands keep no placeholder grey and a later slideshow switch
+  cannot overwrite a confirmed slide. If the box leaves the screen unfinished or
+  clipped against already-saved rows, or is still changing at Done, it warns
+  (`mismatched`) and paints nothing. If it keeps changing past 2 s (at least six
+  changes, with the timer resetting after a still pause of at least 500 ms), it
+  likewise retires with a warning and leaves `snapshotDynamic()` in charge. Known
+  limit: when a player starts playing late over already-saved placeholder rows, its
+  static border bands are never marked dynamic, so grey placeholder corners can
+  remain in the saved image, saved with that warning rather than silently (a video
+  already playing as it scrolls onto screen does not enter `findPlaceholders()` and
+  raises no warning).
 - A see-through bar that stays on the screen, such as a page's blurred header, also changes
   the page in place: text looks different while it is under it. It is told from a video by
   where the change ends (`watchVeils()`,

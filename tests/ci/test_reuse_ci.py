@@ -255,9 +255,9 @@ class Packages(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         package = (root / '.github/workflows/package.yml').read_text()
         self.assertIn(json.dumps(list(reuse_ci.NATIVE), separators=(',', ':')), package)
-        for name in ('arch', 'arch-install', 'appimage', 'appimage-sources', 'appimage-pipewire', 'sbom'):
+        for name in ('source-build', 'arch', 'arch-install', 'appimage', 'appimage-sources', 'appimage-pipewire', 'sbom'):
             self.assertIn('\n  ' + name + ':\n', package)
-        for name in ('release-appimage', 'appimage-sources', 'release-sbom'):
+        for name in ('release-source-build', 'release-appimage', 'appimage-sources', 'release-sbom'):
             self.assertIn('name: ' + name + '\n', package)
         self.assertIn('name: release-native-${{ matrix.name }}', package)
         ci = (root / '.github/workflows/ci.yml').read_text()
