@@ -21,6 +21,7 @@ class Reuse(unittest.TestCase):
                     'head_repository': {'full_name': 'owner/repo'},
                     'html_url': 'https://github.com/owner/repo/actions/runs/123'}
         names = ['contracts', 'contracts (surface)', 'CI', 'sanitizers (clang ASan/UBSan, core)',
+                 'sanitizers (clang ASan/UBSan, resident)',
                  *(f'sanitizers (clang ASan/UBSan, scroll-{n})' for n in range(1, 6)),
                  *(f'linux ({release}, {part})' for release in ('24.04', '26.04')
                    for part in ('build', '1', '2', '3', '4'))]
@@ -124,6 +125,8 @@ class Packages(unittest.TestCase):
 
     def test_tests_and_every_package_job_must_have_succeeded(self):
         self.assertIn('linux (24.04, build)', reuse_ci.SOURCE_JOBS)
+        self.assertIn('sanitizers (clang ASan/UBSan, resident)', reuse_ci.SOURCE_JOBS)
+        self.assertEqual(len(reuse_ci.SANITIZER_JOBS), 7)
         self.assertIn('packages / sbom', reuse_ci.PACKAGE_JOBS)
         original = copy.deepcopy(self.jobs)
         for index, job in enumerate(original['jobs']):
@@ -250,14 +253,17 @@ class Packages(unittest.TestCase):
         self.assertEqual(proof['event'], 'workflow_dispatch')
         self.assertIn('rehearsal', reason)
         self.assertIsNone(reuse_ci.rehearse_run('owner/repo', 'b' * 40, 77, api=self.api)[0])
+        self.jobs['jobs'] = [job for job in self.jobs['jobs'] if job['name'] != 'sanitizers (clang ASan/UBSan, resident)']
+        self.jobs['total_count'] -= 1
+        self.assertIsNone(reuse_ci.rehearse_run('owner/repo', self.commit, 77, api=self.api)[0])
 
     def test_job_and_artifact_names_match_the_workflows(self):
         root = Path(__file__).resolve().parents[2]
         package = (root / '.github/workflows/package.yml').read_text()
         self.assertIn(json.dumps(list(reuse_ci.NATIVE), separators=(',', ':')), package)
-        for name in ('arch', 'arch-install', 'appimage', 'appimage-sources', 'appimage-pipewire', 'sbom'):
+        for name in ('source-build', 'arch', 'arch-install', 'appimage', 'appimage-sources', 'appimage-pipewire', 'sbom'):
             self.assertIn('\n  ' + name + ':\n', package)
-        for name in ('release-appimage', 'appimage-sources', 'release-sbom'):
+        for name in ('release-source-build', 'release-appimage', 'appimage-sources', 'release-sbom'):
             self.assertIn('name: ' + name + '\n', package)
         self.assertIn('name: release-native-${{ matrix.name }}', package)
         ci = (root / '.github/workflows/ci.yml').read_text()

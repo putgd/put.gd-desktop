@@ -8,8 +8,8 @@ inputs:
     description: "`contracts`: the clang-asan test preset's core contracts. `all`: every test (clang-asan-all)."
     required: true
   part:
-    description: "core builds everything and tests the non-scroll contracts. scroll-N tests one group of replays. all runs the full preset."
-    default: all
+    description: "core, resident on PRs, nightly pushes and rehearsals, and scroll-N split the contracts. all-build checks every build target and all-N runs a shard of the full preset."
+    required: true
   job:
     description: The job name the flake ledger and the tracker comments show
     required: true
@@ -17,11 +17,8 @@ inputs:
     description: The commit under test, for the flake ledger
     required: true
   token:
-    description: Token for the flaky-test tracker and the sanitizer tracking issue
+    description: Token for the flaky-test tracker
     required: true
-  track-failures:
-    description: "'true': a failed run comments on, or opens, the one sanitizer tracking issue"
-    default: 'false'
 runs:
   using: composite
   steps:
@@ -41,7 +38,19 @@ runs:
           *) echo "::error::Unknown sanitizer scope '$SCOPE'"; exit 1 ;;
         esac
         case "$SCOPE/$PART" in
-          contracts/core|contracts/scroll-[1-5]|all/all) ;;
+          contracts/core|contracts/resident)
+            if [[ "${PUTGD_PLANNED_NIGHTLY:-false}" == true || "$GITHUB_EVENT_NAME" == pull_request ||
+                  ( "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/nightly ) ]]; then
+              echo "PUTGD_SPLIT_CONTRACTS=true" >> "$GITHUB_ENV"
+            else
+              if [[ "$PART" != core ]]; then
+                echo "::error::No separate resident job for this event"
+                exit 1
+              fi
+              echo "PUTGD_SPLIT_CONTRACTS=false" >> "$GITHUB_ENV"
+            fi
+            ;;
+          contracts/scroll-[1-5]|all/all-build|all/all-[1-5]) ;;
           *) echo "::error::Unknown sanitizer selection '$SCOPE/$PART'"; exit 1 ;;
         esac
     - name: Trust container checkout for build identity
@@ -76,7 +85,12 @@ runs:
         PUTGD_SDK_JOBS="$(nproc)" bash tools/ci/provision-linux-sdk.sh
         python3 tools/ci/sdk_cache.py seal --key '${{ steps.sdk-key.outputs.key }}'
     - name: Save verified dependency prefix
-      if: steps.sdk-cache.outputs.cache-hit != 'true' && !startsWith(inputs.part, 'scroll-') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      # Only a nightly push runs both core and all-build. On main, core still saves both.
+      if: >-
+        steps.sdk-cache.outputs.cache-hit != 'true' &&
+        (inputs.part == 'all-build' || (inputs.part == 'core' &&
+          !(github.event_name == 'push' && github.ref == 'refs/heads/nightly'))) &&
+        (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
@@ -104,7 +118,11 @@ runs:
       shell: bash
       run: bash tools/ci/provision-qt-asan.sh build/qt-asan
     - name: Save instrumented QtCore
-      if: steps.qt-cache.outputs.cache-hit != 'true' && !startsWith(inputs.part, 'scroll-') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      if: >-
+        steps.qt-cache.outputs.cache-hit != 'true' &&
+        (inputs.part == 'all-build' || (inputs.part == 'core' &&
+          !(github.event_name == 'push' && github.ref == 'refs/heads/nightly'))) &&
+        (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: build/qt-asan
@@ -126,26 +144,55 @@ runs:
           -DPUTGD_AWS_SOURCE_DIR="$PWD/build/sdk/share/putgd-ci/aws-sdk-source-licenses" \
           -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
         targets=()
-        if [[ "$PART" == scroll-* ]]; then targets=(--target test_scroll_tracker); fi
+        # On PRs and nightly pushes let Ninja follow the selected
+        # tests' dependencies, including putgd, putgd-cli and putgd-ui.
+        if [[ "${PUTGD_SPLIT_CONTRACTS:-false}" == true ]]; then
+          case "$PART" in
+            core) filter=(-LE '^asan-(resident|scroll-[1-5])$') ;;
+            resident) filter=(-L '^asan-resident$') ;;
+          esac
+          python3 tools/ci/ctest_shard.py --build build/clang-asan --shard 1/1 --only-test-programs \
+            --seconds tools/ci/test-seconds.json --output build/clang-asan/shard \
+            -- --preset "$PUTGD_SANITIZER_PRESET" "${filter[@]}"
+          # A planned rehearsal needs the seven test results for --rehearse-run.
+          # It has no separate push build, so still compile every target in core.
+          if [[ "$PART" != core || "${PUTGD_PLANNED_NIGHTLY:-false}" != true ]]; then
+            mapfile -t programs < build/clang-asan/shard/targets.txt
+            targets=(--target "${programs[@]}")
+          fi
+        fi
+        case "$PART" in
+          scroll-*) targets=(--target test_scroll_tracker) ;;
+          all-[1-5])
+            python3 tools/ci/ctest_shard.py --build build/clang-asan --shard "${PART#all-}/5" \
+              --seconds tools/ci/asan-seconds.json --output build/clang-asan/shard -- --preset "$PUTGD_SANITIZER_PRESET"
+            mapfile -t programs < build/clang-asan/shard/targets.txt
+            targets=(--target "${programs[@]}")
+            ;;
+        esac
         cmake --build --preset clang-asan --parallel "$(nproc)" "${targets[@]}"
         ccache --show-stats
+        if [[ "$PART" == all-build ]]; then
+          # Compare what all shards actually ran against a fully built tree.
+          ctest --preset "$PUTGD_SANITIZER_PRESET" --show-only=json-v1 > build/clang-asan/preset.json
+        fi
     - name: Keep only this build's compiler cache entries
       # Entries this build neither hit nor stored would only grow the saved cache.
-      if: inputs.part == 'core'
+      if: inputs.part == 'all-build' && github.event_name == 'push' && github.ref == 'refs/heads/nightly'
       shell: bash
       run: |
         ccache --evict-older-than "$(( $(date +%s) - CCACHE_BUILD_START + 60 ))s"
         ccache --show-stats
     - name: Save compiler cache
-      # Only nightly pushes save; pull requests and other runs, the daily run of
-      # every test included, restore the newest nightly cache. The prune-caches
-      # job deletes the entry this one supersedes.
-      if: inputs.part == 'core' && github.event_name == 'push' && github.ref == 'refs/heads/nightly'
+      # Only the independent full build saves. A test job can never replace
+      # that cache with just its subset of objects.
+      if: inputs.part == 'all-build' && github.event_name == 'push' && github.ref == 'refs/heads/nightly'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: build/ccache
         key: ccache-clang-asan-26.04-${{ github.run_id }}-${{ github.run_attempt }}
     - name: Test under ASan/UBSan
+      if: inputs.part != 'all-build'
       # The test preset makes every ASan or UBSan report fatal. Instrumented code
       # runs about three times slower, so wait budgets scale further than in linux.
       shell: bash
@@ -158,17 +205,25 @@ runs:
         test_tmp="$(mktemp -d /tmp/pgci.XXXXXX)"
         python3 tools/ci/ctest_preflight.py --build build/clang-asan --tmp "$test_tmp" --user putgd-ci
         chown -R putgd-ci:putgd-ci build/clang-asan "$test_tmp"
-        # Filter by label so the preset's name filter still applies. Without a
-        # scroll label a new test stays with core, which builds all programs.
+        # A test without a resident or scroll label stays with core.
+        tests=()
         case "$PART" in
-          core) selection=(-LE '^asan-scroll-[1-5]$') ;;
+          core|resident)
+            selection=(-LE '^asan-scroll-[1-5]$')
+            if [[ "$PUTGD_SPLIT_CONTRACTS" == true ]]; then
+              tests=(--tests build/clang-asan/shard/tests.txt)
+            fi
+            ;;
           scroll-*) selection=(-L "^asan-$PART$") ;;
-          all) selection=(--resource-spec-file "$PWD/tools/ci/ctest-resources.json") ;;
+          all-*)
+            tests=(--tests build/clang-asan/shard/tests.txt)
+            selection=(--resource-spec-file "$PWD/tools/ci/ctest-resources.json")
+            ;;
         esac
         runuser -u putgd-ci -- env TMPDIR="$test_tmp" LD_LIBRARY_PATH="$PWD/build/qt-asan/lib" \
           ASAN_SYMBOLIZER_PATH="$(command -v llvm-symbolizer)" python3 tools/ci/ctest_retry.py \
           --ledger build/clang-asan/flake-ledger.json --junit "$PWD/build/clang-asan/ctest-results.xml" \
-          -- --preset "$PUTGD_SANITIZER_PRESET" --parallel 4 --no-tests=error "${selection[@]}"
+          "${tests[@]}" -- --preset "$PUTGD_SANITIZER_PRESET" --parallel 4 --no-tests=error "${selection[@]}"
     - name: Report flaky tests
       if: always() && hashFiles('build/clang-asan/flake-ledger.json') != ''
       shell: bash
@@ -178,24 +233,14 @@ runs:
       run: |
         python3 tools/ci/flake_ledger.py summary build/clang-asan/flake-ledger.json --title "$JOB: flaky and failed tests" --output "$GITHUB_STEP_SUMMARY"
         python3 tools/ci/flake_ledger.py issues build/clang-asan/flake-ledger.json
-    - name: Open or update the sanitizer tracking issue
-      # A failed run, or a sanitizer report that its retry hid, is one comment on
-      # the open issue with this title, or a new issue (tools/ci/flake_ledger.py).
-      # A run that stopped before its tests counts too; a cancelled one does not.
-      if: ${{ !cancelled() && inputs.track-failures == 'true' }}
-      shell: bash
-      env:
-        GITHUB_TOKEN: ${{ inputs.token }}
-        JOB: ${{ inputs.job }}
-      run: |
-        python3 tools/ci/flake_ledger.py failures build/clang-asan/flake-ledger.json --job "$JOB" --output "$GITHUB_STEP_SUMMARY" \
-          --title 'Tests fail under ASan/UBSan in the nightly run of every test'
     - name: Preserve structured test reports
       if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ inputs.part == 'core' && 'ctest-clang-asan' || format('ctest-clang-asan-{0}', inputs.part) }}
         path: |
+          build/clang-asan/preset.json
+          build/clang-asan/shard/shard.json
           build/clang-asan/ctest-results.xml
           build/clang-asan/ctest-results-retry.xml
           build/clang-asan/flake-ledger.json

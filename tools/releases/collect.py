@@ -55,7 +55,7 @@ def verified_sboms(directory, release, packages):
     return selected, receipts
 
 
-def verified_source(directory, release, *, require_build=True):
+def verified_source(directory, release, *, build_directory=None, require_build=True):
     receipt = json.loads((directory / 'source-archive.json').read_text())
     if receipt.get('format') != 'source.tar.gz' or not identity_matches(receipt['identity'], release):
         raise ValueError('Source archive identity differs from release')
@@ -63,7 +63,7 @@ def verified_source(directory, release, *, require_build=True):
     archive = asset_path(directory, artifact['file'], '-source.tar.gz')
     if sha256(archive) != artifact['sha256'] or archive.stat().st_size != artifact['bytes']:
         raise ValueError('Source archive bytes differ from compiled receipt')
-    build_path = directory / 'source-build-results.json'
+    build_path = (build_directory or directory) / 'source-build-results.json'
     if not require_build and not build_path.exists():
         return archive, receipt, None
     build = json.loads(build_path.read_text())
@@ -145,7 +145,7 @@ def collect(root, inputs, output, tag, repository=appimage_update.REPOSITORY, *,
     selected.append((media_source, appimage_complete_sources.archive_name(release['version'])))
     receipts['appimageCompleteSource'] = media_receipt
     source, source_receipt, source_build = verified_source(inputs / 'release-native-ubuntu24.04', release,
-                                                         require_build=not installers_only or release['channel'] == 'stable')
+                                                          build_directory=inputs / 'release-source-build')
     selected.append((source, 'putgd-' + release['version'] + '-source.tar.gz'))
     receipts['source'] = source_receipt
     receipts['sourceBuild'] = source_build
@@ -159,9 +159,9 @@ def collect(root, inputs, output, tag, repository=appimage_update.REPOSITORY, *,
     if not installers_only:
         proton_sources.verify(source_directory, catalog)
     catalog_sha = sha256(catalog_path)
-    rebuilt = (source_build or {}).get('rebuiltProton', {})
-    if (source_build is not None and (rebuilt.get('sha256') != catalog['helperSha256']
-            or rebuilt.get('bundledSha256') != catalog['helperSha256'])):
+    rebuilt = source_build.get('rebuiltProton', {})
+    if (rebuilt.get('sha256') != catalog['helperSha256']
+            or rebuilt.get('bundledSha256') != catalog['helperSha256']):
         raise ValueError('Source build has no matching rebuilt Proton helper')
     for kind in (*(distro for distro, _, _ in NATIVE_TARGETS), 'appimage'):
         inventory = (receipts[kind].get('postDeploymentAudit', {}).get('proton', {}) if kind == 'appimage'

@@ -5,8 +5,13 @@ if(BUILD_TESTING)
     add_executable(test_gui_${view} tests/gui/test_${view}.cpp)
     target_include_directories(test_gui_${view} PRIVATE tests)
     target_link_libraries(test_gui_${view} PRIVATE putgd_ui putgd_app Qt6::Test)
-    add_test(NAME gui_${view} COMMAND test_gui_${view})
-    set_tests_properties(gui_${view} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+    if(view STREQUAL "settings_destination_drafts")
+      # Half of its time goes into checking that nothing more happens, so its parts run side by side (#4136).
+      putgd_add_test_parts(gui_${view} test_gui_${view} 2 TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    else()
+      add_test(NAME gui_${view} COMMAND test_gui_${view})
+      set_tests_properties(gui_${view} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+    endif()
   endforeach()
   # Only the tests that instantiate a provider need its worker dependencies.
   target_link_libraries(test_gui_settings_general PRIVATE putgd_b2 putgd_proton)
@@ -19,9 +24,8 @@ if(BUILD_TESTING)
   target_link_libraries(test_gui_settings_destination_drafts PRIVATE putgd_s3 putgd_http putgd_proton)
   target_link_libraries(test_gui_settings_destinations PRIVATE putgd_s3 putgd_b2 putgd_sftp putgd_gcs
     putgd_gdrive putgd_dropbox putgd_catbox putgd_imgur)
-  # The destination edits are two binaries of about 46 s each on a 4-core builder (#2265: one ran up to
-  # its 120 s budget under load). The save-queue model test alone takes about 16 s.
-  set_tests_properties(gui_settings_destinations gui_settings_destination_drafts PROPERTIES TIMEOUT 120)
+  # About 46 s on a 4-core builder (#2265: the destination edits ran up to their 120 s budget under load).
+  set_tests_properties(gui_settings_destinations PROPERTIES TIMEOUT 120)
 endif()
 
 if(BUILD_TESTING)
@@ -69,6 +73,10 @@ if(BUILD_TESTING)
   add_executable(test_ip_address tests/unit/test_ip_address.cpp)
   target_link_libraries(test_ip_address PRIVATE putgd_s3 Qt6::Test Qt6::Network)
   add_test(NAME ip_address_contract COMMAND test_ip_address)
+  # Every function of a program that runs in parts belongs to exactly one part.
+  add_executable(test_parts tests/unit/test_parts.cpp)
+  target_link_libraries(test_parts PRIVATE putgd_build_options Qt6::Test)
+  add_test(NAME test_parts_contract COMMAND test_parts)
 endif()
 
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")

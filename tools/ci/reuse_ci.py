@@ -17,17 +17,19 @@ from urllib.parse import urlencode
 # ci.yml's linux and sanitizers matrices.
 LINUX_JOBS = frozenset(f'linux ({distribution}, {part})' for distribution in ('24.04', '26.04')
                        for part in ('build', 1, 2, 3, 4))
+# All seven sanitizer test jobs are required. The independent full compile
+# has its own push workflow and cannot supply any of these results.
 SANITIZER_JOBS = frozenset(f'sanitizers (clang ASan/UBSan, {part})'
-                           for part in ('core', 'scroll-1', 'scroll-2', 'scroll-3', 'scroll-4', 'scroll-5'))
+                           for part in ('core', 'resident', 'scroll-1', 'scroll-2', 'scroll-3', 'scroll-4', 'scroll-5'))
 SOURCE_JOBS = LINUX_JOBS | SANITIZER_JOBS | {'contracts', 'contracts (surface)', 'CI'}
 # package.yml's matrix and collect.py's NATIVE_TARGETS.
 NATIVE = ('ubuntu24.04', 'ubuntu26.04', 'debian13', 'fedora44', 'fedora45')
 PACKAGE_JOBS = frozenset({*(f'packages / native ({name})' for name in NATIVE),
-                          *(f'packages / {name}' for name in ('arch', 'arch-install', 'appimage', 'appimage-sources',
-                                                              'appimage-pipewire', 'sbom'))})
+                          *(f'packages / {name}' for name in ('source-build', 'arch', 'arch-install', 'appimage',
+                                                              'appimage-sources', 'appimage-pipewire', 'sbom'))})
 # What collect.py reads for a nightly (--installers-only).
 PACKAGE_ARTIFACTS = (*(f'release-native-{name}' for name in (*NATIVE, 'archlinux')),
-                     'release-appimage', 'appimage-sources', 'release-sbom')
+                     'release-source-build', 'release-appimage', 'appimage-sources', 'release-sbom')
 WORKFLOW = '.github/workflows/ci.yml'
 
 
