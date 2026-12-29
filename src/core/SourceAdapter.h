@@ -8,7 +8,6 @@
 #include <QStringList>
 #include <functional>
 #include <optional>
-#include "putgd/strings/core.h"
 namespace putgd {
 struct CopyPayload { QString kind,text;QStringList files;QByteArray encodedImage; };
 // Calls originate on the session thread. Acquire/copy callbacks may arrive on any
@@ -32,9 +31,7 @@ public:
  // window, and clears it on exit. Native adapters exclude it at invocation.
  virtual void setUiProcess(qint64) {}
  // Only GNOME delegates pinned window placement to the desktop shell.
- virtual void placePin(const QJsonObject&,std::function<void(Error,QJsonObject)> done) {
-  done({"pin_unsupported",strings::core::pins::unsupported(),{}},{});
- }
+ virtual void placePin(const QJsonObject&,std::function<void(Error,QJsonObject)> done);
  void setCaptureAppearance(const QJsonObject& appearance) { captureAppearance_=appearance; }
  void setColorPickerFormat(const QString& format) { pickerFormat_=format; }
  QString screenToolMode(const QString& action) const {
@@ -54,7 +51,7 @@ public:
  // on screen: {} at expiry, cancelled when the user dismissed it or the
  // acquisition was cancelled, or why this desktop cannot show one. It reads no
  // pixels and freezes no target.
- virtual void countdown(int,std::function<void(Error)> reply) { reply({"delay_unavailable",putgd::strings::core::source_adapter::delayed_capture_is_not_available(),{}}); }
+ virtual void countdown(int,std::function<void(Error)> reply);
  // Whether the session's screen is locked now. A desktop with no way to tell
  // answers false; its capture path then decides.
  virtual void sessionLocked(std::function<void(bool)> reply) { reply(false); }
@@ -68,21 +65,16 @@ public:
    });
   });
  }
- static Error lockedError() { return {"session_locked",putgd::strings::core::source_adapter::the_screen_was_locked_when(),{}}; }
+ static Error lockedError();
  // Repeat last region (#1363): refusals shared by every adapter.
- static Error noLastRegion() { return {"repeat_unavailable",putgd::strings::core::source_adapter::there_is_no_region_to(),{}}; }
- static Error lastRegionLayoutChanged() { return {"repeat_layout_changed",putgd::strings::core::source_adapter::the_monitor_layout_changed_since(),{}}; }
+ static Error noLastRegion();
+ static Error lastRegionLayoutChanged();
  // A capture the compositor is already known to refuse: the adapter reports
  // the source unavailable with code capture_permission (KWin: no restricted
  // entry for this executable, or a refusal already seen). The operation then
  // fails at once with that error, before any selector or countdown is shown.
  // An unknown permission state reports no such code and captures as before.
- static Error knownPermissionRefusal(const QJsonObject& capabilities,const QString& source) {
-  const auto entry=capabilities.value(QLatin1String("capture")).toObject().value(source).toObject();
-  if(entry.value(QLatin1String("available")).toBool(true)||entry.value(QLatin1String("code")).toString()!=QLatin1String("capture_permission"))return {};
-  const auto message=entry.value(QLatin1String("error")).toString();
-  return {QStringLiteral("capture_permission"),message.isEmpty()?putgd::strings::core::source_adapter::the_compositor_refuses_screen_capture():message,{}};
- }
+ static Error knownPermissionRefusal(const QJsonObject& capabilities,const QString& source);
  virtual quint64 clipboardRevision() const=0;
  virtual QJsonObject capabilities() const=0;
  // Freeze native target identity/layout on the session thread before persistence
