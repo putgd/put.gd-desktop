@@ -16,14 +16,16 @@ public:
     }
     bool active() const { return !mode_.isEmpty(); }
     bool ruler() const { return mode_ == "ruler"; }
-    bool move(QPointF p) {
+    bool move(QPointF p, bool fromKey = false) {
         if (held_) return false;
+        // A click at the stationary pointer accepts keyboard nudges, even
+        // when an arrow has moved the sample onto a neighbouring output.
+        if (!fromKey && output_ >= 0 && pointer_ == p) return true;
         for (int i = 0; i < frames_.size(); ++i) {
             const auto& f = frames_[i];
             const auto r = f.logicalRect;
             if (p.x() < r.left() || p.x() >= r.right() || p.y() < r.top() || p.y() >= r.bottom() || f.pixels.isNull()) continue;
-            if (pointer_ == p && output_ == i) return true;
-            pointer_ = p;
+            if (!fromKey) pointer_ = p;
             output_ = i;
             pixel_ = {qFloor((p.x() - r.x()) * f.pixels.width() / r.width()),
                       qFloor((p.y() - r.y()) * f.pixels.height() / r.height())};
@@ -68,9 +70,12 @@ public:
             pixel_ = next;
             refresh();
         } else {
+            // Enter the first pixel across the seam regardless of its density.
+            auto target = center();
             const auto r = f.logicalRect;
-            move(r.topLeft() + QPointF((next.x()+0.5)*r.width()/f.pixels.width(),
-                                        (next.y()+0.5)*r.height()/f.pixels.height()));
+            if (step.x()) target.setX(step.x() < 0 ? r.left() - 0.001 : r.right());
+            if (step.y()) target.setY(step.y() < 0 ? r.top() - 0.001 : r.bottom());
+            move(target, true);
         }
         return RegionKeyAction::Change;
     }

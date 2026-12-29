@@ -252,7 +252,7 @@ private slots:
   for(const auto& action:QStringList{"pickcolor","ruler"}){
    const bool ruler=action=="ruler";
    source.payload=screen::payload(ruler?QJsonObject{{"pixels",QJsonArray{1,2,4,6}}}
-                                        :QJsonObject{{"pixels",QJsonArray{1,2}},{"rgb",0x191919}});
+                                        :QJsonObject{{"pixels",QJsonArray{1,2}},{"rgb",0x191919}}).payload;
    QString id;
    operations.invoke(action,[&](Error error,QJsonObject result){
     QVERIFY2(!error,qPrintable(error.message));id=result["operationId"].toString();

@@ -43,6 +43,18 @@ private slots:
   QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);
   QCOMPARE(tool.key(escape),RegionKeyAction::Cancel);
  }
+ void arrowsCrossScaledSeamOnePixelAtATime(){
+  QImage a(100,100,QImage::Format_RGB32),b(200,200,QImage::Format_RGB32);
+  a.fill(Qt::red);b.fill(Qt::blue);
+  const QList<CaptureFrame> frames{{"left",QRectF(0,0,100,100),a.rect(),1,0,a},
+                                   {"right",QRectF(100,0,100,100),b.rect(),2,0,b}};
+  ScreenTool tool(frames);tool.start("hex",{99,40});
+  QKeyEvent right(QEvent::KeyPress,Qt::Key_Right,Qt::NoModifier);
+  tool.key(right);
+  tool.press({99,40});QVERIFY(tool.release({99,40}));
+  QCOMPARE(tool.reading()["pixels"].toArray(),(QJsonArray{0,81}));
+  QCOMPARE(screen::details(tool.reading(),"hex")["value"].toString(),QString("#0000FF"));
+ }
  void rulerMatchesSelectionAndLabelsMixedScales(){
   QImage a(150,150,QImage::Format_RGB32),b(100,100,QImage::Format_RGB32);
   const QList<CaptureFrame> frames{{"one",QRectF(0,0,100,100),a.rect(),1.5,0,a},
