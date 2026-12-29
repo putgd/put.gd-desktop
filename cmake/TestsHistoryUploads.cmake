@@ -13,6 +13,8 @@ if(BUILD_TESTING)
   target_compile_definitions(test_gui_settings_general PRIVATE "PUTGD_SOURCE_DIR=\"${PROJECT_SOURCE_DIR}\"")
   add_test(NAME gui_settings_updates_commands_large_text COMMAND test_gui_settings_general otherChannelCommandsAlignAndWrap)
   set_tests_properties(gui_settings_updates_commands_large_text PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;PUTGD_TEXT_SCALE=1.5" TIMEOUT 60)
+  add_test(NAME gui_history_gallery_caption_large_text COMMAND test_gui_history_view galleryCaptionKeepsStatusAndTimeApart)
+  set_tests_properties(gui_history_gallery_caption_large_text PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;PUTGD_TEXT_SCALE=1.5" TIMEOUT 60)
   target_link_libraries(test_gui_settings_credentials PRIVATE putgd_s3 putgd_http)
   target_link_libraries(test_gui_settings_destination_drafts PRIVATE putgd_s3 putgd_http putgd_proton)
   target_link_libraries(test_gui_settings_destinations PRIVATE putgd_s3 putgd_b2 putgd_sftp putgd_gcs

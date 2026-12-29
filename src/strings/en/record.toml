@@ -1132,6 +1132,10 @@ context = "User feedback and command results for recording a screen or window."
 text = "Nothing to preview before stop"
 context = "User feedback and command results for recording a screen or window."
 
+[record.record_session.recording_controls_unavailable]
+text = "The recording controls aren't open"
+context = "Could not open the discard confirmation for a screen recording."
+
 [record.record_session.recording_cancelled_before_it_started]
 text = "Recording cancelled before it started."
 context = "User feedback and command results for recording a screen or window."
@@ -1156,6 +1160,10 @@ context = "User feedback and command results for recording a screen or window."
 text = "Region %{width}×%{height}"
 params = {width = "int", height = "int"}
 context = "User feedback and command results for recording a screen or window. width is the width in pixels. height is the height in pixels."
+
+[record.record_session.screen_sharing_stopped_before_recording]
+text = "Screen sharing stopped before recording started."
+context = "User feedback and command results for recording a screen or window."
 
 [record.record_session.select_takes_a_rectangle_of]
 text = "select takes a rectangle of at least 4 x 4 pixels"

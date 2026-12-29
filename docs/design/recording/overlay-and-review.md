@@ -1021,9 +1021,14 @@ reports like any other upload (tray, history, `operation.inspect`), and the resi
 the helper down when the export has been handed over. Save a copy keeps the window open with
 the controls disabled and the status showing progress, so the user can still upload
 afterwards. A refused export after Upload reopens the window with the resident's reason, so
-the session never sits silently in `reviewing`. `operation.cancel` on the recording's
-operation (the Activity window's Cancel) ends the session the same way `recording.cancel`
-does, discarding the working clip.
+the session returns to `reviewing`.
+
+History's **Discard…** opens the recording bar's question during capture or pause.
+In Review it opens the review window's confirmation. The same request through
+`putgd-cli operation.cancel` or MCP's `cancel_operation` replies with
+`confirmationRequired: true` and `cancellationRequested: false`. To explicitly discard
+from a script, use `recording.cancel` or MCP's `control_recording` with `cancel`.
+Once Upload starts, **Cancel this upload** cancels it.
 
 Choosing GIF or WebP is a format choice, not a pixel count: when the output would
 exceed `limits.recordingAnimationEdge`, the resident sets `maxEdge` to the limit at

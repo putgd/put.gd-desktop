@@ -61,7 +61,7 @@ Appearance::Appearance(QObject* parent,Role role):QObject(parent),role_(role){
  if(qobject_cast<QGuiApplication*>(QCoreApplication::instance()))connect(QGuiApplication::styleHints(),&QStyleHints::colorSchemeChanged,this,[this]{inputs_.qt=qtScheme();evaluate();});
 #endif
 #ifdef Q_OS_LINUX
- portal_=new PortalSettings(this);
+ portal_=new PortalSettings(role_==Role::Interface,this);
  connect(portal_,&PortalSettings::changed,this,[this]{readPortal();evaluate();});
 #endif
  if(inputs_.kde){

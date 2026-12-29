@@ -5,9 +5,12 @@
 #include <QVBoxLayout>
 #include <QAccessible>
 #include <QDateTime>
+#include <QFontMetricsF>
 #include <QJsonDocument>
 #include <QFile>
 #include <QMimeData>
+#include <QTextDocument>
+#include <cmath>
 #include <memory>
 #include <QApplication>
 #include <QDialog>
@@ -24,6 +27,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalSpy>
+#include <QTest>
 #include <QTimer>
 #include <QToolButton>
 #include <QStandardItemModel>
@@ -38,6 +42,7 @@
 #include "putgd/strings/history.h"
 #include <QTemporaryFile>
 #include "fixtures/UiSessionFixture.h"
+#include "fixtures/FakeRecordingBackend.h"
 #include "fixtures/Waits.h"
 using namespace putgd;using namespace putgd::test;
 // A destination with a separate link step whose create reply can be lost (#1496).
@@ -337,12 +342,82 @@ private slots:
   QVERIFY(!window.historyState()["busy"].toBool());
   auto* filtering=window.findChild<QLabel*>("historyFiltering");QVERIFY(filtering&&!filtering->isVisible());
  }
+ void recordingBannerAsksBeforeDiscarding(){
+  QTemporaryDir d;
+  SettingsService settings(d.filePath("config.json"));
+  QVERIFY(settings.save(configuration(d.path(),true),{}));
+  ProviderRegistry registry;
+  Source source;
+  OperationService operations(d.filePath("data"),settings,registry,source);
+  auto backend=std::make_unique<FakeRecordingBackend>();
+  auto* recorder=backend.get();
+  operations.setRecordingBackend(std::move(backend));
+  PUTGD_TRY_VERIFY(operations.ready());
+  HistoryService history(operations);
+  UiSessionFixture fixture(settings,operations,history);
+  HistoryWindow window(fixture.session);
+  window.show();
+  QString id;
+  operations.recordingCommand("prepare",{{"target",QJsonObject{{"kind","region"},{"rect",QJsonArray{100,100,640,360}}}},{"format","mp4"}},
+   [&](Error e,QJsonObject result){QVERIFY(!e);id=result["recordingId"].toString();});
+  PUTGD_TRY_VERIFY(!id.isEmpty());
+  QString phase;
+  auto inspect=[&]{operations.recordingCommand("inspect",{{"id",id}},[&](Error,QJsonObject result){phase=result["state"].toString();});return phase;};
+  PUTGD_TRY_COMPARE(inspect(),QString("ready"));
+  operations.recordingCommand("start",{{"id",id}},[](Error,QJsonObject){});
+  PUTGD_TRY_COMPARE(inspect(),QString("recording"));
+
+  auto* banner=window.findChild<QPushButton*>("cancelBannerOperation");
+  QVERIFY(banner);
+  window.refresh();
+  PUTGD_TRY_VERIFY(banner->isVisible()&&banner->isEnabled());
+  PUTGD_TRY_COMPARE(banner->text(),QString("Discard…"));
+  QTest::mouseClick(banner,Qt::LeftButton);
+  PUTGD_TRY_VERIFY(recorder->log.contains("askDiscard")||recorder->cancels);
+  QCOMPARE(recorder->cancels,0);
+  QCOMPARE(inspect(),QString("recording"));
+  QCOMPARE(banner->text(),QString("Discard…"));
+ }
  // Cancel all cancels only the uploads that were running when it was confirmed.
  void cancelAllCapturesExactIdsAndRequiresConfirmation(){
   QTemporaryDir d;SettingsService settings(d.filePath("config.json"));QVERIFY(settings.save(configuration(d.path(),true),{}));ProviderRegistry registry;Source source;OperationService operations(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(operations.ready());HistoryService history(operations);UiSessionFixture fixture(settings,operations,history);HistoryWindow window(fixture.session);window.show();fixture.server.setUiCommand([&](const QString& name,const QJsonObject& p,JsonReply reply){QCOMPARE(name,QString("history"));window.command(p,std::move(reply));});
-  auto add=[&](const QString& id){HistoryStore ledger(operations.databasePath());Operation op;op.id=id;op.created=QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);op.restore(OperationState::Running);op.phase="uploading";op.settings=settings.snapshot();QVERIFY(!ledger.saveOperation(op));window.refresh();};add("first-active");add("second-active");PUTGD_TRY_COMPARE(window.historyState()["activeOperationCount"].toInt(),2);
+  const auto start=QDateTime::currentDateTimeUtc().addSecs(-10);
+  auto add=[&](const QString& id,int order,bool recording=false){
+   HistoryStore ledger(operations.databasePath());
+   Operation op;
+   op.id=id;
+   op.created=start.addSecs(order).toString(Qt::ISODateWithMs);
+   op.action=recording?"record":"files";
+   op.restore(recording?OperationState::Recording:OperationState::Running);
+   op.phase=recording?"recording":"uploading";
+   op.settings=settings.snapshot();
+   QVERIFY(!ledger.saveOperation(op));
+   window.refresh();
+  };
+  auto* more=window.findChild<QPushButton*>("historyMoreActive");
+  auto* all=window.findChild<QPushButton*>("cancelAllBannerOperations");
+  auto* banner=window.findChild<QPushButton*>("cancelBannerOperation");
+  QVERIFY(more&&all&&banner);
+  add("recording",2,true);
+  PUTGD_TRY_COMPARE(window.historyState()["activeOperationCount"].toInt(),1);
+  QCOMPARE(banner->text(),QString("Discard…"));
+  QVERIFY(!more->isVisible()&&!all->isVisible());
+  add("first-active",0);
+  PUTGD_TRY_VERIFY(more->isVisible());
+  QCOMPARE(more->text(),QString("1 more active"));
+  QVERIFY(!all->isVisible());
+  add("second-active",1);
+  PUTGD_TRY_VERIFY(all->isVisible());
+  QCOMPARE(more->text(),QString("2 more active"));
+  QCOMPARE(all->text(),QString("Cancel all (2)…"));
+  more->click();
+  PUTGD_TRY_COMPARE(window.historyState()["query"].toObject()["uploadStatus"].toString(),QString("uploading"));
+  PUTGD_TRY_VERIFY(!window.historyState()["busy"].toBool());
   QStringList cancellations;fixture.client.beforeDispatch=[&](const QString& method,const QJsonObject& p){if(method=="operation.cancel")cancellations.append(p["id"].toString());};auto drive=[&](const QString& action){bool done=false;Error error;fixture.client.request("ui.history",{{"action",action}},&window,[&](Error e,QJsonObject){error=e;done=true;});PUTGD_TRY_VERIFY(done);QVERIFY2(!error,qPrintable(error.message));};
-  drive("cancelAll");QVERIFY(cancellations.isEmpty());drive("keepUploading");QVERIFY(cancellations.isEmpty());drive("cancelAll");add("new-active");PUTGD_TRY_COMPARE(window.historyState()["activeOperationCount"].toInt(),3);drive("confirmCancelAll");PUTGD_TRY_COMPARE(cancellations.size(),2);cancellations.sort();QCOMPARE(cancellations,QStringList({"first-active","second-active"}));
+  drive("cancelAll");QVERIFY(cancellations.isEmpty());drive("keepUploading");QVERIFY(cancellations.isEmpty());drive("cancelAll");add("new-active",3);PUTGD_TRY_COMPARE(window.historyState()["activeOperationCount"].toInt(),4);drive("confirmCancelAll");PUTGD_TRY_COMPARE(cancellations.size(),2);cancellations.sort();QCOMPARE(cancellations,QStringList({"first-active","second-active"}));
+  PUTGD_TRY_COMPARE(window.historyState()["activeOperationCount"].toInt(),2);
+  QCOMPARE(banner->text(),QString("Cancel this upload"));
+  QVERIFY(!more->isVisible()&&!all->isVisible());
  }
  // #3174: a notice that credentials are locked goes when they are unlocked; a notice about anything else stays.
  void theLockedNoticeGoesOnceTheCredentialsAreUnlocked(){
@@ -1010,6 +1085,104 @@ private slots:
    auto* text=dialog->findChild<QLabel*>("deleteConfirmationText");QVERIFY(text);
    QVERIFY2(text->text().contains("Select Remove from History only"),qPrintable(text->text()));
    QCOMPARE(dialog->property("forgetIds").toJsonArray(),QJsonArray{"free-1"});
+  }
+ }
+ // #4101: gallery cards elide long status lines (such as "Saved previously · Local file unavailable"
+ // or a long scrolling note) before the right-aligned timestamp so status and time never overlap,
+ // at both 100% and 150% text scale.
+ void galleryCaptionKeepsStatusAndTimeApart(){
+  QTemporaryDir d;
+  SettingsService settings(d.filePath("config.json"));
+  QVERIFY(settings.save(configuration(d.path(),true),{}));
+  ProviderRegistry registry;Source source;
+  OperationService operations(d.filePath("data"),settings,registry,source);
+  PUTGD_TRY_VERIFY(operations.ready());
+  const auto missingPath=d.filePath("deleted-local.png");
+  const auto longNotePath=d.filePath("long-status.png");
+  QImage image(64,64,QImage::Format_RGB32);image.fill(Qt::blue);
+  QVERIFY(image.save(missingPath));
+  QVERIFY(image.save(longNotePath));
+  const auto saveSample=[&](const QString& id,const QString& action,const QString& path,const QString& name,const QString& note,const QString& copyStatus,int secsAgo){
+   HistoryStore ledger(operations.databasePath());
+   Operation op;op.id=id;op.action=action;op.settings=settings.snapshot();
+   op.created=QDateTime::currentDateTimeUtc().addSecs(-secsAgo).toString(Qt::ISODateWithMs);
+   op.note=note;op.copyStatus=copyStatus;op.restore(OperationState::Completed);
+   OperationItem item;auto& file=item.artifact;
+   file.id=id+"-file";file.name=name;file.mime="image/png";file.category="images";
+   item.uploadStatus="local_only";item.local.status="saved";item.local.path=path;
+   QFile original(path);QVERIFY(original.open(QIODevice::ReadOnly));file.bytes=original.size();
+   file.sha256=QString::fromLatin1(QCryptographicHash::hash(original.readAll(),QCryptographicHash::Sha256).toHex());
+   op.items.append(item);QVERIFY(!ledger.saveOperation(op));
+  };
+  saveSample("missing-local","region",missingPath,"deleted-local.png",{},{},120);
+  saveSample("long-status","scroll",longNotePath,"long-status.png",
+   "Stopped at the maximum capture height after stitching twenty full screens of content","suppressed",240);
+  // Delete the first local copy externally so History shows "Saved previously · Local file unavailable".
+  QVERIFY(QFile::remove(missingPath));
+
+  HistoryService history(operations);UiSessionFixture fixture(settings,operations,history);
+  HistoryWindow view(fixture.session);view.resize(900,700);view.show();
+  auto* list=view.findChild<QListView*>("historyList");QVERIFY(list);
+  PUTGD_TRY_COMPARE(list->model()->rowCount(),2);
+  view.chooseView("gallery");
+  PUTGD_TRY_COMPARE(view.historyState()["view"].toString(),QString("gallery"));
+  PUTGD_TRY_VERIFY(!list->visualRect(list->model()->index(0,0)).isEmpty());
+
+  // 1. metadataDocument stays strictly within the width allotted beside the timestamp across widths.
+  for(int row=0;row<2;++row){
+   const auto idx=list->model()->index(row,0);
+   for(const int w:{220,160,120,80,32,0}){
+    QTextDocument doc;
+    HistoryWindow::metadataDocument(doc,idx,w,false,true,false,false,0,true);
+    QVERIFY2(doc.idealWidth()<=w,qPrintable(QString("row %1 w=%2 idealWidth=%3 text=%4").arg(row).arg(w).arg(doc.idealWidth()).arg(doc.toPlainText())));
+    if(w==0)QVERIFY(doc.toPlainText().isEmpty());
+    else if(w>=80){
+     QVERIFY2(!doc.toPlainText().isEmpty(),qPrintable(QString("row %1 w=%2 became empty").arg(row).arg(w)));
+     if(w<=140)QVERIFY2(doc.toPlainText().endsWith(QChar(0x2026)),qPrintable(QString("row %1 w=%2 text=%3").arg(row).arg(w).arg(doc.toPlainText())));
+    }
+   }
+  }
+
+  // 2. Rendered gallery cards keep status ink left of the gap, an empty gap of Space::s, and time ink on the right.
+  const auto metaFont=Ui::font(Ui::Type::technical);
+  const int metaHeight=QFontMetrics(metaFont).height(),gap=Ui::space(Ui::Space::s);
+  for(int row=0;row<2;++row){
+   const auto idx=list->model()->index(row,0);
+   const auto rect=list->visualRect(idx);
+   QVERIFY(!rect.isEmpty());
+   QImage canvas(rect.size(),QImage::Format_ARGB32_Premultiplied);
+   canvas.fill(Theme::current().bg);
+   QPainter painter(&canvas);
+   QStyleOptionViewItem opt;
+   opt.rect=QRect(QPoint(0,0),rect.size());
+   opt.state=QStyle::State_Enabled;
+   list->itemDelegate()->paint(&painter,opt,idx);
+   painter.end();
+
+   const QRect card=opt.rect.adjusted(Ui::space(Ui::Space::s),Ui::space(Ui::Space::s),-Ui::space(Ui::Space::s),-Ui::space(Ui::Space::s));
+   const int bodyLeft=card.left()+Ui::space(Ui::Space::l);
+   const int bodyWidth=card.width()-2*Ui::space(Ui::Space::l);
+   const int metaTop=card.bottom()-Ui::space(Ui::Space::m)-metaHeight+1;
+   const auto timeText=idx.data(HistoryModel::CreatedRole).toString();
+   QVERIFY(!timeText.isEmpty());
+   const int timeWidth=int(std::ceil(QFontMetricsF(metaFont).horizontalAdvance(timeText)));
+   const int detailWidth=bodyWidth-timeWidth-gap;
+   QVERIFY2(detailWidth>20,qPrintable(QString("row %1 detailWidth=%2 bodyWidth=%3 timeWidth=%4").arg(row).arg(detailWidth).arg(bodyWidth).arg(timeWidth)));
+
+   const QColor surface=canvas.pixelColor(bodyLeft,card.bottom()-2);
+   auto countInk=[&](int x0,int x1){
+    int ink=0;
+    for(int y=metaTop;y<metaTop+metaHeight;++y)
+     for(int x=x0;x<x1;++x)
+      if(canvas.pixelColor(x,y)!=surface)++ink;
+    return ink;
+   };
+   const int statusInk=countInk(bodyLeft,bodyLeft+detailWidth);
+   const int gapInk=countInk(bodyLeft+detailWidth,bodyLeft+bodyWidth-timeWidth);
+   const int timeInk=countInk(bodyLeft+bodyWidth-timeWidth,bodyLeft+bodyWidth);
+   QVERIFY2(statusInk>0,qPrintable(QString("row %1 missing status ink").arg(row)));
+   QVERIFY2(gapInk==0,qPrintable(QString("row %1 status overlapped timestamp gap (%2 ink px)").arg(row).arg(gapInk)));
+   QVERIFY2(timeInk>0,qPrintable(QString("row %1 missing timestamp ink").arg(row)));
   }
  }
 };QTEST_MAIN(HistoryGui)

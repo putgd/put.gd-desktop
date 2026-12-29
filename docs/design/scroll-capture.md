@@ -837,6 +837,59 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   lets a new fixed bar or a repaint pass while a different label moving
   with the picture can still block confirmation. A duplicate frame
   cannot confirm a position ([#1847](https://github.com/putgd/put.gd-desktop/issues/1847)).
+
+  When a picture loads over a flat placeholder while a person is scrolling
+  without a wheel hint and the view itself has not shifted, the first changed
+  frame stays skipped if its pair match is ambiguous or the store check refuses
+  the overlap, and the newly drawn image still disagrees with the stored
+  placeholder on later frames. A later frame can recover past that one box
+  ([#4092](https://github.com/putgd/put.gd-desktop/issues/4092)) when all of
+  these hold:
+  - The proposed position is less than a frame height from the last placed
+    position, overlaps the built image by at least a third of a frame height,
+    and does not contradict it.
+  - The previous skipped frame also had a known store place (or held recovery
+    position) at a different coordinate within a frame height, and matching the
+    two consecutive frames gives exactly the distance between those positions
+    without relying on expected motion, at `recoverCells` agreement or above,
+    with neither `overlapRepeats` nor `lacksDistinctiveRows`. (When a skipped
+    frame's store place is refused by the strict check but it already holds
+    another tentative candidate — an unexplained-probe place, the at-rest place,
+    or the same position — the refused store place replaces it as a known place
+    only when `findPlaceholders` sees exactly one flat box at that offset, with
+    no wheel hint, no view shift, no look-alike or repeat veto, and less than a
+    frame height of movement.)
+  - `findPlaceholders` finds exactly one flat placeholder box replaced by
+    changed content between the last placed frame and the current frame, using
+    the same box test as late-picture repair (`latePictures`,
+    [#3944](https://github.com/putgd/put.gd-desktop/issues/3944)).
+  - At least `recoverCells` (95%) of the non-dynamic, textured, included cells
+    outside that box agree with the built image, with at least
+    `4 * minEvidenceRows` compared cells and distinct agreeing rows (at least
+    two agreeing textured cells per row) either on both sides of the box (at
+    least 4 rows above and 4 below, reaching `minEvidenceRows` combined) or at
+    least `minEvidenceRows` on one side.
+  - The repeating-row vetoes (`selfRepeat` over the shared rows,
+    `repeatingMatch`, `lacksDistinctiveRows`, and `overlapRepeats`) still run
+    without leaving the box out; on the store-lookup path, `lookAlike` runs
+    afterwards as well; and `recoveryConflict` reports no conflict outside the
+    box against either the moving step or the built image.
+
+  When a frame is placed through the store-lookup recovery path, the tracker
+  skips its post-placement one-frame dynamic observation against the stale
+  pre-skip frame so the one-time placeholder change is not counted twice before
+  `latePictures` repairs the box (the Lost-state confirmation path still runs
+  that observation).
+
+  Limits: this path does not fire during auto-scroll (hinted frames), when the
+  view shifted, when two or more placeholders load at once, or when the loaded
+  picture extends beyond the placeholder area visible in the last placed frame
+  onto rows the built image already holds (for example when scrolling back up;
+  those extra stored rows outside the clipped box still conflict and fail safe,
+  whereas newly revealed rows past the end of the built image are not stored
+  yet). As with base tracking, two verbatim cards a screen apart that both show
+  the whole placeholder with no distinguishing pixels anywhere in view cannot
+  be told apart.
 - Without a wheel hint while still following (with no skipped frames), a
   direction change against the last placed nonzero movement that jumps more
   than half the frame height or would extend past the saved image's current

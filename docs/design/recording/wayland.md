@@ -138,7 +138,15 @@ Cancelling a picker ends the operation as `cancelled`. Cancel, discard, Stop,
 an automatic stop and a capture failure close the stream (`Session.Close`,
 `Session.Stop` or the protocol's `close`), which ends the share. After a stop
 the close is sent before review opens, without waiting for the compositor's
-reply.
+reply. Conversely, on the PipeWire paths, when the desktop ends a live
+screen-cast session itself (Mutter's `Session.Closed`, KWin's `closed` event,
+or `org.freedesktop.portal.Session.Closed`, for example from GNOME's Stop
+Screen Sharing indicator), a running or paused recording of any target
+(`region`, `monitor`, `desktop` or `window`) stops cleanly into review with
+`stopReason: target_closed` and keeps the clip so far; a session still in
+`ready` or `starting` fails with `recording_target_closed` and a plain
+message (#4097). (`wlr-capture` keeps `source_lost` when a non-window output
+goes away.)
 `tests/unit` covers the portal stream
 demarshalling; the PipeWire paths are exercised on the Fedora GNOME and Debian
 KDE desktops and `wlr-capture` on the Fedora 45 and Ubuntu Budgie 26.04 goldens.
@@ -241,13 +249,14 @@ A covered window keeps recording its own live content, and so does a
 minimized one: KWin 6.3, 6.6 and 6.8 and Mutter (GNOME 50) all keep rendering
 the window for its stream. The pointer is embedded while it is over the window.
 KWin 6.6 and later include the server-side title bar in a window stream, KWin
-6.3 does not; a client-side decoration is part of the window everywhere. When
-the window closes, KWin sends the stream's `closed` event and Mutter its
-session's `Closed` signal: a running capture stops into review with
+6.3 does not; a client-side decoration is part of the window everywhere. When the window closes, KWin sends the stream's `closed` event and Mutter its
+session's `Closed` signal: a running or paused capture stops into review with
 `stopReason: target_closed` and the clip so far (0.12–0.24 s after the window
-closed), and a ready session that never recorded fails
-`recording_target_closed`. A source that cannot be reopened stops with
-`stopReason: source_lost`, and goes to review if that stop finishes the clip.
+closed), and a ready or starting session that never recorded fails
+`recording_target_closed`. The same path handles the desktop ending a
+PipeWire `region`, `monitor` or `desktop` screen-cast session (#4097). A
+source that cannot be reopened stops with `stopReason: source_lost`, and goes
+to review if that stop finishes the clip.
 
 Acceptance on Kubuntu 26.04 (KWin 6.6.6), Debian 13 (KWin 6.3.6), Aurora
 (KWin 6.8.2), Fedora 44 (GNOME 50.6) and Ubuntu 26.04 (GNOME 50.1, VM) with

@@ -1,4 +1,5 @@
 #include "core/ByteSize.h"
+#include "core/ActivationToken.h"
 #include "putgd/strings/resident.h"
 #include "core/LinkFormat.h"
 #include "core/StorageReceipt.h"
@@ -679,11 +680,15 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   if(!fields(p,{"id"})||!string(p,"id")){reply(invalid(),{});return;}
   operations_.reportFalseAlarm(p["id"].toString(),reply);return;
  }
- if(method=="operation.cancel"&&p.contains("itemId")) {if(!fields(p,{"id","itemId"})||!string(p,"id")||!string(p,"itemId")) {reply(invalid(),{});return;}operations_.cancel(p["id"].toString(),reply,p["itemId"].toString());return;}
+ if(method=="operation.cancel") {
+  const auto token=p["activationToken"].toString();
+  if(!fields(p,{"id"},{"itemId","activationToken"})||!string(p,"id")||(p.contains("itemId")&&(!string(p,"itemId")||p.contains("activationToken")))||(p.contains("activationToken")&&!validActivationToken(token))){reply(invalid(),{});return;}
+  operations_.cancel(p["id"].toString(),reply,p["itemId"].toString(),token);return;
+ }
  if(method.startsWith("operation.")) {
   // operation.retry alone takes scope "sharing": finish wanted share links only (#1496).
   const bool scoped=method=="operation.retry"&&p.contains("scope");if(scoped&&p["scope"]!="sharing") {reply(invalid(),{});return;}
-  if(!fields(p,{"id"},scoped?QStringList{"scope"}:QStringList{})||!string(p,"id")) {reply(invalid(),{});return;}const auto id=p["id"].toString();if(method=="operation.inspect")operations_.inspect(id,reply);else if(method=="operation.cancel")operations_.cancel(id,reply);else if(method=="operation.retry")operations_.retry(id,reply,scoped);else if(method=="operation.copy")operations_.copyResult(id,reply);else if(method=="operation.retryLocalSave")operations_.retryLocalSave(id,reply);else reply({"unknown_method",putgd::strings::resident::local_server::unknown_operation_method(),{}},{});return;}
+  if(!fields(p,{"id"},scoped?QStringList{"scope"}:QStringList{})||!string(p,"id")) {reply(invalid(),{});return;}const auto id=p["id"].toString();if(method=="operation.inspect")operations_.inspect(id,reply);else if(method=="operation.retry")operations_.retry(id,reply,scoped);else if(method=="operation.copy")operations_.copyResult(id,reply);else if(method=="operation.retryLocalSave")operations_.retryLocalSave(id,reply);else reply({"unknown_method",putgd::strings::resident::local_server::unknown_operation_method(),{}},{});return;}
  if(method=="history.share"||method=="history.revokeLink"||method=="history.inspectLink") {
   if(!fields(p,{"id"})||!string(p,"id")){reply(invalid(),{});return;}
   history_.changeSharing(p["id"].toString(),method=="history.share"?"create":method=="history.revokeLink"?"revoke":"inspect",{},std::move(reply));return;

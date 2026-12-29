@@ -243,6 +243,50 @@ private slots:
         QCOMPARE(desktop.closedIds, QList<uint>{11u});
         QCOMPARE(tray.openNotificationIds().size(), 3);
     }
+    void cinnamonClosesRoutineBannersAndKeepsWarningsAndLinks() {
+        const QList<QByteArray> variables{"XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "DISPLAY",
+                                          "WAYLAND_DISPLAY", "QT_QPA_PLATFORM"};
+        QHash<QByteArray, QByteArray> saved;
+        for (const auto& name : variables) saved.insert(name, qgetenv(name.constData()));
+        const auto restoreEnvironment = qScopeGuard([&] {
+            for (auto it = saved.cbegin(); it != saved.cend(); ++it) {
+                if (it.value().isNull()) qunsetenv(it.key().constData());
+                else qputenv(it.key().constData(), it.value());
+            }
+        });
+        qputenv("XDG_CURRENT_DESKTOP", "X-Cinnamon");
+        qputenv("XDG_SESSION_TYPE", "x11");
+        qputenv("DISPLAY", ":99");
+        qunsetenv("WAYLAND_DISPLAY");
+        qunsetenv("QT_QPA_PLATFORM");
+
+        auto bus = QDBusConnection::connectToBus(QDBusConnection::SessionBus, "desktop");
+        DesktopFixture desktop;
+        desktop.server = "cinnamon";
+        const auto leave = qScopeGuard([&bus] {
+            bus.unregisterService("org.freedesktop.Notifications");
+            bus.unregisterObject("/org/freedesktop/Notifications");
+            QDBusConnection::disconnectFromBus("desktop");
+        });
+        QVERIFY(bus.registerVirtualObject("/org/freedesktop/Notifications", &desktop));
+        QVERIFY(bus.registerService("org.freedesktop.Notifications"));
+        NativeTray tray(QDBusConnection::sessionBus());
+        PUTGD_TRY_COMPARE(tray.notificationServer(), QString("cinnamon"));
+
+        tray.notify("Action failed", "Something failed.", true);
+        PUTGD_TRY_COMPARE(tray.openNotificationIds().size(), 1);
+        QVERIFY(!desktop.hints.contains("transient"));
+        tray.notify("Upload complete", "Click to open in browser.", false, QUrl("https://example.com/a.png"));
+        PUTGD_TRY_COMPARE(tray.openNotificationIds().size(), 2);
+        QVERIFY(!desktop.hints.contains("transient"));
+        QCOMPARE(tray.closeRecentBanners(), 0);
+        tray.notify("Saved locally", "The screenshot is ready.", false);
+        PUTGD_TRY_COMPARE(tray.openNotificationIds().size(), 3);
+        QCOMPARE(desktop.hints.value("transient").toBool(), true);
+        QCOMPARE(tray.closeRecentBanners(), 1);
+        PUTGD_TRY_COMPARE(desktop.closedIds, QList<uint>{9u});
+        PUTGD_TRY_COMPARE(tray.openNotificationIds().size(), 2);
+    }
     // #3857: on mako, closeRecentBanners dismisses only put.gd's exact id via fr.emersion.Mako.DismissNotifications
     // so it stays in mako's history, falls back to CloseNotification on error, and never blocks forever if unanswered.
     void makoDismissesByIdIntoHistoryAndSilentServerStillCompletes() {
