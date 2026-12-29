@@ -42,7 +42,7 @@ A manual run with the test-only `full_sanitizers` input selects only contracts a
 ([below](#every-test-under-the-sanitizers-nightly)).
 The nightly caller sets `reuse_source_ci: true`: `tools/ci/reuse_ci.py` looks for
 a successful `ci.yml` push run on `nightly` at the exact commit. It requires
-contracts, both Linux test jobs, sanitizers and `CI` to
+contracts, both Linux test jobs, all six sanitizer jobs and `CI` to
 have succeeded in that run's successful attempt. Only then are source builds
 and sanitizers skipped. Contracts, tagged packages, AppImage checks, source
 delivery and scans still run. Missing, cancelled, incomplete, unrelated or
@@ -63,7 +63,7 @@ read-only token. Pull requests and release callers never stamp.
 The nightly `plan` job tags HEAD, then runs `tools/ci/reuse_ci.py packages`. It
 accepts only a `ci.yml` run of this repository with event `push`, branch
 `nightly` and exactly this commit, whose successful attempt passed contracts,
-both Linux test jobs, sanitizers, the five native package builds, `arch`,
+both Linux test jobs, all six sanitizer jobs, the five native package builds, `arch`,
 `arch-install`, `appimage`, `appimage-sources`, `appimage-pipewire`, `sbom` and
 `CI` (`collect` runs only in tagged builds). Each package, SBOM and source
 artifact must exist once, unexpired, in that run, and `plan` records their IDs.
@@ -193,18 +193,20 @@ runs all cases in one process. The contract in `tests/ci/test_release_channels.p
 compares every group name in the C++ table with the CTest registrations and
 checks that the sanitizer preset selects each one.
 
-The regular sanitizer matrix starts six jobs together. `sanitizers (clang ASan/UBSan, core)`
+The regular sanitizer matrix runs six jobs in parallel. `sanitizers (clang ASan/UBSan, core)`
 builds every target. It runs every test in the contract preset except the
 ones labelled `asan-scroll-1` through `asan-scroll-5`. The five jobs named
 `sanitizers (clang ASan/UBSan, scroll-1)` through `scroll-5` each build
 `test_scroll_tracker` and its dependencies and run one column of the group
 list in `cmake/TestsScroll.cmake`. Each group gets exactly one label in
-rotation. A new unlabelled contract stays in the core job. Nightly reuse
-requires all six results from the same successful attempt.
+rotation. A new unlabelled contract stays in the core job. Each job fails
+if it selects no tests. A failure leaves the other jobs running so their
+reports are still available.
 
 Only the full build on a push to `nightly` saves the sanitizer compiler
 cache. Its 1 GB limit leaves room for the current build until the job drops
-older entries. The partial builds only read that cache.
+older entries. The partial builds only read caches. On an SDK or QtCore
+cache miss, only the full build can save a replacement.
 
 The sanitizer steps live in the composite action
 `.github/actions/sanitizers`, which the nightly run of every test shares.
@@ -649,6 +651,9 @@ becomes an error annotation on the `CI` check and a row in its job summary. The
 report never fails the run, so a cache service outage can't block a merge. If it
 can't read the annotations, it leaves a warning instead of the table. A re-run
 reports only its own attempt.
+
+The sanitizer compiler cache now has a 1 GB limit. The table records the
+older 400 MB limit for comparison.
 
 Historical budget per job, measured 2026-10-19 (before non-Linux CI was removed;
 compressed archive sizes; the ceiling is
