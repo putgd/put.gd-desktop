@@ -13,6 +13,7 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <algorithm>
+#include <limits>
 #include <cmath>
 #include "putgd/strings/core.h"
 

@@ -1,5 +1,6 @@
 // The layer-shell region selector's own state, on Qt's offscreen platform with
 // two monitors: no compositor, so the test sends the events one would.
+#include "core/ScreenReading.h"
 #include "platform/wayland/LayerShellRegionOverlay.h"
 #include <QApplication>
 #include <QCursor>

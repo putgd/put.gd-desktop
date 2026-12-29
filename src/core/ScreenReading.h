@@ -1,6 +1,5 @@
 #pragma once
 #include "ClipboardPayload.h"
-#include "putgd/strings/core.h"
 #include <QColor>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -8,7 +7,6 @@
 #include <algorithm>
 
 namespace putgd::screen {
-namespace labels = strings::core::screen_tools;
 inline bool validMode(const QString& mode) {
     return mode == "hex" || mode == "rgb" || mode == "hsl" || mode == "ruler";
 }
@@ -50,34 +48,7 @@ inline PayloadResult payload(const QJsonObject& reading) {
     data.bytes = QJsonDocument(reading).toJson(QJsonDocument::Compact);
     return {std::move(data), {}};
 }
-inline QJsonObject details(const QJsonObject& reading, const QString& mode, QStringList* lines = nullptr) {
-    QJsonObject result;
-    if (mode != "ruler") {
-        result["value"] = colorText(QColor::fromRgb(reading["rgb"].toInt()), mode);
-        if (lines) *lines << result["value"].toString();
-    }
-    for (const auto& key : QStringList{"pixels", "logical"}) {
-        const auto points = reading[key].toArray();
-        if (points.isEmpty()) continue;
-        const auto unit = key == "pixels" ? labels::pixels() : labels::logical();
-        const int x = points[0].toInt(), y = points[1].toInt();
-        QJsonObject data{{"x", x}, {"y", y}};
-        if (mode == "ruler") {
-            const int endX = points[2].toInt(), endY = points[3].toInt();
-            const int w = std::abs(endX - x), h = std::abs(endY - y);
-            const double length = std::hypot(w, h);
-            data["endX"] = endX;
-            data["endY"] = endY;
-            data["width"] = w;
-            data["height"] = h;
-            data["diagonal"] = length;
-            const auto dimensions = labels::dimensions(w, h, unit);
-            if (!result.contains("value")) result["value"] = dimensions;
-            if (lines) *lines << dimensions << labels::diagonal(QString::number(length, 'f', 2), unit)
-                              << labels::endpoints(x, y, endX, endY, unit);
-        } else if (lines) *lines << labels::position(x, y, unit);
-        result[key] = data;
-    }
-    return result;
-}
+QJsonObject details(const QJsonObject& reading, const QString& mode, QStringList* lines = nullptr);
+// What the open tool says to do next. held: the ruler's first point is down.
+QString hint(bool ruler, bool held);
 }
