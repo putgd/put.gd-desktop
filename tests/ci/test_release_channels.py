@@ -283,7 +283,7 @@ exit "$STATUS"
                 'ci.yml': ('changes', 'contracts', 'contracts-surface', 'linux', 'sanitizers', 'pipewire', 'nix'),
                 'package.yml': ('native', 'arch', 'arch-install', 'appimage', 'appimage-sources',
                                 'appimage-pipewire', 'sbom'),
-                'ci-images.yml': ('plan',)}.items():
+                'ci-images.yml': ('plan', 'build')}.items():
             text = workflow(name)
             for wanted in jobs:
                 with self.subTest(workflow=name, job=wanted):
@@ -301,10 +301,11 @@ exit "$STATUS"
                 (tools / name).chmod(0o755)
             env = {'PATH': f'{tools}:/usr/bin:/bin', 'RUNNER_TEMP': str(temp), 'GITHUB_PATH': str(temp / 'path')}
             subprocess.run(['sh', '-e', '-c', steps[0]], env=env, check=True)
-            git = Path((temp / 'path').read_text().strip()) / 'git'
+            # As on the runner, the new git comes first. It must still start the real one, not itself.
+            env['PATH'] = (temp / 'path').read_text().strip() + ':' + env['PATH']
 
             def run(*arguments, **extra):
-                return subprocess.run([git, *arguments], env=env | extra, check=True, capture_output=True,
+                return subprocess.run(['git', *arguments], env=env | extra, check=True, capture_output=True,
                                       text=True).stdout
 
             checkout = {'GIT_HTTP_LOW_SPEED_TIME': '30'}
