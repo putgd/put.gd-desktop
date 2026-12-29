@@ -24,6 +24,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalSpy>
+#include <QTest>
 #include <QTimer>
 #include <QToolButton>
 #include <QStandardItemModel>
@@ -38,6 +39,7 @@
 #include "putgd/strings/history.h"
 #include <QTemporaryFile>
 #include "fixtures/UiSessionFixture.h"
+#include "fixtures/FakeRecordingBackend.h"
 #include "fixtures/Waits.h"
 using namespace putgd;using namespace putgd::test;
 // A destination with a separate link step whose create reply can be lost (#1496).
@@ -337,12 +339,81 @@ private slots:
   QVERIFY(!window.historyState()["busy"].toBool());
   auto* filtering=window.findChild<QLabel*>("historyFiltering");QVERIFY(filtering&&!filtering->isVisible());
  }
+ void recordingBannerAsksBeforeDiscarding(){
+  QTemporaryDir d;
+  SettingsService settings(d.filePath("config.json"));
+  QVERIFY(settings.save(configuration(d.path(),true),{}));
+  ProviderRegistry registry;
+  Source source;
+  OperationService operations(d.filePath("data"),settings,registry,source);
+  auto backend=std::make_unique<FakeRecordingBackend>();
+  auto* recorder=backend.get();
+  operations.setRecordingBackend(std::move(backend));
+  PUTGD_TRY_VERIFY(operations.ready());
+  HistoryService history(operations);
+  UiSessionFixture fixture(settings,operations,history);
+  HistoryWindow window(fixture.session);
+  window.show();
+  QString id;
+  operations.recordingCommand("prepare",{{"target",QJsonObject{{"kind","region"},{"rect",QJsonArray{100,100,640,360}}}},{"format","mp4"}},
+   [&](Error e,QJsonObject result){QVERIFY(!e);id=result["recordingId"].toString();});
+  PUTGD_TRY_VERIFY(!id.isEmpty());
+  QString phase;
+  auto inspect=[&]{operations.recordingCommand("inspect",{{"id",id}},[&](Error,QJsonObject result){phase=result["state"].toString();});return phase;};
+  PUTGD_TRY_COMPARE(inspect(),QString("ready"));
+  operations.recordingCommand("start",{{"id",id}},[](Error,QJsonObject){});
+  PUTGD_TRY_COMPARE(inspect(),QString("recording"));
+
+  auto* banner=window.findChild<QPushButton*>("cancelBannerOperation");
+  QVERIFY(banner);
+  window.refresh();
+  PUTGD_TRY_VERIFY(banner->isVisible()&&banner->isEnabled());
+  QTest::mouseClick(banner,Qt::LeftButton);
+  PUTGD_TRY_VERIFY(recorder->log.contains("askDiscard")||recorder->cancels);
+  QCOMPARE(recorder->cancels,0);
+  QCOMPARE(inspect(),QString("recording"));
+  QCOMPARE(banner->text(),QString("Discard…"));
+ }
  // Cancel all cancels only the uploads that were running when it was confirmed.
  void cancelAllCapturesExactIdsAndRequiresConfirmation(){
   QTemporaryDir d;SettingsService settings(d.filePath("config.json"));QVERIFY(settings.save(configuration(d.path(),true),{}));ProviderRegistry registry;Source source;OperationService operations(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(operations.ready());HistoryService history(operations);UiSessionFixture fixture(settings,operations,history);HistoryWindow window(fixture.session);window.show();fixture.server.setUiCommand([&](const QString& name,const QJsonObject& p,JsonReply reply){QCOMPARE(name,QString("history"));window.command(p,std::move(reply));});
-  auto add=[&](const QString& id){HistoryStore ledger(operations.databasePath());Operation op;op.id=id;op.created=QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);op.restore(OperationState::Running);op.phase="uploading";op.settings=settings.snapshot();QVERIFY(!ledger.saveOperation(op));window.refresh();};add("first-active");add("second-active");PUTGD_TRY_COMPARE(window.historyState()["activeOperationCount"].toInt(),2);
+  const auto start=QDateTime::currentDateTimeUtc().addSecs(-10);
+  auto add=[&](const QString& id,int order,bool recording=false){
+   HistoryStore ledger(operations.databasePath());
+   Operation op;
+   op.id=id;
+   op.created=start.addSecs(order).toString(Qt::ISODateWithMs);
+   op.action=recording?"record":"files";
+   op.restore(recording?OperationState::Recording:OperationState::Running);
+   op.phase=recording?"recording":"uploading";
+   op.settings=settings.snapshot();
+   QVERIFY(!ledger.saveOperation(op));
+   window.refresh();
+  };
+  auto* more=window.findChild<QPushButton*>("historyMoreActive");
+  auto* all=window.findChild<QPushButton*>("cancelAllBannerOperations");
+  auto* banner=window.findChild<QPushButton*>("cancelBannerOperation");
+  QVERIFY(more&&all&&banner);
+  add("recording",2,true);
+  PUTGD_TRY_COMPARE(window.historyState()["activeOperationCount"].toInt(),1);
+  QCOMPARE(banner->text(),QString("Discard…"));
+  QVERIFY(!more->isVisible()&&!all->isVisible());
+  add("first-active",0);
+  PUTGD_TRY_VERIFY(more->isVisible());
+  QCOMPARE(more->text(),QString("1 more active"));
+  QVERIFY(!all->isVisible());
+  add("second-active",1);
+  PUTGD_TRY_VERIFY(all->isVisible());
+  QCOMPARE(more->text(),QString("2 more active"));
+  QCOMPARE(all->text(),QString("Cancel all (2)…"));
+  more->click();
+  PUTGD_TRY_COMPARE(window.historyState()["query"].toObject()["uploadStatus"].toString(),QString("uploading"));
+  PUTGD_TRY_VERIFY(!window.historyState()["busy"].toBool());
   QStringList cancellations;fixture.client.beforeDispatch=[&](const QString& method,const QJsonObject& p){if(method=="operation.cancel")cancellations.append(p["id"].toString());};auto drive=[&](const QString& action){bool done=false;Error error;fixture.client.request("ui.history",{{"action",action}},&window,[&](Error e,QJsonObject){error=e;done=true;});PUTGD_TRY_VERIFY(done);QVERIFY2(!error,qPrintable(error.message));};
-  drive("cancelAll");QVERIFY(cancellations.isEmpty());drive("keepUploading");QVERIFY(cancellations.isEmpty());drive("cancelAll");add("new-active");PUTGD_TRY_COMPARE(window.historyState()["activeOperationCount"].toInt(),3);drive("confirmCancelAll");PUTGD_TRY_COMPARE(cancellations.size(),2);cancellations.sort();QCOMPARE(cancellations,QStringList({"first-active","second-active"}));
+  drive("cancelAll");QVERIFY(cancellations.isEmpty());drive("keepUploading");QVERIFY(cancellations.isEmpty());drive("cancelAll");add("new-active",3);PUTGD_TRY_COMPARE(window.historyState()["activeOperationCount"].toInt(),4);drive("confirmCancelAll");PUTGD_TRY_COMPARE(cancellations.size(),2);cancellations.sort();QCOMPARE(cancellations,QStringList({"first-active","second-active"}));
+  PUTGD_TRY_COMPARE(window.historyState()["activeOperationCount"].toInt(),2);
+  QCOMPARE(banner->text(),QString("Cancel this upload"));
+  QVERIFY(!more->isVisible()&&!all->isVisible());
  }
  // #3174: a notice that credentials are locked goes when they are unlocked; a notice about anything else stays.
  void theLockedNoticeGoesOnceTheCredentialsAreUnlocked(){

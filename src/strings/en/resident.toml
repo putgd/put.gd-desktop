@@ -1755,6 +1755,10 @@ context = "User feedback and command results for capture and upload requests."
 text = "The recording and its working clip are discarded"
 context = "Effect of cancelling a recording before upload."
 
+[resident.operation_service.recording_discard_confirmation_opened]
+text = "The discard confirmation opened. Call recording.cancel with this ID to discard immediately."
+context = "CLI and MCP response when cancelling a live or reviewing recording requires confirmation."
+
 [resident.operation_service.the_redacted_items_made_album]
 text = "The redacted items made this album %{content}, over the %{limit} limit, so nothing was shared."
 params = {content = "string", limit = "string"}

@@ -1087,6 +1087,10 @@ context = "User feedback and command results for recording and export settings."
 text = "audio takes system and microphone booleans and an optional microphoneDevice"
 context = "User feedback and command results for recording and export settings."
 
+[core.recording_model.discard_unavailable]
+text = "Discard is unavailable at this stage of the recording"
+context = "Discard was requested while a recording was starting, stopping or saving a copy."
+
 [core.recording_model.cannot_command_a_recording_that]
 text = "Can't %{command} a recording that is %{name}"
 params = {command = "string", name = "string"}
