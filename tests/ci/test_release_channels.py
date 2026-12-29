@@ -327,11 +327,13 @@ exit "$STATUS"
             checkout = {'GIT_HTTP_LOW_SPEED_TIME': '30'}
             fetch = ('-c', 'protocol.version=2', 'fetch', 'origin')
             self.assertEqual(run('version', **checkout), (0, 'git version\n'))
+            # A slow download outside a checkout has no limit, and the checkout still gets its short first try.
+            (temp / 'fetched').touch()
+            self.assertEqual(run(*fetch), (0, 'git -c protocol.version=2 fetch origin\n'))
+            (temp / 'fetched').unlink()
             self.assertEqual(run(*fetch, **checkout), (124, 'limit 45\n'))
             # Slower than the first limit, and still not cut off.
             self.assertEqual(run(*fetch, **checkout), (0, 'git -c protocol.version=2 fetch origin\n'))
-            # Other downloads never had a limit.
-            self.assertEqual(run(*fetch), (0, 'git -c protocol.version=2 fetch origin\n'))
 
     def test_a_push_to_nightly_never_cancels_the_one_before_it(self):
         # Seven merges in a row cancelled each other's runs, so none saved a compiler cache.
