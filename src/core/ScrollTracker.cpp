@@ -9778,6 +9778,28 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   int unexplainedPick = -1;
   const bool dropPhantom = share < opts_.stillFallback;
   int pick = decide(cands, expected, uncertainty, hinted, &byExp, &why, &unexplainedPick, dropPhantom, &cur, &ref);
+  // A changing video can make a repeat win on individual tiles even when
+  // the shorter step fits many more complete rows. Wait for more movement
+  // when neither the wheel nor those rows support the longer step (#4195).
+  const auto uncertainRepeat = [&](const Candidate& longer) {
+    if (!hint.driven || !hinted || expected < 0 || longer.d <= 0 || longer.d - expected <= uncertainty ||
+        longer.cells >= opts_.recoverCells) return false;
+    const auto cleanShare = [](const Candidate& c) {
+      const auto clean = std::count(c.rowVerdicts.begin(), c.rowVerdicts.end(), 1);
+      const auto compared = clean + std::count(c.rowVerdicts.begin(), c.rowVerdicts.end(), 2);
+      return compared ? double(clean) / compared : 0.0;
+    };
+    const double shareLong = cleanShare(longer);
+    for (const Candidate& c : cands) {
+      if (!c.accepted || c.d <= 0 || 2LL * c.d >= longer.d || longer.d - c.d < kSamePlaceRows) continue;
+      const double shareShort = cleanShare(c);
+      if (shareShort < 0.5 || shareShort < 4 * shareLong) continue;
+      const Explained n = explainedAlone(c, longer);
+      if (2 * n.both >= n.byB && n.a >= kBetterTiles && 2 * n.a >= n.b) return true;
+    }
+    return false;
+  };
+  if (pick >= 0 && uncertainRepeat(cands[size_t(pick)])) return skip(SkipReason::Ambiguous);
   // The pair refused a tie that holds a place agreeing in every cell: the
   // place is known to the pair, beyond what the image holds yet. Set again
   // where the pair is decided again (after marking changing bands).
