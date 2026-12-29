@@ -9181,7 +9181,7 @@ FrameView ScrollTracker::straighten(const FrameView& given) {
 // #3674. A camera pan can move even a whole screen exactly like scrolling.
 // Look instead for a growing strip at the foot, with something changing
 // independently above it. Never infer a distance through the video itself.
-int ScrollTracker::pageBelowVideo(const FrameView& frame, bool probing) {
+int ScrollTracker::pageBelowVideo(const FrameView& frame, bool driven) {
   const int h = frame.height;
   // Use the same columns as the tracker. A scrollbar moves separately.
   const int left = cellLo_ * opts_.cellPx;
@@ -9216,9 +9216,9 @@ int ScrollTracker::pageBelowVideo(const FrameView& frame, bool probing) {
   int same = need;
   while (same < h - step && before[size_t(h - same - 1)] == edge.rows[size_t(h - same - step - 1)]) ++same;
   // While the video holds a frame, carry the known boundary forward.
-  // During the first auto-scroll probe, part of the video can hold too.
+  // During auto-scroll's forward steps, part of the video can hold too.
   // Keep only the known page rows. Neither case confirms an advance.
-  if (same == h - step || (probing && edge.below && same > edge.below)) {
+  if (same == h - step || (driven && edge.below && same > edge.below)) {
     if (!edge.below) return refuse();
     edge.below += step;
     return 0;
@@ -9418,7 +9418,8 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   const bool watchEdge = !hinted && !shift_ && excludedRect_.empty() && lastPos_ == 0 && height() == height_ &&
                          (hint.driven ? hint.videoRowsBefore >= 0 : lostManual && hint.openingVideo);
   if (watchEdge && lostManual && hint.openingVideo) {
-    if (const int rows = pageBelowVideo(frame); rows > std::max(0, hint.videoRowsBefore) && rows <= opts_.maxOutputRows - height_) {
+    if (const int rows = pageBelowVideo(frame, hint.driven);
+        rows > std::max(0, hint.videoRowsBefore) && rows <= opts_.maxOutputRows - height_) {
       // The first screen and the strip have no proved overlap. Do not
       // teach the pinned mask or mark any video pixels as matching.
       placeFrame(frame, cur, nullptr, rows, rows, r);
@@ -9441,7 +9442,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   const auto skip = [&](SkipReason reason) {
     // A notch finishes before the first second tells us this is a video.
     // Keep its evidence on skipped frames only. No wait on a normal page.
-    if (watchEdge && !hint.openingVideo) pageBelowVideo(frame, true);
+    if (watchEdge && !hint.openingVideo) pageBelowVideo(frame, hint.driven);
     if (hinted && split.change > 0) skippedInsert_ = split.change;
     r.status = TrackStatus::Skipped;
     r.reason = reason;

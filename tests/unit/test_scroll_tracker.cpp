@@ -11418,11 +11418,11 @@ void testOpeningVideo() {
   TrackerHint probe;
   probe.driven = true;
   probe.videoRowsBefore = 0;
-  Buf page = makePage(480, 800);
+  Buf page = makePage(480, 1000);
   const auto sample = [&](int ms, int rows, int held = 0) {
     fillNoise(page, 0, 0, 480, 560 - held, uint32_t(ms));
     const auto frame = cropFrame(page, rows, 560);
-    tracker.addFrame(frame.view(), probe, ms);
+    return tracker.addFrame(frame.view(), probe, ms);
   };
   sample(0, 0);
   sample(205, 67);
@@ -11439,6 +11439,15 @@ void testOpeningVideo() {
   sample(378, 207, 162);
   sample(396, 207, 164);
   check("the first notch keeps the confirmed strip without joining", tracker.growingPageRows() == 207 && tracker.height() == 560);
+  // The video verdict can arrive before the first notch times out.
+  probe.openingVideo = true;
+  sample(1080, 207, 160);
+  check("a late hold still permits the next forward step", tracker.growingPageRows() == 207);
+  probe.videoRowsBefore = 207;
+  sample(1250, 300);
+  check("a held edge cannot join even past two thirds", !sample(1300, 380, 160).joinedVideo);
+  check("the next clear edge joins exactly the page", sample(1340, 414).joinedVideo &&
+        canvas.image(560, 974) == cropFrame(page, 560, 414).px);
 }
 
 void testOpeningVideoFastScroll() {
