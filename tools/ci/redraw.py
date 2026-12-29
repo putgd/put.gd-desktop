@@ -4,6 +4,7 @@
   redraw.py plan --output FILE        write tag, run_id and artifact_id of the newest published nightly, and the commit to draw with
        [--if-new-results]             or an empty tag when the published page already shows every recorded result by that commit's rules
   redraw.py clear TAG --output FILE   write clear=true when TAG is still the newest and no nightly is running
+  redraw.py current TAG --output FILE check only the newest tag from inside the nightly itself
 
 A redraw shows the newest published nightly with the results recorded since. The pictures are that nightly's; the rules, the
 signatures and the page come from the newest commit of the nightly branch after it that passed CI, so a finished result doesn't
@@ -129,13 +130,18 @@ def main(argv=None):
     command = commands.add_parser('plan')
     command.add_argument('--output', required=True)
     command.add_argument('--if-new-results', action='store_true')
-    command = commands.add_parser('clear')
-    command.add_argument('tag')
-    command.add_argument('--output', required=True)
+    for name in ('clear', 'current'):
+        command = commands.add_parser(name)
+        command.add_argument('tag')
+        command.add_argument('--output', required=True)
     args = parser.parse_args(argv)
     if args.command == 'plan':
         values, why = daily() if args.if_new_results else plan()
         values = values or {'tag': ''}
+    elif args.command == 'current':
+        current = newest() == args.tag
+        values = {'clear': str(current).lower()}
+        why = 'This is the newest nightly.' if current else 'This map is no longer current. Keep it as an artifact only.'
     else:
         free = clear(args.tag)
         values = {'clear': str(free).lower()}

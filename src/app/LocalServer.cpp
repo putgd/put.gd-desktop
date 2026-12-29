@@ -708,9 +708,9 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   history_.previewStorage(p,reply);return;
  }
  if(method=="history.list") {
-  const QStringList allowed{"limit","offset","search","category","mime","profileId","uploadStatus","localStatus","remoteStatus","from","to"};if(!fields(p,{},allowed)) {reply(invalid(),{});return;}
-  for(auto it=p.begin();it!=p.end();++it) {if(it.key()=="limit"||it.key()=="offset") {if(!it.value().isDouble()||std::floor(it.value().toDouble())!=it.value().toDouble()||it.value().toDouble()>INT_MAX||it.value().toDouble()<0) {reply(invalid(),{});return;}}else if(!it.value().isString()||it.value().toString().size()>256) {reply(invalid(),{});return;}}
-  HistoryQuery q;q.limit=p["limit"].toInt(50);q.offset=p["offset"].toInt();q.search=p["search"].toString();q.category=p["category"].toString();q.mime=p["mime"].toString();q.profileId=p["profileId"].toString();q.uploadStatus=p["uploadStatus"].toString();q.localStatus=p["localStatus"].toString();q.remoteStatus=p["remoteStatus"].toString();q.from=p["from"].toString();q.to=p["to"].toString();history_.list(q,[this,reply](Error e,QJsonObject page){
+  const QStringList allowed{"limit","offset","search","category","mime","profileId","uploadStatus","localStatus","remoteStatus","from","to","includeCancelled"};if(!fields(p,{},allowed)) {reply(invalid(),{});return;}
+  for(auto it=p.begin();it!=p.end();++it) {if(it.key()=="limit"||it.key()=="offset") {if(!it.value().isDouble()||std::floor(it.value().toDouble())!=it.value().toDouble()||it.value().toDouble()>INT_MAX||it.value().toDouble()<0) {reply(invalid(),{});return;}}else if(it.key()=="includeCancelled") {if(!it.value().isBool()) {reply(invalid(),{});return;}}else if(!it.value().isString()||it.value().toString().size()>256) {reply(invalid(),{});return;}}
+  HistoryQuery q;q.limit=p["limit"].toInt(50);q.offset=p["offset"].toInt();q.search=p["search"].toString();q.category=p["category"].toString();q.mime=p["mime"].toString();q.profileId=p["profileId"].toString();q.uploadStatus=p["uploadStatus"].toString();q.localStatus=p["localStatus"].toString();q.remoteStatus=p["remoteStatus"].toString();q.from=p["from"].toString();q.to=p["to"].toString();q.includeCancelled=p.contains("includeCancelled")?p["includeCancelled"].toBool():true;history_.list(q,[this,reply](Error e,QJsonObject page){
    // History hides Retry and Finish share link while the row's operation still settles, whatever recent lists (#1578).
    auto records=page["records"].toArray();for(qsizetype i=0;i<records.size();++i){auto record=records[i].toObject();if(operations_.operationSettling(record.value("operationId").toString())){record["settling"]=true;records[i]=record;}}
    if(!e)page["records"]=records;reply(e,page);});return;
@@ -718,15 +718,15 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
  // History's counts: the same filters as history.list (no paging) and up to
  // 64 [from, to] day ranges; category totals ignore the filters.
  if(method=="history.counts") {
-  const QStringList allowed{"search","category","mime","profileId","uploadStatus","localStatus","remoteStatus","from","to","days"};if(!fields(p,{},allowed)) {reply(invalid(),{});return;}
+  const QStringList allowed{"search","category","mime","profileId","uploadStatus","localStatus","remoteStatus","from","to","days","includeCancelled"};if(!fields(p,{},allowed)) {reply(invalid(),{});return;}
   QList<std::pair<QString,QString>> days;
   for(auto it=p.begin();it!=p.end();++it) {
    if(it.key()=="days") {
     if(!it.value().isArray()||it.value().toArray().size()>64) {reply(invalid(),{});return;}
     for(const auto& value:it.value().toArray()) {const auto day=value.toObject();if(!value.isObject()||!fields(day,{"from","to"})||!string(day,"from",64)||!string(day,"to",64)) {reply(invalid(),{});return;}days.append({day["from"].toString(),day["to"].toString()});}
-   }else if(!it.value().isString()||it.value().toString().size()>256) {reply(invalid(),{});return;}
+   }else if(it.key()=="includeCancelled") {if(!it.value().isBool()) {reply(invalid(),{});return;}}else if(!it.value().isString()||it.value().toString().size()>256) {reply(invalid(),{});return;}
   }
-  HistoryQuery q;q.search=p["search"].toString();q.category=p["category"].toString();q.mime=p["mime"].toString();q.profileId=p["profileId"].toString();q.uploadStatus=p["uploadStatus"].toString();q.localStatus=p["localStatus"].toString();q.remoteStatus=p["remoteStatus"].toString();q.from=p["from"].toString();q.to=p["to"].toString();history_.counts(q,days,reply);return;
+  HistoryQuery q;q.search=p["search"].toString();q.category=p["category"].toString();q.mime=p["mime"].toString();q.profileId=p["profileId"].toString();q.uploadStatus=p["uploadStatus"].toString();q.localStatus=p["localStatus"].toString();q.remoteStatus=p["remoteStatus"].toString();q.from=p["from"].toString();q.to=p["to"].toString();q.includeCancelled=p.contains("includeCancelled")?p["includeCancelled"].toBool():true;history_.counts(q,days,reply);return;
  }
  if(method=="history.detail"||method=="history.preview"||method=="history.forgetKey"||method=="history.unlockLinkCredentials"||method=="history.unlockCredentials"||method=="history.copyImage"||(method.startsWith("delete.")&&method!="delete.prepare"&&method!="delete.confirm")) {
   // history.preview alone takes an optional boolean retry (Retry preview).

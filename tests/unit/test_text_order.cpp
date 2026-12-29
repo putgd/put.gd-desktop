@@ -51,7 +51,7 @@ private:
  QString name_;BackendOutput out_;
 };
 QFont font() {QFont f(QStringLiteral("DejaVu Sans"));f.setPixelSize(20);return f;}
-struct Read { TextResult result;QStringList marks; };
+struct Read { TextResult result; };
 Read read(const QSize& size,const QList<Cell>& cells,bool panels,int rows=-1,const QString& engine=QStringLiteral("paddle"),
           const QImage& paper={},const QList<QRect>& copyPanels={}) {
  const QFontMetrics metrics(font());QImage page(size,QImage::Format_Grayscale8);page.fill(255);if(!paper.isNull())page=paper;
@@ -59,10 +59,14 @@ Read read(const QSize& size,const QList<Cell>& cells,bool panels,int rows=-1,con
  RowEngine backend(cells,metrics,rows,engine,copyPanels);
  JobOptions options;options.words=options.candidates=true;options.panels=panels;
  Read out;out.result=toTextResult(recognizeImage({page.constBits(),page.width(),page.height(),int(page.bytesPerLine())},options,&backend),options);
- // As the editor hands the candidates to Quick redact, which the check before uploading runs too.
- QList<editor::RecognizedWord> found;for(const auto& word:out.result.candidates)found.append({word.text,word.rect,word.confidence,0,word.second});
+ return out;
+}
+// What Quick redact marks, as the editor hands it the candidates; the check before uploading runs it too.
+QStringList marks(const Read& read) {
+ QStringList out;
+ QList<editor::RecognizedWord> found;for(const auto& word:read.result.candidates)found.append({word.text,word.rect,word.confidence,0,word.second});
  QList<editor::RecognizedCode> codes;editor::TextLayer::exclude(found,codes,{});
- for(const auto& match:editor::quickRedact::find(found,{"email","phone","ip","card","key"})){QStringList words;for(const int w:match.words)words.append(found[w].text);out.marks.append(match.category+": "+words.join(' '));}
+ for(const auto& match:editor::quickRedact::find(found,{"email","phone","ip","card","key"})){QStringList words;for(const int w:match.words)words.append(found[w].text);out.append(match.category+": "+words.join(' '));}
  return out;
 }
 // Two columns of 45 lines. The left one has a paragraph gap where the right one goes on.
@@ -104,8 +108,9 @@ private slots:
   const auto byPlace=[](const auto& a,const auto& b){return std::pair(std::get<1>(a).top(),std::get<1>(a).left())<std::pair(std::get<1>(b).top(),std::get<1>(b).left());};
   std::sort(was.begin(),was.end(),byPlace);std::sort(is.begin(),is.end(),byPlace);QCOMPARE(is,was);
   QCOMPARE(plain(now.result.candidates),plain(before.result.candidates));
-  QCOMPARE(now.marks,before.marks);
-  QCOMPARE(now.marks,(QStringList{"email: jane.doe@example.com","phone: 555-010-0199"}));
+  const auto marked=marks(now);
+  QCOMPARE(marked,marks(before));
+  QCOMPARE(marked,(QStringList{"email: jane.doe@example.com","phone: 555-010-0199"}));
   QCOMPARE(now.result.truncated,before.result.truncated);
  }
  // A documentation page: the lists on both sides have the same rows, the article between them has its own.
@@ -361,8 +366,9 @@ private slots:
   if(across&&rowBanded)QCOMPARE(now.result.text,cellOrder.join('\n'));
   // Quick redact reads the same candidates, whatever the copied order is.
   QCOMPARE(plain(now.result.candidates),plain(before.result.candidates));
-  QCOMPARE(now.marks,before.marks);
-  QCOMPARE(now.marks,(QStringList{"email: jane.doe@example.com","phone: 555-010-0199"}));
+  const auto marked=marks(now);
+  QCOMPARE(marked,marks(before));
+  QCOMPARE(marked,(QStringList{"email: jane.doe@example.com","phone: 555-010-0199"}));
  }
  // #3020: shaded section rows or midrules over unruled single-line rows keep row-by-row order inside each group,
  // for both narrow key/value property lists and wide multi-word tables.

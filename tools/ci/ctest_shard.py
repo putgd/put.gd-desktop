@@ -16,7 +16,9 @@ together they run each registered test exactly once. It writes to DIR:
   naming them. Any other program a test starts has to be a CMake dependency of that test's program;
 - shard.json: the whole split, kept with the job's reports.
 
-It also seeds CTest's cost data, so the longest tests start first.
+With --only-test-programs, targets.txt names just the programs in the selected
+commands. Use it for contracts whose runtime helpers are CMake dependencies.
+The planner also seeds CTest's cost data, so the longest tests start first.
 
 SECONDS holds the measured seconds per test (`ctest_shard.py --record` writes it
 from the flake ledgers of finished jobs). A test it doesn't name counts as the
@@ -118,6 +120,8 @@ def main(argv=None):
     parser.add_argument('--build', type=Path)
     parser.add_argument('--shard', type=shard_number, metavar='I/N')
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--only-test-programs', action='store_true',
+                        help='rely on the selected targets to build the helpers they need')
     parser.add_argument('ctest_args', nargs='*', metavar='CTEST_ARGS')
     args = parser.parse_args(argv)
     if args.record:
@@ -141,7 +145,8 @@ def main(argv=None):
         raise SystemExit(f'Shard {index} of {count} has no tests')
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / 'tests.txt').write_text(''.join(name + '\n' for name in mine['tests']))
-    (args.output / 'targets.txt').write_text(''.join(name + '\n' for name in sorted(mine['programs'] | app_programs(targets))))
+    build = mine['programs'] if args.only_test_programs else mine['programs'] | app_programs(targets)
+    (args.output / 'targets.txt').write_text(''.join(name + '\n' for name in sorted(build)))
     (args.output / 'shard.json').write_text(json.dumps({
         'shard': index, 'count': count, 'registered': len(programs),
         'unmeasured': sorted(set(programs) - set(seconds)),

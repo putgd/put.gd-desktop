@@ -7322,63 +7322,122 @@ void ScrollTracker::writeCells(long long p, const uint8_t* row, const uint16_t* 
 }
 
 std::vector<ScrollTracker::LatePicture> ScrollTracker::findPlaceholders(
-    const Signature& cur, const Signature& ref, int d, const std::vector<uint64_t>& blocked,
-    const std::vector<LatePicture>* skipA, int skipAOff, const std::vector<LatePicture>* skipB) const {
-  const int C = cells_, H = height_, words = store_->words;
+    const Signature& cur, const Signature& ref, int d, long long pos, const std::vector<uint64_t>* blockedPtr,
+    const std::vector<LatePicture>* skipA, const std::vector<LatePicture>* skipB) const {
+  const int C = cells_, H = height_, B = cur.bands, words = store_->words;
   const int first = std::max(0, -d), end = std::min(H, H - d);
+  std::vector<uint64_t> localBlocked, veil;
   const auto clear = [&](int y, int c) {
+    const auto& blk = blockedPtr ? *blockedPtr
+                                 : (localBlocked.empty() ? (compositionBlockedWords(localBlocked, cur), localBlocked)
+                                                         : localBlocked);
     const int br = y / opts_.blockRows;
     return y >= returningTopRows_ && !exclRef_[size_t(br) * C + c] &&
-           !(blocked[size_t(br) * words + (c >> 6)] & (1ull << (c & 63)));
+           !(blk[size_t(br) * words + (c >> 6)] & (1ull << (c & 63)));
   };
-  // Sample across the overlap. Bound each change by unchanged margins
-  // and a flat, light rectangle in the previous frame. Text alongside
-  // the picture need not be flat. The outer cells can straddle a margin.
-  // Leave small changes like a lit button or counter to the normal vote.
+  // Sample across the overlap. Bound each change by unchanged margins and a
+  // flat, light rectangle (2-level tolerance catches a gentle ease-in-out
+  // opening frame, #4078). Skip regions already marked dynamic.
   const int minWidth = std::max(8, std::min(C / 4, 256 / opts_.cellPx));
   const int minHeight = std::max(kTileRows, H / 12);
   const auto changed = [&](int y, int c) {
     return cur.cellRow(y)[c] != ref.cellRow(y + d)[c] || cur.sampleRow(y)[c] != ref.sampleRow(y + d)[c];
   };
+  const auto flatLike = [](uint16_t a, uint32_t sa, uint16_t b, uint32_t sb) {
+    return absDiff(a, b) <= 128u && sameColour(sa, sb);
+  };
   std::vector<LatePicture> out;
   for (int probe = minWidth / 2; probe < C; probe += minWidth / 2) {
     for (int y = first; y + minHeight <= end; ++y) {
       const auto* old = ref.cellRow(y + d);
-      if (old[probe] < 160 * 64 || !changed(y, probe) || old[probe] != ref.cellRow(y + d + minHeight - 1)[probe])
+      if (old[probe] < 160 * 64 || !changed(y, probe) ||
+          !flatLike(old[probe], ref.sampleRow(y + d)[probe], ref.cellRow(y + d + minHeight - 1)[probe],
+                    ref.sampleRow(y + d + minHeight - 1)[probe]))
         continue;
-      const auto known = [&](const std::vector<LatePicture>* boxes, int offset) {
+      const auto known = [&](const std::vector<LatePicture>* boxes, long long base) {
         if (!boxes) return false;
+        const long long p = base + y;
         for (const auto& b : *boxes)
-          if (probe >= b.left && probe < b.right && y + offset >= b.top && y + offset < b.bottom) {
-            y = b.bottom - offset - 1;
+          if (probe >= b.left && probe < b.right && p >= b.top && p < b.bottom) {
+            y = int(std::min<long long>(end, b.bottom - base) - 1);
             return true;
           }
         return false;
       };
-      if (known(skipA, skipAOff) || known(skipB, 0) || known(&out, 0)) continue;
+      if (known(skipA, pos) || known(skipB, pos) || known(&out, 0)) continue;
       int left = probe, right = probe + 1;
       while (left && changed(y, left - 1)) --left;
       while (right < C && changed(y, right)) ++right;
       if (!left || right == C || right - left < minWidth || probe == left) continue;
-      const uint32_t blank = ref.sampleRow(y + d)[probe];
-      int bottom = y;
+      uint16_t blankCell = old[probe];
+      uint32_t blank = ref.sampleRow(y + d)[probe];
+      const long long probeP = pos + y + 1;
+      if (probeP < bottom_ && store_->has(probeP) && (store_->level(probeP, probe) || store_->plain(probeP, probe))) {
+        std::vector<uint8_t> savedRow(size_t(width_) * 4);
+        if (canvas_.readRow(probeP, savedRow.data())) {
+          const uint32_t saved = cellSample(savedRow.data(), probe, opts_.cellPx, width_);
+          if (sameColour(saved, blank)) {
+            blank = saved;
+            blankCell = uint16_t(((saved & 0xFFu) + 2u * ((saved >> 8) & 0xFFu) + ((saved >> 16) & 0xFFu)) * 16u);
+          }
+        }
+      }
+      int k0 = B, k1 = -1;
+      if (hasDyn_)
+        for (int k = 0; k < B; ++k)
+          if (bandLo_[size_t(k)] < right && bandLo_[size_t(k + 1)] > left) {
+            k0 = std::min(k0, k);
+            k1 = std::max(k1, k);
+          }
+      int bottom = y, changedRows = 0;
       for (; bottom < end; ++bottom) {
-        const auto* was = ref.cellRow(bottom + d);
-        const auto* row = cur.cellRow(bottom);
-        int different = 0;
+        const long long p = pos + bottom;
+        if (veiledCells(bottom, veil)) {
+          bool veiled = false;
+          for (int c = left; c < right; ++c) veiled |= ((veil[size_t(c >> 6)] >> (c & 63)) & 1ull) != 0;
+          if (veiled) break;
+        }
+        if (hasDyn_ && k0 <= k1 && store_->has(p)) {
+          bool dyn = false;
+          for (int k = k0; k <= k1; ++k) dyn |= store_->isDyn(p, k);
+          if (dyn) break;
+        }
+        const auto *was = ref.cellRow(bottom + d), *row = cur.cellRow(bottom);
+        int different = 0, any = 0;
+        bool flat = true;
         for (int c = left; c < right; ++c) {
           const bool edge = c == left || c == right - 1;
-          if (!clear(bottom, c) || !clear(bottom + d, c) || was[c] != old[edge ? c : probe] ||
-              ref.sampleRow(bottom + d)[c] != (edge ? ref.sampleRow(y + d)[c] : blank)) {
-            different = 0;
+          if (!clear(bottom, c) || !clear(bottom + d, c) ||
+              !flatLike(was[c], ref.sampleRow(bottom + d)[c], edge ? old[c] : blankCell,
+                        edge ? ref.sampleRow(y + d)[c] : blank)) {
+            flat = false;
             break;
           }
-          different += absDiff(was[c], row[c]) > unsigned(opts_.cellTolerance) ||
-                       !plainSameColour(cur.sampleRow(bottom)[c], ref.sampleRow(bottom + d)[c]);
+          different += absDiff(edge ? was[c] : blankCell, row[c]) > 128u ||
+                       !sameColour(cur.sampleRow(bottom)[c], edge ? ref.sampleRow(bottom + d)[c] : blank);
+          any += changed(bottom, c);
         }
-        if (2 * different < right - left) break;
+        if (!flat || (2 * different < right - left && 2 * any < right - left)) break;
+        changedRows += 2 * different >= right - left;
       }
-      if (bottom - y >= minHeight) out.push_back({left, right, y, bottom, totals_.frames});
+      const auto overlaps = [&](const std::vector<LatePicture>* boxes, long long base) {
+        if (!boxes) return false;
+        const long long t = base + y, b = base + bottom;
+        for (const auto& o : *boxes)
+          if (left < o.right && right > o.left && t < o.bottom && b > o.top) return true;
+        return false;
+      };
+      if (bottom - y >= minHeight && changedRows >= minHeight && !overlaps(skipA, pos) && !overlaps(skipB, pos) &&
+          !overlaps(&out, 0)) {
+        LatePicture box{};
+        box.left = left;
+        box.right = right;
+        box.top = y;
+        box.bottom = bottom;
+        box.changedFrame = totals_.frames;
+        box.blank = blank;
+        out.push_back(std::move(box));
+      }
       if (bottom > y) y = bottom - 1;
     }
   }
@@ -7415,7 +7474,7 @@ bool ScrollTracker::placeholderRecovery(const Signature& cur, const Signature& r
   if (!movingOk) return false;
   std::vector<uint64_t> blocked;
   compositionBlockedWords(blocked, cur);
-  const std::vector<LatePicture> boxes = findPlaceholders(cur, ref, d, blocked);
+  const std::vector<LatePicture> boxes = findPlaceholders(cur, ref, d, pos, &blocked);
   if (boxes.size() != 1) return false;
   const LatePicture& box = boxes[0];
   std::vector<uint16_t> sigs;
@@ -7463,114 +7522,199 @@ bool ScrollTracker::placeholderRecovery(const Signature& cur, const Signature& r
 
 // A single change cannot establish a playing video. But voting separately
 // for every plain cell mixes a late player or picture with its placeholder
-// (#3944). Wait for a placed pair to show the new picture moving as a unit.
+// (#3944), and a fade leaves placeholder grey at boundary bands (#4078).
+// Track each replacement in page rows until it stands still; warn if it
+// leaves unfinished or keeps playing after ~2 s.
 void ScrollTracker::latePictures(const FrameView& frame, const Signature& cur, const Signature& ref, int d,
-                                 const std::vector<uint64_t>& blocked, bool done) {
-  const int C = cells_, H = height_, words = store_->words;
+                                 long long pos, const std::vector<uint64_t>* blockedPtr, bool done) {
+  constexpr long long kSettleMs = 80, kPauseMs = 500, kPlayingMs = 2000;
+  constexpr int kPlayingChanges = 45;
+  const int C = cells_, H = height_, B = cur.bands, words = store_->words;
   const int first = std::max(0, -d), end = std::min(H, H - d);
+  const size_t stride = size_t(width_) * 4;
+  std::vector<uint64_t> localBlocked, veil;
   const auto clear = [&](int y, int c) {
+    const auto& blk = blockedPtr ? *blockedPtr
+                                 : (localBlocked.empty() ? (compositionBlockedWords(localBlocked, cur), localBlocked)
+                                                         : localBlocked);
     const int br = y / opts_.blockRows;
     return y >= returningTopRows_ && !exclRef_[size_t(br) * C + c] &&
-           !(blocked[size_t(br) * words + (c >> 6)] & (1ull << (c & 63)));
+           !(blk[size_t(br) * words + (c >> 6)] & (1ull << (c & 63)));
   };
-  const size_t stride = size_t(width_) * 4;
-  std::vector<uint64_t> veil;
+  const auto rowVeiled = [&](int y, int left, int right) {
+    if (!veiledCells(y, veil)) return false;
+    for (int c = left; c < right; ++c)
+      if ((veil[size_t(c >> 6)] >> (c & 63)) & 1ull) return true;
+    return false;
+  };
+  const auto capture = [&](LatePicture& box, long long loP, long long hiP, bool full) {
+    const size_t x = size_t(box.left) * opts_.cellPx * 4;
+    const size_t bytes = std::min(stride - x, size_t(box.right - box.left) * opts_.cellPx * 4);
+    const size_t rows = size_t(box.bottom - box.top);
+    box.pixels.resize(rows * bytes);
+    for (long long p = loP; p < hiP; ++p)
+      std::memcpy(&box.pixels[size_t(p - box.top) * bytes], frame.row(int(p - pos)) + x, bytes);
+    box.capLo = loP;
+    box.capHi = hiP;
+    box.complete = full;
+    if (!full) return;
+    box.bands.resize(rows * size_t(B));
+    box.bandTex.resize(rows * size_t(B));
+    for (long long p = box.top; p < box.bottom; ++p) {
+      const int y = int(p - pos);
+      std::memcpy(&box.bands[size_t(p - box.top) * size_t(B)], cur.bandRow(y), size_t(B) * sizeof(uint16_t));
+      std::memcpy(&box.bandTex[size_t(p - box.top) * size_t(B)], cur.bandTexRow(y), size_t(B) * sizeof(uint16_t));
+    }
+  };
+  const auto rangeClear = [&](const LatePicture& box, long long p0, long long p1) {
+    if (p0 < pos || p1 > pos + H) return false;
+    for (long long p = p0; p < p1; ++p) {
+      const int y = int(p - pos);
+      if (rowVeiled(y, box.left, box.right)) return false;
+      for (int c = box.left; c < box.right; ++c)
+        if (!clear(y, c)) return false;
+    }
+    return true;
+  };
+
+  std::vector<LatePicture> keep, handled;
+  const auto retire = [&](LatePicture& box, bool warn) {
+    if (warn) ++totals_.mismatched;
+    handled.push_back(std::move(box));
+  };
   for (auto& box : late_) {
     const size_t x = size_t(box.left) * opts_.cellPx * 4;
-    const size_t bytes = size_t(box.right - box.left) * opts_.cellPx * 4;
-    const auto same = [&](int y) {
-      // The fourth byte in BGRx is not a colour channel.
-      const auto* kept = &latePixels_[size_t(y + d) * stride + x];
+    const size_t bytes = std::min(stride - x, size_t(box.right - box.left) * opts_.cellPx * 4);
+    const long long v0 = std::max(pos, box.top), v1 = std::min(pos + H, box.bottom);
+    const int lo = std::max(first, int(v0 - pos)), hi = std::min(end, int(v1 - pos));
+    if (!done && (d ? hi - lo < kTileRows : v1 <= v0)) { retire(box, true); continue; }
+    bool pixelChanged = false;
+    for (long long p = std::max(v0, box.capLo); !pixelChanged && p < std::min(v1, box.capHi); ++p) {
+      const uint8_t *now = frame.row(int(p - pos)) + x, *kept = &box.pixels[size_t(p - box.top) * bytes];
       for (size_t i = 0; i < bytes; i += 4)
-        if (std::memcmp(frame.row(y) + x + i, kept + i, 3)) return false;
-      return true;
-    };
-    // A preview may sharpen before the next wheel turn. Keep the latest
-    // view, and look for other pictures loading alongside it below.
-    if (!d && !done) {
-      for (int y = box.top; y < box.bottom; ++y)
-        if (!same(y)) {
-          box.changedAt = totals_.frames;
-          std::memcpy(&latePixels_[size_t(y) * stride + x], frame.row(y) + x, bytes);
-        }
+        if (std::memcmp(now + i, kept + i, 3)) { pixelChanged = true; break; }
+    }
+    if (pixelChanged) {
+      if (done) { retire(box, true); continue; }
+      if ((box.stableSteps || box.stableRest) && frameAt_ >= 0 && box.changedAt >= 0 &&
+          frameAt_ - box.changedAt >= kPauseMs) {
+        box.firstAt = frameAt_;
+        box.changes = 0;
+      }
+      ++box.changes;
+      box.changedAt = frameAt_;
+      box.changedFrame = totals_.frames;
+      box.stableSteps = box.stableRest = 0;
+      const bool playing = box.changes >= 6 &&
+                           (frameAt_ >= 0 && box.firstAt >= 0 ? frameAt_ - box.firstAt >= kPlayingMs
+                                                              : box.changes >= kPlayingChanges);
+      if (playing) { retire(box, true); continue; }
+      const bool full = !box.clipped && rangeClear(box, box.top, box.bottom);
+      capture(box, full ? box.top : v0, full ? box.bottom : v1, full);
+      keep.push_back(std::move(box));
       continue;
     }
-    // A fixed overlay agrees in its flat middle. Require a moving edge
-    // too. Anything still changing belongs to snapshotDynamic.
-    const int lo = std::max(first, box.top - d), hi = std::min(end, box.bottom - d);
-    // Done can leave less than a tile after cutTo. It needs an earlier
-    // matching frame, since ScrollSession also feeds that grab to addFrame.
-    if (done ? box.changedAt == totals_.frames : hi - lo < kTileRows) {
-      ++totals_.mismatched;
+    if (!box.complete && !box.clipped && rangeClear(box, box.top, box.bottom)) {
+      capture(box, box.top, box.bottom, true);
+      box.changedAt = frameAt_;
+      box.changedFrame = totals_.frames;
+      box.stableSteps = box.stableRest = 0;
+      if (done) retire(box, true); else keep.push_back(std::move(box));
       continue;
     }
+    if (!d && !done) { ++box.stableRest; keep.push_back(std::move(box)); continue; }
     bool fits = true, moves = done;
     for (int y = lo; fits && y < hi; ++y) {
-      fits = same(y);
+      fits = !rowVeiled(y, box.left, box.right);
       int moved = 0;
-      for (int c = box.left; c < box.right; ++c) {
-        if (!clear(y, c) || !clear(y + d, c)) {
-          fits = false;
-          break;
-        }
+      for (int c = box.left; fits && c < box.right; ++c) {
+        if (!clear(y, c) || (d && !clear(y + d, c))) { fits = false; break; }
         moved += absDiff(cur.cellRow(y)[c], ref.cellRow(y)[c]) > unsigned(opts_.cellTolerance) ||
                  !plainSameColour(cur.sampleRow(y)[c], ref.sampleRow(y)[c]);
       }
       moves |= 2 * moved >= box.right - box.left;
     }
-    std::vector<uint64_t> mask(size_t(words), 0);
-    for (int c = box.left; c < box.right; ++c) mask[size_t(c >> 6)] |= 1ull << (c & 63);
-    // Do not override a dynamic snapshot, a translucent bar or a row
-    // outside the image (the excluded rectangle can change between frames).
-    for (int y = box.top; fits && y < box.bottom; ++y) {
-      const long long p = lastPos_ + y;
-      fits = store_->has(p) && p >= top_ && p < bottom_ && p >= allowLo_ && p < allowHi_;
-      if (veiledCells(y, veil))
-        for (int w = 0; w < words; ++w) fits &= !(mask[size_t(w)] & veil[size_t(w)]);
-      for (int c = box.left; fits && c < box.right; ++c) fits = clear(y, c);
-      if (hasDyn_)
-        for (int k = 0; k < cur.bands; ++k)
-          if (bandLo_[size_t(k)] < box.right && bandLo_[size_t(k + 1)] > box.left && store_->isDyn(p, k)) fits = false;
-    }
-    if (!fits || !moves) {
-      ++totals_.mismatched;
+    if (!fits) { retire(box, true); continue; }
+    if (d && moves) ++box.stableSteps;
+    const bool aged = frameAt_ >= 0 && box.changedAt >= 0 && frameAt_ - box.changedAt >= kSettleMs;
+    const bool settled = done ? (box.changedFrame < totals_.frames &&
+                                 (box.changes == 1 || aged || box.stableSteps >= 1 || box.stableRest >= 1))
+                              : (moves && (box.changes == 1 ? box.stableSteps >= 1
+                                                            : (box.stableSteps >= 2 || (box.stableSteps >= 1 && aged))));
+    if (!settled || !box.complete) {
+      if (done) retire(box, true); else keep.push_back(std::move(box));
       continue;
     }
-    // Only the box was checked clear. Leave every other band's
-    // signature alone, even if the rest of this row is unobscured.
-    std::vector<uint64_t> outside(size_t(words), 0);
+    for (long long p = box.top; fits && p < box.bottom; ++p)
+      fits = store_->has(p) && p >= top_ && p < bottom_ && p >= allowLo_ && p < allowHi_;
+    if (!fits) { retire(box, true); continue; }
+    {
+      int k0 = B, k1 = -1;
+      for (int k = 0; k < B; ++k)
+        if (bandLo_[size_t(k)] < box.right && bandLo_[size_t(k + 1)] > box.left) {
+          k0 = std::min(k0, k);
+          k1 = std::max(k1, k);
+        }
+      if (k0 <= k1) {
+        for (long long p = box.top; p < box.bottom; ++p) {
+          const size_t base = size_t(p - store_->origin) * size_t(B);
+          for (int k = k0; k <= k1; ++k) store_->dyn[base + size_t(k)] = store_->dynHitsRow(p)[k] = store_->validRow(p)[k] = 0;
+        }
+        if (hasDyn_)
+          std::erase_if(dynSnaps_, [&](const DynSnap& s) {
+            return s.p0 < box.bottom && s.p1 > box.top && s.k0 <= k1 && s.k1 >= k0;
+          });
+      }
+    }
+    std::vector<uint64_t> mask(size_t(words), 0), outside(size_t(words), 0);
+    for (int c = box.left; c < box.right; ++c) mask[size_t(c >> 6)] |= 1ull << (c & 63);
     for (int w = 0; w < words; ++w) outside[size_t(w)] = ~mask[size_t(w)];
-    for (int y = box.top; y < box.bottom; ++y) {
-      const long long p = lastPos_ + y;
-      const bool visible = y - d >= lo && y - d < hi;
-      const Signature& seen = visible ? cur : ref;
-      const int row = visible ? y - d : y;
-      writeCells(p, &latePixels_[size_t(y) * stride], seen.bandRow(row), seen.bandTexRow(row), mask.data(), 2, outside.data());
-      // cutTo can draw the last block of the page again from this copy.
-      if (done && lastCopy_.pos == lastPos_ && !lastCopy_.px.empty())
-        std::memcpy(&lastCopy_.px[size_t(y) * stride + x], frame.row(y) + x, bytes);
+    std::vector<uint8_t> rowBuf(stride, 0);
+    for (long long p = box.top; p < box.bottom; ++p) {
+      const size_t i = size_t(p - box.top);
+      std::memcpy(rowBuf.data() + x, &box.pixels[i * bytes], bytes);
+      writeCells(p, rowBuf.data(), &box.bands[i * size_t(B)], &box.bandTex[i * size_t(B)], mask.data(), 2,
+                 outside.data());
+      if (done && p >= lastPos_ && p < lastPos_ + H && lastCopy_.pos == lastPos_ && !lastCopy_.px.empty())
+        std::memcpy(&lastCopy_.px[size_t(p - lastPos_) * stride + x], &box.pixels[i * bytes], bytes);
       for (int w = 0; w < words; ++w) store_->again[size_t(p - store_->origin) * words + w] &= ~mask[size_t(w)];
     }
+    retire(box, false);
   }
-  // An unproved frame at rest does not replace ref. Don't detect its
-  // picture again on the very step which just confirmed it.
-  std::vector<LatePicture> previous;
-  if (d || done) previous.swap(late_);
+  late_.swap(keep);
   if (done) return;
 
-  for (const LatePicture& box : findPlaceholders(cur, ref, d, blocked, &previous, d, &late_)) {
-    // An opening-screen snapshot can still restore the placeholder
-    // after a redraw at rest. Don't promise a repair in that region.
-    if (!d && lastPos_ + box.top < top_ + H) {
+  const long long savedLo = d ? extentLo0_ : top_, savedHi = d ? extentHi0_ : bottom_;
+  const auto savedBlank = [&](long long p, const LatePicture& box, std::vector<uint8_t>& rowBuf) {
+    if (!store_->has(p) || !canvas_.readRow(p, rowBuf.data())) return false;
+    int sameBg = 0;
+    for (int c = box.left + 1; c < box.right - 1; ++c)
+      sameBg += (store_->level(p, c) || store_->plain(p, c)) &&
+                sameColour(cellSample(rowBuf.data(), c, opts_.cellPx, width_), box.blank);
+    return 2 * sameBg >= box.right - box.left - 2;
+  };
+  for (LatePicture& found : findPlaceholders(cur, ref, d, pos, blockedPtr, &handled, &late_)) {
+    if (!d && pos + found.top < top_ + H) {
       if (!totals_.mismatched) ++totals_.mismatched;
       continue;
     }
-    late_.push_back(box);
-    latePixels_.resize(size_t(H) * stride);
-    for (int r = box.top; r < box.bottom; ++r)
-      std::memcpy(&latePixels_[size_t(r) * stride], frame.row(r), stride);
+    const long long y0 = found.top, y1 = found.bottom;
+    long long pTop = pos + y0, pBot = pos + y1;
+    const bool pageBg = pageBackgroundColour(found.blank);
+    const bool hitTop = y0 == first && pTop > savedLo;
+    const bool hitBot = y1 == end && pBot < savedHi;
+    if (!pageBg && (hitTop || hitBot)) {
+      std::vector<uint8_t> rowBuf(stride);
+      if (hitTop) while (pTop > savedLo && savedBlank(pTop - 1, found, rowBuf)) --pTop;
+      if (hitBot) while (pBot < savedHi && savedBlank(pBot, found, rowBuf)) ++pBot;
+    }
+    found.clipped = pageBg && (hitTop || hitBot);
+    found.top = pTop;
+    found.bottom = pBot;
+    found.firstAt = found.changedAt = frameAt_;
+    capture(found, pos + y0, pos + y1, !found.clipped && pTop == pos + y0 && pBot == pos + y1);
+    late_.push_back(std::move(found));
   }
-  if (late_.empty()) std::vector<uint8_t>().swap(latePixels_);
 }
 
 // What the frame shows goes into the image only where it is the page (#1538):
@@ -7846,11 +7990,10 @@ void ScrollTracker::compose(const FrameView& f, const Signature& cur, const Sign
     }
   }
   if (ref && d != 0 && !viewMoved_ && !r.onHint && std::abs(d) < H)
-    latePictures(f, cur, *ref, d, blocked);
+    latePictures(f, cur, *ref, d, pos, &blocked);
   else if (!late_.empty() && (d || viewMoved_ || r.onHint)) {
     ++totals_.mismatched;
     late_.clear();
-    std::vector<uint8_t>().swap(latePixels_);
   }
   // 2. The last frame's cells that nothing proved, where this pair did not
   // find them standing still (flushPending): one seen once with texture (a
@@ -9525,11 +9668,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     // placed against the last placed one, never off by this frame's movement.
     if (prevHasPos_ && prevPos_ == lastPos_ && prevSig())
       observeOnce(cur, *prevSig(), lastPos_, lastPos_, nullptr, -1, !still || redrawn);
-    if (share < 1.0 && !viewMoved_ && !hinted) {
-      std::vector<uint64_t> blocked;
-      compositionBlockedWords(blocked, cur);
-      latePictures(frame, cur, ref, 0, blocked);
-    }
+    if (!viewMoved_ && (still || !hinted)) latePictures(frame, cur, ref, 0, lastPos_, nullptr);
     if (still) {
       std::swap(last_, work_);
       shiftOfLast_ = false;
@@ -10995,7 +11134,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
             (refusedCandPos == fpos || refusedUnexplained || (refusedCandPos == lastPos_ && fpos != lastPos_))) {
           std::vector<uint64_t> blocked;
           compositionBlockedWords(blocked, cur);
-          replaceRefused = findPlaceholders(cur, ref, int(fpos - lastPos_), blocked).size() == 1;
+          replaceRefused = findPlaceholders(cur, ref, int(fpos - lastPos_), fpos, &blocked).size() == 1;
         }
         if (!storeRepeatVetoed && !lookAlikeRefused && replaceRefused) {
           refusedCandPos = fpos;
@@ -12736,7 +12875,10 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
   // screen with the image. A large placeholder can look like a bad join.
   const long long end = newest_ && here ? endHere() : bottom_;
   if (end < bottom_) {
-    for (auto& box : late_) box.bottom = std::min(box.bottom, int(end - lastPos_));
+    for (auto& box : late_) {
+      box.bottom = std::min(box.bottom, end);
+      box.capHi = std::min(box.capHi, box.bottom);
+    }
     std::erase_if(late_, [](const LatePicture& box) { return box.top >= box.bottom; });
   }
   const int before = totals_.mismatched;
@@ -12744,7 +12886,7 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
       !skipRun_ && !viewMoved_ && !capped_) {
     Signature seen;
     computeSignature(*screen, opts_.cellPx, bandLo_, opts_.cellTexture, opts_.bandTexture, seen);
-    latePictures(*screen, seen, *last_, 0, blocked, true);
+    latePictures(*screen, seen, *last_, 0, lastPos_, &blocked, true);
   }
   if (!late_.empty() && !totals_.mismatched) ++totals_.mismatched;
   // The newest frame against the image, before anything is drawn or filled in
