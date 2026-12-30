@@ -46,21 +46,6 @@ QString x264Preset(const QSize& size, int fps) {
 // input PTS said (vaapih264enc, x264enc and openh264enc keep the input PTS),
 // so a capture that drops repeats must restore each output buffer's time.
 bool encoderRestamps(const QString& name) { return name == "vah264lpenc" || name == "vah264enc"; }
-bool vaSupportsBoundedVbr(const QString& name) {
-    GstElement* element = gst_element_factory_make(name.toUtf8().constData(), nullptr);
-    if (!element) return false;
-    GObjectClass* klass = G_OBJECT_GET_CLASS(element);
-    GParamSpec* spec = g_object_class_find_property(klass, "rate-control");
-    bool ok = false;
-    if (spec && G_IS_PARAM_SPEC_ENUM(spec)) {
-        GEnumClass* enumClass = G_PARAM_SPEC_ENUM(spec)->enum_class;
-        ok = enumClass && g_enum_get_value_by_nick(enumClass, "vbr") != nullptr
-             && g_object_class_find_property(klass, "min-qp") != nullptr
-             && g_object_class_find_property(klass, "bitrate") != nullptr;
-    }
-    gst_object_unref(element);
-    return ok;
-}
 // Capture and encoding run in their own threads. The capture queue leaks its
 // oldest frame when the stages behind it fall behind, so the source (and, for a
 // PipeWire stream, the compositor waiting for its buffers back) never blocks on
@@ -542,7 +527,42 @@ QString RecordingPipeline::resolveGpuConverter(const QString& encoder) const {
     return hasGstElement(name) ? name : QString{};
 }
 
-QString RecordingPipeline::videoEncoderDescription(const QString& name, int kbps, int fps, const QSize& size, bool allCores, bool supportsBoundedVbr) {
+bool RecordingPipeline::isAmdDrmNode(const QString& nodePath, const QString& sysDrmDir) {
+    const QString name = QFileInfo(nodePath).fileName();
+    if (name.isEmpty() || name == QLatin1String(".") || name == QLatin1String("..")) return false;
+    QFile vendorFile(QStringLiteral("%1/%2/device/vendor").arg(sysDrmDir, name));
+    if (!vendorFile.open(QIODevice::ReadOnly)) return false;
+    return vendorFile.read(64).trimmed().toLower() == "0x1002";
+}
+
+RecordingPipeline::VaBoundedVbrProbe RecordingPipeline::probeVaBoundedVbr(const QString& name) {
+    VaBoundedVbrProbe result;
+    GstElement* element = gst_element_factory_make(name.toUtf8().constData(), nullptr);
+    if (!element) return result;
+    GObjectClass* klass = G_OBJECT_GET_CLASS(element);
+    if (GParamSpec* devSpec = g_object_class_find_property(klass, "device-path");
+        devSpec && (devSpec->flags & G_PARAM_READABLE) && devSpec->value_type == G_TYPE_STRING) {
+        gchar* devicePath = nullptr;
+        g_object_get(element, "device-path", &devicePath, nullptr);
+        if (devicePath) {
+            result.amdDevice = isAmdDrmNode(QString::fromUtf8(devicePath));
+            g_free(devicePath);
+        }
+    }
+    if (result.amdDevice) {
+        GParamSpec* spec = g_object_class_find_property(klass, "rate-control");
+        if (spec && G_IS_PARAM_SPEC_ENUM(spec)) {
+            GEnumClass* enumClass = G_PARAM_SPEC_ENUM(spec)->enum_class;
+            result.supportsBoundedVbr = enumClass && g_enum_get_value_by_nick(enumClass, "vbr") != nullptr
+                && g_object_class_find_property(klass, "min-qp") != nullptr
+                && g_object_class_find_property(klass, "bitrate") != nullptr;
+        }
+    }
+    gst_object_unref(element);
+    return result;
+}
+
+QString RecordingPipeline::videoEncoderDescription(const QString& name, int kbps, int fps, const QSize& size, bool allCores, bool amdDevice, bool supportsBoundedVbr) {
     const int keyint = std::max(1, fps * 2);
     if (encoderRestamps(name)) {
         // AMD Mesa's vah264enc defaults to CBR and pads desktop frames to the
@@ -550,9 +570,10 @@ QString RecordingPipeline::videoEncoderDescription(const QString& name, int kbps
         // screens), while unbounded CQP=24 explodes on 4K60 full motion
         // (>3 GiB/min). Variable bitrate with min-qp=24 matches CQP=24's
         // compactness and small-text sharpness on desktop content while capping
-        // high-motion streams at the bitrate budget. Leave Intel vah264lpenc on
-        // its existing compact bitrate configuration.
-        if (name == "vah264enc" && supportsBoundedVbr)
+        // high-motion streams at the bitrate budget. Restrict strictly to AMD
+        // DRM render nodes (PCI vendor 0x1002) and leave Intel vah264lpenc and
+        // non-AMD vah264enc drivers on their existing bitrate configuration.
+        if (name == "vah264enc" && amdDevice && supportsBoundedVbr)
             return QStringLiteral("%1 rate-control=vbr bitrate=%2 min-qp=24 key-int-max=%3 b-frames=0").arg(name).arg(kbps).arg(keyint);
         return QStringLiteral("%1 bitrate=%2 key-int-max=%3 b-frames=0").arg(name).arg(kbps).arg(keyint);
     }
@@ -660,12 +681,13 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
     // which strict decoders (OpenH264 on Fedora) refuse while FFmpeg's conceals.
     // videorate after the conversion holds the configured rate for both sources.
     const QString colorimetry = useGpuConvert ? gpuOutputColorimetry() : QString();
+    const VaBoundedVbrProbe vaVbr = encoder == "vah264enc" ? probeVaBoundedVbr(encoder) : VaBoundedVbrProbe{};
     description += QStringLiteral(" ! videorate ! video/x-raw,format=%1%2,framerate=%3/1")
                        .arg(encoderFormat(encoder),
                             colorimetry.isEmpty() ? QString() : QStringLiteral(",colorimetry=") + colorimetry,
                             QString::number(options.fps))
                    + encodeQueue() + QStringLiteral(" ! %1 name=venc ! h264parse ! queue name=vq max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! matroskamux name=mux ! filesink name=sink location=%2")
-                         .arg(videoEncoderDescription(encoder, kbps, options.fps, encoded, options.allCores, encoder == "vah264enc" && vaSupportsBoundedVbr(encoder)), shellQuote(options.output));
+                         .arg(videoEncoderDescription(encoder, kbps, options.fps, encoded, options.allCores, vaVbr.amdDevice, vaVbr.supportsBoundedVbr), shellQuote(options.output));
     const bool mixed = options.audio && options.microphone && !audioEncoder.isEmpty();
     if (mixed)
         description += QStringLiteral(" audiomixer name=amix latency=150000000") + audioEncodeBranch(audioEncoder)
