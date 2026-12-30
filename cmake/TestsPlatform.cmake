@@ -7,7 +7,7 @@
   endif()
   if(PUTGD_LAYER_SHELL_REGION)
     add_executable(test_wayland_region_overlay tests/unit/test_wayland_region_overlay.cpp)
-    target_link_libraries(test_wayland_region_overlay PRIVATE putgd_wayland Qt6::Test)
+    target_link_libraries(test_wayland_region_overlay PRIVATE putgd_wayland_overlay Qt6::Test)
     add_test(NAME wayland_region_overlay COMMAND test_wayland_region_overlay)
     set_tests_properties(wayland_region_overlay PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen:configfile=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/offscreen-two-monitors.json" TIMEOUT 60)
   endif()

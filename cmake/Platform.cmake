@@ -14,10 +14,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_library(putgd_x11_listeners STATIC src/platform/x11/X11Clipboard.cpp src/platform/x11/X11Shortcuts.cpp)
   target_link_libraries(putgd_x11_listeners PUBLIC putgd_core putgd_session_lock Qt6::Gui PRIVATE PkgConfig::PUTGD_XCB PkgConfig::PUTGD_XCB_XINPUT Qt6::DBus)
   pkg_check_modules(PUTGD_XCB_DAMAGE REQUIRED IMPORTED_TARGET xcb-damage)
-  add_library(putgd_x11 STATIC src/platform/x11/X11Capture.cpp src/platform/x11/CinnamonRegionCapture.cpp
-    src/platform/x11/X11CompositorSettle.cpp src/platform/x11/X11SourceAdapter.cpp src/platform/x11/NativeRegionOverlay.cpp
-    src/ui/RegionOverlay.cpp src/ui/RegionSelector.h)
-  target_link_libraries(putgd_x11 PUBLIC putgd_core putgd_x11_listeners putgd_visual Qt6::Widgets PRIVATE PkgConfig::PUTGD_XCB PkgConfig::PUTGD_XCB_DAMAGE Qt6::DBus)
+  add_library(putgd_x11_capture STATIC src/platform/x11/X11Capture.cpp src/platform/x11/CinnamonRegionCapture.cpp)
+  target_link_libraries(putgd_x11_capture PUBLIC putgd_core PkgConfig::PUTGD_XCB PRIVATE Qt6::DBus)
+  add_library(putgd_region_overlay STATIC src/ui/RegionOverlay.cpp src/ui/RegionSelector.h)
+  target_link_libraries(putgd_region_overlay PUBLIC putgd_core putgd_visual)
+  add_library(putgd_x11 STATIC src/platform/x11/X11CompositorSettle.cpp src/platform/x11/X11SourceAdapter.cpp src/platform/x11/NativeRegionOverlay.cpp)
+  target_link_libraries(putgd_x11 PUBLIC putgd_x11_capture putgd_x11_listeners putgd_region_overlay PRIVATE PkgConfig::PUTGD_XCB PkgConfig::PUTGD_XCB_DAMAGE Qt6::DBus)
   add_library(putgd_capture_control STATIC src/ipc/CaptureControl.cpp)
   target_include_directories(putgd_capture_control PUBLIC src)
   target_link_libraries(putgd_capture_control PUBLIC Qt6::Core putgd_build_options putgd_strings)
@@ -124,22 +126,24 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_include_directories(putgd_minimized_window PUBLIC src)
   target_link_libraries(putgd_minimized_window PUBLIC Qt6::Widgets putgd_build_options PRIVATE putgd_wayland_toplevel_proto)
   add_library(putgd_wayland_region STATIC src/platform/wayland/RegionProcess.cpp src/platform/wayland/RegionProtocol.cpp)
-  target_link_libraries(putgd_wayland_region PUBLIC putgd_core putgd_capture_control putgd_build_identity putgd_visual PRIVATE putgd_session_lock)
+  target_link_libraries(putgd_wayland_region PUBLIC putgd_core putgd_capture_control putgd_build_identity PRIVATE putgd_session_lock)
   find_package(Threads REQUIRED)
-  # Compositor-neutral Wayland code: data control, outputs, the layer-shell
-  # region selector and the fd reader. Desktop adapters link it.
+  # Only the selector draws widgets. Build its unavailable stub on systems without LayerShellQt.
+  add_library(putgd_wayland_overlay STATIC src/platform/wayland/LayerShellRegionOverlay.cpp)
+  target_link_libraries(putgd_wayland_overlay PUBLIC putgd_core putgd_visual PRIVATE PkgConfig::PUTGD_WAYLAND Threads::Threads)
+  # Compositor-neutral Wayland code shared by the desktop adapters.
   add_library(putgd_wayland STATIC src/platform/wayland/AsyncFdReader.cpp
     src/platform/wayland/ClipboardKeeper.cpp src/platform/wayland/DataControlClipboard.cpp src/platform/wayland/DataControlSourceAdapter.cpp
-    src/platform/wayland/LayerShellRegionOverlay.cpp src/platform/wayland/WaylandOutputs.cpp
+    src/platform/wayland/WaylandOutputs.cpp
     src/platform/wayland/ImageCopyCapture.cpp src/platform/wayland/CaptureConnection.cpp src/platform/wayland/CursorOutputProbe.cpp src/platform/wayland/PortalGlobalShortcuts.cpp src/platform/wayland/ShortcutBackend.cpp src/platform/wayland/WaylandTransform.h)
-  target_link_libraries(putgd_wayland PUBLIC putgd_core putgd_wayland_region putgd_session_lock putgd_keyboard_map Qt6::Widgets Qt6::DBus PkgConfig::PUTGD_XKBCOMMON PRIVATE putgd_wayland_protocols putgd_wayland_datacontrol_proto Threads::Threads)
+  target_link_libraries(putgd_wayland PUBLIC putgd_core putgd_wayland_region putgd_session_lock putgd_keyboard_map Qt6::DBus PkgConfig::PUTGD_XKBCOMMON PRIVATE putgd_wayland_protocols putgd_wayland_datacontrol_proto Threads::Threads)
   # The capture sequence Budgie and Hyprland share (#1446).
   target_sources(putgd_wayland PRIVATE src/platform/wayland/WaylandCaptureAdapter.cpp)
   add_library(putgd_kde STATIC src/platform/kde/KWinTransfer.cpp src/platform/kde/KWinCapture.cpp src/platform/kde/KWinClickEffect.cpp
     src/platform/kde/KdeShortcuts.cpp src/platform/kde/KdeShortcutNormalization.cpp
     src/platform/kde/KdeSourceAdapter.cpp src/platform/kde/KWinWindows.cpp)
   target_include_directories(putgd_kde PRIVATE "${protocol_dir}")
-  target_link_libraries(putgd_kde PUBLIC putgd_wayland PRIVATE PkgConfig::PUTGD_WAYLAND Threads::Threads)
+  target_link_libraries(putgd_kde PUBLIC putgd_wayland putgd_wayland_overlay PRIVATE PkgConfig::PUTGD_WAYLAND Threads::Threads)
   # Budgie 10.10 (labwc) and Magpie: capture, toplevels and data control from
   # the shared Wayland code; the labwc bridge and D-Bus trigger are Budgie's.
   add_library(putgd_budgie STATIC src/platform/budgie/BudgieSourceAdapter.cpp src/platform/budgie/BudgieShortcuts.cpp
@@ -210,7 +214,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   if(Qt6_VERSION VERSION_GREATER_EQUAL "6.5")
     find_package(LayerShellQt QUIET CONFIG)
     if(TARGET LayerShellQt::Interface)
-      foreach(layer_shell_user putgd_wayland putgd_kde)
+      # The capture adapter checks selector availability but never creates a surface.
+      target_compile_definitions(putgd_wayland PRIVATE PUTGD_HAVE_LAYER_SHELL=1)
+      foreach(layer_shell_user putgd_wayland_overlay putgd_kde)
         target_link_libraries(${layer_shell_user} PRIVATE LayerShellQt::Interface)
         target_compile_definitions(${layer_shell_user} PRIVATE PUTGD_HAVE_LAYER_SHELL=1)
       endforeach()

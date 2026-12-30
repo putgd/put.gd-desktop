@@ -26,6 +26,8 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
       set_source_files_properties(src/record/BundledRuntime.cpp PROPERTIES COMPILE_DEFINITIONS
         "PUTGD_GSTREAMER_PLUGIN_PATH=\"${PUTGD_GSTREAMER_PLUGIN_PATH}\"")
     endif()
+    add_library(putgd_x11_escape_watch STATIC src/record/X11EscapeWatch.cpp)
+    target_link_libraries(putgd_x11_escape_watch PUBLIC Qt6::Core putgd_build_options PRIVATE putgd_strings PkgConfig::PUTGD_XCB PkgConfig::PUTGD_XCB_XINPUT)
     add_library(putgd_record_session OBJECT
       src/record/ClickCheck.cpp src/record/MediaProbe.cpp src/record/EncoderCheck.cpp
       src/record/BundledRuntime.cpp src/record/PortalScreenCast.cpp src/record/MutterScreenCast.cpp
@@ -42,9 +44,8 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # into a frame tap and a stitcher, and one injector per desktop (XTest, Mutter
     # RemoteDesktop, KWin fake input, a wlroots virtual pointer).
     target_sources(putgd_record_session PRIVATE src/core/ScrollTracker.cpp src/core/ScrollSignature.cpp src/core/ScrollCanvas.cpp src/core/ScrollScores.cpp src/core/ScrollSearch.cpp src/core/ScrollChoice.cpp src/core/ScrollRedraw.cpp src/core/ScrollAlignment.cpp src/core/ScrollLists.cpp src/core/ScrollRepeats.cpp src/core/ScrollRecovery.cpp src/core/ScrollWarnings.cpp src/core/ScrollColourCheck.cpp src/core/ScrollWait.cpp src/core/ScrollVideoEdge.cpp src/core/UnevenLines.cpp src/core/SideStep.cpp src/core/MovingScreen.cpp src/record/ScrollSession.cpp src/record/ScrollSpool.cpp src/record/FrameTap.cpp
-      src/record/ScrollCapture.cpp src/record/ScrollInjectors.cpp src/record/X11ScrollInjector.cpp src/record/X11EscapeWatch.cpp
-      src/platform/x11/X11Capture.cpp src/platform/x11/CinnamonRegionCapture.cpp)
-    target_link_libraries(putgd_record_session PUBLIC PkgConfig::PUTGD_XCB_XTEST putgd_hyprland_ipc)
+      src/record/ScrollCapture.cpp src/record/ScrollInjectors.cpp src/record/X11ScrollInjector.cpp)
+    target_link_libraries(putgd_record_session PUBLIC PkgConfig::PUTGD_XCB_XTEST putgd_hyprland_ipc putgd_x11_capture putgd_x11_escape_watch)
     target_link_libraries(putgd_record_session PUBLIC putgd_record_review putgd_ui_control
       putgd_dialog_attachment putgd_x11_native_snapshot Qt6::DBus PkgConfig::PUTGD_GST PkgConfig::PUTGD_XCB)
     if(TARGET putgd_kde)
@@ -71,9 +72,8 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
       if(PUTGD_LAYER_SHELL_REGION)
         # The screenshot region selector and overlay layer surfaces for the
         # ready ring, dimming and control bar on Plasma Wayland.
-        target_sources(putgd_record_session PRIVATE src/platform/wayland/LayerShellRegionOverlay.cpp)
         target_compile_definitions(putgd_record_session PUBLIC PUTGD_HAVE_LAYER_SHELL=1 PUTGD_RECORD_LAYER_SHELL=1)
-        target_link_libraries(putgd_record_session PUBLIC LayerShellQt::Interface)
+        target_link_libraries(putgd_record_session PUBLIC putgd_wayland_overlay LayerShellQt::Interface)
       endif()
     endif()
     add_executable(putgd-record src/record/main.cpp)
@@ -115,9 +115,8 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
       set_tests_properties(frame_colorspace_contract PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
       # #283: discarding a recording only after its confirmation, upload waiting for edits, and cover masks.
       # The catalog and offscreen review use the same overlays without layer shell.
-      add_library(test_review_window_support OBJECT
-        src/ui/RegionOverlay.cpp src/ui/RegionSelector.h src/record/Overlays.cpp src/record/X11EscapeWatch.cpp src/record/record.qrc)
-      target_link_libraries(test_review_window_support PUBLIC putgd_record_review PkgConfig::PUTGD_XCB PkgConfig::PUTGD_XCB_XINPUT)
+      add_library(test_review_window_support OBJECT src/record/Overlays.cpp src/record/record.qrc)
+      target_link_libraries(test_review_window_support PUBLIC putgd_record_review putgd_region_overlay putgd_x11_escape_watch PkgConfig::PUTGD_XCB PkgConfig::PUTGD_XCB_XINPUT)
       add_executable(test_review_window_actions tests/gui/test_review_window_actions.cpp)
       target_link_libraries(test_review_window_actions PRIVATE test_review_window_support Qt6::Test)
       add_test(NAME gui_review_window_actions COMMAND test_review_window_actions)
