@@ -514,7 +514,7 @@ QRectF textOutputBounds(const Shape& shape){
   }
  }
  if(!outline.isEmpty()){
-  QPainterPathStroker stroke;stroke.setWidth(std::max(2.0,shape.fontPixels/7.0));stroke.setCapStyle(Qt::RoundCap);stroke.setJoinStyle(Qt::RoundJoin);
+  QPainterPathStroker stroke;stroke.setWidth(textStrokeWidth(shape.fontPixels));stroke.setCapStyle(Qt::RoundCap);stroke.setJoinStyle(Qt::RoundJoin);
   bounds=bounds.united(outline.boundingRect().united(stroke.createStroke(outline).boundingRect()));
  }
  return bounds;
@@ -955,7 +955,7 @@ void EditDocument::paintAnnotation(QPainter& painter,const Shape& shape,const Te
   const auto& graphic=frozenText?*frozenText:owned;
   if(!graphic.outline.isEmpty()){
    if(shape.kind==Shape::Kind::Text){
-    painter.setPen(QPen(contrast(shape.color),std::max(2.0,shape.fontPixels/7.0),Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+    painter.setPen(QPen(contrast(shape.color),textStrokeWidth(shape.fontPixels),Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
     painter.setBrush(Qt::NoBrush);painter.drawPath(graphic.outline);
    }
    painter.setPen(Qt::NoPen);painter.setBrush(labelInk(shape));painter.drawPath(graphic.outline);

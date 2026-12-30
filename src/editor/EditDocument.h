@@ -77,6 +77,17 @@ struct TextGraphic {
  bool isEmpty() const {return outline.isEmpty()&&picture.isNull();}
 };
 TextGraphic textGraphic(const Shape&);
+// Contrast stroke around vector text outlines: flat at textStrokeMinimum below
+// textStrokeLinearMinPixels, then linear in fontPixels. Shared by painting,
+// textOutputBounds() and EditorCanvas::boundedText() so the search split stays
+// in lockstep with the stroke rule.
+constexpr double textStrokeMinimum=2.0;
+constexpr int textStrokeDivisor=7;
+constexpr int textStrokeLinearMinPixels=int(textStrokeMinimum*textStrokeDivisor);
+constexpr double textStrokeWidth(int fontPixels){
+ return std::max(textStrokeMinimum,fontPixels/double(textStrokeDivisor));
+}
+static_assert(textStrokeLinearMinPixels/double(textStrokeDivisor)>=textStrokeMinimum);
 // Exact glyph outline plus contrast stroke and any picture glyphs, in image pixels.
 QRectF textOutputBounds(const Shape&);
 constexpr int minimumFontPixels=8,maximumFontPixels=200,maximumFontFamilyCharacters=100;

@@ -355,17 +355,16 @@ Shape EditorCanvas::boundedText(const Shape& original,Shape requested,int handle
  }
  if(requested.fontPixels<=minimumFontPixels)return original;
 
- // Above strokeLinearMinPixels (14 px), textOutputBounds()'s contrast stroke
- // width std::max(2.0, pixels / 7.0) scales linearly with pixels instead of
- // staying flat at 2.0 px. Split the search there so the flat-stroke band
- // [minimumFontPixels, 13] never lets an anchor-edge dip prune a larger fit.
- constexpr int strokeLinearMinPixels=14;
+ // Above textStrokeLinearMinPixels (14 px), textStrokeWidth() scales linearly
+ // with fontPixels instead of staying flat at textStrokeMinimum (2.0 px). Split
+ // the search there so the flat-stroke band [minimumFontPixels, 13] never lets
+ // an anchor-edge dip prune a larger fit.
  const bool anchorLeft=handle!=0&&handle!=6;
  // True when the string has only basic LTR Latin printable characters (no
  // leading space, control/format chars, combining marks, RTL, or emoji), so on
  // a vector Text shape origin.x() is fixed with zero integer-metric rounding.
  const bool basicLatinText=[&]{
-  if(requested.kind!=Shape::Kind::Text||requested.text.at(0).isSpace()||requested.text.at(0)==QChar(0x00AD))return false;
+  if(requested.kind!=Shape::Kind::Text||requested.text.at(0).isSpace())return false;
   for(const QChar c:requested.text){
    const ushort u=c.unicode();
    const bool asciiPrintable=u>=0x20&&u<=0x7E;
@@ -378,22 +377,31 @@ Shape EditorCanvas::boundedText(const Shape& original,Shape requested,int handle
  auto isVectorLeftAnchor=[&]{
   if(!basicLatinText)return false;
   if(!vectorOutlineFont){
-   const QRawFont raw=QRawFont::fromFont(textFont(requested.fontFamily,strokeLinearMinPixels));
+   const QRawFont raw=QRawFont::fromFont(textFont(requested.fontFamily,textStrokeLinearMinPixels));
    vectorOutlineFont=raw.isValid()&&raw.fontTable("CBLC").isEmpty()&&raw.fontTable("CPAL").isEmpty()&&
                      raw.fontTable("sbix").isEmpty()&&raw.fontTable("SVG ").isEmpty()&&
                      (!raw.fontTable("loca").isEmpty()||!raw.fontTable("CFF ").isEmpty()||!raw.fontTable("CFF2").isEmpty());
   }
   return *vectorOutlineFont;
  };
+ // Strict overflow pruning margins above which no q > mid can fit:
+ // - Basic Latin (> 2.0 px): bounds integer QFontMetrics quantization (ascent,
+ //   height - ascent, horizontalAdvance: <= 1.0 px) + Bubble inset rounding
+ //   (p/2, p/4: <= 0.75 px) + QPainterPathStroker flattening (<= 0.05 px).
+ // - Non-Latin/Bubble/emoji/multiline (> 4.0 px): adds headroom for scaled
+ //   bitmap emoji strikes and RTL/combining-mark glyph positioning.
+ // - Left-anchored basic Latin vector Text (> 0.12 px): origin.x() is exact
+ //   and glyph 0 sits at x=0 with unhinted outlines + linear stroke, leaving
+ //   only FreeType 26.6 fixed-point + stroker flattening noise (<= 0.05 px).
  const qreal generalMargin=basicLatinText?2.0:4.0;
  bool inkAlwaysEmpty=false;
 
- // Exact pruning search for the largest pixels in [lo, hi] (lo >= 14) that
- // fits. Fitting at mid discards [lo, mid-1] without assumption; failing with
- // an overflow strictly beyond that edge's rounding/sawtooth margin guarantees
- // no q > mid can fit and prunes [mid, hi]. Inside the narrow gray zone
- // (0 < overflow <= margin), searching [mid+1, hi] before [lo, mid-1] keeps
- // exact bit-identical parity with the descending linear scan.
+ // Exact pruning search for the largest pixels in [lo, hi] (lo >=
+ // textStrokeLinearMinPixels) that fits. Fitting at mid discards [lo, mid-1]
+ // without assumption; failing with an overflow strictly beyond that edge's
+ // rounding/sawtooth margin guarantees no q > mid can fit and prunes [mid, hi].
+ // Inside the narrow gray zone (0 < overflow <= margin), searching [mid+1, hi]
+ // before [lo, mid-1] keeps exact bit-identical parity with the linear scan.
  auto searchMax=[&](auto&& self,int lo,int hi)->std::optional<Shape>{
   if(lo>hi||inkAlwaysEmpty)return std::nullopt;
   const int mid=lo+(hi-lo)/2;
@@ -425,13 +433,13 @@ Shape EditorCanvas::boundedText(const Shape& original,Shape requested,int handle
   return self(self,lo,mid-1);
  };
 
- const int upperLo=std::max(minimumFontPixels,strokeLinearMinPixels);
+ const int upperLo=std::max(minimumFontPixels,textStrokeLinearMinPixels);
  if(requested.fontPixels-1>=upperLo){
   if(auto found=searchMax(searchMax,upperLo,requested.fontPixels-1))return *found;
  }
  if(inkAlwaysEmpty)return original;
- // At most 6 sizes remain below strokeLinearMinPixels (13 down to 8).
- for(int pixels=std::min(requested.fontPixels-1,strokeLinearMinPixels-1);pixels>=minimumFontPixels;--pixels){
+ // At most 6 sizes remain below textStrokeLinearMinPixels (13 down to 8).
+ for(int pixels=std::min(requested.fontPixels-1,textStrokeLinearMinPixels-1);pixels>=minimumFontPixels;--pixels){
   if(auto candidate=candidateAt(pixels);fits(candidate))return candidate;
  }
  return original;
