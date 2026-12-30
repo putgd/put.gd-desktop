@@ -1,7 +1,10 @@
 #include "SettingsGuiFixture.h"
+#include "storage/b2/B2Common.h"
+#include "storage/s3/R2Settings.h"
 #include "storage/s3/S3Provider.h"
 #include "storage/sftp/SftpCommon.h"
 #include "storage/gcs/GcsCommon.h"
+#include "storage/http/HttpCommon.h"
 #include "storage/http/HttpImport.h"
 #include "storage/catbox/CatboxCommon.h"
 #include "storage/dav/DavCommon.h"
@@ -439,6 +442,38 @@ private slots:
    PUTGD_COMPARE_STEADY(list->item(0)->text(),QStringLiteral("Stored S3\nDefault · Ready to test"),100);
    QCOMPARE(secrets.unlockCalls,0);
   }
+ }
+ // #4300: Credential storage switched to Session only and back in one window names the same keychain
+ // entry again, so put.gd still knows that it saved the login there.
+ void switchingToSessionAndBackKeepsTheSavedLogin_data(){
+  QTest::addColumn<QString>("provider");QTest::addColumn<QString>("reference");QTest::addColumn<QJsonObject>("settings");
+  auto r2Settings=r2::defaults();r2Settings["accountId"]=QString(32,'a');r2Settings["bucket"]="synthetic-bucket";
+  QTest::newRow("Cloudflare R2")<<r2::providerId<<"putgd/r2/kept"<<r2Settings;
+  auto b2Settings=b2::defaults();b2Settings["bucket"]="synthetic-bucket";
+  QTest::newRow("Backblaze B2")<<"backblaze-b2"<<"putgd/b2/kept"<<b2Settings;
+  auto nextcloudSettings=dav::defaults(dav::nextcloudId);nextcloudSettings["server"]="https://cloud.example.test";
+  QTest::newRow("Nextcloud")<<QString(dav::nextcloudId)<<"putgd/nextcloud/kept"<<nextcloudSettings;
+  auto webdavSettings=dav::defaults(dav::webdavId);webdavSettings["address"]="https://dav.example.test/files/";
+  QTest::newRow("WebDAV")<<QString(dav::webdavId)<<"putgd/webdav/kept"<<webdavSettings;
+  auto httpSettings=http::defaults();httpSettings["requestUrl"]="https://media.example.test/upload";
+  QTest::newRow("Custom uploader")<<QString(http::providerId)<<"putgd/http/kept"<<httpSettings;
+ }
+ void switchingToSessionAndBackKeepsTheSavedLogin(){
+  QFETCH(QString,provider);QFETCH(QString,reference);QFETCH(QJsonObject,settings);
+  QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  auto doc=Settings::defaults();const QJsonObject keychain{{"mode","keychain"},{"reference",reference}};
+  doc["profiles"]=QJsonArray{QJsonObject{{"id","kept"},{"label","Kept"},{"provider",provider},{"settings",settings},{"credentials",keychain}}};
+  const auto saved=service.save(doc,{});QVERIFY2(saved,qPrintable(saved.error.code+": "+saved.error.message));
+  DestinationStatus checks(dir.filePath("destination-status.json"),service);
+  UiSessionFixture fixture(service,secrets);checks.follow(fixture.operations());
+  fixture.server.setDestinationStatus(&checks);fixture.setup.setDestinationStatus(&checks);
+  checks.keychainWritten(reference);QVERIFY(checks.publicJson()["kept"].toObject()["savedLogin"].toBool());
+  MainWindow window(fixture.session);window.navigate("destinations");window.show();
+  auto* storage=window.findChild<QComboBox*>("credentialMode");QVERIFY(storage);
+  const auto credentials=[&]{return service.document()["profiles"].toArray().first().toObject()["credentials"].toObject();};
+  storage->setCurrentIndex(storage->findData("session"));PUTGD_COMPARE_STEADY(credentials()["mode"].toString(),QString("session"),300);
+  storage->setCurrentIndex(storage->findData("keychain"));PUTGD_TRY_COMPARE(credentials(),keychain);
+  QVERIFY(checks.publicJson()["kept"].toObject()["savedLogin"].toBool());
  }
 };
 QTEST_MAIN(SettingsGui)
