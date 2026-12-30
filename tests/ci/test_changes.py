@@ -257,6 +257,133 @@ class Selection(unittest.TestCase):
         self.assertSelects([], False, False)
 
 
+def scroll_test_inputs(root=ROOT):
+    """Every file test_scroll_tracker is built from, worked out from CMake and the sources themselves.
+
+    It fails on anything it can't follow, so that an input it doesn't understand is never left out."""
+    cmake = '\n'.join(re.sub(r'(?m)^\s*#.*', '', path.read_text())
+                      for path in [root / 'CMakeLists.txt', *sorted((root / 'cmake').glob('*.cmake'))])
+
+    def arguments(commands, target):
+        for call in re.finditer(rf'\b(?:{commands})\s*\(\s*{target}\s', cmake):
+            depth, end = 1, call.end()
+            while depth:
+                depth += {'(': 1, ')': -1}.get(cmake[end], 0)
+                end += 1
+            yield from cmake[call.end():end - 1].replace('"', ' ').split()
+
+    keywords = {'PRIVATE', 'PUBLIC', 'INTERFACE', 'STATIC', 'OBJECT', 'EXCLUDE_FROM_ALL'}
+    found, targets, sources = set(), ['test_scroll_tracker'], []
+    for target in targets:
+        files = list(arguments('add_executable|add_library|target_sources|target_precompile_headers', target))
+        if not files:
+            raise AssertionError(f'CMake does not define {target} by name')
+        for name in files:
+            # The string catalog's own output, generated from src/strings/en.
+            if name in keywords or name.startswith('${putgd_strings_'):
+                continue
+            if not (root / name).is_file():
+                raise AssertionError(f'{target} is built from {name}, which is not a file here')
+            sources.append(name)
+        for name in arguments('target_link_libraries', target):
+            if name.startswith('putgd_'):
+                if name not in targets:
+                    targets.append(name)
+            elif name not in keywords and not re.fullmatch(r'\w+::\w+', name):
+                raise AssertionError(f'{target} links {name}, which this test cannot follow')
+    while sources:
+        name = sources.pop()
+        if name in found:
+            continue
+        found.add(name)
+        text = (root / name).read_text()
+        for mark, include in re.findall(r'(?m)^\s*#\s*(?:include|embed)\s*([<"])([^>"]+)', text):
+            folders = [root / name / '..', root / 'src', root / 'tests']
+            file = next((folder / include for folder in folders if (folder / include).resolve().is_file()), None)
+            area = re.fullmatch(r'putgd/strings/(\w+)\.h', include)
+            if file:
+                sources.append(file.resolve().relative_to(root.resolve()).as_posix())
+            elif area:
+                found.add(f'src/strings/en/{area[1]}.toml')
+            elif mark == '"' or include.startswith('putgd/'):
+                raise AssertionError(f'{name} includes {include}, which this test cannot find')
+        if re.search(r'(?m)^\s*#\s*(?:include|embed)\s*[^<"\s]', text):
+            raise AssertionError(f'{name} includes a file through a macro')
+        if name.startswith('tests/'):
+            for line in text.splitlines():
+                if re.search(r'\b(QFile|QDir|QImage|QSaveFile|[io]?fstream|fopen)\b\s*\w*[({]', line):
+                    data = re.search(r'fixtures/([\w.-]+)"', line)
+                    if not data or not (root / 'tests/fixtures' / data[1]).is_file():
+                        raise AssertionError(f'{name} opens a file this test cannot name: {line.strip()}')
+                    found.add('tests/fixtures/' + data[1])
+    return found
+
+
+class ScrollSelection(unittest.TestCase):
+    """The five sanitized scroll jobs may skip a pull request only when their test can't notice it (#4249)."""
+    def scroll(self, *paths):
+        result = changes.select_pr(['src/app/OperationService.cpp', *paths], 'nightly')
+        self.assertTrue(result['sanitizers'])
+        return result['scroll']
+
+    def test_everything_the_scroll_test_is_built_from_selects_its_jobs(self):
+        inputs = scroll_test_inputs()
+        self.assertLessEqual({'tests/unit/test_scroll_tracker.cpp', 'src/core/ScrollTracker.cpp',
+                              'src/core/ScrollTracker.h', 'src/record/ScrollSession.cpp', 'src/core/Strings.cpp',
+                              'src/strings/en/record.toml', 'tests/fixtures/scroll-video-step.qz'}, inputs)
+        missing = sorted(path for path in inputs if not self.scroll(path))
+        self.assertEqual(missing, [], 'Add these to SCROLL_FILES in tools/ci/changes.py')
+        self.assertEqual(sorted(changes.SCROLL_FILES - inputs), [],
+                         'test_scroll_tracker no longer uses these. Remove them from SCROLL_FILES in tools/ci/changes.py')
+        for path in inputs:
+            if path.endswith(('.cpp', '.h')):
+                with self.subTest(path=path):
+                    self.assertTrue(changes.select([path])['sanitizers'])
+
+    def test_a_new_input_is_found(self):
+        with tempfile.TemporaryDirectory(prefix='pgscroll-') as directory:
+            root = Path(directory)
+            for name, text in {
+                    'CMakeLists.txt': '', 'src/core/New.cpp': '#include "core/New.h"\n', 'src/core/New.h': '',
+                    'src/core/Lib.cpp': '', 'tests/fixtures/new.qz': '',
+                    'cmake/T.cmake': 'add_executable(test_scroll_tracker tests/unit/t.cpp)\n'
+                                     'target_sources(test_scroll_tracker PRIVATE src/core/New.cpp)\n'
+                                     'target_link_libraries(test_scroll_tracker PRIVATE putgd_new Qt6::Core)\n'
+                                     'add_library(putgd_new STATIC\n  src/core/Lib.cpp)\n',
+                    'tests/unit/t.cpp': '#include <vector>\nQFile file(dir + "/../fixtures/new.qz");\n'}.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text)
+            self.assertEqual(scroll_test_inputs(root), {
+                'tests/unit/t.cpp', 'tests/fixtures/new.qz', 'src/core/New.cpp', 'src/core/New.h', 'src/core/Lib.cpp'})
+            for name, text in (('tests/unit/t.cpp', '#include "gone.h"\n'), ('tests/unit/t.cpp', '#include NAME\n'),
+                               ('tests/unit/t.cpp', 'QFile file(path);\n'),
+                               ('cmake/T.cmake', 'add_executable(test_scroll_tracker ${files})\n'),
+                               ('cmake/T.cmake', 'add_executable(${name} tests/unit/t.cpp)\n')):
+                with self.subTest(text=text):
+                    before = (root / name).read_text()
+                    (root / name).write_text(text)
+                    self.assertRaises(AssertionError, scroll_test_inputs, root)
+                    (root / name).write_text(before)
+
+    def test_build_and_unknown_files_select_the_scroll_jobs(self):
+        for path in ('cmake/BuildOptions.cmake', 'cmake/Strings.cmake', 'cmake/TestsScroll.cmake', 'cmake/TestPolicy.cmake',
+                     'cmake/Ui.cmake', 'cmake/New.cmake', 'CMakeLists.txt', 'CMakePresets.json', 'tools/strings/generate.py',
+                     '.github/workflows/ci.yml', '.github/workflows/ci-images.yml', '.github/actions/sanitizers/action.yml',
+                     'tools/ci/images/profiles.json', 'tools/ci/images/provision.sh', 'tools/ci/provision-qt-asan.sh',
+                     'tools/ci/ctest_retry.py', 'tools/ci/new_tool.py', 'tests/sanitizer/lsan.supp',
+                     'src/core/ScrollNew.cpp', 'src/core/data.bin', 'new/path'):
+            with self.subTest(path=path):
+                self.assertTrue(self.scroll(path))
+
+    def test_files_of_other_parts_leave_the_scroll_jobs_to_the_push(self):
+        self.assertFalse(self.scroll('src/storage/gdrive/GDriveUpload.cpp', 'src/core/Settings.cpp', 'src/ui/Ui.h',
+                                     'src/strings/en/settings.toml', 'tests/unit/test_editor.cpp', 'tools/ci/changes.py',
+                                     'tests/fixtures/ScrollRuler.h', 'tools/lab/lab.py', 'docs/release/ci.md'))
+        # Pushes, manual runs, releases and pull requests into main don't ask.
+        self.assertNotIn('scroll', changes.select(None))
+        self.assertNotIn('scroll', changes.select_pr(['src/core/Settings.cpp'], 'main'))
+
+
 class FullAndSanitizerSelection(unittest.TestCase):
     def test_unknown_base_keeps_full_selection(self):
         result = changes.select(None)

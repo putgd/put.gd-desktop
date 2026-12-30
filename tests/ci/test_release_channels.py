@@ -559,11 +559,13 @@ exit "$STATUS"
         ci = job(workflow('ci.yml'), 'sanitizers')
         self.assertIn('fail-fast: false', ci)
         self.assertIn('part: ${{ matrix.part }}', ci)
-        full, split, regular = re.search(
+        full, narrowed, split, regular = re.search(
             r"fromJSON\(inputs.full_sanitizers && '([^']+)' \|\|\s+"
             r"\(inputs.planned_nightly \|\| github.event_name == 'pull_request' \|\| "
             r"\(github.event_name == 'push' && github.ref == 'refs/heads/nightly'\)\)"
-            r" &&\s+'([^']+)' \|\|\s+'([^']+)'\)", ci).groups()
+            r" &&\s+\(github.event_name == 'pull_request' && needs.changes.outputs.scroll == 'false' && '([^']+)' \|\|"
+            r"\s+'([^']+)'\) \|\|\s+'([^']+)'\)", ci).groups()
+        self.assertEqual(json.loads(narrowed), ['core', 'resident'])
         self.assertEqual(json.loads(full), ['all-build', *(f'all-{i}' for i in range(1, 6))])
         parts = json.loads(regular)
         self.assertCountEqual(parts, ['core', *(f'scroll-{i}' for i in range(1, 6))])
