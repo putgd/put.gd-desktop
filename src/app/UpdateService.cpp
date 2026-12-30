@@ -1,6 +1,6 @@
 #include "UpdateService.h"
 #include "OneShotProcess.h"
-#include "AppImageInstall.h"
+#include "core/AppImageInstall.h"
 #include "core/HostEnvironment.h"
 #include "core/SaveFile.h"
 #include "core/BuildInfo.h"

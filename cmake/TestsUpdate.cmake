@@ -13,12 +13,12 @@
   add_test(NAME update_check_request COMMAND test_update_check)
   # The in-app AppImage update (#293 phase 3): file checks, swap and backup; the install child against a loopback release.
   add_executable(test_appimage_install tests/unit/test_appimage_install.cpp)
-  target_link_libraries(test_appimage_install PRIVATE putgd_app Qt6::Test)
+  target_link_libraries(test_appimage_install PRIVATE putgd_appimage_install Qt6::Test)
   add_test(NAME update_appimage_install_files COMMAND test_appimage_install)
   if(TARGET OpenSSL::Crypto)
     add_executable(test_update_install tests/integration/test_update_install.cpp src/cli/UpdateInstall.cpp src/cli/Zsync.cpp)
     target_include_directories(test_update_install PRIVATE src tests)
-    target_link_libraries(test_update_install PRIVATE test_update_support putgd_app putgd_minisign OpenSSL::Crypto Qt6::Test)
+    target_link_libraries(test_update_install PRIVATE test_update_support putgd_appimage_install putgd_minisign OpenSSL::Crypto Qt6::Test)
     add_executable(test_minisign tests/unit/test_minisign.cpp)
     target_include_directories(test_minisign PRIVATE tests)
     target_link_libraries(test_minisign PRIVATE putgd_minisign OpenSSL::Crypto Qt6::Test)
@@ -33,7 +33,7 @@
     set_tests_properties(encrypt_format_contract PROPERTIES ENVIRONMENT "PUTGD_TEST_CLI=$<TARGET_FILE:putgd-cli>")
   endif()
   add_executable(test_update_service tests/unit/test_update_service.cpp)
-  target_link_libraries(test_update_service PRIVATE putgd_app putgd_s3_runtime Qt6::Test)
+  target_link_libraries(test_update_service PRIVATE putgd_app putgd_appimage_install putgd_s3_runtime Qt6::Test)
   add_test(NAME update_service_schedule COMMAND test_update_service)
   # The anonymous version count: the body's flags, its one request, and the resident's switches and daily record.
   add_executable(test_version_count tests/unit/test_version_count.cpp)

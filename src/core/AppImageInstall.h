@@ -47,6 +47,8 @@ Access hostAccess();
 // (another user's file, a read-only file system, a folder this user can't
 // write), update_disk_full.
 Image inspect(const QString& path,qint64 requiredBytes,Error&,const Access& access={});
+// Printable .upd_info from a little-endian ELF64 image, or empty.
+QString readUpdateInformation(const QString& path);
 // ELF and the AppImage type 2 magic ("AI\x02" at offset 8).
 bool isAppImage(const QString& path);
 // Lowercase hex SHA-256 of the file; empty when it cannot be read.

@@ -3,7 +3,7 @@
 #include "core/SaveFile.h"
 #include "core/Update.h"
 #include "putgd/strings/resident.h"
-#include "LoginStartup.h"
+#include <QtEndian>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -21,6 +21,36 @@
 #include <unistd.h>
 #endif
 namespace putgd::appimage {
+QString readUpdateInformation(const QString& path) {
+ QFile file(path);
+ if(!file.open(QIODevice::ReadOnly))return {};
+ const auto header=file.read(64);
+ if(header.size()!=64||!header.startsWith("\x7f""ELF")||header[4]!=2||header[5]!=1)return {};
+ const auto bytes=reinterpret_cast<const uchar*>(header.constData());
+ const auto tableOffset=qFromLittleEndian<quint64>(bytes+0x28);
+ const auto entrySize=qFromLittleEndian<quint16>(bytes+0x3A),count=qFromLittleEndian<quint16>(bytes+0x3C),names=qFromLittleEndian<quint16>(bytes+0x3E);
+ if(entrySize!=64||count>256||names==0||names>=count||!file.seek(qint64(tableOffset)))return {};
+ const auto table=file.read(qint64(entrySize)*count);
+ if(table.size()!=qint64(entrySize)*count)return {};
+ const auto section=[&](int index,quint64 limit)->QByteArray {
+  const auto entry=reinterpret_cast<const uchar*>(table.constData())+index*entrySize;
+  const auto offset=qFromLittleEndian<quint64>(entry+24),size=qFromLittleEndian<quint64>(entry+32);
+  if(size>limit||!file.seek(qint64(offset)))return {};
+  const auto data=file.read(qint64(size));
+  return data.size()==qint64(size)?data:QByteArray{};
+ };
+ const auto strings=section(names,64*1024);
+ for(int index=0;index<count;++index) {
+  const qsizetype name=qFromLittleEndian<quint32>(reinterpret_cast<const uchar*>(table.constData())+index*entrySize);
+  const auto end=name<strings.size()?strings.indexOf('\0',name):-1;
+  if(end<0||strings.mid(name,end-name)!=".upd_info")continue;
+  const auto data=section(index,64*1024);
+  const auto text=data.left(data.indexOf('\0')<0?data.size():data.indexOf('\0'));
+  for(const auto c:text)if(c<0x20||c>0x7e)return {};
+  return QString::fromLatin1(text);
+ }
+ return {};
+}
 namespace {
 constexpr qint64 maximumState=64*1024;
 // Room for the new image and its staging copy's slack.
@@ -104,7 +134,7 @@ Image inspect(const QString& path,qint64 requiredBytes,Error& error,[[maybe_unus
  const auto canonical=given.canonicalFilePath();const QFileInfo file(canonical);
  if(canonical.isEmpty()||!file.isFile()||!isAppImage(canonical)){error={"update_install_unavailable",putgd::strings::resident::app_image_install::the_appimage_put_gd_is(),{{"image",path}}};return {};}
  image.path=canonical;image.directory=file.absolutePath();image.size=file.size();
- image.updateInformation=LoginStartup::appImageUpdateInformation(canonical);
+ image.updateInformation=readUpdateInformation(canonical);
 #ifdef Q_OS_UNIX
  const auto host=hostAccess();
  const auto& ownedByUser=access.ownedByUser?access.ownedByUser:host.ownedByUser;
@@ -144,7 +174,7 @@ Error verify(const QString& candidate,const QString& expectedSha256,const QStrin
   return {"update_verification_failed",putgd::strings::resident::app_image_install::the_version_doesnt_match_the(),{{"check","sha256"},{"expected",expectedSha256},{"actual",actual.isEmpty()?QJsonValue():QJsonValue(actual)}}};
  if(!isAppImage(candidate))return {"update_verification_failed",putgd::strings::resident::app_image_install::the_downloaded_file_isnt_an(),{{"check","appimage"}}};
  // The same channel's permalink: an image for another channel or origin is not this update.
- const auto information=LoginStartup::appImageUpdateInformation(candidate);
+ const auto information=readUpdateInformation(candidate);
  if(information!=updateInformation)
   return {"update_verification_failed",putgd::strings::resident::app_image_install::the_version_doesnt_match_channels(),{{"check","updateInformation"},{"expected",updateInformation},{"actual",information}}};
  return {};

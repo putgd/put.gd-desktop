@@ -85,6 +85,11 @@ target_link_libraries(putgd_core PUBLIC putgd_build_options putgd_build_identity
 find_package(ZLIB REQUIRED)
 target_link_libraries(putgd_core PRIVATE ZLIB::ZLIB)
 
+# Only the resident and CLI read and replace AppImages.
+add_library(putgd_appimage_install STATIC src/core/AppImageInstall.cpp)
+target_link_libraries(putgd_appimage_install PUBLIC putgd_core)
+set_target_properties(putgd_appimage_install PROPERTIES AUTOMOC OFF)
+
 add_library(putgd_keyring_state STATIC src/secrets/KeyringState.cpp)
 target_link_libraries(putgd_keyring_state PUBLIC putgd_core PRIVATE Qt6::DBus)
 if(Qt6Keychain_VERSION VERSION_GREATER_EQUAL 0.16)

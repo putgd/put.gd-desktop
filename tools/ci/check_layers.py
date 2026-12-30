@@ -73,9 +73,6 @@ ALLOWED = {
 
 # (including file, included module): why that file may still do it.
 TOLERATED = {
-    ('src/cli/UpdateInstall.cpp', 'app'): 'the CLI installs AppImage updates with the resident\'s AppImageInstall',
-    ('src/cli/UpdateInstall.h', 'app'): 'the CLI installs AppImage updates with the resident\'s AppImageInstall',
-    ('src/cli/SessionRequest.cpp', 'app'): 'the CLI shares the resident\'s reply format, socket path and deadlines',
     ('src/editor/EditorCanvas.cpp', 'ui'): 'the canvas draws with the app style (Theme, Ui)',
     ('src/ipc/CaptureControl.h', 'core'): 'only the putgd::Error value type, from a header with no core link',
     ('src/ipc/UiControl.h', 'core'): 'only the putgd::Error value type, from a header with no core link',
