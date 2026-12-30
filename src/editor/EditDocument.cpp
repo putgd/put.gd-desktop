@@ -19,6 +19,7 @@
 #include <QtMath>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -27,19 +28,147 @@
 namespace putgd::editor {
 namespace {
 QRect normalizedBox(const QPoint& a,const QPoint& b){return QRect(QPoint(std::min(a.x(),b.x()),std::min(a.y(),b.y())),QPoint(std::max(a.x(),b.x()),std::max(a.y(),b.y())));}
-// Sliding-window box blur of one channel-interleaved line with clamped edges.
-void boxLine(QRgb* line,int count,qsizetype step,int radius,std::vector<QRgb>& scratch){
- if(count<2||radius<1)return;
- scratch.resize(size_t(count));
- for(int i=0;i<count;++i)scratch[size_t(i)]=line[qsizetype(i)*step];
- const int window=2*radius+1;
- qint64 a=0,r=0,g=0,b=0;
- auto at=[&](int i)->QRgb{return scratch[size_t(std::clamp(i,0,count-1))];};
- for(int i=-radius;i<=radius;++i){const auto p=at(i);a+=qAlpha(p);r+=qRed(p);g+=qGreen(p);b+=qBlue(p);}
- for(int i=0;i<count;++i){
-  line[qsizetype(i)*step]=qRgba(int(r/window),int(g/window),int(b/window),int(a/window));
-  const auto out=at(i-radius),in=at(i+radius+1);
-  a+=qAlpha(in)-qAlpha(out);r+=qRed(in)-qRed(out);g+=qGreen(in)-qGreen(out);b+=qBlue(in)-qBlue(out);
+// Exact 24-bit fixed-point reciprocal for window in [1, 256]:
+// for all 0 <= s <= 255 * window, ((s * recip) >> 24) == s / window bit-for-bit.
+constexpr uint32_t boxReciprocal24(uint32_t window){return ((1u<<24)+window-1u)/window;}
+
+void boxHorizontalPassFast(uint8_t* base,qsizetype strideBytes,int width,int height,int box,std::vector<uint8_t>& rowBuf){
+ if(width<2||box<1)return;
+ const uint32_t window=uint32_t(2*box+1);
+ const uint32_t recip=boxReciprocal24(window);
+ const size_t rowBytes=size_t(width)*4;
+ rowBuf.resize(rowBytes);
+ uint8_t* __restrict__ src=rowBuf.data();
+ const bool split=width>2*box+1;
+ const int rightStart=width-box-1;
+ const int lastOff=(width-1)*4;
+ for(int y=0;y<height;++y){
+  uint8_t* __restrict__ dst=base+qsizetype(y)*strideBytes;
+  std::memcpy(src,dst,rowBytes);
+  uint32_t c0=uint32_t(src[0])*uint32_t(box+1);
+  uint32_t c1=uint32_t(src[1])*uint32_t(box+1);
+  uint32_t c2=uint32_t(src[2])*uint32_t(box+1);
+  uint32_t c3=uint32_t(src[3])*uint32_t(box+1);
+  for(int i=1;i<=box;++i){
+   const int off=std::min(i,width-1)*4;
+   c0+=src[off];c1+=src[off+1];c2+=src[off+2];c3+=src[off+3];
+  }
+  if(split){
+   for(int x=0;x<box;++x){
+    const int d=x*4,inOff=(x+box+1)*4;
+    dst[d]=uint8_t((c0*recip)>>24);dst[d+1]=uint8_t((c1*recip)>>24);dst[d+2]=uint8_t((c2*recip)>>24);dst[d+3]=uint8_t((c3*recip)>>24);
+    c0+=uint32_t(src[inOff])-uint32_t(src[0]);c1+=uint32_t(src[inOff+1])-uint32_t(src[1]);
+    c2+=uint32_t(src[inOff+2])-uint32_t(src[2]);c3+=uint32_t(src[inOff+3])-uint32_t(src[3]);
+   }
+   for(int x=box;x<rightStart;++x){
+    const int d=x*4,outOff=(x-box)*4,inOff=(x+box+1)*4;
+    dst[d]=uint8_t((c0*recip)>>24);dst[d+1]=uint8_t((c1*recip)>>24);dst[d+2]=uint8_t((c2*recip)>>24);dst[d+3]=uint8_t((c3*recip)>>24);
+    c0+=uint32_t(src[inOff])-uint32_t(src[outOff]);c1+=uint32_t(src[inOff+1])-uint32_t(src[outOff+1]);
+    c2+=uint32_t(src[inOff+2])-uint32_t(src[outOff+2]);c3+=uint32_t(src[inOff+3])-uint32_t(src[outOff+3]);
+   }
+   for(int x=rightStart;x<width;++x){
+    const int d=x*4,outOff=(x-box)*4;
+    dst[d]=uint8_t((c0*recip)>>24);dst[d+1]=uint8_t((c1*recip)>>24);dst[d+2]=uint8_t((c2*recip)>>24);dst[d+3]=uint8_t((c3*recip)>>24);
+    c0+=uint32_t(src[lastOff])-uint32_t(src[outOff]);c1+=uint32_t(src[lastOff+1])-uint32_t(src[outOff+1]);
+    c2+=uint32_t(src[lastOff+2])-uint32_t(src[outOff+2]);c3+=uint32_t(src[lastOff+3])-uint32_t(src[outOff+3]);
+   }
+  }else{
+   for(int x=0;x<width;++x){
+    const int d=x*4,outOff=std::clamp(x-box,0,width-1)*4,inOff=std::clamp(x+box+1,0,width-1)*4;
+    dst[d]=uint8_t((c0*recip)>>24);dst[d+1]=uint8_t((c1*recip)>>24);dst[d+2]=uint8_t((c2*recip)>>24);dst[d+3]=uint8_t((c3*recip)>>24);
+    c0+=uint32_t(src[inOff])-uint32_t(src[outOff]);c1+=uint32_t(src[inOff+1])-uint32_t(src[outOff+1]);
+    c2+=uint32_t(src[inOff+2])-uint32_t(src[outOff+2]);c3+=uint32_t(src[inOff+3])-uint32_t(src[outOff+3]);
+   }
+  }
+ }
+}
+
+// Cache-friendly row-major vertical box pass: slides a contiguous 1-row
+// accumulator across columns with a bounded (box+1)-row ring buffer of original
+// rows so we never stride down columns or allocate a full-image copy.
+void boxVerticalPassFast(uint8_t* base,qsizetype strideBytes,int width,int height,int box,std::vector<uint32_t>& acc,std::vector<uint8_t>& ring){
+ if(height<2||box<1)return;
+ const uint32_t window=uint32_t(2*box+1);
+ const uint32_t recip=boxReciprocal24(window);
+ const int n=width*4;
+ const size_t rowBytes=size_t(n);
+ const int ringRows=std::min(box+1,height);
+ acc.resize(rowBytes);
+ ring.resize(size_t(ringRows)*rowBytes);
+ uint32_t* __restrict__ sums=acc.data();
+ const uint8_t* __restrict__ row0=base;
+ const uint32_t mult=uint32_t(box+1);
+ for(int i=0;i<n;++i)sums[i]=uint32_t(row0[i])*mult;
+ for(int dy=1;dy<=box;++dy){
+  const uint8_t* __restrict__ r=base+qsizetype(std::min(dy,height-1))*strideBytes;
+  for(int i=0;i<n;++i)sums[i]+=uint32_t(r[i]);
+ }
+ for(int y=0;y<height;++y){
+  uint8_t* __restrict__ dst=base+qsizetype(y)*strideBytes;
+  if(y+1<height){
+   uint8_t* slot=ring.data()+size_t(y%ringRows)*rowBytes;
+   std::memcpy(slot,dst,rowBytes);
+   const int outY=std::max(0,y-box);
+   const int inY=std::min(height-1,y+box+1);
+   const uint8_t* __restrict__ outRow=ring.data()+size_t(outY%ringRows)*rowBytes;
+   const uint8_t* __restrict__ inRow=base+qsizetype(inY)*strideBytes;
+   for(int i=0;i<n;++i){
+    const uint32_t s=sums[i];
+    dst[i]=uint8_t((s*recip)>>24);
+    sums[i]=s+uint32_t(inRow[i])-uint32_t(outRow[i]);
+   }
+  }else{
+   for(int i=0;i<n;++i)dst[i]=uint8_t((sums[i]*recip)>>24);
+  }
+ }
+}
+
+// Fallback for extreme synthetic radii (box > 127, window > 256) where 24-bit
+// reciprocal does not apply; still row-major and exact.
+void boxPassWide(uint8_t* base,qsizetype strideBytes,int width,int height,int box){
+ const qint64 window=2*qint64(box)+1;
+ if(width>=2){
+  std::vector<uint8_t> rowBuf(size_t(width)*4);
+  for(int y=0;y<height;++y){
+   uint8_t* dst=base+qsizetype(y)*strideBytes;
+   std::memcpy(rowBuf.data(),dst,rowBuf.size());
+   qint64 c[4]={0,0,0,0};
+   for(int k=0;k<4;++k)c[k]=qint64(rowBuf[size_t(k)])*(qint64(box)+1);
+   for(int i=1;i<=box;++i){const size_t off=size_t(std::min(i,width-1))*4;for(int k=0;k<4;++k)c[k]+=rowBuf[off+size_t(k)];}
+   for(int x=0;x<width;++x){
+    for(int k=0;k<4;++k)dst[x*4+k]=uint8_t(c[k]/window);
+    const size_t outOff=size_t(std::clamp(x-box,0,width-1))*4;
+    const size_t inOff=size_t(std::clamp(x+box+1,0,width-1))*4;
+    for(int k=0;k<4;++k)c[k]+=qint64(rowBuf[inOff+size_t(k)])-qint64(rowBuf[outOff+size_t(k)]);
+   }
+  }
+ }
+ if(height>=2){
+  const int n=width*4;
+  const size_t rowBytes=size_t(n);
+  const int ringRows=std::min(box+1,height);
+  std::vector<qint64> acc(rowBytes);
+  std::vector<uint8_t> ring(size_t(ringRows)*rowBytes);
+  for(int i=0;i<n;++i)acc[size_t(i)]=qint64(base[i])*(qint64(box)+1);
+  for(int dy=1;dy<=box;++dy){
+   const uint8_t* r=base+qsizetype(std::min(dy,height-1))*strideBytes;
+   for(int i=0;i<n;++i)acc[size_t(i)]+=r[i];
+  }
+  for(int y=0;y<height;++y){
+   uint8_t* dst=base+qsizetype(y)*strideBytes;
+   if(y+1<height){
+    std::memcpy(ring.data()+size_t(y%ringRows)*rowBytes,dst,rowBytes);
+    const uint8_t* outRow=ring.data()+size_t(std::max(0,y-box)%ringRows)*rowBytes;
+    const uint8_t* inRow=base+qsizetype(std::min(height-1,y+box+1))*strideBytes;
+    for(int i=0;i<n;++i){
+     const qint64 s=acc[size_t(i)];
+     dst[i]=uint8_t(s/window);
+     acc[size_t(i)]=s+qint64(inRow[i])-qint64(outRow[i]);
+    }
+   }else{
+    for(int i=0;i<n;++i)dst[i]=uint8_t(acc[size_t(i)]/window);
+   }
+  }
  }
 }
 QColor contrast(const QColor& color){return color.lightnessF()>0.6?QColor(20,20,20):QColor(255,255,255);}
@@ -507,11 +636,18 @@ void EditDocument::blurInPlace(QImage& image,const QRect& requested,int radius){
  if(area.isEmpty()||radius<1||image.depth()!=32)return;
  // Three box passes approximate a Gaussian; each pass reads only this area.
  const int box=std::max(1,radius/2);
- std::vector<QRgb> scratch;
- const auto stride=image.bytesPerLine()/qsizetype(sizeof(QRgb));
- for(int pass=0;pass<3;++pass){
-  for(int y=area.top();y<=area.bottom();++y)boxLine(reinterpret_cast<QRgb*>(image.scanLine(y))+area.left(),area.width(),1,box,scratch);
-  for(int x=area.left();x<=area.right();++x)boxLine(reinterpret_cast<QRgb*>(image.scanLine(area.top()))+x,area.height(),stride,box,scratch);
+ uint8_t* base=image.scanLine(area.top())+qsizetype(area.left())*4;
+ const qsizetype strideBytes=image.bytesPerLine();
+ const int w=area.width(),h=area.height();
+ if(box<=127){
+  std::vector<uint8_t> rowBuf,ring;
+  std::vector<uint32_t> acc;
+  for(int pass=0;pass<3;++pass){
+   boxHorizontalPassFast(base,strideBytes,w,h,box,rowBuf);
+   boxVerticalPassFast(base,strideBytes,w,h,box,acc,ring);
+  }
+ }else{
+  for(int pass=0;pass<3;++pass)boxPassWide(base,strideBytes,w,h,box);
  }
 }
 
@@ -523,17 +659,39 @@ void EditDocument::pixelateInPlace(QImage& image,const QRect& requested,const QP
  auto floorDiv=[](int a,int b){return a>=0?a/b:-((-a+b-1)/b);};
  const int firstColumn=floorDiv(area.left()-origin.x(),block),lastColumn=floorDiv(area.right()-origin.x(),block);
  const int columns=lastColumn-firstColumn+1;
- std::vector<qint64> sums(size_t(columns)*4);std::vector<QRgb> colors(static_cast<size_t>(columns));
+ std::vector<qint64> sums(static_cast<size_t>(columns)*4);
+ std::vector<QRgb> colors(static_cast<size_t>(columns));
+ std::vector<int> colLeft(static_cast<size_t>(columns)),colRight(static_cast<size_t>(columns));
+ for(int column=0;column<columns;++column){
+  colLeft[size_t(column)]=std::max(origin.x()+(firstColumn+column)*block,area.left());
+  colRight[size_t(column)]=std::min(origin.x()+(firstColumn+column+1)*block-1,area.right());
+ }
  for(int rowTop=origin.y()+floorDiv(area.top()-origin.y(),block)*block;rowTop<=area.bottom();rowTop+=block){
   const int top=std::max(rowTop,area.top()),bottom=std::min(rowTop+block-1,area.bottom());
+  const int rowCount=bottom-top+1;
   std::fill(sums.begin(),sums.end(),0);
-  for(int y=top;y<=bottom;++y){const auto* line=reinterpret_cast<const QRgb*>(image.constScanLine(y));for(int x=area.left();x<=area.right();++x){const auto c=size_t(floorDiv(x-origin.x(),block)-firstColumn)*4;const auto p=line[x];sums[c]+=qAlpha(p);sums[c+1]+=qRed(p);sums[c+2]+=qGreen(p);sums[c+3]+=qBlue(p);}}
+  for(int y=top;y<=bottom;++y){
+   const auto* line=reinterpret_cast<const QRgb*>(image.constScanLine(y));
+   for(int column=0;column<columns;++column){
+    const int left=colLeft[size_t(column)],right=colRight[size_t(column)];
+    qint64 sa=0,sr=0,sg=0,sb=0;
+    for(int x=left;x<=right;++x){
+     const auto p=line[x];
+     sa+=qAlpha(p);sr+=qRed(p);sg+=qGreen(p);sb+=qBlue(p);
+    }
+    const auto c=size_t(column)*4;
+    sums[c]+=sa;sums[c+1]+=sr;sums[c+2]+=sg;sums[c+3]+=sb;
+   }
+  }
   for(int column=0;column<columns;++column){
-   const int left=std::max(origin.x()+(firstColumn+column)*block,area.left()),right=std::min(origin.x()+(firstColumn+column+1)*block-1,area.right());
-   const qint64 count=qint64(right-left+1)*(bottom-top+1);const auto c=size_t(column)*4;
+   const qint64 count=qint64(colRight[size_t(column)]-colLeft[size_t(column)]+1)*rowCount;
+   const auto c=size_t(column)*4;
    colors[size_t(column)]=count>0?qRgba(int(sums[c+1]/count),int(sums[c+2]/count),int(sums[c+3]/count),int(sums[c]/count)):0;
   }
-  for(int y=top;y<=bottom;++y){auto* line=reinterpret_cast<QRgb*>(image.scanLine(y));for(int x=area.left();x<=area.right();++x)line[x]=colors[size_t(floorDiv(x-origin.x(),block)-firstColumn)];}
+  for(int y=top;y<=bottom;++y){
+   auto* line=reinterpret_cast<QRgb*>(image.scanLine(y));
+   for(int column=0;column<columns;++column)std::fill(line+colLeft[size_t(column)],line+colRight[size_t(column)]+1,colors[size_t(column)]);
+  }
  }
 }
 
@@ -541,19 +699,108 @@ void EditDocument::pixelatePreview(QImage& target,const QRect& window,const Shap
  const auto full=clampRect(shape.rect,state_.crop),area=full.intersected(window);if(area.isEmpty()||target.isNull())return;
  // Block colours come from full-resolution pixels (the redacted base): every
  // whole block the window touches, so the preview shows the export's blocks
- // at any zoom, even where the window cuts a block.
+ // at any zoom, even where the window cuts a block. Compute only the block
+ // rows sampled by `target` directly from `base_` (or `sourcePixels` when an
+ // inserted image overlaps) without allocating a full-resolution copy.
  const int b=std::max(1,shape.strength);const auto origin=shape.rect.topLeft();
- auto down=[b](int v,int o){const int d=v-o;return o+(d>=0?d/b:-((-d+b-1)/b))*b;};
- const QRect grown=QRect(QPoint(down(area.left(),origin.x()),down(area.top(),origin.y())),QPoint(down(area.right(),origin.x())+b-1,down(area.bottom(),origin.y())+b-1)).intersected(full);
- auto blocks=sourcePixels(grown);if(blocks.isNull())return;
- pixelateInPlace(blocks,blocks.rect(),origin-grown.topLeft(),b);
- // Sample the block raster onto the preview's pixels.
+ auto floorDiv=[](int a,int d){return a>=0?a/d:-((-a+d-1)/d);};
+ const int firstCol=floorDiv(area.left()-origin.x(),b),lastCol=floorDiv(area.right()-origin.x(),b);
+ const int firstRow=floorDiv(area.top()-origin.y(),b),lastRow=floorDiv(area.bottom()-origin.y(),b);
+ const QRect grown=QRect(QPoint(origin.x()+firstCol*b,origin.y()+firstRow*b),QPoint(origin.x()+(lastCol+1)*b-1,origin.y()+(lastRow+1)*b-1)).intersected(full);
+ if(grown.isEmpty())return;
  const double sx=double(target.width())/window.width(),sy=double(target.height())/window.height();
  const QRect mapped=QRectF((area.left()-window.left())*sx,(area.top()-window.top())*sy,area.width()*sx,area.height()*sy).toAlignedRect().intersected(target.rect());
+ if(mapped.isEmpty())return;
+
+ const int cols=lastCol-firstCol+1;
+ const int rows=lastRow-firstRow+1;
+ std::vector<int> txToCol(static_cast<size_t>(mapped.width()));
+ for(int tx=mapped.left();tx<=mapped.right();++tx){
+  const int ix=std::clamp(int(std::floor(window.left()+(tx+0.5)/sx)),area.left(),area.right());
+  txToCol[size_t(tx-mapped.left())]=floorDiv(ix-origin.x(),b)-firstCol;
+ }
+ std::vector<int> tyToRow(static_cast<size_t>(mapped.height()));
+ std::vector<uint8_t> rowNeeded(static_cast<size_t>(rows),0);
  for(int ty=mapped.top();ty<=mapped.bottom();++ty){
-  const int iy=std::clamp(int(std::floor(window.top()+(ty+0.5)/sy)),area.top(),area.bottom())-grown.top();
-  auto* out=reinterpret_cast<QRgb*>(target.scanLine(ty));const auto* in=reinterpret_cast<const QRgb*>(blocks.constScanLine(iy));
-  for(int tx=mapped.left();tx<=mapped.right();++tx)out[tx]=in[std::clamp(int(std::floor(window.left()+(tx+0.5)/sx)),area.left(),area.right())-grown.left()];
+  const int iy=std::clamp(int(std::floor(window.top()+(ty+0.5)/sy)),area.top(),area.bottom());
+  const int br=floorDiv(iy-origin.y(),b)-firstRow;
+  tyToRow[size_t(ty-mapped.top())]=br;
+  rowNeeded[size_t(br)]=1;
+ }
+
+ const bool layered=hasImageIn(grown);
+ QImage layeredSrc;
+ QList<QRect> redacts;
+ if(layered){
+  layeredSrc=sourcePixels(grown);
+  if(layeredSrc.isNull())return;
+ }else{
+  for(const auto& other:state_.shapes)if(other.kind==Shape::Kind::Redact){
+   const auto overlap=other.rect.intersected(grown);
+   if(!overlap.isEmpty())redacts.append(overlap);
+  }
+ }
+
+ std::vector<int> colLeft(static_cast<size_t>(cols)),colRight(static_cast<size_t>(cols));
+ for(int c=0;c<cols;++c){
+  colLeft[size_t(c)]=std::max(origin.x()+(firstCol+c)*b,grown.left());
+  colRight[size_t(c)]=std::min(origin.x()+(firstCol+c+1)*b-1,grown.right());
+ }
+ std::vector<qint64> sums(static_cast<size_t>(cols)*4);
+ std::vector<QRgb> rowColors(static_cast<size_t>(cols));
+ std::vector<QRgb> scratchRow;
+ if(!redacts.isEmpty())scratchRow.resize(size_t(grown.width()));
+
+ const int mappedLeft=mapped.left(),mappedWidth=mapped.width();
+ int tyCursor=mapped.top();
+ for(int br=0;br<rows;++br){
+  if(!rowNeeded[size_t(br)])continue;
+  const int top=std::max(origin.y()+(firstRow+br)*b,grown.top());
+  const int bottom=std::min(origin.y()+(firstRow+br+1)*b-1,grown.bottom());
+  const int rowCount=bottom-top+1;
+  std::fill(sums.begin(),sums.end(),0);
+  for(int y=top;y<=bottom;++y){
+   const QRgb* line=nullptr;
+   int lineOriginX=0;
+   if(layered){
+    line=reinterpret_cast<const QRgb*>(layeredSrc.constScanLine(y-grown.top()));
+    lineOriginX=grown.left();
+   }else{
+    bool rowRedacted=false;
+    for(const auto& r:std::as_const(redacts))if(y>=r.top()&&y<=r.bottom()){rowRedacted=true;break;}
+    if(!rowRedacted){
+     line=reinterpret_cast<const QRgb*>(base_.constScanLine(y));
+     lineOriginX=0;
+    }else{
+     const auto* srcLine=reinterpret_cast<const QRgb*>(base_.constScanLine(y))+grown.left();
+     std::memcpy(scratchRow.data(),srcLine,size_t(grown.width())*sizeof(QRgb));
+     for(const auto& r:std::as_const(redacts))if(y>=r.top()&&y<=r.bottom())
+      std::fill(scratchRow.data()+(r.left()-grown.left()),scratchRow.data()+(r.right()-grown.left()+1),qRgba(0,0,0,255));
+     line=scratchRow.data();
+     lineOriginX=grown.left();
+    }
+   }
+   for(int c=0;c<cols;++c){
+    const int left=colLeft[size_t(c)]-lineOriginX,right=colRight[size_t(c)]-lineOriginX;
+    qint64 sa=0,sr=0,sg=0,sb=0;
+    for(int x=left;x<=right;++x){
+     const auto p=line[x];
+     sa+=qAlpha(p);sr+=qRed(p);sg+=qGreen(p);sb+=qBlue(p);
+    }
+    const auto idx=size_t(c)*4;
+    sums[idx]+=sa;sums[idx+1]+=sr;sums[idx+2]+=sg;sums[idx+3]+=sb;
+   }
+  }
+  for(int c=0;c<cols;++c){
+   const qint64 count=qint64(colRight[size_t(c)]-colLeft[size_t(c)]+1)*rowCount;
+   const auto idx=size_t(c)*4;
+   rowColors[size_t(c)]=count>0?qRgba(int(sums[idx+1]/count),int(sums[idx+2]/count),int(sums[idx+3]/count),int(sums[idx]/count)):0;
+  }
+  while(tyCursor<=mapped.bottom()&&tyToRow[size_t(tyCursor-mapped.top())]==br){
+   auto* out=reinterpret_cast<QRgb*>(target.scanLine(tyCursor))+mappedLeft;
+   for(int dx=0;dx<mappedWidth;++dx)out[dx]=rowColors[size_t(txToCol[size_t(dx)])];
+   ++tyCursor;
+  }
  }
 }
 
