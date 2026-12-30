@@ -728,6 +728,7 @@ A record counts only while it matches the destination as saved now:
   | Provider | Settings in the fingerprint |
   | --- | --- |
   | `s3` | `endpoint`, `bucket`, `region`, `addressing`, `objectPrefix`, `storageClass`, `aclMode`, `linkMode`, `publicUrlBase` |
+  | `cloudflare-r2` | `accountId`, `jurisdiction`, `bucket`, `objectPrefix`, `linkMode`, `publicUrlBase` |
   | `backblaze-b2` | `apiUrl`, `bucket`, `objectPrefix`, `linkMode`, `publicUrlBase` |
   | `gcs` | `apiUrl`, `bucket`, `objectPrefix`, `linkMode`, `publicUrlBase`, `storageClass` |
   | `dropbox` | `apiUrl`, `accountId`, `folderPath`, `shareByDefault` |
@@ -744,9 +745,11 @@ A record counts only while it matches the destination as saved now:
   types it accepts, which decide the synthetic file its test sends. Left out, so
   changing them keeps the record: the label, the destination's place in the list,
   being the capture default or an action's destination, timeouts and slow-transfer
-  limits, S3/B2/GCS link validity days, the Proton folder name, share preferences and
+  limits, S3/R2/B2/GCS link validity days, the Proton folder name, share preferences and
   share password, and a custom uploader's thumbnail URL and error message. A provider
-  with no list is fingerprinted by all of its settings.
+  with no list is fingerprinted by all of its settings. Earlier versions did that for
+  `cloudflare-r2`, so when put.gd starts, an R2 check recorded that way is saved again with
+  the current fingerprint if none of the destination's settings changed since (#4301).
 - **Credential revision.** A count per destination, kept in the same file. Every
   Store of credentials (keychain or this session) and every Proton sign-in
   (`connectAccount`, including **Reconnect account…**) adds one when it starts and one
