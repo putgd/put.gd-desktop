@@ -174,9 +174,10 @@ session code in `src/record/` that the scroll tracker's test compiles.
 On a pull request into `nightly`, the five scroll jobs among them run only when the
 change can affect `test_scroll_tracker`. `SCROLL_FILES` and `SCROLL_PREFIXES` in
 `tools/ci/changes.py` name what it is built from: its sources, everything they
-include, its recorded data and the string library. CMake files, CI helpers, the sanitizer
-action, `tests/sanitizer/`, the CI images and unknown files select the scroll jobs too. A test
-works the list out again from CMake and the sources. It fails when a file is missing
+include, its recorded data and the string library. CMake files, CI helpers
+(except those that select only contracts), the sanitizer action, `tests/sanitizer/`,
+the CI images and unknown files select the scroll jobs too. A test works the list out
+again from CMake and the sources. It fails when a file is missing
 from the list or no longer used, and when it can't follow a source or an include.
 Every push to `nightly` still runs all five.
 
@@ -268,8 +269,8 @@ compares every group name in the C++ table with the CTest registrations and
 checks that the sanitizer preset selects each one.
 
 A push to `nightly` runs seven sanitizer test jobs, and all must pass. A pull request
-that selects sanitizers runs the same seven, or only `core` and `resident` when it
-[can't affect the scroll tracker](#job-selection). `resident` runs the contract
+that selects sanitizers runs the same seven, or, into `nightly`, only `core` and
+`resident` when it [can't affect the scroll tracker](#job-selection). `resident` runs the contract
 labelled `asan-resident` (`storage_locations_integration`). `core` runs every contract
 outside the resident and scroll groups. Both jobs take their build targets from the selected CTest commands.
 Ninja builds their dependencies, including the app programs the tests start. A planned
