@@ -9,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <gst/app/gstappsrc.h>
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -398,6 +399,62 @@ private slots:
         pipeline.stop([&](Error e, qint64) { stopped = !e; });
         PUTGD_TRY_VERIFY(stopped);
         QCOMPARE(framesIn(clip()), pipeline.video_.passed.load());
+    }
+    // 10WH (#4221): if the encoder fails on frame 1 after the frame has already
+    // crossed venc's sink pad (video_.passed >= 1) but before any encoded buffer
+    // leaves venc's src pad (video_.encoded == 0), relaunchFallback still runs.
+    void encoderFailureOnFrameOneStillTriggersFallback() {
+        struct ProbeState {
+            RecordingPipeline* pipeline = nullptr;
+            std::atomic<bool> fired{false};
+            std::atomic<gint64> passedAtFault{0};
+            std::atomic<gint64> encodedAtFault{-1};
+        };
+        auto state = std::make_shared<ProbeState>();
+        ImageCopySource source;
+        source.d_->gateOpen = false;
+        RecordingPipeline pipeline;
+        state->pipeline = &pipeline;
+        pipeline.gpuConverterOverride_ = QStringLiteral("identity name=vconv ! videoconvert");
+        const auto error = pipeline.start(options(source, {encoder_}));
+        QVERIFY2(!error, qPrintable(error.message));
+        QVERIFY(pipeline.gpuConvert_);
+
+        GstElement* venc = gst_bin_get_by_name(GST_BIN(pipeline.pipeline_), "venc");
+        QVERIFY(venc != nullptr);
+        GstPad* sinkPad = gst_element_get_static_pad(venc, "sink");
+        QVERIFY(sinkPad != nullptr);
+        auto* holder = new std::shared_ptr<ProbeState>(state);
+        gst_pad_add_probe(sinkPad, GST_PAD_PROBE_TYPE_BUFFER,
+            +[](GstPad* pad, GstPadProbeInfo*, gpointer user) -> GstPadProbeReturn {
+                auto& s = **static_cast<std::shared_ptr<ProbeState>*>(user);
+                if (!s.fired.exchange(true)) {
+                    s.passedAtFault.store(s.pipeline->video_.passed.load());
+                    s.encodedAtFault.store(s.pipeline->video_.encoded.load());
+                    if (GstObject* parent = gst_pad_get_parent(pad)) {
+                        GError* err = g_error_new_literal(GST_STREAM_ERROR, GST_STREAM_ERROR_FAILED, "simulated frame-1 VA submit error");
+                        gst_element_post_message(GST_ELEMENT(parent), gst_message_new_error(parent, err, "frame-1 encoder fault"));
+                        g_error_free(err);
+                        gst_object_unref(parent);
+                    }
+                }
+                return GST_PAD_PROBE_DROP;
+            },
+            holder,
+            +[](gpointer user) { delete static_cast<std::shared_ptr<ProbeState>*>(user); });
+        gst_object_unref(sinkPad);
+        gst_object_unref(venc);
+
+        source.d_->gateOpen = true;
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(pipeline.converter() == QStringLiteral("videoconvert") && pipeline.video_.encoded.load() > 5, 10000);
+        QVERIFY(state->fired.load());
+        QVERIFY2(state->passedAtFault.load() >= 1, "frame 1 should have passed venc sink pad before faulting");
+        QCOMPARE(state->encodedAtFault.load(), 0);
+        QCOMPARE(pipeline.encoder(), encoder_);
+        bool stopped = false;
+        pipeline.stop([&](Error e, qint64) { stopped = !e; });
+        PUTGD_TRY_VERIFY(stopped);
+        QVERIFY(framesIn(clip()) > 0);
     }
 };
 }

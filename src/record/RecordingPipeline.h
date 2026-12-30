@@ -143,7 +143,7 @@ private:
     std::function<RecordingStorage()> storageProbe_;
     // Lab statistics for PUTGD_RECORD_DEBUG_LOG, written on streaming threads and read after teardown.
     struct Spread { gint64 count = 0, min = 0, max = 0, sum = 0; void add(gint64); QString text() const; };
-    struct Rebase { std::atomic<gint64> firstPassed{-1}; std::atomic<gint64> lastPassed{-1}; std::atomic<gint64> passed{0}; Spread lateness; AudioClockGuard clock; };
+    struct Rebase { std::atomic<gint64> firstPassed{-1}; std::atomic<gint64> lastPassed{-1}; std::atomic<gint64> passed{0}; std::atomic<gint64> encoded{0}; Spread lateness; AudioClockGuard clock; };
     // After a step of the adaptive rate (#1045): videorate's repeats, flagged GAP,
     // stop before the encoder, which encodes only the kept frames with their
     // real timestamps. The caps keep the configured rate, because a mid-stream

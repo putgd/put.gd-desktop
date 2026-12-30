@@ -796,8 +796,8 @@ private slots:
         }
     }
     // 10WH (#4221): prepare reuses validated cached capabilities from the resident
-    // instead of running a redundant synchronous probeMedia(), and falls back cleanly
-    // when the cached object is absent or invalid.
+    // instead of running a redundant synchronous probeMedia(), falls back to fresh
+    // probeMedia() if a stale cached acquisition route fails, and ignores invalid caches.
     void prepareReusesValidatedCachedCapabilities() {
         QTemporaryDir dir; QVERIFY(dir.isValid());
         const QJsonObject validCaps{
@@ -809,21 +809,45 @@ private slots:
             {"audio", QJsonObject{{"system", false}, {"microphone", false}}},
             {"sentinel", QStringLiteral("cached-4221")},
         };
+        // 1. Valid cached capabilities are reused without calling probeMedia().
         {
             RecordSession session;
             session.barHidden_ = true;
             QJsonObject params{
                 {"id", QStringLiteral("cached-caps-1")},
-                {"target", QJsonObject{{"kind", "region"}, {"rect", QJsonArray{0, 0, 320, 240}}}},
+                {"target", QJsonObject{{"kind", "region"}}},
                 {"config", QJsonObject{{"format", "mp4"}, {"codec", "h264"}, {"fps", 30}}},
                 {"staging", dir.path()},
                 {"capabilities", validCaps},
             };
             bool replied = false;
             session.prepare(params, [&](Error, QJsonObject) { replied = true; });
+            if (session.selection_) session.selection_->cancel();
             PUTGD_TRY_VERIFY(replied);
             QCOMPARE(session.capabilities_["sentinel"].toString(), QStringLiteral("cached-4221"));
+            QVERIFY(session.usedCachedCapabilities_);
         }
+        // 2. Stale cached acquisition route failing in acquire() falls back to fresh probeMedia().
+        {
+            RecordSession session;
+            session.barHidden_ = true;
+            QJsonObject stalePortal = validCaps;
+            stalePortal["acquisition"] = QStringLiteral("portal");
+            stalePortal["portal"] = QJsonObject{{"sourceTypes", 0}};
+            QJsonObject params{
+                {"id", QStringLiteral("cached-caps-stale")},
+                {"target", QJsonObject{{"kind", "monitor"}}},
+                {"config", QJsonObject{{"format", "mp4"}, {"codec", "h264"}, {"fps", 30}}},
+                {"staging", dir.path()},
+                {"capabilities", stalePortal},
+            };
+            bool replied = false;
+            session.prepare(params, [&](Error, QJsonObject) { replied = true; });
+            PUTGD_TRY_VERIFY(replied);
+            QVERIFY(!session.usedCachedCapabilities_);
+            QVERIFY(!session.capabilities_.contains("sentinel"));
+        }
+        // 3. Invalid cached capabilities are ignored in favor of probeMedia().
         {
             RecordSession session;
             session.barHidden_ = true;

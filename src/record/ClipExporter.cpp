@@ -1156,14 +1156,15 @@ bool tryRemuxMp4(const ExportRequest& request, const QSize& outputSize, int fps,
         return false;
     }
 
-    PacketPtr pkt(av_packet_alloc());
-    if (!pkt) { cleanupOutput(); return false; }
+    PacketPtr pkt(av_packet_alloc()), pendingVideo(av_packet_alloc());
+    if (!pkt || !pendingVideo) { cleanupOutput(); return false; }
 
     const qint64 aOrigin = inAudio ? av_rescale_q(vOriginUs, microseconds, inAudio->time_base) : 0;
     const qint64 estDurationUs = std::max<qint64>(1, request.durationUs > 0 ? request.durationUs : (inFmt->duration > 0 ? av_rescale_q(inFmt->duration, AV_TIME_BASE_Q, microseconds) : 1));
     int videoFrames = 0, audioPackets = 0;
     qint64 lastInVideoDts = 0, lastOutVideoDts = 0;
-    bool haveVideoDts = false;
+    bool haveVideoDts = false, hasPendingVideo = false;
+    qint64 pendingVideoPtsUs = 0, pendingVideoDurUs = 0;
     qint64 lastOutAudioDts = 0, lastAudioPtsUs = 0, lastAudioDurUs = 0;
     bool haveAudio = false;
     qint64 maxVideoEndUs = 0;
@@ -1214,6 +1215,25 @@ bool tryRemuxMp4(const ExportRequest& request, const QSize& outputSize, int fps,
             maxVideoEndUs = std::max(maxVideoEndUs, ptsUs + durUs);
             ++videoFrames;
             report(0.98 * std::clamp(double(ptsUs) / double(estDurationUs), 0.0, 1.0));
+            // Hold back the latest video packet so at EOF we can stretch its
+            // duration to cover any trailing still-screen keepalive gap up to
+            // request.durationUs (on Wayland a still screen only resends once/s).
+            if (hasPendingVideo) {
+                rc = av_interleaved_write_frame(outFmt, pendingVideo.get());
+                av_packet_unref(pendingVideo.get());
+                hasPendingVideo = false;
+                if (rc < 0) {
+                    av_packet_unref(pkt.get());
+                    cleanupOutput();
+                    error = cancelOr(fail("recording_export_failed", putgd::strings::record::clip_exporter::writing_the_output_failed(), rc));
+                    return true;
+                }
+            }
+            av_packet_move_ref(pendingVideo.get(), pkt.get());
+            hasPendingVideo = true;
+            pendingVideoPtsUs = ptsUs;
+            pendingVideoDurUs = durUs;
+            continue;
         } else if (outAudio && pkt->stream_index == audioIdx) {
             if (pkt->pts == AV_NOPTS_VALUE) { av_packet_unref(pkt.get()); cleanupOutput(); return false; }
             const qint64 aPts = pkt->pts - aOrigin;
@@ -1257,7 +1277,22 @@ bool tryRemuxMp4(const ExportRequest& request, const QSize& outputSize, int fps,
         }
     }
 
-    if (videoFrames < 1) { cleanupOutput(); return false; }
+    if (videoFrames < 1 || !hasPendingVideo) { cleanupOutput(); return false; }
+
+    if (request.durationUs > pendingVideoPtsUs + pendingVideoDurUs) {
+        const qint64 stretched = av_rescale_q(request.durationUs - pendingVideoPtsUs, microseconds, outVideo->time_base);
+        if (stretched > pendingVideo->duration)
+            pendingVideo->duration = stretched;
+    }
+    maxVideoEndUs = std::max(maxVideoEndUs, pendingVideoPtsUs + av_rescale_q(pendingVideo->duration, outVideo->time_base, microseconds));
+    rc = av_interleaved_write_frame(outFmt, pendingVideo.get());
+    av_packet_unref(pendingVideo.get());
+    hasPendingVideo = false;
+    if (rc < 0) {
+        cleanupOutput();
+        error = cancelOr(fail("recording_export_failed", putgd::strings::record::clip_exporter::writing_the_output_failed(), rc));
+        return true;
+    }
 
     if (outFmt->pb) {
         ioProgress.preTrailerBytes = std::max<qint64>(1, outFmt->pb->bytes_written);

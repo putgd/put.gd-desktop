@@ -64,10 +64,12 @@ bool vaSupportsCqp(const QString& name) {
 QString encoderDescription(const QString& name, int kbps, int fps, const QSize& size, bool allCores) {
     const int keyint = std::max(1, fps * 2);
     if (encoderRestamps(name)) {
-        // Constant QP matches FFmpeg h264_vaapi (CQP=24) and Intel vah264lpenc;
         // AMD Mesa's vah264enc defaults to CBR and pads desktop frames to the
-        // full target bitrate (~16x larger working clips).
-        if (vaSupportsCqp(name))
+        // full target bitrate (~16x larger working clips). Use CQP=24 on
+        // vah264enc when the driver exposes it, matching FFmpeg h264_vaapi;
+        // leave vah264lpenc on its existing bitrate configuration (Intel LP
+        // already produces compact VBR clips).
+        if (name == "vah264enc" && vaSupportsCqp(name))
             return QStringLiteral("%1 rate-control=cqp qpi=24 qpp=24 key-int-max=%2 b-frames=0").arg(name).arg(keyint);
         return QStringLiteral("%1 bitrate=%2 key-int-max=%3 b-frames=0").arg(name).arg(kbps).arg(keyint);
     }
@@ -682,8 +684,8 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
     GError* error = nullptr;
     GstElement* pipeline = gst_parse_launch(description.toUtf8().constData(), &error);
     if (!pipeline || error) { failure = error ? QString::fromUtf8(error->message) : putgd::strings::record::recording_pipeline::parse_failed(); if (error) g_error_free(error); if (pipeline) gst_object_unref(pipeline); return false; }
-    video_.firstPassed = -1; video_.lastPassed = -1; video_.passed = 0; video_.lateness = {}; video_.clock.reset();
-    audio_.firstPassed = -1; audio_.lastPassed = -1; audio_.passed = 0; audio_.lateness = {}; audio_.clock.reset();
+    video_.firstPassed = -1; video_.lastPassed = -1; video_.passed = 0; video_.encoded = 0; video_.lateness = {}; video_.clock.reset();
+    audio_.firstPassed = -1; audio_.lastPassed = -1; audio_.passed = 0; audio_.encoded = 0; audio_.lateness = {}; audio_.clock.reset();
     for (AudioTap* tap : {&microphone_, &system_}) { tap->clock.reset(); tap->level.take(); tap->lost.store(false); tap->source = nullptr; tap->device.clear(); tap->buffers.store(0); tap->first = -1; tap->expected = 0; tap->count = 0; tap->drift.clear(); }
     microphone_.meter = true;
     clicks_.clear();
@@ -779,8 +781,16 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
         return true;
     };
     if (!attach("venc", video_) || ((options.audio || options.microphone) && !audioEncoder.isEmpty() && !attach("aenc", audio_))) { failure = putgd::strings::record::recording_pipeline::probe_attach_failed(); gst_object_unref(pipeline); return false; }
-    if (repeatSkip_.restamps) if (GstElement* venc = gst_bin_get_by_name(GST_BIN(pipeline), "venc")) {
-        if (GstPad* pad = gst_element_get_static_pad(venc, "src")) { gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, &RecordingPipeline::restoreEncodedTime, &repeatSkip_, nullptr); gst_object_unref(pad); }
+    if (GstElement* venc = gst_bin_get_by_name(GST_BIN(pipeline), "venc")) {
+        if (GstPad* pad = gst_element_get_static_pad(venc, "src")) {
+            gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, +[](GstPad*, GstPadProbeInfo*, gpointer user) -> GstPadProbeReturn {
+                static_cast<std::atomic<gint64>*>(user)->fetch_add(1);
+                return GST_PAD_PROBE_OK;
+            }, &video_.encoded, nullptr);
+            if (repeatSkip_.restamps)
+                gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, &RecordingPipeline::restoreEncodedTime, &repeatSkip_, nullptr);
+            gst_object_unref(pad);
+        }
         gst_object_unref(venc);
     }
     // Frames the capture queue had to leak: the stages behind it were slower
@@ -849,9 +859,9 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
     // negotiation or device error before accepting this encoder. A PipeWire
     // stream negotiates on its streaming thread after the pipeline is PLAYING,
     // so an unthrottled or GPU-converted request watches until either the first
-    // video frame passes the encoder sink pad (proving caps & GPU conversion
-    // succeeded) or the 500 ms fallback timeout elapses (relaunchFallback still
-    // covers any failure that arrives while framesEncoded() == 0).
+    // encoded frame leaves the encoder src pad (proving caps, GPU conversion,
+    // and VA-API frame submission all succeeded) or the 500 ms fallback timeout
+    // elapses (relaunchFallback still covers any failure while video_.encoded == 0).
     GstBus* bus = gst_element_get_bus(pipeline);
     QElapsedTimer clock; clock.start();
     bool failed = false;
@@ -867,7 +877,7 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
         failed = true;
     };
     while (clock.elapsed() < 1500 && !failed) {
-        if (playingAt >= 0 && (clock.elapsed() - playingAt >= settleMs || video_.passed.load() >= 1)) {
+        if (playingAt >= 0 && (clock.elapsed() - playingAt >= settleMs || video_.encoded.load() >= 1)) {
             if (GstMessage* err = gst_bus_pop_filtered(bus, GST_MESSAGE_ERROR)) {
                 handleError(err);
                 gst_message_unref(err);
@@ -1117,7 +1127,7 @@ void RecordingPipeline::poll() {
         const QString srcName = GST_MESSAGE_SRC(message) ? QString::fromUtf8(GST_OBJECT_NAME(GST_MESSAGE_SRC(message))) : QString();
         const bool notNegotiated = e && e->domain == GST_STREAM_ERROR && (e->code == GST_STREAM_ERROR_FORMAT || (debug && std::strstr(debug, "not-negotiated")));
         const bool skipFallback = srcName == "msrc" || (srcName == "src" && options_.reopenableSource && !notNegotiated && !unthrottled_);
-        if (!skipFallback && (unthrottled_ || gpuConvert_) && !stopping_ && framesEncoded() == 0) {
+        if (!skipFallback && (unthrottled_ || gpuConvert_) && !stopping_ && video_.encoded.load() == 0) {
             const bool dropGpu = gpuConvert_ && (!unthrottled_ || srcName == "vconv");
             const bool dropUnthrottled = unthrottled_ && !dropGpu;
             if (dropUnthrottled && gpuConvert_) droppedUnthrottledOnGpu_ = true;

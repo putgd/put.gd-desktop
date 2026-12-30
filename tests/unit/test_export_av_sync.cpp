@@ -1406,6 +1406,8 @@ private:
         AVCodecID audioCodec = AV_CODEC_ID_NONE;
         int width = 0, height = 0;
         int frames = 0;
+        qint64 containerDurationUs = 0;
+        qint64 videoDurationUs = 0;
         bool hasAudio = false;
         bool faststart = false;
         QImage first, mid, last;
@@ -1568,6 +1570,9 @@ private:
         info.videoCodec = fmt->streams[vIdx]->codecpar->codec_id;
         info.width = fmt->streams[vIdx]->codecpar->width;
         info.height = fmt->streams[vIdx]->codecpar->height;
+        info.containerDurationUs = fmt->duration > 0 ? av_rescale_q(fmt->duration, AV_TIME_BASE_Q, {1, 1000000}) : 0;
+        info.videoDurationUs = fmt->streams[vIdx]->duration > 0
+            ? av_rescale_q(fmt->streams[vIdx]->duration, fmt->streams[vIdx]->time_base, {1, 1000000}) : 0;
         info.hasAudio = aIdx >= 0;
         if (aIdx >= 0) info.audioCodec = fmt->streams[aIdx]->codecpar->codec_id;
         const AVCodec* dec = avcodec_find_decoder(info.videoCodec);
@@ -1983,6 +1988,60 @@ private slots:
         QVERIFY2(!err, qPrintable(err.code + ": " + err.message));
         QVERIFY2(res.videoEncoder != QStringLiteral("copy"), "bloated high-bitrate working clip must bypass remux");
         QVERIFY2(res.bytes < inBytes, qPrintable(QStringLiteral("re-encode did not shrink bloated clip: %1 >= %2").arg(res.bytes).arg(inBytes)));
+    }
+    // 10WH (#4221): on Wayland a still screen only sends keepalives once per
+    // second, so the last encoded packet can sit ~1 s before request.durationUs.
+    // Remux stretches the final video packet's duration so the MP4 container and
+    // ExportResult::durationUs match the full clip duration.
+    void remuxStretchesTrailingStillScreenFrameDuration() {
+        if (const auto e = ensureRemuxFixtures(); !e.isEmpty()) { if (e == "no H.264 encoder available") QSKIP("no H.264 encoder available"); QFAIL(qPrintable(e)); }
+        const QString stillVideo = dir_.filePath("remux-h264-trailing-still.mkv");
+        const QString stillAac = dir_.filePath("remux-h264-trailing-still-aac.mkv");
+        QVERIFY2(writeH264Fixture(stillVideo, 30, AV_CODEC_ID_NONE).isEmpty(), "write stillVideo fixture failed");
+        QVERIFY2(writeH264Fixture(stillAac, 30, AV_CODEC_ID_AAC).isEmpty(), "write stillAac fixture failed");
+
+        // 1. Video-only: 30 frames (0..966.7 ms) with 1 s trailing still gap (durationUs = 2.0 s).
+        {
+            auto req = baseRemuxRequest(stillVideo, "trailing-still-video.mp4", 2'000'000);
+            ExportResult res;
+            std::atomic_bool cancelled{false};
+            const auto err = exportClip(req, res, cancelled);
+            QVERIFY2(!err, qPrintable(err.code + ": " + err.message));
+            QCOMPARE(res.videoEncoder, QStringLiteral("copy"));
+            QCOMPARE(res.frames, 30);
+            QVERIFY2(std::abs(res.durationUs - 2'000'000) <= 50'000,
+                     qPrintable(QStringLiteral("ExportResult durationUs not stretched: %1").arg(res.durationUs)));
+            RemuxDecoded dec;
+            QVERIFY2(decodeExport(req.output, dec).isEmpty(), "decode failed");
+            QVERIFY(dec.faststart);
+            QCOMPARE(dec.frames, 30);
+            QVERIFY2(std::abs(dec.containerDurationUs - 2'000'000) <= 50'000,
+                     qPrintable(QStringLiteral("MP4 container durationUs=%1 expected ~2000000").arg(dec.containerDurationUs)));
+            QVERIFY2(std::abs(dec.videoDurationUs - 2'000'000) <= 50'000,
+                     qPrintable(QStringLiteral("MP4 video stream durationUs=%1 expected ~2000000").arg(dec.videoDurationUs)));
+        }
+        // 2. Video + AAC: 30 video frames + AAC with 1 s trailing still gap (durationUs = 2.0 s).
+        {
+            auto req = baseRemuxRequest(stillAac, "trailing-still-aac.mp4", 2'000'000);
+            req.config.audio.system = true;
+            ExportResult res;
+            std::atomic_bool cancelled{false};
+            const auto err = exportClip(req, res, cancelled);
+            QVERIFY2(!err, qPrintable(err.code + ": " + err.message));
+            QCOMPARE(res.videoEncoder, QStringLiteral("copy"));
+            QCOMPARE(res.audioEncoder, QStringLiteral("copy"));
+            QCOMPARE(res.frames, 30);
+            QVERIFY2(std::abs(res.durationUs - 2'000'000) <= 50'000,
+                     qPrintable(QStringLiteral("ExportResult durationUs not stretched (aac): %1").arg(res.durationUs)));
+            RemuxDecoded dec;
+            QVERIFY2(decodeExport(req.output, dec).isEmpty(), "decode failed");
+            QVERIFY(dec.faststart);
+            QVERIFY(dec.hasAudio);
+            QCOMPARE(dec.audioCodec, AV_CODEC_ID_AAC);
+            QCOMPARE(dec.frames, 30);
+            QVERIFY2(std::abs(dec.videoDurationUs - 2'000'000) <= 50'000,
+                     qPrintable(QStringLiteral("MP4 video stream durationUs (aac)=%1 expected ~2000000").arg(dec.videoDurationUs)));
+        }
     }
 };
 QTEST_MAIN(ExportAvSync)

@@ -91,6 +91,7 @@ public:
     // retryProbeError: retry immediately after a timed-out or failed probe
     // (explicit commands) rather than serving it for failedProbeCacheMs (#3607).
     void refreshCapabilities(std::function<void()> done, bool retryProbeError = true);
+    void invalidateCapabilities();
     // Starts the helper for id and, once it is ready, sends it `prepare` with
     // params; the result answers reply. While the previous helper is still
     // leaving, the prepare waits for its exit.

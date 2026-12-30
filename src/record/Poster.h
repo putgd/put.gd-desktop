@@ -19,6 +19,8 @@ struct Poster {
 // Picks a frame about 1 s in (half-way into shorter clips), then 25% and 50%
 // in when that frame is flat (black, a fade or a solid fill), then the first
 // decodable frame. Frames larger than maxPixels are refused before decoding.
-// allCores (Unhinged mode, #1937) decodes on every CPU instead of two threads.
+// Single-frame decoding stays capped at two threads even when allCores
+// (Unhinged mode, #1937) is set, avoiding frame-thread setup latency on
+// high-core hosts (PosterJob still lifts nice/CPU limits for allCores).
 Error renderPoster(const QString& input, int maxEdge, qint64 maxPixels, Poster& out, bool allCores = false);
 }
