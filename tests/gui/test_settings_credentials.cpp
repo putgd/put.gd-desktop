@@ -451,7 +451,10 @@ private slots:
   QTest::newRow("Cloudflare R2")<<r2::providerId<<"putgd/r2/kept"<<r2Settings;
   auto b2Settings=b2::defaults();b2Settings["bucket"]="synthetic-bucket";
   QTest::newRow("Backblaze B2")<<"backblaze-b2"<<"putgd/b2/kept"<<b2Settings;
-  for(const QString provider:{dav::nextcloudId,dav::webdavId}){auto settings=dav::defaults(provider);settings["address"]="https://cloud.example.test";QTest::newRow(qPrintable(provider))<<provider<<"putgd/"+provider+"/kept"<<settings;}
+  auto nextcloudSettings=dav::defaults(dav::nextcloudId);nextcloudSettings["server"]="https://cloud.example.test";
+  QTest::newRow("Nextcloud")<<QString(dav::nextcloudId)<<"putgd/nextcloud/kept"<<nextcloudSettings;
+  auto webdavSettings=dav::defaults(dav::webdavId);webdavSettings["address"]="https://dav.example.test/files/";
+  QTest::newRow("WebDAV")<<QString(dav::webdavId)<<"putgd/webdav/kept"<<webdavSettings;
   auto httpSettings=http::defaults();httpSettings["requestUrl"]="https://media.example.test/upload";
   QTest::newRow("Custom uploader")<<QString(http::providerId)<<"putgd/http/kept"<<httpSettings;
  }

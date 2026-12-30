@@ -23,6 +23,11 @@ QSet<QString> ownedBy(const QString& id,const QJsonObject& profile) {
  if(profile["provider"]=="google-drive")owned.insert("putgd/gdrive/"+id);
  if(profile["provider"]=="dropbox")owned.insert("putgd/dropbox/"+id);
  if(profile["provider"]=="catbox")owned.insert("putgd/catbox/"+id);
+ if(profile["provider"]=="cloudflare-r2")owned.insert("putgd/r2/"+id);
+ if(profile["provider"]=="backblaze-b2")owned.insert("putgd/b2/"+id);
+ if(profile["provider"]=="nextcloud")owned.insert("putgd/nextcloud/"+id);
+ if(profile["provider"]=="webdav")owned.insert("putgd/webdav/"+id);
+ if(profile["provider"]=="custom-http")owned.insert("putgd/http/"+id);
  return owned;
 }
 QSet<QString> ownedEntries(const QHash<QString,QJsonObject>& profiles) {
