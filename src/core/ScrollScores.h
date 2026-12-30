@@ -47,6 +47,14 @@ inline constexpr double kWholeShare = 0.90;
 // where a page moved by even a pixel or a playing video agrees on far fewer.
 inline constexpr unsigned kRedrawTolerance = 2;
 
+// fitsBetweenRows: the share of cells that lie between two rows, and that at most
+// may agree with one of them; how many times the strip's rows are compared at
+// least; and how many steps are looked at by cells.
+inline constexpr double kBetweenRows = 0.92;
+inline constexpr double kOnOneRow = 0.80;
+inline constexpr int kWiderTimes = 2;
+inline constexpr size_t kBetweenLooks = 4;
+
 inline int sliverRows(const TrackerOptions& o, int h) {
   return std::max(o.minOverlapRows, int(std::ceil(o.minOverlapFraction * h)));
 }
