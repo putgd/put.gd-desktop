@@ -126,6 +126,55 @@ private slots:
   QCOMPARE(states(),QStringList({"passed","passed"}));
   settings["bucket"]="other-bucket";QVERIFY(write(earlier(settings)));QCOMPARE(states(),QStringList({"untested","changed"}));
  }
+ // #4304: an upload refused for its sign-in, its permissions or its missing folder fails the passed test, also
+ // after a restart, for every destination type. A new type says here which of its errors are such refusals.
+ // One that may pass on its own, that somebody chose or that is about the one file leaves the passed test.
+ void aRefusedUploadFailsThePassedTest(){
+  const QStringList s3{"s3_authentication_failed","s3_permission_denied","s3_bucket_not_found"},dav{"webdav_auth_failed","webdav_folder_missing"};
+  const QStringList s3Kept{"s3_transport_unknown","s3_upload_interrupted","s3_object_too_large"},davKept{"webdav_unreachable","webdav_transport_unknown","webdav_server_error","webdav_rate_limited","webdav_too_large","webdav_forbidden"};
+  struct Errors{QStringList refusals,kept;};
+  const QHash<QString,Errors> errors{
+   {"s3",{s3,s3Kept}},{r2::providerId,{s3,s3Kept}},
+   {"backblaze-b2",{{"b2_authentication_failed","b2_permission_denied","b2_key_restricted","b2_bucket_not_found"},{"b2_transport_unknown","b2_upload_unconfirmed","b2_service_unavailable","b2_rate_limited"}}},
+   {gcs::providerId,{{"gcs_authentication_failed","gcs_permission_denied","gcs_bucket_not_found","gcs_key_invalid"},{"gcs_transport_unknown","gcs_upload_unconfirmed","gcs_service_unavailable","gcs_rate_limited"}}},
+   {gdrive::providerId,{{"gdrive_auth_failed","gdrive_permission_denied","gdrive_folder_unavailable","gdrive_folder_required","gdrive_client_required","gdrive_scope_missing"},{"gdrive_transport_unknown","gdrive_upload_stalled","gdrive_rate_limited","gdrive_quota_exceeded"}}},
+   {dropbox::providerId,{{"dropbox_auth_failed","dropbox_permission_denied","dropbox_folder_unavailable","dropbox_client_required","dropbox_scope_missing"},{"dropbox_transport_unknown","dropbox_upload_stalled","dropbox_rate_limited","dropbox_quota_exceeded"}}},
+   {"proton-drive",{{"proton_credentials_invalid","proton_account_changed","proton_folder_unavailable","authentication_required","permission_denied","account_changed","destination_unavailable"},{"proton_request_timeout","proton_result_unknown","destination_file_too_large_for_plan"}}},
+   {dav::nextcloudId,{dav,davKept}},{dav::webdavId,{dav,davKept}},
+   {"sftp",{{"ssh_auth_failed","ssh_needs_one_time_code","ssh_no_sftp","ssh_key_missing","ssh_key_unreadable","ssh_key_permissions","ssh_key_public","ssh_key_putty","sftp_folder_missing","sftp_not_folder"},
+    // Another network can answer at the same address with another host key, and a server can refuse only one file.
+    {"ssh_host_not_found","ssh_connection_refused","ssh_connection_timeout","ssh_host_key_changed","sftp_connection_lost","sftp_timeout","sftp_transport_unknown","sftp_disk_full","sftp_permission_denied"}}},
+   {"custom-http",{{"http_authentication_failed"},{"http_connect_failed","http_outcome_unknown","http_server_error","http_rate_limited","http_too_large","http_request_refused"}}},
+   // No sign-in, or one error for a refused file and a refused sign-in. Imgur's is also an image over its size limit.
+   {catbox::catboxId,{{},{"catbox_connect_failed","catbox_outcome_unknown","catbox_too_large","catbox_request_refused"}}},
+   {catbox::litterboxId,{{},{"catbox_connect_failed","catbox_outcome_unknown","catbox_too_large","catbox_request_refused"}}},
+   {"uguu",{{},{"uguu_connect_failed","uguu_outcome_unknown","uguu_too_large","uguu_request_refused"}}},
+   {imgur::providerId,{{},{"imgur_unreachable","imgur_outcome_unknown","imgur_sign_in_required"}}},
+  };
+  QTemporaryDir dir;const auto path=dir.filePath("destination-status.json");SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  auto doc=Settings::defaults();QJsonArray profiles;
+  for(const auto& type:SettingsWindow::destinationTypes()){
+   QVERIFY2(errors.contains(type.id),qPrintable(type.id+": say which of its upload errors fail its test"));
+   profiles.append(QJsonObject{{"id",type.id},{"label",type.label},{"provider",type.id},{"settings",QJsonObject{}},{"credentials",QJsonObject{{"mode","keychain"},{"reference","putgd/"+type.id}}}});
+  }
+  doc["profiles"]=profiles;const auto saved=service.save(doc,{});QVERIFY2(saved,qPrintable(saved.error.message));
+  DestinationStatus checks(path,service);QStringList wrong;
+  // The state after an upload that met this error, now and after a restart.
+  const auto expect=[&](const QJsonObject& profile,const QString& code,const QString& state){
+   const auto id=profile["id"].toString();checks.testFinished(id,destinationcheck::fingerprint(profile),checks.credentialRevision(id),{});
+   Operation upload;upload.id="upload";upload.destination={profile["provider"].toString(),id,{},profile["settings"].toObject(),profile["credentials"].toObject()};
+   upload.items.append(OperationItem{});upload.items[0].artifact.id="file";checks.uploadStarting(upload);
+   upload.items[0].uploadStatus="failed";upload.items[0].error={code,"Synthetic failure",{}};checks.uploadSettled(upload);
+   DestinationStatus restarted(path,service);restarted.load();
+   for(const auto* status:{&checks,&restarted})if(const auto now=status->publicJson()[id].toObject()["state"].toString();now!=state)wrong.append(id+" "+code+": "+now);
+  };
+  for(const auto& value:service.document()["profiles"].toArray()){
+   const auto profile=value.toObject();const auto& type=errors[profile["provider"].toString()];
+   for(const auto& code:type.refusals)expect(profile,code,"failed");
+   for(const auto& code:type.kept+QStringList{"operation_cancelled","fixture_failed"})expect(profile,code,"passed");
+  }
+  QVERIFY2(wrong.isEmpty(),qPrintable(wrong.join("\n")));
+ }
  // Moving a destination keeps its unstored credential input and every action's route.
  void reorderingDestinationsKeepsSelectionEditsAndRouting(){
   QTemporaryDir dir;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});QVERIFY(service.save(threeDestinations(),{}));
