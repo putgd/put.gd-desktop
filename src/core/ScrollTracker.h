@@ -810,6 +810,16 @@ class ScrollTracker {
     int stillSteps = 0;                  // consecutive moving steps within 1 row of stillAnchor
     int stillScroll = 0;                 // net page rows scrolled while it stood at stillAnchor
   };
+  // Following a loose part (#1538): it is where it was pinned while this share
+  // of its textured cells shows what they showed there; it has moved to an
+  // offset where this share does, over at least kLooseCells cells; a few rows
+  // more than the page moved are looked through; below kPictureKeep of it in
+  // place, its picture is not refreshed (something changed in it, or covers it).
+  static constexpr double kInPlace = 0.80;
+  static constexpr double kLooseShare = 0.85;
+  static constexpr int kLooseCells = 48;
+  static constexpr int kLooseSlack = 8;
+  static constexpr double kPictureKeep = 0.60;
   void followPinned(const Signature& cur, const Signature& ref, int d);
   bool hiddenAt(const Loose& part, int y, int c) const;
   double looseShare(const Loose& part, const Signature& cur, int s, double floor, int* compared) const;
