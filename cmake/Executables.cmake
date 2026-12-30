@@ -22,10 +22,15 @@ if(OpenSSL_FOUND)
   target_compile_definitions(putgd_minisign PRIVATE PUTGD_MINISIGN_OPENSSL=1)
   target_link_libraries(putgd_minisign PRIVATE OpenSSL::Crypto)
 endif()
-add_executable(putgd-cli src/cli/main.cpp src/cli/SessionRequest.cpp src/cli/EncryptCommands.cpp src/cli/OcrModelDownload.cpp src/cli/UpdateCheck.cpp src/cli/UpdateInstall.cpp src/cli/Zsync.cpp src/cli/VersionCountSend.cpp)
+# Compile the network operations once. Each focused test uses the same objects as the CLI.
+add_library(putgd_cli_ops STATIC src/cli/OcrModelDownload.cpp src/cli/UpdateCheck.cpp
+  src/cli/UpdateInstall.cpp src/cli/Zsync.cpp src/cli/VersionCountSend.cpp)
+set_target_properties(putgd_cli_ops PROPERTIES AUTOMOC OFF)
+target_link_libraries(putgd_cli_ops PUBLIC putgd_core Qt6::Network PRIVATE putgd_appimage_install putgd_minisign)
+add_executable(putgd-cli src/cli/main.cpp src/cli/SessionRequest.cpp src/cli/EncryptCommands.cpp)
 # Encrypted links (#2079): putgd-cli encrypts for the resident, and opens encrypted links.
 include(cmake/Encrypt.cmake)
-target_link_libraries(putgd-cli PRIVATE putgd_core putgd_appimage_install putgd_minisign putgd_encrypt putgd_session_protocol Qt6::Network)
+target_link_libraries(putgd-cli PRIVATE putgd_cli_ops putgd_encrypt putgd_session_protocol)
 install(TARGETS putgd-cli RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 # The file manager's `putgd --upload` client (#1105). DEB/RPM builds resolve
 # network URIs through the host's GIO in-process (GVfs FUSE paths).
