@@ -131,20 +131,17 @@ private:
                                 qint64 expiresAt = 0) {
         QVERIFY(server.adminPost(QStringLiteral("/__admin/config"),
                                  {{"seedSession", QJsonObject{{"accessToken", accessToken}, {"refreshToken", refreshToken}}}}));
-        OAuthSession session;
-        session.accessToken = accessToken;
-        session.refreshToken = refreshToken;
-        session.expiresAt = expiresAt > 0 ? expiresAt : (QDateTime::currentSecsSinceEpoch() + 3600);
-        session.clientId = QStringLiteral("test-client-id.apps.googleusercontent.com");
-        session.tokenUri = server.url() + QStringLiteral("/token");
-        session.revokeUri = server.url() + QStringLiteral("/revoke");
-        session.accountId = QStringLiteral("acct-perm-001");
-        session.accountEmail = QStringLiteral("alex@example.test");
-        session.accountName = QStringLiteral("Alex Synthetic");
-        session.apiOrigin = server.url();
+        // Load a saved version 1 login independently of the current serializer.
+        const QJsonObject session{
+            {"schemaVersion", 1}, {"accessToken", accessToken}, {"refreshToken", refreshToken},
+            {"expiresAt", double(expiresAt > 0 ? expiresAt : QDateTime::currentSecsSinceEpoch() + 3600)},
+            {"clientId", QStringLiteral("test-client-id.apps.googleusercontent.com")},
+            {"tokenUri", server.url() + QStringLiteral("/token")}, {"revokeUri", server.url() + QStringLiteral("/revoke")},
+            {"accountId", QStringLiteral("acct-perm-001")}, {"accountEmail", QStringLiteral("alex@example.test")},
+            {"accountName", QStringLiteral("Alex Synthetic")}, {"apiOrigin", server.url()}};
         Credentials creds;
-        creds.values.insert(oauthClientKey(), server.clientJson());
-        creds.values.insert(oauthSessionKey(), serializeOAuthSession(session));
+        creds.values.insert(QStringLiteral("oauthClientJson"), server.clientJson());
+        creds.values.insert(QStringLiteral("oauthSessionJson"), QString::fromUtf8(QJsonDocument(session).toJson(QJsonDocument::Compact)));
         store.setSession(dest.profileId, creds);
     }
 

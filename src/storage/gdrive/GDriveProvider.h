@@ -2,10 +2,10 @@
 #include "GDriveCommon.h"
 #include "core/StorageProvider.h"
 #include "secrets/CredentialStore.h"
+#include "storage/oauth/OAuthSessionCoordinator.h"
 #include "storage/worker/ProviderExchange.h"
 #include <QHash>
 #include <atomic>
-#include <condition_variable>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -94,28 +94,12 @@ private:
         QString supersededRefreshToken;
         gdrive::OAuthSession rotatedSession;
     };
-    struct CredentialCoord {
-        bool refreshInFlight = false;
-        int admittedCalls = 0;
-        int signOutCount = 0;
-    };
-    struct CoordTable {
-        std::mutex mutex;
-        std::condition_variable cv;
-        QHash<QString, CredentialCoord> map;
-    };
 
-    static QString credentialKey(const Destination& destination);
     static QString sessionScope(const Destination& destination);
     static bool pendingMatchesSession(const PendingRotation& pending, const gdrive::OAuthSession& cachedSession);
     void clearLiveSession(const QString& key, std::optional<quint64> expectedGen = std::nullopt);
     bool hasPendingRotation(const QString& key, const gdrive::OAuthSession& cachedSession) const;
     bool acquireRefreshSlot(const QString& key, Error& error);
-    void releaseRefreshSlot(const QString& key);
-    bool hasCallsInFlight(const QString& key) const;
-    bool isSigningOut(const QString& key) const;
-    std::shared_ptr<void> enterSignOut(const QString& key);
-    bool waitForCallsToSettle(const QString& key, int timeoutMs);
     bool applyUpdatedSession(const QString& key, const Destination& destination, quint64& generationInOut,
                              QString& oauthClientJsonInOut, const gdrive::OAuthSession& previous,
                              const gdrive::OAuthSession& updated, Error& error);
@@ -138,10 +122,10 @@ private:
     worker::SessionPool pool_{4};
     CurrentReferenceLookup currentReference_;
     mutable std::mutex cacheMutex_;
-    std::shared_ptr<CoordTable> coord_ = std::make_shared<CoordTable>();
     QHash<QString, LiveSession> liveSessions_;
     QHash<QString, PendingRotation> pendingRotations_;
     std::atomic_int active_{0};
     std::atomic_bool stopping_{false};
+    OAuthSessionCoordinator coord_{credentials_, stopping_};
 };
 }

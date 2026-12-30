@@ -111,7 +111,7 @@ target_link_libraries(putgd_gdrive_rules PUBLIC putgd_build_options putgd_string
 target_compile_definitions(putgd_gdrive_rules PRIVATE PUTGD_GDRIVE_HAS_BUILTIN_OAUTH=${PUTGD_GDRIVE_HAS_BUILTIN_OAUTH})
 
 add_library(putgd_gdrive STATIC src/storage/gdrive/GDriveProvider.cpp)
-target_link_libraries(putgd_gdrive PRIVATE putgd_provider_exchange PUBLIC putgd_gdrive_rules putgd_core putgd_credentials PRIVATE Qt6::Core)
+target_link_libraries(putgd_gdrive PRIVATE putgd_oauth_session putgd_provider_exchange PUBLIC putgd_gdrive_rules putgd_core putgd_credentials PRIVATE Qt6::Core)
 
 add_executable(putgd-gdrive-worker src/storage/gdrive/GDriveWorkerMain.cpp)
 target_include_directories(putgd-gdrive-worker PRIVATE "${_putgd_gdrive_oauth_dir}")

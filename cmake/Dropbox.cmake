@@ -129,7 +129,7 @@ target_link_libraries(putgd_dropbox_rules PUBLIC putgd_build_options putgd_strin
 target_compile_definitions(putgd_dropbox_rules PRIVATE PUTGD_DROPBOX_HAS_BUILTIN_OAUTH=${PUTGD_DROPBOX_HAS_BUILTIN_OAUTH})
 
 add_library(putgd_dropbox STATIC src/storage/dropbox/DropboxProvider.cpp)
-target_link_libraries(putgd_dropbox PRIVATE putgd_provider_exchange PUBLIC putgd_dropbox_rules putgd_core putgd_credentials PRIVATE Qt6::Core)
+target_link_libraries(putgd_dropbox PRIVATE putgd_oauth_session putgd_provider_exchange PUBLIC putgd_dropbox_rules putgd_core putgd_credentials PRIVATE Qt6::Core)
 
 add_executable(putgd-dropbox-worker src/storage/dropbox/DropboxWorkerMain.cpp)
 target_include_directories(putgd-dropbox-worker PRIVATE "${_putgd_dropbox_oauth_dir}")
