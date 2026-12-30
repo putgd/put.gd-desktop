@@ -4,6 +4,7 @@
 #include "fixtures/U2Fixtures.h"
 #include "core/Shorteners.h"
 #include "app/ShortenerClient.h"
+#include "fixtures/FixtureServer.h"
 #include "fixtures/HttpControl.h"
 #include "fixtures/ChildProcesses.h"
 #include "fixtures/Waits.h"
@@ -47,13 +48,13 @@ public:
     QString base;
     Destination destination;
     HttpFixture() : provider(credentials) {
-        process.start("python3", {HTTP_FIXTURE_PATH});
-        if (!process.waitForStarted() || !process.waitForReadyRead()) qFatal("fixture failed to start");
-        base = "http://127.0.0.1:" + QString::fromUtf8(process.readLine()).trimmed();
+        const auto port = test::startFixtureServer(process, {HTTP_FIXTURE_PATH});
+        if (port.isEmpty()) qFatal("fixture failed to start");
+        base = "http://127.0.0.1:" + QString::fromUtf8(port);
         destination = {"custom-http", "fixture-profile", "revision-one", settings("json"), {{"mode", "session"}, {"reference", QJsonValue::Null}}};
         store({{"headers/Authorization", "Bearer " + token}});
     }
-    ~HttpFixture() { process.terminate(); process.waitForFinished(); }
+    ~HttpFixture() { test::stopFixtureServer(process); }
     // A multipart upload to the reply style named, with the token in a secret header.
     QJsonObject settings(const QString& style) const {
         auto s = http::defaults();

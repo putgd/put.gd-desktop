@@ -4,6 +4,7 @@
 #include "fixtures/ElfImage.h"
 #include "fixtures/Waits.h"
 #include "fixtures/ChildProcesses.h"
+#include "fixtures/FixtureServer.h"
 #include "fixtures/HttpControl.h"
 #include "storage/http/HttpCommon.h"
 #include "storage/http/HttpProvider.h"
@@ -89,9 +90,9 @@ private slots:
   QVERIFY(QFile::setPermissions(runtime,QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner));
   // The receiver answers a deletion without deleting; it asks for no credential.
   QProcess receiver;Stop stopReceiver{receiver};
-  receiver.start("python3",{PUTGD_HTTP_FIXTURE_PATH});
-  QVERIFY(receiver.waitForStarted()&&receiver.waitForReadyRead(5000));
-  const auto base="http://127.0.0.1:"+QString::fromUtf8(receiver.readLine()).trimmed();
+  const auto port=test::startFixtureServer(receiver,{PUTGD_HTTP_FIXTURE_PATH});
+  QVERIFY(!port.isEmpty());
+  const auto base="http://127.0.0.1:"+QString::fromUtf8(port);
   // Control requests fail the test instead of ending it, so the processes it owns are stopped.
   QVERIFY(test::tryHttpControl(base,"/__reset",{{"auth","none"}},true));
   const auto rules=[&](const QJsonArray& list){return test::tryHttpControl(base,"/__rules",{{"rules",list}},true).has_value();};
@@ -304,9 +305,9 @@ private slots:
   const auto writeImg=[](const QString& p){QFile f(p);QVERIFY(f.open(QIODevice::WriteOnly));const auto bytes=test::elfImage({});QCOMPARE(f.write(bytes),bytes.size());f.close();QVERIFY(f.setPermissions(QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner));};
   writeImg(oldImage);writeImg(newImage);
   QProcess receiver;Stop stopReceiver{receiver};
-  receiver.start("python3",{PUTGD_HTTP_FIXTURE_PATH});
-  QVERIFY(receiver.waitForStarted()&&receiver.waitForReadyRead(5000));
-  const auto base="http://127.0.0.1:"+QString::fromUtf8(receiver.readLine()).trimmed();
+  const auto port=test::startFixtureServer(receiver,{PUTGD_HTTP_FIXTURE_PATH});
+  QVERIFY(!port.isEmpty());
+  const auto base="http://127.0.0.1:"+QString::fromUtf8(port);
   QVERIFY(test::tryHttpControl(base,"/__reset",{{"auth","none"}},true));
   const auto rules=[&](const QJsonArray& list){return test::tryHttpControl(base,"/__rules",{{"rules",list}},true).has_value();};
   const auto release=[&](const QString& name){return test::tryHttpControl(base,"/__release",{{"barrier",name}},true).has_value();};

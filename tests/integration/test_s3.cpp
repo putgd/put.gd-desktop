@@ -144,6 +144,8 @@ private slots:
     void stalledUploadFailsWhenNoAttemptSentTheWholeFile() {
         S3Fixture f;
         f.reset({{"putPace",QJsonObject{{"stallAfter",65536},{"stallSeconds",3}}}});
+        // Shorter than the stall.
+        f.destination.settings["lowSpeedTimeSeconds"]=1;
         // Larger than the socket buffers between the client and the server, so a stalled
         // server leaves most of the file unread by the transport.
         const auto request=f.request("stalled.bin",QByteArray(16*1024*1024,'t'));

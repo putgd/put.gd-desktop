@@ -7,6 +7,7 @@
 #include "core/Settings.h"
 #include "core/SettingsService.h"
 #include "fixtures/ChildProcesses.h"
+#include "fixtures/FixtureServer.h"
 #include "fixtures/U2Fixtures.h"
 #include "fixtures/Waits.h"
 #include "secrets/CredentialStore.h"
@@ -36,33 +37,20 @@ class MockGDriveServer {
 public:
     bool start() {
         proc_.setProcessChannelMode(QProcess::SeparateChannels);
-        proc_.start(QStringLiteral("python3"), {QStringLiteral(GDRIVE_FIXTURE_PATH)});
-        if (!proc_.waitForStarted(10000)) return false;
-        if (!proc_.waitForReadyRead(10000)) return false;
-        const auto line = proc_.readLine().trimmed();
+        const auto line = putgd::test::startFixtureServer(proc_, {QStringLiteral(GDRIVE_FIXTURE_PATH)});
         const auto obj = QJsonDocument::fromJson(line).object();
         port_ = obj["port"].toInt();
         url_ = obj["url"].toString();
         return port_ > 0 && !url_.isEmpty();
     }
-    ~MockGDriveServer() {
-        if (proc_.state() != QProcess::NotRunning) {
-            proc_.terminate();
-            if (!proc_.waitForFinished(3000)) {
-                proc_.kill();
-                proc_.waitForFinished(3000);
-            }
-        }
-    }
+    ~MockGDriveServer() { putgd::test::stopFixtureServer(proc_); }
     QString url() const { return url_; }
     int port() const { return port_; }
 
     QJsonObject adminGet(const QString& path) const {
         QNetworkAccessManager nam;
-        QEventLoop loop;
         auto* reply = nam.get(QNetworkRequest(QUrl(url_ + path)));
-        QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-        loop.exec();
+        waitForReply(*reply, path);
         const auto data = reply->readAll();
         reply->deleteLater();
         return QJsonDocument::fromJson(data).object();
@@ -70,12 +58,10 @@ public:
 
     bool adminPost(const QString& path, const QJsonObject& payload) const {
         QNetworkAccessManager nam;
-        QEventLoop loop;
         QNetworkRequest req(QUrl(url_ + path));
         req.setHeader(QNetworkRequest::ContentTypeHeader, QByteArray("application/json"));
         auto* reply = nam.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
-        QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-        loop.exec();
+        waitForReply(*reply, path);
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         reply->deleteLater();
         return code >= 200 && code < 300;
@@ -94,6 +80,17 @@ public:
     }
 
 private:
+    // A control request the server does not answer in time fails the test.
+    static void waitForReply(QNetworkReply& reply, const QString& path) {
+        QEventLoop loop;
+        QObject::connect(&reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+        QTimer::singleShot(putgd::test::scaled(15000), &loop, [&] {
+            QTest::qFail(qPrintable(QStringLiteral("MockGDriveServer %1 timed out").arg(path)), __FILE__, __LINE__);
+            reply.abort();
+        });
+        loop.exec();
+    }
+
     QProcess proc_;
     int port_ = 0;
     QString url_;
