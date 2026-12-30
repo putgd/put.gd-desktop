@@ -5,6 +5,7 @@
 #include "fixtures/U2Fixtures.h"
 #include "fixtures/ChildProcesses.h"
 #include "fixtures/Waits.h"
+#include "fixtures/FixtureServer.h"
 #include "fixtures/HttpControl.h"
 #include <csignal>
 #include <QCryptographicHash>
@@ -39,19 +40,19 @@ public:
     QString base;
     Destination destination;
     explicit B2Fixture(b2::UploadPolicy policy = {6 * mib, 5 * mib}) : provider(credentials, policy) {
-        process.start("python3", {B2_FIXTURE_PATH});
-        if (!process.waitForStarted() || !process.waitForReadyRead()) qFatal("fixture failed to start");
-        base = "http://127.0.0.1:" + QString::fromUtf8(process.readLine()).trimmed();
+        const auto port = test::startFixtureServer(process, {B2_FIXTURE_PATH});
+        if (port.isEmpty()) qFatal("fixture failed to start");
+        base = "http://127.0.0.1:" + QString::fromUtf8(port);
         auto settings = b2::defaults();
         settings["apiUrl"] = base;
         settings["bucket"] = "putgd-fixture-public";
         settings["objectPrefix"] = "prefix é";
-        settings["requestTimeoutMs"] = 5000;
-        settings["connectTimeoutMs"] = 1000;
+        settings["requestTimeoutMs"] = test::scaled(5000);
+        settings["connectTimeoutMs"] = test::scaled(1000);
         destination = {"backblaze-b2", "fixture-profile", "revision-one", settings, {{"mode", "session"}, {"reference", QJsonValue::Null}}};
         credentials.setSession(destination.profileId, {"PUTGD_SYNTHETIC_B2_KEY_ID", "putgd-synthetic-b2-application-key-not-real", {}});
     }
-    ~B2Fixture() { process.terminate(); process.waitForFinished(); }
+    ~B2Fixture() { test::stopFixtureServer(process); }
     QJsonObject control(const QString& path, const QJsonObject& value = {}, bool post = false) { return test::httpControl(base, path, value, post); }
     void reset(const QJsonObject& value = {}) { control("/__reset", value, true); }
     void rules(const QJsonArray& rules) { control("/__rules", {{"rules", rules}}, true); }

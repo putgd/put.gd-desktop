@@ -22,10 +22,10 @@ public:
             "-keyout", directory.filePath("key.pem"), "-out", certificate()});
         if (!make.waitForFinished(30000) || make.exitCode() != 0) qFatal("the TLS front's certificate couldn't be made");
         arm(0, 0);
-        process.start("python3", {TLS_FRONT_PATH, certificate(), directory.filePath("key.pem"),
+        const auto port = startFixtureServer(process, {TLS_FRONT_PATH, certificate(), directory.filePath("key.pem"),
             QString::number(QUrl(fixture.endpoint).port()), directory.filePath("plan")});
-        if (!process.waitForStarted() || !process.waitForReadyRead()) qFatal("TLS front failed to start");
-        endpoint = "https://127.0.0.1:" + QString::fromUtf8(process.readLine()).trimmed();
+        if (port.isEmpty()) qFatal("TLS front failed to start");
+        endpoint = "https://127.0.0.1:" + QString::fromUtf8(port);
         // libcurl trusts this run's certificate alone (src/core/CaBundle.h).
         qputenv("PUTGD_CA_BUNDLE", certificate().toLocal8Bit());
         fixture.destination.settings["endpoint"] = endpoint;
@@ -39,7 +39,7 @@ public:
         fixture.destination.settings["requestTimeoutMs"] = 600000;
         fixture.destination.settings["lowSpeedTimeSeconds"] = 600;
     }
-    ~TlsFront() { qunsetenv("PUTGD_CA_BUNDLE"); process.terminate(); process.waitForFinished(); }
+    ~TlsFront() { qunsetenv("PUTGD_CA_BUNDLE"); stopFixtureServer(process); }
     QString certificate() const { return directory.filePath("cert.pem"); }
     // Let PASS new connections through, then reset the handshakes of the next RESET, then lose
     // the replies of the next DROP after forwarding their requests.

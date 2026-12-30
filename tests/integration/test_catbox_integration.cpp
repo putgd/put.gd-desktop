@@ -2,6 +2,7 @@
 // loopback stand-in.
 // Synthetic userhash and payloads only; nothing here reaches the real services.
 #include "fixtures/FileHostUpload.h"
+#include "fixtures/FixtureServer.h"
 #include "fixtures/HttpControl.h"
 #include "fixtures/Waits.h"
 #include "storage/catbox/CatboxProvider.h"
@@ -22,12 +23,12 @@ public:
     CatboxProvider catboxHost, litterboxHost;
     QString base;
     CatboxFixture() : catboxHost(credentials, catbox::catboxId), litterboxHost(credentials, catbox::litterboxId) {
-        process.start("python3", {CATBOX_FIXTURE_PATH});
-        if (!process.waitForStarted() || !process.waitForReadyRead()) qFatal("fixture failed to start");
-        base = "http://127.0.0.1:" + QString::fromUtf8(process.readLine()).trimmed();
+        const auto port = test::startFixtureServer(process, {CATBOX_FIXTURE_PATH});
+        if (port.isEmpty()) qFatal("fixture failed to start");
+        base = "http://127.0.0.1:" + QString::fromUtf8(port);
         reset();
     }
-    ~CatboxFixture() { process.terminate(); process.waitForFinished(); }
+    ~CatboxFixture() { test::stopFixtureServer(process); }
     CatboxProvider& provider(const QString& id) { return id == catbox::litterboxId ? litterboxHost : catboxHost; }
     QJsonObject settings(const QString& id, const QJsonObject& extra = {}) const {
         auto s = catbox::defaults(id);

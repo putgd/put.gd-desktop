@@ -26,10 +26,10 @@ private slots:
         QCOMPARE(signedUrl.host(),QString("127.0.0.1"));
         QVERIFY(signedUrl.hasQuery());
         QCOMPARE(QUrlQuery(signedUrl).queryItemValue("versionId"),uploaded.receipt.objectReference["versionId"].toString());
-        const auto fetch=[&](const QUrl& url){QTcpSocket peer;peer.connectToHost(url.host(),quint16(url.port()));if(!peer.waitForConnected(5000))return QByteArray{};
+        const auto fetch=[&](const QUrl& url){QTcpSocket peer;peer.connectToHost(url.host(),quint16(url.port()));if(!peer.waitForConnected(test::scaled(5000)))return QByteArray{};
             const auto target=url.path(QUrl::FullyEncoded)+(url.hasQuery()?"?"+url.query(QUrl::FullyEncoded):QString{});
-            peer.write("GET "+target.toUtf8()+" HTTP/1.1\r\nHost: "+url.authority().toUtf8()+"\r\nConnection: close\r\n\r\n");peer.waitForBytesWritten(5000);
-            QByteArray data;while(peer.waitForReadyRead(5000))data+=peer.readAll();data+=peer.readAll();return data;};
+            peer.write("GET "+target.toUtf8()+" HTTP/1.1\r\nHost: "+url.authority().toUtf8()+"\r\nConnection: close\r\n\r\n");peer.waitForBytesWritten(test::scaled(5000));
+            QByteArray data;while(peer.waitForReadyRead(test::scaled(5000)))data+=peer.readAll();data+=peer.readAll();return data;};
         const auto response=fetch(signedUrl);QVERIFY(response.startsWith("HTTP/1.1 200"));QVERIFY(response.endsWith("synthetic payload"));
         auto unsignedUrl=signedUrl;unsignedUrl.setQuery(QString{});QVERIFY(fetch(unsignedUrl).startsWith(r2AuthorizationError?"HTTP/1.1 400":"HTTP/1.1 403"));
         QVERIFY(!f.events("PUT")[0].toObject()["headers"].toObject().contains("x-amz-acl"));
@@ -144,6 +144,8 @@ private slots:
     void stalledUploadFailsWhenNoAttemptSentTheWholeFile() {
         S3Fixture f;
         f.reset({{"putPace",QJsonObject{{"stallAfter",65536},{"stallSeconds",3}}}});
+        // Shorter than the stall.
+        f.destination.settings["lowSpeedTimeSeconds"]=1;
         // Larger than the socket buffers between the client and the server, so a stalled
         // server leaves most of the file unread by the transport.
         const auto request=f.request("stalled.bin",QByteArray(16*1024*1024,'t'));

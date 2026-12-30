@@ -7,8 +7,8 @@
 #include "core/CaBundle.h"
 #include "core/Operation.h"
 #include "fixtures/ChildProcesses.h"
+#include "fixtures/FixtureServer.h"
 #include <QCryptographicHash>
-#include <QEventLoop>
 #include <QFile>
 #include <QJsonDocument>
 #include <QProcess>
@@ -32,9 +32,8 @@ QByteArray fetch(const QUrl& url, int* status = nullptr) {
     QNetworkRequest request(url);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     auto* reply = nam.get(request);
-    QEventLoop loop;
-    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-    loop.exec();
+    // A server that never answers ends as status 0.
+    if (!test::waitFor([&] { return reply->isFinished(); }, 30000)) reply->abort();
     if (status) *status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     const auto body = reply->readAll();
     reply->deleteLater();
@@ -182,12 +181,9 @@ private slots:
         sf.close();
 
         QProcess srv;
-        srv.start("python3", {scriptPath});
-        QVERIFY(srv.waitForStarted(5000));
-        QVERIFY(srv.waitForReadyRead(5000));
-        const int port = QString::fromUtf8(srv.readLine()).trimmed().toInt();
+        struct StopServer { QProcess& p; ~StopServer() { test::stopFixtureServer(p); } } stopSrv{srv};
+        const int port = test::startFixtureServer(srv, {scriptPath}).toInt();
         QVERIFY(port > 0);
-        struct StopServer { QProcess& p; ~StopServer() { p.terminate(); p.waitForFinished(3000); } } stopSrv{srv};
 
         const QString base = QStringLiteral("http://127.0.0.1:%1").arg(port);
         auto settings = dav::webdavDefaults();

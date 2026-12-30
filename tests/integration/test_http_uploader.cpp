@@ -4,6 +4,7 @@
 #include "fixtures/U2Fixtures.h"
 #include "core/Shorteners.h"
 #include "app/ShortenerClient.h"
+#include "fixtures/FixtureServer.h"
 #include "fixtures/HttpControl.h"
 #include "fixtures/ChildProcesses.h"
 #include "fixtures/Waits.h"
@@ -47,13 +48,13 @@ public:
     QString base;
     Destination destination;
     HttpFixture() : provider(credentials) {
-        process.start("python3", {HTTP_FIXTURE_PATH});
-        if (!process.waitForStarted() || !process.waitForReadyRead()) qFatal("fixture failed to start");
-        base = "http://127.0.0.1:" + QString::fromUtf8(process.readLine()).trimmed();
+        const auto port = test::startFixtureServer(process, {HTTP_FIXTURE_PATH});
+        if (port.isEmpty()) qFatal("fixture failed to start");
+        base = "http://127.0.0.1:" + QString::fromUtf8(port);
         destination = {"custom-http", "fixture-profile", "revision-one", settings("json"), {{"mode", "session"}, {"reference", QJsonValue::Null}}};
         store({{"headers/Authorization", "Bearer " + token}});
     }
-    ~HttpFixture() { process.terminate(); process.waitForFinished(); }
+    ~HttpFixture() { test::stopFixtureServer(process); }
     // A multipart upload to the reply style named, with the token in a secret header.
     QJsonObject settings(const QString& style) const {
         auto s = http::defaults();
@@ -126,10 +127,10 @@ public:
         const QUrl url(link);
         QTcpSocket socket;
         socket.connectToHost(url.host(), quint16(url.port()));
-        if (!socket.waitForConnected(5000)) return {0, {}};
+        if (!socket.waitForConnected(scaled(5000))) return {0, {}};
         socket.write("GET " + url.toEncoded(QUrl::RemoveScheme | QUrl::RemoveAuthority) + " HTTP/1.1\r\nHost: " + url.authority().toUtf8() + "\r\nConnection: close\r\n\r\n");
         QByteArray response;
-        while (socket.waitForReadyRead(3000)) response += socket.readAll();
+        while (socket.waitForReadyRead(scaled(3000))) response += socket.readAll();
         response += socket.readAll();
         const auto boundary = response.indexOf("\r\n\r\n");
         return {response.mid(9, 3).toInt(), boundary < 0 ? QByteArray() : response.mid(boundary + 4)};
