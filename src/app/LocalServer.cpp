@@ -19,7 +19,6 @@
 #include <QJsonParseError>
 #include <QPointer>
 #include <QRegularExpression>
-#include <QStandardPaths>
 #include <QTimer>
 #include <cmath>
 #include <climits>
@@ -29,7 +28,7 @@
 #endif
 namespace putgd {
 namespace {
-constexpr qsizetype maximumRequest=1024*1024;
+using SessionProtocol::maximumRequest;
 Error invalid() {return {"invalid_request",putgd::strings::resident::failure::invalid_request(),{}};}
 bool fields(const QJsonObject& object,const QStringList& required,const QStringList& optional={}) {for(auto it=object.begin();it!=object.end();++it)if(!required.contains(it.key())&&!optional.contains(it.key()))return false;for(const auto& key:required)if(!object.contains(key))return false;return true;}
 bool string(const QJsonObject& object,const QString& key,int max=256) {return object[key].isString()&&!object[key].toString().isEmpty()&&object[key].toString().size()<=max;}
@@ -42,8 +41,8 @@ void logRejection(const QString& method,const Error& error) {
 }
 }
 LocalServer::LocalServer(SettingsService& settings,OperationService& operations,HistoryService& history,QObject* parent):QObject(parent),residentEpoch_(QUuid::createUuid().toString(QUuid::WithoutBraces)),personToken_(QString::fromLatin1(QByteArray::fromStdString([]{std::array<quint32,8> words{};QRandomGenerator::system()->fillRange(words.data(),words.size());return std::string(reinterpret_cast<const char*>(words.data()),sizeof(words));}()).toHex())),settings_(settings),operations_(operations),history_(history) {connect(&server_,&LocalIpcServer::newConnection,this,&LocalServer::accept);}
-QString LocalServer::defaultRuntimeDirectory() {const auto runtime=QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);return runtime.isEmpty()?QString{}:QDir(runtime).filePath("putgd");}
-QString LocalServer::defaultSocketPath() {return QDir(defaultRuntimeDirectory()).filePath("session.sock");}
+QString LocalServer::defaultRuntimeDirectory() {return SessionProtocol::defaultRuntimeDirectory();}
+QString LocalServer::defaultSocketPath() {return SessionProtocol::defaultSocketPath();}
 Result LocalServer::listen(const QString& supplied) {
  const auto runtime=supplied.isEmpty()?defaultRuntimeDirectory():supplied;
  if(runtime.isEmpty()||!QDir::isAbsolutePath(runtime))return {{"session_unavailable",putgd::strings::resident::local_server::no_user_runtime_directory(),{}},false};
@@ -65,61 +64,24 @@ Result LocalServer::listen(const QString& supplied) {
  if(!server_.listen(path))return {{"session_unavailable",putgd::strings::resident::local_server::cannot_listen_on_user_session(),{}},false};
  return {{},true};
 }
-// Most methods answer at once. Recording commands that wait on the helper are
-// answered only after it, so their wait outlasts its deadline; exports reply
-// when they start (see RecordingService::exportTo) and need no longer wait.
 int LocalServer::replyDeadlineMs(const QString& method) {
- constexpr int base=15000;
+ constexpr int base=SessionProtocol::defaultDeadlineMs;
  static_assert(recording::helperProbeMs+recording::helperStartupMs<=recordingProbeReplyMs);
  static_assert(recording::helperStopMs<=recordingStopReplyMs);
+ static_assert(scroll::helperStopMs==recordingStopReplyMs);
  static_assert(scroll::helperProbeMs<=scrollProbeReplyMs);
  static_assert(scroll::helperProbeMs+scroll::helperStartupMs+scroll::helperCommandMs<=scrollPrepareReplyMs);
  static_assert(scroll::helperStartupMs+scroll::helperCommandMs+base<=scrollCommandReplyMs);
  static_assert(recording::helperCommandMs+base<=recordingCommandReplyMs);
  static_assert(textjob::maximumDeadlineMs+base<=textJobReplyMs);
  static_assert(UpdateService::childTimeoutMs+base<=updateCheckReplyMs);
- // A record or scroll invoke can run the first capability probe or stop the helper (#3607).
- if(method=="scroll.prepare"||method=="action.invoke")return scrollPrepareReplyMs+base;
- if(method=="scroll.capabilities")return scrollProbeReplyMs+base;
- if(method=="scroll.stop")return scroll::helperStopMs+base;
- if(method.startsWith("scroll."))return scrollCommandReplyMs;
- if(method=="recording.stop")return recordingStopReplyMs+base;
- if(QStringList{"recording.capabilities","recording.microphones","recording.prepare"}.contains(method))return recordingProbeReplyMs+base;
- // Answered once the running job has stopped.
- if(method=="text.cancel")return textJobReplyMs;
- if(QStringList{"recording.select","recording.start","recording.pause","recording.resume","recording.raise","recording.overlay","recording.audio","recording.preview","recording.review"}.contains(method))return recordingCommandReplyMs;
- // Reading the logs and compressing up to 20 MiB stays well inside 45 s; an
- // upload adds the destination test and the upload itself (#123).
- if(method=="diagnostics.bundle")return diagnosticsBundleReplyMs;
- if(method=="diagnostics.uploadTarget")return diagnosticsUploadTargetReplyMs;
- if(method=="history.preview")return historyPreviewReplyMs;
- // history.qr refreshes an expired link first, as Copy link does (#1428).
- if(method=="history.copyLink"||method=="history.copyLinks"||method=="history.qr")return linkRefreshReplyMs;
- // editor.apply with redactText answers when recognition is done, not at once.
- if(method=="editor.apply")return textJobReplyMs;
- if(method=="history.unlockLinkCredentials"||method=="history.unlockCredentials")return keyringUnlockReplyMs;
- // An error log step runs the session method it stands for: unlocking can wait on a keyring prompt (#1753).
- if(method=="errors.act")return keyringUnlockReplyMs;
- // Checking a large folder over GVfs or KIOFuse stats every file before the reply.
- if(method=="upload.files")return uploadFilesReplyMs;
- // #2179: a share waits for automatic cleanup to stop and checks every item's copy before it answers.
- if(method=="page.share"||method=="page.addToDraft"||method=="page.draft")return pageShareReplyMs;
- if(method=="settings.importUploader")return uploaderImportReplyMs;
- if(method=="operation.reportFalseAlarm")return falseAlarmReplyMs;
- // #2183: Save a copy of a capture too large to edit writes it whole, under a 65 s helper deadline.
- if(method=="editor.saveCopy")return editorCopyReplyMs;
- // Setup runs gsettings and waits for the Shell, each with its own bound.
- if(method=="desktop.setup.recheck")return desktopSetupRecheckReplyMs;
- // The checker child has 40 s of its own (#293).
- if(method=="update.check")return updateCheckReplyMs;
- // PaddleOCR model SHA-256 verification and lifecycle calls (#2364).
- if(method=="text.status"||method=="text.downloadModel"||method=="text.cancelModelDownload"||method=="text.deleteModel")return textModelReplyMs;
- if(method=="app.handover")return 10000;
- return base;
+ return SessionProtocol::deadlineMs(method,SessionProtocol::Client::Cli);
 }
 // A host's delete keys (Imgur's) delete an upload by themselves: History's store keeps them, and no reply carries them,
 // whichever method's document holds them (history.list and .detail, a deletion's preparation, acceptance and progress).
-QJsonObject LocalServer::response(const QString& requestId,const Error& error,const QJsonObject& result) {return {{"schemaVersion",1},{"requestId",requestId},{"ok",!error},{"result",error?QJsonObject{}:StorageReceipt::withoutDeleteKeys(result).toObject()},{"error",StorageReceipt::withoutDeleteKeys(error.toJson())}};}
+QJsonObject LocalServer::response(const QString& requestId,const Error& error,const QJsonObject& result) {
+ return StorageReceipt::withoutDeleteKeys(SessionProtocol::response(requestId,error,result)).toObject();
+}
 void LocalServer::accept() {
  while(auto* socket=server_.nextPendingConnection()) {
   if(clients_.size()>=64) {socket->disconnectFromServer();socket->deleteLater();continue;}

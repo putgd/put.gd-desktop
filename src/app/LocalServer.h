@@ -42,7 +42,7 @@ public:
  static QString defaultRuntimeDirectory();
  static QString defaultSocketPath();
  static QJsonObject response(const QString& requestId,const Error&,const QJsonObject&);
- // How long a client waits for this method's reply.
+ // How long the CLI waits for this method's reply.
  static int replyDeadlineMs(const QString& method);
  void dispatch(const QJsonObject&,JsonReply);
  // #1962: the secret this resident hands its own putgd-ui on the private control pipe. A Copy text request
