@@ -6,6 +6,8 @@
 #include <functional>
 
 namespace putgd::traymenu {
+State::State() : attentionLabel(strings::tray::menu::failed_uploads()), output(strings::tray::menu::output()) {}
+
 namespace {
 constexpr int retired = -1;
 

@@ -230,6 +230,9 @@ constexpr int minimumUploadFill=10;
 constexpr int finishingBoundMs=5000,startBoundMs=10000;
 }
 
+QString TrayController::refusalTitle() { return putgd::strings::tray::tray_controller::upload_didnt_start(); }
+QString TrayController::chooseOtherUploadsLabel() { return putgd::strings::tray::tray_controller::choose_what_happens(); }
+
 TrayController::Activity TrayController::stageOf(const QJsonObject& operation) {
  // A recording shows its own badge until Upload hands it over.
  if(operation["action"]=="record"&&!recordingHandedOver(operation))return Activity::Idle;

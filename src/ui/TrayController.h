@@ -15,7 +15,6 @@
 #include <QJsonArray>
 #include <functional>
 #include <memory>
-#include "putgd/strings/tray.h"
 
 class QAction;
 class QMenu;
@@ -48,8 +47,8 @@ public:
  // A destination rule's refusal (isRuleRefusal): "Upload didn't start", normal urgency, no diagnostics
  // and no failure badge; "Choose what happens" when Other uploads can fix it (image-only council 2026-12-08).
  void notifyRefusal(const Error&);
- static QString refusalTitle() { return putgd::strings::tray::tray_controller::upload_didnt_start(); }
- static QString chooseOtherUploadsLabel() { return putgd::strings::tray::tray_controller::choose_what_happens(); }
+ static QString refusalTitle();
+ static QString chooseOtherUploadsLabel();
  static constexpr const char* refusalCode = "upload_refused";
  static constexpr const char* chooseOtherUploadsKey = "choose-other-uploads";
  // The Show button of a recording waiting for review (#3156).

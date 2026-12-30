@@ -2055,7 +2055,7 @@ private:
     ElidedLabel* label() const { return static_cast<ElidedLabel*>(widget()); }
 };
 }
-ElidedLabel::ElidedLabel(QWidget* parent) : QLabel(parent) {
+ElidedLabel::ElidedLabel(QWidget* parent) : QLabel(parent), revealActionName_(putgd::strings::ui::ui::show_full_text()) {
     static const bool factory = [] {
         QAccessible::installFactory([](const QString&, QObject* object) -> QAccessibleInterface* {
             if (auto* label = qobject_cast<ElidedLabel*>(object)) return new AccessibleElidedLabel(label);
@@ -2226,6 +2226,9 @@ void Banner::setAction(const QString& text) {
     action_->setVisible(!text.isEmpty());
     styleContent();
     placeAction();
+}
+void Banner::setDismissible(bool visible) {
+    setDismissible(visible, putgd::strings::ui::ui::dismiss_notice());
 }
 void Banner::setDismissible(bool visible, const QString& name) {
     dismiss_->setAccessibleName(name);

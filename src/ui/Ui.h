@@ -19,7 +19,6 @@
 #include <QTabBar>
 #include <QStringList>
 #include <QWidget>
-#include "putgd/strings/ui.h"
 
 class QPushButton;class QApplication;class QLineEdit;
 class QGridLayout;class QFormLayout;class QAbstractButton;class QAbstractScrollArea;class QFontMetricsF;class QBoxLayout;class QFrame;class QHBoxLayout;class QLabel;class QMenu;class QToolButton;
@@ -178,7 +177,8 @@ public:
     void setText(const QString&);
     void setIcon(const QIcon&); // Null restores the tone's glyph.
     void setAction(const QString& text); // Empty hides the action.
-    void setDismissible(bool, const QString& name = putgd::strings::ui::ui::dismiss_notice());
+    void setDismissible(bool);
+    void setDismissible(bool, const QString& name);
     // Fills the box with the tone's surface (warningSurface for Warning), for a standing notice the
     // page leads with. Error banners are always filled.
     void setTinted(bool);
@@ -284,7 +284,7 @@ private:
     bool revealable_ = false;
     QString revealText_;
     QString revealTitle_;
-    QString revealActionName_ = putgd::strings::ui::ui::show_full_text();
+    QString revealActionName_;
     QPointer<QWidget> popup_;
 };
 
