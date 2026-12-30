@@ -119,8 +119,11 @@ public:
  QImage analysisSource() const;
  QRect snapHighlight(const QRect& box) const;
  // Axis-aligned display sampling, with sanitized edge patches and no retained source copy.
+ // When `scaledBase` is supplied (already sampled for `target` at device resolution),
+ // it replaces the unredacted base pass while keeping full-resolution edge sanitization.
  void paintPreviewSource(QPainter&,const QRectF& target,const QRectF& source,
-                         const std::function<void(QPainter&,const QRectF&)>& backdrop={},const QRect& samplingBounds={}) const;
+                         const std::function<void(QPainter&,const QRectF&)>& backdrop={},const QRect& samplingBounds={},
+                         const QImage* scaledBase=nullptr,const QPointF& scaledBaseAt={}) const;
  QImage previewSource(const QRect& area,const QSize& displaySize) const;
  QSize size() const {return base_.size();}
  QRect imageRect() const {return base_.rect();}
@@ -190,6 +193,9 @@ public:
  // blur reads only redacted pixels, annotations are drawn, then crop applies.
  // Fully transparent pixels have their hidden color cleared.
  QImage render() const;
+ // Sanitized preview bounded to `maxEdge` on its longer side (same dimensions
+ // and redaction guarantee as render().scaled(maxEdge, maxEdge, KeepAspectRatio)).
+ QImage renderPreview(int maxEdge) const;
  // PNG with no text, ICC or EXIF chunks. Empty on encoder failure.
  QByteArray exportPng() const;
  // Display-resolution blur for one shape, computed from the redacted base.

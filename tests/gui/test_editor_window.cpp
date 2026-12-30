@@ -7,6 +7,8 @@
 #include "ui/FileDialog.h"
 #include "ui/ScreenFit.h"
 #include "ui/Theme.h"
+#include "ui/Ui.h"
+#include "ui/RoundedBox.h"
 #include "ui/BlurRadius.h"
 #include "editor/EditorCommands.h"
 #include "platform/HostOpen.h"
@@ -1176,6 +1178,110 @@ private slots:
   QCOMPARE(doc.find(textId)->fontPixels,64);
   window.canvas().select(0);
   QCOMPARE(window.canvas().style().fontPixels,64);
+ }
+ void editorCanvasCacheInvalidationAndShadowFidelity(){
+  const auto prevScheme=Theme::scheme();
+  const auto restoreScheme=qScopeGuard([prevScheme]{Theme::setScheme(prevScheme);});
+
+  // 1. Ui::paintImageShadow 9-slice matches the 13-path reference on Dark and is empty on Light.
+  auto refShadow=[](QImage& img,const QRectF& target){
+   QPainter p(&img);
+   p.setRenderHint(QPainter::Antialiasing);
+   p.setBrush(Qt::NoBrush);
+   for(int spread=12;spread>=0;--spread){
+    const int alpha=int(std::lround(89*std::exp(-spread*spread/32.0)));
+    p.setPen(QPen(QColor(0,0,0,alpha),1));
+    p.drawPath(Ui::roundedPath(QRectF(target.translated(0,2).adjusted(-spread,-spread,spread,spread)),spread,Ui::AllCorners,0));
+   }
+  };
+  Theme::setScheme(Theme::Scheme::Dark);
+  for(const qreal dpr:{1.0,2.0}){
+   const QRectF frame(24,24,140,90);
+   QImage got(int(200*dpr),int(150*dpr),QImage::Format_ARGB32_Premultiplied);got.setDevicePixelRatio(dpr);got.fill(Qt::white);
+   QImage ref(got.size(),QImage::Format_ARGB32_Premultiplied);ref.setDevicePixelRatio(dpr);ref.fill(Qt::white);
+   {QPainter p(&got);Ui::paintImageShadow(p,frame);}
+   refShadow(ref,frame);
+   int maxDiff=0;
+   for(int y=0;y<got.height();++y){
+    const auto* a=reinterpret_cast<const QRgb*>(got.constScanLine(y));
+    const auto* b=reinterpret_cast<const QRgb*>(ref.constScanLine(y));
+    for(int x=0;x<got.width();++x){
+     maxDiff=std::max({maxDiff,std::abs(qRed(a[x])-qRed(b[x])),std::abs(qGreen(a[x])-qGreen(b[x])),std::abs(qBlue(a[x])-qBlue(b[x]))});
+    }
+   }
+   QVERIFY2(maxDiff<=2,qPrintable(QString("dpr=%1 shadow maxDiff=%2").arg(dpr).arg(maxDiff)));
+  }
+  Theme::setScheme(Theme::Scheme::Light);
+  {
+   QImage light(200,150,QImage::Format_ARGB32_Premultiplied);light.fill(Qt::white);
+   {QPainter p(&light);Ui::paintImageShadow(p,QRectF(24,24,140,90));}
+   QCOMPARE(light.pixelColor(24,116),QColor(Qt::white));
+  }
+
+  // 2. EditorCanvas caches (scaled base, text sprite, shadow) invalidate on theme, DPR, text edit, undo/redo, zoom.
+  QImage base(1200,800,QImage::Format_RGB32);base.fill(QColor(0x28,0x30,0x3c));
+  {QPainter p(&base);p.fillRect(100,100,300,200,QColor(0x22,0xc5,0x5e));}
+  EditDocument doc(base);
+  Shape label;label.kind=Shape::Kind::Text;label.text=QStringLiteral("First");label.fontPixels=64;label.color=QColor(220,38,38);label.rect=QRect(120,140,260,80);
+  const auto textId=doc.add(label);
+  EditorCanvas canvas(doc);canvas.resize(520,360);canvas.fit();
+  QVERIFY(canvas.zoom()<0.85);
+  auto grab=[&](qreal dpr=1.0){
+   QImage out(int(canvas.width()*dpr),int(canvas.height()*dpr),QImage::Format_RGB32);
+   out.setDevicePixelRatio(dpr);
+   canvas.render(&out);
+   return out;
+  };
+  Theme::setScheme(Theme::Scheme::Dark);
+  const QImage dark1x=grab(1.0);
+  const QImage dark2x=grab(2.0);
+  QCOMPARE(dark2x.size(),QSize(canvas.width()*2,canvas.height()*2));
+  Theme::setScheme(Theme::Scheme::Light);
+  const QImage light1x=grab(1.0);
+  QVERIFY(light1x!=dark1x);
+
+  // Text edit (text + color) invalidates sprite cache immediately.
+  Theme::setScheme(Theme::Scheme::Dark);
+  auto edited=*doc.find(textId);edited.text=QStringLiteral("Updated");edited.color=QColor(59,130,246);
+  QVERIFY(doc.replace(edited));
+  canvas.documentChanged();
+  const QImage afterEdit=grab(1.0);
+  QVERIFY(afterEdit!=dark1x);
+
+  // Undo & redo restore exact frames.
+  QVERIFY(doc.undo());canvas.documentChanged();
+  QCOMPARE(grab(1.0),dark1x);
+  QVERIFY(doc.redo());canvas.documentChanged();
+  QCOMPARE(grab(1.0),afterEdit);
+
+  // Zoom to 100% and back to fitted stays consistent.
+  canvas.actualSize();
+  const QImage at100=grab(1.0);
+  QVERIFY(at100!=afterEdit);
+  canvas.fit();
+  QCOMPARE(grab(1.0),afterEdit);
+
+  // Full-resolution export render() remains crisp full-res vector text (never degraded by fitted cache).
+  const QImage exported=doc.render();
+  QCOMPARE(exported.size(),base.size());
+  int bluePixels=0;
+  for(int y=120;y<260;++y)for(int x=100;x<600;++x){const auto c=exported.pixelColor(x,y);if(c.blue()>200&&c.red()<90)++bluePixels;}
+  QVERIFY2(bluePixels>400,qPrintable(QString("full-res vector text missing: bluePixels=%1").arg(bluePixels)));
+
+  // Fitted scaledBase cache preserves redaction edge sanitization (secret variants render identically).
+  const QRect secretBox(450,260,220,160);
+  QImage secA=base.copy(),secB=base.copy();
+  {QPainter p(&secA);p.fillRect(secretBox,Qt::red);}
+  {QPainter p(&secB);p.fillRect(secretBox,Qt::cyan);}
+  EditDocument docA(secA),docB(secB);
+  Shape cover;cover.kind=Shape::Kind::Redact;cover.rect=secretBox;
+  docA.add(cover);docB.add(cover);
+  EditorCanvas canvasA(docA),canvasB(docB);
+  canvasA.resize(520,360);canvasA.fit();
+  canvasB.resize(520,360);canvasB.fit();
+  QImage imgA(canvasA.size(),QImage::Format_RGB32),imgB(canvasB.size(),QImage::Format_RGB32);
+  canvasA.render(&imgA);canvasB.render(&imgB);
+  QCOMPARE(imgA,imgB);
  }
 };
 QTEST_MAIN(EditorWindowTest)

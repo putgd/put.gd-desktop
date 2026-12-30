@@ -124,9 +124,16 @@ private:
  void placeTextWarning();
  void beginText(const QPointF& imagePoint,const Shape* existing);
  struct Tile {QString key;QByteArray source;QImage image;quint64 used=0;bool hasTransparency=false;};
+ struct TextSprite {QString key;QImage image;QPointF localTopLeft;double renderScale=0;quint64 used=0;};
+ struct ScaledBase {QRect bounds;QSize deviceSize;QPoint deviceOrigin;qint64 scaleKey=0;int dprMilli=0;QImage image;};
+ static constexpr qint64 maxTextSpriteBytes=16*1024*1024;
+ static constexpr qint64 maxSingleTextSpritePixels=2*1024*1024;
+ static constexpr qint64 maxScaledBasePixels=4*1024*1024;
  const Tile& blurTile(const Shape&);
  const Tile& highlightTile(const Shape&);
  const Tile& cachedTile(const Shape&,const QString& key,bool trackSource,QImage (EditDocument::*render)(const Shape&,double) const);
+ bool paintCachedText(QPainter&,const Shape&,double dpr);
+ const QImage* ensureScaledBase(const QRect& bounds,const QRectF& target,double dpr,QPointF& drawAt);
  Shape::Kind kindFor(Tool) const;
  bool drawingTool() const;
  bool selecting() const {return tool_==Tool::Select||tool_==Tool::Style;}
@@ -141,6 +148,8 @@ private:
  QRect cropDraft_,cropOriginal_;
  quint64 selected_=0;
  QHash<quint64,Tile> tiles_;qint64 cacheBytes_=0;quint64 tick_=0;
+ QHash<quint64,TextSprite> textSprites_;qint64 textSpriteBytes_=0;
+ ScaledBase scaledBase_;
  QWidget* textWarning_=nullptr;
  QPointer<QLineEdit> textEditor_;QFont textEditorFont_;QPointF textAnchor_;quint64 textShape_=0;
  int nextStep_=1,stepStart_=1;

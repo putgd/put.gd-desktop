@@ -519,9 +519,9 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
    int edge=1024;
    if(!(params.isEmpty()||(params.size()==1&&params["maxEdge"].isDouble())))return denied("invalid_request",putgd::strings::editor::image_editor::preview_accepts_only_maxedge());
    if(params.contains("maxEdge")){const double value=params["maxEdge"].toDouble();if(std::floor(value)!=value||value<64||value>editor::Commands::maximumPreviewEdge)return denied("invalid_request",putgd::strings::editor::image_editor::maxedge_must_be_an_integer());edge=int(value);}
-   // The preview is drawn from the same sanitized render as Upload.
-   auto image=document->render();if(image.isNull())return denied("edit_export_failed",putgd::strings::editor::image_editor::preview_render_failed());
-   const QSize source=image.size();if(image.width()>edge||image.height()>edge)image=image.scaled(edge,edge,Qt::KeepAspectRatio,Qt::SmoothTransformation);
+   // The preview uses the same sanitized pipeline as Upload, rendered directly at maxEdge scale.
+   const QSize source=document->exportSize();
+   auto image=document->renderPreview(edge);if(image.isNull())return denied("edit_export_failed",putgd::strings::editor::image_editor::preview_render_failed());
    QByteArray png;{QBuffer buffer(&png);buffer.open(QIODevice::WriteOnly);QImageWriter writer(&buffer,"png");if(!writer.write(image))return denied("edit_export_failed",putgd::strings::editor::image_editor::the_preview_could_not_be());}
    if(png.size()>6*1024*1024)return denied("preview_too_large",putgd::strings::editor::image_editor::request_a_smaller_maxedge());
    return {{"mime","image/png"},{"png",QString::fromLatin1(png.toBase64())},{"width",image.width()},{"height",image.height()},{"sourceWidth",source.width()},{"sourceHeight",source.height()}};

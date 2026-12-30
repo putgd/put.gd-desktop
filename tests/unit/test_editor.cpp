@@ -423,6 +423,143 @@ private slots:
   QVERIFY(!plainGraphic.outline.isEmpty());
   QVERIFY(plainGraphic.picture.isNull());
  }
+ void blurInPlaceMatchesReferenceExact(){
+  // Independent scalar reference box blur (3 passes, clamped edges, integer division).
+  auto refBoxLine=[](QRgb* line,int count,qsizetype step,int radius){
+   if(count<2||radius<1)return;
+   std::vector<QRgb> copy(static_cast<size_t>(count));
+   for(int i=0;i<count;++i)copy[size_t(i)]=line[qsizetype(i)*step];
+   const int window=2*radius+1;
+   for(int i=0;i<count;++i){
+    qint64 a=0,r=0,g=0,b=0;
+    for(int d=-radius;d<=radius;++d){
+     const auto p=copy[size_t(std::clamp(i+d,0,count-1))];
+     a+=qAlpha(p);r+=qRed(p);g+=qGreen(p);b+=qBlue(p);
+    }
+    line[qsizetype(i)*step]=qRgba(int(r/window),int(g/window),int(b/window),int(a/window));
+   }
+  };
+  auto refBlur=[&](QImage img,const QRect& req,int radius){
+   const auto area=EditDocument::clampRect(req,img.rect());
+   if(area.isEmpty()||radius<1||img.depth()!=32)return img;
+   const int box=std::max(1,radius/2);
+   const auto stride=img.bytesPerLine()/qsizetype(sizeof(QRgb));
+   for(int pass=0;pass<3;++pass){
+    for(int y=area.top();y<=area.bottom();++y)refBoxLine(reinterpret_cast<QRgb*>(img.scanLine(y))+area.left(),area.width(),1,box);
+    for(int x=area.left();x<=area.right();++x)refBoxLine(reinterpret_cast<QRgb*>(img.scanLine(area.top()))+x,area.height(),stride,box);
+   }
+   return img;
+  };
+  // Edge, odd, 1-pixel, sub-rect, RGB32 & ARGB32 (alpha fidelity), radii 0..300 (incl. wide fallback).
+  const QList<QSize> sizes{{1,1},{1,17},{17,1},{3,5},{13,19},{97,61}};
+  for(const auto format:{QImage::Format_RGB32,QImage::Format_ARGB32}){
+   for(const auto& sz:sizes){
+    const auto src=noise(sz,quint32(sz.width()*131+sz.height()*17+(format==QImage::Format_ARGB32?7:0)),format);
+    for(const int radius:{0,1,2,18,64,300}){
+     QImage got=src.copy();
+     const QRect area=sz.width()>10&&sz.height()>10?QRect(3,2,sz.width()-7,sz.height()-5):src.rect();
+     EditDocument::blurInPlace(got,area,radius);
+     const QImage expected=refBlur(src.copy(),area,radius);
+     QCOMPARE(got,expected);
+    }
+   }
+  }
+  // Privacy edge check: changing pixels outside `area` must not alter pixels inside `area`,
+  // and pixels outside `area` must stay untouched.
+  const QRect area(15,12,41,33);
+  const auto a=noise({80,60},901,QImage::Format_ARGB32);
+  auto b=a.copy();
+  for(int y=0;y<b.height();++y)for(int x=0;x<b.width();++x)if(!area.contains(x,y))b.setPixel(x,y,qRgba(255,0,255,128));
+  QImage outA=a.copy(),outB=b.copy();
+  EditDocument::blurInPlace(outA,area,24);EditDocument::blurInPlace(outB,area,24);
+  QCOMPARE(outA.copy(area),outB.copy(area));
+  for(int y=0;y<a.height();++y)for(int x=0;x<a.width();++x)if(!area.contains(x,y))QCOMPARE(outA.pixel(x,y),a.pixel(x,y));
+ }
+ void pixelateInPlaceAndPreviewMatchReferenceAndPrivacy(){
+  auto refPixelate=[](QImage img,const QRect& req,const QPoint& origin,int block){
+   const auto area=EditDocument::clampRect(req,img.rect());
+   if(area.isEmpty()||block<1||img.depth()!=32)return img;
+   auto floorDiv=[](int a,int b){return a>=0?a/b:-((-a+b-1)/b);};
+   const int fc=floorDiv(area.left()-origin.x(),block),lc=floorDiv(area.right()-origin.x(),block);
+   const int fr=floorDiv(area.top()-origin.y(),block),lr=floorDiv(area.bottom()-origin.y(),block);
+   for(int br=fr;br<=lr;++br){
+    const int top=std::max(origin.y()+br*block,area.top()),bottom=std::min(origin.y()+(br+1)*block-1,area.bottom());
+    for(int bc=fc;bc<=lc;++bc){
+     const int left=std::max(origin.x()+bc*block,area.left()),right=std::min(origin.x()+(bc+1)*block-1,area.right());
+     qint64 sa=0,sr=0,sg=0,sb=0,n=0;
+     for(int y=top;y<=bottom;++y)for(int x=left;x<=right;++x){const auto p=img.pixel(x,y);sa+=qAlpha(p);sr+=qRed(p);sg+=qGreen(p);sb+=qBlue(p);++n;}
+     const QRgb c=qRgba(int(sr/n),int(sg/n),int(sb/n),int(sa/n));
+     for(int y=top;y<=bottom;++y)for(int x=left;x<=right;++x)img.setPixel(x,y,c);
+    }
+   }
+   return img;
+  };
+  for(const auto format:{QImage::Format_RGB32,QImage::Format_ARGB32}){
+   const auto src=noise({137,93},format==QImage::Format_ARGB32?55:56,format);
+   const QRect area(11,9,103,71);
+   const QPoint origin(5,3);
+   for(const int block:{2,7,16,64}){
+    QImage got=src.copy();
+    EditDocument::pixelateInPlace(got,area,origin,block);
+    QCOMPARE(got,refPixelate(src.copy(),area,origin,block));
+   }
+  }
+  // Preview fidelity & privacy: pixelatePreview matches downsampled reference and leaks zero redacted pixels.
+  const QRect mask(45,25,52,29);
+  const auto base=noise({240,160},77,QImage::Format_ARGB32);
+  const auto varA=secretVariant(base,mask,88),varB=secretVariant(base,mask,89);
+  Shape pix=box(Shape::Kind::Blur,QRect(20,10,190,130));pix.pixelate=true;pix.strength=16;
+  for(const double scale:{0.28,0.5,1.0}){
+   EditDocument docA(varA),docB(varB);
+   docA.add(box(Shape::Kind::Redact,mask));docB.add(box(Shape::Kind::Redact,mask));
+   docA.add(pix);docB.add(pix);
+   docA.setCrop(QRect(30,15,170,115));docB.setCrop(QRect(30,15,170,115));
+   const auto prevA=docA.blurPreview(pix,scale);
+   const auto prevB=docB.blurPreview(pix,scale);
+   QVERIFY(!prevA.isNull());
+   QCOMPARE(prevA,prevB);
+   if(scale==1.0){
+    const auto full=docA.render();
+    const auto crop=docA.crop();
+    QCOMPARE(prevA,full.copy(pix.rect.intersected(crop).translated(-crop.topLeft())));
+   }
+  }
+ }
+ void renderPreviewMatchesSanitizedContractAndScale(){
+  const QRect mask(220,140,190,70);
+  const auto base=noise({960,540},303);
+  const auto varA=secretVariant(base,mask,304),varB=secretVariant(base,mask,305);
+  auto build=[&](const QImage& source,bool styled){
+   EditDocument doc(source);
+   doc.add(box(Shape::Kind::Redact,mask));
+   auto blur=box(Shape::Kind::Blur,mask.adjusted(-40,-30,50,35));blur.strength=18;doc.add(blur);
+   auto pix=box(Shape::Kind::Blur,QRect(mask.right()-20,mask.top(),140,120));pix.pixelate=true;pix.strength=16;doc.add(pix);
+   doc.add(box(Shape::Kind::Highlight,mask.adjusted(-10,-10,20,20)));
+   Shape text;text.kind=Shape::Kind::Text;text.text=QStringLiteral("Preview label");text.fontPixels=36;text.rect=QRect(80,60,280,48);doc.add(text);
+   Shape arrow;arrow.kind=Shape::Kind::Arrow;arrow.from={40,40};arrow.to={200,120};arrow.width=6;doc.add(arrow);
+   if(styled)doc.setCaptureStyle(CaptureStyle::preset("paper"));
+   return doc;
+  };
+  for(const bool styled:{false,true}){
+   const auto docA=build(varA,styled),docB=build(varB,styled);
+   const auto fullSize=docA.exportSize();
+   const auto expectedSize=fullSize.scaled(400,400,Qt::KeepAspectRatio);
+   const auto pA=docA.renderPreview(400),pB=docB.renderPreview(400);
+   QCOMPARE(pA.size(),expectedSize);
+   QCOMPARE(pA,pB);
+   // Requesting maxEdge >= exportSize matches full-resolution render() bit-for-bit.
+   QCOMPARE(docA.renderPreview(std::max(fullSize.width(),fullSize.height())),docA.render());
+  }
+  // Transparent PNG with Clear style keeps alpha=0 hidden RGB cleared in renderPreview().
+  QImage alphaImg(640,400,QImage::Format_ARGB32);alphaImg.fill(qRgba(200,50,50,0));
+  for(int y=80;y<320;++y)for(int x=120;x<520;++x)alphaImg.setPixel(x,y,qRgba(30,150,220,255));
+  EditDocument clearDoc(alphaImg);
+  clearDoc.setCaptureStyle(CaptureStyle::preset("clear"));
+  const auto clearPrev=clearDoc.renderPreview(320);
+  QVERIFY(clearPrev.hasAlphaChannel());
+  QCOMPARE(clearPrev.pixel(0,0),QRgb(0));
+  QCOMPARE(clearPrev.size(),clearDoc.exportSize().scaled(320,320,Qt::KeepAspectRatio));
+ }
 };
 QTEST_MAIN(EditorTest)
 #include "test_editor.moc"

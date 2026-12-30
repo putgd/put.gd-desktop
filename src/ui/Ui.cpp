@@ -1893,14 +1893,65 @@ std::function<void(const QJsonObject&)> BrowserFeedback::opening(const QUrl& url
 
 void paintImageShadow(QPainter& painter, const QRectF& image) {
     if (Theme::scheme() != Theme::Scheme::Dark || image.isEmpty()) return;
+    constexpr int pad = 14, inner = 4, mid = 3;
+    constexpr int corner = pad + inner;
+    constexpr int core = 2 * inner + mid;
+    constexpr int side = 2 * pad + core;
+    const auto paintDirect = [&](QPainter& p, const QRectF& box) {
+        p.save();
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setBrush(Qt::NoBrush);
+        // A bounded 12 px falloff: no full-frame image or effect allocation.
+        for (int spread = 12; spread >= 0; --spread) {
+            const int alpha = int(std::lround(89 * std::exp(-spread * spread / 32.0)));
+            p.setPen(QPen(QColor(0, 0, 0, alpha), 1));
+            p.drawPath(roundedPath(QRectF(box.adjusted(-spread, -spread, spread, spread)), spread, AllCorners, 0));
+        }
+        p.restore();
+    };
+    const QRectF box = image.translated(0, 2);
+    if (painter.worldTransform().type() > QTransform::TxTranslate || box.width() < core + 1 || box.height() < core + 1) {
+        paintDirect(painter, box);
+        return;
+    }
+    const qreal dpr = painter.device() ? painter.device()->devicePixelRatioF() : 1.0;
+    const int scale = std::clamp(int(std::ceil(dpr)), 1, 4);
+    // Tiny bounded 9-slice cache (at most 4 integer scales, <= 120 KB total):
+    // corners stay exact while straight edges stretch the uniform middle strip.
+    static QHash<int, QImage> shadowTiles;
+    auto it = shadowTiles.constFind(scale);
+    if (it == shadowTiles.cend()) {
+        QImage tile(side * scale, side * scale, QImage::Format_ARGB32_Premultiplied);
+        if (tile.isNull()) {
+            paintDirect(painter, box);
+            return;
+        }
+        tile.fill(Qt::transparent);
+        {
+            QPainter tp(&tile);
+            tp.scale(scale, scale);
+            paintDirect(tp, QRectF(pad, pad, core, core));
+        }
+        if (shadowTiles.size() >= 8) shadowTiles.clear();
+        it = shadowTiles.insert(scale, std::move(tile));
+    }
+    const QImage& tile = it.value();
+    const QRectF outer = box.adjusted(-pad, -pad, pad, pad);
+    const qreal xTo[4] = {outer.left(), outer.left() + corner, outer.right() - corner, outer.right()};
+    const qreal yTo[4] = {outer.top(), outer.top() + corner, outer.bottom() - corner, outer.bottom()};
+    const qreal xFrom0[3] = {0, qreal((corner + 1) * scale), qreal((corner + mid) * scale)};
+    const qreal xFrom1[3] = {qreal(corner * scale), qreal((corner + 2) * scale), qreal(side * scale)};
+    const qreal yFrom0[3] = {0, qreal((corner + 1) * scale), qreal((corner + mid) * scale)};
+    const qreal yFrom1[3] = {qreal(corner * scale), qreal((corner + 2) * scale), qreal(side * scale)};
     painter.save();
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setBrush(Qt::NoBrush);
-    // A bounded 12 px falloff: no full-frame image or effect allocation.
-    for (int spread = 12; spread >= 0; --spread) {
-        const int alpha = int(std::lround(89 * std::exp(-spread * spread / 32.0)));
-        painter.setPen(QPen(QColor(0, 0, 0, alpha), 1));
-        painter.drawPath(roundedPath(QRectF(image.translated(0, 2).adjusted(-spread, -spread, spread, spread)), spread, AllCorners, 0));
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, dpr != qreal(scale) || std::floor(outer.left()) != outer.left() || std::floor(outer.top()) != outer.top());
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            if (row == 1 && col == 1) continue;
+            const QRectF dst(QPointF(xTo[col], yTo[row]), QPointF(xTo[col + 1], yTo[row + 1]));
+            const QRectF src(QPointF(xFrom0[col], yFrom0[row]), QPointF(xFrom1[col], yFrom1[row]));
+            if (!dst.isEmpty() && !src.isEmpty()) painter.drawImage(dst, tile, src);
+        }
     }
     painter.restore();
 }
