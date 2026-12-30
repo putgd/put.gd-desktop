@@ -64,12 +64,12 @@ bool rejectsDestination(const Error& error) {
   "proton_credentials_invalid","proton_account_changed","proton_folder_unavailable",
   // The Proton helper's own codes, which only the Proton provider passes on.
   "authentication_required","permission_denied","account_changed","destination_unavailable",
-  // Nextcloud and WebDAV.
-  "webdav_auth_failed","webdav_forbidden","webdav_folder_missing",
-  // SFTP, with the key files ssh can't sign in with. A host key that differs isn't one: another
-  // network can answer at the same address.
+  // Nextcloud, WebDAV and SFTP. Their "no permission" errors aren't here: a server's rule against one file gives them too.
+  "webdav_auth_failed","webdav_folder_missing",
+  // SFTP's include the key files ssh can't sign in with. A host key that differs isn't one:
+  // another network can answer at the same address.
   "ssh_auth_failed","ssh_needs_one_time_code","ssh_no_sftp","ssh_key_missing","ssh_key_unreadable","ssh_key_permissions","ssh_key_public","ssh_key_putty",
-  "sftp_permission_denied","sftp_folder_missing","sftp_not_folder",
+  "sftp_folder_missing","sftp_not_folder",
   "http_authentication_failed"};
  return codes.contains(error.code);
 }

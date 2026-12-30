@@ -130,8 +130,8 @@ private slots:
  // after a restart, for every destination type. A new type says here which of its errors are such refusals.
  // One that may pass on its own, that somebody chose or that is about the one file leaves the passed test.
  void aRefusedUploadFailsThePassedTest(){
-  const QStringList s3{"s3_authentication_failed","s3_permission_denied","s3_bucket_not_found"},dav{"webdav_auth_failed","webdav_forbidden","webdav_folder_missing"};
-  const QStringList s3Kept{"s3_transport_unknown","s3_upload_interrupted","s3_object_too_large"},davKept{"webdav_unreachable","webdav_transport_unknown","webdav_server_error","webdav_rate_limited","webdav_too_large"};
+  const QStringList s3{"s3_authentication_failed","s3_permission_denied","s3_bucket_not_found"},dav{"webdav_auth_failed","webdav_folder_missing"};
+  const QStringList s3Kept{"s3_transport_unknown","s3_upload_interrupted","s3_object_too_large"},davKept{"webdav_unreachable","webdav_transport_unknown","webdav_server_error","webdav_rate_limited","webdav_too_large","webdav_forbidden"};
   struct Errors{QStringList refusals,kept;};
   const QHash<QString,Errors> errors{
    {"s3",{s3,s3Kept}},{r2::providerId,{s3,s3Kept}},
@@ -141,9 +141,9 @@ private slots:
    {dropbox::providerId,{{"dropbox_auth_failed","dropbox_permission_denied","dropbox_folder_unavailable","dropbox_client_required","dropbox_scope_missing"},{"dropbox_transport_unknown","dropbox_upload_stalled","dropbox_rate_limited","dropbox_quota_exceeded"}}},
    {"proton-drive",{{"proton_credentials_invalid","proton_account_changed","proton_folder_unavailable","authentication_required","permission_denied","account_changed","destination_unavailable"},{"proton_request_timeout","proton_result_unknown","destination_file_too_large_for_plan"}}},
    {dav::nextcloudId,{dav,davKept}},{dav::webdavId,{dav,davKept}},
-   {"sftp",{{"ssh_auth_failed","ssh_needs_one_time_code","ssh_no_sftp","ssh_key_missing","ssh_key_unreadable","ssh_key_permissions","ssh_key_public","ssh_key_putty","sftp_permission_denied","sftp_folder_missing","sftp_not_folder"},
-    // Another network can answer at the same address with another host key.
-    {"ssh_host_not_found","ssh_connection_refused","ssh_connection_timeout","ssh_host_key_changed","sftp_connection_lost","sftp_timeout","sftp_transport_unknown","sftp_disk_full"}}},
+   {"sftp",{{"ssh_auth_failed","ssh_needs_one_time_code","ssh_no_sftp","ssh_key_missing","ssh_key_unreadable","ssh_key_permissions","ssh_key_public","ssh_key_putty","sftp_folder_missing","sftp_not_folder"},
+    // Another network can answer at the same address with another host key, and a server can refuse only one file.
+    {"ssh_host_not_found","ssh_connection_refused","ssh_connection_timeout","ssh_host_key_changed","sftp_connection_lost","sftp_timeout","sftp_transport_unknown","sftp_disk_full","sftp_permission_denied"}}},
    {"custom-http",{{"http_authentication_failed"},{"http_connect_failed","http_outcome_unknown","http_server_error","http_rate_limited","http_too_large","http_request_refused"}}},
    // No sign-in, or one error for a refused file and a refused sign-in. Imgur's is also an image over its size limit.
    {catbox::catboxId,{{},{"catbox_connect_failed","catbox_outcome_unknown","catbox_too_large","catbox_request_refused"}}},
