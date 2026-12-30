@@ -130,17 +130,17 @@ struct Input {
         return {};
     }
 };
-// #4290: MP4 and WebM are BT.709 limited range at every size, and say so. Without
-// tags a player guesses: browsers read HD as BT.709, Firefox reads small videos
-// that way too and Chrome reads them as BT.601. One matrix for every size matches
-// the first guess, so a player that ignores the tags is still right for HD. An
-// animated WebP has no tags and is BT.601 by its format; a GIF is RGB.
+// #4290: MP4 and WebM are limited-range YUV with the BT.601 matrix and BT.709
+// primaries and transfer at every size, and say so. Without tags browsers guess,
+// and most take HD for BT.709. The BT.709 matrix is no better: Chrome with
+// hardware decoding on Linux ignores the tag and takes it for BT.601. It gets the
+// primaries right only when they are tagged. An animated WebP has no tags and is
+// BT.601 by its format; a GIF is RGB.
 bool tagsColor(const RecordingConfig& config) { return config.format == "mp4" || config.format == "webm"; }
 // Options for every scale filter of a tagged export's graph, those libavfilter
-// inserts on its own included (the blur overlay works in YUV). The input matrix is
-// named too: FFmpeg 6.1 leaves the YUV frames it converts untagged, and a second
-// conversion would take them for BT.601. RGB input ignores it.
-constexpr const char* taggedScalers = "in_color_matrix=bt709:out_color_matrix=bt709:out_range=tv";
+// inserts on its own included, so its YUV is what the tags say. FFmpeg 6.1 leaves
+// that YUV untagged between filters and takes it for BT.601, which it is.
+constexpr const char* taggedScalers = "out_color_matrix=bt601:out_range=tv";
 struct Graph {
     AVFilterGraph* graph = nullptr;
     AVFilterContext* source = nullptr;
@@ -408,12 +408,10 @@ Error snapToFrames(const QString& path, const recording::KeptSpans& kept, const 
 // stamped in output ticks (driveVideo), so the same chain feeds every format
 // and both GIF passes. The rate filter comes first so that every output frame,
 // a repeat in a frame gap included, is masked on its own (FrameGrid::maskTicks).
-// With `tagged` the graph runs under taggedScalers, so the first conversion asks
-// for the clip's own matrix.
-QString baseVideoGraph(const ExportRequest& request, const FrameGrid& grid, qint64 presentUnitUs, bool tagged) {
+QString baseVideoGraph(const ExportRequest& request, const FrameGrid& grid, qint64 presentUnitUs) {
     // fps holds each frame until the next one's tick and the last one until the
     // source closes at the last tick (driveVideo); trim ends on it exactly.
-    QString graph = QStringLiteral("[in]%1format=rgb24,fps=%2:start_time=0,trim=end_frame=%3").arg(tagged ? QStringLiteral("scale=in_color_matrix=auto,") : QString()).arg(grid.fps).arg(grid.totalTicks);
+    QString graph = QStringLiteral("[in]format=rgb24,fps=%1:start_time=0,trim=end_frame=%2").arg(grid.fps).arg(grid.totalTicks);
     int label = 0;
     // Remove private pixels before any neighbouring pixels can sample them.
     for (const auto& kind : {QStringLiteral("solid"), QStringLiteral("blur")})
@@ -474,7 +472,7 @@ Error openVideoEncoder(AVFormatContext* output, const RecordingConfig& config, c
         auto* c = out.context;
         c->width = size.width(); c->height = size.height(); c->pix_fmt = format; c->time_base = timeBase; c->framerate = {fps, 1};
         // The encoder writes these into its stream, and the muxer into the file.
-        if (tagsColor(config)) { c->colorspace = AVCOL_SPC_BT709; c->color_primaries = AVCOL_PRI_BT709; c->color_trc = AVCOL_TRC_BT709; c->color_range = AVCOL_RANGE_MPEG; }
+        if (tagsColor(config)) { c->colorspace = AVCOL_SPC_SMPTE170M; c->color_primaries = AVCOL_PRI_BT709; c->color_trc = AVCOL_TRC_BT709; c->color_range = AVCOL_RANGE_MPEG; }
         if (vaapi) { c->pix_fmt = AV_PIX_FMT_VAAPI; c->hw_device_ctx = av_buffer_ref(out.device); c->hw_frames_ctx = av_buffer_ref(out.frames); }
         c->gop_size = std::max(1, fps * 2); c->max_b_frames = 0;
         // VA-API encoders get no global header. Their extradata is libavcodec's
@@ -1098,7 +1096,7 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
     // An untagged HD clip used to reach the file with its YUV values unchanged,
     // and browsers read them as BT.709. Read it the same way, so it looks as it did.
     const auto untagged = tagged && input.video->height >= 720 ? AVCOL_SPC_BT709 : AVCOL_SPC_UNSPECIFIED;
-    const auto scrubbed = baseVideoGraph(request, grid, presentUnitUs, tagged && !drawing);
+    const auto scrubbed = baseVideoGraph(request, grid, presentUnitUs);
     // With drawings the first graph delivers one sanitized, writable RGB
     // picture per output tick. The second graph only scales and converts it.
     // Both GIF passes take this path, including repeats across capture gaps.

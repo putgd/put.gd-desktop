@@ -475,7 +475,7 @@ private slots:
 
         Exported exported;
         QVERIFY(readExport(req.output, exported));
-        QCOMPARE(int(exported.space), int(AVCOL_SPC_BT709));
+        QCOMPARE(int(exported.space), int(AVCOL_SPC_SMPTE170M));
         QCOMPARE(int(exported.primaries), int(AVCOL_PRI_BT709));
         QCOMPARE(int(exported.transfer), int(AVCOL_TRC_BT709));
         QCOMPARE(int(exported.range), int(AVCOL_RANGE_MPEG));
