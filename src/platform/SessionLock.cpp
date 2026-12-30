@@ -1,4 +1,5 @@
 #include "SessionLock.h"
+#include "putgd/strings/platform.h"
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
@@ -13,6 +14,7 @@ constexpr int answerMs=500;
 // resident outside a logind session) is an answer that nothing is locked.
 bool silent(const QDBusError& error){return error.type()==QDBusError::NoReply||error.type()==QDBusError::Timeout;}
 }
+Error countdownNotShown() { return {QStringLiteral("session_locked"),putgd::strings::platform::session_lock::the_countdown_was_not_on(),{{QStringLiteral("check"),QStringLiteral("countdown_presented")}}}; }
 void querySessionLocked(QObject* context,std::function<void(bool)> done){
  struct State {int waiting=0;bool locked=false;std::function<void(bool)> done;};
  auto state=std::make_shared<State>();state->done=std::move(done);

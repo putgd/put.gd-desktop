@@ -280,6 +280,7 @@ void WaylandRegionProcess::receive(const QString& type,const QJsonObject& payloa
  }
  fail(unavailable("capture_protocol"));
 }
+void WaylandRegionProcess::cancel(){cancel({"cancelled",putgd::strings::platform::failure::selection_cancelled(),{}});}
 void WaylandRegionProcess::cancel(Error error) {
  if(!busy() || cancelling_) return;
  cancelling_=true; if(!failure_) failure_=std::move(error);

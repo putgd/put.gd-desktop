@@ -125,5 +125,7 @@ void RegionOverlay::press(QPointF point){if(finished_)return;if(tool_.active()){
 void RegionOverlay::move(QPointF point){if(tool_.active()&&!finished_){if(tool_.move(point))repaint();return;}if(!dragging_||finished_)return;const auto previous=selection_;selection_=QRectF(anchor_,point).normalized();++stats_.moves;for(auto* s:surfaces_)s->updateSelection(previous);}
 void RegionOverlay::release(QPointF point){if(tool_.active()&&!finished_){if(tool_.release(point)){finish();emit selected({});}else repaint();return;}if(!dragging_||finished_)return;move(point);if(selection_.width()<minimumSelectionSize||selection_.height()<minimumSelectionSize){cancel();return;}finish();emit selected(selection_);}
 void RegionOverlay::finish(){if(!finished_&&stats_.paints)regionDebugLog(stats_.summary(QStringLiteral("qt region")));finished_=true;hint_.stop();for(auto* s:std::as_const(surfaces_)){s->releaseKeyboard();s->releaseMouse();s->hide();}}
+void RegionSelector::cancel(){cancel({"cancelled",putgd::strings::ui::region_selector::region_selection_cancelled(),{}});}
+void RegionOverlay::cancel(){cancel({"cancelled",putgd::strings::ui::region_overlay::region_selection_cancelled(),{}});}
 void RegionOverlay::cancel(Error error){if(finished_)return;finish();emit cancelled(error);}
 }
