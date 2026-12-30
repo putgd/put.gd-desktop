@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Keep five calendar nightlies and all repository/site/source dependencies.
 
+Drafts of a nightly that failed go too, once a newer nightly is public.
+
 Only GitHub release IDs are deleted; git refs are never mutated. Any unreadable
 protection input aborts the entire plan before a deletion can be attempted.
 Requires gh and zstd (for createrepo_c's primary.xml.zst).
@@ -161,14 +163,17 @@ def repository_tags(get=fetch):
     return indexes
 
 
-def nightly(release):
+def nightly_key(tag):
     try:
-        identity = parse_tag(release['tag_name'])
+        identity = parse_tag(tag)
     except ValueError:
         return None
-    if (identity.channel == 'nightly' and not identity.legacy
-            and release['draft'] is False and release['prerelease'] is True):
-        return identity.key
+    return identity.key if identity.channel == 'nightly' and not identity.legacy else None
+
+
+def nightly(release):
+    if release['draft'] is False and release['prerelease'] is True:
+        return nightly_key(release['tag_name'])
     return None
 
 
@@ -255,6 +260,22 @@ def links(api, release, by_tag):
     return linked
 
 
+def abandoned(by_tag, newest):
+    """The drafts of nightlies older than the newest public one: their runs failed.
+
+    A newer draft may still be uploading, so it stays.
+    """
+    found = set()
+    for tag, release in by_tag.items():
+        installer = tag.removeprefix('sources-').removesuffix('-files')
+        key = nightly_key(installer)
+        if (release['draft'] is True and release['prerelease'] is True and key and key < newest
+                and tag in (installer, source_tag(installer))
+                and (installer not in by_tag or by_tag[installer]['draft'] is True)):
+            found.add(tag)
+    return found
+
+
 def inventory(api):
     return [release for page in api.json('releases?per_page=100', paginate=True) for release in page]
 
@@ -275,7 +296,9 @@ def plan(api, releases, indexes, site):
         if site[channel] is not None:
             protected.add(site[channel]['tag'])
     candidates = {r['tag_name'] for r in nightlies} - newest - protected
-    # Never sweep orphan, stable, draft, legacy or unknown source releases.
+    if nightlies:
+        candidates |= abandoned(by_tag, nightly(nightlies[0])) - protected
+    # Never sweep public orphan, stable, legacy or unknown source releases.
     candidates |= {source_tag(tag) for tag in candidates
                    if source_tag(tag) in by_tag and by_tag[source_tag(tag)]['draft'] is False
                    and by_tag[source_tag(tag)]['prerelease'] is True}
@@ -291,7 +314,7 @@ def plan(api, releases, indexes, site):
             pending.append(dependency)
     deleted = set(by_tag) - keep
     # A linked installer can have become protected while walking manifests.
-    if any(tag.startswith('sources-') and tag[len('sources-'):-len('-files')] not in deleted for tag in deleted):
+    if any(tag.startswith('sources-') and tag[len('sources-'):-len('-files')] in keep for tag in deleted):
         raise ValueError('Cannot delete sources without deleting their installer')
     # Installers first; if a deletion fails, their sources remain intact.
     ordered = sorted(deleted, key=lambda tag: (tag.startswith('sources-'), tag))
