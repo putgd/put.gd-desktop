@@ -223,7 +223,7 @@ private slots:
   const auto failsWith=[&](const Error& error,const char* offer){
    scroll->ensureWidgetVisible(test);if(!waitFor([&]{return test->isEnabled()&&uncovered();}))return false;
    steps.clear();const auto at=test->mapTo(&window,test->rect().center());auto* native=window.windowHandle();
-   QTest::mousePress(native,Qt::LeftButton,{},at);QTest::qWait(100);QTest::mouseRelease(native,Qt::LeftButton,{},at);
+   QTest::mousePress(native,Qt::LeftButton,{},at);putgd::test::settle(100);QTest::mouseRelease(native,Qt::LeftButton,{},at);
    if(!waitFor([&]{return steps==QStringList{"testDestination"};}))return false;
    replies.takeFirst()(error,{});auto* button=window.findChild<QPushButton*>(offer);
    if(!waitFor([&]{return button->isVisible()&&button->isEnabled();}))return false;
