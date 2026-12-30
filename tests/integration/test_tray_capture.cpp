@@ -2,8 +2,11 @@
 #include "fixtures/Waits.h"
 #include "ui/NativeTray.h"
 #include "ui/TrayController.h"
+#include <QDBusArgument>
 #include <QDBusConnection>
 #include <QDBusMessage>
+#include <QDBusPendingCall>
+#include <QDBusVariant>
 #include <QDBusVirtualObject>
 #include <QScopeGuard>
 #include <QTest>
@@ -176,6 +179,29 @@ private slots:
   QVERIFY(delayed);
   QVERIFY2(overlapWait.elapsed()<420,qPrintable(QString("Remaining wait after 250 ms overlap was %1 ms").arg(overlapWait.elapsed())));
   operations.shutdown();
+ }
+ // #4305: Cinnamon asks for the menu with AboutToShowGroup alone. The menu is brought up to date before that answer,
+ // which names what changed.
+ void aHostThatAsksForAGroupGetsTheMenuUpToDate(){
+  NativeTray tray(QDBusConnection::sessionBus());
+  traymenu::State state;connect(&tray,&NativeTray::menuAboutToShow,&tray,[&]{tray.setMenu(state);});
+  auto host=QDBusConnection::connectToBus(QDBusConnection::SessionBus,"tray-host-test");
+  const auto leave=qScopeGuard([]{QDBusConnection::disconnectFromBus("tray-host-test");});
+  const auto ask=[&host](const QString& method,const QVariantList& arguments){
+   auto call=QDBusMessage::createMethodCall(QDBusConnection::sessionBus().baseService(),"/Menu","com.canonical.dbusmenu",method);call.setArguments(arguments);
+   auto pending=host.asyncCall(call);(void)waitFor([&]{return pending.isFinished();});return pending.reply();
+  };
+  const auto group=[&ask](const QList<int>& ids){QList<QList<int>> answer;for(const auto& list:ask("AboutToShowGroup",{QVariant::fromValue(ids)}).arguments())answer.append(qdbus_cast<QList<int>>(list));return answer;};
+  const auto shown=[&ask]{return ask("GetProperty",{50,"visible"}).arguments().value(0).value<QDBusVariant>().variant();};
+  using Answer=QList<QList<int>>;
+  QCOMPARE(shown(),QVariant(false));
+  // The destination's check for encrypted links passed while the menu was closed.
+  state.encryptedRegion=true;
+  QCOMPARE(group({0}),(Answer{{0},{}}));QCOMPARE(shown(),QVariant(true));
+  QCOMPARE(group({0}),(Answer{{},{}}));
+  // A submenu, and an entry put.gd doesn't have.
+  state.encryptedRegion=false;
+  QCOMPARE(group({58,9999}),(Answer{{58},{9999}}));QCOMPARE(shown(),QVariant(false));
  }
 private:
  QTemporaryDir home_;
