@@ -39,6 +39,14 @@ inline constexpr double kRepeatMargin = 0.05;
 inline constexpr double kWholeCells = 0.99;
 inline constexpr double kWholeShare = 0.90;
 
+// A browser can draw a page's text anew while it rests: Chrome turns greyscale
+// antialiasing into subpixel (LCD) antialiasing some time after scrolling
+// stopped, and keeps drawing it so (#1537's A-first row: 16% of the textured
+// cells changed in place, every later frame in the new look). Each cell moves
+// a little: within twice the cell tolerance nearly all agree where they were,
+// where a page moved by even a pixel or a playing video agrees on far fewer.
+inline constexpr unsigned kRedrawTolerance = 2;
+
 inline int sliverRows(const TrackerOptions& o, int h) {
   return std::max(o.minOverlapRows, int(std::ceil(o.minOverlapFraction * h)));
 }
