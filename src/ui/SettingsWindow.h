@@ -261,6 +261,8 @@ private:
  void allowControl(QWidget*,bool allowed);bool setupBusy_=false;
  void setupFeedback(const QString&,bool success=false);
  void showTestNotice(const QString& message);
+ // A finished step that asks for another test. SHOWN: its destination is the one on screen.
+ void askForTest(const QString& message,bool shown);
  QString destinationFeedback()const;
  void populate();QJsonObject profileEditorState()const;void applyProfileEditor(const QJsonObject&);QJsonObject editedProfile()const;
  void endAppearancePreview();

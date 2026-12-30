@@ -2193,7 +2193,7 @@ connect(combo,&QComboBox::activated,this,[this,combo,edit,showForever](int index
  pageLayout->insertWidget(pageLayout->indexOf(PreferenceRows::sectionFor(credentialForm)),dav_);
  // Each setting saves on its own, so a refused address never holds back the folder (#1872). An
  // address and the plain HTTP switch it may need go together.
- connect(dav_,&DavDestinationPanel::edited,this,[this](const QString& field){if(loading_)return;dirty();
+ connect(dav_,&DavDestinationPanel::edited,this,[this](const QString& field){if(loading_)return;showTestNotice({});dirty();
   // An address and the plain HTTP switch are one field group (fieldGroups): one edit queues the group.
   queueEdit(dav_,"/profiles/{profile}/settings/"+field);
   if(updateProviderVisibility_)updateProviderVisibility_();});
@@ -5652,6 +5652,7 @@ void SettingsWindow::showTestNotice(const QString& message){
  // Trust key and Create folder are further up the page, so the row can be out of sight.
  QTimer::singleShot(0,testNotice_,[this]{if(testNotice_->isHidden())return;destinationScroll_->widget()->layout()->activate();destinationScroll_->ensureWidgetVisible(findControl<QWidget*>("destinationTestSection"),0,space(Space::xl));});
 }
+void SettingsWindow::askForTest(const QString& message,bool shown){setupFeedback(shown?QString{}:message,true);if(shown)showTestNotice(message);}
 void SettingsWindow::setupFeedback(const QString& message,bool success){
  showTestNotice({});
  for(auto* label:{status_,destinationStatus_}){
@@ -6196,12 +6197,8 @@ void SettingsWindow::pollSetup(){
      const bool shown=data["profileId"]==profileId_->text()&&providerType_->currentData()==SftpPanel::provider();
      if(kind=="inspectAccount"){if(shown)sftpPanel_->setResolved(result["line"].toString());emit viewStateChanged();return;}
      // The resident recorded the key in the destination; the reloaded form shows it.
-     if(kind=="trustHostKey"||kind=="createFolder"){
-      const auto message=kind=="trustHostKey"?putgd::strings::settings::settings_window::host_key_trusted(result["fingerprint"].toString()):putgd::strings::settings::settings_window::sftp_folder_created(result["path"].toString());
-      setupFeedback(shown?QString{}:message,true);
-      if(shown){sftpPanel_->clearOffers();showTestNotice(message);}
-      emit viewStateChanged();return;
-     }
+     if(kind=="trustHostKey"){if(shown)sftpPanel_->clearOffers();askForTest(putgd::strings::settings::settings_window::host_key_trusted(result["fingerprint"].toString()),shown);emit viewStateChanged();return;}
+     if(kind=="createFolder"){if(shown)sftpPanel_->clearOffers();askForTest(putgd::strings::settings::settings_window::sftp_folder_created(result["path"].toString()),shown);emit viewStateChanged();return;}
      const auto withEphemeralNote=[&](const QString& text){
       return currentTest&&result["ephemeralCredentials"].toBool()&&credentialStoreButton_
        ?putgd::strings::settings::settings_window::test_credentials_not_saved(text,credentialStoreButton_->text())

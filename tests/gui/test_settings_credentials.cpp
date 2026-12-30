@@ -199,13 +199,15 @@ private slots:
   QVERIFY(!password->isEnabled()&&!key->isEnabled()&&!passphrase->isEnabled());
   tests.takeFirst()({},{{"summary","Connected"}});PUTGD_TRY_VERIFY(password->isEnabled()&&test->isEnabled());
  }
- // #4342: after Trust key and Create folder put.gd asks for another test. It says so beside Test upload,
+ // #4342: after Trust key, and after Create folder for SFTP and WebDAV, put.gd asks for another test. It says so beside Test upload,
  // brings that row into view and covers nothing of the button.
  void testAgainIsSaidBesideTheButton(){
   QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
   auto doc=Settings::defaults();doc["profiles"]=QJsonArray{QJsonObject{{"id","sftp-again"},{"label","SFTP here"},{"provider","sftp"},
    {"settings",QJsonObject{{"server","127.0.0.1:2222"},{"user","anna"},{"folder","/upload/captures"},{"publicUrlBase",QJsonValue::Null},{"hostKeyFingerprint",QJsonValue::Null}}},
-   {"credentials",QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}}}}};QVERIFY(service.save(doc,{}));
+   {"credentials",QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}}}},
+   QJsonObject{{"id","dav-again"},{"label","WebDAV here"},{"provider","webdav"},{"settings",QJsonObject{{"address","http://127.0.0.1:8080/dav/shots/"},{"linkBase",QJsonValue::Null},{"allowInsecureHttp",true}}},
+   {"credentials",QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}}}}};QVERIFY(service.save(doc,{}));secrets.setSession("dav-again",{"synthetic-user","synthetic-password",{}});
   UiSessionFixture fixture(service,secrets);fixture.setup.setNamedCredentials(sftp::namedCredentials);
   QStringList steps;QList<JsonReply> replies;
   fixture.setup.setProviderSetup([&](const QString& kind,const Destination&,const QJsonObject&,JsonReply reply,auto){
@@ -216,16 +218,17 @@ private slots:
   const auto uncovered=[&]{const auto r=test->rect().adjusted(4,4,-4,-4);for(const auto& at:{r.topLeft(),r.topRight(),r.center(),r.bottomLeft(),r.bottomRight()})if(window.childAt(test->mapTo(&window,at))!=test)return false;return true;};
   const auto status=[&]{auto state=std::make_shared<QJsonObject>();window.settings()->sftpCommand({{"action","inspect"}},[state](Error,QJsonObject s){*state=s;});waitFor([&]{return !state->isEmpty();});return (*state)["status"].toString();};
   // Presses Test upload, which fails with this error, and then the button that offers the way out.
+  bool outOfSight=false;
   const auto failsWith=[&](const Error& error,const char* offer){
    scroll->ensureWidgetVisible(test);if(!waitFor([&]{return test->isEnabled()&&uncovered();}))return false;
    steps.clear();QTest::mouseClick(test,Qt::LeftButton);if(!waitFor([&]{return steps==QStringList{"testDestination"};}))return false;
    replies.takeFirst()(error,{});auto* button=window.findChild<QPushButton*>(offer);
    if(!waitFor([&]{return button->isVisible()&&button->isEnabled();}))return false;
-   scroll->verticalScrollBar()->setValue(0);scroll->ensureWidgetVisible(button);if(uncovered())return false;       // the row is out of sight here
+   scroll->verticalScrollBar()->setValue(0);scroll->ensureWidgetVisible(button);outOfSight=!uncovered();
    steps.clear();QTest::mouseClick(button,Qt::LeftButton);return waitFor([&]{return steps.size()==1;});};
   Announcements heard;
   const QString fingerprint="ED25519 SHA256:lKD1cde7y8vs6nPz/4s3tCa5I1qSUf7Et8Vb93KG/90";
-  QVERIFY(failsWith({"ssh_host_unknown_key","Unknown host key",{{"fingerprint",fingerprint}}},"sftpTrustKey"));QCOMPARE(steps,QStringList{"trustHostKey"});
+  QVERIFY(failsWith({"ssh_host_unknown_key","Unknown host key",{{"fingerprint",fingerprint}}},"sftpTrustKey"));QVERIFY(outOfSight);QCOMPARE(steps,QStringList{"trustHostKey"});
   replies.takeFirst()({},{{"fingerprint",fingerprint}});
   PUTGD_TRY_VERIFY(status().contains("Test again"));PUTGD_TRY_VERIFY(uncovered());
   auto* notice=window.findChild<QLabel*>("destinationTestNotice");QVERIFY(notice&&notice->isVisible());
@@ -242,6 +245,13 @@ private slots:
   // Another folder is another question: the message doesn't stay beside it.
   auto* folder=window.findChild<QLineEdit*>("sftpFolder");folder->setFocus();folder->selectAll();QTest::keyClicks(folder,"/upload/other");test->setFocus();
   PUTGD_TRY_VERIFY(notice->isHidden());
+
+  // WebDAV asks for the same press after Create folder. Its message doesn't follow to another destination.
+  auto* list=window.findChild<QListWidget*>("destinationList");list->setCurrentRow(1);
+  QVERIFY(failsWith({"webdav_folder_missing","No such folder",{{"createFolder",true}}},"webdavCreateFolder"));QCOMPARE(steps,QStringList{"createFolder"});
+  replies.takeFirst()({},{{"created",true}});
+  PUTGD_TRY_COMPARE(notice->text(),QString("Folder created. Test again to check it."));QVERIFY(notice->isVisible());PUTGD_TRY_VERIFY(uncovered());
+  list->setCurrentRow(0);PUTGD_TRY_VERIFY(notice->isHidden());
  }
  // #2103: ui.encryptedLinks answers a mode change only once the file has it, so an agent's next
  // call (setup.storeEncryptPassphrase reads the saved mode) never races the save. Two Capture
