@@ -22,7 +22,9 @@
 #include <QSemaphore>
 #include <QImage>
 #include <atomic>
+#include <condition_variable>
 #include <future>
+#include <mutex>
 #ifdef Q_OS_UNIX
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -1444,6 +1446,706 @@ private slots:
    PUTGD_TRY_COMPARE(journal.operation(batchId).stateName(), QString("completed"));
    QCOMPARE(provider->inner.uploads.load(), 3);
    ops2.shutdown();
+  }
+ }
+ void parallelPreflightBoundedConcurrencyAndSingleFileUnchanged() {
+  const auto makeConfig = [](const QString& root, int concurrentUploads) {
+   auto doc = configuration(root, false);
+   auto limits = doc["limits"].toObject();
+   limits["concurrentUploads"] = concurrentUploads;
+   doc["limits"] = limits;
+   auto naming = doc["naming"].toObject();
+   naming["mode"] = "original";
+   naming["collisionPolicy"] = "rename";
+   doc["naming"] = naming;
+   return doc;
+  };
+
+  // 1) Bounded by concurrentUploads (3) when provider allows 4 and batch has 5 files.
+  {
+   QTemporaryDir d;
+   ProviderRegistry registry;
+   auto provider = std::make_shared<OpaqueProvider>();
+   provider->concurrency = 4;
+   provider->deferChecks = true;
+   provider->dispatcher = this;
+   registry.add("opaque", provider);
+   SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
+   QVERIFY(settings.save(makeConfig(d.path(), 3), {}));
+   Source source;
+   source.payload.kind = "files";
+   for (int i = 0; i < 5; ++i) source.payload.files.append(fixture(d.path(), QString("p%1.txt").arg(i), QByteArray("payload-") + QByteArray::number(i)));
+   OperationService ops(d.filePath("data"), settings, registry, source);
+   PUTGD_TRY_VERIFY(ops.ready());
+   QString id;
+   ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); id = r["operationId"].toString(); });
+   PUTGD_TRY_VERIFY(!id.isEmpty());
+   PUTGD_TRY_COMPARE(provider->checkCompletions.size(), 3);
+   PUTGD_VERIFY_STEADY(provider->checkCompletions.size() == 3, 150);
+
+   // Release one probe -> sliding window admits the 4th probe while keeping <= 3 in flight.
+   provider->checkCompletions.takeFirst()();
+   PUTGD_TRY_COMPARE(provider->checkCompletions.size(), 3);
+   PUTGD_VERIFY_STEADY(provider->checkCompletions.size() == 3, 100);
+
+   // Drain remaining probes.
+   while (provider->checks.load() < 5 || !provider->checkCompletions.isEmpty()) {
+    PUTGD_TRY_VERIFY(!provider->checkCompletions.isEmpty());
+    provider->checkCompletions.takeFirst()();
+   }
+   PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
+   HistoryStore journal(ops.databasePath());
+   const auto op = journal.operation(id);
+   QCOMPARE(op.stateName(), QString("completed"));
+   QCOMPARE(op.items.size(), 5);
+   QSet<QString> finalNames;
+   for (const auto& item : op.items) {
+    QCOMPARE(item.uploadStatus, QString("uploaded"));
+    finalNames.insert(item.candidate);
+   }
+   QCOMPARE(finalNames.size(), 5);
+   QCOMPARE(provider->checks.load(), 5);
+   QCOMPARE(provider->uploads.load(), 5);
+   QCOMPARE(provider->objects.size(), 5);
+   ops.shutdown();
+  }
+
+  // 2) Bounded by provider->maximumConcurrentRequests (2) even when concurrentUploads is 4.
+  {
+   QTemporaryDir d;
+   ProviderRegistry registry;
+   auto provider = std::make_shared<OpaqueProvider>();
+   provider->concurrency = 2;
+   provider->deferChecks = true;
+   provider->dispatcher = this;
+   registry.add("opaque", provider);
+   SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
+   QVERIFY(settings.save(makeConfig(d.path(), 4), {}));
+   Source source;
+   source.payload.kind = "files";
+   for (int i = 0; i < 4; ++i) source.payload.files.append(fixture(d.path(), QString("cap%1.txt").arg(i), QByteArray("cap-") + QByteArray::number(i)));
+   OperationService ops(d.filePath("data"), settings, registry, source);
+   PUTGD_TRY_VERIFY(ops.ready());
+   QString id;
+   ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); id = r["operationId"].toString(); });
+   PUTGD_TRY_VERIFY(!id.isEmpty());
+   PUTGD_TRY_COMPARE(provider->checkCompletions.size(), 2);
+   PUTGD_VERIFY_STEADY(provider->checkCompletions.size() == 2, 150);
+   while (provider->checks.load() < 4 || !provider->checkCompletions.isEmpty()) {
+    PUTGD_TRY_VERIFY(!provider->checkCompletions.isEmpty());
+    provider->checkCompletions.takeFirst()();
+   }
+   PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
+   HistoryStore journal(ops.databasePath());
+   QCOMPARE(journal.operation(id).stateName(), QString("completed"));
+   QCOMPARE(provider->uploads.load(), 4);
+   ops.shutdown();
+  }
+
+  // 3) Single-file upload stays on the direct serial path and completes cleanly.
+  {
+   QTemporaryDir d;
+   ProviderRegistry registry;
+   auto provider = std::make_shared<OpaqueProvider>();
+   provider->concurrency = 4;
+   registry.add("opaque", provider);
+   SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
+   QVERIFY(settings.save(makeConfig(d.path(), 3), {}));
+   Source source;
+   source.payload = textPayload();
+   OperationService ops(d.filePath("data"), settings, registry, source);
+   PUTGD_TRY_VERIFY(ops.ready());
+   QString id;
+   ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); id = r["operationId"].toString(); });
+   PUTGD_TRY_VERIFY(!id.isEmpty());
+   PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
+   HistoryStore journal(ops.databasePath());
+   const auto op = journal.operation(id);
+   QCOMPARE(op.stateName(), QString("completed"));
+   QCOMPARE(op.items.size(), 1);
+   QCOMPARE(op.items[0].uploadStatus, QString("uploaded"));
+   QCOMPARE(provider->checks.load(), 1);
+   QCOMPARE(provider->uploads.load(), 1);
+   ops.shutdown();
+  }
+ }
+ void parallelPreflightSerialProviderStaysSerial() {
+  QTemporaryDir d;
+  ProviderRegistry registry;
+  auto provider = std::make_shared<OpaqueProvider>();
+  provider->concurrency = 1; // 1 request at a time
+  provider->deferChecks = true;
+  provider->dispatcher = this;
+  registry.add("opaque", provider);
+  SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
+  auto doc = configuration(d.path(), false);
+  auto limits = doc["limits"].toObject();
+  limits["concurrentUploads"] = 4;
+  doc["limits"] = limits;
+  QVERIFY(settings.save(doc, {}));
+  Source source;
+  source.payload.kind = "files";
+  for (int i = 0; i < 3; ++i) source.payload.files.append(fixture(d.path(), QString("serial%1.txt").arg(i), QByteArray("serial-") + QByteArray::number(i)));
+  OperationService ops(d.filePath("data"), settings, registry, source);
+  PUTGD_TRY_VERIFY(ops.ready());
+  QString id;
+  ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); id = r["operationId"].toString(); });
+  PUTGD_TRY_VERIFY(!id.isEmpty());
+  for (int i = 0; i < 3; ++i) {
+   PUTGD_TRY_COMPARE(provider->checkCompletions.size(), 1);
+   PUTGD_VERIFY_STEADY(provider->checkCompletions.size() == 1, 120);
+   provider->checkCompletions.takeFirst()();
+  }
+  PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
+  HistoryStore journal(ops.databasePath());
+  const auto op = journal.operation(id);
+  QCOMPARE(op.stateName(), QString("completed"));
+  QCOMPARE(provider->requestsOutsideSession.load(), 0);
+  QCOMPARE(provider->checks.load(), 3);
+  QCOMPARE(provider->uploads.load(), 3);
+  QCOMPARE(provider->objects.size(), 3);
+  ops.shutdown();
+ }
+ void parallelPreflightTwoItemsAndFirstRenamesExistCollisionFree() {
+  struct TwoRenameCollisionProvider final : public StorageProvider {
+   OpaqueProvider inner;
+   QMutex renameMutex;
+   bool firstAlphaRenameSeen = false;
+   bool firstBetaRenameSeen = false;
+   QSet<QString> rejectedFirstRenames;
+   ProviderCapabilities capabilities(const Destination& d) const override { return inner.capabilities(d); }
+   int maximumConcurrentRequests(const Destination& d) const override { return inner.maximumConcurrentRequests(d); }
+   QString serializationKey(const Destination& d, const QJsonObject& o, const QString& n) const override { return inner.serializationKey(d, o, n); }
+   Error validateSettings(const QJsonObject& s) const override { return inner.validateSettings(s); }
+   void stat(const StorageReceipt& r, std::function<void(StatResult)> cb) override { inner.stat(r, std::move(cb)); }
+   void reconcile(const UploadRequest& r, std::function<void(StatResult)> cb) override { inner.reconcile(r, std::move(cb)); }
+   void remove(const DeleteRequest& r, DurableCheckpoint d, std::function<void(DeleteResult)> cb) override { inner.remove(r, std::move(d), std::move(cb)); }
+   void upload(const UploadRequest& r, std::function<void(UploadResult)> cb) override { inner.upload(r, std::move(cb)); }
+   void checkName(const Destination& d, const QString& name, std::function<void(NameCheck)> cb, std::shared_ptr<std::atomic_bool> c = {}) override {
+    {
+     QMutexLocker lock(&renameMutex);
+     const bool alphaRename = name.startsWith(QLatin1String("alpha-")) && !firstAlphaRenameSeen;
+     const bool betaRename = name.startsWith(QLatin1String("beta-")) && !firstBetaRenameSeen;
+     if (alphaRename || betaRename) {
+      if (alphaRename) firstAlphaRenameSeen = true;
+      if (betaRename) firstBetaRenameSeen = true;
+      rejectedFirstRenames.insert(name);
+      QMutexLocker objLock(&inner.mutex);
+      const auto fid = OpaqueProvider::fileId(name);
+      StorageReceipt taken;
+      taken.publicationId = "preexisting-rename-" + name;
+      taken.concurrencyToken = "tok-rename-" + name;
+      taken.objectReference = {{"format", 1}, {"fileId", fid}};
+      inner.objects.insert(fid, taken);
+     }
+    }
+    inner.checkName(d, name, std::move(cb), std::move(c));
+   }
+  };
+
+  QTemporaryDir d;
+  QDir().mkpath(d.filePath("d1"));
+  QDir().mkpath(d.filePath("d2"));
+  QDir().mkpath(d.filePath("d3"));
+  ProviderRegistry registry;
+  auto provider = std::make_shared<TwoRenameCollisionProvider>();
+  provider->inner.concurrency = 4;
+  for (const auto& existing : {QStringLiteral("alpha.txt"), QStringLiteral("beta.txt")}) {
+   StorageReceipt r;
+   r.publicationId = "preexisting-" + existing;
+   r.concurrencyToken = "tok-" + existing;
+   r.objectReference = {{"format", 1}, {"fileId", OpaqueProvider::fileId(existing)}};
+   provider->inner.objects.insert(OpaqueProvider::fileId(existing), r);
+  }
+  registry.add("opaque", provider);
+  SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
+  auto doc = configuration(d.path(), false);
+  auto limits = doc["limits"].toObject();
+  limits["concurrentUploads"] = 4;
+  doc["limits"] = limits;
+  auto naming = doc["naming"].toObject();
+  naming["mode"] = "original";
+  naming["collisionPolicy"] = "rename";
+  doc["naming"] = naming;
+  QVERIFY(settings.save(doc, {}));
+
+  Source source;
+  source.payload.kind = "files";
+  source.payload.files = {
+   fixture(d.filePath("d1"), "alpha.txt", "alpha-bytes"),
+   fixture(d.filePath("d1"), "beta.txt", "beta-bytes"),
+   fixture(d.filePath("d1"), "gamma.txt", "gamma-bytes"),
+   fixture(d.filePath("d2"), "dup.txt", "dup-one"),
+   fixture(d.filePath("d3"), "dup.txt", "dup-two"),
+  };
+  OperationService ops(d.filePath("data"), settings, registry, source);
+  PUTGD_TRY_VERIFY(ops.ready());
+  QString id;
+  ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); id = r["operationId"].toString(); });
+  PUTGD_TRY_VERIFY(!id.isEmpty());
+  PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
+
+  HistoryStore journal(ops.databasePath());
+  const auto op = journal.operation(id);
+  QCOMPARE(op.stateName(), QString("completed"));
+  QCOMPARE(op.items.size(), 5);
+  QVERIFY(provider->firstAlphaRenameSeen);
+  QVERIFY(provider->firstBetaRenameSeen);
+  QCOMPARE(provider->rejectedFirstRenames.size(), 2);
+
+  QSet<QString> finalNames;
+  for (const auto& item : op.items) {
+   QCOMPARE(item.uploadStatus, QString("uploaded"));
+   QVERIFY(!finalNames.contains(item.candidate));
+   QVERIFY(item.candidate != QLatin1String("alpha.txt"));
+   QVERIFY(item.candidate != QLatin1String("beta.txt"));
+   QVERIFY(!provider->rejectedFirstRenames.contains(item.candidate));
+   finalNames.insert(item.candidate);
+  }
+  QCOMPARE(finalNames.size(), 5);
+  // 2 pre-existing base files + 2 pre-existing first renames + 5 uploaded files = 9 distinct objects, 0 overwrites.
+  QCOMPARE(provider->inner.objects.size(), 9);
+  QCOMPARE(provider->inner.uploads.load(), 5);
+  ops.shutdown();
+ }
+ void parallelPreflightCollisionPoliciesOverwriteSkipRenameAndFail() {
+  const auto makeConfig = [](const QString& root, const QString& policy) {
+   auto doc = configuration(root, false);
+   auto limits = doc["limits"].toObject();
+   limits["concurrentUploads"] = 4;
+   doc["limits"] = limits;
+   auto naming = doc["naming"].toObject();
+   naming["mode"] = "original";
+   naming["collisionPolicy"] = policy;
+   doc["naming"] = naming;
+   return doc;
+  };
+  const auto seedObject = [](OpaqueProvider& p, const QString& name, const QString& token) {
+   StorageReceipt r;
+   r.publicationId = "preexisting-" + name;
+   r.concurrencyToken = token;
+   r.objectReference = {{"format", 1}, {"fileId", OpaqueProvider::fileId(name)}};
+   p.objects.insert(OpaqueProvider::fileId(name), r);
+  };
+
+  // 1) overwrite policy: replaces existing objects with matching precondition, uploads absent ones,
+  //    and fails with precondition_missing when an existing object has no concurrencyToken.
+  {
+   QTemporaryDir d;
+   ProviderRegistry registry;
+   auto provider = std::make_shared<OpaqueProvider>();
+   provider->concurrency = 4;
+   seedObject(*provider, "ov-a.txt", "tok-a");
+   seedObject(*provider, "ov-b.txt", "tok-b");
+   seedObject(*provider, "ov-notok.txt", "");
+   registry.add("opaque", provider);
+   SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
+   QVERIFY(settings.save(makeConfig(d.path(), "overwrite"), {}));
+   Source source;
+   source.payload.kind = "files";
+   source.payload.files = {
+    fixture(d.path(), "ov-a.txt", "new-a"),
+    fixture(d.path(), "ov-b.txt", "new-b"),
+    fixture(d.path(), "ov-c.txt", "new-c"),
+    fixture(d.path(), "ov-notok.txt", "new-notok"),
+   };
+   OperationService ops(d.filePath("data"), settings, registry, source);
+   PUTGD_TRY_VERIFY(ops.ready());
+   QString id;
+   ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); id = r["operationId"].toString(); });
+   PUTGD_TRY_VERIFY(!id.isEmpty());
+   PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
+   HistoryStore journal(ops.databasePath());
+   const auto op = journal.operation(id);
+   QCOMPARE(op.stateName(), QString("partial"));
+   QCOMPARE(op.items[0].uploadStatus, QString("uploaded"));
+   QCOMPARE(op.items[0].condition, QString("match"));
+   QCOMPARE(op.items[1].uploadStatus, QString("uploaded"));
+   QCOMPARE(op.items[1].condition, QString("match"));
+   QCOMPARE(op.items[2].uploadStatus, QString("uploaded"));
+   QCOMPARE(op.items[2].condition, QString("absent"));
+   QCOMPARE(op.items[3].uploadStatus, QString("failed"));
+   QCOMPARE(op.items[3].error.code, QString("precondition_missing"));
+   QCOMPARE(provider->uploads.load(), 3);
+   QVERIFY(provider->objects.value(OpaqueProvider::fileId("ov-a.txt")).publicationId != QLatin1String("preexisting-ov-a.txt"));
+   QVERIFY(provider->objects.value(OpaqueProvider::fileId("ov-b.txt")).publicationId != QLatin1String("preexisting-ov-b.txt"));
+   QCOMPARE(provider->objects.value(OpaqueProvider::fileId("ov-notok.txt")).publicationId, QString("preexisting-ov-notok.txt"));
+   ops.shutdown();
+  }
+
+  // 2) skip policy: skips existing items without uploading them, uploads absent items.
+  {
+   QTemporaryDir d;
+   ProviderRegistry registry;
+   auto provider = std::make_shared<OpaqueProvider>();
+   provider->concurrency = 4;
+   seedObject(*provider, "sk-a.txt", "tok-a");
+   seedObject(*provider, "sk-b.txt", "tok-b");
+   registry.add("opaque", provider);
+   SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
+   QVERIFY(settings.save(makeConfig(d.path(), "skip"), {}));
+   Source source;
+   source.payload.kind = "files";
+   source.payload.files = {
+    fixture(d.path(), "sk-a.txt", "skip-a"),
+    fixture(d.path(), "sk-b.txt", "skip-b"),
+    fixture(d.path(), "sk-c.txt", "upload-c"),
+   };
+   OperationService ops(d.filePath("data"), settings, registry, source);
+   PUTGD_TRY_VERIFY(ops.ready());
+   QString id;
+   ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); id = r["operationId"].toString(); });
+   PUTGD_TRY_VERIFY(!id.isEmpty());
+   PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
+   HistoryStore journal(ops.databasePath());
+   const auto op = journal.operation(id);
+   QCOMPARE(op.stateName(), QString("completed"));
+   QCOMPARE(op.items[0].uploadStatus, QString("skipped"));
+   QCOMPARE(op.items[1].uploadStatus, QString("skipped"));
+   QCOMPARE(op.items[2].uploadStatus, QString("uploaded"));
+   QCOMPARE(provider->uploads.load(), 1);
+   QCOMPARE(provider->objects.value(OpaqueProvider::fileId("sk-a.txt")).publicationId, QString("preexisting-sk-a.txt"));
+   QCOMPARE(provider->objects.value(OpaqueProvider::fileId("sk-b.txt")).publicationId, QString("preexisting-sk-b.txt"));
+   ops.shutdown();
+  }
+
+  // 3) Remote alias conflict (case-folding target) & collision_exhausted failure paths
+  //    under rename, skip, and overwrite with parallel preflight.
+  {
+   struct CaseAliasingProvider final : public StorageProvider {
+    OpaqueProvider inner;
+    QString alwaysPresentPrefix;
+    ProviderCapabilities capabilities(const Destination& d) const override { return inner.capabilities(d); }
+    int maximumConcurrentRequests(const Destination& d) const override { return inner.maximumConcurrentRequests(d); }
+    QString serializationKey(const Destination& d, const QJsonObject& o, const QString& n) const override { return inner.serializationKey(d, o, n.toLower()); }
+    Error validateSettings(const QJsonObject& s) const override { return inner.validateSettings(s); }
+    void stat(const StorageReceipt& r, std::function<void(StatResult)> cb) override { inner.stat(r, std::move(cb)); }
+    void reconcile(const UploadRequest& r, std::function<void(StatResult)> cb) override { inner.reconcile(r, std::move(cb)); }
+    void remove(const DeleteRequest& r, DurableCheckpoint d, std::function<void(DeleteResult)> cb) override { inner.remove(r, std::move(d), std::move(cb)); }
+    void upload(const UploadRequest& r, std::function<void(UploadResult)> cb) override { inner.upload(r, std::move(cb)); }
+    void checkName(const Destination& d, const QString& name, std::function<void(NameCheck)> cb, std::shared_ptr<std::atomic_bool> c = {}) override {
+     if (!alwaysPresentPrefix.isEmpty() && name.startsWith(alwaysPresentPrefix)) {
+      const auto fid = OpaqueProvider::fileId(name);
+      cb({"present", {{"format", 1}, {"fileId", fid}}, "tok-stuck", {}});
+      return;
+     }
+     inner.checkName(d, name.toLower(), std::move(cb), std::move(c));
+    }
+   };
+
+   // 3a) Alias conflict under rename (fails second item with name_alias_conflict deterministically),
+   //     plus collision_exhausted on an item whose renames are all present.
+   {
+    QTemporaryDir d;
+    ProviderRegistry registry;
+    auto provider = std::make_shared<CaseAliasingProvider>();
+    provider->inner.concurrency = 4;
+    provider->alwaysPresentPrefix = QStringLiteral("stuck");
+    registry.add("opaque", provider);
+    SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
+    QVERIFY(settings.save(makeConfig(d.path(), "rename"), {}));
+    Source source;
+    source.payload.kind = "files";
+    source.payload.files = {
+     fixture(d.path(), "Report.txt", "upper"),
+     fixture(d.path(), "report.txt", "lower"),
+     fixture(d.path(), "stuck.txt", "never-free"),
+     fixture(d.path(), "free.txt", "ok"),
+    };
+    OperationService ops(d.filePath("data"), settings, registry, source);
+    PUTGD_TRY_VERIFY(ops.ready());
+    QString id;
+    ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); id = r["operationId"].toString(); });
+    PUTGD_TRY_VERIFY(!id.isEmpty());
+    PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
+    HistoryStore journal(ops.databasePath());
+    const auto op = journal.operation(id);
+    QCOMPARE(op.stateName(), QString("partial"));
+    QCOMPARE(op.items[0].uploadStatus, QString("uploaded"));
+    QCOMPARE(op.items[1].uploadStatus, QString("failed"));
+    QCOMPARE(op.items[1].error.code, QString("name_alias_conflict"));
+    QCOMPARE(op.items[2].uploadStatus, QString("failed"));
+    QCOMPARE(op.items[2].error.code, QString("collision_exhausted"));
+    QCOMPARE(op.items[3].uploadStatus, QString("uploaded"));
+    QCOMPARE(provider->inner.uploads.load(), 2);
+    ops.shutdown();
+   }
+
+   // 3b) Alias conflict under overwrite marks both items conflict and uploads neither.
+   {
+    QTemporaryDir d;
+    ProviderRegistry registry;
+    auto provider = std::make_shared<CaseAliasingProvider>();
+    provider->inner.concurrency = 4;
+    registry.add("opaque", provider);
+    SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
+    QVERIFY(settings.save(makeConfig(d.path(), "overwrite"), {}));
+    Source source;
+    source.payload.kind = "files";
+    source.payload.files = {
+     fixture(d.path(), "Report.txt", "upper"),
+     fixture(d.path(), "report.txt", "lower"),
+     fixture(d.path(), "other.txt", "ok"),
+    };
+    OperationService ops(d.filePath("data"), settings, registry, source);
+    PUTGD_TRY_VERIFY(ops.ready());
+    QString id;
+    ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); id = r["operationId"].toString(); });
+    PUTGD_TRY_VERIFY(!id.isEmpty());
+    PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
+    HistoryStore journal(ops.databasePath());
+    const auto op = journal.operation(id);
+    QCOMPARE(op.items[0].uploadStatus, QString("conflict"));
+    QCOMPARE(op.items[1].uploadStatus, QString("conflict"));
+    QCOMPARE(op.items[2].uploadStatus, QString("uploaded"));
+    QCOMPARE(provider->inner.uploads.load(), 1);
+    ops.shutdown();
+   }
+
+   // 3c) Alias conflict under skip keeps index 0 and skips index 1.
+   {
+    QTemporaryDir d;
+    ProviderRegistry registry;
+    auto provider = std::make_shared<CaseAliasingProvider>();
+    provider->inner.concurrency = 4;
+    registry.add("opaque", provider);
+    SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
+    QVERIFY(settings.save(makeConfig(d.path(), "skip"), {}));
+    Source source;
+    source.payload.kind = "files";
+    source.payload.files = {
+     fixture(d.path(), "Report.txt", "upper"),
+     fixture(d.path(), "report.txt", "lower"),
+    };
+    OperationService ops(d.filePath("data"), settings, registry, source);
+    PUTGD_TRY_VERIFY(ops.ready());
+    QString id;
+    ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); id = r["operationId"].toString(); });
+    PUTGD_TRY_VERIFY(!id.isEmpty());
+    PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
+    HistoryStore journal(ops.databasePath());
+    const auto op = journal.operation(id);
+    QCOMPARE(op.stateName(), QString("completed"));
+    QCOMPARE(op.items[0].uploadStatus, QString("uploaded"));
+    QCOMPARE(op.items[1].uploadStatus, QString("skipped"));
+    QCOMPARE(provider->inner.uploads.load(), 1);
+    ops.shutdown();
+   }
+  }
+ }
+ void parallelPreflightMidBatchCheckErrorMatchesSerial() {
+  struct MidBatchErrorProvider final : public StorageProvider {
+   OpaqueProvider inner;
+   ProviderCapabilities capabilities(const Destination& d) const override { return inner.capabilities(d); }
+   int maximumConcurrentRequests(const Destination& d) const override { return inner.maximumConcurrentRequests(d); }
+   QString serializationKey(const Destination& d, const QJsonObject& o, const QString& n) const override { return inner.serializationKey(d, o, n); }
+   Error validateSettings(const QJsonObject& s) const override { return inner.validateSettings(s); }
+   void stat(const StorageReceipt& r, std::function<void(StatResult)> cb) override { inner.stat(r, std::move(cb)); }
+   void reconcile(const UploadRequest& r, std::function<void(StatResult)> cb) override { inner.reconcile(r, std::move(cb)); }
+   void remove(const DeleteRequest& r, DurableCheckpoint d, std::function<void(DeleteResult)> cb) override { inner.remove(r, std::move(d), std::move(cb)); }
+   void upload(const UploadRequest& r, std::function<void(UploadResult)> cb) override { inner.upload(r, std::move(cb)); }
+   void checkName(const Destination& d, const QString& name, std::function<void(NameCheck)> cb, std::shared_ptr<std::atomic_bool> c = {}) override {
+    if (name == QLatin1String("e1.txt")) {
+     cb({"inconclusive", {}, {}, {"synthetic_probe_error", "Synthetic mid-batch check failure", {}}});
+     return;
+    }
+    if (name == QLatin1String("e2.txt")) {
+     cb({"absent", {}, {}, {}});
+     return;
+    }
+    inner.checkName(d, name, std::move(cb), std::move(c));
+   }
+  };
+
+  const auto runWithConcurrency = [](int concurrency, Operation& outOp) {
+   QTemporaryDir d;
+   ProviderRegistry registry;
+   auto provider = std::make_shared<MidBatchErrorProvider>();
+   provider->inner.concurrency = concurrency;
+   registry.add("opaque", provider);
+   SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
+   auto doc = configuration(d.path(), false);
+   auto limits = doc["limits"].toObject();
+   limits["concurrentUploads"] = concurrency;
+   doc["limits"] = limits;
+   auto naming = doc["naming"].toObject();
+   naming["mode"] = "original";
+   naming["collisionPolicy"] = "rename";
+   doc["naming"] = naming;
+   QVERIFY(settings.save(doc, {}));
+   Source source;
+   source.payload.kind = "files";
+   source.payload.files = {
+    fixture(d.path(), "e0.txt", "zero"),
+    fixture(d.path(), "e1.txt", "one"),
+    fixture(d.path(), "e2.txt", "two"),
+    fixture(d.path(), "e3.txt", "three"),
+   };
+   OperationService ops(d.filePath("data"), settings, registry, source);
+   PUTGD_TRY_VERIFY(ops.ready());
+   QString id;
+   ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); id = r["operationId"].toString(); });
+   PUTGD_TRY_VERIFY(!id.isEmpty());
+   PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
+   HistoryStore journal(ops.databasePath());
+   outOp = journal.operation(id);
+   QCOMPARE(provider->inner.uploads.load(), 2);
+   ops.shutdown();
+  };
+
+  Operation serialOp, parallelOp;
+  runWithConcurrency(1, serialOp);
+  if (QTest::currentTestFailed()) return;
+  runWithConcurrency(4, parallelOp);
+  if (QTest::currentTestFailed()) return;
+  QCOMPARE(parallelOp.stateName(), serialOp.stateName());
+  QCOMPARE(parallelOp.stateName(), QString("partial"));
+  QCOMPARE(parallelOp.items.size(), 4);
+  QCOMPARE(serialOp.items.size(), 4);
+  for (int i = 0; i < 4; ++i) {
+   QCOMPARE(parallelOp.items[i].uploadStatus, serialOp.items[i].uploadStatus);
+   QCOMPARE(parallelOp.items[i].error.code, serialOp.items[i].error.code);
+   QCOMPARE(parallelOp.items[i].error.message, serialOp.items[i].error.message);
+  }
+  QCOMPARE(parallelOp.items[0].uploadStatus, QString("uploaded"));
+  QCOMPARE(parallelOp.items[1].uploadStatus, QString("failed"));
+  QCOMPARE(parallelOp.items[1].error.code, QString("synthetic_probe_error"));
+  QCOMPARE(parallelOp.items[1].error.message, QString("Synthetic mid-batch check failure"));
+  QCOMPARE(parallelOp.items[2].uploadStatus, QString("failed"));
+  QCOMPARE(parallelOp.items[2].error.code, QString("existence_unknown"));
+  QCOMPARE(parallelOp.items[3].uploadStatus, QString("uploaded"));
+ }
+ void parallelPreflightCancelAndQuitSettleCleanly() {
+  struct BlockingCheckProvider final : public StorageProvider {
+   OpaqueProvider inner;
+   std::atomic_bool blockCheck{true};
+   std::atomic_int checksStarted{0};
+   std::atomic_int checksActive{0};
+   std::mutex waitMutex;
+   std::condition_variable waitCv;
+   ProviderCapabilities capabilities(const Destination& d) const override { return inner.capabilities(d); }
+   int maximumConcurrentRequests(const Destination& d) const override { return inner.maximumConcurrentRequests(d); }
+   QString serializationKey(const Destination& d, const QJsonObject& o, const QString& n) const override { return inner.serializationKey(d, o, n); }
+   Error validateSettings(const QJsonObject& s) const override { return inner.validateSettings(s); }
+   void stat(const StorageReceipt& r, std::function<void(StatResult)> cb) override { inner.stat(r, std::move(cb)); }
+   void reconcile(const UploadRequest& r, std::function<void(StatResult)> cb) override { inner.reconcile(r, std::move(cb)); }
+   void remove(const DeleteRequest& r, DurableCheckpoint d, std::function<void(DeleteResult)> cb) override { inner.remove(r, std::move(d), std::move(cb)); }
+   void upload(const UploadRequest& r, std::function<void(UploadResult)> cb) override { inner.upload(r, std::move(cb)); }
+   void unblock() {
+    blockCheck.store(false);
+    waitCv.notify_all();
+   }
+   void checkName(const Destination& d, const QString& name, std::function<void(NameCheck)> cb, std::shared_ptr<std::atomic_bool> c = {}) override {
+    if (blockCheck.load()) {
+     ++checksStarted;
+     ++checksActive;
+     struct ActiveGuard { std::atomic_int& n; ~ActiveGuard() { --n; } } guard{checksActive};
+     std::unique_lock lock(waitMutex);
+     while (blockCheck.load() && (!c || !c->load()))
+      waitCv.wait_for(lock, std::chrono::milliseconds(10));
+     if (c && c->load()) {
+      cb({"inconclusive", {}, {}, {"cancelled", "Synthetic parallel check cancelled", {}}});
+      return;
+     }
+    }
+    inner.checkName(d, name, std::move(cb), std::move(c));
+   }
+  };
+
+  const auto makeConfig = [](const QString& root) {
+   auto doc = configuration(root, false);
+   auto archive = doc["archive"].toObject();
+   archive["keepUploads"] = false;
+   doc["archive"] = archive;
+   auto limits = doc["limits"].toObject();
+   limits["concurrentUploads"] = 3;
+   doc["limits"] = limits;
+   return doc;
+  };
+
+  // 1) Manual cancel during parallel checkName: prompt join, zero uploads, all items cancelled.
+  {
+   QTemporaryDir d;
+   ProviderRegistry registry;
+   auto provider = std::make_shared<BlockingCheckProvider>();
+   provider->inner.concurrency = 4;
+   registry.add("opaque", provider);
+   SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
+   QVERIFY(settings.save(makeConfig(d.path()), {}));
+   Source source;
+   source.payload.kind = "files";
+   for (int i = 0; i < 5; ++i) source.payload.files.append(fixture(d.path(), QString("cancel%1.txt").arg(i), QByteArray("c-") + QByteArray::number(i)));
+   OperationService ops(d.filePath("data"), settings, registry, source);
+   PUTGD_TRY_VERIFY(ops.ready());
+   QString id;
+   ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); id = r["operationId"].toString(); });
+   PUTGD_TRY_VERIFY(!id.isEmpty());
+   PUTGD_TRY_COMPARE(provider->checksStarted.load(), 3);
+   bool cancelAck = false;
+   ops.cancel(id, [&](Error e, QJsonObject) { QVERIFY(!e); cancelAck = true; });
+   PUTGD_TRY_VERIFY(cancelAck);
+   PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
+   QCOMPARE(provider->checksActive.load(), 0);
+   QCOMPARE(provider->inner.uploads.load(), 0);
+   HistoryStore journal(ops.databasePath());
+   const auto op = journal.operation(id);
+   QCOMPARE(op.stateName(), QString("cancelled"));
+   QVERIFY(op.cancelled);
+   QCOMPARE(op.items.size(), 5);
+   for (const auto& item : op.items) {
+    QCOMPARE(item.uploadStatus, QString("cancelled"));
+    QCOMPARE(item.error.code, QString("cancelled"));
+   }
+   ops.shutdown();
+  }
+
+  // 2) Quit (shutdown) during parallel checkName: prompt join, zero uploads, exact quitInterrupted()
+  //    settlement (interrupted, not cancelled, artifacts retained) and clean Retry completion.
+  {
+   QTemporaryDir d;
+   ProviderRegistry registry;
+   auto provider = std::make_shared<BlockingCheckProvider>();
+   provider->inner.concurrency = 4;
+   registry.add("opaque", provider);
+   SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
+   QVERIFY(settings.save(makeConfig(d.path()), {}));
+   Source source;
+   source.payload.kind = "files";
+   for (int i = 0; i < 5; ++i) source.payload.files.append(fixture(d.path(), QString("quit%1.txt").arg(i), QByteArray("q-") + QByteArray::number(i)));
+   QString id;
+   {
+    OperationService ops(d.filePath("data"), settings, registry, source);
+    PUTGD_TRY_VERIFY(ops.ready());
+    ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); id = r["operationId"].toString(); });
+    PUTGD_TRY_VERIFY(!id.isEmpty());
+    PUTGD_TRY_COMPARE(provider->checksStarted.load(), 3);
+    ops.shutdown();
+   }
+   QCOMPARE(provider->checksActive.load(), 0);
+   QCOMPARE(provider->inner.uploads.load(), 0);
+   HistoryStore journal(d.filePath("data/history.sqlite"));
+   const auto interrupted = journal.operation(id);
+   QCOMPARE(interrupted.stateName(), QString("interrupted"));
+   QVERIFY(!interrupted.cancelled);
+   QCOMPARE(interrupted.items.size(), 5);
+   for (const auto& item : interrupted.items) {
+    QCOMPARE(item.uploadStatus, QString("failed"));
+    QCOMPARE(item.error.code, QString("operation_interrupted"));
+    QVERIFY2(item.error.message.contains("put.gd quit during this upload."), qPrintable(item.error.message));
+    QVERIFY(QFileInfo::exists(item.artifact.path));
+   }
+
+   // Restart and Retry -> all 5 files upload cleanly with 5 distinct objects.
+   provider->unblock();
+   OperationService restarted(d.filePath("data"), settings, registry, source);
+   PUTGD_TRY_VERIFY(restarted.ready());
+   bool retried = false;
+   restarted.retry(id, [&](Error e, QJsonObject) { QVERIFY2(!e, qPrintable(e.code + ": " + e.message)); retried = true; });
+   PUTGD_TRY_VERIFY(retried);
+   PUTGD_TRY_COMPARE(journal.operation(id).stateName(), QString("completed"));
+   QCOMPARE(provider->inner.uploads.load(), 5);
+   QCOMPARE(provider->inner.objects.size(), 5);
+   restarted.shutdown();
   }
  }
 };
