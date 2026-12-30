@@ -92,6 +92,18 @@ Hyprland briefly refuses connections; requests retry within a 3 s deadline.
   with `target_unavailable`, with the app ID as a second check. The
   toplevel-mapping protocol must map the identifier to the same window address,
   else `capture_target`. There is no fallback to region selection.
+- **Window, from the tray** ([#4331](https://github.com/putgd/put.gd-desktop/issues/4331)):
+  the way to the tray menu can move the focus, so put.gd asks which window. It
+  freezes the screens as a color pick does, outlines the window under the pointer,
+  and captures the one you click or take with Enter. Esc or a right-click cancels.
+  Only windows a person can see are offered: `j/monitors` names the workspaces on
+  show, `j/clients` lists each layer bottom to top, and special workspaces lie over
+  floating windows, which lie over tiled ones. put.gd's own windows cover what is
+  behind them but can't be chosen. With one window to choose there is no question.
+  put.gd reads `j/clients` again after the click and stops with `capture_target` when
+  the window has closed, moved or changed size. The hotkey, the CLI and the MCP helper
+  never ask. To capture a given window from a script, focus it with Hyprland and run
+  `putgd-cli action.invoke '{"action":"window"}'`.
 
 Window capture is client content only: no border, gaps, shadow or the
 titlebar Omarchy's hyprbars plugin draws on floating workspaces. It works for a

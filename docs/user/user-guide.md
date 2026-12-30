@@ -223,10 +223,16 @@ click it to cancel, and nothing is captured. It is never in the picture.
   **Screenshot first** region selection, the countdown runs first and the screen is
   frozen when it ends.
 - A delayed window or monitor capture takes the window that is active, or the monitor
-  under the pointer, when the countdown ends.
+  under the pointer, when the countdown ends. On Hyprland, **Capture window** in the tray
+  asks for the window at that point.
 - A capture started with a hotkey is immediate unless **Also delay captures started
   by a hotkey** is on.
 - If the screen is locked when the countdown ends, nothing is captured.
+
+**Capture window** takes the active window. On Hyprland, opening the tray menu can make
+another window active, so there **Capture window** in the tray outlines the window under
+your pointer: click the one you want, or press Esc to cancel. If only one window can be
+captured, put.gd takes it without asking. The hotkey always takes the active window.
 
 **Repeat last region** captures the same rectangle as your last region capture, with
 no selection step: handy for a series of the same area. Find it in the tray or under the main capture button's arrow. You can also
