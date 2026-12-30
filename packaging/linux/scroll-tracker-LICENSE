@@ -3,7 +3,7 @@ wayscrollshot and mark-shot's shot-stitch crate. The source files in src/core
 include ScrollTracker.h, ScrollTracker.cpp, ScrollFrame.h, ScrollSignature.cpp,
 ScrollScores.h, ScrollScores.cpp, ScrollSearch.cpp, ScrollChoice.cpp,
 ScrollRedraw.cpp, ScrollAlignment.cpp, ScrollLists.cpp, ScrollRepeats.cpp,
-ScrollRecovery.cpp and ScrollStore.h.
+ScrollRecovery.cpp, ScrollWarnings.cpp and ScrollStore.h.
 
 wayscrollshot, https://github.com/jswysnemc/wayscrollshot
 commit 703474ad7b94a504306d7a93d21668ee162ebf1c
