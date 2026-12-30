@@ -5,6 +5,7 @@
 #include "core/HistoryStore.h"
 #include <algorithm>
 #include <QDateTime>
+#include <QCoreApplication>
 #include <QUuid>
 #include <QUrl>
 #include <QMap>
@@ -39,6 +40,19 @@ QString clipboardAddress(const ClipboardPayload& payload){
     (url.scheme()!="https"&&url.scheme()!="http"))return {};
  return text;
 }
+}
+// Read through the native adapter even when an agent pastes into an unfocused
+// Wayland editor. The clipboard import never enters the upload queue.
+void OperationService::setPasteHandler(const std::shared_ptr<EditorSession>& session){
+ session->setPasteHandler([owner=QPointer<OperationService>(this)](std::function<void(PayloadResult)> done){
+  QMetaObject::invokeMethod(QCoreApplication::instance(),[owner,done=std::move(done)]() mutable {
+   if(!owner||owner->stopping_){done({{},{"editor_closed",strings::resident::operation_service::the_editor_closed_before_the(),{}}});return;}
+   auto limits=owner->settings_.snapshot().limits;
+   limits.imagePixels=std::min(limits.imagePixels,EditorJob::admissionPixels);
+   limits.imageBytes=std::min(limits.imageBytes,EditorJob::admissionPixels*4);
+   owner->source_.prepareAcquisition("clipboard",limits)(limits,std::move(done));
+  },Qt::QueuedConnection);
+ });
 }
 void OperationService::shortenClipboard(JsonReply reply) {
  if(shorteningClipboard_){reply({"shortener_busy",linkmsg::busy(),{}},{});return;}

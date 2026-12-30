@@ -165,7 +165,8 @@ EditorWindow::EditorWindow(editor::EditDocument& doc,QWidget* parent):QWidget(pa
    insert->setMenu(menu);insert->setPopupMode(QToolButton::InstantPopup);
    menu->addAction(strings::editor::layer::paste(),this,[this]{insertImage({{"op","insertImage"},{"source","clipboard"}});});
    menu->addAction(strings::editor::layer::choose(),this,[this]{
-    if(busy_||inserting_||chooser_->isOpen())return;
+    if(chooser_->isOpen())return;
+    if(!canInsert()){setFailure(strings::editor::layer::busy());return;}
     chooser_->open({FileDialog::Mode::Open,strings::core::window::title(strings::editor::layer::insert()),{},{},
                     {{strings::editor::layer::formats(),{"*.png","*.jpg","*.jpeg","*.PNG","*.JPG","*.JPEG"}}}},
                    [this](const FileDialog::Result& result){
@@ -1438,7 +1439,7 @@ QJsonObject EditorWindow::viewCommand(const QJsonObject& params,QString& code,QS
 }
 
 void EditorWindow::requestCancel(){
- if(busy_||savingCopy_||copying_)return;
+ if(busy_||inserting_||savingCopy_||copying_)return;
  if(discard_){discard_->raise();discard_->activateWindow();return;}
  if(!doc_.modified()){emit cancelRequested();return;}
  const auto text=lastSave_.value("status")=="saved"?putgd::strings::editor::editor_window::discard_edits_close_your_unsaved():putgd::strings::editor::editor_window::discard_confirmation();
@@ -1462,7 +1463,7 @@ void EditorWindow::closeEvent(QCloseEvent* event){
 void EditorWindow::showEvent(QShowEvent* event){
  QWidget::showEvent(event);if(!shown_){shown_=true;placeProperties();canvas_->fit();canvas_->setFocus();}
 }
-EditorWindow::~EditorWindow(){if(copyThread_)copyThread_->wait();}
+EditorWindow::~EditorWindow(){if(insertThread_)insertThread_->wait();if(copyThread_)copyThread_->wait();}
 namespace {
 QString codeKind(const QString& format){
  static const QHash<QString,QString> names{{"QRCode",putgd::strings::editor::editor_window::qr_code()},{"MicroQRCode",putgd::strings::editor::editor_window::micro_qr_code()},{"DataMatrix","Data Matrix"},{"Aztec",putgd::strings::editor::editor_window::aztec_code()}};

@@ -368,7 +368,7 @@ quint64 EditDocument::insertImage(const QImage& image){
  };
  if(!count(state_))return 0;
  for(qsizetype i=undo_.size();i>0;--i)if(!count(undo_.at(i-1))){
-  while(i-->0){historyBytes_-=bytesOf(undo_.first());undo_.removeFirst();}
+  while(i>0){--i;historyBytes_-=bytesOf(undo_.first());undo_.removeFirst();}
   truncated_=true;
   break;
  }
@@ -520,13 +520,30 @@ void EditDocument::applyRedactions(QImage& image,const QRect& within) const {
 void EditDocument::paintMark(QPainter& painter,const Shape& shape,const TextGraphic* frozenText) const {
  if(shape.kind!=Shape::Kind::Image){paintAnnotation(painter,shape,frozenText);return;}
  // Redact covers inserted pixels as well as the capture, in either order.
+ if(!shape.image||shape.rect.isEmpty())return;
  QRegion visible(shape.rect.intersected(crop()));
- for(const auto& cover:redactionRects())visible-=cover;
- if(visible.isEmpty()||!shape.image)return;
+ QImage pixels=*shape.image;
+ // Clipping destination writes alone lets bilinear sampling pick up hidden
+ // neighbours. Cover every source pixel touched, rounding out on both axes.
+ const auto range=[](int start,int length,int source,int target){
+  return std::pair{int(qint64(start)*source/target),int((qint64(start+length)*source+target-1)/target)};
+ };
+ for(const auto& cover:redactionRects()){
+  const QRect overlap=cover.intersected(shape.rect);
+  if(overlap.isEmpty())continue;
+  visible-=overlap;
+  if(visible.isEmpty())return;
+  const auto local=overlap.translated(-shape.rect.topLeft());
+  const auto [x,endX]=range(local.x(),local.width(),pixels.width(),shape.rect.width());
+  const auto [y,endY]=range(local.y(),local.height(),pixels.height(),shape.rect.height());
+  QPainter mask(&pixels);
+  if(!mask.isActive())return;
+  mask.fillRect(QRect(x,y,endX-x,endY-y),Qt::black);
+ }
  painter.save();
  painter.setClipRegion(visible,Qt::IntersectClip);
  painter.setRenderHint(QPainter::SmoothPixmapTransform);
- painter.drawImage(shape.rect,*shape.image);
+ painter.drawImage(shape.rect,pixels);
  painter.restore();
 }
 

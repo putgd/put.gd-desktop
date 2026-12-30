@@ -18,7 +18,7 @@
 #include <QWidget>
 #include <functional>
 #include "putgd/strings/editor.h"
-class QTimer;class QCheckBox;class QThread;class QSplitter;class QVBoxLayout;class QScrollArea;class QLabel;class QPushButton;class QToolButton;class QComboBox;class QSlider;class QButtonGroup;class QFontComboBox;class QSpinBox;class QHBoxLayout;class QGridLayout;class QBoxLayout;class QDialog;
+class QFile;class QTimer;class QCheckBox;class QThread;class QSplitter;class QVBoxLayout;class QScrollArea;class QLabel;class QPushButton;class QToolButton;class QComboBox;class QSlider;class QButtonGroup;class QFontComboBox;class QSpinBox;class QHBoxLayout;class QGridLayout;class QBoxLayout;class QDialog;
 
 namespace putgd {
 class FileDialog;
@@ -235,6 +235,7 @@ public:
  // agent (#1941): asked for through a session command, so a code holding a secret is withheld: replaced in
  // the copied text, refused as a code of its own (code_withheld). A person's own copy keeps it.
  void insertImage(const QJsonObject& command,TextDone done={});
+ void layerReady(Error,const QString& path={},std::shared_ptr<QFile> staged={},const QString& hash={});
  bool insertingImage() const {return inserting_;}
  void copyRecognizedText(bool all,TextDone done={},bool agent=false);
  void copyCode(int index,TextDone done={},bool agent=false);
@@ -285,6 +286,7 @@ signals:
  void destinationChosen(const QString& profileId);
  void uploadRequested();
  void cancelRequested();
+ void pasteRequested();
  void copyRequested();
  void pinRequested();
 protected:
@@ -383,6 +385,10 @@ private:
  // and the document generation the saved copy holds.
  QJsonObject lastSave_,lastShowInFolder_;QString lastCopiedPath_;quint64 savedGeneration_=0,folderRequest_=0;
  QColor annotationColor_=QColor(220,38,38),highlightColor_=QColor(250,204,21);
+ bool canInsert() const;
+ void finishInsert(Error,const QImage& image={});
+ TextDone insertDone_;
+ QPointer<QThread> insertThread_;
  bool inserting_=false;
  bool closing_=false,busy_=false,shown_=false,savingCopy_=false,copying_=false,localOnly_=false,outputEnabled_=true;
  // Copy text: state, Copy selection and Copy all text, the note, codes, the cut line.

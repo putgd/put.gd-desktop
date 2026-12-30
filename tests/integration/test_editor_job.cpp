@@ -133,6 +133,16 @@ private slots:
   QCOMPARE(ask(*session,"inspect").result["view"].toObject()["zoomPercent"].toDouble(),200.0);
   QCOMPARE(ask(*session,"view",{{"action","explode"}}).error.code,QString("invalid_request"));
   QCOMPARE(ask(*session,"view",{{"action","select"},{"shapeId",999}}).error.code,QString("edit_shape_missing"));
+  // A clipboard read takes the resident adapter path even with an unfocused helper.
+  session->setPasteHandler([](auto deliver){
+   ClipboardPayload data;data.kind="image";data.image=QImage(4,4,QImage::Format_RGB32);data.image.fill(Qt::cyan);
+   deliver({std::move(data),{}});
+  });
+  const QJsonObject paste{{"op","insertImage"},{"source","clipboard"}};
+  auto pasted=ask(*session,"apply",{{"commands",QJsonArray{paste}}});
+  QVERIFY2(!pasted.error,qPrintable(pasted.error.message));
+  QCOMPARE(pasted.result["state"].toObject()["shapes"].toArray().last().toObject()["kind"].toString(),QString("image"));
+  QVERIFY(!ask(*session,"apply",{{"commands",QJsonArray{QJsonObject{{"op","undo"}}}}}).error);
   // The same redaction also covers an image inserted later, after the file goes away.
   const auto path=root.filePath("layer.png");
   QImage sticker(12,8,QImage::Format_RGB32);sticker.fill(Qt::green);sticker.setText("Camera","Synthetic");

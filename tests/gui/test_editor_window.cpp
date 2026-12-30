@@ -68,11 +68,12 @@ class EditorWindowTest:public QObject {
  Q_OBJECT
  static QImage canvasImage(){QImage image(400,260,QImage::Format_RGB32);image.fill(QColor("#20242c"));return image;}
 private slots:
- void pastedImageIsAnEditableLayer(){
+ void insertedImageIsAnEditableLayer(){
   EditDocument doc(canvasImage());EditorWindow window(doc);
   QImage sticker(20,10,QImage::Format_ARGB32);sticker.fill(Qt::green);sticker.setText("Camera","Synthetic");
-  QApplication::clipboard()->setImage(sticker);
-  window.insertImage({{"op","insertImage"},{"source","clipboard"}});
+  QTemporaryDir root;const auto path=root.filePath("sticker.png");
+  QVERIFY(sticker.save(path));
+  window.insertImage({{"op","insertImage"},{"source","file"},{"path",path}});
   QVERIFY(putgd::test::waitFor([&]{return !window.insertingImage();},5000));
   QCOMPARE(doc.shapes().size(),1);
   const auto layer=doc.shapes().first();
@@ -88,6 +89,22 @@ private slots:
   QCOMPARE(reopened.pixelColor(26,31),QColor(Qt::black));
   QCOMPARE(reopened.pixelColor(45,31),QColor(Qt::green));
   QVERIFY(reopened.textKeys().isEmpty());
+ }
+ void resizedLayerCannotSampleAcrossRedaction(){
+  const auto output=[](QColor hidden,bool redactFirst){
+   EditDocument doc(canvasImage());
+   Shape cover;cover.kind=Shape::Kind::Redact;cover.rect={60,30,20,20};
+   QImage sticker(4,2,QImage::Format_RGB32);sticker.fill(Qt::green);
+   sticker.setPixelColor(2,0,hidden);sticker.setPixelColor(2,1,hidden);
+   if(redactFirst)doc.add(cover);
+   const auto id=doc.insertImage(sticker);
+   auto layer=*doc.find(id);layer.rect={20,30,80,20};doc.replace(layer);
+   if(!redactFirst)doc.add(cover);
+   return doc.snapshotForExport().exportPng();
+  };
+  const auto a=output(Qt::blue,true),b=output(Qt::red,false);
+  QVERIFY(!a.isEmpty());QCOMPARE(a,b);
+  QCOMPARE(QImage::fromData(a).pixelColor(30,40),QColor(Qt::green));
  }
  void photoStylesOnlyAffectNewMarks(){
   EditDocument doc(canvasImage());EditorWindow window(doc);

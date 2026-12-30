@@ -333,7 +333,7 @@ def safe_commands(commands: Any) -> bool:
             all(isinstance(command, dict) and command.get('op') in EDITOR_OPS and
                 (command.get('op') != 'insertImage' or command == {'op': 'insertImage', 'source': 'clipboard'} or
                  (set(command) == {'op', 'source', 'path'} and command['source'] == 'file' and
-                  isinstance(command['path'], str) and command['path'].startswith('/') and '\0' not in command['path'])) and
+                  isinstance(command['path'], str) and len(command['path']) <= 4096 and command['path'].startswith('/') and '\0' not in command['path'])) and
                 safe_patch(command) and (command.get('op') != 'redactText' or safe_redact_text(command))
                 for command in commands))
 
