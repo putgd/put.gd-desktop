@@ -21,6 +21,12 @@
 #include <QPointer>
 #include <QRegularExpression>
 #include <QTimer>
+#ifdef Q_OS_LINUX
+#include <QScopeGuard>
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/file.h>
+#endif
 #include <cmath>
 #include <climits>
 #ifdef Q_OS_UNIX
@@ -41,10 +47,24 @@ void logRejection(const QString& method,const Error& error) {
  logging::warning(logIpc(),"Session request rejected",{{"method",name.match(method).hasMatch()?method:QStringLiteral("<invalid>")},{"code",error.code}});
 }
 }
-LocalServer::LocalServer(SettingsService& settings,OperationService& operations,HistoryService& history,QObject* parent):QObject(parent),residentEpoch_(QUuid::createUuid().toString(QUuid::WithoutBraces)),personToken_(QString::fromLatin1(QByteArray::fromStdString([]{std::array<quint32,8> words{};QRandomGenerator::system()->fillRange(words.data(),words.size());return std::string(reinterpret_cast<const char*>(words.data()),sizeof(words));}()).toHex())),settings_(settings),operations_(operations),history_(history) {connect(&server_,&LocalIpcServer::newConnection,this,&LocalServer::accept);}
+LocalServer::LocalServer(SettingsService& settings,OperationService& operations,HistoryService& history,QObject* parent)
+ :LocalServer(settings,operations,history,std::make_unique<LocalIpcServer>(),parent){}
+LocalServer::LocalServer(SettingsService& settings,OperationService& operations,HistoryService& history,std::unique_ptr<LocalIpcServer> endpoint,QObject* parent):QObject(parent),residentEpoch_(QUuid::createUuid().toString(QUuid::WithoutBraces)),personToken_(QString::fromLatin1(QByteArray::fromStdString([]{std::array<quint32,8> words{};QRandomGenerator::system()->fillRange(words.data(),words.size());return std::string(reinterpret_cast<const char*>(words.data()),sizeof(words));}()).toHex())),settings_(settings),operations_(operations),history_(history),server_(std::move(endpoint)) {
+ connect(server_.get(),&LocalIpcServer::newConnection,this,&LocalServer::accept);
+#ifdef Q_OS_LINUX
+ if(!socketPath().isEmpty())server_->setAccepting(true);
+#endif
+}
 QString LocalServer::defaultRuntimeDirectory() {return SessionProtocol::defaultRuntimeDirectory();}
 QString LocalServer::defaultSocketPath() {return SessionProtocol::defaultSocketPath();}
 Result LocalServer::listen(const QString& supplied) {
+ const auto result=claim(*server_,supplied);
+#ifdef Q_OS_LINUX
+ if(result)server_->setAccepting(true);
+#endif
+ return result;
+}
+Result LocalServer::claim(LocalIpcServer& endpoint,const QString& supplied) {
  const auto runtime=supplied.isEmpty()?defaultRuntimeDirectory():supplied;
  if(runtime.isEmpty()||!QDir::isAbsolutePath(runtime))return {{"session_unavailable",putgd::strings::resident::local_server::no_user_runtime_directory(),{}},false};
  QFileInfo fi(runtime);if(fi.isSymLink())return {{"session_unavailable",putgd::strings::resident::local_server::runtime_directory_must_not_be(),{}},false};
@@ -54,6 +74,16 @@ Result LocalServer::listen(const QString& supplied) {
 #endif
  if(!QFile::setPermissions(runtime,QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner))return {{"session_unavailable",putgd::strings::resident::local_server::cannot_restrict_runtime_permissions(),{}},false};
  const auto path=QDir(runtime).filePath("session.sock");
+ // Two cold starts must not both probe a stale socket and then unlink the
+ // winner's newly bound socket. Serialize just the probe through listen.
+ // The kernel releases this directory lock even if the launcher dies here.
+#ifdef Q_OS_LINUX
+ const int directory=::open(bytes.constData(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+ const auto closeDirectory=qScopeGuard([directory]{if(directory>=0)::close(directory);});
+ int locked=-1;
+ if(directory>=0)do{locked=::flock(directory,LOCK_EX);}while(locked<0&&errno==EINTR);
+ if(locked<0)return {{"session_unavailable",putgd::strings::resident::local_server::cannot_listen_on_user_session(),{}},false};
+#endif
  // Probe an existing endpoint. Never unlink a live resident session.
  if(QFileInfo::exists(path)) {const auto probe=probeLocalSession(path,200);if(probe==LocalSessionState::Connected)return {{"session_running",putgd::strings::resident::local_server::a_resident_process_already_owns(),{}},false};
 #ifdef Q_OS_UNIX
@@ -62,7 +92,10 @@ Result LocalServer::listen(const QString& supplied) {
   if(probe!=LocalSessionState::Absent)return {{"session_unavailable",putgd::strings::resident::local_server::cannot_establish_whether_the_existing(),{}},false};
   if(!LocalIpcServer::removeServer(path))return {{"session_unavailable",putgd::strings::resident::local_server::cannot_remove_stale_session_socket(),{}},false};
  }
- if(!server_.listen(path))return {{"session_unavailable",putgd::strings::resident::local_server::cannot_listen_on_user_session(),{}},false};
+ if(!endpoint.listen(path))return {{"session_unavailable",putgd::strings::resident::local_server::cannot_listen_on_user_session(),{}},false};
+#ifdef Q_OS_LINUX
+ endpoint.setAccepting(false);
+#endif
  return {{},true};
 }
 int LocalServer::replyDeadlineMs(const QString& method) {
@@ -84,7 +117,7 @@ QJsonObject LocalServer::response(const QString& requestId,const Error& error,co
  return StorageReceipt::withoutDeleteKeys(SessionProtocol::response(requestId,error,result)).toObject();
 }
 void LocalServer::accept() {
- while(auto* socket=server_.nextPendingConnection()) {
+ while(auto* socket=server_->nextPendingConnection()) {
   if(clients_.size()>=64) {socket->disconnectFromServer();socket->deleteLater();continue;}
   clients_.insert(socket);socket->setReadBufferSize(maximumRequest+1);socket->setProperty("bytes",QByteArray{});socket->setProperty("handled",false);
   auto* deadline=new QTimer(socket);deadline->setSingleShot(true);deadline->start(10000);connect(deadline,&QTimer::timeout,socket,[socket] {socket->disconnectFromServer();});
@@ -160,6 +193,15 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   handover_(p,std::move(reply));
   return;
  }
+ // Setup must see the current owner's saved-login records before changing them.
+ // Log clearing also removes reports even if the log itself is unavailable.
+ const bool needsSavedLogins=destinationStatus_&&method.startsWith("setup.")&&
+    method!="setup.credentialHint"&&method!="setup.inspect"&&method!="setup.cancel";
+ if(!operations_.ownsState()&&(method=="logs.clear"||method=="diagnostics.bundle"||method=="update.check")){
+  reply(operations_.notReadyError(),{});return;
+ }
+ if(!operations_.ownsJournal()&&(method=="settings.importUploader"||needsSavedLogins||method=="update.install"||
+    method=="text.deleteModel"||method=="text.downloadModel")){reply(operations_.notReadyError(),{});return;}
  if(!operations_.ready()&&(method.startsWith("operation.")||method.startsWith("history.")||method.startsWith("delete.")||method=="cache.clear"||(method.startsWith("recording.")&&method!="recording.capabilities"&&method!="recording.windows"&&method!="recording.microphones"))) {reply(operations_.notReadyError(),{});return;}
  if(method=="ui.quit") {
   if(!fields(p,{})){reply(invalid(),{});return;}
@@ -1024,8 +1066,12 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   QJsonObject snapshot{{"build",QJsonDocument::fromJson(buildManifestJson()).object()},{"residentEpoch",residentEpoch_},{"operationsReady",operations_.ready()},{"settings",QJsonObject{{"document",settings_.document()},{"metadata",settings_.metadata()}}},{"diagnostics",uiDiagnostics_?uiDiagnostics_():operations_.diagnostics()}};
   // Why the journal is unavailable, while it is: History shows this instead of a bare wait (#1576).
   if(!operations_.ready())snapshot["operationsError"]=operations_.notReadyError().toJson();
-  // A changed generation tells an open window that a credential read or store ended (#600).
-  if(setup_)snapshot["credentials"]=QJsonObject{{"generation",double(setup_->credentialGeneration())}};
+  // Loading the saved-login index after a wait also changes the hint in an
+  // open Destinations window, even if automatic unlocking is turned off.
+  if(setup_){
+   const bool indexLoaded=destinationStatus_&&operations_.ownsJournal();
+   snapshot["credentials"]=QJsonObject{{"generation",double(setup_->credentialGeneration()+indexLoaded)}};
+  }
   if(setup_)snapshot["shortenerStatus"]=setup_->shortenerStatus();
   if(setup_)snapshot["destinationCredentials"]=setup_->destinationCredentials();
   if(destinationStatus_)snapshot["destinationStatus"]=destinationStatus_->publicJson();

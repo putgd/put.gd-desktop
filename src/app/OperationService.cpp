@@ -56,6 +56,8 @@
 #include <vector>
 #ifdef Q_OS_UNIX
 #include <fcntl.h>
+#include <cerrno>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #else
@@ -196,7 +198,41 @@ void UnavailableSource::copy(const CopyPayload&,std::function<void(Error)> cb) {
 QString OperationService::privateBecause() { return strings::resident::operation_service::because_no_private_uploads(); }
 Error OperationService::notReadyError() const {return ready_?Error{}:startupError_?startupError_:Error{"initializing",putgd::strings::resident::operation_service::wait_resident_journal_recovery(),{}};}
 
-OperationService::OperationService(QString root,SettingsService& settings,ProviderRegistry& providers,SourceAdapter& source,QObject* parent):QObject(parent),root_(std::move(root)),settings_(settings),providers_(providers),source_(source),heapReclamationTimer_(this),observationTimer_(this),installation_(host::installationClass()) {
+ResidentLock::ResidentLock(const QString& root,QString stateRoot)
+ :root_(root),stateRoot_(std::move(stateRoot)),journal_(root+"/resident.lock") {
+ journal_.setStaleLockTime(0);
+}
+ResidentLock::~ResidentLock(){
+ if(journal_.isLocked())journal_.unlock();
+ if(stateFd_>=0)::close(stateFd_);
+}
+Error ResidentLock::claim() {
+ if(journal_.isLocked())return {};
+ // The kernel releases the directory lock on exit, including a crash. Use
+ // the journal's existing retry schedule for both, always in this order.
+ if(stateFd_<0&&!stateRoot_.isEmpty()&&QDir().mkpath(stateRoot_)){
+  const int fd=::open(QFile::encodeName(stateRoot_).constData(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+  if(fd>=0){
+   int result;
+   do{result=::flock(fd,LOCK_EX|LOCK_NB);}while(result<0&&errno==EINTR);
+   if(result==0)stateFd_=fd;
+   else{
+    const bool busy=errno==EWOULDBLOCK;
+    ::close(fd);
+    if(busy)return {"journal_busy",strings::resident::storage_locations::another_session(),{}};
+   }
+  }
+ }
+ const bool accessible=QDir().mkpath(root_)&&QFile::setPermissions(root_,QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner);
+ if(accessible&&journal_.tryLock(0)){stateOwned_=true;return {};}
+ // An older resident only takes resident.lock. Never reclaim that file
+ // ourselves. A malformed lock still gets the manual repair step (#1576).
+ qint64 pid=0;
+ stateOwned_=stateFd_>=0&&!journal_.getLockInfo(&pid,nullptr,nullptr);
+ if(!accessible)return {"history_io",strings::resident::operation_service::couldnt_create_put_gds_data(),{}};
+ return journal_.error()==QLockFile::LockFailedError?StorageLocations::journalLockBusy("journal_busy",root_+"/resident.lock"):Error{"history_io",strings::resident::failure::journal_lock(),{}};
+}
+OperationService::OperationService(QString root,SettingsService& settings,ProviderRegistry& providers,SourceAdapter& source,QObject* parent,std::unique_ptr<ResidentLock> owner):QObject(parent),root_(std::move(root)),journalOwner_(owner?std::move(owner):std::make_unique<ResidentLock>(root_)),settings_(settings),providers_(providers),source_(source),heapReclamationTimer_(this),observationTimer_(this),installation_(host::installationClass()) {
  // Workers consult the current selection after routing, including on a retry of an old operation.
  const auto refreshShorteners=[this]{
   const auto snapshot=settings_.snapshot();
@@ -318,25 +354,32 @@ OperationService::OperationService(QString root,SettingsService& settings,Provid
   ++imagePageReleaseCount_;
   imagePagesPending_=false;
  });
+ ownsState_=journalOwner_->ownsState();ownsJournal_=journalOwner_->ownsJournal();
  recoverJournal();
 }
 void OperationService::recoverJournal() {
  if(stopping_)return;
  const auto path=databasePath(),artifactsRoot=root_+"/artifacts";
- background([this,path,artifactsRoot](Error& e) {
-  if(!QDir().mkpath(root_)||!QFile::setPermissions(root_,QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner)) {e={"history_io",putgd::strings::resident::operation_service::couldnt_create_put_gds_data(),{}};return QJsonObject{};}
-  if(!journalOwner_||!journalOwner_->isLocked()) {journalOwner_=std::make_unique<QLockFile>(root_+"/resident.lock");journalOwner_->setStaleLockTime(0);}
-  if(!journalOwner_->isLocked()&&!journalOwner_->tryLock(0)) {
-   // Qt removes a well-formed lock whose owner is gone; one it cannot verify as stale (malformed or unreadable) is left
-   // alone, with the manual step, and no owner is ever named (#1576).
-   e=journalOwner_->error()==QLockFile::LockFailedError?StorageLocations::journalLockBusy("journal_busy",root_+"/resident.lock"):Error{"history_io",putgd::strings::resident::failure::journal_lock(),{}};return QJsonObject{};
-  }
+ background([this,path,artifactsRoot,needState=!ownsState_,needJournal=!ownsJournal_](Error& e) {
+  e=journalOwner_->claim();
+  const bool state=needState&&journalOwner_->ownsState(),journal=needJournal&&journalOwner_->ownsJournal();
+  if(state||journal)QMetaObject::invokeMethod(this,[this,state,journal]{
+   if(stopping_)return;
+   if(state){ownsState_=true;emit stateAcquired();}
+   if(journal){ownsJournal_=true;emit journalAcquired();}
+  },Qt::QueuedConnection);
+  if(e)return QJsonObject{};
   // Unsubmitted editor sources and recording exports never survive their resident.
   EditorJob::discardStaging(root_+"/editing");
   // #1820: covered copies of a selection's files wait here only until their upload acquires them.
   EditorJob::discardStaging(root_+"/covered");
   EditorJob::discardStaging(root_+"/styled");
   RecordingService::discardStaging(root_+"/recording");
+  const auto scroll=root_+"/scroll";
+  if(!QFileInfo(scroll).isSymLink()&&QDir().mkpath(scroll)){
+   QFile::setPermissions(scroll,QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner);
+   RecordingService::discardStaging(scroll);
+  }
   // Earlier destination tests' journals lose their signed links before any test is admitted (#1680).
   scrubDestinationTestJournals(root_+"/destination-tests");
   destinationTestsReady_=true;

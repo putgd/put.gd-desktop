@@ -117,6 +117,18 @@ private slots:
   const auto other=d.filePath("not-a-socket");QVERIFY(QDir().mkpath(other));QFile file(other+"/session.sock");QVERIFY(file.open(QIODevice::WriteOnly));file.write("preserve");file.close();LocalServer blocked(settings,operations,history);QVERIFY(blocked.listen(other).error);QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),QByteArray("preserve"));
  }
 #ifdef Q_OS_LINUX
+ void aClaimedSessionQueuesRequestsWhileServicesStart() {
+  QTemporaryDir d;const auto runtime=d.filePath("runtime");
+  auto endpoint=std::make_unique<LocalIpcServer>();QVERIFY(LocalServer::claim(*endpoint,runtime));
+  LocalIpcServer second;QCOMPARE(LocalServer::claim(second,runtime).error.code,QString("session_running"));
+  QLocalSocket client;client.connectToServer(endpoint->fullServerName());QVERIFY(client.waitForConnected(1000));
+  client.write(request(endpoint->fullServerName()));QVERIFY(client.waitForBytesWritten(1000));
+  QCoreApplication::processEvents();QVERIFY(!endpoint->nextPendingConnection());
+  ProviderRegistry providers;SettingsService settings(d.filePath("config.json"));Source source;
+  OperationService operations(d.filePath("data"),settings,providers,source);HistoryService history(operations);
+  LocalServer server(settings,operations,history,std::move(endpoint));
+  QVERIFY(QJsonDocument::fromJson(receive(client)).object()["ok"].toBool());
+ }
  void halfClosedRequestReceivesReply() {
   QTemporaryDir d;LocalIpcServer server;QVERIFY(server.listen(d.filePath("session.sock")));
   connect(&server,&LocalIpcServer::newConnection,this,[&]{auto* peer=server.nextPendingConnection();connect(peer,&LocalIpcConnection::readyRead,this,[peer]{if(peer->readAll()=="request")peer->sendAndClose("reply\n");});});

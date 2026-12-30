@@ -269,6 +269,7 @@ bool LocalIpcServer::listen(const QString& path) {
  connect(state_->notifier,&QSocketNotifier::activated,this,[this]{state_->accept();});
  return true;
 }
+void LocalIpcServer::setAccepting(bool enabled){if(state_->notifier)state_->notifier->setEnabled(enabled);}
 QString LocalIpcServer::fullServerName()const{return state_->path;}
 LocalIpcConnection* LocalIpcServer::nextPendingConnection(){return state_->pending.isEmpty()?nullptr:state_->pending.dequeue();}
 bool LocalIpcServer::removeServer(const QString& path){return ::unlink(QFile::encodeName(path).constData())==0;}

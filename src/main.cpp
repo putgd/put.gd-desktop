@@ -392,6 +392,19 @@ int main(int argc,char* argv[]) {
  const auto view=parser.isSet("history")?QStringLiteral("history"):parser.isSet("activity")?QStringLiteral("activity"):QStringLiteral("settings");
  QJsonObject replacedResident,handedOverResident;
  const int activation=activateResident(view,backgroundOnly,replacedResident,handedOverResident);if(activation>=0)return activation;
+ auto endpoint=std::make_unique<putgd::LocalIpcServer>();
+ const auto listening=putgd::LocalServer::claim(*endpoint);if(!listening) {
+  if(listening.error.code=="session_running"){
+   QJsonObject ignoredHandover;
+   const int retry=activateResident(view,backgroundOnly,replacedResident,ignoredHandover,false);
+   if(retry==0)return 0;
+   if(!handedOverResident.isEmpty())notifyLauncherNotice(putgd::strings::resident::handover::start_failed_title(),putgd::strings::resident::handover::start_failed_body(listening.error.message.isEmpty()?listening.error.code:listening.error.message),true);
+   return retry>=0?retry:1;
+  }
+  if(!handedOverResident.isEmpty())notifyLauncherNotice(putgd::strings::resident::handover::start_failed_title(),putgd::strings::resident::handover::start_failed_body(listening.error.message.isEmpty()?listening.error.code:listening.error.message),true);
+  else launcherError(listening.error.code);
+  return 1;
+ }
  // Resolve the private roots, moving an earlier putgd/putgd layout into place,
  // before settings or the journal open anything.
  const auto locations=putgd::StorageLocations::prepare();
@@ -402,6 +415,27 @@ int main(int argc,char* argv[]) {
   else launcherError(message);
   return 1;
  }
+ // Helpers inherit QT_FORCE_STDERR_LOGGING, so their Qt
+ // warnings reach the stderr pipe the resident collects instead of the journal.
+ // Host programs it starts get the value it had (#326).
+ putgd::host::keep("QT_FORCE_STDERR_LOGGING");
+ qputenv("QT_FORCE_STDERR_LOGGING","1");
+ const auto stateRoot=putgd::logging::stateRoot();
+ const auto openDiagnostics=[&]{
+  // Until Settings loads, preserve every file its longest retention allows.
+  putgd::logging::open(stateRoot+"/logs",{365,1073741824},"putgd");
+  putgd::RunMarker::begin(stateRoot,putgd::buildVersion());
+  // The crash handler (#124) writes this resident's record to running.crash;
+  // the next start turns it into a log record. Modules loaded after startup
+  // (the S3 module, Qt plugins) join its map once the session has settled.
+#ifdef Q_OS_LINUX
+  putgd::crash::setOutput(putgd::RunMarker::crashOutput());
+  QTimer::singleShot(15000,&app,[]{putgd::crash::refreshModules();});
+#endif
+ };
+ auto owner=std::make_unique<putgd::ResidentLock>(locations.dataRoot,stateRoot);
+ owner->claim();
+ if(owner->ownsState())openDiagnostics();
  putgd::CredentialStore credentials;
  putgd::ProviderRegistry providers;
  auto s3=std::make_shared<putgd::S3Provider>(credentials);providers.add("s3",s3);
@@ -511,7 +545,7 @@ int main(int argc,char* argv[]) {
 #ifdef PUTGD_NATIVE_KDE
  if(kde)kde->setShortcutStatePath(dataRoot+"/shortcut-state.json");
 #endif
- putgd::OperationService operations(dataRoot,settings,providers,*source);
+ putgd::OperationService operations(dataRoot,settings,providers,*source,nullptr,std::move(owner));
  operations.setShortenerCredentials(&credentials);
  operations.setLocations(locations.report);
  // The recording helper is probed lazily; a missing binary reports recording_helper_missing.
@@ -564,7 +598,7 @@ int main(int argc,char* argv[]) {
  if(hyprland)operations.recording().setClicks(new putgd::HyprlandClicks(QCoreApplication::instance()));
 #endif
  putgd::HistoryService history(operations);
- putgd::LocalServer server(settings,operations,history);
+ putgd::LocalServer server(settings,operations,history,std::move(endpoint));
  // Share as one page (#2179): the page draft and page.* methods.
  putgd::PageService pages(operations);server.setPageService(&pages);
  // The error log (#1753): what failed, kept for Settings → Error log. Fed by operation
@@ -573,38 +607,16 @@ int main(int argc,char* argv[]) {
  QObject::connect(&history,&putgd::HistoryService::deletionFinished,&errorLog,&putgd::ErrorLog::deletionFinished);
  QObject::connect(&history,&putgd::HistoryService::sharingFinished,&errorLog,&putgd::ErrorLog::sharingFinished);
  QObject::connect(&history,&putgd::HistoryService::recordsForgotten,&errorLog,&putgd::ErrorLog::historyForgotten);
- const auto listening=server.listen();if(!listening) {
-  if(listening.error.code=="session_running"){
-   QJsonObject ignoredHandover;
-   const int retry=activateResident(view,backgroundOnly,replacedResident,ignoredHandover,false);
-   if(retry==0)return 0;
-   if(!handedOverResident.isEmpty())notifyLauncherNotice(putgd::strings::resident::handover::start_failed_title(),putgd::strings::resident::handover::start_failed_body(listening.error.message.isEmpty()?listening.error.code:listening.error.message),true);
-   return retry>=0?retry:1;
-  }
-  if(!handedOverResident.isEmpty())notifyLauncherNotice(putgd::strings::resident::handover::start_failed_title(),putgd::strings::resident::handover::start_failed_body(listening.error.message.isEmpty()?listening.error.code:listening.error.message),true);
-  else launcherError(listening.error.code);
-  return 1;
- }
- // This process now owns the session: open its persistent log (#74) and the
- // running marker. Helpers inherit QT_FORCE_STDERR_LOGGING, so their Qt
- // warnings reach the stderr pipe the resident collects instead of the journal.
- // Host programs it starts get the value it had (#326).
- putgd::host::keep("QT_FORCE_STDERR_LOGGING");
- qputenv("QT_FORCE_STDERR_LOGGING","1");
- const auto stateRoot=putgd::logging::stateRoot();
- putgd::logging::open(stateRoot+"/logs",{settings.snapshot().logDays,settings.snapshot().logBytes},"putgd");
- putgd::RunMarker::begin(stateRoot,putgd::buildVersion());
- // The crash handler (#124) writes this resident's record to running.crash;
- // the next start turns it into a log record. Modules loaded after startup
- // (the S3 module, Qt plugins) join its map once the session has settled.
-#ifdef Q_OS_LINUX
- putgd::crash::setOutput(putgd::RunMarker::crashOutput());
- QTimer::singleShot(15000,&app,[]{putgd::crash::refreshModules();});
-#endif
  // #2134: false-alarm reports beside the logs, under the same retention.
  // Static: a report still being written on a worker at exit keeps its folder object.
- static putgd::FalseAlarmReports falseAlarms(stateRoot+"/false-alarms");operations.setFalseAlarmReports(&falseAlarms);
- putgd::LogService logService(settings,stateRoot);logService.setFalseAlarmReports(&falseAlarms);logService.apply();
+ static putgd::FalseAlarmReports falseAlarms(stateRoot+"/false-alarms");
+ std::unique_ptr<putgd::LogService> logService;
+ operations.whenStateOwned([&]{
+  if(!putgd::logging::isOpen())openDiagnostics();
+  operations.setFalseAlarmReports(&falseAlarms);
+  logService=std::make_unique<putgd::LogService>(settings,stateRoot);
+  logService->setFalseAlarmReports(&falseAlarms);logService->apply();
+ });
  putgd::DiagnosticsBundles bundles(operations,stateRoot);server.setDiagnosticsBundles(&bundles);
  // The daily update check runs putgd-cli as a child (#293); this process never loads TLS for it.
  putgd::UpdateService updates(settings,stateRoot,QDir(QCoreApplication::applicationDirPath()).filePath("putgd-cli"));server.setUpdateService(&updates);
@@ -615,7 +627,7 @@ int main(int argc,char* argv[]) {
  putgd::OcrModelService ocrModels(settings,QDir(QCoreApplication::applicationDirPath()).filePath("putgd-cli"));
  operations.setOcrModelService(&ocrModels);server.setOcrModelService(&ocrModels);
  QJsonObject portalStatus;
- QObject::connect(&app,&QCoreApplication::aboutToQuit,&logService,[]{putgd::logging::info(putgd::logApp(),"Resident stopping");});
+ QObject::connect(&app,&QCoreApplication::aboutToQuit,&app,[]{putgd::logging::info(putgd::logApp(),"Resident stopping");});
 #ifdef PUTGD_NATIVE_X11
  if(coreNative) {
   const auto bind=[&] {coreNative->bindShortcuts(bindings());};
@@ -686,8 +698,13 @@ int main(int argc,char* argv[]) {
  destinationStatus.setHoldsSessionSecret([&credentials](const QString& profileId,const QJsonObject& profile){
   const auto held=credentials.cached(profileId,profile["credentials"].toObject());
   return held&&(!held->values.value(putgd::sftp::passwordKey()).isEmpty()||!held->values.value(putgd::sftp::passphraseKey()).isEmpty());});
- destinationStatus.load();destinationStatus.prune();destinationStatus.follow(operations);
- credentials.setKeychainKnown([&destinationStatus](const QString& reference){return destinationStatus.keychainSaved(reference);});
+ operations.whenJournalOwned([&]{
+  // The previous owner could have saved checks and changed profiles while we waited.
+  settings.reload();
+  destinationStatus.load();destinationStatus.prune();destinationStatus.follow(operations);
+  credentials.setKeychainKnown([&destinationStatus](const QString& reference){return destinationStatus.keychainSaved(reference);});
+  emit destinationStatus.changed();
+ });
  server.setDestinationStatus(&destinationStatus);
  putgd::SetupService setup(settings,credentials,tester);
  setupPtr=&setup;
@@ -1099,7 +1116,9 @@ int main(int argc,char* argv[]) {
  // A resident started for a file-manager upload reads them at once, and the
  // upload waits until it has (#1105): it would otherwise reach the destination
  // with no credentials and fail.
- QTimer::singleShot(startedForUpload?0:3000,&setup,[&setup]{setup.unlockSavedCredentials();});
+ operations.whenJournalOwned([&]{
+  QTimer::singleShot(startedForUpload?0:3000,&setup,[&setup]{setup.unlockSavedCredentials();});
+ });
  // With a Proton destination configured, check its bundled runtime once in the background,
  // so the first upload does not wait for the hash of a 110 MB file.
  const auto prepareProton=[&settings,proton]{
@@ -1409,12 +1428,15 @@ int main(int argc,char* argv[]) {
  tray.setErrorLog(&errorLog);
  QObject::connect(&updates,&putgd::UpdateService::changed,&tray,[&]{tray.setUpdateStatus(updates.status());});
  QObject::connect(&updates,&putgd::UpdateService::updateAvailable,&tray,&putgd::TrayController::notifyUpdate);
- updates.start();tray.setUpdateStatus(updates.status());
- versionCount.start();
- ocrModels.start();
+ operations.whenStateOwned([&]{
+  updates.start();tray.setUpdateStatus(updates.status());
+  versionCount.start();
+ });
+ operations.whenJournalOwned([&]{ocrModels.start();});
  const auto loginMutex=std::make_shared<std::mutex>();
  const auto loginGeneration=std::make_shared<std::atomic_ullong>(0);
  const auto configureLogin=[&] {
+  if(!operations.ownsState())return;
   const auto ticket=++*loginGeneration;
   const auto configRoot=QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
   const auto launcher=QFileInfo(QCoreApplication::applicationFilePath()).dir().filePath("putgd-launcher");
@@ -1436,7 +1458,7 @@ int main(int argc,char* argv[]) {
    if(!error&&enabled)error=putgd::LoginStartup::monitor(dataRoot,true);
    return QJsonObject{{"enabled",enabled},{"applied",!error}};},[&,loginGeneration,ticket](putgd::Error error,QJsonObject status){if(ticket!=loginGeneration->load())return;loginStatus=status;if(error)loginStatus["error"]=error.toJson();refreshSettingsDiagnostics();});
  };
- configureLogin();QObject::connect(&settings,&putgd::SettingsService::accepted,&app,configureLogin);
+ operations.whenStateOwned(configureLogin);QObject::connect(&settings,&putgd::SettingsService::accepted,&app,configureLogin);
  // "Upload with put.gd" in file managers (#1105): the per-user entries, written
  // at every start (DING or COSMIC may have arrived since) and when the AppImage's
  // switch changes; the AppImage's notice once per installation (DEB/RPM have none).
@@ -1444,6 +1466,7 @@ int main(int argc,char* argv[]) {
  const auto fileManagerGeneration=std::make_shared<std::atomic_ullong>(0);
  bool fileManagerNotice=true;
  const auto configureFileManagers=[&] {
+  if(!operations.ownsJournal())return;
   // A development build's DEB/RPM-style run has no system menu files to go with
   // per-user ones.
   if(putgd::host::installationClass()=="system"&&QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath()!=QStringLiteral("/usr/bin/putgd"))return;
@@ -1466,7 +1489,7 @@ int main(int argc,char* argv[]) {
     refreshSettingsDiagnostics();
    });
  };
- configureFileManagers();
+ operations.whenJournalOwned(configureFileManagers);
  // #2138 L1: a DEB or RPM installed, upgraded or removed, or a system folder created (DING, COSMIC
  // Files, a file manager's menu folder), while either installation's resident runs: apply again,
  // so the AppImage's per-user copies stop or start duplicating the package's entries, and the
@@ -1481,6 +1504,7 @@ int main(int argc,char* argv[]) {
  const auto commandLineMutex=std::make_shared<std::mutex>();
  const auto commandLineGeneration=std::make_shared<std::atomic_ullong>(0);
  const auto configureCommandLineTools=[&] {
+  if(!operations.ownsJournal())return;
   const auto installation=putgd::host::installationClass();
   if(installation=="system"&&putgd::update::packageTarget()!="nix"&&
      QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath()!=QStringLiteral("/usr/bin/putgd"))return;
@@ -1511,7 +1535,7 @@ int main(int argc,char* argv[]) {
    refreshSettingsDiagnostics();
   });
  };
- configureCommandLineTools();
+ operations.whenJournalOwned(configureCommandLineTools);
  QObject::connect(&fileManagerSystem,&putgd::FileManagerWatch::changed,&app,configureCommandLineTools);
  QObject::connect(&settings,&putgd::SettingsService::accepted,&app,[&,cli=std::make_shared<bool>(settings.snapshot().commandLineTools)]{
   const bool enabled=settings.snapshot().commandLineTools;
@@ -1524,6 +1548,7 @@ int main(int argc,char* argv[]) {
  // The menus read <XDG data home>/putgd, never a legacy data root StorageLocations may still use.
  const auto markerRoot=putgd::FileManagerIntegration::encryptedEntryDataHome(qEnvironmentVariable("XDG_DATA_HOME"),QDir::homePath())+"/putgd";
  const auto updateEncryptedEntry=[&] {
+  if(!operations.ownsJournal())return;
   auto state=operations.encryptedEntryState();
   const bool hidden=!state.value("shown").toBool();
   bool changed=false;
@@ -1533,15 +1558,16 @@ int main(int argc,char* argv[]) {
   if(changed||error)putgd::logging::write(putgd::logApp(),error?QtWarningMsg:QtInfoMsg,"File manager encrypted entry",state);
   encryptedEntryStatus=state;
  };
- updateEncryptedEntry();QObject::connect(&settings,&putgd::SettingsService::accepted,&app,updateEncryptedEntry);
+ operations.whenJournalOwned(updateEncryptedEntry);QObject::connect(&settings,&putgd::SettingsService::accepted,&app,updateEncryptedEntry);
  // "Other uploads go to": while Upload with put.gd goes to a destination that takes only some types (an image host)
  // and sends the rest nowhere, the menus that can read a marker offer it only for those types.
  const auto updateImagesOnly=[&] {
+  if(!operations.ownsJournal())return;
   const auto types=operations.fileManagerTypes();bool changed=false;
   const auto error=putgd::FileManagerIntegration::setImagesOnly(markerRoot,types,&changed);
   if(changed||error)putgd::logging::write(putgd::logApp(),error?QtWarningMsg:QtInfoMsg,"File manager images-only entry",QJsonObject{{"types",QJsonArray::fromStringList(types)},{"marker",putgd::FileManagerIntegration::imagesOnlyMarker(markerRoot)},{"error",error?QJsonValue(error.toJson()):QJsonValue()}});
  };
- updateImagesOnly();QObject::connect(&settings,&putgd::SettingsService::accepted,&app,updateImagesOnly);
+ operations.whenJournalOwned(updateImagesOnly);QObject::connect(&settings,&putgd::SettingsService::accepted,&app,updateImagesOnly);
  // Deleted and put back by hand while put.gd runs (#3014): write again what the removal watch took,
  // as at a start, but without the notice about new menu entries.
  putgd::AppImageWatch appImage(putgd::host::installationClass()=="appimage"?qEnvironmentVariable("APPIMAGE"):QString{});
@@ -1565,7 +1591,7 @@ int main(int argc,char* argv[]) {
   QObject::connect(&startupRecovery,&QTimer::timeout,&tray,[&]{if(!tray.available()&&operations.editingOperation().isEmpty()&&!operations.recording().active())showInitialView();});
   startupRecovery.start(10000);
  }
- {
+ operations.whenStateOwned([&]{
   QJsonObject startup{{"build",QJsonDocument::fromJson(putgd::buildManifestJson()).object()},{"os",QSysInfo::prettyProductName()},
    {"kernel",QSysInfo::kernelVersion()},{"architecture",QSysInfo::currentCpuArchitecture()},{"desktop",qEnvironmentVariable("XDG_CURRENT_DESKTOP")},
    {"sessionType",qEnvironmentVariable("XDG_SESSION_TYPE")},{"qtRuntime",qVersion()},{"qtCompiled",QT_VERSION_STR},
@@ -1585,7 +1611,7 @@ int main(int argc,char* argv[]) {
    return QJsonObject{{"sessionBus",true},{"portalRunning",running.isValid()&&running.value()},{"portalActivatable",activatable.isValid()&&activatable.value().contains("org.freedesktop.portal.Desktop")}};
   },[&portalStatus](putgd::Error,QJsonObject portal){portalStatus=portal;putgd::logging::info(putgd::logApp(),"Desktop portal availability",portal);});
 #endif
- }
+ });
  // A quit that did not come through quitApplication (a signal) stops deletions here.
  QObject::connect(&app,&QCoreApplication::aboutToQuit,&operations,[&]{history.stopDeletions();proton->shutdown();sftp->shutdown();gcs->shutdown();gdrive->shutdown();dropbox->shutdown();uguu->shutdown();operations.shutdown();errorLog.flush();});
  const int status=app.exec();

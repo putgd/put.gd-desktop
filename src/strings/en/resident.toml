@@ -3534,6 +3534,10 @@ text = "%{channel} %{version} is older than this build (%{current}). Switching t
 params = {channel = "code", version = "code", current = "code"}
 context = "update.install refusal for agents. allowOlder: true is the parameter as typed."
 
+[resident.storage_locations.another_session]
+text = "put.gd is already open in another session. Quit it there to use it here."
+context = "Another running session holds the state directory. This session retries automatically."
+
 [resident.storage_locations.data_folder_locked]
 text = "Couldn't lock put.gd's data folder. If no other put.gd is running, quit put.gd, remove %{path} and start put.gd again."
 params = {path = "path"}

@@ -14,8 +14,12 @@ class LocalServer final:public QObject {
  Q_OBJECT
 public:
  LocalServer(SettingsService&,OperationService&,HistoryService&,QObject* parent=nullptr);
+ LocalServer(SettingsService&,OperationService&,HistoryService&,std::unique_ptr<LocalIpcServer> endpoint,QObject* parent=nullptr);
+ // Claim the session before constructing services that recover files. Until the
+ // resident is wired up, leave requests queued on the listening socket.
+ static Result claim(LocalIpcServer& endpoint,const QString& runtimeDirectory=QString{});
  Result listen(const QString& runtimeDirectory=QString{});
- QString socketPath() const {return server_.fullServerName();}
+ QString socketPath() const {return server_->fullServerName();}
  QString residentEpoch() const {return residentEpoch_;}
  void setSetupService(SetupService* service) {setup_=service;}
  // Each destination's last check (#1692), in ui.snapshot and settings.get as destinationStatus.
@@ -88,7 +92,7 @@ private:
  SettingsService& settings_;
  OperationService& operations_;
  HistoryService& history_;
- LocalIpcServer server_;
+ std::unique_ptr<LocalIpcServer> server_;
  QSet<LocalIpcConnection*> clients_;
  bool fromPerson(const QJsonObject& params) const;
 };

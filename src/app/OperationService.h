@@ -33,10 +33,25 @@ public:
  void cancelAcquisition() override {}
  void copy(const CopyPayload&,std::function<void(Error)>) override;
 };
+// Hold the state directory for logging even if resident.lock is damaged.
+// Only the journal lock authorizes recovery or cleanup of the data folder.
+class ResidentLock {
+public:
+ explicit ResidentLock(const QString& root,QString stateRoot={});
+ ~ResidentLock();
+ Error claim();
+ bool ownsJournal() const {return journal_.isLocked();}
+ bool ownsState() const {return stateOwned_;}
+private:
+ QString root_,stateRoot_;
+ QLockFile journal_;
+ int stateFd_=-1;
+ bool stateOwned_=false;
+};
 class OperationService final:public QObject {
  Q_OBJECT
 public:
- OperationService(QString dataRoot,SettingsService&,ProviderRegistry&,SourceAdapter&,QObject* parent=nullptr);
+ OperationService(QString dataRoot,SettingsService&,ProviderRegistry&,SourceAdapter&,QObject* parent=nullptr,std::unique_ptr<ResidentLock> owner={});
  ~OperationService() override;
  // `edit` accepts options {source: region|window|desktop|clipboard|file, path}.
  // region, window, monitor, desktop, repeat and edit (of a screen capture) accept {delaySeconds: 0|3|5|10}.
@@ -420,6 +435,17 @@ public:
  // A provider that takes one request at a time for a destination (its credential
  // reference) is leased to one operation's provider work at a time.
  std::shared_ptr<DestinationLease> destinationLease(const Destination&);
+ bool ownsState() const {return ownsState_;}
+ void whenStateOwned(std::function<void()> start) {
+  if(ownsState_)start();
+  else connect(this,&OperationService::stateAcquired,this,std::move(start),Qt::SingleShotConnection);
+ }
+ // Run session startup work only after resident.lock is held, including after a busy retry.
+ bool ownsJournal() const {return ownsJournal_;}
+ void whenJournalOwned(std::function<void()> start) {
+  if(ownsJournal_)start();
+  else connect(this,&OperationService::journalAcquired,this,std::move(start),Qt::SingleShotConnection);
+ }
  bool ready() const {return ready_;}
  // S3 and B2 destination tests may start: this resident holds the journal lock and has scrubbed
  // earlier tests' journals (#1680). Unlike ready(), it doesn't wait for History recovery.
@@ -440,6 +466,8 @@ signals:
  // browser installed): the image is on the clipboard, and this page should open in their default browser.
  void browserHandoff(const QUrl& page,bool copied);
  void initialized();
+ void journalAcquired();
+ void stateAcquired();
  void changed(const QString& id);
  // One notification for a live observation batch, independent of durable results.
  void observationsChanged();
@@ -657,7 +685,7 @@ private:
  quint64 uploadCopyEpoch_=0;
  QString root_;
  QJsonObject locations_;
- std::unique_ptr<QLockFile> journalOwner_;
+ std::unique_ptr<ResidentLock> journalOwner_;
  SettingsService& settings_;
  void shortenClipboard(JsonReply);
  bool shorteningClipboard_=false;
@@ -730,7 +758,7 @@ private:
  void endImageCopy(const QString& id,const QString& state,Error error,const QString& copyStatus,QJsonObject facts={});
  QSet<QString> preparedOwners_,finishedPrepared_;
  std::mutex acquisitionMutex_;
- bool ready_=false,stopping_=false,cleanupInProgress_=false;
+ bool ownsState_=false,ownsJournal_=false,ready_=false,stopping_=false,cleanupInProgress_=false;
  std::atomic_bool destinationTestsReady_{false};
  QString installation_;
  void afterOwnBanners(const QString& source,std::function<void()> run);

@@ -15,6 +15,8 @@
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QTest>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 using namespace putgd;
 // #490: a resident ends with its session, and a launcher replaces one left
@@ -395,6 +397,28 @@ private slots:
   PUTGD_TRY_VERIFY_WITH_TIMEOUT(call("ui.snapshot")["result"].toObject()["operationsReady"].toBool(),10000);
   QVERIFY(call("ui.quit")["ok"].toBool());
   PUTGD_TRY_COMPARE_WITH_TIMEOUT(resident2.state(),QProcess::NotRunning,10000);
+ }
+ void crashOutputIsOpenBeforeSettingsLoad() {
+  QTemporaryDir dir;QVERIFY(dir.isValid());
+  QVERIFY(QDir().mkpath(dir.filePath("c/putgd")));
+  const auto config=QFile::encodeName(dir.filePath("c/putgd/config.json"));
+  QVERIFY(::mkfifo(config.constData(),0600)==0);
+  QProcess resident;Stop stop{resident};
+  auto env=QProcessEnvironment::systemEnvironment();
+  for(const auto& [key,value]:{std::pair{"XDG_CONFIG_HOME","c"},{"XDG_DATA_HOME","d"},{"XDG_CACHE_HOME","k"},{"XDG_STATE_HOME","s"}})
+   env.insert(key,dir.filePath(value));
+  env.insert("HOME",dir.path());env.insert("XDG_RUNTIME_DIR",dir.path());
+  env.insert("QT_QPA_PLATFORM","offscreen");env.insert("PUTGD_VERSION_COUNT","0");
+  resident.setProcessEnvironment(env);
+  resident.start(PUTGD_PRODUCT_APP_PATH,{"--background"});
+  QVERIFY(resident.waitForStarted());
+  // Hold the first read open. The resident cannot have reached app.exec().
+  int fd=-1;
+  PUTGD_TRY_VERIFY(fd>=0||(fd=::open(config.constData(),O_WRONLY|O_NONBLOCK|O_CLOEXEC))>=0);
+  const bool marker=QFile::exists(dir.filePath("s/putgd/running.json"));
+  const bool crash=QFile::exists(dir.filePath("s/putgd/running.crash"));
+  resident.kill();::close(fd);
+  QVERIFY(marker);QVERIFY(crash);
  }
 };
 QTEST_GUILESS_MAIN(ResidentLifecycle)

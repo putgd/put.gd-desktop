@@ -70,6 +70,7 @@ public:
  static constexpr qint64 maximumSinceMs=365LL*24*60*60*1000;
  struct Context {
   QString databasePath,logsDirectory,defaultFolder,home;
+  bool includeHistory=true;
   QString falseAlarmsDirectory; // #2134; empty: none
   QHash<QString,QString> roots; // path -> placeholder
   QJsonObject settings,diagnostics,environment;
