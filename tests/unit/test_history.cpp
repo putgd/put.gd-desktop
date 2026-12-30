@@ -2,6 +2,7 @@
 #include "core/Log.h"
 #include <csignal>
 #include <sys/resource.h>
+#include <unistd.h>
 #include "fixtures/U2Fixtures.h"
 #include <QTemporaryDir>
 #include <QDir>
@@ -13,6 +14,8 @@
 #include <QFile>
 #include <QScopeGuard>
 #include <QSqlDatabase>
+#include <QSqlError>
+#include <QSqlQuery>
 #include <QUuid>
 #include <atomic>
 #include <chrono>
@@ -669,6 +672,256 @@ private slots:
   QCOMPARE(counts["categories"].toObject()["failed"].toInt(), 3); // cu-2 (unknown), cu-3 (failed), lb-2 (failed)
   QCOMPARE(reopened.list(hidden).total, qint64(6)); // 8 items minus lb-3 and lb-4
  }
+ // #4221: verify all 5 startup partial indexes exist in sqlite_master after a writable open
+ // and EXPLAIN QUERY PLAN selects each partial index for all 5 startup/cleanup queries.
+ void startupPartialIndexesExistAndAreUsedByQueryPlans() {
+  QTemporaryDir d;
+  const auto path = d.filePath("history.sqlite");
+  {
+   HistoryStore store(path);
+   QVERIFY(!store.error());
+  }
+
+  const QString conn = QStringLiteral("startup-plan-check");
+  {
+   auto db = QSqlDatabase::addDatabase("QSQLITE", conn);
+   db.setDatabaseName(path);
+   QVERIFY(db.open());
+   QSqlQuery q(db);
+   const QStringList expectedIndexes{
+    QStringLiteral("operations_recovery"),
+    QStringLiteral("operations_unsafe_key_candidates"),
+    QStringLiteral("operations_upload_journal"),
+    QStringLiteral("deletions_active"),
+    QStringLiteral("item_state_unsafe_share_url"),
+   };
+   QHash<QString, QString> indexWhere;
+   for (const auto& name : expectedIndexes) {
+    q.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND name=?");
+    q.addBindValue(name);
+    QVERIFY2(q.exec() && q.next(), qPrintable("Missing index: " + name));
+    const QString ddl = q.value(0).toString();
+    const qsizetype pos = ddl.indexOf(QLatin1String(" WHERE "));
+    QVERIFY2(pos > 0, qPrintable("Index missing WHERE clause: " + ddl));
+    indexWhere.insert(name, ddl.mid(pos + 7));
+    q.finish();
+   }
+
+   auto assertPlanUses = [&](const QString& label, const QString& sql, const QString& indexName) {
+    QVERIFY2(q.exec(QStringLiteral("EXPLAIN QUERY PLAN ") + sql), qPrintable(label + ": " + q.lastError().text()));
+    QStringList details;
+    while (q.next()) details.append(q.value(3).toString());
+    q.finish();
+    const QString joined = details.join(QLatin1String(" | "));
+    QVERIFY2(joined.contains(QStringLiteral("USING INDEX ") + indexName)
+              || joined.contains(QStringLiteral("USING COVERING INDEX ") + indexName),
+             qPrintable(label + " did not use " + indexName + ": " + joined));
+   };
+
+   assertPlanUses("recover.operations",
+    "SELECT data FROM operations WHERE " + indexWhere["operations_recovery"],
+    "operations_recovery");
+   assertPlanUses("recover.deletions",
+    "SELECT data FROM deletions WHERE " + indexWhere["deletions_active"],
+    "deletions_active");
+   assertPlanUses("journaledOperations",
+    "SELECT id FROM operations WHERE " + indexWhere["operations_upload_journal"]
+     + " AND EXISTS(SELECT 1 FROM json_each(operations.data,'$.items') AS item WHERE json_extract(item.value,'$.uploadJournal.uploadId') IS NOT NULL OR json_extract(item.value,'$.encrypt.data.uploadJournal.uploadId') IS NOT NULL)",
+    "operations_upload_journal");
+   assertPlanUses("forgetUnsafeKeys.operations",
+    "SELECT o.id,json_extract(item.value,'$.artifact.id'),json_extract(item.value,'$.receipt.directUrl'),json_extract(item.value,'$.encrypt.data.receipt.directUrl'),json_extract(item_state.data,'$.shareReceipt.directUrl') "
+    "FROM (SELECT id,data FROM operations WHERE " + indexWhere["operations_unsafe_key_candidates"] + ") AS o,json_each(o.data,'$.items') AS item LEFT JOIN item_state ON item_state.id=json_extract(item.value,'$.artifact.id') "
+    "WHERE json_extract(item.value,'$.encrypt.status')='encrypted' AND coalesce(json_extract(item.value,'$.encrypt.key'),'')<>''",
+    "operations_unsafe_key_candidates");
+   assertPlanUses("forgetUnsafeKeys.item_state",
+    "SELECT operations.id,json_extract(item.value,'$.artifact.id'),json_extract(item.value,'$.receipt.directUrl'),json_extract(item.value,'$.encrypt.data.receipt.directUrl'),s.url "
+    "FROM (SELECT id,operation_id,json_extract(data,'$.shareReceipt.directUrl') AS url FROM item_state WHERE " + indexWhere["item_state_unsafe_share_url"] + ") AS s "
+    "JOIN operations ON operations.id=s.operation_id,json_each(operations.data,'$.items') AS item "
+    "WHERE json_extract(item.value,'$.artifact.id')=s.id AND json_extract(item.value,'$.encrypt.status')='encrypted' AND coalesce(json_extract(item.value,'$.encrypt.key'),'')<>''",
+    "item_state_unsafe_share_url");
+   db.close();
+  }
+  QSqlDatabase::removeDatabase(conn);
+ }
+
+ // #4221 / #2436: exhaustive proof that every address safeUrlSql() skips in SQLite passes
+ // OperationItem::safePageLink(), across both operations and item_state partial indexes.
+ void safeUrlSqlHasZeroFalseNegativesAgainstSafePageLink() {
+  QTemporaryDir d;
+  const auto path = d.filePath("history.sqlite");
+  {
+   HistoryStore init(path);
+   QVERIFY(!init.error());
+  }
+
+  const QString host63(63, QLatin1Char('a'));
+  const QString host64(64, QLatin1Char('a'));
+  const QString multiHost63 = QString(31, QLatin1Char('a')) + QLatin1Char('.') + QString(31, QLatin1Char('b'));
+  const QString multiHost64 = QString(32, QLatin1Char('a')) + QLatin1Char('.') + QString(31, QLatin1Char('b'));
+  const QStringList corpus{
+   // Edge hosts & tricky labels
+   QStringLiteral("https://ab--cd.example/p"),
+   QStringLiteral("https://0xa/p"),
+   QStringLiteral("https://1.2.3.4a/p"),
+   QStringLiteral("https://1.2.3.4/p"),
+   QStringLiteral("https://127.0.0.1/p"),
+   QStringLiteral("https://") + host63 + QStringLiteral("/p"),
+   QStringLiteral("https://") + host64 + QStringLiteral("/p"),
+   QStringLiteral("https://") + multiHost63 + QStringLiteral("/p"),
+   QStringLiteral("https://") + multiHost64 + QStringLiteral("/p"),
+   QStringLiteral("https://example.com./p"),
+   QStringLiteral("https://.example.com/p"),
+   QStringLiteral("https://-example.com/p"),
+   QStringLiteral("https://example-.com/p"),
+   QStringLiteral("https://a..b.example/p"),
+   QStringLiteral("https://a.-b.example/p"),
+   QStringLiteral("https://a-.b.example/p"),
+   // Case, userinfo, ports, IPv6, percent, fragments, IDN/punycode
+   QStringLiteral("https://CDN.EXAMPLE.COM/Path/File.html"),
+   QStringLiteral("HTTPS://example.com/p"),
+   QStringLiteral("https://user@example.com/p"),
+   QStringLiteral("https://user:pass@example.com/p"),
+   QStringLiteral("https://example.com:8443/p"),
+   QStringLiteral("https://example.com:99999/p"),
+   QStringLiteral("https://example.com:/p"),
+   QStringLiteral("https://[::1]/p"),
+   QStringLiteral("http://[::1]/p"),
+   QStringLiteral("http://localhost/p"),
+   QStringLiteral("http://127.0.0.1:8080/p"),
+   QStringLiteral("https://bad%host.invalid/p"),
+   QStringLiteral("https://example.com/a%20b"),
+   QStringLiteral("https://example.com/%zz"),
+   QStringLiteral("https://example.com/p#v1.secret"),
+   QStringLiteral("https://example.com/p#section"),
+   QStringLiteral("https://xn--bcher-kva.example/p"),
+   QStringLiteral("https://XN--test.example/p"),
+   QStringLiteral("https://xn--bad---label.example/p"),
+   QStringLiteral("https://b\u00fccher.example/p"),
+   // Valid https URLs with and without paths/queries
+   QStringLiteral("https://cdn.example.invalid/f/1.html"),
+   QStringLiteral("https://example.com"),
+   QStringLiteral("https://example.com/"),
+   QStringLiteral("https://example.com?a=1&b=2"),
+   QStringLiteral("https://example.com/a/b?c=1&d=2"),
+   QStringLiteral("https://a.b/x_y~z:1@2!$&()*+,;=-"),
+   // Insecure http, non-http schemes, empty, whitespace, malformed
+   QStringLiteral("http://insecure.example.invalid/p"),
+   QStringLiteral("http://localhost.evil.invalid/p"),
+   QStringLiteral("javascript:alert(1)"),
+   QStringLiteral("data:text/html,hi"),
+   QStringLiteral("file:///etc/passwd"),
+   QStringLiteral("ftp://example.com/p"),
+   QStringLiteral(""),
+   QStringLiteral("https://example.com/a b"),
+   QStringLiteral("https://example.com/\n"),
+   QStringLiteral(" https://example.com/p"),
+   QStringLiteral("https://"),
+   QStringLiteral("https:///"),
+   QStringLiteral("https://a"),
+   QStringLiteral("https://a/b"),
+   QStringLiteral("not-a-url"),
+   QStringLiteral("//example.com/p"),
+   QStringLiteral("https://ex\\ample.com/p"),
+   QStringLiteral("https://ex\"ample.com/p"),
+  };
+
+  // Seed one encrypted operation + item_state row per corpus URL via raw SQL, then evaluate the
+  // exact partial index WHERE predicates from sqlite_master directly in SQLite.
+  const QString conn = QStringLiteral("safe-url-corpus");
+  QSet<QString> opsCandidates, shareCandidates;
+  {
+   auto db = QSqlDatabase::addDatabase("QSQLITE", conn);
+   db.setDatabaseName(path);
+   QVERIFY(db.open());
+   QSqlQuery q(db);
+
+   auto indexPredicate = [&](const QString& name) -> QString {
+    q.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND name=?");
+    q.addBindValue(name);
+    if (!q.exec() || !q.next()) return {};
+    const QString ddl = q.value(0).toString();
+    q.finish();
+    const qsizetype pos = ddl.indexOf(QLatin1String(" WHERE "));
+    return pos > 0 ? ddl.mid(pos + 7) : QString{};
+   };
+   const QString opsPred = indexPredicate("operations_unsafe_key_candidates");
+   const QString sharePred = indexPredicate("item_state_unsafe_share_url");
+   QVERIFY(!opsPred.isEmpty());
+   QVERIFY(!sharePred.isEmpty());
+
+   QVERIFY(q.exec("BEGIN IMMEDIATE"));
+   QSqlQuery insOp(db), insSt(db);
+   QVERIFY(insOp.prepare("INSERT INTO operations(id,data) VALUES(?,?)"));
+   QVERIFY(insSt.prepare("INSERT INTO item_state(id,operation_id,remote_status,data,publication_identity,upload_status) VALUES(?,?,?,?,?,?)"));
+   for (qsizetype i = 0; i < corpus.size(); ++i) {
+    const QString oid = QStringLiteral("u-op-%1").arg(i);
+    const QString iid = QStringLiteral("u-item-%1").arg(i);
+    const QString url = corpus[i];
+    const QJsonObject opDoc{
+     {"id", oid}, {"state", "completed"}, {"created", "2026-12-20T00:00:00.000Z"},
+     {"items", QJsonArray{QJsonObject{
+      {"artifact", QJsonObject{{"id", iid}, {"name", "shot.png"}, {"mime", "image/png"}, {"category", "images"}}},
+      {"uploadStatus", "uploaded"}, {"remoteStatus", "present"},
+      {"receipt", QJsonObject{{"directUrl", url}}},
+      {"encrypt", QJsonObject{{"status", "encrypted"}, {"form", "inline"}, {"key", QStringLiteral("v1.CORPUSKEY%1").arg(i, 32, 10, QChar('0'))}}},
+     }}},
+    };
+    const QJsonObject stDoc{{"remoteStatus", "present"}, {"shareReceipt", QJsonObject{{"directUrl", url}}}};
+    insOp.addBindValue(oid); insOp.addBindValue(QJsonDocument(opDoc).toJson(QJsonDocument::Compact));
+    QVERIFY(insOp.exec());
+    insSt.addBindValue(iid); insSt.addBindValue(oid); insSt.addBindValue("present");
+    insSt.addBindValue(QJsonDocument(stDoc).toJson(QJsonDocument::Compact));
+    insSt.addBindValue(""); insSt.addBindValue("uploaded");
+    QVERIFY(insSt.exec());
+   }
+   QVERIFY(q.exec("COMMIT"));
+
+   QVERIFY(q.exec("SELECT id FROM operations WHERE " + opsPred));
+   while (q.next()) opsCandidates.insert(q.value(0).toString());
+   q.finish();
+   QVERIFY(q.exec("SELECT id FROM item_state WHERE " + sharePred));
+   while (q.next()) shareCandidates.insert(q.value(0).toString());
+   q.finish();
+   db.close();
+  }
+  QSqlDatabase::removeDatabase(conn);
+
+  // Soundness proof: every URL that SQL skipped (NOT in the partial index) MUST pass safePageLink() (or be empty).
+  for (qsizetype i = 0; i < corpus.size(); ++i) {
+   const QString& url = corpus[i];
+   const bool cppSafe = url.isEmpty() || OperationItem::safePageLink(url);
+   const bool inOpsIndex = opsCandidates.contains(QStringLiteral("u-op-%1").arg(i));
+   const bool inShareIndex = shareCandidates.contains(QStringLiteral("u-item-%1").arg(i));
+   if (!inOpsIndex) {
+    QVERIFY2(cppSafe, qPrintable(QStringLiteral("operations_unsafe_key_candidates false negative for URL: ") + url));
+   }
+   if (!inShareIndex) {
+    QVERIFY2(cppSafe, qPrintable(QStringLiteral("item_state_unsafe_share_url false negative for URL: ") + url));
+   }
+  }
+  // Confirm ab--cd.example specifically enters the partial index (not skipped by SQL).
+  QVERIFY(opsCandidates.contains(QStringLiteral("u-op-0")));
+  QVERIFY(shareCandidates.contains(QStringLiteral("u-item-0")));
+  // Confirm a normal https URL is skipped by SQL (fast path works).
+  const qsizetype normalIdx = corpus.indexOf(QStringLiteral("https://cdn.example.invalid/f/1.html"));
+  QVERIFY(normalIdx >= 0);
+  QVERIFY(!opsCandidates.contains(QStringLiteral("u-op-%1").arg(normalIdx)));
+  QVERIFY(!shareCandidates.contains(QStringLiteral("u-item-%1").arg(normalIdx)));
+
+  // End-to-end check: forgetUnsafeKeys() must forget EVERY unsafe URL and keep EVERY safe/empty URL.
+  HistoryStore store(path);
+  QVERIFY(!store.error());
+  QVERIFY(!store.forgetUnsafeKeys());
+  for (qsizetype i = 0; i < corpus.size(); ++i) {
+   const QString& url = corpus[i];
+   const bool cppSafe = url.isEmpty() || OperationItem::safePageLink(url);
+   const auto op = store.operation(QStringLiteral("u-op-%1").arg(i));
+   const bool forgotten = op.items[0].encrypt["keyForgotten"].toBool();
+   QCOMPARE(forgotten, !cppSafe);
+   QCOMPARE(op.items[0].encrypt["key"].toString().isEmpty(), !cppSafe);
+  }
+ }
+
  // #4221 / #2436: startup partial indexes have zero false negatives on forgetUnsafeKeys()
  // (including multi-item \u escapes, unsafe data/share URLs, and raw SQL from older binaries)
  // and scrub keys with secure_delete=ON.
@@ -767,8 +1020,9 @@ private slots:
   }
  }
 
- // #4221: recover() and journaledOperations() return identical results with startup partial indexes
- // and after stripping them (unindexed legacy v7 fallback), including after raw-SQL downgrade writes.
+ // #4221: recover() and journaledOperations() return identical branch-complete results with
+ // startup partial indexes and when indexes are absent (unindexed legacy v7 fallback), including
+ // raw-SQL inserts made after index creation and \u-escaped JSON values.
  void startupRecoveryAndJournaledOperationsMatchWithAndWithoutIndexes() {
   auto runScenario = [&](bool stripIndexesBeforeOpen) {
    QTemporaryDir d;
@@ -782,83 +1036,185 @@ private slots:
      op.restore(state); op.settings = settings; op.destination.profileId = "prof-1";
      return op;
     };
-    // 1) Normal completed op (should NOT be touched by recover or journaledOperations)
+    // 1) Control: normal completed op (must NOT be recovered or journaled)
     auto done = makeOp("op-done", OperationState::Completed);
     OperationItem doneItem; doneItem.artifact.id = "i-done"; doneItem.uploadStatus = "uploaded";
     done.items = {doneItem};
     QVERIFY(!store.saveOperation(done));
 
-    // 2) Active running op with an uploadJournal (recovered AND returned by journaledOperations)
+    // 2) Control: interrupted op with items and no pending copy (must NOT be returned by recover)
+    auto intrClean = makeOp("op-intr-clean", OperationState::Interrupted);
+    intrClean.copyStatus = "copied";
+    OperationItem icItem; icItem.artifact.id = "i-ic"; icItem.uploadStatus = "failed";
+    intrClean.items = {icItem};
+    QVERIFY(!store.saveOperation(intrClean));
+
+    // 3) Active running op with an uploadJournal (recovered AND journaled)
     auto running = makeOp("op-running", OperationState::Running);
     OperationItem runItem; runItem.artifact.id = "i-run"; runItem.uploadStatus = "uploading";
     runItem.uploadJournal = QJsonObject{{"uploadId", "mpu-1"}};
     running.items = {runItem};
     QVERIFY(!store.saveOperation(running));
 
-    // 3) Completed op with encrypted split data uploadJournal (returned by journaledOperations only)
+    // 4) Completed op with encrypted split data uploadJournal (journaled only)
     auto encJ = makeOp("op-enc-journal", OperationState::Completed);
     OperationItem encItem; encItem.artifact.id = "i-enc"; encItem.uploadStatus = "failed";
     encItem.encrypt = QJsonObject{{"status", "encrypted"}, {"data", QJsonObject{{"uploadJournal", QJsonObject{{"uploadId", "mpu-enc-2"}}}}}};
     encJ.items = {encItem};
     QVERIFY(!store.saveOperation(encJ));
 
-    // 4) Interrupted op with pending copyStatus
+    // 5) Interrupted op with pending copyStatus
     auto pendCopy = makeOp("op-pend-copy", OperationState::Interrupted);
     pendCopy.copyStatus = "pending";
     OperationItem pcItem; pcItem.artifact.id = "i-pc"; pcItem.uploadStatus = "uploaded";
     pendCopy.items = {pcItem};
     QVERIFY(!store.saveOperation(pendCopy));
 
-    // 5) Interrupted itemless op (needs artifact recovery pass)
+    // 6) Interrupted itemless op (needs artifact recovery pass)
     auto emptyIntr = makeOp("op-empty-intr", OperationState::Interrupted);
     QVERIFY(!store.saveOperation(emptyIntr));
 
-    // 6) Active deletion
+    // 7) Cancelled op with pending item
+    auto canPending = makeOp("op-cancelled-pending", OperationState::Cancelled);
+    OperationItem cpItem; cpItem.artifact.id = "i-cp"; cpItem.uploadStatus = "pending";
+    canPending.items = {cpItem};
+    QVERIFY(!store.saveOperation(canPending));
+
+    // 8) Cancelled op with stored item
+    auto canStored = makeOp("op-cancelled-stored", OperationState::Cancelled);
+    OperationItem csItem; csItem.artifact.id = "i-cs"; csItem.uploadStatus = "stored";
+    canStored.items = {csItem};
+    QVERIFY(!store.saveOperation(canStored));
+
+    // 9) Finished (completed) op with cancelled=true and stored item
+    auto finCan = makeOp("op-fin-cancelled-flag", OperationState::Completed);
+    finCan.cancelled = true;
+    OperationItem fcItem; fcItem.artifact.id = "i-fc"; fcItem.uploadStatus = "stored";
+    finCan.items = {fcItem};
+    QVERIFY(!store.saveOperation(finCan));
+
+    // 10) Interrupted op with cancelled=true, copyStatus=copied, and pending item
+    auto intrCan = makeOp("op-intr-cancelled-flag", OperationState::Interrupted);
+    intrCan.cancelled = true;
+    intrCan.copyStatus = "copied";
+    OperationItem intrCanItem; intrCanItem.artifact.id = "i-intr-can"; intrCanItem.uploadStatus = "pending";
+    intrCan.items = {intrCanItem};
+    QVERIFY(!store.saveOperation(intrCan));
+
+    // 11) Finished (completed) op with an item still uploading
+    auto finUp = makeOp("op-fin-uploading", OperationState::Completed);
+    OperationItem fuItem; fuItem.artifact.id = "i-fu"; fuItem.uploadStatus = "uploading";
+    finUp.items = {fuItem};
+    QVERIFY(!store.saveOperation(finUp));
+
+    // 12) Finished op with encrypt.data.uploadStatus == "uploading"
+    auto encUp = makeOp("op-enc-data-uploading", OperationState::Completed);
+    OperationItem euItem; euItem.artifact.id = "i-eu"; euItem.uploadStatus = "failed";
+    euItem.encrypt = QJsonObject{{"status", "encrypted"}, {"data", QJsonObject{{"uploadStatus", "uploading"}}}};
+    encUp.items = {euItem};
+    QVERIFY(!store.saveOperation(encUp));
+
+    // 13) Active deletion + completed control deletion (distinct historyIds so del-done does not take over del-active)
     QJsonObject del{{"id", "del-active"}, {"state", "running"}, {"items", QJsonArray{QJsonObject{{"historyId", "i-done"}, {"status", "deleting"}}}}};
     QVERIFY(!store.saveDeletion(del));
+    QJsonObject delDone{{"id", "del-done"}, {"state", "completed"}, {"items", QJsonArray{QJsonObject{{"historyId", "i-ic"}, {"status", "removed"}}}}};
+    QVERIFY(!store.saveDeletion(delDone));
    }
 
-   // Raw SQL simulating an older writer inserting an active op while partial indexes exist (or stripping them).
+   // Raw SQL simulating an older writer inserting rows AFTER partial indexes exist:
+   // - an active running op inserted via raw SQL
+   // - an unknown-state op with uploading item (recovered) and an unknown-state clean op (control, NOT recovered)
+   // - a \u-escaped "uploading" op and a \u-escaped "uploadId" journaled op
    const QString conn = QStringLiteral("startup-rec-%1").arg(stripIndexesBeforeOpen ? 1 : 0);
    {
     auto db = QSqlDatabase::addDatabase("QSQLITE", conn);
     db.setDatabaseName(path);
     QVERIFY(db.open());
     QSqlQuery q(db);
+    QVERIFY(q.exec(
+     "INSERT INTO operations(id,data) VALUES('op-raw-active',CAST('{\"id\":\"op-raw-active\",\"state\":\"running\",\"created\":\"2026-12-20T00:00:00.000Z\",\"destination\":{\"profileId\":\"prof-1\"},\"items\":[{\"artifact\":{\"id\":\"i-raw-act\"},\"uploadStatus\":\"uploading\"}]}' AS BLOB))"));
+    QVERIFY(q.exec(
+     "INSERT INTO operations(id,data) VALUES('op-unknown-uploading',CAST('{\"id\":\"op-unknown-uploading\",\"state\":\"future_state\",\"created\":\"2026-12-20T00:00:00.000Z\",\"items\":[{\"artifact\":{\"id\":\"i-unk-up\"},\"uploadStatus\":\"uploading\"}]}' AS BLOB))"));
+    QVERIFY(q.exec(
+     "INSERT INTO operations(id,data) VALUES('op-unknown-clean',CAST('{\"id\":\"op-unknown-clean\",\"state\":\"future_state\",\"created\":\"2026-12-20T00:00:00.000Z\",\"items\":[{\"artifact\":{\"id\":\"i-unk-ok\"},\"uploadStatus\":\"uploaded\"}]}' AS BLOB))"));
+    QVERIFY(q.exec(
+     "INSERT INTO operations(id,data) VALUES('op-u-esc-uploading',CAST('{\"id\":\"op-u-esc-uploading\",\"state\":\"completed\",\"created\":\"2026-12-20T00:00:00.000Z\",\"items\":[{\"artifact\":{\"id\":\"i-u-up\"},\"uploadStatus\":\"\\u0075ploading\"}]}' AS BLOB))"));
+    QVERIFY(q.exec(
+     "INSERT INTO operations(id,data) VALUES('op-u-esc-journal',CAST('{\"id\":\"op-u-esc-journal\",\"state\":\"completed\",\"created\":\"2026-12-20T00:00:00.000Z\",\"items\":[{\"artifact\":{\"id\":\"i-u-j\"},\"uploadStatus\":\"failed\",\"uploadJournal\":{\"\\u0075ploadId\":\"mpu-u-3\"}}]}' AS BLOB))"));
+
     if (stripIndexesBeforeOpen) {
      for (const auto* sql : {"DROP INDEX IF EXISTS operations_recovery",
                              "DROP INDEX IF EXISTS operations_unsafe_key_candidates",
                              "DROP INDEX IF EXISTS operations_upload_journal",
                              "DROP INDEX IF EXISTS deletions_active",
-                             "DROP INDEX IF EXISTS item_state_unsafe_share_url"})
+                             "DROP INDEX IF EXISTS item_state_unsafe_share_url",
+                             "VACUUM"})
       QVERIFY(q.exec(sql));
     }
     db.close();
    }
    QSqlDatabase::removeDatabase(conn);
 
+   const QStringList expectedJournaled{
+    QStringLiteral("op-enc-journal"),
+    QStringLiteral("op-running"),
+    QStringLiteral("op-u-esc-journal"),
+   };
+   const QStringList expectedRecovered{
+    QStringLiteral("op-cancelled-pending"),
+    QStringLiteral("op-cancelled-stored"),
+    QStringLiteral("op-empty-intr"),
+    QStringLiteral("op-enc-data-uploading"),
+    QStringLiteral("op-fin-cancelled-flag"),
+    QStringLiteral("op-fin-uploading"),
+    QStringLiteral("op-intr-cancelled-flag"),
+    QStringLiteral("op-pend-copy"),
+    QStringLiteral("op-raw-active"),
+    QStringLiteral("op-running"),
+    QStringLiteral("op-u-esc-uploading"),
+    QStringLiteral("op-unknown-uploading"),
+   };
+
    if (stripIndexesBeforeOpen) {
-    // Keep directory read-only during first query check so ensureStartupIndexes() cannot recreate them,
-    // exercising the unindexed fallback query plan for journaledOperations().
-    const QString roDir = d.path();
-    QVERIFY(QFile::setPermissions(path, QFile::ReadOwner));
-    QVERIFY(QFile::setPermissions(roDir, QFile::ReadOwner | QFile::ExeOwner));
-    auto restorePerms = qScopeGuard([&] {
-     QFile::setPermissions(roDir, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
-     QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner);
+    // Cap file size during open so ensureStartupIndexes() rolls back even when running as root,
+    // guaranteeing journaledOperations() executes with zero startup partial indexes present.
+    rlimit before{};
+    QCOMPARE(getrlimit(RLIMIT_FSIZE, &before), 0);
+    auto capped = before;
+    capped.rlim_cur = static_cast<rlim_t>(QFileInfo(path).size());
+    auto* prevSig = std::signal(SIGXFSZ, SIG_IGN);
+    QCOMPARE(setrlimit(RLIMIT_FSIZE, &capped), 0);
+    auto restoreLimit = qScopeGuard([&] {
+     setrlimit(RLIMIT_FSIZE, &before);
+     std::signal(SIGXFSZ, prevSig);
     });
-    HistoryStore ro(path);
-    QVERIFY2(!ro.error(), qPrintable(ro.error().code + ": " + ro.error().message));
-    Error err;
-    auto j = ro.journaledOperations(&err);
-    QVERIFY(!err);
-    j.sort();
-    QCOMPARE(j, (QStringList{"op-enc-journal", "op-running"}));
-    QVERIFY(!ro.forgetUnsafeKeys());
-    QCOMPARE(ro.list({}).total, qint64(4));
-    restorePerms.dismiss();
-    QFile::setPermissions(roDir, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
-    QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner);
+    {
+     HistoryStore unindexed(path);
+     QVERIFY2(!unindexed.error(), qPrintable(unindexed.error().code + ": " + unindexed.error().message));
+     Error err;
+     auto j = unindexed.journaledOperations(&err);
+     QVERIFY(!err);
+     j.sort();
+     QCOMPARE(j, expectedJournaled);
+    }
+    restoreLimit.dismiss();
+    setrlimit(RLIMIT_FSIZE, &before);
+    std::signal(SIGXFSZ, prevSig);
+
+    // Confirm all 5 startup indexes were indeed absent during the unindexed check.
+    const QString chk = QStringLiteral("startup-unindexed-chk");
+    {
+     auto db = QSqlDatabase::addDatabase("QSQLITE", chk);
+     db.setDatabaseName(path);
+     QVERIFY(db.open());
+     QSqlQuery q(db);
+     QVERIFY(q.exec("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN "
+                    "('operations_recovery','operations_unsafe_key_candidates','operations_upload_journal',"
+                    "'deletions_active','item_state_unsafe_share_url')") && q.next());
+     QCOMPARE(q.value(0).toInt(), 0);
+     db.close();
+    }
+    QSqlDatabase::removeDatabase(chk);
    }
 
    HistoryStore reopened(path);
@@ -867,21 +1223,107 @@ private slots:
    auto journaled = reopened.journaledOperations(&err);
    QVERIFY(!err);
    journaled.sort();
-   QCOMPARE(journaled, (QStringList{"op-enc-journal", "op-running"}));
+   QCOMPARE(journaled, expectedJournaled);
 
    const auto recovered = reopened.recover(&err);
    QVERIFY(!err);
    QStringList recIds;
    for (const auto& op : recovered) recIds.append(op.id);
    recIds.sort();
-   QCOMPARE(recIds, (QStringList{"op-empty-intr", "op-pend-copy", "op-running"}));
+   QCOMPARE(recIds, expectedRecovered);
+
    QCOMPARE(reopened.operation("op-running").stateName(), QString("interrupted"));
+   QCOMPARE(reopened.operation("op-raw-active").stateName(), QString("interrupted"));
    QCOMPARE(reopened.operation("op-pend-copy").copyStatus, QString("no_result"));
+   QCOMPARE(reopened.operation("op-cancelled-pending").items[0].uploadStatus, QString("cancelled"));
+   QCOMPARE(reopened.operation("op-cancelled-stored").items[0].uploadStatus, QString("cancelled"));
+   QCOMPARE(reopened.operation("op-fin-cancelled-flag").items[0].uploadStatus, QString("cancelled"));
+   QCOMPARE(reopened.operation("op-intr-cancelled-flag").items[0].uploadStatus, QString("cancelled"));
+   QCOMPARE(reopened.operation("op-fin-uploading").items[0].uploadStatus, QString("unknown"));
+   QCOMPARE(reopened.operation("op-enc-data-uploading").items[0].encrypt["data"].toObject()["uploadStatus"].toString(), QString("unknown"));
+   QCOMPARE(reopened.operation("op-u-esc-uploading").items[0].uploadStatus, QString("unknown"));
+   QCOMPARE(reopened.operation("op-unknown-uploading").items[0].uploadStatus, QString("unknown"));
+   QCOMPARE(reopened.operation("op-intr-clean").copyStatus, QString("copied"));
    QCOMPARE(reopened.deletion("del-active")["state"].toString(), QString("interrupted"));
    QCOMPARE(reopened.deletion("del-active")["items"].toArray()[0].toObject()["status"].toString(), QString("unknown"));
+   QCOMPARE(reopened.deletion("del-done")["state"].toString(), QString("completed"));
   };
   runScenario(false);
   runScenario(true);
+ }
+
+ // #4221: Opening a legacy unindexed v7 DB on a read-only filesystem skips index creation
+ // cleanly (verified in sqlite_master) and still runs startup queries and listing.
+ void startupReadOnlyLegacyV7FallbackSkipsIndexCreation() {
+  if (geteuid() == 0) QSKIP("Running as root bypasses POSIX read-only permissions");
+  QTemporaryDir d;
+  const auto roDir = d.filePath("ro");
+  QVERIFY(QDir().mkpath(roDir));
+  const auto path = roDir + "/history.sqlite";
+  const auto settings = Settings::fromValidated(Settings::defaults());
+  {
+   HistoryStore init(path);
+   QVERIFY(!init.error());
+   Operation op; op.id = "ro-op"; op.created = "2026-12-20T00:00:00.000Z";
+   op.restore(OperationState::Completed); op.settings = settings; op.destination.profileId = "prof-1";
+   OperationItem item; item.artifact.id = "ro-item"; item.artifact.name = "ro.png";
+   item.artifact.mime = "image/png"; item.artifact.category = "images"; item.uploadStatus = "uploaded";
+   item.uploadJournal = QJsonObject{{"uploadId", "mpu-ro"}};
+   op.items = {item};
+   QVERIFY(!init.saveOperation(op));
+  }
+  const QString conn = QStringLiteral("startup-ro-strip");
+  {
+   auto db = QSqlDatabase::addDatabase("QSQLITE", conn);
+   db.setDatabaseName(path);
+   QVERIFY(db.open());
+   QSqlQuery q(db);
+   for (const auto* sql : {"DROP INDEX IF EXISTS operations_recovery",
+                           "DROP INDEX IF EXISTS operations_unsafe_key_candidates",
+                           "DROP INDEX IF EXISTS operations_upload_journal",
+                           "DROP INDEX IF EXISTS deletions_active",
+                           "DROP INDEX IF EXISTS item_state_unsafe_share_url",
+                           "VACUUM"})
+    QVERIFY(q.exec(sql));
+   db.close();
+  }
+  QSqlDatabase::removeDatabase(conn);
+
+  QVERIFY(QFile::setPermissions(path, QFile::ReadOwner));
+  QVERIFY(QFile::setPermissions(roDir, QFile::ReadOwner | QFile::ExeOwner));
+  auto restorePerms = qScopeGuard([&] {
+   QFile::setPermissions(roDir, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+   QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner);
+  });
+
+  {
+   HistoryStore ro(path);
+   QVERIFY2(!ro.error(), qPrintable(ro.error().code + ": " + ro.error().message));
+   Error err;
+   QCOMPARE(ro.journaledOperations(&err), QStringList{"ro-op"});
+   QVERIFY(!err);
+   QVERIFY(!ro.forgetUnsafeKeys());
+   QVERIFY(ro.recover(&err).isEmpty());
+   QVERIFY(!err);
+   QCOMPARE(ro.list({}).total, qint64(1));
+   Operation wop; wop.id = "ro-write"; wop.restore(OperationState::Completed); wop.settings = settings;
+   QCOMPARE(ro.saveOperation(wop).code, QString("history_io"));
+  }
+
+  // Assert all 5 startup partial indexes are STILL absent after the read-only open.
+  const QString chk = QStringLiteral("startup-ro-chk");
+  {
+   auto db = QSqlDatabase::addDatabase("QSQLITE", chk);
+   db.setDatabaseName(path);
+   QVERIFY(db.open());
+   QSqlQuery q(db);
+   QVERIFY(q.exec("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN "
+                  "('operations_recovery','operations_unsafe_key_candidates','operations_upload_journal',"
+                  "'deletions_active','item_state_unsafe_share_url')") && q.next());
+   QCOMPARE(q.value(0).toInt(), 0);
+   db.close();
+  }
+  QSqlDatabase::removeDatabase(chk);
  }
 
  // #4221: When optional startup index creation fails on a full disk (RLIMIT_FSIZE),
@@ -914,7 +1356,8 @@ private slots:
                            "DROP INDEX IF EXISTS operations_unsafe_key_candidates",
                            "DROP INDEX IF EXISTS operations_upload_journal",
                            "DROP INDEX IF EXISTS deletions_active",
-                           "DROP INDEX IF EXISTS item_state_unsafe_share_url"})
+                           "DROP INDEX IF EXISTS item_state_unsafe_share_url",
+                           "VACUUM"})
     QVERIFY(q.exec(sql));
    db.close();
   }
@@ -956,6 +1399,7 @@ private slots:
   setrlimit(RLIMIT_FSIZE, &before);
   std::signal(SIGXFSZ, prevSig);
 
+  // Verify database integrity after the ENOSPC rollback and confirm startup indexes stayed absent.
   const QString chk = QStringLiteral("enospc-check-startup");
   {
    auto db = QSqlDatabase::addDatabase("QSQLITE", chk);
@@ -964,6 +1408,11 @@ private slots:
    QSqlQuery q(db);
    QVERIFY(q.exec("PRAGMA integrity_check") && q.next());
    QCOMPARE(q.value(0).toString(), QString("ok"));
+   q.finish();
+   QVERIFY(q.exec("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN "
+                  "('operations_recovery','operations_unsafe_key_candidates','operations_upload_journal',"
+                  "'deletions_active','item_state_unsafe_share_url')") && q.next());
+   QCOMPARE(q.value(0).toInt(), 0);
    db.close();
   }
   QSqlDatabase::removeDatabase(chk);

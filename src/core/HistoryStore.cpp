@@ -58,10 +58,11 @@ QString operationsRecoveryPredicate() {
   " WHEN 'partial' THEN 0"
   " WHEN 'failed' THEN 0"
   " WHEN 'interrupted' THEN (COALESCE(json_extract(data,'$.copyStatus'),'')='pending' OR COALESCE(json_array_length(data,'$.items'),0)=0)"
-  " WHEN 'cancelled' THEN (instr(CAST(data AS TEXT),'\"pending\"')>0 OR instr(CAST(data AS TEXT),'\"stored\"')>0 OR instr(CAST(data AS TEXT),'\\u')>0)"
+  " WHEN 'cancelled' THEN (instr(CAST(data AS TEXT),'\"pending\"')>0 OR instr(CAST(data AS TEXT),'\"stored\"')>0)"
   " ELSE 1 END=1"
   " OR instr(CAST(data AS TEXT),'\"uploading\"')>0"
-  " OR ((instr(CAST(data AS TEXT),'\"pending\"')>0 OR instr(CAST(data AS TEXT),'\"stored\"')>0 OR instr(CAST(data AS TEXT),'\\u')>0)"
+  " OR instr(CAST(data AS TEXT),'\\u')>0"
+  " OR ((instr(CAST(data AS TEXT),'\"pending\"')>0 OR instr(CAST(data AS TEXT),'\"stored\"')>0)"
   " AND json_extract(data,'$.cancelled')=1)");
 }
 // Sufficient condition for a URL to pass OperationItem::safePageLink() (or be empty):
@@ -72,7 +73,7 @@ QString operationsRecoveryPredicate() {
 //    whitespace, controls, '%', quotes, backslashes, non-ASCII, or IPv6 '['/']'), and a
 //    host segment (before the first '/') of length <= 63 starting with [A-Za-z0-9], ending
 //    with [A-Za-z] (excluding numeric IPv4 tricks), containing only [A-Za-z0-9.-] (excluding
-//    '@' userinfo and ':' ports), with no "..", ".-", "-.", or "xn--" punycode labels.
+//    '@' userinfo and ':' ports), with no "..", "--", ".-", "-.", or "xn--" punycode labels.
 // Every URL matching safeUrlSql() is guaranteed to pass OperationItem::safePageLink().
 // Anything else enters the partial index for exact C++ validation, guaranteeing zero false
 // negatives while skipping normal https links in O(1).
@@ -85,7 +86,7 @@ QString safeUrlSql(const QString& expr) {
   " AND (%1) NOT GLOB '*[^A-Za-z0-9._~:/?@!$&()*+,;=-]*'"
   " AND length(%2)<=63 AND %2 GLOB '[A-Za-z0-9]*[A-Za-z]'"
   " AND %2 NOT GLOB '*[^A-Za-z0-9.-]*'"
-  " AND instr(%2,'..')=0 AND instr(%2,'.-')=0 AND instr(%2,'-.')=0"
+  " AND instr(%2,'..')=0 AND instr(%2,'--')=0 AND instr(%2,'.-')=0 AND instr(%2,'-.')=0"
   " AND instr(lower(%2),'xn--')=0))").arg(expr,host);
 }
 QString operationsUnsafeKeyPredicate() {
@@ -108,7 +109,7 @@ QString itemStateUnsafeShareUrlPredicate() {
  return QStringLiteral("(instr(CAST(data AS TEXT),'\"shareReceipt\"')>0 OR instr(CAST(data AS TEXT),'\\u')>0) AND COALESCE(%1,'')<>'' AND NOT %2").arg(u,safeUrlSql(u));
 }
 QString operationsUploadJournalPredicate() {
- return QStringLiteral("instr(CAST(data AS TEXT),'\"uploadId\"')>0");
+ return QStringLiteral("(instr(CAST(data AS TEXT),'\"uploadId\"')>0 OR instr(CAST(data AS TEXT),'\\u')>0)");
 }
 class Query final:public QSqlQuery {
 public:
@@ -284,6 +285,9 @@ Error HistoryStore::forgetUnsafeKeys() {
   if(q.lastError().isValid())return sqlError();
  }
  {
+  // Invariant: item_state.operation_id is set on first insert and never changes because
+  // every acquisition assigns each artifact a fresh uuid() (including split-upload siblings),
+  // and the schema v5 migration enforces the 1:1 primary key mapping.
   auto q=forwardQuery(db_);
   if(!q.exec("SELECT operations.id,json_extract(item.value,'$.artifact.id'),json_extract(item.value,'$.receipt.directUrl'),json_extract(item.value,'$.encrypt.data.receipt.directUrl'),s.url "
              "FROM (SELECT id,operation_id,json_extract(data,'$.shareReceipt.directUrl') AS url FROM item_state WHERE "+itemStateUnsafeShareUrlPredicate()+") AS s "
