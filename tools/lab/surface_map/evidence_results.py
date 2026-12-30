@@ -48,12 +48,12 @@ RETIRED = {'events.update_links': {'settings.update-links'},
            'events.update_notification': {'notification.update-available'}}
 
 
-def warn(text):
+def warn(text, level='warning'):
     text = ''.join(c if c.isprintable() else ' ' for c in str(text))
     if os.environ.get('GITHUB_ACTIONS') == 'true':
-        print('::warning title=Map results::' + text.replace('%', '%25'), flush=True)
+        print('::%s title=Map results::' % level + text.replace('%', '%25'), flush=True)
     else:
-        print('warning: ' + text, file=sys.stderr)
+        print('%s: %s' % (level, text), file=sys.stderr)
 
 
 # ---------------------------------------------------------------- the format

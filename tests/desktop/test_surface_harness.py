@@ -516,9 +516,19 @@ def test_pinned_registry_moves_the_update_checks_without_losing_claims(pin, monk
     for check in ('done_back_up', 'done_after_auto', 'late_picture_mid_scroll', 'late_picture_at_rest', 'chat_sidebar'):
         assert 'scroll.' + check not in offline
         offline['scroll.' + check] = {'scroll.' + check.replace('_', '-')}
-    for check, action in (('tray_rows.repeat_hotkey', 'shortcut.repeat'), ('notices.desktop_setup', 'notification.desktop-setup')):
+    for check, actions in {
+        'tray_rows.repeat_hotkey': {'shortcut.repeat'},
+        'tray_rows.monitor_hotkey': {'shortcut.capture-monitor'},
+        'notices.desktop_setup': {'notification.desktop-setup'},
+        'entries.upload_files': {'shortcut.upload-files', 'tray.menu-upload-files', 'shell.upload-menu-files'},
+        'entries.album_entries': {'shell.command-album', 'tray.menu-album', 'tray.menu-album-images', 'shell.album-menu-images'},
+        'entries.album_drop': {'shell.drop-album'},
+    }.items():
         assert check not in offline
-        offline[check] = {action}
+        offline[check] = actions
+    # Two older checks press one more hotkey there.
+    offline['text.three_ways'] |= {'shortcut.copy-text'}
+    offline['text.copy_image'] |= {'shortcut.copy-image'}
     assert claims == offline
     # Private trials can have no interactions and disappear from claims even
     # if a decorator accidentally registers them. Check both inventories.
@@ -644,7 +654,7 @@ def test_contract_tree_keeps_desktop_inputs_and_runs_every_suite(pin, tmp_path):
         'test_map_suite_round.py': '8f77e28a6211a502bb0b5e6789e6931c8fe3bdc9',
         'test_map_suite_proof.py': '07c9edb4c416b4dd836ebfd040794fd4afb11f6b',
         'test_surface_live_evidence.py': '05c99a570d12e27ca383d254e96c686e187b4794',
-        'test_surface_release_checks.py': '0b3a87dc3b524f32c96c6fcdb74a0cb8d78e51a5',
+        'test_surface_release_checks.py': '83acbc0435a06702c8aa62c5bfaef8d0d479c0c2',
         'surface_live_fixture.py': '8c0a526efe733b7947d86e2d3ef601151a6ef6f4',
     }.items():
         assert api.blob((tree / 'tests/desktop' / name).read_bytes()) == expected
