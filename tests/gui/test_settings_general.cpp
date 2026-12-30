@@ -6,6 +6,7 @@
 #include "fixtures/Parts.h"
 #include "ui/Theme.h"
 #include "app/DiagnosticsBundle.h"
+#include "app/ErrorLog.h"
 #include "app/UpdateService.h"
 #include "core/ByteSize.h"
 #include "core/Log.h"
@@ -27,7 +28,9 @@
 #include <QScopeGuard>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QSemaphore>
 #include <QToolButton>
+#include <QTreeWidget>
 namespace {
 // A value the configuration schema allows; an object gets every property it lists.
 QJsonValue schemaSample(const QJsonObject& root,QJsonObject schema){
@@ -932,6 +935,56 @@ private slots:
   QVERIFY(!notice->isHidden());QCOMPARE(inspectNote(),putgd::strings::settings::settings_window::no_tray());
   available=true;fixture.session.refreshSnapshot();
   PUTGD_TRY_VERIFY(notice->isHidden());QCOMPARE(inspectNote(),QString());
+ }
+ // #4307: every page of the error log shows its thumbnails, however many were loaded before it.
+ void errorLogShowsThumbnailsOnEveryPage(){
+  QTemporaryDir dir;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});QVERIFY(service.save(threeDestinations(),{}));
+  ProviderRegistry registry;test::Source source;OperationService operations(dir.filePath("data"),service,registry,source);PUTGD_TRY_VERIFY(operations.ready());
+  constexpr int uploads=120;
+  const auto color=[](int index){return QColor(index*2,255-index*2,index%2?40:200);};
+  {
+   HistoryStore ledger(operations.databasePath());const auto now=QDateTime::currentDateTimeUtc();
+   Operation op;op.id="failed-uploads";op.action="files";op.created=now.toString(Qt::ISODateWithMs);op.restore(OperationState::Partial);op.settings=service.snapshot();
+   for(int index=0;index<uploads;++index){
+    OperationItem item;auto& file=item.artifact;file.id=QString("failed-%1").arg(index);file.name=file.id+".png";file.mime="image/png";file.category="images";file.previewPath=dir.filePath(file.name);
+    QImage image(96,96,QImage::Format_RGB32);image.fill(color(index));QVERIFY(image.save(file.previewPath));item.uploadStatus="failed";op.items.append(item);
+   }
+   QVERIFY(!ledger.saveOperation(op));
+   for(int index=0;index<uploads;++index){
+    const auto id=QString("failed-%1").arg(index),time=now.addSecs(-index).toString(Qt::ISODateWithMs);
+    QVERIFY(!ledger.saveError(QJsonObject{{"id","error-"+id},{"time",time},{"firstTime",time},{"occurrences",1},{"kind","upload"},{"code","s3_network"},{"title","Upload failed."},{"message","Upload failed."},{"subject","item:"+id},{"resolved",false},{"historyId",id},{"itemId",id},{"operationId",op.id}},ErrorLog::keep,{}));
+   }
+  }
+  HistoryService history(operations);UiSessionFixture fixture(service,operations,history);ErrorLog log(operations);fixture.server.setErrorLog(&log);
+  // Entries first to last are listed, each with the picture of its own upload.
+  const auto pictured=[&](QTreeWidget* table,int first,int count){
+   if(table->topLevelItemCount()!=count)return false;
+   for(int row=0;row<count;++row){
+    auto* item=table->topLevelItem(row);if(item->text(2)!=QString("failed-%1.png").arg(first+row))return false;
+    const auto picture=item->icon(2).pixmap(table->iconSize()).toImage();
+    if(picture.isNull()||picture.pixelColor(picture.rect().center())!=color(first+row))return false;
+   }
+   return true;
+  };
+  const auto listed=[](QTreeWidget* table,int first,int count){return table->topLevelItemCount()==count&&table->topLevelItem(0)->text(2)==QString("failed-%1.png").arg(first);};
+  {
+   MainWindow window(fixture.session);window.show();window.showErrorLog({});
+   auto* table=window.findChild<QTreeWidget*>("errorLogTable");auto* older=window.findChild<QPushButton*>("errorLogOlder");auto* newer=window.findChild<QPushButton*>("errorLogNewer");QVERIFY(table&&older&&newer);
+   PUTGD_TRY_VERIFY(pictured(table,0,50));
+   older->click();PUTGD_TRY_VERIFY(pictured(table,50,50));
+   older->click();PUTGD_TRY_VERIFY(pictured(table,100,20));
+   newer->click();PUTGD_TRY_VERIFY(pictured(table,50,50));
+   newer->click();PUTGD_TRY_VERIFY(pictured(table,0,50));
+  }
+  // Going on to the next page before the pictures of the first are read leaves no row without its own.
+  MainWindow window(fixture.session);window.show();window.settings();
+  auto* table=window.findChild<QTreeWidget*>("errorLogTable");auto* older=window.findChild<QPushButton*>("errorLogOlder");QVERIFY(table&&older);
+  auto gate=std::make_shared<QSemaphore>();const int workers=fixture.session.previewWorkers();
+  const auto open=qScopeGuard([gate,workers]{gate->release(workers);});
+  for(int worker=0;worker<workers;++worker)fixture.session.background([gate](Error&){gate->acquire();return QJsonObject{};},&window,[](Error,QJsonObject){});
+  window.showErrorLog({});PUTGD_TRY_VERIFY(listed(table,0,50));
+  older->click();PUTGD_TRY_VERIFY(listed(table,50,50));
+  gate->release(workers);PUTGD_TRY_VERIFY(pictured(table,50,50));
  }
 };
 PUTGD_TEST_MAIN_IN_PARTS(SettingsGui)
