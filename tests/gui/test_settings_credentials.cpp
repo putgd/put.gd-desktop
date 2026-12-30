@@ -231,16 +231,23 @@ private slots:
   const auto edit=[&](const char* name){return window.findChild<QLineEdit*>(name);};auto* save=window.findChild<QPushButton*>("storeCredentials");auto* scroll=window.findChild<QScrollArea*>("destinationScroll");
   const auto idle=[&]{const auto state=window.settings()->saveViewState();return !state.contains("stateError")&&state["setupJobs"].toArray().isEmpty();};
   if(kind=="sftp")PUTGD_TRY_COMPARE(window.findChild<QLabel*>("sftpResolved")->text(),QString("Connects as anna"));
-  PUTGD_TRY_VERIFY(idle()&&save->isVisible()&&save->isEnabled());
+  // The page is at rest: what it looks up when it opens has been shown, so only the edit can move Save.
+  PUTGD_TRY_VERIFY(idle()&&save->isVisible()&&save->isEnabled());putgd::test::settle(600);
+  const auto shown=[&]{QStringList names;for(auto* child:window.findChildren<QWidget*>())if(child->isVisible()&&!child->objectName().isEmpty())names<<child->objectName();return names;};
   const auto typed=kind=="sftp"?QList<QLineEdit*>{edit("sftpPassword")}:QList<QLineEdit*>{edit("credentialAccessKey"),edit("credentialSecretKey")};
   for(auto* secret:typed)secret->setText("synthetic-login");
   // The cursor is still in the field. Its save takes longer than the press, as it does on a slow disk.
   auto* changed=edit(field.toLatin1());changed->setFocus();changed->selectAll();QTest::keyClicks(changed,value);QVERIFY(changed->hasFocus());
   scroll->ensureWidgetVisible(save);const auto at=save->mapTo(&window,save->rect().center());QVERIFY(window.childAt(at)==save);
+  const auto before=shown();const int scrolled=scroll->verticalScrollBar()->value();
   fixture.client.replyDelayMs.insert("settings.save",400);if(trouble.contains('_'))fixture.client.failOnce.insert("settings.save",{trouble,"Synthetic trouble.",{{"field","folder"}}});
   QTest::mousePress(window.windowHandle(),Qt::LeftButton,{},at);putgd::test::settle(50);QTest::mouseRelease(window.windowHandle(),Qt::LeftButton,{},at);
   // One click is enough: Save is off until this one is done.
-  const auto moved=save->mapTo(&window,save->rect().center())-at;QCOMPARE(asked,0);QVERIFY2(!save->isEnabled(),qPrintable(QString("Save moved by %1,%2").arg(moved.x()).arg(moved.y())));
+  QCOMPARE(asked,0);
+  if(save->isEnabled()){
+   auto gone=before,come=shown();for(const auto& name:before)come.removeOne(name);for(const auto& name:shown())gone.removeOne(name);
+   QFAIL(qPrintable(QString("The click was lost: Save moved by %1, the page scrolled by %2, gone: %3, new: %4").arg(save->mapTo(&window,save->rect().center()).y()-at.y()).arg(scroll->verticalScrollBar()->value()-scrolled).arg(gone.join(' '),come.join(' '))));
+  }
   const auto folder=[&]{return service.document()["profiles"].toArray().first().toObject()["settings"].toObject()[setting].toString();};
   if(!saves){
    auto* why=window.findChild<QLabel*>("credentialStoreReason");PUTGD_TRY_VERIFY(why->isVisible()&&!why->text().isEmpty()&&!why->text().startsWith("Wait for"));
