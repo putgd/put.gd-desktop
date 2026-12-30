@@ -85,15 +85,17 @@ void DestinationStatus::load() {
   // #2079: a check counts only for the keys it ran with; one from another revision is dropped.
   quint64 revision=0;if(!revisionValue(value["credentialRevision"],&revision)||revision!=credentialRevisions_.value(it.key()))continue;
   if(value["passed"].isBool()&&value["fingerprint"].isString()&&value["fingerprint"].toString().size()==64)encryptRecords_.insert(it.key(),{value["passed"].toBool(),value["reason"].toString().left(300),value["fingerprint"].toString(),revision});}
- // #4301: a check recorded by every setting still holds while none of them changed. Saved now: the
- // next change of link validity or a timeout would leave nothing to match it by.
+ // #4301: a Cloudflare R2 check recorded by every setting still holds while none of them changed.
+ // Saved now: the next change of link validity or a timeout would leave nothing to match it by.
  const auto profiles=settings_.snapshot().profiles;bool renewed=false;
  const auto renew=[&](auto& records){for(auto it=records.begin();it!=records.end();++it){
-  const auto profile=profiles.constFind(it.key());if(profile==profiles.cend()||it->fingerprint!=destinationcheck::allSettingsFingerprint(*profile))continue;
-  it->fingerprint=destinationcheck::fingerprint(*profile);renewed=true;}};
- renew(records_);renew(encryptRecords_);if(renewed)save();
- // After the records are read, so the upgrade's save keeps them.
+  const auto profile=profiles.value(it.key());if(profile["provider"]!="cloudflare-r2"||it->fingerprint!=destinationcheck::allSettingsFingerprint(profile))continue;
+  it->fingerprint=destinationcheck::fingerprint(profile);renewed=true;}};
+ renew(records_);renew(encryptRecords_);
+ // After the records are read, so the upgrade's save keeps them. One save for both: a file with
+ // keychainEntries never gets this upgrade again.
  if(!root.contains("keychainEntries"))upgrade(true,true);
+ else if(renewed)save();
 }
 void DestinationStatus::follow(OperationService& operations) {
  connect(&settings_,&SettingsService::accepted,this,[this]{prune();});
