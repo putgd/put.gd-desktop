@@ -73,6 +73,7 @@ private slots:
  void helperPointer(const QString& json);
  void helperClipboardChanged(qulonglong revision);
  void helperChanged();
+ void dconfNotified(const QString& prefix,const QStringList& changes,const QString& tag);
 private:
  void selectRegionImpl(RecordingShell::Reply,bool scroll);
  void showFrameImpl(const QJsonObject&,RecordingShell::Reply,bool scroll);
@@ -157,6 +158,8 @@ private:
  bool recording_=false;quint64 bindingGeneration_=0;
  bool ownsName_=false,ready_=false,stopping_=false;
  gnome::SetupStatus setup_{"checking",{},{},{}};
+ // Hello answered at least once in this process.
+ bool helperSeen_=false;
  bool setupRunning_=false,setupAgain_=false,setupCheckedForOwner_=false;
  QStringList setupNotified_;
  QList<std::function<void(QJsonObject)>> setupWaiters_;

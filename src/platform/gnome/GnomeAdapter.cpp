@@ -75,6 +75,10 @@ GnomeAdapter::GnomeAdapter(QObject* parent):QObject(parent),bus_(QDBusConnection
  // few seconds. Each retry reports itself, so the resident can release the pages
  // it mapped again (#1187).
  discoveryRetry_.setSingleShot(true);connect(&discoveryRetry_,&QTimer::timeout,this,[this]{if(!ready_){discover();emit discoveryRetried();}});
+ // The Shell saves the extension lists after it unloads an extension, so the look
+ // that follows CapabilitiesChanged can be too early. dconf tells when they changed (#4252).
+ // It uses /ca/desrt/dconf/Writer/NAME, NAME being the profile's user-db.
+ bus_.connect(QString(),QString(),"ca.desrt.dconf.Writer","Notify",this,SLOT(dconfNotified(QString,QStringList,QString)));
  uiProcessRetry_.setSingleShot(true);uiProcessRetry_.setInterval(firstRetryMs);
  connect(&uiProcessRetry_,&QTimer::timeout,this,[this]{
   // Closing the UI must not leave window hotkeys disabled after a transient
@@ -136,6 +140,7 @@ void GnomeAdapter::discover(){
  const auto owner=bus_.interface()->serviceOwner(service);followOwner(owner.isValid()?owner.value():QString());
  if(owner_.isEmpty()){helperUnavailable({"helper_unavailable",putgd::strings::platform::gnome_adapter::gnome_shell_is_unavailable_on(),{}});return;}
  call("Hello",{},[this](Error error,QJsonObject hello){
+  if(!error)helperSeen_=true;
   if(!error&&(hello["version"].toInt()!=gnome::protocolVersion||!gnome::supportedShellMajor(hello["shellMajor"].toInt())))error={"helper_incompatible",putgd::strings::platform::gnome_adapter::protocol_requirement(),{}};
   if(error){helperUnavailable(error);evaluateSetup();return;}
   discoveryRetry_.stop();retryMs_=retryFirstMs_;
@@ -169,6 +174,17 @@ void GnomeAdapter::helperChanged(){
  // A real change: rediscover now and restart the backoff from its first step.
  discoveryRetry_.stop();retryMs_=retryFirstMs_;setupCheckedForOwner_=false;
  ready_=false;invalidateShortcutBindings();helper_={};++revision_;cancelAll("helper_unavailable",putgd::strings::platform::gnome_adapter::extension_disconnected());emit capabilitiesChanged();discover();
+}
+void GnomeAdapter::dconfNotified(const QString& prefix,const QStringList& changes,const QString&){
+ if(ready_&&setup_.state=="ready")return;
+ for(const auto& change:changes.isEmpty()?QStringList{QString()}:changes){
+  const auto changed=prefix+change;
+  for(const char* key:{"enabled-extensions","disabled-extensions","disable-user-extensions"}){
+   const auto path=QStringLiteral("/org/gnome/shell/")+QLatin1String(key);
+   // A path that ends in a slash is a whole directory that was reset.
+   if(changed==path||(changed.endsWith('/')&&path.startsWith(changed))){evaluateSetup(true);return;}
+  }
+ }
 }
 void GnomeAdapter::invalidateShortcutBindings(){
  bindings_={};for(const auto& action:Settings::shortcutOrder()){
@@ -606,6 +622,8 @@ gnome::SetupStatus GnomeAdapter::currentSetup()const{
 void GnomeAdapter::emitSetupNotice(const gnome::SetupStatus& status){
  // A staged update can wait for the next normal login. Keep setup failures visible.
  if(status.code=="gnome_extension_updated")return;
+ // Turned on again: the next time it is turned off is news.
+ if(status.state=="ready")setupNotified_.removeAll(QStringLiteral("gnome_extension_disabled"));
  if(!status.needsUser()||setupNotified_.contains(status.code))return;
  setupNotified_.append(status.code);
  emit setupNotice(status.code,status.message);
@@ -621,8 +639,9 @@ void GnomeAdapter::evaluateSetup(bool force){
  // Loaded and current with no owned copy to retire: nothing to do. The check needs
  // the session's data directory, which only the worker may look up.
  const bool idle=ready_&&!outdated()&&!force;
- auto* worker=QThread::create([idle,result]{
-  const auto inputs=gnome::defaultSetupInputs();
+ auto* worker=QThread::create([idle,seen=helperSeen_,result]{
+  auto inputs=gnome::defaultSetupInputs();
+  inputs.wasActive=seen;
   if(idle&&!gnome::ownedCopyMarkerExists(inputs)){*result={"ready",{},{},{}};return;}
   *result=gnome::runExtensionSetup(inputs);
  });
