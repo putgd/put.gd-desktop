@@ -295,7 +295,7 @@ GstPadProbeReturn RecordingPipeline::stampFrame(GstPad* pad, GstPadProbeInfo* in
         GstMapInfo map, kept;
         if (gst_buffer_map(buffer, &map, GST_MAP_READ)) {
             if (gst_buffer_map(clock->lastKept, &kept, GST_MAP_READ)) {
-                same = map.size == kept.size && std::memcmp(map.data, kept.data, map.size) == 0;
+                same = map.size == kept.size && (map.data == kept.data || std::memcmp(map.data, kept.data, map.size) == 0);
                 gst_buffer_unmap(clock->lastKept, &kept);
             }
             gst_buffer_unmap(buffer, &map);
@@ -330,14 +330,14 @@ GstPadProbeReturn RecordingPipeline::stampFrame(GstPad* pad, GstPadProbeInfo* in
     clock->lastPassed = running;
     if (clock->gate) clock->gate->kept.fetch_add(1);
     clock->lastWasRepeat = same;
-    // The compositor owns a handful of stream buffers (KWin offers 2-4) and
-    // skips a frame whenever none is free. Copy the frame out here, on the
-    // source thread, so the stream buffer goes back at once instead of waiting
-    // in the capture queue and the converter; the copy is a few hundred
-    // microseconds of memcpy against a frame the compositor would drop.
-    // A pipewiresrc frame is a copy already (always-copy, #3745), but one the
-    // element shares with its keepalive.
-    GstBuffer* copy = gst_buffer_copy_deep(buffer);
+    // Image-copy sources wrap a small wl_shm ring (4 slots) and rely on a deep
+    // copy here so each slot returns immediately rather than waiting in the
+    // capture queue and converter. A pipewiresrc frame is already a private copy
+    // (always-copy=true, #3745) that the element only shares read-only with its
+    // keepalive/resend-last cache, so a shallow gst_buffer_copy gives this frame
+    // its own writable GstBuffer header and timestamps without copying the pixels
+    // a second time.
+    GstBuffer* copy = clock->shallowCopy ? gst_buffer_copy(buffer) : gst_buffer_copy_deep(buffer);
     if (copy) { gst_buffer_unref(buffer); buffer = copy; }
     else {
         // make_writable consumes the reference and returns null when it cannot copy.
@@ -346,9 +346,9 @@ GstPadProbeReturn RecordingPipeline::stampFrame(GstPad* pad, GstPadProbeInfo* in
     }
     // The mark was for the lock above; nothing downstream is to read it. Other sources' frames are left as they came.
     if (clock->ownFrames) GST_BUFFER_FLAG_UNSET(buffer, GST_BUFFER_FLAG_DROPPABLE);
+    GST_BUFFER_PTS(buffer) = GST_BUFFER_DTS(buffer) = GstClockTime(frame.running);
     gst_buffer_replace(&clock->lastKept, buffer);
     GST_PAD_PROBE_INFO_DATA(info) = buffer;
-    GST_BUFFER_PTS(buffer) = GST_BUFFER_DTS(buffer) = GstClockTime(frame.running);
     return GST_PAD_PROBE_OK;
 }
 
@@ -685,6 +685,7 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
     frameClock_.locked = qEnvironmentVariable("PUTGD_RECORD_PIPEWIRE_TIMESTAMPS") != "arrival";
     frameClock_.lock = frameLock(options.fps, options.imageCopy ? ImageCopySource::cursorIntervalNs : 0);
     frameClock_.ownFrames = options.imageCopy != nullptr;
+    frameClock_.shallowCopy = !options.imageCopy && !frameSource.isEmpty();
     streamSizeMismatch_.store(false);
     frameClock_.expectedSize = options.expectedStreamSize;
     frameClock_.sizeChecked = false;
