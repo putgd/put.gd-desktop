@@ -11,6 +11,7 @@ tests/desktop/test_surface_compositor_witnesses.py
 tests/desktop/test_surface_consent.py
 tests/desktop/test_surface_container_links.py
 tests/desktop/test_surface_critical.py
+tests/desktop/test_surface_destination_cards.py
 tests/desktop/test_surface_diagnostics_cards.py
 tests/desktop/test_surface_display_scale.py
 tests/desktop/test_surface_driver.py
