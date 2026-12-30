@@ -130,6 +130,72 @@ private slots:
   QVERIFY2(!tooltip,"The click no longer deletes the tooltip, so this test checks nothing");
   QVERIFY(waitFor([&]{return fixture.client.held.size()==1;}));
  }
+ // #4337: leaving User saves it and put.gd looks up how ssh will connect, while the password is typed.
+ // Typing goes on where it is, whenever the answer comes, and an answer for older values isn't shown.
+ void typingGoesOnWhileSftpIsLookedUp(){
+  QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  auto doc=Settings::defaults();doc["profiles"]=QJsonArray{QJsonObject{{"id","sftp-typed"},{"label","SFTP here"},{"provider","sftp"},
+   {"settings",QJsonObject{{"server","127.0.0.1:2222"},{"user",""},{"folder","shots"},{"publicUrlBase",QJsonValue::Null},{"hostKeyFingerprint",QJsonValue::Null}}},
+   {"credentials",QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}}}}};QVERIFY(service.save(doc,{}));
+  UiSessionFixture fixture(service,secrets);fixture.setup.setNamedCredentials(sftp::namedCredentials);
+  QStringList asked;QList<JsonReply> lookups,tests;
+  fixture.setup.setProviderSetup([&](const QString& kind,const Destination& dest,const QJsonObject&,JsonReply reply,auto){
+   if(kind=="testDestination"){tests.append(reply);return;}
+   asked.append(dest.settings["user"].toString());lookups.append(reply);});
+  const auto answer=[&](const QString& line){lookups.takeFirst()({},{{"line",line}});};
+  MainWindow window(fixture.session);window.navigate("destinations");window.show();window.activateWindow();QVERIFY(putgd::test::waitForWindowActive(&window));
+  const auto field=[&](const char* name){return window.findChild<QLineEdit*>(name);};
+  auto *user=field("sftpUser"),*key=field("sftpKeyFile"),*password=field("sftpPassword"),*passphrase=field("sftpPassphrase");
+  auto* line=window.findChild<QLabel*>("sftpResolved");auto* store=window.findChild<QPushButton*>("storeCredentials");auto* test=window.findChild<QPushButton*>("testDestination");
+  const auto idle=[&]{const auto state=window.settings()->saveViewState();return !state.contains("stateError")&&state["setupJobs"].toArray().isEmpty();};
+  PUTGD_TRY_COMPARE(asked,QStringList{""});answer("Connects as nobody");PUTGD_TRY_COMPARE(line->text(),QString("Connects as nobody"));PUTGD_TRY_VERIFY(idle());
+
+  // The issue's steps: a name in User, a click on Password, and typing while the lookup runs.
+  user->setFocus();QTest::keyClicks(user,"anna");QTest::mouseClick(password,Qt::LeftButton);
+  PUTGD_TRY_COMPARE(asked,(QStringList{"","anna"}));
+  // Each field of the section, with the answer in the middle of the typing and the cursor inside the text.
+  const auto type=[](const QString& text){for(const auto letter:text)if(auto* at=QApplication::focusWidget())QTest::keyClick(at,letter.toLatin1());};
+  const auto typedThrough=[&](QLineEdit* edit,const QString& next){
+   QTest::mouseClick(edit,Qt::LeftButton);if(QApplication::focusWidget()!=edit)return false;
+   type("abcd");QTest::keyClick(QApplication::focusWidget(),Qt::Key_Left);type("ef");
+   if(edit->text()!="abcefd"||edit->cursorPosition()!=5||!edit->hasFocus())return false;
+   if(!next.isEmpty()){answer(next);if(!waitFor([&]{return idle();}))return false;}
+   if(edit->text()!="abcefd"||edit->cursorPosition()!=5||!edit->hasFocus())return false;
+   type("gh");return edit->text()=="abcefghd"&&edit->hasFocus();};
+  QVERIFY(typedThrough(password,"Connects as anna"));QCOMPARE(line->text(),QString("Connects as anna"));
+
+  // Again for Key passphrase; User is edited once more before the answer, which is then for an older name.
+  user->setFocus();user->selectAll();QTest::keyClicks(user,"berta");QTest::mouseClick(passphrase,Qt::LeftButton);
+  PUTGD_TRY_COMPARE(asked,(QStringList{"","anna","berta"}));
+  QVERIFY(user->isEnabled());user->setFocus();user->selectAll();QTest::keyClicks(user,"carla");
+  lookups.takeFirst()({},{{"line","Connects as berta"}});PUTGD_TRY_VERIFY(idle());
+  QCOMPARE(user->text(),QString("carla"));QVERIFY(user->hasFocus());QCOMPARE(line->text(),QString("Connects as anna"));
+  QTest::mouseClick(passphrase,Qt::LeftButton);PUTGD_TRY_COMPARE(asked,(QStringList{"","anna","berta","carla"}));
+  QVERIFY(typedThrough(passphrase,"Connects as carla"));QCOMPARE(line->text(),QString("Connects as carla"));
+
+  // And for SSH key, where the typed path is itself looked up afterwards.
+  user->setFocus();user->selectAll();QTest::keyClicks(user,"dora");QTest::mouseClick(key,Qt::LeftButton);
+  PUTGD_TRY_COMPARE(int(asked.size()),5);
+  QVERIFY(typedThrough(key,"Connects as dora"));
+  key->selectAll();QTest::keyClick(key,Qt::Key_Delete);QTest::mouseClick(password,Qt::LeftButton);
+  PUTGD_TRY_VERIFY(!lookups.isEmpty());QCOMPARE(password->text(),QString("abcefghd"));QCOMPARE(passphrase->text(),QString("abcefghd"));
+
+  // Save clicked during the lookup is done after it, and locks the form as before.
+  QVERIFY(store->isEnabled());QTest::mouseClick(store,Qt::LeftButton);QVERIFY(!store->isEnabled());QVERIFY(!password->isEnabled());
+  QVERIFY(!secrets.cached("sftp-typed",QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}}));
+  answer("Connects as dora");
+  const auto stored=[&]{return secrets.cached("sftp-typed",QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}});};
+  PUTGD_TRY_VERIFY(stored().has_value());QCOMPARE(stored()->values.value("password"),QString("abcefghd"));QCOMPARE(stored()->values.value("passphrase"),QString("abcefghd"));
+  PUTGD_TRY_VERIFY(idle()&&password->isEnabled()&&password->text().isEmpty());
+
+  // So is Test upload; a running test holds the fields.
+  while(!lookups.isEmpty())answer("Connects as dora");PUTGD_TRY_VERIFY(idle());const auto before=asked.size();
+  user->setFocus();user->selectAll();QTest::keyClicks(user,"emma");password->setFocus();PUTGD_TRY_COMPARE(asked.size(),before+1);
+  QVERIFY(test->isEnabled());test->click();QVERIFY(!test->isEnabled());QVERIFY(tests.isEmpty());
+  answer("Connects as emma");PUTGD_TRY_COMPARE(int(tests.size()),1);
+  QVERIFY(!password->isEnabled()&&!key->isEnabled()&&!passphrase->isEnabled());
+  tests.takeFirst()({},{{"summary","Connected"}});PUTGD_TRY_VERIFY(password->isEnabled()&&test->isEnabled());
+ }
  // #2103: ui.encryptedLinks answers a mode change only once the file has it, so an agent's next
  // call (setup.storeEncryptPassphrase reads the saved mode) never races the save. Two Capture
  // changes made from outside, as a second client makes them, come first; a conflict answers
