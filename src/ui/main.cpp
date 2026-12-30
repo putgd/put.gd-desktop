@@ -12,6 +12,7 @@
 #include "core/AllocatorPolicy.h"
 #include "core/BuildInfo.h"
 #include "core/HostEnvironment.h"
+#include "core/NativeUpgrade.h"
 #include <QApplication>
 #include <QJsonDocument>
 #include <QTimer>
@@ -82,6 +83,7 @@ int main(int argc,char** argv){
  QObject::connect(&control,&putgd::UiControl::frame,&app,[&](const QString& type,const QString&,const QJsonObject& payload){
   if(type!="bootstrap")return;
   if(bootstrapped||payload["build"].toObject()!=build||payload["residentEpoch"].toString().isEmpty()||!payload["socketPath"].isString()){
+   if(!bootstrapped)putgd::nativeUpgrade::offerRestart(payload,build);
    control.send("incompatible");app.exit(4);return;
   }
   bootstrapped=true;epoch=payload["residentEpoch"].toString();

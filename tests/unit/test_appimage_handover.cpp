@@ -65,6 +65,59 @@ QJsonObject callDispatch(LocalServer& server, const QString& method, const QJson
 class AppImageHandoverContract : public QObject {
  Q_OBJECT
 private slots:
+ void nativePackageHandoverRequiresReplacement() {
+  RunningAppImage resident;
+  resident.imagePath = "/usr/bin/putgd";
+  resident.startupIdentity = {true, 1, 2, 100, 0, 0};
+  CandidateAppImage candidate;
+  candidate.imagePath = resident.imagePath;
+  auto disk = resident.startupIdentity;
+  CandidateInspector inspector;
+  inspector.identity = [&](const QString&) { return disk; };
+  QVERIFY(!evaluateEligibility(resident, candidate, inspector).eligible);
+  ++disk.inode;
+  QVERIFY(evaluateEligibility(resident, candidate, inspector).eligible);
+  candidate.imagePath = "/other/putgd";
+  QVERIFY(!evaluateEligibility(resident, candidate, inspector).eligible);
+ }
+
+ void legacyPackageRestart() {
+  QJsonObject uploads{{"active", 0}, {"waiting", 0}, {"operations", 0}};
+  QJsonObject diagnostics{{"activeOperations", 0}, {"unsavedHistoryResults", 0},
+                          {"uploadSlots", uploads}, {"text", QJsonObject{{"active", false}}},
+                          {"ui", QJsonObject{{"state", "stopped"}, {"pid", 0}}}};
+  QString state;
+  QStringList calls;
+  const auto request = [&](const QString& method) -> QJsonObject {
+   calls.append(method);
+   if (method == "ui.snapshot") return {{"operationsReady", true}, {"diagnostics", diagnostics}};
+   if (method == "operation.recent") return {{"operations", QJsonArray{QJsonObject{{"state", state}}}}};
+   if (method == "ui.quit") return {{"quitting", true}};
+   return {};
+  };
+  QCOMPARE(requestLegacyRestart(request), Restart::Quitting);
+  QCOMPARE(calls, QStringList({"ui.snapshot", "ui.quit"}));
+  calls.clear();
+  diagnostics["activeOperations"] = 1;
+  state = "editing";
+  QCOMPARE(requestLegacyRestart(request), Restart::Editor);
+  state = "recording";
+  QCOMPARE(requestLegacyRestart(request), Restart::Recording);
+  state = "completed"; // The recent list may omit an active operation.
+  QCOMPARE(requestLegacyRestart(request), Restart::Busy);
+  diagnostics["activeOperations"] = 0;
+  uploads["waiting"] = 1;
+  diagnostics["uploadSlots"] = uploads;
+  QCOMPARE(requestLegacyRestart(request), Restart::Upload);
+  diagnostics.remove("uploadSlots");
+  QCOMPARE(requestLegacyRestart(request), Restart::Busy);
+  QVERIFY(!calls.contains("ui.quit"));
+  calls.clear();
+  QCOMPARE(requestLegacyRestart([&](const QString& method) { calls.append(method); return QJsonObject{}; }),
+           Restart::Busy);
+  QCOMPARE(calls, QStringList{"ui.snapshot"});
+ }
+
  void eligibilityRules_data() {
   QTest::addColumn<bool>("runningIsAppImage");
   QTest::addColumn<QString>("runningPath");

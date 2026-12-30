@@ -4,6 +4,10 @@
 #include "core/AllocatorPolicy.h"
 #include "core/BuildInfo.h"
 #include "core/HostEnvironment.h"
+#include "core/NativeUpgrade.h"
+#include "putgd/strings/core.h"
+#include <QMessageBox>
+#include <QLockFile>
 #include "core/Log.h"
 #include "core/NotificationServer.h"
 #include "core/RunMarker.h"
@@ -153,6 +157,44 @@ bool parseActivationReply(const QByteArray& bytes,const QString& id,bool& ok,QJs
  ok=response["ok"].toBool();
  return true;
 }
+// The normal launcher can be Core-only. Run the confirmation in a short-lived
+// graphical process without opening the old resident's settings or journal.
+int confirmPackageRestart(int argc,char** argv) {
+ namespace words=putgd::strings::resident::handover;
+ using putgd::handover::Restart;
+ const auto pid=QByteArray(argv[2]).toLongLong();
+ const auto start=QByteArray(argv[3]).toULongLong();
+ const auto view=QString::fromLatin1(argv[4]);
+ if(!start||!putgd::nativeUpgrade::replaced(pid)||putgd::processStartTime(pid)!=start)return 1;
+ QApplication app(argc,argv);
+ QLockFile dialog(putgd::LocalServer::defaultSocketPath()+QStringLiteral(".restart-%1").arg(pid));
+ dialog.setStaleLockTime(0);
+ if(!dialog.tryLock())return 0;
+ app.setDesktopFileName("putgd");
+ app.setWindowIcon(putgd::Ui::icon("brand"));
+ putgd::Ui::apply(app);
+ auto body=putgd::strings::core::native_upgrade::restart();
+ for(;;) {
+  std::unique_ptr<QMessageBox> box(putgd::Ui::confirm(nullptr,words::updated(),body,words::restart(),words::later(),false));
+  if(box->exec()!=QMessageBox::Yes)return 0;
+  const auto result=putgd::handover::restartNativeResident(pid,start);
+  switch(result) {
+  case Restart::Editor:body=words::finish_edit();break;
+  case Restart::Recording:body=words::finish_recording();break;
+  case Restart::Upload:body=words::finish_upload();break;
+  case Restart::Window:body=words::close_window();break;
+  case Restart::Busy:body=words::finish_work();break;
+  case Restart::Quitting:
+  case Restart::QuitFailed:
+   if(putgd::handover::waitForProcessExit(pid,start,result==Restart::Quitting?15000:0)) {
+    const auto args=view=="history"||view=="activity"?QStringList{"--"+view}:QStringList{};
+    if(putgd::host::startDetached("/usr/bin/putgd-launcher",args))return 0;
+   }
+   putgd::Ui::notice(nullptr,words::updated(),words::logout(),putgd::Ui::DialogTone::Warning)->exec();
+   return 1;
+  }
+ }
+}
 // #490: hand off only to a resident whose login session is still running. One
 // left behind by an ended session belongs to that session's X server, and its
 // captures fail. The launcher reads the resident's process from the activation
@@ -176,6 +218,8 @@ int activateResident(const QString& view,bool background,QJsonObject& replaced,Q
   launcherError(putgd::strings::resident::main::launcher_error(QStringLiteral("stale_resident"),putgd::strings::resident::main::stale_resident()));
   return 1;
  };
+ const bool appImage=putgd::host::installationClass()==QLatin1String("appimage");
+ bool packageUpdate=false;
  const auto showExisting=[&]()->int{
   if(background) {
    const auto activation=putgd::activateLocalSession(path,{},admit);
@@ -183,7 +227,13 @@ int activateResident(const QString& view,bool background,QJsonObject& replaced,Q
   }
   const auto id=QUuid::createUuid().toString(QUuid::WithoutBraces);
   const QJsonObject request{{"schemaVersion",1},{"requestId",id},{"session",path},{"method","ui.show"},{"params",QJsonObject{{"view",view}}}};
-  const auto activation=putgd::activateLocalSession(path,QJsonDocument(request).toJson(QJsonDocument::Compact)+'\n',admit);
+  const auto activation=putgd::activateLocalSession(path,QJsonDocument(request).toJson(QJsonDocument::Compact)+'\n',[&](const putgd::LocalPeer& peer){
+   if(!admit(peer))return false;
+   packageUpdate=allowHandover&&!appImage&&QCoreApplication::applicationFilePath()==putgd::nativeUpgrade::executable&&
+                 putgd::nativeUpgrade::replaced(peer.pid);
+   return !packageUpdate;
+  });
+  if(packageUpdate)return 1; // Try app.handover below. Never retire a live session.
   if(activation.refused)return retire(activation.peer);
   if(!activation.connected)return -1;
   QString code=activation.errorCode;
@@ -206,8 +256,12 @@ int activateResident(const QString& view,bool background,QJsonObject& replaced,Q
   else launcherError(putgd::strings::resident::main::launcher_error(code,putgd::strings::resident::main::window_not_confirmed()));
   return 1;
  };
- if(allowHandover&&putgd::host::installationClass()==QLatin1String("appimage")) {
-  const auto rawImage=qEnvironmentVariable("APPIMAGE");
+ if(!appImage) {
+  const int shown=showExisting();
+  if(!packageUpdate)return shown;
+ }
+ if(allowHandover) {
+  const auto rawImage=packageUpdate?putgd::nativeUpgrade::executable:qEnvironmentVariable("APPIMAGE");
   if(!rawImage.isEmpty()&&QFileInfo(rawImage).isAbsolute()) {
    const auto canonical=QFileInfo(rawImage).canonicalFilePath();
    const auto image=canonical.isEmpty()?QDir::cleanPath(QFileInfo(rawImage).absoluteFilePath()):canonical;
@@ -239,7 +293,7 @@ int activateResident(const QString& view,bool background,QJsonObject& replaced,Q
     if(ok&&result["busy"].toBool()) {
      const auto oldVersion=result["runningVersion"].toString();
      const auto reason=result["reason"].toString();
-     const auto body=oldVersion.isEmpty()?(reason.isEmpty()?putgd::strings::resident::handover::busy_ui_busy():reason)
+     const auto body=packageUpdate?putgd::strings::resident::handover::package_busy(reason):oldVersion.isEmpty()?(reason.isEmpty()?putgd::strings::resident::handover::busy_ui_busy():reason)
                                          :putgd::strings::resident::handover::busy_body(oldVersion,reason.isEmpty()?putgd::strings::resident::handover::busy_ui_busy():reason);
      if(result["notified"].toBool())launcherError(body);
      else notifyLauncherNotice(putgd::strings::resident::handover::busy_title(),body,false);
@@ -247,6 +301,12 @@ int activateResident(const QString& view,bool background,QJsonObject& replaced,Q
     }
     if(ok&&result["inProgress"].toBool())return 0;
     const auto errorCode=error["code"].toString();
+    if(packageUpdate&&((ok&&result["reason"]=="not_appimage")||
+       (!ok&&(errorCode=="unknown_method"||errorCode=="invalid_request")))) {
+     launcherError(putgd::strings::core::native_upgrade::restart());
+     return putgd::host::startDetached(image,{"--confirm-package-restart",QString::number(activation.peer.pid),
+                                            QString::number(activation.peer.start),view})?0:1;
+    }
     if(!ok&&(errorCode==QLatin1String("unknown_method")||errorCode==QLatin1String("invalid_request"))) {
      // Older resident (e.g. stable 26.1221.9027) has no atomic handover method
      // and rejects unknown methods with non-empty params as invalid_request
@@ -280,6 +340,10 @@ int activateResident(const QString& view,bool background,QJsonObject& replaced,Q
     }
    }
   }
+ }
+ if(packageUpdate) {
+  notifyLauncherNotice(putgd::strings::resident::handover::updated(),putgd::strings::core::native_upgrade::restart(),false);
+  return 1;
  }
  return showExisting();
 }
@@ -316,6 +380,7 @@ putgd::Error checkpointFile(const QString& path,const QJsonObject& data) {
 }
 }
 int main(int argc,char* argv[]) {
+ if(argc==5&&std::strcmp(argv[1],"--confirm-package-restart")==0)return confirmPackageRestart(argc,argv);
  // A file manager's "Upload with put.gd" (#1105): a short-lived client that
  // hands the selection to the resident. It never becomes the resident.
  if(putgd::UploadClient::requested(argc,argv))return putgd::UploadClient::run(argc,argv);
@@ -1183,6 +1248,8 @@ int main(int argc,char* argv[]) {
  // A window that refuses to open (a picker already open) says why in the tray, as the tray's other refusals do. A helper
  // that failed already reports through ui.failure below, and one that is stopping is put.gd quitting: neither repeats.
  putgd::TrayController tray(operations,[&](const QString& requested,const QString& activationToken){if(handingOver)return;startupRecovery.stop();
+  if(putgd::nativeUpgrade::replaced(QCoreApplication::applicationPid())&&
+     putgd::host::startDetached("/usr/bin/putgd-launcher",requested=="history"?QStringList{"--history"}:QStringList{}))return;
   ui.activate(requested,[&](putgd::Error error){const auto state=ui.status().value("state").toString();if(error&&state!="failed"&&state!="stopping")tray.notifyFailure(error);},activationToken);},quitApplication);
  // Native shortcuts use the tray feedback with selection-safe re-entry handling.
  const auto requested=[&tray,&recordingShortcut,&handingOver](const QString& action){if(!recordingShortcut&&!handingOver)tray.invokeShortcut(action);};
@@ -1235,6 +1302,9 @@ int main(int argc,char* argv[]) {
    const auto parent=putgd::handover::verifiedAppRunParent();
    runningAppImage.appRunPid=parent.pid;
    runningAppImage.appRunStart=parent.start;
+  } else if(QCoreApplication::applicationFilePath()==putgd::nativeUpgrade::executable) {
+   runningAppImage.imagePath=putgd::nativeUpgrade::executable;
+   runningAppImage.startupIdentity=putgd::handover::fileIdentity(QStringLiteral("/proc/self/exe"));
   }
  }
  const putgd::handover::BusyProbes handoverProbes{
@@ -1260,17 +1330,17 @@ int main(int argc,char* argv[]) {
   [&]{return !ui.helperReady()&&ui.hasUnsavedCheckpoint();},
  };
  const auto deferHandoverBusy=[&](const putgd::handover::CandidateAppImage& candidate,const QString& part,const QString& reason,putgd::JsonReply reply){
-  const auto body=putgd::strings::resident::handover::busy_body(runningAppImage.version,reason);
+  const auto body=runningAppImage.isAppImage?putgd::strings::resident::handover::busy_body(runningAppImage.version,reason):putgd::strings::resident::handover::package_busy(reason);
   const bool notified=tray.notifyHandoverDeferred(putgd::strings::resident::handover::busy_title(),body);
-  if(!candidate.background){startupRecovery.stop();ui.activate(candidate.view,[](putgd::Error){});}
-  putgd::logging::info(putgd::logApp(),"Deferred AppImage handover because work is in progress",{{"part",part},{"candidateVersion",candidate.version},{"runningVersion",runningAppImage.version}});
+  if(runningAppImage.isAppImage&&!candidate.background){startupRecovery.stop();ui.activate(candidate.view,[](putgd::Error){});}
+  putgd::logging::info(putgd::logApp(),"Deferred handover because work is in progress",{{"part",part},{"candidateVersion",candidate.version},{"runningVersion",runningAppImage.version}});
   reply({},{{"handedOver",false},{"eligible",true},{"busy",true},{"part",part},{"reason",reason},{"runningVersion",runningAppImage.version},{"notified",notified}});
  };
  const auto commitHandover=[&](const putgd::handover::CandidateAppImage& candidate,const QString& eligibilityReason,putgd::JsonReply reply){
   handingOver=true;
   server.setStopping(true);
   history.stopDeletions();
-  putgd::logging::info(putgd::logApp(),"Handing over to another AppImage",{{"reason",eligibilityReason},{"candidateVersion",candidate.version},{"runningVersion",runningAppImage.version}});
+  putgd::logging::info(putgd::logApp(),"Handing over to another installation",{{"reason",eligibilityReason},{"candidateVersion",candidate.version},{"runningVersion",runningAppImage.version}});
   QJsonObject out{{"handedOver",true},{"eligible",true},{"reason",eligibilityReason},{"runningVersion",runningAppImage.version},{"pid",QCoreApplication::applicationPid()}};
   if(runningAppImage.appRunPid>0&&runningAppImage.appRunStart>0){out["appRunPid"]=runningAppImage.appRunPid;out["appRunStart"]=QString::number(runningAppImage.appRunStart);}
   reply({},out);

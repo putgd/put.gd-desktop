@@ -93,6 +93,12 @@ struct BusyState {
 
 BusyState checkBusy(const BusyProbes& probes);
 
+// Pre-handover native packages (including 26.1221.9027). Only called on
+// explicit confirmation. A failed or missing reply is an empty object.
+enum class Restart { Quitting, Busy, Editor, Recording, Upload, Window, QuitFailed };
+Restart requestLegacyRestart(const std::function<QJsonObject(const QString&)>& request);
+Restart restartNativeResident(qint64 pid, quint64 start);
+
 // Maps a live UI helper busy part ("unsaved_settings", "unsaved_album",
 // "open_dialog", "ui_action", or fallback "ui_busy") to its catalog sentence.
 QString busyReasonForUiPart(const QString& part);

@@ -10,6 +10,7 @@
 #include "ui/Theme.h"
 #include "ui/FontconfigWarmup.h"
 #include "core/BuildInfo.h"
+#include "core/NativeUpgrade.h"
 #include "core/ImageFormat.h"
 #include <QApplication>
 #include "core/ScreenReading.h"
@@ -243,6 +244,7 @@ int main(int argc,char** argv){
  };
  QObject::connect(&control,&putgd::CaptureControl::frame,&app,[&](const QString& type,const QJsonObject& payload){
   if(type=="bootstrap"){
+   if(!bootstrapped)putgd::nativeUpgrade::offerRestart(payload,build);
    if(bootstrapped||payload.size()!=9+int(payload.contains("tool"))+int(payload.contains("outcome"))+int(payload.contains("regionMode"))+int(payload.contains("appearance"))+int(payload.contains("delay"))||(payload.contains("regionMode")&&payload["regionMode"]!="screenshot_first")||payload["build"].toObject()!=build||!payload["nonce"].isString()||QUuid(payload["nonce"].toString()).isNull()||!payload["generation"].isString()||!payload["path"].isString()||!payload["device"].isString()||!payload["inode"].isString()||!payload["limits"].isObject()||(payload.contains("outcome")&&(!payload["outcome"].isString()||payload["outcome"].toString().size()>256))){rejectProtocol();return;}
    if(payload.contains("appearance")&&(!payload["appearance"].isObject()||(!payload["appearance"].toObject().isEmpty()&&payload["appearance"]["scheme"]!="light"&&payload["appearance"]["scheme"]!="dark"))){rejectProtocol();return;}
    putgd::Theme::setScheme(payload["appearance"]["scheme"]=="light"?putgd::Theme::Scheme::Light:putgd::Theme::Scheme::Dark);
