@@ -130,15 +130,26 @@ struct Input {
         return {};
     }
 };
+// #4290: MP4 and WebM are BT.709 limited range at every size, and say so. Without
+// tags a player guesses: browsers read HD as BT.709, Firefox reads small videos
+// that way too and Chrome reads them as BT.601. One matrix for every size matches
+// the first guess, so a player that ignores the tags is still right for HD. An
+// animated WebP has no tags and is BT.601 by its format; a GIF is RGB.
+bool tagsColor(const RecordingConfig& config) { return config.format == "mp4" || config.format == "webm"; }
+// Options for every scale filter of a tagged export's graph, those libavfilter
+// inserts on its own included (the blur overlay works in YUV). The input matrix is
+// named too: FFmpeg 6.1 leaves the YUV frames it converts untagged, and a second
+// conversion would take them for BT.601. RGB input ignores it.
+constexpr const char* taggedScalers = "in_color_matrix=bt709:out_color_matrix=bt709:out_range=tv";
 struct Graph {
     AVFilterGraph* graph = nullptr;
     AVFilterContext* source = nullptr;
     AVFilterContext* palette = nullptr;
     AVFilterContext* sink = nullptr;
     ~Graph() { if (graph) avfilter_graph_free(&graph); }
-    Error build(const QString& description, const AVCodecContext* decoder, AVRational timeBase, bool withPalette, const AVFrame* paletteFrame = nullptr) {
+    Error build(const QString& description, const AVCodecContext* decoder, AVRational timeBase, bool withPalette, const AVFrame* paletteFrame = nullptr, const char* scalers = nullptr) {
         graph = avfilter_graph_alloc();
-        if (!graph) return fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_allocate_a_filter_graph());
+        if (!graph || (scalers && !(graph->scale_sws_opts = av_strdup(scalers)))) return fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_allocate_a_filter_graph());
         const auto args = QStringLiteral("video_size=%1x%2:pix_fmt=%3:time_base=%4/%5:pixel_aspect=1/1").arg(decoder->width).arg(decoder->height).arg(int(decoder->pix_fmt)).arg(timeBase.num).arg(timeBase.den);
         int rc = avfilter_graph_create_filter(&source, avfilter_get_by_name("buffer"), "in", args.toUtf8().constData(), nullptr, graph);
         if (rc < 0) return fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_create_the_video_source(), rc);
@@ -397,10 +408,12 @@ Error snapToFrames(const QString& path, const recording::KeptSpans& kept, const 
 // stamped in output ticks (driveVideo), so the same chain feeds every format
 // and both GIF passes. The rate filter comes first so that every output frame,
 // a repeat in a frame gap included, is masked on its own (FrameGrid::maskTicks).
-QString baseVideoGraph(const ExportRequest& request, const FrameGrid& grid, qint64 presentUnitUs) {
+// With `tagged` the graph runs under taggedScalers, so the first conversion asks
+// for the clip's own matrix.
+QString baseVideoGraph(const ExportRequest& request, const FrameGrid& grid, qint64 presentUnitUs, bool tagged) {
     // fps holds each frame until the next one's tick and the last one until the
     // source closes at the last tick (driveVideo); trim ends on it exactly.
-    QString graph = QStringLiteral("[in]format=rgb24,fps=%1:start_time=0,trim=end_frame=%2").arg(grid.fps).arg(grid.totalTicks);
+    QString graph = QStringLiteral("[in]%1format=rgb24,fps=%2:start_time=0,trim=end_frame=%3").arg(tagged ? QStringLiteral("scale=in_color_matrix=auto,") : QString()).arg(grid.fps).arg(grid.totalTicks);
     int label = 0;
     // Remove private pixels before any neighbouring pixels can sample them.
     for (const auto& kind : {QStringLiteral("solid"), QStringLiteral("blur")})
@@ -460,6 +473,8 @@ Error openVideoEncoder(AVFormatContext* output, const RecordingConfig& config, c
         out.context = avcodec_alloc_context3(codec);
         auto* c = out.context;
         c->width = size.width(); c->height = size.height(); c->pix_fmt = format; c->time_base = timeBase; c->framerate = {fps, 1};
+        // The encoder writes these into its stream, and the muxer into the file.
+        if (tagsColor(config)) { c->colorspace = AVCOL_SPC_BT709; c->color_primaries = AVCOL_PRI_BT709; c->color_trc = AVCOL_TRC_BT709; c->color_range = AVCOL_RANGE_MPEG; }
         if (vaapi) { c->pix_fmt = AV_PIX_FMT_VAAPI; c->hw_device_ctx = av_buffer_ref(out.device); c->hw_frames_ctx = av_buffer_ref(out.frames); }
         c->gop_size = std::max(1, fps * 2); c->max_b_frames = 0;
         // VA-API encoders get no global header. Their extradata is libavcodec's
@@ -742,7 +757,8 @@ Error snapToFrames(const QString& path, const recording::KeptSpans& kept, const 
 // there, the last one decoded before it, stamped at the span's output start.
 // #1635: a span's last picture that rounds past its last tick takes that tick
 // when the picture there is only a repeat (it would never be shown otherwise).
-Error driveVideo(const QString& path, Graph& graph, const FrameGrid& grid, const std::atomic_bool& cancelled, const std::function<Error(AVFrame*)>& consume) {
+// Frames without a color matrix get `untagged`.
+Error driveVideo(const QString& path, Graph& graph, const FrameGrid& grid, AVColorSpace untagged, const std::atomic_bool& cancelled, const std::function<Error(AVFrame*)>& consume) {
     const auto& spans = grid.map.spans();
     if (spans.isEmpty()) return {"recording_export_failed", putgd::strings::record::clip_exporter::the_trimmed_clip_produced_no(), {}};
     // A fresh demuxer per pass: seeking a Matroska file back after EOF lands on a later keyframe.
@@ -785,6 +801,7 @@ Error driveVideo(const QString& path, Graph& graph, const FrameGrid& grid, const
     // reports EOF upstream and sourceEnded is set: nothing more is wanted.
     bool sourceEnded = false;
     auto push = [&](AVFrame* f) -> Error {
+        if (f->colorspace == AVCOL_SPC_UNSPECIFIED) f->colorspace = untagged;
         const int rc = av_buffersrc_add_frame_flags(graph.source, f, AV_BUFFERSRC_FLAG_KEEP_REF);
         ++pushed;
         if (rc == AVERROR_EOF) { sourceEnded = true; auto e = drain(); debugLog(QStringLiteral("drive: source EOF after pushed=%1 pulled=%2 seeks=%3 lastRc=%4").arg(pushed).arg(pulled).arg(seeks).arg(lastRc)); return e; }
@@ -1076,7 +1093,12 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
     const bool drawing = std::any_of(request.edit.masks.cbegin(), request.edit.masks.cend(),
                                      [](const RecordingMask& m) { return m.annotation(); });
     const auto labels = drawing && request.labels.isEmpty() ? freezeLabels(request.edit.masks) : request.labels;
-    const auto scrubbed = baseVideoGraph(request, grid, presentUnitUs);
+    const bool tagged = tagsColor(request.config);
+    const char* scalers = tagged ? taggedScalers : nullptr;
+    // An untagged HD clip used to reach the file with its YUV values unchanged,
+    // and browsers read them as BT.709. Read it the same way, so it looks as it did.
+    const auto untagged = tagged && input.video->height >= 720 ? AVCOL_SPC_BT709 : AVCOL_SPC_UNSPECIFIED;
+    const auto scrubbed = baseVideoGraph(request, grid, presentUnitUs, tagged && !drawing);
     // With drawings the first graph delivers one sanitized, writable RGB
     // picture per output tick. The second graph only scales and converts it.
     // Both GIF passes take this path, including repeats across capture gaps.
@@ -1088,7 +1110,7 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
     rgb.pix_fmt = AV_PIX_FMT_BGRA;
     const auto* source = drawing ? &rgb : input.video;
     auto runPass = [&](Graph& graph, const std::function<Error(AVFrame*)>& consume) -> Error {
-        if (!drawing) return driveVideo(request.input, graph, grid, cancelled, consume);
+        if (!drawing) return driveVideo(request.input, graph, grid, untagged, cancelled, consume);
         Graph privacy;
         if (auto e = privacy.build(scrubbed + ",format=bgra[out]", input.video, {1, fps}, false)) return e;
         const auto clock = av_buffersink_get_time_base(privacy.sink);
@@ -1119,7 +1141,7 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
             status = av_buffersrc_add_frame_flags(graph.source, frame, AV_BUFFERSRC_FLAG_KEEP_REF);
             return status < 0 ? failure(status) : drain();
         };
-        if (auto e = driveVideo(request.input, privacy, grid, cancelled, paint)) return e;
+        if (auto e = driveVideo(request.input, privacy, grid, untagged, cancelled, paint)) return e;
         const int status = flushSource(graph.source);
         return status < 0 && status != AVERROR_EOF ? failure(status) : drain();
     };
@@ -1139,7 +1161,7 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
     }
     Graph graph;
     const auto description = isGif ? base + "[pv];[pv][pal]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle[out]" : base + tail + "[out]";
-    if (auto e = graph.build(description, source, {1, fps}, isGif, paletteFrame.get())) return e;
+    if (auto e = graph.build(description, source, {1, fps}, isGif, paletteFrame.get(), scalers)) return e;
     if (graph.palette) {
         rc = av_buffersrc_add_frame_flags(graph.palette, paletteFrame.get(), AV_BUFFERSRC_FLAG_KEEP_REF);
         if (rc >= 0) rc = flushSource(graph.palette);
