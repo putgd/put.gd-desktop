@@ -18,6 +18,9 @@ QStringList connectionKeys(const QString& provider);
 QString fingerprint(const QString& provider,const QJsonObject& settings,const QJsonObject& credentials);
 // The same for a saved profile object {provider, settings, credentials}.
 QString fingerprint(const QJsonObject& profile);
+// The fingerprint by every setting, which a provider without connectionKeys has. Cloudflare R2
+// records from before #4301 hold it.
+QString allSettingsFingerprint(const QJsonObject& profile);
 // Whether an upload error means the destination no longer works with these settings and
 // credentials: refused sign-in or permission, or a missing bucket or folder. Network
 // failures, timeouts, cancellation, size limits and uncertain outcomes are not.

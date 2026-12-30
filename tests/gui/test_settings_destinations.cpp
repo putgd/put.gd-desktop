@@ -13,9 +13,12 @@
 #include "storage/imgur/ImgurProvider.h"
 #include "ui/GDrivePanel.h"
 #include "ui/DropboxPanel.h"
+#include "storage/s3/R2Provider.h"
+#include "storage/s3/R2Settings.h"
 #include "storage/s3/S3Provider.h"
 #include <atomic>
 #include <QAbstractScrollArea>
+#include <QCryptographicHash>
 #include <QInputDialog>
 #include <QRadioButton>
 #include <QScrollArea>
@@ -23,6 +26,15 @@
 #include <QSpinBox>
 #include <QTimer>
 #include <QRandomGenerator>
+namespace {
+// One Cloudflare R2 destination with expiring links.
+QJsonObject r2Destination(){
+ auto doc=Settings::developmentTemplate();auto profile=doc["profiles"].toArray().first().toObject();auto settings=r2::defaults();
+ settings["accountId"]="0123456789abcdef0123456789abcdef";settings["bucket"]="lab-bucket";
+ profile["provider"]=r2::providerId;profile["settings"]=settings;profile["credentials"]=QJsonObject{{"mode","keychain"},{"reference","putgd/synthetic"}};
+ doc["profiles"]=QJsonArray{profile};return doc;
+}
+}
 // Destination edits, credentials and routes stay with the destination they belong to.
 class SettingsGui:public QObject {
  Q_OBJECT
@@ -69,6 +81,50 @@ private slots:
   const int beforeDays=linkDays->value();
   putgd::test::wheelOver(linkDays,-120);
   QCOMPARE(linkDays->value(),beforeDays);
+ }
+ // #4301: link validity and timeouts are no part of the connection a Cloudflare R2 test checked, so
+ // changing them keeps the passed test and the encrypted-links check. Another bucket needs a new test.
+ void r2LinkValidityAndTimeoutsKeepThePassedTest(){
+  QTemporaryDir dir;CredentialStore secrets;auto s3=std::make_shared<S3Provider>(secrets);R2Provider r2(s3);
+  SettingsService service(dir.filePath("config.json"),[&](auto,auto value){return r2.validateSettings(value);});QVERIFY(service.save(r2Destination(),{}));
+  UiSessionFixture fixture(service,secrets);DestinationStatus checks(dir.filePath("destination-status.json"),service);fixture.server.setDestinationStatus(&checks);
+  const auto saved=[&]{return service.document()["profiles"].toArray().first().toObject();};const auto id=saved()["id"].toString();
+  const auto setting=[&](const char* key)->QJsonValue{return saved()["settings"].toObject()[key];};
+  const auto test=[&]{return checks.publicJson()[id].toObject()["state"].toString();};const auto encrypt=[&]{return checks.encryptCheck(id)["state"].toString();};
+  const auto connection=destinationcheck::fingerprint(saved());checks.testFinished(id,connection,checks.credentialRevision(id),{});checks.encryptChecked(id,connection,true,{});
+  QCOMPARE(test(),QString("passed"));QCOMPARE(encrypt(),QString("passed"));fixture.session.invalidate();
+  MainWindow window(fixture.session);window.navigate("destinations");window.show();
+  auto* days=window.findChild<QSpinBox*>("b2LinkDays");QVERIFY(days);QCOMPARE(days->value(),7);
+  days->setValue(3);emit days->editingFinished();PUTGD_TRY_COMPARE(setting("linkValidityDays").toInt(),3);
+  QCOMPARE(test(),QString("passed"));QCOMPARE(encrypt(),QString("passed"));
+  auto* timeout=window.findChild<QLineEdit*>("s3RequestTimeoutMs");QVERIFY(timeout);
+  timeout->setText("90");emit timeout->editingFinished();PUTGD_TRY_COMPARE(setting("requestTimeoutMs").toInt(),90000);
+  QCOMPARE(test(),QString("passed"));QCOMPARE(encrypt(),QString("passed"));
+  auto* bucket=window.findChild<QLineEdit*>("s3Bucket");QVERIFY(bucket);
+  bucket->setText("other-bucket");emit bucket->editingFinished();PUTGD_TRY_COMPARE(setting("bucket").toString(),QString("other-bucket"));
+  QCOMPARE(test(),QString("untested"));QCOMPARE(encrypt(),QString("changed"));
+ }
+ // Each setting that says where R2 requests go, what a key may reach or which link was opened, and the keys.
+ void r2ConnectionChangesNeedANewTest(){
+  const auto profile=r2Destination()["profiles"].toArray().first().toObject();const auto before=destinationcheck::fingerprint(profile);
+  for(const auto& [key,value]:std::initializer_list<std::pair<const char*,const char*>>{{"accountId","fedcba9876543210fedcba9876543210"},{"jurisdiction","eu"},{"bucket","other-bucket"},{"objectPrefix","shots"},{"linkMode","public"},{"publicUrlBase","https://cdn.example.com"}}){
+   auto changed=profile;auto settings=changed["settings"].toObject();settings[key]=value;changed["settings"]=settings;QVERIFY2(destinationcheck::fingerprint(changed)!=before,key);
+  }
+  auto keys=profile;keys["credentials"]=QJsonObject{{"mode","keychain"},{"reference","putgd/other"}};QVERIFY(destinationcheck::fingerprint(keys)!=before);
+ }
+ // #4301: a check an earlier version recorded, by every setting, still counts after the update, also
+ // once link validity changes and put.gd restarts. One made for another bucket doesn't.
+ void r2ChecksFromAnEarlierVersionStillCount(){
+  QTemporaryDir dir;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});QVERIFY(service.save(r2Destination(),{}));
+  const auto saved=[&]{return service.document()["profiles"].toArray().first().toObject();};const auto id=saved()["id"].toString();const auto path=dir.filePath("destination-status.json");
+  const auto earlier=[&](const QJsonObject& settings){return QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(QJsonObject{{"provider","cloudflare-r2"},{"settings",settings},{"credentials",saved()["credentials"]}}).toJson(QJsonDocument::Compact),QCryptographicHash::Sha256).toHex());};
+  const auto write=[&](const QString& fingerprint){QFile file(path);return file.open(QIODevice::WriteOnly|QIODevice::Truncate)&&file.write(QJsonDocument(QJsonObject{{"schemaVersion",1},{"credentialRevisions",QJsonObject{{id,2}}},{"keychainEntries",QJsonArray{"putgd/synthetic"}},
+   {"destinations",QJsonObject{{id,QJsonObject{{"state","passed"},{"source","test"},{"fingerprint",fingerprint},{"credentialRevision",2}}}}},{"encryptChecks",QJsonObject{{id,QJsonObject{{"passed",true},{"reason",""},{"fingerprint",fingerprint},{"credentialRevision",2}}}}}}).toJson())>0;};
+  const auto states=[&]{DestinationStatus checks(path,service);checks.load();return QStringList{checks.publicJson()[id].toObject()["state"].toString(),checks.encryptCheck(id)["state"].toString()};};
+  QVERIFY(write(earlier(saved()["settings"].toObject())));QCOMPARE(states(),QStringList({"passed","passed"}));
+  auto doc=service.document();auto profile=saved();auto settings=profile["settings"].toObject();settings["linkValidityDays"]=3;profile["settings"]=settings;doc["profiles"]=QJsonArray{profile};QVERIFY(service.save(doc,service.revision()));
+  QCOMPARE(states(),QStringList({"passed","passed"}));
+  settings["bucket"]="other-bucket";QVERIFY(write(earlier(settings)));QCOMPARE(states(),QStringList({"untested","changed"}));
  }
  // Moving a destination keeps its unstored credential input and every action's route.
  void reorderingDestinationsKeepsSelectionEditsAndRouting(){
