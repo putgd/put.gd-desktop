@@ -100,6 +100,13 @@ private slots:
   const auto left=tool.draw(0,screen,metrics),right=tool.draw(1,screen,metrics);
   QCOMPARE(left,QRegion(150,50,50,100)-QRect(156,56,44,88));
   QVERIFY(right.contains(QPoint(49,149)));QVERIFY(!right.contains(QPoint(20,60)));QVERIFY(right.boundingRect().right()>50);
+  // Drawn the same in the light theme: the window under it can be dark.
+  const auto scheme=Theme::scheme();const auto restore=qScopeGuard([scheme]{Theme::setScheme(scheme);});
+  for(const auto theme:{Theme::Scheme::Dark,Theme::Scheme::Light}){
+   Theme::setScheme(theme);QImage drawn(200,200,QImage::Format_RGB32);drawn.fill(Qt::gray);{QPainter p(&drawn);tool.draw(0,screen,metrics,&p);}
+   QCOMPARE(drawn.pixelColor(150,100),QColor(Qt::black));QCOMPARE(drawn.pixelColor(152,100),Theme::palette(Theme::Scheme::Dark).accent);
+   QCOMPARE(drawn.pixelColor(155,100),QColor(Qt::black));QCOMPARE(drawn.pixelColor(156,100),QColor(Qt::gray));
+  }
   tool.press({249,60});QVERIFY(tool.release({249,60}));
   QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);QCOMPARE(tool.key(escape),RegionKeyAction::Cancel);
  }

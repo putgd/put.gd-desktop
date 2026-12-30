@@ -117,8 +117,10 @@ public:
             const QRect box = windowRect(reading_["window"].toInt()).translated(-offset.toPoint());
             area += QRegion(box) - box.adjusted(6,6,-6,-6);
             if (painter) {
+                // The windows under it don't follow put.gd's theme: light on black shows on any of them.
+                const auto accent = Theme::palette(Theme::Scheme::Dark).accent;
                 for (int width : {6, 4}) {
-                    painter->setPen(QPen(width == 6 ? Qt::black : Theme::current().accent, width, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
+                    painter->setPen(QPen(width == 6 ? Qt::black : accent, width, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
                     painter->drawRect(box.adjusted(3,3,-3,-3));
                 }
             }
