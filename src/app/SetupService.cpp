@@ -2,7 +2,6 @@
 #include "ShortenerClient.h"
 #include "core/Shorteners.h"
 #include "putgd/strings/core.h"
-#include <QThreadPool>
 #include "core/DestinationCheck.h"
 #include "core/EncryptJob.h"
 #include "core/StringsList.h"
@@ -118,7 +117,14 @@ SetupService::SetupService(SettingsService& settings,CredentialStore& credential
  });
 }
 SetupService::~SetupService() {
- std::lock_guard lock(completion_->mutex);completion_->owner=nullptr;
+ {
+  std::lock_guard lock(completion_->mutex);completion_->owner=nullptr;
+ }
+ // A shortener Test only reads the server. Stop its HTTP worker on quit
+ // without cancelling a credential save or a request to create a link.
+ for(auto it=cancellations_.cbegin();it!=cancellations_.cend();++it)
+  if(jobs_.value(it.key())["kind"]=="testShortener")it.value()->store(true);
+ shortenerChecks_.waitForDone();
 }
 void SetupService::start(const QString& kind,const QString& profileId,const QString& expectedRevision,const QJsonObject& input,JsonReply reply) {
  if(kind=="testShortener"&&shorteners::retiredHost(input["definition"].toObject())){
@@ -215,7 +221,7 @@ void SetupService::start(const QString& kind,const QString& profileId,const QStr
    // lives just for this check, never on the job or in the credential cache.
    const auto token=input.contains("token")?input["token"].toString():
        !saved.isEmpty()&&shorteners::reference(saved)==ref?shorteners::key(saved,credentials_):QString{};
-   QThreadPool::globalInstance()->start([definition,token,complete,flag=cancellations_.value(id)] {
+   shortenerChecks_.start([definition,token,complete,flag=cancellations_.value(id)] {
     complete(shorteners::request(definition,token,{},flag).error);
    });
   }
