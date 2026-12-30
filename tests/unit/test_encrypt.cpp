@@ -1,7 +1,9 @@
 #include "encrypt/EncryptCrypto.h"
 #include "core/EncryptJob.h"
+#include "core/HelperFiles.h"
 #include "encrypt/EncryptPage.h"
 #include "encrypt/PageBundle.h"
+#include <openssl/evp.h>
 #include <QBuffer>
 #include <QCryptographicHash>
 #include <QFile>
@@ -452,6 +454,44 @@ private slots:
    const auto refused=QJsonDocument::fromJson(again.readAllStandardOutput()).object();
    QCOMPARE(refused["ok"],QJsonValue(false));QCOMPARE(refused["error"].toObject()["code"].toString(),QString("encrypt_failed"));
    QFile kept(request["page"].toString());QVERIFY(kept.open(QIODevice::ReadOnly));QCOMPARE(kept.readAll(),bytes);
+  }
+ }
+ // helperfiles::digest matches NIST FIPS 180-4 vectors, Qt QCryptographicHash, and OpenSSL EVP_sha256
+ // across block boundaries and multi-MiB files, and cleanly refuses negative size, short reads, and cancellation.
+ void helperFilesDigestMatchesNistQtAndOpenSsl() {
+  auto evpHex=[](const QByteArray& data){
+   unsigned char dig[EVP_MAX_MD_SIZE];unsigned int len=0;
+   std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(),EVP_MD_CTX_free);
+   if(!ctx||EVP_DigestInit_ex(ctx.get(),EVP_sha256(),nullptr)!=1||EVP_DigestUpdate(ctx.get(),data.constData(),size_t(data.size()))!=1
+      ||EVP_DigestFinal_ex(ctx.get(),dig,&len)!=1||len!=32)return QString();
+   return QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(dig),32).toHex());
+  };
+  QTemporaryDir dir;QVERIFY(dir.isValid());
+  struct Vec{QByteArray in;QString hex;};
+  const QList<Vec> vectors={
+   {"","e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+   {"abc","ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
+   {"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq","248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"},
+   {"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu","cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1"},
+   {QByteArray(1000000,'a'),"cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"},
+  };
+  int idx=0;
+  for(const auto& v:vectors) {
+   QFile f(dir.filePath(QStringLiteral("vec_%1").arg(++idx)));QVERIFY(f.open(QIODevice::ReadWrite));
+   QCOMPARE(f.write(v.in),qint64(v.in.size()));QVERIFY(f.flush());
+   QCOMPARE(helperfiles::digest(f,v.in.size()),v.hex);
+   QCOMPARE(evpHex(v.in),v.hex);
+  }
+  for(const qsizetype size:{0,1,55,56,63,64,65,128,1024,1048576+17}) {
+   QByteArray data(size,Qt::Uninitialized);
+   for(qsizetype i=0;i<size;++i)data[i]=char((i*41+3)&0xFF);
+   QFile f(dir.filePath(QStringLiteral("sz_%1").arg(size)));QVERIFY(f.open(QIODevice::ReadWrite));
+   QCOMPARE(f.write(data),qint64(size));QVERIFY(f.flush());
+   const auto expected=QString::fromLatin1(QCryptographicHash::hash(data,QCryptographicHash::Sha256).toHex());
+   QCOMPARE(helperfiles::digest(f,size),expected);
+   QCOMPARE(evpHex(data),expected);
+   QVERIFY(helperfiles::digest(f,-1).isEmpty());
+   if(size>0){QVERIFY(helperfiles::digest(f,size+1).isEmpty());QVERIFY(helperfiles::digest(f,size,[]{return true;}).isEmpty());}
   }
  }
 };

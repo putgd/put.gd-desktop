@@ -83,7 +83,7 @@ target_include_directories(putgd_core PUBLIC src)
 target_link_libraries(putgd_core PUBLIC putgd_build_options putgd_build_identity putgd_log putgd_strings putgd_text_protocol putgd_capture_style putgd_host_environment Qt6::Core Qt6::Gui Qt6::Sql PRIVATE putgd_ui_control)
 # The streaming folder zip writer (#1105) deflates through zlib directly.
 find_package(ZLIB REQUIRED)
-target_link_libraries(putgd_core PRIVATE ZLIB::ZLIB)
+target_link_libraries(putgd_core PRIVATE ZLIB::ZLIB ${CMAKE_DL_LIBS})
 
 # Only the resident and CLI read and replace AppImages.
 add_library(putgd_appimage_install STATIC src/core/AppImageInstall.cpp)
