@@ -16,6 +16,32 @@ class CliContract:public QObject {
  Q_OBJECT
  static QJsonObject raw(const QString& path,const QByteArray& bytes) {QLocalSocket socket;socket.connectToServer(path);if(!socket.waitForConnected(1000))return {};socket.write(bytes);QElapsedTimer timer;timer.start();QByteArray response;while(timer.elapsed()<putgd::test::scaled(5000)&&!response.contains('\n')) {QCoreApplication::processEvents();response+=socket.readAll();putgd::test::settle(1);}return QJsonDocument::fromJson(response).object();}
 private slots:
+ void helpExitsBeforeRunningTheCommand() {
+  QTemporaryDir dir;
+  QLocalServer server;
+  QVERIFY(server.listen(dir.filePath("session.sock")));
+  const auto socket=server.fullServerName();
+  for(const QStringList& args:QList<QStringList>{
+       {"--help"},{"open","--help"},{"upload","--help"},{"page","--help"},
+       {"open","-","--help"},{"upload","sample.png","--socket",socket,"--help"},
+       {"page","share","sample","--socket",socket,"--help-all"},
+       {"page","inspect","sample","--socket",socket,"-h"}}) {
+   QProcess client;
+   client.start(PUTGD_CLI_PATH,args);
+   client.closeWriteChannel();
+   PUTGD_TRY_COMPARE(client.state(),QProcess::NotRunning);
+   QCOMPARE(client.exitCode(),0);
+   const auto output=client.readAllStandardOutput();
+   QVERIFY(output.contains("--help"));
+   if(args.size()==1) {
+    for(const auto* command:{"upload","open","page","--version-json"})QVERIFY(output.contains(command));
+   } else {
+    QVERIFY(output.contains(args.first().toUtf8()));
+    QVERIFY(output.contains("--passphrase-file"));
+   }
+   QVERIFY(!server.hasPendingConnections());
+  }
+ }
  void stdinParametersStayOutOfProcessArguments(){
   QTemporaryDir d;ProviderRegistry registry;SettingsService settings(d.filePath("config.json"));QVERIFY(settings.save(configuration(d.path(),true),{}));Source source;
   OperationService ops(d.filePath("data"),settings,registry,source);HistoryService history(ops);LocalServer server(settings,ops,history);QVERIFY(server.listen(d.filePath("runtime")));PUTGD_TRY_VERIFY(ops.ready());
