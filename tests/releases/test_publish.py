@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import call, patch
 
@@ -397,6 +398,7 @@ class NightlyPublicationTest(unittest.TestCase):
         self.metadata = None
         self.remote_files = {}
         self.commands = []
+        self.deleted = []
         self.commit = 'a' * 40
         self.after_edit = None
         self.environment = {'GITHUB_REPOSITORY': 'fixture/putgd', 'GITHUB_RUN_ID': '77',
@@ -406,6 +408,7 @@ class NightlyPublicationTest(unittest.TestCase):
     def metadata_for(self, draft, names=None):
         ordered = sorted(self.files)
         return {'id': 42, 'tag_name': self.tag, 'draft': draft, 'prerelease': True,
+            'author': {'login': 'github-actions[bot]'},
             'assets': [{'id': ordered.index(name) + 1, 'name': name, 'size': len(self.files[name]),
                         'state': 'uploaded', 'updated_at': '2026-10-12T00:00:00Z'}
                        for name in (ordered if names is None else names)]}
@@ -413,6 +416,11 @@ class NightlyPublicationTest(unittest.TestCase):
     def output(self, command, **kwargs):
         endpoint = next(value for value in command if value.startswith('repos/'))
         path = endpoint.split('/', 3)[3]
+        if 'DELETE' in command:
+            number = int(path.removeprefix('releases/assets/'))
+            self.deleted += [a['name'] for a in self.metadata['assets'] if a['id'] == number]
+            self.metadata['assets'] = [a for a in self.metadata['assets'] if a['id'] != number]
+            return ''
         if path.startswith('releases/assets/'):
             asset = next(a for a in self.metadata['assets'] if a['id'] == int(path.rsplit('/', 1)[1]))
             return self.remote_files[asset['name']]
@@ -564,7 +572,75 @@ class NightlyPublicationTest(unittest.TestCase):
                 patch.object(publish.support_assets, 'publish', side_effect=ValueError('source unavailable')):
             with self.assertRaisesRegex(ValueError, 'source unavailable'):
                 self.invoke()
-        self.assertFalse(self.commands)
+        self.assertNotIn('edit', [command[2] for command in self.commands])
+        self.assertTrue(self.metadata['draft'])
+        self.assertFalse((self.directory / 'publication.json').exists())
+        # The next run continues with that draft.
+        self.commands.clear()
+        with patch.object(publish.support_assets, 'verify_proton'), patch.object(publish.support_assets, 'publish'), \
+                patch.object(publish.support_assets, 'verify_public'):
+            self.invoke()
+        self.assertEqual([command[2] for command in self.commands], ['edit'])
+
+    def test_installers_upload_beside_the_sources_but_go_public_after_them(self):
+        self.installer_fixture()
+        uploaded = threading.Event()
+        original = self.command
+
+        def command(command, **kwargs):
+            result = original(command, **kwargs)
+            if command[:3] == ['gh', 'release', 'upload']:
+                uploaded.set()
+            return result
+
+        def sources(*arguments):
+            # Waiting here would time out if the installers waited for the sources to finish.
+            self.assertTrue(uploaded.wait(30))
+            self.assertTrue(self.metadata['draft'])
+            self.commands.append(['gh', 'release', 'sources public'])
+        with patch.object(self, 'command', side_effect=command), \
+                patch.object(publish.support_assets, 'verify_proton'), \
+                patch.object(publish.support_assets, 'verify_public'), \
+                patch.object(publish.support_assets, 'publish', side_effect=sources):
+            self.invoke()
+        self.assertEqual([command[2] for command in self.commands], ['create', 'upload', 'sources public', 'edit'])
+
+    def test_a_published_nightly_still_needs_its_sources_on_a_rerun(self):
+        self.installer_fixture()
+        self.metadata = self.metadata_for(False)
+        self.remote_files = dict(self.files)
+        with patch.object(publish.support_assets, 'verify_proton'), \
+                patch.object(publish.support_assets, 'verify_public'), \
+                patch.object(publish.support_assets, 'publish', side_effect=ValueError('source unavailable')), \
+                self.assertRaisesRegex(ValueError, 'source unavailable'):
+            self.invoke()
+        self.assertFalse((self.directory / 'publication.json').exists())
+
+    def test_a_draft_that_is_refused_loses_no_file(self):
+        half = sorted(self.files)[0]
+        for change, error in (({'prerelease': False}, 'must be a prerelease'), ({'author': {'login': 'someone'}}, 'incomplete'),
+                              ({'assets': [{'id': 99, 'name': 'unrelated', 'size': 0, 'state': 'starter'}]}, 'inventory'),
+                              ({'tag': 'b' * 40}, 'differs from the release source')):
+            with self.subTest(change=change):
+                self.metadata = self.metadata_for(True, [half])
+                self.metadata['assets'][0].update(state='starter', size=0)
+                self.metadata['assets'] += change.pop('assets', [])
+                self.commit = change.pop('tag', 'a' * 40)
+                self.metadata.update(change)
+                with self.assertRaisesRegex(ValueError, error):
+                    self.invoke()
+                self.assertEqual((self.deleted, self.commands), ([], []))
+
+    def test_a_rerun_after_a_run_died_uploading_replaces_only_the_unfinished_file(self):
+        whole, half = sorted(self.files)[:2]
+        self.metadata = self.metadata_for(True, [whole, half])
+        self.metadata['assets'][1].update(state='starter', size=0)
+        self.remote_files = {whole: self.files[whole]}
+        self.invoke()
+        self.assertEqual(self.deleted, [half])
+        self.assertEqual(self.remote_files, self.files)
+        self.assertEqual({Path(path).name for path in self.commands[0][4:]}, set(self.files) - {whole})
+        self.assertFalse(self.metadata['draft'])
 
     def test_manual_installer_publication_resolves_repository_without_actions_environment(self):
         self.tag = 'v26.1022.42'

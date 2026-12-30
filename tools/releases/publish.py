@@ -6,6 +6,7 @@ exact tag, after every required job in that run passed. The run identity is
 recorded in the publication receipt and release notes.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import time
 
+import asset_upload
 import changelog
 from collect import sha256
 from verify_tag import verify
@@ -129,8 +131,11 @@ def release_title(release):
     return 'put.gd ' + release['version']
 
 
-def stage_draft(tag, directory, listed, release, notes):
-    """Resume only a matching draft; never replace unverified existing assets."""
+def stage_draft(tag, directory, listed, release, notes, api=None):
+    """Resume only a matching draft; never replace unverified existing assets.
+
+    With api, files that a dead run left half uploaded are cleared first.
+    """
     if remote_tag_commit(tag) != release['gitCommit']:
         raise ValueError('Remote tag differs from the release source commit')
     matches = matching_releases(tag)
@@ -163,6 +168,8 @@ def stage_draft(tag, directory, listed, release, notes):
     if release.get('channel') == 'nightly' and matches[0].get('prerelease') is not True:
         raise ValueError('Nightly draft must be a prerelease')
     expected = {**listed, 'SHA256SUMS': sha256(directory / 'SHA256SUMS')}
+    if api:
+        matches = [asset_upload.resume(api, matches[0], expected)]
     assets = asset_snapshot(matches[0], expected, directory)
     verify_uploaded_assets(assets, expected)
     if release.get('channel') == 'nightly':
@@ -248,8 +255,11 @@ def installer_notes(directory, release, producer):
             f'Debug symbols are retained per build in [CI artifacts]({producer["url"]}) for 90 days.\n\n')
 
 
-def publish_nightly(args, release, listed):
-    """Publish one automated nightly, retaining exact run and byte evidence."""
+def publish_nightly(args, release, listed, sources_public=lambda: None):
+    """Publish one automated nightly, retaining exact run and byte evidence.
+
+    sources_public waits until the linked sources are verified and public, and raises if they are not.
+    """
     layout = getattr(args, 'asset_layout', None)
     verify_inventory(args.tag, listed, layout)
     producer = run_provenance()
@@ -270,6 +280,7 @@ def publish_nightly(args, release, listed):
     if public and rehearse:
         raise ValueError('Nothing to rehearse: ' + args.tag + ' is already a published nightly')
     if public:
+        sources_public()
         receipt.update(published=True, unchanged=True, verifiedPublishedNightly=public)
     else:
         notes = args.directory / 'release-notes.md'
@@ -318,7 +329,8 @@ def publish_nightly(args, release, listed):
             receipt.update(rehearsal=True, published=False)
             (args.directory / 'publication-rehearsal.json').write_text(json.dumps(receipt, indent=2) + '\n')
             return
-        stage_draft(args.tag, args.directory, listed, release, notes)
+        stage_draft(args.tag, args.directory, listed, release, notes, api)
+        sources_public()
         verified = verify_remote_draft(args.tag, args.directory, listed, release['gitCommit'], nightly=True)
         final = matching_releases(args.tag)
         if (len(final) != 1 or final[0].get('id') != verified['releaseId']
@@ -415,6 +427,13 @@ def main():
         support_assets.verify_proton(api, proton_sources.catalog_value(args.directory / proton_sources.CATALOG_NAME))
         if args.publish:
             support_assets.verify_public(api, delivery, release)
+        elif args.nightly and not args.rehearse:
+            # The sources and the installers' draft upload side by side. The draft waits for
+            # the sources before it goes public.
+            with ThreadPoolExecutor(1) as pool:
+                sources = pool.submit(support_assets.publish, api, delivery, release, args.directory / 'sources')
+                publish_nightly(args, release, listed, sources.result)
+            return
         elif not args.rehearse:
             support_assets.publish(api, delivery, release, args.directory / 'sources')
     if args.nightly:

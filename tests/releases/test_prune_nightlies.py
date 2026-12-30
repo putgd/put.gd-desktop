@@ -17,7 +17,8 @@ import prune_nightlies as prune
 
 def release(tag, number=1, **extra):
     return {'id': number, 'tag_name': tag, 'draft': False, 'prerelease': True,
-            'published_at': f'2026-10-31T01:{number:02}:00Z', 'assets': [], **extra}
+            'published_at': f'2026-10-31T01:{number:02}:00Z', 'assets': [],
+            'author': {'login': 'github-actions[bot]'}, **extra}
 
 
 class API:
@@ -77,6 +78,46 @@ class Retention(unittest.TestCase):
         self.releases.append(release('v26.1031.99-nightly', 40, draft=True))
         self.releases.append(release('v26.1031.100-nightly', 41, prerelease=False))
         self.assertEqual(self.deleted(), {'v26.1031.1-nightly', 'v26.1031.2-nightly'})
+
+    def test_the_next_nightly_removes_both_drafts_of_a_failed_one(self):
+        failed = 'v26.1031.6-nightly'
+        self.releases[5]['draft'] = True  # number 6 failed, 7 is public
+        self.releases.insert(0, release('v26.1030.1-nightly', 0))
+        # Both releases are drafts, and the installers' manifest links a file the sources never got.
+        source = release(prune.source_tag(failed), 20, draft=True)
+        self.releases.append(source)
+        self.api.delivery(self.releases[6], source)
+        source['assets'] = []
+        self.assertEqual(self.deleted(), {'v26.1030.1-nightly', 'v26.1031.1-nightly', failed, source['tag_name']})
+        # The sources were already public: only the draft goes.
+        source['draft'] = False
+        self.assertEqual(self.deleted(), {'v26.1030.1-nightly', 'v26.1031.1-nightly', failed})
+        # Only the sources' draft exists.
+        source['draft'] = True
+        self.releases.remove(self.releases[6])
+        self.assertEqual(self.deleted(), {'v26.1030.1-nightly', 'v26.1031.1-nightly', source['tag_name']})
+
+    def test_a_draft_that_a_person_made_stays(self):
+        self.releases += [release('v26.1030.5-nightly', 20, draft=True, author={'login': 'someone'}),
+                          release(prune.source_tag('v26.1030.6-nightly'), 21, draft=True, author=None)]
+        # The workflow's sources stay with the installers' draft that a person made.
+        self.releases.append(release(prune.source_tag('v26.1030.5-nightly'), 22, draft=True))
+        self.api.delivery(self.releases[-3], self.releases[-1])
+        self.assertEqual(self.deleted(), {'v26.1031.1-nightly', 'v26.1031.2-nightly'})
+
+    def test_drafts_that_are_newer_stable_or_beside_a_public_nightly_stay(self):
+        self.releases += [release('v26.1031.8-nightly', 20, draft=True),
+                          release(prune.source_tag('v26.1031.8-nightly'), 21, draft=True),
+                          release('v26.1030.5', 22, draft=True, prerelease=False),
+                          release(prune.source_tag('v26.1030.5'), 23, draft=True)]
+        for installer, source in (self.releases[-4:-2], self.releases[-2:]):
+            self.api.delivery(installer, source)
+        self.assertEqual(self.deleted(), {'v26.1031.1-nightly', 'v26.1031.2-nightly'})
+        beside = release(prune.source_tag('v26.1031.7-nightly'), 24, draft=True)
+        self.releases.append(beside)
+        self.api.delivery(self.releases[6], beside)
+        with self.assertRaisesRegex(ValueError, 'no public release'):
+            self.plan()
 
     def test_package_repositories_and_site_protect_older_versions_and_pairs(self):
         for number in (1, 2):

@@ -19,16 +19,31 @@ class API:
         self.release = release
         self.tag_commit = release['gitCommit']
         self.metadata = {'id': 2, 'tag_name': delivery['tag'], 'draft': False, 'prerelease': True,
+                         'author': {'login': 'github-actions[bot]'},
                          'assets': [{'id': i, 'name': name, 'size': item['bytes'], 'state': 'uploaded',
                                      'digest': 'sha256:' + item['sha256'], 'updated_at': 'fixed'}
                                     for i, (name, item) in enumerate(delivery['assets'].items(), 1)]}
         self.after = None
         self.mutations = []
         self.has_tag = self.has_release = True
+        self.uploads = []
+
+    def upload(self, api, metadata, paths):
+        """Stands in for asset_upload.upload: every file arrives whole."""
+        self.uploads += [path.name for path in paths]
+        for path in paths:
+            data = path.read_bytes()
+            self.metadata['assets'].append({'id': 100 + len(self.uploads), 'name': path.name, 'size': len(data),
+                                            'state': 'uploaded', 'updated_at': 'later',
+                                            'digest': 'sha256:' + hashlib.sha256(data).hexdigest()})
 
     def json(self, path, **kwargs):
         if kwargs.get('method'):
             self.mutations.append((path, kwargs))
+            if kwargs['method'] == 'DELETE':
+                number = int(path.removeprefix('releases/assets/'))
+                self.metadata['assets'] = [a for a in self.metadata['assets'] if a['id'] != number]
+                return None
             if path == 'git/refs':
                 self.has_tag = True
                 return kwargs['data']
@@ -112,6 +127,37 @@ class Sources(unittest.TestCase):
         with patch.object(sources.subprocess, 'run') as upload, self.assertRaises(ValueError):
             sources.publish(self.api, self.delivery, self.release, self.directory)
         upload.assert_not_called()
+        self.assertFalse(self.api.mutations)
+
+    def test_a_rerun_continues_a_draft_whose_run_died_uploading(self):
+        self.api.metadata['draft'] = True
+        missing = self.api.metadata['assets'].pop()['name']
+        half = self.api.metadata['assets'][0]
+        half.update(state='starter', size=0, digest=None)
+        with patch.object(sources.asset_upload, 'upload', side_effect=self.api.upload):
+            sources.publish(self.api, self.delivery, self.release, self.directory)
+        self.assertEqual(self.api.uploads, sorted([missing, half['name']]))
+        self.assertEqual([(path, kwargs['method']) for path, kwargs in self.api.mutations],
+                         [('releases/assets/1', 'DELETE'), ('releases/2', 'PATCH')])
+
+    def test_a_draft_with_another_file_is_refused_and_loses_nothing(self):
+        self.api.metadata['draft'] = True
+        self.api.metadata['assets'][0].update(state='starter', size=0, digest=None)
+        self.api.metadata['assets'].append({'id': 9, 'name': 'unrelated', 'state': 'starter', 'size': 0})
+        with self.assertRaisesRegex(ValueError, 'inventory differs'):
+            sources.publish(self.api, self.delivery, self.release, self.directory)
+        self.assertFalse(self.api.mutations)
+
+    def test_an_upload_that_arrives_wrong_never_goes_public(self):
+        self.api.metadata['draft'] = True
+        self.api.metadata['assets'].pop()
+
+        def corrupt(*arguments):
+            self.api.upload(*arguments)
+            self.api.metadata['assets'][-1]['digest'] = 'sha256:' + 'b' * 64
+        with patch.object(sources.asset_upload, 'upload', side_effect=corrupt), \
+                self.assertRaisesRegex(ValueError, 'digest differs'):
+            sources.publish(self.api, self.delivery, self.release, self.directory)
         self.assertFalse(self.api.mutations)
 
     def test_missing_or_mutating_public_source_is_rejected(self):
