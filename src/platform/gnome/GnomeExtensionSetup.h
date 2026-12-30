@@ -53,6 +53,9 @@ struct SetupInputs {
  // The running AppImage's own copy of the extension; empty for a native install.
  QString bundledDir;
  int packagedVersion=0;
+ // This process has already talked to the extension. When it is missing from
+ // enabled-extensions now, somebody turned it off, so it is never added again.
+ bool wasActive=false;
  std::function<ShellFacts()> shell;
  // Every `gsettings` call runs with this: the resident's environment with HOME, the
  // XDG directories and DCONF_PROFILE as the running dconf-service has them (unset

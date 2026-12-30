@@ -2,6 +2,7 @@
 #include "platform/gnome/GnomeProtocol.h"
 #include "platform/gnome/GnomeExtensionSetup.h"
 #include "putgd/strings/platform.h"
+#include <QDBusMessage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QScopeGuard>
@@ -57,9 +58,10 @@ class Extensions final : public QObject {
     Q_CLASSINFO("D-Bus Interface", "org.gnome.Shell.Extensions")
     Q_PROPERTY(QString ShellVersion READ version)
 public:
+    int state = 1;
     QString version() const { return "50.1"; }
 public slots:
-    QVariantMap GetExtensionInfo(const QString&) { return {{"version", 25}, {"state", 1}}; }
+    QVariantMap GetExtensionInfo(const QString&) { return {{"version", 25}, {"state", state}}; }
 };
 
 class UpgradeTest final : public QObject {
@@ -67,6 +69,11 @@ class UpgradeTest final : public QObject {
     Shell shell;
     Extensions extensions;
     QTemporaryDir data;
+    // What the stand-in gsettings below reads.
+    bool setting(const QString& key, const QByteArray& value) {
+        QFile file(data.filePath(key));
+        return file.open(QIODevice::WriteOnly) && file.write(value + "\n") > 0;
+    }
 private slots:
     void initTestCase() {
         qputenv("XDG_CURRENT_DESKTOP", "GNOME");
@@ -359,6 +366,91 @@ private slots:
             PUTGD_TRY_COMPARE(err.code, QString("cancelled"));
             QVERIFY(!shell.acquisition.contains("ownNotificationIds"));
         }
+    }
+    // The Shell unloads the extension first and saves its two lists after that, one by one (#4252).
+    void turnedOffExtensionStaysOff_data() {
+        QTest::addColumn<bool>("wasActive");
+        QTest::addColumn<QString>("expected");
+        QTest::addColumn<int>("writes");
+        QTest::newRow("never set up") << false << QString("ready") << 1;
+        QTest::newRow("turned off while put.gd runs") << true << QString("disabled_by_user") << 0;
+    }
+    void turnedOffExtensionStaysOff() {
+        QFETCH(bool, wasActive);
+        QFETCH(QString, expected);
+        QFETCH(int, writes);
+        gnome::SetupInputs in;
+        in.dataHome = data.filePath("user");
+        in.dataDirs = {data.path()};
+        in.packagedVersion = gnome::extensionVersion;
+        in.settingsConfirmed = true;
+        in.wasActive = wasActive;
+        in.shell = [] { return gnome::ShellFacts{"50.1", {{"version", gnome::extensionVersion}, {"state", 1}}}; };
+        int written = 0;
+        // In neither list: already gone from enabled-extensions, not yet in disabled-extensions.
+        in.gsettings = [&](const QProcessEnvironment&, const QStringList& args) {
+            written += args.value(0) == "set";
+            const auto key = args.value(2);
+            return gnome::ProcessResult{true, 0, key == "disable-user-extensions" ? "false" : key == "enabled-extensions" && args.value(0) == "writable" ? "true" : "@as []", {}};
+        };
+        QCOMPARE(gnome::runExtensionSetup(in).state, expected);
+        QCOMPARE(written, writes);
+    }
+    void turnedOffIsNoticedOnceTheSettingsAreSaved_data() {
+        QTest::addColumn<int>("loaded");
+        QTest::addColumn<QString>("on");
+        QTest::newRow("current") << gnome::extensionVersion << QString("ready");
+        QTest::newRow("older one until the next login") << 25 << QString("login_required");
+    }
+    void turnedOffIsNoticedOnceTheSettingsAreSaved() {
+        QFETCH(int, loaded);
+        QFETCH(QString, on);
+        const QString path = "/org/gnome/Shell/Extensions/Putgd";
+        auto bus = QDBusConnection::sessionBus();
+        QFile program(data.filePath("gsettings"));
+        QVERIFY(program.open(QIODevice::WriteOnly));
+        program.write("#!/bin/sh\nread -r line < \"${0%/*}/$3\" && printf '%s\\n' \"$line\"\n");
+        program.close();
+        QVERIFY(program.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        shell.hello = {{"version", 1}, {"shellMajor", 50}, {"extensionVersion", loaded},
+                       {"captureVersion", 2}, {"previewVersion", 1}, {"recordingVersion", 3}, {"uiProcessVersion", 1}};
+        QVERIFY(setting("disable-user-extensions", "false"));
+        QVERIFY(setting("enabled-extensions", "['putgd@put.gd']"));
+        QVERIFY(setting("disabled-extensions", "@as []"));
+        GnomeAdapter adapter;
+        QSignalSpy notices(&adapter, &GnomeAdapter::setupNotice);
+        const auto state = [&] { return adapter.desktopSetup()["state"].toString(); };
+        const auto changed = [&] { return bus.send(QDBusMessage::createSignal(path, "org.putgd.Gnome50", "CapabilitiesChanged")); };
+        const auto saved = [&](const QString& key) {
+            auto message = QDBusMessage::createSignal("/ca/desrt/dconf/Writer/user", "ca.desrt.dconf.Writer", "Notify");
+            message.setArguments({"/org/gnome/shell/" + key, QStringList{QString()}, "tag"});
+            return bus.send(message);
+        };
+        PUTGD_TRY_COMPARE(state(), on);
+        for (int time = 1; time <= 2; ++time) {
+            // The first look still finds the lists as they were.
+            bus.unregisterObject(path);
+            extensions.state = 2;
+            QVERIFY(changed());
+            PUTGD_TRY_COMPARE(state(), QString("checking"));
+            PUTGD_TRY_VERIFY(!adapter.desktopSetup()["message"].toString().isEmpty());
+            QCOMPARE(notices.size(), time - 1);
+            QVERIFY(setting("enabled-extensions", "@as []"));
+            QVERIFY(setting("disabled-extensions", "['putgd@put.gd']"));
+            QVERIFY(saved("disabled-extensions"));
+            PUTGD_TRY_COMPARE(state(), QString("disabled_by_user"));
+            QCOMPARE(notices.size(), time);
+            QCOMPARE(notices.last().first().toString(), QString("gnome_extension_disabled"));
+            // Turned on again.
+            QVERIFY(setting("enabled-extensions", "['putgd@put.gd']"));
+            QVERIFY(setting("disabled-extensions", "@as []"));
+            extensions.state = 1;
+            QVERIFY(bus.registerObject(path, &shell, QDBusConnection::ExportAllSlots));
+            QVERIFY(changed());
+            PUTGD_TRY_COMPARE(state(), on);
+        }
+        QCOMPARE(notices.size(), 2);
+        QVERIFY(program.remove());
     }
     void missing() {
         QVERIFY(QDBusConnection::sessionBus().unregisterService("org.gnome.Shell"));

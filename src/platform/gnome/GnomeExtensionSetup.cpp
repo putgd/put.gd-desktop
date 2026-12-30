@@ -418,8 +418,8 @@ SetupStatus runExtensionSetup(const SetupInputs& in){
  const auto disabledReply=runGet(in,"disabled-extensions");
  if(!disabledReply.started||disabledReply.exitCode!=0)return settingsUnavailable(disabledReply);
  const auto disabled=parseStringList(disabledReply.standardOutput);
- if(disabled&&disabled->contains(extensionUuid))
-  return status("disabled_by_user","gnome_extension_disabled",putgd::strings::platform::gnome_extension_setup::the_put_gd_extension_is(),details);
+ const auto turnedOff=[&]{return status("disabled_by_user","gnome_extension_disabled",putgd::strings::platform::gnome_extension_setup::the_put_gd_extension_is(),details);};
+ if(disabled&&disabled->contains(extensionUuid))return turnedOff();
 
  const auto disableUserReply=runGet(in,"disable-user-extensions");
  const bool userExtensionsOff=disableUserReply.started&&disableUserReply.exitCode==0&&disableUserReply.standardOutput.trimmed()=="true";
@@ -430,6 +430,9 @@ SetupStatus runExtensionSetup(const SetupInputs& in){
  if(!enabled)return settingsUnavailable({true,enabledReply.exitCode,{},putgd::strings::platform::gnome_extension_setup::unexpected_reply_with(enabledReply.standardOutput.trimmed())});
  bool enabledChanged=false;
  if(!enabled->contains(extensionUuid)){
+  // The Shell takes an extension out of enabled-extensions before it adds it to
+  // disabled-extensions. Between the two it looks like one that was never set up (#4252).
+  if(in.wasActive)return turnedOff();
   const auto appended=appendToStringList(enabledReply.standardOutput,extensionUuid);
   if(!appended)return settingsUnavailable({true,0,{},putgd::strings::platform::gnome_extension_setup::unexpected_reply()});
   const auto writable=in.gsettings(in.settingsEnvironment,{"writable",settingsSchema,"enabled-extensions"});
