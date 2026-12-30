@@ -72,8 +72,8 @@ last login), appending activates it immediately, with no logout.
 A deliberate off switch stays off: an entry in `disabled-extensions`
 (`gnome-extensions disable`, the Extensions app) is respected and reported. GNOME takes the
 UUID out of `enabled-extensions` before it adds it to `disabled-extensions`. So once the
-resident has talked to the extension, it never adds the UUID again: missing from
-`enabled-extensions` then means turned off.
+resident has talked to the extension, it never adds the UUID again. If the UUID
+is then missing from `enabled-extensions`, the extension was turned off.
 
 **One state.** `capabilities.source.helper.setup`, the `desktop.setup` and
 `desktop.setup.recheck` session methods, `putgd-cli` and the MCP helper report the
@@ -88,8 +88,8 @@ the connected extension already proves it is enabled.
 The resident rechecks at start, when the Shell's bus owner changes, when the extension
 comes or goes, and on `desktop.setup.recheck`. It also rechecks when dconf reports that
 GNOME saved one of its extension settings, unless the extension is connected and setup is
-`ready`: the extension goes away before GNOME has saved that it was turned off. Each time
-it is turned off gets a notification. Every `gsettings` call runs with the `HOME`, `XDG_CONFIG_HOME`,
+`ready`. This recheck is needed because the extension goes away before GNOME has saved that it
+was turned off. Each time it is turned off gets a notification. Every `gsettings` call runs with the `HOME`, `XDG_CONFIG_HOME`,
 `XDG_DATA_HOME`, `XDG_RUNTIME_DIR`, `XDG_DATA_DIRS`, `XDG_CONFIG_DIRS` and `DCONF_PROFILE` of
 the running dconf-service (unset where it has none). put.gd starts `ca.desrt.dconf` on the
 session bus and takes its unique owner's PID and UID (the same user's only). It then reads
