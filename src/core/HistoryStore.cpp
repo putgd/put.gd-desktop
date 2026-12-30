@@ -59,9 +59,18 @@ QString operationsRecoveryPredicate() {
   " OR ((json_extract(data,'$.state')='cancelled' OR json_extract(data,'$.cancelled')=1)"
   " AND (instr(CAST(data AS TEXT),'\"pending\"')>0 OR instr(CAST(data AS TEXT),'\"stored\"')>0))");
 }
-// Sufficient condition for a URL to pass OperationItem::safePageLink() (or be empty).
-// Anything not proven safe here enters the partial index for exact C++ validation,
-// guaranteeing zero false negatives while skipping safe https links in O(1).
+// Sufficient condition for a URL to pass OperationItem::safePageLink() (or be empty):
+//  - OperationItem::safePageLink() requires QUrl(url, QUrl::StrictMode) valid, absolute,
+//    non-empty host, and scheme == "https" (or local http).
+//  - Here we accept ONLY a strict ASCII subset: starts with "https://", length >= 10,
+//    only unreserved/sub-delim/path/query chars [A-Za-z0-9._~:/?@!$&()*+,;=-] (no '#',
+//    whitespace, controls, '%', quotes, backslashes, non-ASCII, or IPv6 '['/']'), and a
+//    host segment (before the first '/') of length <= 63 starting with [A-Za-z0-9], ending
+//    with [A-Za-z] (excluding numeric IPv4 tricks), containing only [A-Za-z0-9.-] (excluding
+//    '@' userinfo and ':' ports), with no "..", ".-", "-.", or "xn--" punycode labels.
+// Every URL matching safeUrlSql() is guaranteed to pass OperationItem::safePageLink().
+// Anything else enters the partial index for exact C++ validation, guaranteeing zero false
+// negatives while skipping normal https links in O(1).
 QString safeUrlSql(const QString& expr) {
  const QString tail=QStringLiteral("substr(%1,9)").arg(expr);
  const QString host=QStringLiteral("substr(%1,9,instr(%2||'/','/')-1)").arg(expr,tail);
@@ -69,18 +78,23 @@ QString safeUrlSql(const QString& expr) {
   "((%1) IS NULL OR (%1)='' OR ("
   "typeof(%1)='text' AND substr(%1,1,8)='https://' AND length(%1)>=10"
   " AND (%1) NOT GLOB '*[^A-Za-z0-9._~:/?@!$&()*+,;=-]*'"
-  " AND %2 GLOB '[A-Za-z0-9]*[A-Za-z0-9]'"
+  " AND length(%2)<=63 AND %2 GLOB '[A-Za-z0-9]*[A-Za-z]'"
   " AND %2 NOT GLOB '*[^A-Za-z0-9.-]*'"
-  " AND instr(%2,'..')=0 AND instr(%2,'.-')=0 AND instr(%2,'-.')=0))").arg(expr,host);
+  " AND instr(%2,'..')=0 AND instr(%2,'.-')=0 AND instr(%2,'-.')=0"
+  " AND instr(lower(%2),'xn--')=0))").arg(expr,host);
 }
 QString operationsUnsafeKeyPredicate() {
  const QString u1=QStringLiteral("json_extract(data,'$.items[0].receipt.directUrl')");
  const QString u2=QStringLiteral("json_extract(data,'$.items[0].encrypt.data.receipt.directUrl')");
+ // Single-item operations use json_extract (which decodes JSON \u escapes).
+ // Multi-item operations also match any \u escape in the JSON text so escaped keys/values
+ // can never evade the partial index pre-filter.
  return QStringLiteral(
   "(json_array_length(data,'$.items')=1 AND json_extract(data,'$.items[0].encrypt.status')='encrypted'"
   " AND COALESCE(json_extract(data,'$.items[0].encrypt.key'),'')<>''"
   " AND (NOT %1 OR NOT %2))"
-  " OR (COALESCE(json_array_length(data,'$.items'),0)>1 AND instr(CAST(data AS TEXT),'\"encrypted\"')>0)")
+  " OR (COALESCE(json_array_length(data,'$.items'),0)>1"
+  " AND (instr(CAST(data AS TEXT),'\"encrypted\"')>0 OR instr(CAST(data AS TEXT),'\\u')>0))")
   .arg(safeUrlSql(u1),safeUrlSql(u2));
 }
 QString itemStateUnsafeShareUrlPredicate() {
@@ -88,25 +102,43 @@ QString itemStateUnsafeShareUrlPredicate() {
  return QStringLiteral("COALESCE(%1,'')<>'' AND NOT %2").arg(u,safeUrlSql(u));
 }
 QString historySearchTextExpr(const QString& p=QString()) {
+ const QString url=QStringLiteral("COALESCE(json_extract(%1data,'$.originalUrl'),'')").arg(p);
+ // #2436: never store a URL's #fragment (which carries #v1.<key> for shortened encrypted links)
+ // in history_search. Searches containing '#' fall back to exact LIKE against history.
+ const QString safeUrl=QStringLiteral("CASE WHEN instr(%1,'#')>0 THEN substr(%1,1,instr(%1,'#')-1) ELSE %1 END").arg(url);
  return QStringLiteral(
   "%1name"
   "||CASE WHEN %1mime='application/vnd.putgd.page' AND %1name LIKE 'Page · %'"
   " AND COALESCE(trim(json_extract(%1data,'$.page.manifest.title')),'')=''"
   " THEN char(10)||'Album · '||substr(%1name,8) ELSE '' END"
   "||CASE WHEN %1category='links'"
-  " THEN char(10)||COALESCE(json_extract(%1data,'$.originalUrl'),'')||char(10)||COALESCE(json_extract(%1data,'$.shortening.label'),'')"
-  " ELSE '' END").arg(p);
+  " THEN char(10)||%2||char(10)||COALESCE(json_extract(%1data,'$.shortening.label'),'')"
+  " ELSE '' END").arg(p,safeUrl);
 }
-bool canUseFts(const QString& search) {
- if(search.contains(QChar('\0')))return false;
- int codepoints=0;
- for(const QChar ch:search)if(!ch.isLowSurrogate())if(++codepoints>=3)return true;
- return false;
+// Matches SQLite's ASCII-only lower() / LIKE case-folding so instr(search_text, asciiLower(q))
+// has exact parity with LIKE while leaving non-ASCII characters untouched.
+QString asciiLower(QString s) {
+ for(QChar& ch:s)if(ch>=QLatin1Char('A')&&ch<=QLatin1Char('Z'))ch=QChar(ch.unicode()+32);
+ return s;
 }
-QString ftsTrigramQuery(const QString& search) {
- QString quoted=search;
- quoted.replace(QLatin1Char('"'),QStringLiteral("\"\""));
- return QLatin1Char('"')+quoted+QLatin1Char('"');
+bool canUseSearchIndex(const QString& search) {
+ return !search.isEmpty()&&!search.contains(QChar('\0'))&&!search.contains(QLatin1Char('\n'))&&!search.contains(QLatin1Char('#'));
+}
+bool canUseSearchIndexDirectly(const HistoryQuery& query) {
+ return query.mime.isEmpty()&&query.profileId.isEmpty()
+  &&query.localStatus.isEmpty()&&query.remoteStatus.isEmpty()
+  &&query.afterId.isEmpty();
+}
+void searchIndexWhere(const HistoryQuery& query,QString& where,QVariantList& values) {
+ where=QStringLiteral(" WHERE instr(search_text,?)>0");
+ values.append(asciiLower(query.search));
+ if(query.category==QLatin1String("text+other"))where+=QStringLiteral(" AND category IN ('text','other')");
+ else if(!query.category.isEmpty()){where+=QStringLiteral(" AND category=?");values.append(query.category);}
+ if(query.uploadStatus==QLatin1String("failed+unknown"))where+=QStringLiteral(" AND upload_status IN ('failed','unknown')");
+ else if(!query.uploadStatus.isEmpty()){where+=QStringLiteral(" AND upload_status=?");values.append(query.uploadStatus);}
+ if(!query.includeCancelled&&query.uploadStatus!=QLatin1String("cancelled"))where+=QStringLiteral(" AND upload_status<>'cancelled'");
+ if(!query.from.isEmpty()){where+=QStringLiteral(" AND created>=?");values.append(query.from);}
+ if(!query.to.isEmpty()){where+=QStringLiteral(" AND created<=?");values.append(query.to);}
 }
 bool canUseCountsTable(const HistoryQuery& query) {
  return query.search.isEmpty()&&query.mime.isEmpty()&&query.profileId.isEmpty()
@@ -308,45 +340,20 @@ Error HistoryStore::forgetUnsafeKeys() {
 }
 HistoryStore::~HistoryStore() {db_.close();db_=QSqlDatabase{};QSqlDatabase::removeDatabase(connection_);}
 void HistoryStore::detectScalingSchema() {
- hasCountsTable_=false;hasPageItems_=false;hasFts_=false;
+ hasCountsTable_=false;hasPageItems_=false;hasSearchIndex_=false;
  Query q(db_);
- if(!q.exec("SELECT name FROM sqlite_master WHERE name IN ('history_counts','page_items','page_items_pending','history_fts','history_fts_pending')"))return;
+ if(!q.exec("SELECT name FROM sqlite_master WHERE name IN ('history_counts','page_items','page_items_pending','history_search')")){reason={};return;}
  QSet<QString> present;
  while(q.next())present.insert(q.value(0).toString());
+ q.finish();
  hasCountsTable_=present.contains(QStringLiteral("history_counts"));
  hasPageItems_=present.contains(QStringLiteral("page_items"))&&present.contains(QStringLiteral("page_items_pending"));
- hasFts_=present.contains(QStringLiteral("history_fts"))&&present.contains(QStringLiteral("history_fts_pending"));
-}
-bool HistoryStore::hasPendingFts() const {
- if(!hasFts_)return false;
- Query q(db_);
- return q.exec("SELECT 1 FROM history_fts_pending LIMIT 1")&&q.next();
+ hasSearchIndex_=present.contains(QStringLiteral("history_search"));
 }
 bool HistoryStore::hasPendingPageItems() const {
  if(!hasPageItems_)return false;
  Query q(db_);
  return q.exec("SELECT 1 FROM page_items_pending LIMIT 1")&&q.next();
-}
-bool HistoryStore::syncFtsForId(const QString& id,bool checkPendingOnly) {
- if(!hasFts_)return true;
- Query q(db_);
- if(checkPendingOnly){
-  q.prepare("SELECT 1 FROM history_fts_pending WHERE id=?");q.addBindValue(id);
-  if(!q.exec())return false;
-  if(!q.next())return true;
-  q.finish();
- }
- q.prepare("SELECT rowid,"+historySearchTextExpr()+" FROM history WHERE id=?");q.addBindValue(id);
- if(!q.exec())return false;
- if(q.next()){
-  const qint64 rowid=q.value(0).toLongLong();
-  const QString text=q.value(1).toString();
-  q.finish();
-  q.prepare("DELETE FROM history_fts WHERE rowid=?");q.addBindValue(rowid);if(!q.exec())return false;
-  q.prepare("INSERT INTO history_fts(rowid,search_text) VALUES(?,?)");q.addBindValue(rowid);q.addBindValue(text);if(!q.exec())return false;
- }
- q.prepare("DELETE FROM history_fts_pending WHERE id=?");q.addBindValue(id);
- return q.exec();
 }
 bool HistoryStore::syncPageItemsForId(const QString& pageId,const QJsonObject& page) {
  if(!hasPageItems_)return true;
@@ -369,42 +376,33 @@ bool HistoryStore::syncPageItemsForId(const QString& pageId,const QJsonObject& p
  return q.exec();
 }
 Error HistoryStore::syncPendingIndexes() {
- const bool needPages=hasPendingPageItems(),needFts=hasPendingFts();
- if(!needPages&&!needFts)return {};
+ if(!hasPendingPageItems())return {};
  const auto err=runWrite([&]() -> Error {
   if(!beginWrite())return isReadOnlyReason()?Error{}:sqlError();
-  Query q(db_);bool ok=true;
-  if(needPages){
-   ok=q.exec("DELETE FROM page_items WHERE page_id IN (SELECT page_id FROM page_items_pending)")
-    &&q.exec("INSERT OR IGNORE INTO page_items(page_id,history_id) "
-             "SELECT h.id,json_extract(item.value,'$.historyId') "
-             "FROM page_items_pending p JOIN history h ON h.id=p.page_id,json_each(h.data,'$.page.items') AS item "
-             "WHERE h.mime='application/vnd.putgd.page' AND COALESCE(json_extract(item.value,'$.historyId'),'')<>''")
-    &&q.exec("DELETE FROM page_items_pending");
-  }
-  if(ok&&needFts){
-   // If a downgraded binary deleted rows, clean any orphaned FTS rowids once.
-   Query gone(db_);
-   if(!gone.exec("SELECT 1 FROM history_fts_pending p LEFT JOIN history h ON h.id=p.id WHERE h.id IS NULL LIMIT 1")){ok=false;}
-   else if(gone.next()){
-    gone.finish();
-    ok=q.exec("DELETE FROM history_fts WHERE rowid NOT IN (SELECT rowid FROM history)");
-   }
-   if(ok){
-    ok=q.exec("DELETE FROM history_fts WHERE rowid IN (SELECT h.rowid FROM history_fts_pending p JOIN history h ON h.id=p.id)")
-     &&q.exec("INSERT INTO history_fts(rowid,search_text) SELECT h.rowid,"+historySearchTextExpr(QStringLiteral("h."))+" FROM history_fts_pending p JOIN history h ON h.id=p.id")
-     &&q.exec("DELETE FROM history_fts_pending");
-   }
-  }
+  Query q(db_);
+  const bool ok=q.exec("DELETE FROM page_items WHERE page_id IN (SELECT page_id FROM page_items_pending)")
+   &&q.exec("INSERT OR IGNORE INTO page_items(page_id,history_id) "
+            "SELECT h.id,json_extract(item.value,'$.historyId') "
+            "FROM page_items_pending p JOIN history h ON h.id=p.page_id,json_each(h.data,'$.page.items') AS item "
+            "WHERE h.mime='application/vnd.putgd.page' AND COALESCE(json_extract(item.value,'$.historyId'),'')<>''")
+   &&q.exec("DELETE FROM page_items_pending");
   if(!ok||!db_.commit()){const bool ro=isReadOnlyReason();db_.rollback();return ro?Error{}:sqlError();}
   return {};
  });
- return err;
+ if(err){
+  // Pending rows remain in page_items_pending and are unioned on read,
+  // so disk-full or transient I/O errors here must not block startup recovery.
+  logging::warning(logHistory(),"Optional History sidecar sync deferred",{{"code",err.code},{"sqliteCode",reason.nativeErrorCode()},{"sqliteError",reason.databaseText()}});
+  reason={};
+ }
+ return {};
 }
 Error HistoryStore::ensureScalingSchema() {
  // Keep PRAGMA user_version=7 and all existing table columns untouched so older
  // releases can still open and write to this database cleanly after a downgrade.
- // All objects here are additive indexes, sidecar tables and pure-SQLite triggers.
+ // All objects here are optional additive indexes, ordinary sidecar tables and pure-SQLite
+ // triggers (covered by PRAGMA secure_delete=ON): if disk-full, read-only, or I/O errors
+ // prevent creating them, roll back cleanly and continue using the unindexed fallback queries.
  static const QStringList requiredObjects{
   QStringLiteral("operations_recovery"),
   QStringLiteral("operations_unsafe_key_candidates"),
@@ -416,7 +414,6 @@ Error HistoryStore::ensureScalingSchema() {
   QStringLiteral("item_state_pending_share"),
   QStringLiteral("item_state_unsafe_share_url"),
   QStringLiteral("deletion_targets_active_history"),
-  QStringLiteral("history_created_status"),
   QStringLiteral("history_cat_created"),
   QStringLiteral("history_profile_created"),
   QStringLiteral("history_remote_available"),
@@ -437,13 +434,13 @@ Error HistoryStore::ensureScalingSchema() {
   QStringLiteral("page_items_ai"),
   QStringLiteral("page_items_au"),
   QStringLiteral("page_items_ad"),
-  QStringLiteral("history_fts_pending"),
-  QStringLiteral("history_fts_ai"),
-  QStringLiteral("history_fts_au"),
-  QStringLiteral("history_fts_ad"),
+  QStringLiteral("history_search"),
+  QStringLiteral("history_search_ai"),
+  QStringLiteral("history_search_au"),
+  QStringLiteral("history_search_ad"),
  };
  Query q(db_);
- if(!q.exec("SELECT name FROM sqlite_master WHERE name IN ('operations_recovery','operations_unsafe_key_candidates','operations_upload_journal','operations_last_upload','operations_created_id','operations_itemless_finished','deletions_active','item_state_pending_share','item_state_unsafe_share_url','deletion_targets_active_history','history_created_status','history_cat_created','history_profile_created','history_remote_available','history_remote_deleted','history_remote_attention','history_failed_unknown','history_text_other','history_mime_pages','history_shortening_url','history_preview_media','history_counts','history_counts_ai','history_counts_ad','history_counts_au','page_items','page_items_history','page_items_pending','page_items_ai','page_items_au','page_items_ad','history_fts','history_fts_pending','history_fts_ai','history_fts_au','history_fts_ad')"))return sqlError();
+ if(!q.exec("SELECT name FROM sqlite_master WHERE name IN ('operations_recovery','operations_unsafe_key_candidates','operations_upload_journal','operations_last_upload','operations_created_id','operations_itemless_finished','deletions_active','item_state_pending_share','item_state_unsafe_share_url','deletion_targets_active_history','history_cat_created','history_profile_created','history_remote_available','history_remote_deleted','history_remote_attention','history_failed_unknown','history_text_other','history_mime_pages','history_shortening_url','history_preview_media','history_counts','history_counts_ai','history_counts_ad','history_counts_au','page_items','page_items_history','page_items_pending','page_items_ai','page_items_au','page_items_ad','history_search','history_search_ai','history_search_au','history_search_ad')"))return sqlError();
  QSet<QString> existing;
  while(q.next())existing.insert(q.value(0).toString());
  q.finish();
@@ -452,7 +449,7 @@ Error HistoryStore::ensureScalingSchema() {
  if(allPresent){
   hasCountsTable_=true;
   hasPageItems_=true;
-  hasFts_=existing.contains(QStringLiteral("history_fts"));
+  hasSearchIndex_=true;
   return {};
  }
  const auto err=runWrite([&]() -> Error {
@@ -470,7 +467,6 @@ Error HistoryStore::ensureScalingSchema() {
   if(ok)ok=exec("CREATE INDEX IF NOT EXISTS item_state_pending_share ON item_state(id) WHERE json_extract(data,'$.shareStatus') IN ('pending','unknown')");
   if(ok)ok=exec("CREATE INDEX IF NOT EXISTS item_state_unsafe_share_url ON item_state(operation_id,id) WHERE "+itemStateUnsafeShareUrlPredicate());
   if(ok)ok=exec("CREATE INDEX IF NOT EXISTS deletion_targets_active_history ON deletion_targets(history_id) WHERE active=1");
-  if(ok)ok=exec("CREATE INDEX IF NOT EXISTS history_created_status ON history(created DESC,id,upload_status)");
   if(ok)ok=exec("CREATE INDEX IF NOT EXISTS history_cat_created ON history(category,created DESC,id,upload_status)");
   if(ok)ok=exec("CREATE INDEX IF NOT EXISTS history_profile_created ON history(profile_id,created DESC,id,upload_status)");
   if(ok)ok=exec("CREATE INDEX IF NOT EXISTS history_remote_available ON history(created DESC,id,upload_status) WHERE ((upload_status='uploaded' OR category='links') AND remote_status IN ('present','not_requested')) IS TRUE");
@@ -498,45 +494,38 @@ Error HistoryStore::ensureScalingSchema() {
     &&exec("DELETE FROM page_items")
     &&exec("DELETE FROM page_items_pending")
     &&exec("INSERT OR IGNORE INTO page_items(page_id,history_id) SELECT h.id,json_extract(item.value,'$.historyId') FROM history h,json_each(h.data,'$.page.items') AS item WHERE h.mime='application/vnd.putgd.page' AND COALESCE(json_extract(item.value,'$.historyId'),'')<>''")
-    &&exec("CREATE TRIGGER IF NOT EXISTS page_items_ai AFTER INSERT ON history WHEN NEW.mime='application/vnd.putgd.page' BEGIN INSERT OR IGNORE INTO page_items_pending(page_id) VALUES(NEW.id); END")
-    &&exec("CREATE TRIGGER IF NOT EXISTS page_items_au AFTER UPDATE OF mime,data ON history WHEN (OLD.mime='application/vnd.putgd.page' OR NEW.mime='application/vnd.putgd.page') AND (OLD.mime<>NEW.mime OR COALESCE(json_extract(OLD.data,'$.page.items'),'')<>COALESCE(json_extract(NEW.data,'$.page.items'),'')) BEGIN DELETE FROM page_items WHERE page_id=OLD.id; INSERT OR IGNORE INTO page_items_pending(page_id) SELECT NEW.id WHERE NEW.mime='application/vnd.putgd.page'; END")
+    &&exec("CREATE TRIGGER IF NOT EXISTS page_items_ai AFTER INSERT ON history WHEN NEW.mime='application/vnd.putgd.page' BEGIN INSERT INTO page_items_pending(page_id) VALUES(NEW.id) ON CONFLICT(page_id) DO NOTHING; END")
+    &&exec("CREATE TRIGGER IF NOT EXISTS page_items_au AFTER UPDATE OF mime,data ON history WHEN (OLD.mime='application/vnd.putgd.page' OR NEW.mime='application/vnd.putgd.page') AND (OLD.mime<>NEW.mime OR COALESCE(json_extract(OLD.data,'$.page.items'),'')<>COALESCE(json_extract(NEW.data,'$.page.items'),'')) BEGIN DELETE FROM page_items WHERE page_id=OLD.id; INSERT INTO page_items_pending(page_id) SELECT NEW.id WHERE NEW.mime='application/vnd.putgd.page' ON CONFLICT(page_id) DO NOTHING; END")
     &&exec("CREATE TRIGGER IF NOT EXISTS page_items_ad AFTER DELETE ON history WHEN OLD.mime='application/vnd.putgd.page' BEGIN DELETE FROM page_items WHERE page_id=OLD.id; DELETE FROM page_items_pending WHERE page_id=OLD.id; END");
   }
 
-  if(ok&&(!existing.contains(QStringLiteral("history_fts_pending"))||!existing.contains(QStringLiteral("history_fts_ai"))||!existing.contains(QStringLiteral("history_fts_au"))||!existing.contains(QStringLiteral("history_fts_ad")))){
-   ok=exec("CREATE TABLE IF NOT EXISTS history_fts_pending(id TEXT PRIMARY KEY)")
-    &&exec("CREATE TRIGGER IF NOT EXISTS history_fts_ai AFTER INSERT ON history BEGIN INSERT OR IGNORE INTO history_fts_pending(id) VALUES(NEW.id); END")
-    &&exec("CREATE TRIGGER IF NOT EXISTS history_fts_au AFTER UPDATE OF name,mime,category,data ON history WHEN OLD.name<>NEW.name OR OLD.mime<>NEW.mime OR OLD.category<>NEW.category OR (NEW.mime='application/vnd.putgd.page' AND COALESCE(json_extract(OLD.data,'$.page.manifest.title'),'')<>COALESCE(json_extract(NEW.data,'$.page.manifest.title'),'')) OR (NEW.category='links' AND (COALESCE(json_extract(OLD.data,'$.originalUrl'),'')<>COALESCE(json_extract(NEW.data,'$.originalUrl'),'') OR COALESCE(json_extract(OLD.data,'$.shortening.label'),'')<>COALESCE(json_extract(NEW.data,'$.shortening.label'),''))) BEGIN INSERT OR IGNORE INTO history_fts_pending(id) VALUES(NEW.id); END")
-    &&exec("CREATE TRIGGER IF NOT EXISTS history_fts_ad AFTER DELETE ON history BEGIN INSERT OR IGNORE INTO history_fts_pending(id) VALUES(OLD.id); END");
-  }
-
-  if(ok&&!existing.contains(QStringLiteral("history_fts"))){
-   // Probe FTS5 trigram safely; if the platform SQLite omits FTS5 or trigram,
-   // fall back cleanly to LIKE without failing the migration.
-   Query fts(db_);
-   if(fts.exec("CREATE VIRTUAL TABLE IF NOT EXISTS history_fts USING fts5(search_text,tokenize='trigram')")){
-    ok=exec("DELETE FROM history_fts")
-     &&exec("INSERT INTO history_fts(rowid,search_text) SELECT rowid,"+historySearchTextExpr()+" FROM history")
-     &&exec("DELETE FROM history_fts_pending");
-   }else{
-    const int code=reason.nativeErrorCode().toInt()&0xff;
-    // Disk full / I/O / busy errors must abort and roll back cleanly; only
-    // missing-module / tokenizer errors fall back.
-    if(code==5||code==6||code==8||code==10||code==13)ok=false;
-    else reason={};
-   }
+  if(ok&&(!existing.contains(QStringLiteral("history_search"))||!existing.contains(QStringLiteral("history_search_ai"))||!existing.contains(QStringLiteral("history_search_au"))||!existing.contains(QStringLiteral("history_search_ad")))){
+   const QString newText=historySearchTextExpr(QStringLiteral("NEW."));
+   const QString upsertSearch=QStringLiteral("INSERT INTO history_search(id,created,upload_status,category,search_text) VALUES(NEW.id,NEW.created,NEW.upload_status,NEW.category,lower(")+newText+QStringLiteral(")) ON CONFLICT(id) DO UPDATE SET created=excluded.created,upload_status=excluded.upload_status,category=excluded.category,search_text=excluded.search_text");
+   ok=exec("CREATE TABLE IF NOT EXISTS history_search(id TEXT PRIMARY KEY,created TEXT NOT NULL,upload_status TEXT NOT NULL,category TEXT NOT NULL,search_text TEXT NOT NULL) WITHOUT ROWID")
+    &&exec("DELETE FROM history_search")
+    &&exec("INSERT INTO history_search(id,created,upload_status,category,search_text) SELECT id,created,upload_status,category,lower("+historySearchTextExpr()+") FROM history")
+    &&exec("CREATE TRIGGER IF NOT EXISTS history_search_ai AFTER INSERT ON history BEGIN "+upsertSearch+"; END")
+    &&exec("CREATE TRIGGER IF NOT EXISTS history_search_au AFTER UPDATE OF upload_status,name,mime,category,data ON history WHEN OLD.upload_status<>NEW.upload_status OR OLD.name<>NEW.name OR OLD.mime<>NEW.mime OR OLD.category<>NEW.category OR (NEW.mime='application/vnd.putgd.page' AND COALESCE(json_extract(OLD.data,'$.page.manifest.title'),'')<>COALESCE(json_extract(NEW.data,'$.page.manifest.title'),'')) OR (NEW.category='links' AND (COALESCE(json_extract(OLD.data,'$.originalUrl'),'')<>COALESCE(json_extract(NEW.data,'$.originalUrl'),'') OR COALESCE(json_extract(OLD.data,'$.shortening.label'),'')<>COALESCE(json_extract(NEW.data,'$.shortening.label'),''))) BEGIN "+upsertSearch+"; END")
+    &&exec("CREATE TRIGGER IF NOT EXISTS history_search_ad AFTER DELETE ON history BEGIN DELETE FROM history_search WHERE id=OLD.id; END");
   }
 
   if(!ok||!db_.commit()){const bool ro=isReadOnlyReason();db_.rollback();return ro?Error{}:sqlError();}
   return {};
  });
+ if(err){
+  if(!isReadOnlyReason()){
+   logging::warning(logHistory(),"Optional History scaling indexes could not be prepared; continuing with fallback queries",{{"code",err.code},{"sqliteCode",reason.nativeErrorCode()},{"sqliteError",reason.databaseText()}});
+  }
+  reason={};
+ }
  detectScalingSchema();
- return err;
+ return {};
 }
 Error HistoryStore::initialize() {
  // #2436: a forgotten encrypted-link key (Forget key, or a link that wasn't safe to give out) leaves no copy in the
  // file's freed pages: SQLite zeroes deleted and overwritten content.
- Query q(db_);if(!q.exec("PRAGMA secure_delete=ON")||!q.exec("PRAGMA foreign_keys=ON")||!q.exec("PRAGMA temp_store=MEMORY")||!q.exec("PRAGMA user_version")||!q.next()) return sqlError();
+ Query q(db_);if(!q.exec("PRAGMA secure_delete=ON")||!q.exec("PRAGMA foreign_keys=ON")||!q.exec("PRAGMA user_version")||!q.next()) return sqlError();
  const int version=q.value(0).toInt();q.finish();
  if(version>7) return {"history_version",putgd::strings::core::history_store::history_database_was_created_by(),{}};
  // The error log table (#1753) is created beside schema 7 without raising the version, so an
@@ -684,7 +673,6 @@ Error HistoryStore::persistOperation(const Operation& incoming,const ProviderReg
    for(const auto& value:QVariantList{item.artifact.id,op.id,item.artifact.id,op.created,item.artifact.name,item.artifact.mime,item.artifact.category,op.destination.profileId,item.uploadStatus,item.local.status,remote["remoteStatus"].toString(),encode(data),identity}) q.addBindValue(value.metaType().id()==QMetaType::QString&&value.toString().isNull()?QVariant(QStringLiteral("")):value);
    ok=q.exec();
    if(ok&&item.isPage())ok=syncPageItemsForId(item.artifact.id,item.page);
-   if(ok)ok=syncFtsForId(item.artifact.id,true);
    }
    if(ok&&newlyUploaded&&item.uploadStatus=="uploaded"&&item.condition=="match"&&!identity.isEmpty()) {
     Query older(db_);older.prepare("SELECT id,data FROM item_state WHERE publication_identity=? AND id<>? AND upload_status='uploaded' AND remote_status NOT IN ('removed','already_missing','changed','hidden_version_retained','superseded')");older.addBindValue(identity);older.addBindValue(item.artifact.id);ok=older.exec();
@@ -939,7 +927,7 @@ QList<Operation> HistoryStore::recover(Error* error) {
 }
 namespace {
 // The WHERE clause every history query shares: list, its total and counts.
-void historyWhere(const HistoryQuery& query,QString& where,QVariantList& values,bool useFts=false,bool includePendingFts=false){
+void historyWhere(const HistoryQuery& query,QString& where,QVariantList& values){
  where=" WHERE 1=1";
  auto filter=[&](QString column,const QString& value) {if(!value.isEmpty()) {where+=" AND "+column+"=?";values.append(value);}};
  // "text+other" is an aggregate, never a stored category: clipboard text and
@@ -961,13 +949,6 @@ void historyWhere(const HistoryQuery& query,QString& where,QVariantList& values,
  // History shows an untitled album shared before albums were called that ("Page · 3 items") as "Album · 3 items"
  // (HistoryModel::shownName), so the search matches that shown name too.
  if(!query.search.isEmpty()) {
-  if(useFts&&canUseFts(query.search)){
-   if(includePendingFts)
-    where+=" AND history.rowid IN (SELECT rowid FROM history_fts WHERE history_fts MATCH ? UNION SELECT h2.rowid FROM history_fts_pending p JOIN history h2 ON h2.id=p.id)";
-   else
-    where+=" AND history.rowid IN (SELECT rowid FROM history_fts WHERE history_fts MATCH ?)";
-   values.append(ftsTrigramQuery(query.search));
-  }
   where+=" AND (name LIKE ? ESCAPE '\\' OR (mime='application/vnd.putgd.page' AND name LIKE 'Page · %' AND COALESCE(trim(json_extract(data,'$.page.manifest.title')),'')='' AND 'Album · '||substr(name,8) LIKE ? ESCAPE '\\') OR (category='links' AND (json_extract(data,'$.originalUrl') LIKE ? ESCAPE '\\' OR json_extract(data,'$.shortening.label') LIKE ? ESCAPE '\\')))";
   auto escaped=query.search;escaped.replace("\\","\\\\");escaped.replace("%","\\%");escaped.replace("_","\\_");
   for(int i=0;i<4;++i)values.append("%"+escaped+"%");
@@ -1001,9 +982,7 @@ Error HistoryStore::saveShortenedLink(const QJsonObject& record) {
   q.addBindValue(id);q.addBindValue(id);
   q.addBindValue(record["created"].toString());q.addBindValue(record["name"].toString());
   q.addBindValue(encode(record));
-  bool ok=q.exec();
-  if(ok)ok=syncFtsForId(id,false);
-  if(!ok||!db_.commit()){db_.rollback();return sqlError();}
+  if(!q.exec()||!db_.commit()){db_.rollback();return sqlError();}
   return {};
  });
 }
@@ -1034,10 +1013,65 @@ bool HistoryStore::alreadyShortened(const QString& url,const QJsonObject& defini
 HistoryPage HistoryStore::list(const HistoryQuery& query) const {
  HistoryPage r;if(error_) {r.error=error_;return r;}
  if(query.limit<1||query.limit>200||query.offset<0||query.search.size()>256) {r.error={"invalid_query",putgd::strings::core::history_store::history_page_must_be_between(),{}};return r;}
- const bool useFts=hasFts_&&!query.search.isEmpty()&&canUseFts(query.search);
- const bool pendingFts=useFts&&hasPendingFts();
- QString where;QVariantList values;historyWhere(query,where,values,useFts,pendingFts);
  auto q=forwardQuery(db_);
+ if(hasSearchIndex_&&canUseSearchIndex(query.search)){
+  QString sWhere;QVariantList sValues;
+  searchIndexWhere(query,sWhere,sValues);
+  q.prepare("SELECT id FROM history_search"+sWhere+" LIMIT 201");
+  for(const auto& v:std::as_const(sValues))q.addBindValue(v);
+  if(!q.exec()){r.error=sqlError();return r;}
+  QStringList ids;
+  while(q.next())ids.append(q.value(0).toString());
+  if(q.lastError().isValid()){r.error=sqlError();return r;}
+  q.finish();
+  if(ids.isEmpty())return r;
+  if(ids.size()<=200){
+   QStringList marks;marks.reserve(ids.size());
+   for(qsizetype i=0;i<ids.size();++i)marks.append(QStringLiteral("?"));
+   const QString idClause=QStringLiteral(" AND id IN (")+marks.join(QLatin1Char(','))+QStringLiteral(")");
+   if(canUseSearchIndexDirectly(query)){
+    r.total=ids.size();
+    if(query.offset>=r.total)return r;
+    q.prepare("SELECT data FROM history WHERE 1=1"+idClause+" ORDER BY created DESC,id LIMIT ? OFFSET ?");
+    for(const auto& id:std::as_const(ids))q.addBindValue(id);
+    q.addBindValue(query.limit);q.addBindValue(query.offset);
+    if(!q.exec()){r.error=sqlError();return r;}
+    while(q.next())r.records.append(relocate(publicRecord(decode(q.value(0)))));
+    return r;
+   }
+   QString where;QVariantList values;historyWhere(query,where,values);
+   q.prepare("SELECT count(*) FROM history"+where+idClause);
+   for(const auto& v:std::as_const(values))q.addBindValue(v);
+   for(const auto& id:std::as_const(ids))q.addBindValue(id);
+   if(!q.exec()||!q.next()){r.error=sqlError();return r;}
+   r.total=q.value(0).toLongLong();
+   q.finish();
+   if(r.total==0||query.offset>=r.total)return r;
+   q.prepare("SELECT data FROM history"+where+idClause+" ORDER BY created DESC,id LIMIT ? OFFSET ?");
+   for(const auto& v:std::as_const(values))q.addBindValue(v);
+   for(const auto& id:std::as_const(ids))q.addBindValue(id);
+   q.addBindValue(query.limit);q.addBindValue(query.offset);
+   if(!q.exec()){r.error=sqlError();return r;}
+   while(q.next())r.records.append(relocate(publicRecord(decode(q.value(0)))));
+   return r;
+  }
+  if(canUseSearchIndexDirectly(query)){
+   q.prepare("SELECT count(*) FROM history_search"+sWhere);
+   for(const auto& v:std::as_const(sValues))q.addBindValue(v);
+   if(!q.exec()||!q.next()){r.error=sqlError();return r;}
+   r.total=q.value(0).toLongLong();
+   q.finish();
+   if(r.total==0||query.offset>=r.total)return r;
+   QString where;QVariantList values;historyWhere(query,where,values);
+   q.prepare("SELECT data FROM history"+where+" ORDER BY created DESC,id LIMIT ? OFFSET ?");
+   for(const auto& v:std::as_const(values))q.addBindValue(v);
+   q.addBindValue(query.limit);q.addBindValue(query.offset);
+   if(!q.exec()){r.error=sqlError();return r;}
+   while(q.next())r.records.append(relocate(publicRecord(decode(q.value(0)))));
+   return r;
+  }
+ }
+ QString where;QVariantList values;historyWhere(query,where,values);
  if(hasCountsTable_&&canUseCountsTable(query)){
   if(!queryCountsTableTotal(db_,query,r.total)){r.error=sqlError();return r;}
  }else{
@@ -1047,18 +1081,9 @@ HistoryPage HistoryStore::list(const HistoryQuery& query) const {
   q.finish();
  }
  if(r.total==0||query.offset>=r.total)return r;
- // For very common search terms matching thousands of rows, walking created DESC, id
- // directly avoids sorting tens of thousands of FTS5 rowids in a temp B-tree for page 1.
- if(useFts&&r.total>5000&&query.offset<1000&&query.afterId.isEmpty()){
-  QString scanWhere;QVariantList scanValues;historyWhere(query,scanWhere,scanValues,false,false);
-  q.prepare("SELECT data FROM history"+scanWhere+" ORDER BY created DESC,id LIMIT ? OFFSET ?");
-  for(const auto& v:std::as_const(scanValues)) q.addBindValue(v);
-  q.addBindValue(query.limit);q.addBindValue(query.offset);
- }else{
-  q.prepare("SELECT data FROM history"+where+" ORDER BY created DESC,id LIMIT ? OFFSET ?");
-  for(const auto& v:std::as_const(values)) q.addBindValue(v);
-  q.addBindValue(query.limit);q.addBindValue(query.offset);
- }
+ q.prepare("SELECT data FROM history"+where+" ORDER BY created DESC,id LIMIT ? OFFSET ?");
+ for(const auto& v:std::as_const(values)) q.addBindValue(v);
+ q.addBindValue(query.limit);q.addBindValue(query.offset);
  if(!q.exec()) {r.error=sqlError();return r;}while(q.next()) r.records.append(relocate(publicRecord(decode(q.value(0)))));return r;
 }
 QJsonObject HistoryStore::counts(const HistoryQuery& query,const QList<std::pair<QString,QString>>& days,Error* error) const {
@@ -1077,8 +1102,6 @@ QJsonObject HistoryStore::counts(const HistoryQuery& query,const QList<std::pair
  q.finish();
  // Each day is a [from, to] range of ISO times the caller derives from its own
  // calendar; the count is the query's stored files created in it.
- const bool useFts=hasFts_&&!query.search.isEmpty()&&canUseFts(query.search);
- const bool pendingFts=useFts&&hasPendingFts();
  QString where;QVariantList values;
  qint64 total=0;
  QJsonArray dayCounts;
@@ -1088,7 +1111,7 @@ QJsonObject HistoryStore::counts(const HistoryQuery& query,const QList<std::pair
    if(total==0){
     for(qsizetype i=0;i<days.size();++i)dayCounts.append(0.0);
    }else{
-    historyWhere(query,where,values,useFts,pendingFts);
+    historyWhere(query,where,values);
     QString minFrom,maxTo;
     bool allFrom=true,allTo=true,utcDays=true;
     for(const auto& [from,to]:days){
@@ -1100,16 +1123,40 @@ QJsonObject HistoryStore::counts(const HistoryQuery& query,const QList<std::pair
     if(allFrom&&!minFrom.isEmpty())dayWhere+=QStringLiteral(" AND created>=?");
     if(allTo&&!maxTo.isEmpty())dayWhere+=QStringLiteral(" AND created<=?");
     if(utcDays){
-     if(!q.prepare("SELECT substr(created,1,10),count(*) FROM history"+dayWhere+" GROUP BY 1")){if(error)*error=sqlError();return {};}
-     for(const auto& v:std::as_const(values))q.addBindValue(v);
-     if(allFrom&&!minFrom.isEmpty())q.addBindValue(minFrom);
-     if(allTo&&!maxTo.isEmpty())q.addBindValue(maxTo);
-     if(!q.exec()){if(error)*error=sqlError();return {};}
      QHash<QString,qint64> byDay;
-     while(q.next())byDay.insert(q.value(0).toString(),q.value(1).toLongLong());
-     if(q.lastError().isValid()){if(error)*error=sqlError();return {};}
-     q.finish();
-     for(const auto& [from,to]:days){(void)to;dayCounts.append(double(byDay.value(from.left(10),0)));}
+     // When unfiltered by category/uploadStatus, use covering scans on the legacy
+     // history_created(created DESC, id) and history_upload(upload_status, created DESC)
+     // indexes instead of maintaining a redundant 100k-row history_created_status index.
+     const bool unfilteredExcludeCancelled=query.category.isEmpty()&&query.uploadStatus.isEmpty()&&!query.includeCancelled;
+     if(unfilteredExcludeCancelled){
+      QString rangeWhere=QStringLiteral(" WHERE 1=1");
+      if(allFrom&&!minFrom.isEmpty())rangeWhere+=QStringLiteral(" AND created>=?");
+      if(allTo&&!maxTo.isEmpty())rangeWhere+=QStringLiteral(" AND created<=?");
+      if(!q.prepare("SELECT substr(created,1,10),count(*) FROM history"+rangeWhere+" GROUP BY 1")){if(error)*error=sqlError();return {};}
+      if(allFrom&&!minFrom.isEmpty())q.addBindValue(minFrom);
+      if(allTo&&!maxTo.isEmpty())q.addBindValue(maxTo);
+      if(!q.exec()){if(error)*error=sqlError();return {};}
+      while(q.next())byDay.insert(q.value(0).toString(),q.value(1).toLongLong());
+      if(q.lastError().isValid()){if(error)*error=sqlError();return {};}
+      q.finish();
+      if(!q.prepare("SELECT substr(created,1,10),count(*) FROM history"+rangeWhere+" AND upload_status='cancelled' GROUP BY 1")){if(error)*error=sqlError();return {};}
+      if(allFrom&&!minFrom.isEmpty())q.addBindValue(minFrom);
+      if(allTo&&!maxTo.isEmpty())q.addBindValue(maxTo);
+      if(!q.exec()){if(error)*error=sqlError();return {};}
+      while(q.next())byDay[q.value(0).toString()]-=q.value(1).toLongLong();
+      if(q.lastError().isValid()){if(error)*error=sqlError();return {};}
+      q.finish();
+     }else{
+      if(!q.prepare("SELECT substr(created,1,10),count(*) FROM history"+dayWhere+" GROUP BY 1")){if(error)*error=sqlError();return {};}
+      for(const auto& v:std::as_const(values))q.addBindValue(v);
+      if(allFrom&&!minFrom.isEmpty())q.addBindValue(minFrom);
+      if(allTo&&!maxTo.isEmpty())q.addBindValue(maxTo);
+      if(!q.exec()){if(error)*error=sqlError();return {};}
+      while(q.next())byDay.insert(q.value(0).toString(),q.value(1).toLongLong());
+      if(q.lastError().isValid()){if(error)*error=sqlError();return {};}
+      q.finish();
+     }
+     for(const auto& [from,to]:days){(void)to;dayCounts.append(double(qMax<qint64>(0,byDay.value(from.left(10),0))));}
     }else{
      QStringList exprs;exprs.reserve(days.size());
      for(qsizetype i=0;i<days.size();++i)exprs.append(QStringLiteral("coalesce(sum(created>=? AND created<=?),0)"));
@@ -1124,16 +1171,52 @@ QJsonObject HistoryStore::counts(const HistoryQuery& query,const QList<std::pair
     }
    }
   }
+ }else if(hasSearchIndex_&&canUseSearchIndex(query.search)&&canUseSearchIndexDirectly(query)){
+  QString sWhere;QVariantList sValues;
+  searchIndexWhere(query,sWhere,sValues);
+  QStringList exprs;exprs.reserve(1+days.size());
+  exprs.append(QStringLiteral("count(*)"));
+  for(qsizetype i=0;i<days.size();++i)exprs.append(QStringLiteral("coalesce(sum(created>=? AND created<=?),0)"));
+  if(!q.prepare("SELECT "+exprs.join(QLatin1Char(','))+" FROM history_search"+sWhere)){if(error)*error=sqlError();return {};}
+  for(const auto& [from,to]:days){q.addBindValue(from);q.addBindValue(to);}
+  for(const auto& v:std::as_const(sValues))q.addBindValue(v);
+  if(!q.exec()||!q.next()){if(error)*error=sqlError();return {};}
+  total=q.value(0).toLongLong();
+  for(qsizetype i=0;i<days.size();++i)dayCounts.append(double(q.value(int(i+1)).toLongLong()));
+  q.finish();
  }else{
   // Compute both the filtered/searched total and all day ranges in a single pass
   // so search/filter predicates are never evaluated twice.
-  historyWhere(query,where,values,useFts,pendingFts);
+  QStringList candidateIds;
+  bool useCandidateIds=false;
+  if(hasSearchIndex_&&canUseSearchIndex(query.search)){
+   QString sWhere;QVariantList sValues;
+   searchIndexWhere(query,sWhere,sValues);
+   q.prepare("SELECT id FROM history_search"+sWhere+" LIMIT 201");
+   for(const auto& v:std::as_const(sValues))q.addBindValue(v);
+   if(!q.exec()){if(error)*error=sqlError();return {};}
+   while(q.next())candidateIds.append(q.value(0).toString());
+   if(q.lastError().isValid()){if(error)*error=sqlError();return {};}
+   q.finish();
+   if(candidateIds.isEmpty()){
+    for(qsizetype i=0;i<days.size();++i)dayCounts.append(0.0);
+    return {{"categories",categories},{"total",0.0},{"days",dayCounts}};
+   }
+   useCandidateIds=candidateIds.size()<=200;
+  }
+  historyWhere(query,where,values);
+  if(useCandidateIds){
+   QStringList marks;marks.reserve(candidateIds.size());
+   for(qsizetype i=0;i<candidateIds.size();++i)marks.append(QStringLiteral("?"));
+   where+=QStringLiteral(" AND id IN (")+marks.join(QLatin1Char(','))+QStringLiteral(")");
+  }
   QStringList exprs;exprs.reserve(1+days.size());
   exprs.append(QStringLiteral("count(*)"));
   for(qsizetype i=0;i<days.size();++i)exprs.append(QStringLiteral("coalesce(sum(created>=? AND created<=?),0)"));
   if(!q.prepare("SELECT "+exprs.join(QLatin1Char(','))+" FROM history"+where)){if(error)*error=sqlError();return {};}
   for(const auto& [from,to]:days){q.addBindValue(from);q.addBindValue(to);}
   for(const auto& v:std::as_const(values))q.addBindValue(v);
+  if(useCandidateIds)for(const auto& id:std::as_const(candidateIds))q.addBindValue(id);
   if(!q.exec()||!q.next()){if(error)*error=sqlError();return {};}
   total=q.value(0).toLongLong();
   for(qsizetype i=0;i<days.size();++i)dayCounts.append(double(q.value(int(i+1)).toLongLong()));
@@ -1222,27 +1305,13 @@ Error HistoryStore::expireBefore(const QString& timestamp) {
   if(!beginWrite())return sqlError();
   Query q(db_);
   const auto where=QStringLiteral(" WHERE upload_status='uploaded' AND created<? AND NOT EXISTS (SELECT 1 FROM deletion_targets WHERE history_id=history.id AND active=1) AND NOT EXISTS (SELECT 1 FROM item_state WHERE item_state.id=history.id AND json_extract(item_state.data,'$.shareStatus') IN ('pending','unknown'))");
-  q.prepare("SELECT id,rowid FROM history"+where);q.addBindValue(timestamp);
+  q.prepare("SELECT id FROM history"+where);q.addBindValue(timestamp);
   if(!q.exec()){db_.rollback();return sqlError();}
-  QList<qint64> removedRowIds;
-  while(q.next()){removed.append(q.value(0).toString());removedRowIds.append(q.value(1).toLongLong());}
+  while(q.next())removed.append(q.value(0).toString());
   q.finish();
   if(removed.isEmpty()){if(!db_.commit()){db_.rollback();return sqlError();}return {};}
   q.prepare("INSERT OR IGNORE INTO cleared_history SELECT id FROM history"+where);q.addBindValue(timestamp);bool ok=q.exec();
   if(ok) {q.prepare("DELETE FROM history"+where);q.addBindValue(timestamp);ok=q.exec();}
-  if(ok&&hasFts_){
-   if(removedRowIds.size()>500){
-    ok=q.exec("DELETE FROM history_fts WHERE rowid NOT IN (SELECT rowid FROM history)")
-     &&q.exec("DELETE FROM history_fts_pending WHERE id NOT IN (SELECT id FROM history)");
-   }else{
-    Query delFts(db_),delPend(db_);
-    ok=delFts.prepare("DELETE FROM history_fts WHERE rowid=?")&&delPend.prepare("DELETE FROM history_fts_pending WHERE id=?");
-    for(qsizetype i=0;ok&&i<removed.size();++i){
-     delFts.addBindValue(removedRowIds[i]);ok=delFts.exec();
-     if(ok){delPend.addBindValue(removed[i]);ok=delPend.exec();}
-    }
-   }
-  }
   if(!ok||!db_.commit()) {db_.rollback();return sqlError();}
   return {};
  });
@@ -1277,29 +1346,15 @@ Error HistoryStore::clear(const QSet<QString>& activeOperations) {
    " AND NOT EXISTS (SELECT 1 FROM operations WHERE operations.id=history.operation_id"
    "  AND json_extract(operations.data,'$.state') IN ('acquiring','editing','recording','recognizing','stored','running'))");
   if(!activeIds.isEmpty())retained+=QStringLiteral(" AND operation_id NOT IN (")+activePlaceholders+QStringLiteral(")");
-  q.prepare("SELECT id,rowid FROM history"+retained);
+  q.prepare("SELECT id FROM history"+retained);
   bindActive(q);
   if(!q.exec()){db_.rollback();return sqlError();}
-  QList<qint64> removedRowIds;
-  while(q.next()){removed.append(q.value(0).toString());removedRowIds.append(q.value(1).toLongLong());}
+  while(q.next())removed.append(q.value(0).toString());
   q.finish();
   bool ok=true;
   if(!removed.isEmpty()){
    q.prepare("INSERT OR IGNORE INTO cleared_history SELECT id FROM history"+retained);bindActive(q);ok=q.exec();
    if(ok){q.prepare("DELETE FROM history"+retained);bindActive(q);ok=q.exec();}
-   if(ok&&hasFts_){
-    if(removedRowIds.size()>500){
-     ok=q.exec("DELETE FROM history_fts WHERE rowid NOT IN (SELECT rowid FROM history)")
-      &&q.exec("DELETE FROM history_fts_pending WHERE id NOT IN (SELECT id FROM history)");
-    }else{
-     Query delFts(db_),delPend(db_);
-     ok=delFts.prepare("DELETE FROM history_fts WHERE rowid=?")&&delPend.prepare("DELETE FROM history_fts_pending WHERE id=?");
-     for(qsizetype i=0;ok&&i<removed.size();++i){
-      delFts.addBindValue(removedRowIds[i]);ok=delFts.exec();
-      if(ok){delPend.addBindValue(removed[i]);ok=delPend.exec();}
-     }
-    }
-   }
   }
   // Remove finished itemless operations (such as failed or cancelled captures
   // and edits) that HistoryModel shows as activity-only rows, while keeping
@@ -1376,13 +1431,12 @@ Error HistoryStore::forget(const QStringList& ids,const QSet<QString>& running,i
   const auto retained=QStringLiteral(
    " AND NOT EXISTS (SELECT 1 FROM deletion_targets WHERE history_id=history.id AND active=1)"
    " AND NOT EXISTS (SELECT 1 FROM item_state WHERE item_state.id=history.id AND json_extract(item_state.data,'$.shareStatus') IN ('pending','unknown'))");
-  Query checkShare(db_),releaseTarget(db_),findRow(db_),insertCleared(db_),deleteHistory(db_),delFts(db_),delPend(db_);
+  Query checkShare(db_),releaseTarget(db_),findRow(db_),insertCleared(db_),deleteHistory(db_);
   bool ok=checkShare.prepare("SELECT 1 FROM item_state WHERE id=? AND json_extract(data,'$.shareStatus') IN ('pending','unknown')")
    &&releaseTarget.prepare("UPDATE deletion_targets SET active=0 WHERE deletion_id=? AND history_id=?")
-   &&findRow.prepare("SELECT rowid FROM history WHERE id=?"+retained)
+   &&findRow.prepare("SELECT 1 FROM history WHERE id=?"+retained)
    &&insertCleared.prepare("INSERT OR IGNORE INTO cleared_history(id) VALUES(?)")
    &&deleteHistory.prepare("DELETE FROM history WHERE id=?");
-  if(ok&&hasFts_)ok=delFts.prepare("DELETE FROM history_fts WHERE rowid=?")&&delPend.prepare("DELETE FROM history_fts_pending WHERE id=?");
   for(const auto& id:ids){
    if(!ok)break;
    // A share link change still pending keeps the record, and with it any deletion's hold (#1763).
@@ -1394,18 +1448,11 @@ Error HistoryStore::forget(const QStringList& ids,const QSet<QString>& running,i
    if(!ok)break;
    findRow.addBindValue(id);if(!(ok=findRow.exec()))break;
    const bool found=findRow.next();
-   const qint64 rowid=found?findRow.value(0).toLongLong():0;
    findRow.finish();
    if(!found)continue;
    insertCleared.addBindValue(id);if(!(ok=insertCleared.exec()))break;
    deleteHistory.addBindValue(id);if(!(ok=deleteHistory.exec()))break;
-   if(deleteHistory.numRowsAffected()>0){
-    count+=deleteHistory.numRowsAffected();taken<<id;
-    if(hasFts_){
-     delFts.addBindValue(rowid);if(!(ok=delFts.exec()))break;
-     delPend.addBindValue(id);if(!(ok=delPend.exec()))break;
-    }
-   }
+   if(deleteHistory.numRowsAffected()>0){count+=deleteHistory.numRowsAffected();taken<<id;}
   }
   if(!ok||!db_.commit()){db_.rollback();return sqlError();}
   return {};

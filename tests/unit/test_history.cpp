@@ -669,9 +669,9 @@ private slots:
   QCOMPARE(counts["categories"].toObject()["failed"].toInt(), 3); // cu-2 (unknown), cu-3 (failed), lb-2 (failed)
   QCOMPARE(reopened.list(hidden).total, qint64(6)); // 8 items minus lb-3 and lb-4
  }
- // #4221: FTS5 trigram search, keyset tie-breaking, trigger-maintained counts, single-pass day counts,
+ // #4221: history_search index, keyset tie-breaking, trigger-maintained counts, single-pass day counts,
  // page_items index, and batched operations() match exact semantics.
- void searchFtsKeysetCountsAndPageItemsMatchExactSemantics() {
+ void searchIndexKeysetCountsAndPageItemsMatchExactSemantics() {
   QTemporaryDir d;
   const auto path = d.filePath("history.sqlite");
   HistoryStore store(path);
@@ -729,7 +729,7 @@ private slots:
    for (const auto& v : pageRes.records) ids << v.toObject()["id"].toString();
    return std::pair{pageRes.total, ids};
   };
-  // Exact LIKE + FTS5 parity across <3 chars, >=3 chars, special chars, untitled album, link fields, zero hits.
+  // Exact LIKE + history_search parity across 1-2 chars, >=3 chars, special chars, untitled album, link fields, zero hits.
   QCOMPARE(searchIds("42").second, QStringList{"id-b"});
   QCOMPARE(searchIds("100%_real\\quote\"shot").second, QStringList{"id-a"});
   QCOMPARE(searchIds("design review").second, QStringList{"id-b"});
@@ -776,6 +776,17 @@ private slots:
   QCOMPARE(cnt["categories"].toObject()["failed"].toInt(), 1);
   QCOMPARE(cnt["categories"].toObject()["links"].toInt(), 1);
   QCOMPARE(cnt["days"].toArray(), QJsonArray({2.0, 4.0, 1.0, 0.0}));
+  // Single-UTC-day fast path (covering index subtraction excludes cancelled 2026-12-22 row).
+  const QList<std::pair<QString, QString>> utcDays{
+   {"2026-12-20T00:00:00.000Z", "2026-12-20T23:59:59.999Z"},
+   {"2026-12-21T00:00:00.000Z", "2026-12-21T23:59:59.999Z"},
+   {"2026-12-22T00:00:00.000Z", "2026-12-22T23:59:59.999Z"},
+   {"2026-12-23T00:00:00.000Z", "2026-12-23T23:59:59.999Z"},
+   {"2026-12-24T00:00:00.000Z", "2026-12-24T23:59:59.999Z"},
+  };
+  const auto utcCnt = store.counts(activeQ, utcDays, &err);
+  QVERIFY(!err);
+  QCOMPARE(utcCnt["days"].toArray(), QJsonArray({2.0, 1.0, 0.0, 1.0, 1.0}));
 
   // page_items index: lookup, update, and forget.
   QCOMPARE(store.pagesHolding({"id-a"}, &err).size(), 1); QVERIFY(!err);
@@ -800,7 +811,7 @@ private slots:
   QCOMPARE(store.previewIds("", err, false), QStringList({"id-a", "id-b", "id-c"})); QVERIFY(!err);
   QCOMPARE(store.previewIds("", err, true), QStringList({"id-a", "id-b"})); QVERIFY(!err);
 
-  // Forget updates history_counts, page_items, and FTS5 atomically.
+  // Forget updates history_counts, page_items, and history_search atomically.
   int removed = 0;
   QVERIFY(!store.forget({"id-b", "page-1"}, {}, &removed));
   QCOMPARE(removed, 2);
@@ -938,10 +949,10 @@ private slots:
    for (const auto* sql : {"DROP TRIGGER IF EXISTS history_counts_ai", "DROP TRIGGER IF EXISTS history_counts_ad",
                            "DROP TRIGGER IF EXISTS history_counts_au", "DROP TRIGGER IF EXISTS page_items_ai",
                            "DROP TRIGGER IF EXISTS page_items_au", "DROP TRIGGER IF EXISTS page_items_ad",
-                           "DROP TRIGGER IF EXISTS history_fts_ai", "DROP TRIGGER IF EXISTS history_fts_au",
-                           "DROP TRIGGER IF EXISTS history_fts_ad", "DROP TABLE IF EXISTS history_counts",
+                           "DROP TRIGGER IF EXISTS history_search_ai", "DROP TRIGGER IF EXISTS history_search_au",
+                           "DROP TRIGGER IF EXISTS history_search_ad", "DROP TABLE IF EXISTS history_counts",
                            "DROP TABLE IF EXISTS page_items", "DROP TABLE IF EXISTS page_items_pending",
-                           "DROP TABLE IF EXISTS history_fts", "DROP TABLE IF EXISTS history_fts_pending"})
+                           "DROP TABLE IF EXISTS history_search"})
     QVERIFY(q.exec(sql));
    db.close();
   }
@@ -967,6 +978,172 @@ private slots:
   Operation wop; wop.id = "ro-write"; wop.restore(OperationState::Completed);
   wop.settings = Settings::fromValidated(Settings::defaults());
   QCOMPARE(ro.saveOperation(wop).code, QString("history_io"));
+ }
+
+ // #2436 / #4221: URL #fragments (encrypted-link keys) never enter history_search, and
+ // PRAGMA secure_delete=ON scrubs forgotten searchable text from both history_search and the DB file.
+ void searchIndexNeverStoresUrlFragmentsAndSecureDeletesForgottenText() {
+  QTemporaryDir d;
+  const auto path = d.filePath("history.sqlite");
+  const QByteArray secretFragment = "v1.SYNTHETICSEARCHSECRETKEY9876543210ABCDEF";
+  const QByteArray searchableToken = "EphemeralQuarterlyBudgetDoc";
+  const QByteArray labelToken = "ShortenerLabelEphemeral";
+
+  {
+   HistoryStore store(path);
+   QVERIFY(!store.error());
+   const QJsonObject linkRec{
+    {"id", "link-enc-frag"},
+    {"created", "2026-12-20T00:00:00.000Z"},
+    {"kind", "shortenedLink"},
+    {"name", "https://sho.rt/enc1"},
+    {"originalUrl", QStringLiteral("https://cdn.example.invalid/") + QString::fromLatin1(searchableToken) + QStringLiteral("#") + QString::fromLatin1(secretFragment)},
+    {"shortening", QJsonObject{{"service", "shlink"}, {"label", QString::fromLatin1(labelToken)}, {"url", "https://sho.rt/enc1"}}},
+    {"remoteStatus", "present"},
+   };
+   QVERIFY(!store.saveShortenedLink(linkRec));
+
+   // Search works for normal URL prefix (history_search) AND for #fragment (LIKE fallback).
+   HistoryQuery qPrefix; qPrefix.search = QString::fromLatin1(searchableToken);
+   QCOMPARE(store.list(qPrefix).total, qint64(1));
+   HistoryQuery qFrag; qFrag.search = QStringLiteral("#v1.SYNTHETICSEARCHSECRET");
+   QCOMPARE(store.list(qFrag).total, qint64(1));
+
+   // Inspect history_search directly: #fragment must NEVER enter history_search.
+   const QString conn = QStringLiteral("search-inspect-before");
+   {
+    auto db = QSqlDatabase::addDatabase("QSQLITE", conn);
+    db.setDatabaseName(path);
+    QVERIFY(db.open());
+    QSqlQuery q(db);
+    QVERIFY(q.exec("SELECT search_text FROM history_search WHERE id='link-enc-frag'") && q.next());
+    const QByteArray indexed = q.value(0).toByteArray();
+    QVERIFY(indexed.contains("ephemeralquarterlybudgetdoc"));
+    QVERIFY(!indexed.contains(secretFragment.toLower()));
+    QVERIFY(!indexed.contains("syntheticsearchsecret"));
+    QVERIFY(!indexed.contains("v1."));
+    db.close();
+   }
+   QSqlDatabase::removeDatabase(conn);
+
+   // Forget the link row: both the #fragment and deleted searchable text must be scrubbed.
+   int removed = 0;
+   QVERIFY(!store.forget({"link-enc-frag"}, {}, &removed));
+   QCOMPARE(removed, 1);
+   QCOMPARE(store.list(qPrefix).total, qint64(0));
+   QCOMPARE(store.list(qFrag).total, qint64(0));
+  }
+
+  // Verify history_search has zero rows left and raw SQLite bytes contain neither secret nor deleted text.
+  const QString conn = QStringLiteral("search-inspect-after");
+  {
+   auto db = QSqlDatabase::addDatabase("QSQLITE", conn);
+   db.setDatabaseName(path);
+   QVERIFY(db.open());
+   QSqlQuery q(db);
+   QVERIFY(q.exec("SELECT count(*) FROM history_search") && q.next());
+   QCOMPARE(q.value(0).toInt(), 0);
+   db.close();
+  }
+  QSqlDatabase::removeDatabase(conn);
+
+  QFile rawFile(path);
+  QVERIFY(rawFile.open(QIODevice::ReadOnly));
+  const QByteArray raw = rawFile.readAll();
+  QVERIFY(!raw.contains(secretFragment));
+  QVERIFY(!raw.contains("SYNTHETICSEARCHSECRET"));
+  QVERIFY(!raw.contains(searchableToken));
+  QVERIFY(!raw.contains("ephemeralquarterly"));
+  QVERIFY(!raw.contains(labelToken));
+  QVERIFY(!raw.contains("shortenerlabelephemeral"));
+ }
+
+ // #4221: When optional scaling DDL fails on a full disk (RLIMIT_FSIZE), HistoryStore rolls back
+ // cleanly and still opens, recovers, and lists existing History rows using fallbacks.
+ void fullDiskDuringScalingSetupOpensRecoversAndListsCleanly() {
+  QTemporaryDir d;
+  const auto path = d.filePath("history.sqlite");
+  {
+   HistoryStore init(path);
+   QVERIFY(!init.error());
+   const auto settings = Settings::fromValidated(Settings::defaults());
+   for (int i = 0; i < 40; ++i) {
+    Operation op; op.id = QString("enospc-op-%1").arg(i);
+    op.created = QString("2026-12-20T00:%1:00.000Z").arg(i, 2, 10, QChar('0'));
+    op.restore(OperationState::Completed); op.settings = settings; op.destination.profileId = "prof-1";
+    OperationItem item; item.artifact.id = QString("enospc-item-%1").arg(i);
+    item.artifact.name = QString("FullDiskShot-%1.png").arg(i);
+    item.artifact.mime = "image/png"; item.artifact.category = "images"; item.uploadStatus = "uploaded";
+    op.items = {item};
+    QVERIFY(!init.saveOperation(op));
+   }
+  }
+  // Strip optional scaling objects so reopening looks like an un-upgraded legacy schema-7 DB.
+  const QString conn = QStringLiteral("enospc-strip");
+  {
+   auto db = QSqlDatabase::addDatabase("QSQLITE", conn);
+   db.setDatabaseName(path);
+   QVERIFY(db.open());
+   QSqlQuery q(db);
+   for (const auto* sql : {"DROP TRIGGER IF EXISTS history_counts_ai", "DROP TRIGGER IF EXISTS history_counts_ad",
+                           "DROP TRIGGER IF EXISTS history_counts_au", "DROP TRIGGER IF EXISTS page_items_ai",
+                           "DROP TRIGGER IF EXISTS page_items_au", "DROP TRIGGER IF EXISTS page_items_ad",
+                           "DROP TRIGGER IF EXISTS history_search_ai", "DROP TRIGGER IF EXISTS history_search_au",
+                           "DROP TRIGGER IF EXISTS history_search_ad", "DROP TABLE IF EXISTS history_counts",
+                           "DROP TABLE IF EXISTS page_items", "DROP TABLE IF EXISTS page_items_pending",
+                           "DROP TABLE IF EXISTS history_search"})
+    QVERIFY(q.exec(sql));
+   db.close();
+  }
+  QSqlDatabase::removeDatabase(conn);
+
+  rlimit before{};
+  QCOMPARE(getrlimit(RLIMIT_FSIZE, &before), 0);
+  auto capped = before;
+  capped.rlim_cur = static_cast<rlim_t>(QFileInfo(path).size());
+  auto* prevSig = std::signal(SIGXFSZ, SIG_IGN);
+  QCOMPARE(setrlimit(RLIMIT_FSIZE, &capped), 0);
+  auto restore = qScopeGuard([&] {
+   setrlimit(RLIMIT_FSIZE, &before);
+   std::signal(SIGXFSZ, prevSig);
+  });
+
+  HistoryStore fullStore(path);
+  QVERIFY2(!fullStore.error(), qPrintable(fullStore.error().code + ": " + fullStore.error().message));
+  Error err;
+  fullStore.recover(&err);
+  QVERIFY2(!err, qPrintable(err.code + ": " + err.message));
+  const auto page = fullStore.list({});
+  QVERIFY(!page.error);
+  QCOMPARE(page.total, qint64(40));
+  HistoryQuery sq; sq.search = "FullDiskShot-15";
+  QCOMPARE(fullStore.list(sq).total, qint64(1));
+
+  // New writes that exceed the disk cap must still fail cleanly with history_io.
+  Operation bigOp; bigOp.id = "enospc-big"; bigOp.created = "2026-12-29T00:00:00.000Z";
+  bigOp.restore(OperationState::Completed); bigOp.settings = Settings::fromValidated(Settings::defaults());
+  OperationItem bigItem; bigItem.artifact.id = "enospc-big-item";
+  bigItem.artifact.name = QString(64000, 'x') + ".png";
+  bigItem.artifact.mime = "image/png"; bigItem.artifact.category = "images"; bigItem.uploadStatus = "uploaded";
+  bigOp.items = {bigItem};
+  QCOMPARE(fullStore.saveOperation(bigOp).code, QString("history_io"));
+
+  restore.dismiss();
+  setrlimit(RLIMIT_FSIZE, &before);
+  std::signal(SIGXFSZ, prevSig);
+
+  // Verify database integrity after the ENOSPC rollback.
+  const QString chk = QStringLiteral("enospc-check");
+  {
+   auto db = QSqlDatabase::addDatabase("QSQLITE", chk);
+   db.setDatabaseName(path);
+   QVERIFY(db.open());
+   QSqlQuery q(db);
+   QVERIFY(q.exec("PRAGMA integrity_check") && q.next());
+   QCOMPARE(q.value(0).toString(), QString("ok"));
+   db.close();
+  }
+  QSqlDatabase::removeDatabase(chk);
  }
 };
 QTEST_GUILESS_MAIN(HistoryTest)

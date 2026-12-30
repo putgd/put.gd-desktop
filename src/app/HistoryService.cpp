@@ -491,18 +491,6 @@ QJsonObject HistoryService::pageAddable(const QJsonObject& record,const Operatio
  if(local.status=="saved"){if(presentAt(local.path,bytes))return {{"ok",true}};return no(putgd::strings::resident::history_service::the_local_copy_moved_changed());}
  return no(putgd::strings::resident::history_service::put_gds_copy_was_cleaned());
 }
-QJsonArray HistoryService::livePages(const HistoryStore& store,const ProviderRegistry& providers,const QJsonArray& profiles,Error& e) {
- QJsonArray pages;OperationCache operations(store);
- HistoryQuery query;query.mime=QString::fromLatin1(OperationService::pageMime);query.limit=200;
- for(;;) {
-  const auto found=store.list(query);if(found.error){e=found.error;return {};}
-  appendLivePages(found.records,operations,providers,profiles,pages);
-  // Paged by keyset, not OFFSET: a record another request removes meanwhile never shifts a later page out of the scan.
-  if(found.records.size()<query.limit)break;
-  const auto last=found.records.last().toObject();query.afterCreated=last.value("created").toString();query.afterId=last.value("id").toString();
- }
- return pages;
-}
 QJsonArray HistoryService::onPages(const QJsonArray& livePages,const QString& historyId) {
  QJsonArray holding;
  for(const auto& value:livePages) {

@@ -124,10 +124,8 @@ private:
  Error ensureErrorLog();
  Error ensureScalingSchema();
  void detectScalingSchema();
- bool hasPendingFts() const;
  bool hasPendingPageItems() const;
  Error syncPendingIndexes();
- bool syncFtsForId(const QString& id,bool checkPendingOnly);
  bool syncPageItemsForId(const QString& pageId,const QJsonObject& page);
  Error initialize();
  bool releasable(const QString& historyId,const QSet<QString>& running,QStringList* release=nullptr) const;
@@ -152,6 +150,6 @@ private:
  Error error_;
  bool hasCountsTable_=false;
  bool hasPageItems_=false;
- bool hasFts_=false;
+ bool hasSearchIndex_=false;
 };
 }
