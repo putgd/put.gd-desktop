@@ -2,7 +2,8 @@
 """Select CI jobs from a pull request's changed paths.
 
 The contracts job always runs. `build` selects the Linux test matrix; `packages` selects the native/AppImage package builds;
-`sanitizers` selects the clang ASan/UBSan core contract job; `pipewire` selects
+`sanitizers` selects the clang ASan/UBSan contract jobs, and `scroll` keeps the five of them that
+only test the scroll tracker; `pipewire` selects
 the AppImage pipewiresrc check against a PipeWire 1.6 daemon.
 Any path not explicitly known to be build-neutral selects `build`, so a new
 directory is tested by default. Push, schedule, dispatch and called runs
@@ -74,6 +75,22 @@ SANITIZER_PREFIXES = ('src/core/', 'src/app/', 'src/ipc/', 'tests/unit/', 'tests
                       '.github/actions/sanitizers/')
 SANITIZER_FILES = frozenset({'CMakeLists.txt', 'CMakePresets.json', '.github/workflows/ci.yml'})
 
+# What test_scroll_tracker is built from: its sources, everything they include, its recorded data and
+# the string library it links. Its five sanitizer jobs, scroll-1 to scroll-5, run nothing else.
+# test_changes.py works this out again from CMake and the sources, and fails when a file is missing.
+SCROLL_PREFIXES = ('src/core/Scroll',)
+SCROLL_FILES = frozenset({
+    'src/core/MovingScreen.cpp', 'src/core/MovingScreen.h', 'src/core/SideStep.cpp', 'src/core/SideStep.h',
+    'src/core/UnevenLines.cpp', 'src/core/UnevenLines.h', 'src/record/ScrollPointerHistory.h',
+    'src/record/ScrollSession.cpp', 'src/record/ScrollSession.h', 'tests/unit/test_scroll_tracker.cpp',
+    'tests/fixtures/RepeatPageRows.h', 'tests/fixtures/scroll-video-step.qz',
+    # The string library and the log it writes to.
+    'src/core/ByteSize.cpp', 'src/core/ByteSize.h', 'src/core/CrashRecord.cpp', 'src/core/CrashRecord.h',
+    'src/core/Error.h', 'src/core/ImageTypes.cpp', 'src/core/ImageTypes.h', 'src/core/Log.cpp', 'src/core/Log.h',
+    'src/core/Recovery.cpp', 'src/core/Recovery.h', 'src/core/RunMarker.cpp', 'src/core/RunMarker.h',
+    'src/core/SaveFile.h', 'src/core/Strings.cpp', 'src/core/Strings.h', 'src/core/StringsList.cpp',
+    'src/core/StringsList.h', 'src/strings/en/core.toml', 'src/strings/en/record.toml'})
+
 # The pipewire job links the AppImage's pipewiresrc, with the recorder's
 # properties from src/record, to compositor-like screen casts (#144). Any
 # packaging change selects it too, with that run's own AppImage. Its scripts
@@ -144,10 +161,18 @@ def _packaging(path):
 
 
 def _sanitized(path):
-    if path in SANITIZER_FILES:
+    if path in SANITIZER_FILES or path in SCROLL_FILES and not path.endswith('.toml'):
         return True
     # Python suites under tests/unit run in the contracts job, not CTest.
     return path.startswith(SANITIZER_PREFIXES) and not (path.startswith('tests/') and path.endswith('.py'))
+
+
+def _scroll(path):
+    """Whether a changed file can change what the sanitized scroll jobs do. Only a file known to belong
+    to something else can't: any CMake file, CI helper, image input or unknown file can."""
+    if path in SCROLL_FILES or path.startswith(SCROLL_PREFIXES + ('tests/sanitizer/',)):
+        return True
+    return not (path in PR_CONTRACT_FILES or _source_file(path) or _documentation(path) or _contract_only(path))
 
 
 # The flake build reads neither CI's own files nor any workflow. test_changes.py checks that.
@@ -196,6 +221,8 @@ def select_pr(paths, target):
     result['paths'] = paths
     if any(p in PR_TEST_FILES | PR_TEST_CMAKE for p in paths):
         result.update(build=True, sanitizers=True)
+    # Every push runs all seven sanitizer jobs, whatever changed.
+    result['scroll'] = any(map(_scroll, paths))
     result['defer'] = deferred(paths) if result['packages'] else []
     return result
 
@@ -237,6 +264,7 @@ def main():
             stream.write(f"pipewire={str(result['pipewire']).lower()}\n")
             if args.event == 'pull_request':
                 stream.write(f"nix_eval_only={str(nix_eval_only(result['paths'])).lower()}\n")
+                stream.write(f"scroll={str(result.get('scroll', True)).lower()}\n")
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as stream:
             stream.write('| Job group | Selected |\n| --- | --- |\n| contracts | yes |\n')
