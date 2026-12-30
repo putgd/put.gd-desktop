@@ -37,7 +37,10 @@ public:
  // A completed or cancelled text operation leaves no journal row (#1428), so a
  // much-used action does not grow the journal. Failed and interrupted ones stay.
  Error removeTextOperation(const QString& id);
- Operation operation(const QString&,Error* = nullptr) const;
+ Operation operation(const QString&,Error* = nullptr,bool includeSettings=true) const;
+ QHash<QString,Operation> operations(const QStringList& ids,Error* = nullptr,bool includeSettings=true) const;
+ // Page History records (newest first) that hold any of `historyIds`.
+ QJsonArray pagesHolding(const QStringList& historyIds,Error* = nullptr) const;
  QList<Operation> recover(Error* = nullptr);
  // #2436: forgets the key of any record (saved before put.gd checked links, or by an older writer) that pairs an
  // encrypted link's key with an address that isn't safe, as every write does. The resident runs it once at startup.
@@ -119,6 +122,13 @@ public:
 private:
  template<class Fn> Error runWrite(Fn&&);
  Error ensureErrorLog();
+ Error ensureScalingSchema();
+ void detectScalingSchema();
+ bool hasPendingFts() const;
+ bool hasPendingPageItems() const;
+ Error syncPendingIndexes();
+ bool syncFtsForId(const QString& id,bool checkPendingOnly);
+ bool syncPageItemsForId(const QString& pageId,const QJsonObject& page);
  Error initialize();
  bool releasable(const QString& historyId,const QSet<QString>& running,QStringList* release=nullptr) const;
  bool writeDeletion(QJsonObject&,bool claim,Error* refused);
@@ -140,5 +150,8 @@ private:
  };
  Database db_;
  Error error_;
+ bool hasCountsTable_=false;
+ bool hasPageItems_=false;
+ bool hasFts_=false;
 };
 }

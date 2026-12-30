@@ -105,7 +105,7 @@ struct Operation {
  Error error;
  QJsonObject toJson() const;
  QJsonObject publicJson() const;
- static Operation fromJson(const QJsonObject&);
+ static Operation fromJson(const QJsonObject&,bool includeSettings=true);
  static bool activeState(const QString&);
  OperationState state() const {return state_;}
  QString stateName() const;

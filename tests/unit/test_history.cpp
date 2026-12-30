@@ -669,6 +669,305 @@ private slots:
   QCOMPARE(counts["categories"].toObject()["failed"].toInt(), 3); // cu-2 (unknown), cu-3 (failed), lb-2 (failed)
   QCOMPARE(reopened.list(hidden).total, qint64(6)); // 8 items minus lb-3 and lb-4
  }
+ // #4221: FTS5 trigram search, keyset tie-breaking, trigger-maintained counts, single-pass day counts,
+ // page_items index, and batched operations() match exact semantics.
+ void searchFtsKeysetCountsAndPageItemsMatchExactSemantics() {
+  QTemporaryDir d;
+  const auto path = d.filePath("history.sqlite");
+  HistoryStore store(path);
+  QVERIFY(!store.error());
+  const auto settings = Settings::fromValidated(Settings::defaults());
+
+  // Two items with identical created timestamp to verify keyset tie-breaking on id ASC,
+  // plus special characters (% _ \ ") and mixed case.
+  const QString sameTs = QStringLiteral("2026-12-20T12:00:00.000Z");
+  auto saveSingle = [&](const QString& opId, const QString& id, const QString& created,
+                        const QString& name, const QString& cat, const QString& mime,
+                        const QString& status, const QString& remote = QStringLiteral("present")) {
+   Operation op; op.id = opId; op.created = created; op.restore(OperationState::Completed);
+   op.settings = settings; op.destination.profileId = QStringLiteral("prof-1");
+   OperationItem item; item.artifact.id = id; item.artifact.name = name; item.artifact.category = cat;
+   item.artifact.mime = mime; item.uploadStatus = status; item.remoteStatus = remote;
+   item.receipt.directUrl = QStringLiteral("https://cdn.example.invalid/") + id;
+   op.items = {item};
+   QVERIFY2(!store.saveOperation(op), qPrintable(store.error().message));
+  };
+  saveSingle("op-a", "id-a", sameTs, "100%_real\\quote\"shot.png", "images", "image/png", "uploaded");
+  saveSingle("op-b", "id-b", sameTs, "Design Review Slide 42.png", "images", "image/png", "uploaded");
+  saveSingle("op-c", "id-c", "2026-12-21T08:00:00.000Z", "clip.mp4", "videos", "video/mp4", "failed", "not_requested");
+  saveSingle("op-d", "id-d", "2026-12-22T09:00:00.000Z", "notes.txt", "text", "text/plain", "cancelled", "not_requested");
+
+  // Untitled album ("Page · 2 items" searchable as "Album · 2 items") holding id-a and id-b.
+  Operation pageOp; pageOp.id = "op-page"; pageOp.created = "2026-12-23T10:00:00.000Z";
+  pageOp.restore(OperationState::Completed); pageOp.settings = settings; pageOp.destination.profileId = "prof-1";
+  OperationItem page; page.artifact.id = "page-1"; page.artifact.name = QStringLiteral("Page \u00b7 2 items");
+  page.artifact.mime = QStringLiteral("application/vnd.putgd.page"); page.artifact.category = "other";
+  page.uploadStatus = "uploaded"; page.remoteStatus = "present";
+  page.page = QJsonObject{
+   {"manifest", QJsonObject{{"v", 1}, {"title", ""}, {"items", QJsonArray{}}}},
+   {"items", QJsonArray{QJsonObject{{"historyId", "id-a"}}, QJsonObject{{"historyId", "id-b"}}}},
+   {"built", true}
+  };
+  pageOp.items = {page};
+  QVERIFY(!store.saveOperation(pageOp));
+
+  // Shortened link searchable via originalUrl and shortening.label.
+  QJsonObject linkRec{
+   {"id", "link-1"}, {"kind", "shortenedLink"}, {"created", "2026-12-24T11:00:00.000Z"},
+   {"name", "https://shrt.example.invalid/abc"}, {"category", "links"}, {"mime", "text/uri-list"},
+   {"originalUrl", "https://docs.example.invalid/quarterly-roadmap"},
+   {"shortening", QJsonObject{{"id", "s1"}, {"service", "shlink"}, {"baseUrl", "https://shrt.example.invalid"},
+                              {"url", "https://shrt.example.invalid/abc"}, {"label", "TeamShortener"}}},
+   {"remoteStatus", "present"}
+  };
+  QVERIFY(!store.saveShortenedLink(linkRec));
+
+  auto searchIds = [&](const QString& term) {
+   HistoryQuery q; q.search = term; q.includeCancelled = false;
+   const auto pageRes = store.list(q);
+   QStringList ids;
+   for (const auto& v : pageRes.records) ids << v.toObject()["id"].toString();
+   return std::pair{pageRes.total, ids};
+  };
+  // Exact LIKE + FTS5 parity across <3 chars, >=3 chars, special chars, untitled album, link fields, zero hits.
+  QCOMPARE(searchIds("42").second, QStringList{"id-b"});
+  QCOMPARE(searchIds("100%_real\\quote\"shot").second, QStringList{"id-a"});
+  QCOMPARE(searchIds("design review").second, QStringList{"id-b"});
+  QCOMPARE(searchIds(QStringLiteral("Album \u00b7 2 items")).second, QStringList{"page-1"});
+  QCOMPARE(searchIds("quarterly-roadmap").second, QStringList{"link-1"});
+  QCOMPARE(searchIds("TeamShortener").second, QStringList{"link-1"});
+  QCOMPARE(searchIds("does-not-exist-xyz").first, qint64(0));
+  QVERIFY(searchIds("does-not-exist-xyz").second.isEmpty());
+
+  // alreadyShortened uses partial index.
+  Error err;
+  QJsonObject shortDef{{"id", "s1"}, {"service", "shlink"}, {"baseUrl", "https://shrt.example.invalid"}};
+  QVERIFY(store.alreadyShortened("https://shrt.example.invalid/abc", shortDef, err));
+  QVERIFY(!err);
+  QVERIFY(!store.alreadyShortened("https://shrt.example.invalid/missing", shortDef, err));
+  QVERIFY(!err);
+
+  // Keyset pagination with identical timestamps (tie-break id ASC: id-a before id-b).
+  HistoryQuery ks; ks.limit = 1; ks.includeCancelled = false; ks.category = "images";
+  const auto p1 = store.list(ks);
+  QCOMPARE(p1.total, qint64(2));
+  QCOMPARE(p1.records[0].toObject()["id"].toString(), QString("id-a"));
+  ks.afterCreated = p1.records[0].toObject()["created"].toString();
+  ks.afterId = p1.records[0].toObject()["id"].toString();
+  const auto p2 = store.list(ks);
+  QCOMPARE(p2.records.size(), 1);
+  QCOMPARE(p2.records[0].toObject()["id"].toString(), QString("id-b"));
+
+  // Counts: sidebar totals + single-pass overlapping & disjoint day ranges.
+  HistoryQuery activeQ; activeQ.includeCancelled = false;
+  const QList<std::pair<QString, QString>> days{
+   {"2026-12-20T00:00:00.000Z", "2026-12-20T23:59:59.999Z"},
+   {"2026-12-20T00:00:00.000Z", "2026-12-23T23:59:59.999Z"},
+   {"2026-12-24T00:00:00.000Z", "2026-12-24T23:59:59.999Z"},
+   {"2026-12-25T00:00:00.000Z", "2026-12-25T23:59:59.999Z"},
+  };
+  const auto cnt = store.counts(activeQ, days, &err);
+  QVERIFY(!err);
+  QCOMPARE(cnt["total"].toInt(), 5);
+  QCOMPARE(cnt["categories"].toObject()["all"].toInt(), 5);
+  QCOMPARE(cnt["categories"].toObject()["images"].toInt(), 2);
+  QCOMPARE(cnt["categories"].toObject()["videos"].toInt(), 1);
+  QCOMPARE(cnt["categories"].toObject()["text+other"].toInt(), 1);
+  QCOMPARE(cnt["categories"].toObject()["failed"].toInt(), 1);
+  QCOMPARE(cnt["categories"].toObject()["links"].toInt(), 1);
+  QCOMPARE(cnt["days"].toArray(), QJsonArray({2.0, 4.0, 1.0, 0.0}));
+
+  // page_items index: lookup, update, and forget.
+  QCOMPARE(store.pagesHolding({"id-a"}, &err).size(), 1); QVERIFY(!err);
+  QCOMPARE(store.pagesHolding({"id-a", "id-b"}, &err).size(), 1); // deduplicated
+  QVERIFY(store.pagesHolding({"id-c"}, &err).isEmpty());
+  pageOp.items[0].page["items"] = QJsonArray{QJsonObject{{"historyId", "id-b"}}};
+  QVERIFY(!store.saveOperation(pageOp));
+  QVERIFY(store.pagesHolding({"id-a"}, &err).isEmpty());
+  QCOMPARE(store.pagesHolding({"id-b"}, &err).size(), 1);
+
+  // Batched operations() with and without settings.
+  const auto batchedLight = store.operations({"op-a", "op-b", "missing"}, &err, false);
+  QVERIFY(!err);
+  QCOMPARE(batchedLight.size(), 2);
+  QVERIFY(batchedLight.value("op-a").settings.document.isEmpty());
+  QCOMPARE(batchedLight.value("op-b").items[0].artifact.id, QString("id-b"));
+  const auto batchedFull = store.operations({"op-a"}, &err, true);
+  QVERIFY(!err);
+  QVERIFY(!batchedFull.value("op-a").settings.document.isEmpty());
+
+  // previewIds covers images and videos without dropping rows.
+  QCOMPARE(store.previewIds("", err, false), QStringList({"id-a", "id-b", "id-c"})); QVERIFY(!err);
+  QCOMPARE(store.previewIds("", err, true), QStringList({"id-a", "id-b"})); QVERIFY(!err);
+
+  // Forget updates history_counts, page_items, and FTS5 atomically.
+  int removed = 0;
+  QVERIFY(!store.forget({"id-b", "page-1"}, {}, &removed));
+  QCOMPARE(removed, 2);
+  QVERIFY(searchIds("design review").second.isEmpty());
+  QVERIFY(store.pagesHolding({"id-b"}, &err).isEmpty());
+  QCOMPARE(store.counts(activeQ, {}, &err)["categories"].toObject()["all"].toInt(), 3);
+ }
+
+ // #4221: Downgrade safety — user_version stays 7, existing table columns are unchanged, and raw/older-binary
+ // SQL writes keep counts, search, page_items, forgetUnsafeKeys, journaledOperations, and recover in sync.
+ void downgradeAndRawSqlWritesStayInSyncAndRecoverSafely() {
+  QTemporaryDir d;
+  const auto path = d.filePath("history.sqlite");
+  const auto settings = Settings::fromValidated(Settings::defaults());
+  {
+   HistoryStore store(path);
+   QVERIFY(!store.error());
+   Operation op; op.id = "op-enc-safe"; op.created = "2026-12-20T00:00:00.000Z";
+   op.restore(OperationState::Completed); op.settings = settings; op.destination.profileId = "prof-1";
+   OperationItem item; item.artifact.id = "item-enc-safe"; item.artifact.name = "secret-safe.png";
+   item.artifact.mime = "image/png"; item.artifact.category = "images"; item.uploadStatus = "uploaded";
+   item.receipt.directUrl = "https://cdn.example.invalid/work/file-1.html";
+   item.encrypt = QJsonObject{{"status", "encrypted"}, {"form", "inline"}, {"key", "v1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}};
+   op.items = {item};
+   QVERIFY(!store.saveOperation(op));
+  }
+
+  // Simulate an older schema-7 binary writing directly with positional INSERTs and raw UPDATEs.
+  const QString conn = QStringLiteral("downgrade-sim");
+  {
+   auto db = QSqlDatabase::addDatabase("QSQLITE", conn);
+   db.setDatabaseName(path);
+   QVERIFY(db.open());
+   QSqlQuery q(db);
+   QVERIFY(q.exec("PRAGMA user_version") && q.next());
+   QCOMPARE(q.value(0).toInt(), 7);
+   q.finish();
+
+   // 1) Positional INSERT into operations (active running op with upload journal) + deletions (active).
+   Operation runningOp; runningOp.id = "op-old-running"; runningOp.created = "2026-12-21T00:00:00.000Z";
+   runningOp.restore(OperationState::Running); runningOp.settings = settings; runningOp.destination.profileId = "prof-1";
+   OperationItem runItem; runItem.artifact.id = "item-old-running"; runItem.artifact.name = "DowngradeSearchToken.png";
+   runItem.artifact.mime = "image/png"; runItem.artifact.category = "images"; runItem.uploadStatus = "uploading";
+   runItem.uploadJournal = QJsonObject{{"uploadId", "resumable-42"}};
+   runningOp.items = {runItem};
+   q.prepare("INSERT INTO operations VALUES(?,?)");
+   q.addBindValue(runningOp.id);
+   q.addBindValue(QJsonDocument(runningOp.toJson()).toJson(QJsonDocument::Compact));
+   QVERIFY(q.exec());
+
+   // Positional INSERT into history (simulating older binary adding a file and an album).
+   QJsonObject oldHist = runItem.toJson();
+   auto art = oldHist.take("artifact").toObject();
+   for (auto it = art.begin(); it != art.end(); ++it) oldHist[it.key()] = it.value();
+   oldHist["id"] = runItem.artifact.id; oldHist["itemId"] = runItem.artifact.id;
+   oldHist["operationId"] = runningOp.id; oldHist["created"] = runningOp.created; oldHist["profileId"] = "prof-1";
+   q.prepare("INSERT INTO history(id,operation_id,item_id,created,name,mime,category,profile_id,upload_status,local_status,remote_status,data,publication_identity) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
+   for (const auto& v : QVariantList{runItem.artifact.id, runningOp.id, runItem.artifact.id, runningOp.created, runItem.artifact.name, runItem.artifact.mime, runItem.artifact.category, QString("prof-1"), QString("uploading"), QString("disabled"), QString("not_requested"), QJsonDocument(oldHist).toJson(QJsonDocument::Compact), QString("")})
+    q.addBindValue(v);
+   QVERIFY(q.exec());
+
+   QJsonObject oldPage{
+    {"id", "page-from-old"}, {"operationId", "op-old-page"}, {"itemId", "page-from-old"},
+    {"created", "2026-12-22T00:00:00.000Z"}, {"name", "Old Binary Album"}, {"mime", "application/vnd.putgd.page"},
+    {"category", "other"}, {"uploadStatus", "uploaded"}, {"remoteStatus", "present"},
+    {"page", QJsonObject{{"manifest", QJsonObject{{"v", 1}, {"title", "Old Binary Album"}, {"items", QJsonArray{}}}},
+                         {"items", QJsonArray{QJsonObject{{"historyId", "item-enc-safe"}}}}, {"built", true}}}
+   };
+   q.prepare("INSERT INTO history(id,operation_id,item_id,created,name,mime,category,profile_id,upload_status,local_status,remote_status,data,publication_identity) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
+   for (const auto& v : QVariantList{QString("page-from-old"), QString("op-old-page"), QString("page-from-old"), QString("2026-12-22T00:00:00.000Z"), QString("Old Binary Album"), QString("application/vnd.putgd.page"), QString("other"), QString("prof-1"), QString("uploaded"), QString("disabled"), QString("present"), QJsonDocument(oldPage).toJson(QJsonDocument::Compact), QString("")})
+    q.addBindValue(v);
+   QVERIFY(q.exec());
+
+   // 2) Raw UPDATE turning a previously safe encrypted item's shareReceipt into plain http.
+   QVERIFY(q.exec("UPDATE item_state SET data=json_set(data,'$.shareReceipt',json_object('directUrl','http://insecure.example.invalid/x.html')) WHERE id='item-enc-safe'"));
+
+   // 3) Positional INSERT of an active deletion.
+   q.prepare("INSERT INTO deletions VALUES(?,?)");
+   q.addBindValue("del-old-running");
+   q.addBindValue(QJsonDocument(QJsonObject{{"id", "del-old-running"}, {"state", "running"}, {"items", QJsonArray{QJsonObject{{"historyId", "item-enc-safe"}, {"status", "deleting"}}}}}).toJson(QJsonDocument::Compact));
+   QVERIFY(q.exec());
+   db.close();
+  }
+  QSqlDatabase::removeDatabase(conn);
+
+  HistoryStore reopened(path);
+  QVERIFY(!reopened.error());
+  Error err;
+  // Triggers kept history_counts exact, and pending unions expose older-binary writes BEFORE recover() even runs.
+  QCOMPARE(reopened.counts({}, {}, &err)["categories"].toObject()["all"].toInt(), 3); QVERIFY(!err);
+  HistoryQuery sq; sq.search = "DowngradeSearchToken";
+  QCOMPARE(reopened.list(sq).total, qint64(1));
+  QCOMPARE(reopened.pagesHolding({"item-enc-safe"}, &err).size(), 1); QVERIFY(!err);
+  QCOMPARE(reopened.journaledOperations(&err), QStringList{"op-old-running"}); QVERIFY(!err);
+
+  // forgetUnsafeKeys catches the unsafe shareReceipt written behind our back.
+  QVERIFY(!reopened.forgetUnsafeKeys());
+  QVERIFY(reopened.operation("op-enc-safe").items[0].encrypt["key"].toString().isEmpty());
+  QVERIFY(reopened.operation("op-enc-safe").items[0].encrypt["keyForgotten"].toBool());
+
+  // recover() recovers the active op & deletion and flushes pending tables.
+  const auto recovered = reopened.recover(&err);
+  QVERIFY(!err);
+  QCOMPARE(recovered.size(), 1);
+  QCOMPARE(reopened.operation("op-old-running").stateName(), QString("interrupted"));
+  QCOMPARE(reopened.deletion("del-old-running")["state"].toString(), QString("interrupted"));
+  QCOMPARE(reopened.list(sq).total, qint64(1));
+  QCOMPARE(reopened.pagesHolding({"item-enc-safe"}, &err).size(), 1);
+ }
+
+ // #4221: Opening a legacy schema-7 database on a read-only filesystem degrades gracefully without failing reads.
+ void readOnlyLegacyV7DatabaseOpensAndReadsCleanly() {
+  QTemporaryDir d;
+  const auto roDir = d.filePath("ro");
+  QVERIFY(QDir().mkpath(roDir));
+  const auto path = roDir + "/history.sqlite";
+  {
+   HistoryStore init(path);
+   QVERIFY(!init.error());
+   Operation op; op.id = "ro-op"; op.created = "2026-12-20T00:00:00.000Z";
+   op.restore(OperationState::Completed); op.settings = Settings::fromValidated(Settings::defaults());
+   op.destination.profileId = "prof-ro";
+   OperationItem item; item.artifact.id = "ro-item"; item.artifact.name = "readonly-shot.png";
+   item.artifact.mime = "image/png"; item.artifact.category = "images"; item.uploadStatus = "uploaded";
+   op.items = {item};
+   QVERIFY(!init.saveOperation(op));
+  }
+  // Strip all new scaling sidecars so it looks like an un-upgraded v7 DB from the previous release.
+  const QString conn = QStringLiteral("strip-v7");
+  {
+   auto db = QSqlDatabase::addDatabase("QSQLITE", conn);
+   db.setDatabaseName(path);
+   QVERIFY(db.open());
+   QSqlQuery q(db);
+   for (const auto* sql : {"DROP TRIGGER IF EXISTS history_counts_ai", "DROP TRIGGER IF EXISTS history_counts_ad",
+                           "DROP TRIGGER IF EXISTS history_counts_au", "DROP TRIGGER IF EXISTS page_items_ai",
+                           "DROP TRIGGER IF EXISTS page_items_au", "DROP TRIGGER IF EXISTS page_items_ad",
+                           "DROP TRIGGER IF EXISTS history_fts_ai", "DROP TRIGGER IF EXISTS history_fts_au",
+                           "DROP TRIGGER IF EXISTS history_fts_ad", "DROP TABLE IF EXISTS history_counts",
+                           "DROP TABLE IF EXISTS page_items", "DROP TABLE IF EXISTS page_items_pending",
+                           "DROP TABLE IF EXISTS history_fts", "DROP TABLE IF EXISTS history_fts_pending"})
+    QVERIFY(q.exec(sql));
+   db.close();
+  }
+  QSqlDatabase::removeDatabase(conn);
+  QVERIFY(QFile::setPermissions(path, QFile::ReadOwner));
+  QVERIFY(QFile::setPermissions(roDir, QFile::ReadOwner | QFile::ExeOwner));
+  auto restorePerms = qScopeGuard([&] {
+   QFile::setPermissions(roDir, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+   QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner);
+  });
+
+  HistoryStore ro(path);
+  QVERIFY2(!ro.error(), qPrintable(ro.error().code + ": " + ro.error().message));
+  Error err;
+  HistoryQuery q; q.search = "readonly-shot";
+  const auto listed = ro.list(q);
+  QVERIFY(!listed.error);
+  QCOMPARE(listed.total, qint64(1));
+  QCOMPARE(ro.counts({}, {}, &err)["categories"].toObject()["all"].toInt(), 1); QVERIFY(!err);
+  QVERIFY(ro.pagesHolding({"ro-item"}, &err).isEmpty()); QVERIFY(!err);
+  QVERIFY(ro.lastUpload("prof-ro", &err).has_value()); QVERIFY(!err);
+  // Writes must still fail cleanly with history_io.
+  Operation wop; wop.id = "ro-write"; wop.restore(OperationState::Completed);
+  wop.settings = Settings::fromValidated(Settings::defaults());
+  QCOMPARE(ro.saveOperation(wop).code, QString("history_io"));
+ }
 };
 QTEST_GUILESS_MAIN(HistoryTest)
 #include "test_history.moc"
