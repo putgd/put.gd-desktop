@@ -13,8 +13,11 @@ target_include_directories(putgd_sftp_wire PUBLIC src)
 target_link_libraries(putgd_sftp_wire PUBLIC putgd_build_options putgd_strings Qt6::Core)
 add_library(putgd_sftp STATIC src/storage/sftp/SftpProvider.cpp)
 target_link_libraries(putgd_sftp PUBLIC putgd_sftp_rules putgd_core putgd_credentials PRIVATE Qt6::Core Threads::Threads)
-add_executable(putgd-sftp-worker src/storage/sftp/SftpWorkerMain.cpp src/storage/sftp/SftpSsh.cpp src/storage/sftp/SftpClient.cpp)
-target_link_libraries(putgd-sftp-worker PRIVATE putgd_sftp_rules putgd_sftp_wire putgd_core putgd_build_identity Qt6::Network Threads::Threads)
+add_library(putgd_sftp_ssh STATIC src/storage/sftp/SftpSsh.cpp)
+set_target_properties(putgd_sftp_ssh PROPERTIES AUTOMOC OFF)
+target_link_libraries(putgd_sftp_ssh PUBLIC putgd_sftp_rules putgd_core Threads::Threads)
+add_executable(putgd-sftp-worker src/storage/sftp/SftpWorkerMain.cpp src/storage/sftp/SftpClient.cpp)
+target_link_libraries(putgd-sftp-worker PRIVATE putgd_sftp_ssh putgd_sftp_rules putgd_sftp_wire putgd_core putgd_build_identity Qt6::Network Threads::Threads)
 add_executable(putgd-sftp-askpass src/storage/sftp/SftpAskpass.c)
 target_compile_definitions(putgd_sftp PRIVATE
   PUTGD_SFTP_BUILD_APP_DIR="${CMAKE_CURRENT_BINARY_DIR}"

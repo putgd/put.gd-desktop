@@ -17,7 +17,8 @@ def closure(targets):
    for p in (path.parent/include,root/'src'/include):
     if p.is_file():pending.append(p);break
  return {p.relative_to(root).as_posix() for p in seen if p.suffix=='.h'}
-groups=[closure(t) for t in [('putgd_s3','putgd_s3_wire'),('putgd_s3_module',),('putgd-s3-worker','putgd_s3_worker_host','putgd_s3_wire')]]
+groups=[closure(t) for t in [('putgd_s3','putgd_s3_wire','putgd_s3_urls'),('putgd_s3_module','putgd_s3_urls'),
+                               ('putgd-s3-worker','putgd_s3_worker_host','putgd_s3_wire','putgd_s3_urls')]]
 shared={p for p in set.union(*groups) if sum(p in g for g in groups)>1}
 listed=set(re.findall(r'[\w/.-]+\.(?:h|cpp|json)',cm.split('foreach(s3_contract_file',1)[1].split(')',1)[0]))
 import unittest

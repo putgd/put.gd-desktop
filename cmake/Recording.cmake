@@ -11,14 +11,14 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Export and poster tests need only the media code, without acquisition.
     add_library(putgd_record_export STATIC
       src/record/Annotation.cpp src/record/ClipExporter.cpp src/record/FrameScaler.cpp src/record/HwDecode.cpp
-      src/record/Poster.cpp src/record/DebugLog.cpp src/record/AvSync.cpp)
+      src/record/Filmstrip.cpp src/record/Poster.cpp src/record/DebugLog.cpp src/record/AvSync.cpp)
     target_link_libraries(putgd_record_export PUBLIC putgd_editor_model putgd_core PkgConfig::PUTGD_AV)
 
     # Overlays.cpp depends on layer shell in the helper. Keep it out of the
     # review widgets shared with the offscreen review and UI catalog.
     add_library(putgd_record_review STATIC
       src/record/ReviewWindow.cpp src/record/ReviewPanel.cpp src/record/FilmstripTimeline.cpp
-      src/record/Filmstrip.cpp src/record/FrameTimes.cpp src/record/BarPlacement.cpp src/record/ScrollBar.cpp)
+      src/record/FrameTimes.cpp src/record/BarPlacement.cpp src/record/ScrollBar.cpp)
     target_link_libraries(putgd_record_review PUBLIC putgd_record_export putgd_host_open putgd_fonts putgd_file_dialog)
 
     set(PUTGD_GSTREAMER_PLUGIN_PATH "" CACHE STRING "GStreamer system plugin search path for the recording helper")
@@ -109,7 +109,7 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
       target_link_libraries(test_poster PRIVATE putgd_record_export Qt6::Test)
       add_test(NAME poster_contract COMMAND test_poster)
       # #3683: preview, playback, filmstrip, skimmer and poster follow each frame's colorspace and range.
-      add_executable(test_frame_colorspace tests/unit/test_frame_colorspace.cpp src/record/Filmstrip.cpp)
+      add_executable(test_frame_colorspace tests/unit/test_frame_colorspace.cpp)
       target_link_libraries(test_frame_colorspace PRIVATE putgd_record_export Qt6::Test)
       add_test(NAME frame_colorspace_contract COMMAND test_frame_colorspace)
       set_tests_properties(frame_colorspace_contract PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

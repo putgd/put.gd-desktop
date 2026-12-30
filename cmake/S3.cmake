@@ -1,7 +1,12 @@
 # The S3 destination: its wire protocol, provider, SDK module and worker.
 # The resident facade and credential cache carry no SDK link requirement.
-add_library(putgd_s3_wire STATIC src/storage/s3/S3WorkerProtocol.cpp src/storage/s3/IpAddress.cpp src/storage/s3/PublicUrl.cpp src/storage/s3/R2Settings.cpp)
-target_link_libraries(putgd_s3_wire PUBLIC putgd_core)
+# The same URL rules run in the resident, worker and dynamically loaded SDK module.
+add_library(putgd_s3_urls STATIC src/storage/s3/PublicUrl.cpp)
+set_target_properties(putgd_s3_urls PROPERTIES AUTOMOC OFF POSITION_INDEPENDENT_CODE ON
+  CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+target_link_libraries(putgd_s3_urls PUBLIC Qt6::Core putgd_build_options PRIVATE putgd_strings)
+add_library(putgd_s3_wire STATIC src/storage/s3/S3WorkerProtocol.cpp src/storage/s3/IpAddress.cpp src/storage/s3/R2Settings.cpp)
+target_link_libraries(putgd_s3_wire PUBLIC putgd_core putgd_s3_urls)
 # Non-Linux uses QHostAddress; the Linux resident keeps its native parser.
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_libraries(putgd_s3_wire PRIVATE Qt6::Network)
@@ -15,8 +20,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 target_link_libraries(putgd_s3 PUBLIC putgd_core putgd_credentials putgd_s3_wire PRIVATE Threads::Threads putgd_ui_control)
 add_library(putgd_s3_module MODULE src/storage/s3/S3Module.cpp src/storage/s3/S3Driver.cpp
-  src/storage/s3/S3SdkContext.cpp src/storage/s3/PublicUrl.cpp)
-target_link_libraries(putgd_s3_module PRIVATE putgd_core putgd_s3_runtime ${AWSSDK_LINK_LIBRARIES} Threads::Threads Qt6::Network)
+  src/storage/s3/S3SdkContext.cpp)
+target_link_libraries(putgd_s3_module PRIVATE putgd_core putgd_s3_urls putgd_s3_runtime ${AWSSDK_LINK_LIBRARIES} Threads::Threads Qt6::Network)
 set_target_properties(putgd_s3_module PROPERTIES OUTPUT_NAME putgd-s3
   CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

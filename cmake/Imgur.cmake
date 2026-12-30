@@ -9,8 +9,11 @@ target_include_directories(putgd_imgur_rules PUBLIC src)
 target_link_libraries(putgd_imgur_rules PUBLIC putgd_build_options putgd_strings Qt6::Core)
 add_library(putgd_imgur STATIC src/storage/imgur/ImgurProvider.cpp)
 target_link_libraries(putgd_imgur PRIVATE putgd_provider_exchange PUBLIC putgd_imgur_rules putgd_core PRIVATE Qt6::Core)
-add_executable(putgd-imgur-worker src/storage/imgur/ImgurWorkerMain.cpp src/storage/imgur/ImgurBrowser.cpp)
-target_link_libraries(putgd-imgur-worker PRIVATE putgd_worker_stdio putgd_imgur_rules putgd_core putgd_build_identity Qt6::Network Threads::Threads)
+add_library(putgd_imgur_browser STATIC src/storage/imgur/ImgurBrowser.cpp)
+set_target_properties(putgd_imgur_browser PROPERTIES AUTOMOC OFF)
+target_link_libraries(putgd_imgur_browser PUBLIC putgd_imgur_rules putgd_core Qt6::Network Threads::Threads)
+add_executable(putgd-imgur-worker src/storage/imgur/ImgurWorkerMain.cpp)
+target_link_libraries(putgd-imgur-worker PRIVATE putgd_imgur_browser putgd_worker_stdio putgd_imgur_rules putgd_core putgd_build_identity Qt6::Network Threads::Threads)
 target_compile_definitions(putgd_imgur PRIVATE
   PUTGD_IMGUR_BUILD_APP_DIR="${CMAKE_CURRENT_BINARY_DIR}"
   PUTGD_IMGUR_WORKER_PATH="$<TARGET_FILE:putgd-imgur-worker>")
