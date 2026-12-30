@@ -640,7 +640,7 @@ src/platform/wayland/CursorOutputProbe.cpp	3e23782c5d65f00ec9b03bde83d649fdf11c5
 src/platform/wayland/CursorOutputProbe.cpp	b462bb637f5e53171f9b1d36b3d83c8d15dd3154	diagnostic detail in Error.details (why the probe failed), not the message: "no output reported the cursor"
 src/platform/wayland/CursorOutputProbe.cpp	eef6dbeb194cb9310658c1e4098d33cb4ef7bd85	diagnostic detail in Error.details (why the probe failed), not the message: "connection lost"	2
 src/platform/wayland/CursorOutputProbe.cpp	ad7aecf97ee48b7df842c23ce299cc2876229e0a	diagnostic detail in Error.details (why the probe failed), not the message: "cannot connect to the compositor"
-src/platform/wayland/PlasmaDesktopFont.h	db7af63aa095a4433a67873778ad2722f56f994b	font family name
+src/platform/PlasmaDesktopFont.h	db7af63aa095a4433a67873778ad2722f56f994b	font family name
 src/platform/wayland/PortalGlobalShortcuts.cpp	a0b861f6121344b631992c8252fa8748835e4df6	D-Bus method or signal name: "Activated"
 src/platform/wayland/region_main.cpp	33a997bbad57dbd7a20d5db191762e5092a91b78	--version banner: program name and version
 src/capture/main.cpp	a1cdf02cbc4a6c1b70ce6099cbb2a82f70039807	library name passed to dlopen

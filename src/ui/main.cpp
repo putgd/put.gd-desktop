@@ -8,7 +8,9 @@
 #include "Ui.h"
 #include "Fonts.h"
 #include "QuickBackend.h"
+#include "ResidentTheme.h"
 #include "DialogAttachment.h"
+#include "platform/PlasmaDesktopFont.h"
 #include "core/AllocatorPolicy.h"
 #include "core/BuildInfo.h"
 #include "core/HostEnvironment.h"
@@ -19,6 +21,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include "putgd/strings/ui.h"
 int main(int argc,char** argv){
  if(argc==2&&std::strcmp(argv[1],"--version-json")==0){
@@ -33,6 +36,7 @@ int main(int argc,char** argv){
  putgd::UiControlPipes handles;if(!handles.valid())return 2;
  // Before the editor clears the desktop identity below: dialogs move on their own on GNOME.
  putgd::keepModalDialogsDetached();
+ const bool editImage=argc==2&&std::strcmp(argv[1],"--edit-image")==0;
  // The editor draws its own theme. Qt's built-in generic platform theme avoids
  // loading the desktop's GTK/KDE integration stack into this short-lived image
  // process (about 22 MiB RSS on GNOME 50; about 85 MiB on Plasma, whose theme
@@ -40,7 +44,7 @@ int main(int argc,char** argv){
  // Qt tries a theme plugin for every candidate name before falling back to the
  // built-in generic theme, and derives candidates from the desktop identity, so
  // that identity is cleared as well.
- if(argc==2&&std::strcmp(argv[1],"--edit-image")==0){
+ if(editImage){
   // A host program it starts gets the desktop's own values (#326).
   for(const char* name:{"QT_QPA_PLATFORMTHEME","XDG_CURRENT_DESKTOP","XDG_SESSION_DESKTOP","DESKTOP_SESSION","KDE_FULL_SESSION","GNOME_DESKTOP_SESSION_ID"})putgd::host::keep(name);
   qputenv("QT_QPA_PLATFORMTHEME","generic");
@@ -50,8 +54,21 @@ int main(int argc,char** argv){
   // 1920x1080 preview kept 36 MiB resident until the editor closed.
   if(!putgd::applyResidentAllocatorPolicy())std::fprintf(stderr,"%s\n",qPrintable(putgd::strings::ui::main::allocation_policy_failed()));
  }
- putgd::nameSoftwareSceneGraphBackend();
- QApplication app(argc,argv);
+ // putgd-ui paints its own Fusion-based style, maps IBM Plex fonts directly,
+ // reads dark/light appearance from the XDG portal and kdeglobals, and opens
+ // file choosers over the XDG portal. Suppressing KDEPlasmaPlatformTheme6.so
+ // avoids loading ~99 extra KDE Frameworks / Qt Quick / Qt Network libraries
+ // (~65 ms startup, ~30 MiB RSS) while keeping XDG_CURRENT_DESKTOP intact and
+ // reading Plasma's desktop font size directly from kdeglobals for textScale().
+ const bool suppressPlasma=!editImage&&putgd::plasmaThemeExpected(qgetenv("QT_QPA_PLATFORMTHEME"),qgetenv("XDG_CURRENT_DESKTOP"))&&putgd::plasmaThemeInstalled(QCoreApplication::libraryPaths());
+ std::unique_ptr<QApplication> appHolder;
+ {
+  std::optional<putgd::GenericResidentTheme> genericTheme;
+  if(suppressPlasma)genericTheme.emplace();
+  appHolder=std::make_unique<QApplication>(argc,argv);
+ }
+ QApplication& app=*appHolder;
+ if(suppressPlasma)putgd::Ui::setDesktopFont(putgd::kdeDesktopFont(putgd::kdeGlobalsPaths()));
  QCoreApplication::setOrganizationName("putgd");QCoreApplication::setApplicationName("putgd-ui");
  QCoreApplication::setApplicationVersion(putgd::buildVersion());
  app.setDesktopFileName("putgd-ui");app.setQuitOnLastWindowClosed(false);
@@ -65,7 +82,7 @@ int main(int argc,char** argv){
   return putgd::runImageJob(app,pipes);
  }
  putgd::Fonts::load();putgd::Ui::apply(app);app.setWindowIcon(putgd::Ui::icon("brand"));
- if(argc==2&&std::strcmp(argv[1],"--edit-image")==0){
+ if(editImage){
   // A separate on-demand process: closing it frees the image regardless of other views.
   putgd::StdioDevice pipes(handles.input(),handles.output());if(!pipes.isOpen())return 2;
   return putgd::runImageEditor(app,pipes);

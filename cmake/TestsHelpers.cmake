@@ -63,7 +63,7 @@
   target_link_libraries(test_editor PRIVATE putgd_editor_model putgd_core Qt6::Test)
   target_compile_definitions(test_editor PRIVATE PUTGD_TEST_FIXTURES="${PROJECT_SOURCE_DIR}/tests/fixtures")
   add_executable(test_quick_backend tests/unit/test_quick_backend.cpp)
-  target_link_libraries(test_quick_backend PRIVATE putgd_quick_backend Qt6::Test ${CMAKE_DL_LIBS})
+  target_link_libraries(test_quick_backend PRIVATE putgd_quick_backend Qt6::Test)
   add_test(NAME quick_backend_contract COMMAND test_quick_backend)
   add_executable(test_preview_reader tests/unit/test_preview_reader.cpp)
   target_link_libraries(test_preview_reader PRIVATE putgd_preview_reader Qt6::Test)
