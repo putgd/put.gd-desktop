@@ -34,7 +34,7 @@ QJsonObject details(const QJsonObject& reading, const QString& mode, QStringList
     return result;
 }
 
-QString hint(bool ruler, bool held) {
-    return !ruler ? labels::pick_hint() : held ? labels::copy_hint() : labels::drag_hint();
+QString hint(const QString& mode, bool held) {
+    return mode == "window" ? labels::window_hint() : mode != "ruler" ? labels::pick_hint() : held ? labels::copy_hint() : labels::drag_hint();
 }
 }

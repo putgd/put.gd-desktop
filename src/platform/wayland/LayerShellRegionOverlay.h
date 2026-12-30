@@ -32,7 +32,7 @@ public:
  // frozen: frames carry the pixels captured before selection (#629), shown as
  // the backdrop; otherwise the layer surfaces are transparent over the live desktop.
  explicit LayerShellRegionOverlay(QList<CaptureFrame>,QObject* parent=nullptr,bool recording=false,QString outcome={},bool frozen=false);
- void setTool(const QString& mode){tool_.start(mode,QCursor::pos());}
+ void setTool(const QString& mode,const QJsonArray& windows={}){tool_.start(mode,QCursor::pos(),windows);}
  QJsonObject reading() const {return tool_.reading();}
  ~LayerShellRegionOverlay() override;
  void start();

@@ -174,10 +174,10 @@ void WaylandCaptureAdapter::captureScreens(QList<CaptureFrame> frozen,quint64 re
   guard->compose(std::move(frames),std::move(layout),revision,selection,limits,std::move(cb));
  });
 }
-void WaylandCaptureAdapter::selectFrozen(QList<CaptureFrame> frozen,quint64 revision,ResourceLimits limits,std::function<void(PayloadResult)> cb,const QString& outcome,bool remember,QString tool){
+void WaylandCaptureAdapter::selectFrozen(QList<CaptureFrame> frozen,quint64 revision,ResourceLimits limits,std::function<void(PayloadResult)> cb,const QString& outcome,bool remember,QString tool,QJsonArray windows){
  QPointer<WaylandCaptureAdapter> guard(this);const auto generation=generation_;auto layout=frozen;
  // Read every output before any selector surface maps; open menus stay in frame.
- captureFrames(std::move(frozen),layout,revision,limits,[guard,layout,revision,limits,generation,outcome,remember,tool,cb=std::move(cb)](QList<CaptureFrame> frames,Error error)mutable{
+ captureFrames(std::move(frozen),layout,revision,limits,[guard,layout,revision,limits,generation,outcome,remember,tool,windows,cb=std::move(cb)](QList<CaptureFrame> frames,Error error)mutable{
   if(error){if(!error.details.contains("stage"))error.details["stage"]="freeze";cb({{},error});return;}
   if(!guard||guard->generation_!=generation){cb({{},{"cancelled",putgd::strings::platform::failure::desktop_cancelled(),{}}});return;}
   auto reading=std::make_shared<QJsonObject>();
@@ -190,7 +190,7 @@ void WaylandCaptureAdapter::selectFrozen(QList<CaptureFrame> frozen,quint64 revi
    if(!guard->unchanged(layout,revision)){(*reply)({{},{"display_changed",putgd::strings::platform::failure::selection_layout_changed(),{}}});return;}
    if(!tool.isEmpty()){(*reply)(screen::payload(*reading));return;}
    guard->compose(std::move(*pixels),layout,revision,selection,limits,guard->remembering(selection,layout,std::move(*reply),remember));
-  },outcome,*pixels,guard->captureAppearance_,tool,reading);
+  },outcome,*pixels,guard->captureAppearance_,tool,reading,windows);
   if(guard)guard->selectorStarted();
  });
 }

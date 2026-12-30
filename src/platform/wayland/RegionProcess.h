@@ -24,7 +24,8 @@ public:
  ~WaylandRegionProcess() override;
  // pixels (Screenshot first, #629): the frozen frames, in layout order, that the
  // helper shows as its backdrop. Empty keeps the transparent live selector.
- void start(const QList<CaptureFrame>&,std::function<void(QRectF,Error)>,QString outcome={},const QList<CaptureFrame>& pixels={},QJsonObject appearance={},QString tool={},std::shared_ptr<QJsonObject> reading={});
+ // windows: what the tool "window" chooses from, as ScreenTool::start() takes them.
+ void start(const QList<CaptureFrame>&,std::function<void(QRectF,Error)>,QString outcome={},const QList<CaptureFrame>& pixels={},QJsonObject appearance={},QString tool={},std::shared_ptr<QJsonObject> reading={},QJsonArray windows={});
  // Live selection before durable acceptance: the selector shows now, and its
  // geometry waits for begin(). No pixels are involved until the caller acts on
  // that result. terminal reports a failure or cancellation before begin();
@@ -105,7 +106,7 @@ private:
  QProcess* prestarted_=nullptr; bool prestartedRunning_=false; QTimer prestartExpiry_;
  void dropPrestarted(bool wait=false);
  std::function<void(QRectF,Error)> reply_;
- QString tool_;std::shared_ptr<QJsonObject> reading_;
+ QString tool_;QJsonArray windows_;std::shared_ptr<QJsonObject> reading_;
  Error failure_; QJsonObject lastExit_;
  HelperOutput output_{"putgd-region",logCapture()};
  bool ready_=false,begun_=false,resultReceived_=false,accepted_=false,cancelling_=false,terminal_=false,teardownCertified_=false,cleanupRequired_=false,closing_=false;

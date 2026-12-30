@@ -34,12 +34,13 @@ public:
 // A desktop whose selector needs no pixels, as on Plasma: what the picture is read from waits for the hold.
 class HoldingSource final:public SourceAdapter {
 public:
- bool holds=true,hidesBanners=false;int started=0,read=0;QElapsedTimer click;qint64 startedAt=-1;
+ bool holds=true,hidesBanners=false;int started=0,read=0;QList<bool> chose;QElapsedTimer click;qint64 startedAt=-1;
  QJsonObject capabilities()const override{return {{"region",true},{"monitor",true},{"desktop",true}};}
  bool holdsPixels()const override{return holds;}
  bool hidesOwnBanners()const override{return hidesBanners;}
+ void countdown(int,std::function<void(Error)> done)override{done({});}
  void acquire(const QString&,const ResourceLimits&,std::function<void(PayloadResult)> done)override{
-  ++started;startedAt=click.elapsed();
+  ++started;chose.append(chooseWindow_);startedAt=click.elapsed();
   const auto picture=[this,done=std::move(done)]{++read;done({{},{"cancelled","Synthetic end",{}}});};
   if(pixelsHeld())afterHold(picture);else picture();
  }
@@ -224,6 +225,23 @@ private slots:
   const auto connection=destinationcheck::fingerprint(settings.snapshot().profiles.value("test"));
   checks.encryptChecked("test",connection,true,{});QVERIFY(shown());
   checks.encryptChecked("test",connection,false,"Synthetic refusal");QVERIFY(!shown());
+  operations.shutdown();
+ }
+ // #4331: opening the menu can move the focus, so only its entry asks which window, now or after the delay.
+ void onlyTheMenuAsksWhichWindow(){
+  QTemporaryDir dir;ProviderRegistry registry;SettingsService settings(dir.filePath("config.json"),[&registry](auto id,auto value){return registry.validate(id,value);});
+  auto document=configuration(dir.path(),true);QVERIFY(settings.save(document,{}));
+  HoldingSource source;OperationService operations(dir.filePath("data"),settings,registry,source);
+  TrayController tray(operations,[](const QString&){},[]{});
+  PUTGD_TRY_VERIFY(operations.ready());
+  auto* native=tray.findChild<NativeTray*>();QVERIFY(native);
+  const auto done=[&](const QList<bool>& chose){return source.chose==chose&&!operations.hasActiveCaptureOrSelection();};
+  emit native->actionActivated("window",{});PUTGD_TRY_VERIFY(done({true}));
+  tray.invokeShortcut("window");PUTGD_TRY_VERIFY(done({true,false}));
+  operations.invoke("window",[](Error,QJsonObject){});PUTGD_TRY_VERIFY(done({true,false,false}));
+  auto preferences=document["preferences"].toObject();preferences["captureDelaySeconds"]=3;document["preferences"]=preferences;
+  QVERIFY(settings.save(document,settings.revision()));
+  emit native->actionActivated("window",{});PUTGD_TRY_VERIFY(done({true,false,false,true}));
   operations.shutdown();
  }
 private:

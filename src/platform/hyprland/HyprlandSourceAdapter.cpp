@@ -94,22 +94,24 @@ void HyprlandSourceAdapter::freezeActiveWindow(std::function<void(QJsonObject,Er
  ipc_.json("j/activewindow",[guard,reply=std::move(reply)](QJsonDocument document,Error error){
   if(!guard){reply({},{"cancelled",putgd::strings::platform::failure::window_cancelled(),{}});return;}
   if(error){reply({},error);return;}
-  const auto window=document.object();
-  const auto identity=window["stableId"].toString();
-  if(identity.isEmpty()||window["address"].toString().isEmpty()){reply({},{"target_unavailable",focusMessage,{}});return;}
-  const auto pid=qint64(window["pid"].toDouble());
-  if(guard->ownWindow(pid,window["class"].toString())){reply({},{"target_unavailable",focusMessage,{{"reason","put.gd's own window is active"}}});return;}
-  QJsonObject frozen{{"identity",identity},{"address",window["address"]},{"pid",double(pid)},{"appId",window["class"]},{"title",window["title"]},
-   {"at",window["at"]},{"size",window["size"]},{"workspace",window["workspace"].toObject()["name"]},{"xwayland",window["xwayland"]}};
-  // The protocol, not the IPC, must say that this identifier is that window.
-  guard->mapping_.addressFor(identity,[guard,frozen,reply](QString address,Error error){
-   if(!guard){reply({},{"cancelled",putgd::strings::platform::failure::window_cancelled(),{}});return;}
-   if(error){reply({},error);return;}
-   if(!ToplevelMapping::sameAddress(address,frozen["address"].toString())){
-    reply({},{"capture_target",putgd::strings::platform::hyprland_source_adapter::the_active_window_changed_it(),{{"identity",frozen["identity"]},{"ipcAddress",frozen["address"]},{"protocolAddress",address}}});return;
-   }
-   reply(frozen,{});
-  });
+  guard->confirmWindow(document.object(),reply);
+ });
+}
+void HyprlandSourceAdapter::confirmWindow(const QJsonObject& window,std::function<void(QJsonObject,Error)> reply){
+ const auto identity=window["stableId"].toString();
+ if(identity.isEmpty()||window["address"].toString().isEmpty()){reply({},{"target_unavailable",focusMessage,{}});return;}
+ const auto pid=qint64(window["pid"].toDouble());
+ if(ownWindow(pid,window["class"].toString())){reply({},{"target_unavailable",focusMessage,{{"reason","put.gd's own window is active"}}});return;}
+ QJsonObject frozen{{"identity",identity},{"address",window["address"]},{"pid",double(pid)},{"appId",window["class"]},{"title",window["title"]},
+  {"at",window["at"]},{"size",window["size"]},{"workspace",window["workspace"].toObject()["name"]},{"xwayland",window["xwayland"]}};
+ // The protocol, not the IPC, must say that this identifier is that window.
+ mapping_.addressFor(identity,[guard=QPointer<HyprlandSourceAdapter>(this),frozen,reply=std::move(reply)](QString address,Error error){
+  if(!guard){reply({},{"cancelled",putgd::strings::platform::failure::window_cancelled(),{}});return;}
+  if(error){reply({},error);return;}
+  if(!ToplevelMapping::sameAddress(address,frozen["address"].toString())){
+   reply({},{"capture_target",putgd::strings::platform::hyprland_source_adapter::the_active_window_changed_it(),{{"identity",frozen["identity"]},{"ipcAddress",frozen["address"]},{"protocolAddress",address}}});return;
+  }
+  reply(frozen,{});
  });
 }
 void HyprlandSourceAdapter::listWindows(RecordingWindows::Reply reply){
@@ -159,17 +161,74 @@ QJsonObject HyprlandSourceAdapter::capabilities()const{
   {"capture",QJsonObject{{"region",region},{"text",region},{"copyimage",region},{"pickcolor",region},{"ruler",region},{"pin",region},{"window",window},{"desktop",desktop},{"monitor",monitor},{"repeat",repeat}}},{"delay",delay},{"clipboard",clipboard_.status()},
   {"shortcuts",shortcuts}};
 }
-void HyprlandSourceAdapter::captureActiveWindow(const ResourceLimits& limits,quint64 generation,std::function<void(QImage,Error)> complete){
+void HyprlandSourceAdapter::captureActiveWindow(const ResourceLimits& limits,quint64 generation,WindowReply complete){
+ // Without the selector the tray keeps the window that has the focus.
+ const auto status=capabilities();
+ if(chooseWindow_&&status["capture"]["region"]["available"].toBool()){chooseWindow(limits,generation,std::move(complete));return;}
  // Freeze the active window at invocation through IPC, then read its pixels
  // now: a focus change or put.gd's own window opening later cannot retarget it.
- QPointer<HyprlandSourceAdapter> guard(this);
- freezeActiveWindow([guard,complete,limits,generation](QJsonObject target,Error error){
+ freezeActiveWindow(readWindow(limits,generation,std::move(complete)));
+}
+std::function<void(QJsonObject,Error)> HyprlandSourceAdapter::readWindow(const ResourceLimits& limits,quint64 generation,WindowReply complete){
+ return [guard=QPointer<HyprlandSourceAdapter>(this),complete=std::move(complete),limits,generation](QJsonObject target,Error error){
   if(error){complete({},std::move(error));return;}
   // Cancelled while the window was being mapped: start no capture.
   if(!guard||guard->generation_!=generation){complete({},{"cancelled",putgd::strings::platform::failure::window_cancelled(),{}});return;}
   guard->capture_.captureToplevel(target["identity"].toString(),limits,[complete](QImage image,Error error){
    if(!error&&refusedFrame(image)){complete({},permissionError());return;}
    complete(std::move(image),std::move(error));
+  });
+ };
+}
+QList<QJsonObject> HyprlandSourceAdapter::windowsInFront(const QJsonArray& clients,const QJsonArray& monitors,QRegion screens,const std::function<bool(const QJsonObject&)>& own){
+ QStringList shown;for(const auto& value:monitors){const auto monitor=value.toObject();shown<<monitor["activeWorkspace"]["name"].toString()<<monitor["specialWorkspace"]["name"].toString();}
+ QList<QJsonObject> windows,seen;
+ // "visible" is false behind a maximized or full-screen window.
+ for(const auto& value:clients){
+  const auto w=value.toObject();const auto workspace=w["workspace"]["name"].toString();
+  if(w["mapped"].toBool(true)&&w["visible"].toBool(true)&&!w["hidden"].toBool()&&!workspace.isEmpty()&&shown.contains(workspace))windows.prepend(w);
+ }
+ // Hyprland lists each layer bottom to top, but not the layers themselves.
+ const auto layer=[](const QJsonObject& w){return 2*w["workspace"]["name"].toString().startsWith("special:")+w["floating"].toBool();};
+ std::stable_sort(windows.begin(),windows.end(),[layer](const auto& a,const auto& b){return layer(a)>layer(b);});
+ for(const auto& w:std::as_const(windows)){
+  const QRect area(w["at"][0].toInt(),w["at"][1].toInt(),w["size"][0].toInt(),w["size"][1].toInt());
+  if(!screens.intersects(area))continue;
+  screens-=area;seen.append(w);
+  if(own(w))seen.last().remove("stableId");
+ }
+ return seen;
+}
+void HyprlandSourceAdapter::chooseWindow(const ResourceLimits& limits,quint64 generation,WindowReply complete){
+ const auto stopped=[guard=QPointer<HyprlandSourceAdapter>(this),generation,complete](Error error){
+  if(!error&&(!guard||guard->generation_!=generation))error={"cancelled",putgd::strings::platform::failure::window_cancelled(),{}};
+  if(error)complete({},error);
+  return bool(error);
+ };
+ ipc_.json("j/monitors",[this,stopped,limits,generation,complete](QJsonDocument monitors,Error error){
+  if(stopped(error))return;
+  ipc_.json("j/clients",[this,stopped,limits,generation,complete,monitors=monitors.array()](QJsonDocument clients,Error error){
+   if(stopped(error))return;
+   QRegion screens;for(const auto& frame:layout())screens+=frame.logicalRect.toAlignedRect();
+   const auto windows=windowsInFront(clients.array(),monitors,screens,[this](const QJsonObject& w){return ownWindow(qint64(w["pid"].toDouble()),w["class"].toString());});
+   QJsonArray areas;QList<QJsonObject> offered;
+   for(const auto& w:windows){
+    const bool offer=!w["stableId"].toString().isEmpty();if(offer)offered.append(w);
+    areas.append(QJsonArray{w["at"][0],w["at"][1],w["size"][0],w["size"][1],offer});
+   }
+   if(offered.isEmpty()){complete({},{"target_unavailable",focusMessage,{}});return;}
+   if(offered.size()==1){confirmWindow(offered.first(),readWindow(limits,generation,complete));return;}
+   selectFrozen(layout(),outputs_.revision(),limits,[this,stopped,limits,generation,complete,windows](PayloadResult result){
+    if(stopped(result.error))return;
+    const auto chosen=windows.value(QJsonDocument::fromJson(result.payload.bytes)["window"].toInt(-1));
+    // The picture was frozen; the window may not have waited.
+    ipc_.json("j/clients",[this,stopped,limits,generation,complete,chosen](QJsonDocument clients,Error error){
+     if(stopped(error))return;
+     const auto listed=clients.array();
+     for(const auto& value:listed)if(const auto now=value.toObject();now["stableId"]==chosen["stableId"]&&now["at"]==chosen["at"]&&now["size"]==chosen["size"]&&now["workspace"]==chosen["workspace"]){confirmWindow(chosen,readWindow(limits,generation,complete));return;}
+     complete({},{"capture_target",putgd::strings::platform::hyprland_source_adapter::window_closed_or_moved(),{}});
+    });
+   },captureOutcome_,false,"window",areas);
   });
  });
 }

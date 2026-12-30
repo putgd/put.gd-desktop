@@ -47,6 +47,9 @@ public:
  // are read. Every other delayed capture counts down before its target is
  // frozen, through delayed().
  void setCaptureDelay(int seconds) { captureDelay_=seconds>0?seconds:0; }
+ // "Capture window" from the tray: opening its menu can move the focus, so
+ // Hyprland lets the person click the window. Every other adapter ignores it.
+ void setChooseWindow(bool choose) { chooseWindow_=choose; }
  // Shows the countdown and answers once it has ended and nothing of it is left
  // on screen: {} at expiry, cancelled when the user dismissed it or the
  // acquisition was cancelled, or why this desktop cannot show one. It reads no
@@ -136,6 +139,7 @@ protected:
  QString captureOutcome_;
  bool regionScreenshotFirst_=false;
  int captureDelay_=0;
+ bool chooseWindow_=false;
 private:
  int pixelHolds_=0;QList<std::function<void()>> heldReads_;
 };

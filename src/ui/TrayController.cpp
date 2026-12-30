@@ -1175,6 +1175,8 @@ void TrayController::runMenuCommand(const QString& action,const QString& token) 
 }
 void TrayController::runCommand(const QString& action) {
  if (action=="close-pins") operations_.closePins();
+ // #4331: the way to this entry can have moved the focus to another window.
+ else if (action=="window") invokeAction(action, false, {{"choose", true}});
  else if (Settings::invocableActionNames().contains(action)) invokeAction(action);
  else if (action.startsWith("delay-")) operations_.setCaptureDelayPreference(action.mid(6).toInt());
  // Raises the recording's bar or review window; with none running (it ended
