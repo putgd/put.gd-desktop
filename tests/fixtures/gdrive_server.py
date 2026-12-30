@@ -56,6 +56,8 @@ class State:
         self.root_get_calls = 0
         self.refresh_count = 0
         self.upload_count = 0
+        self.multipart_attempts = 0
+        self.next_multipart_status = None
         self.permission_create_count = 0
         self.files = {}  # file_id -> {id, name, mimeType, parents, data, md5, version, trashed, appProperties, permissions}
         self.uploads = {}  # upload_id -> {meta, total, chunks: bytearray, aborted: bool}
@@ -210,6 +212,7 @@ def make_handler(state: State):
                             "lastRotatedRefreshToken": state.last_rotated_refresh_token,
                             "filesListCount": state.files_list_count,
                             "uploadCount": state.upload_count,
+                            "multipartAttempts": state.multipart_attempts,
                             "permissionCreateCount": state.permission_create_count,
                             "lastTokenClientId": state.last_token_client_id,
                             "lastTokenHadSecret": state.last_token_had_secret,
@@ -355,6 +358,8 @@ def make_handler(state: State):
                         state.fail_resumable_chunk_once = bool(cfg["failResumableChunkOnce"])
                     if "omitRangeOnce" in cfg:
                         state.omit_range_once = bool(cfg["omitRangeOnce"])
+                    if "nextMultipartStatus" in cfg:
+                        state.next_multipart_status = cfg["nextMultipartStatus"]
                     if "failNextMultipart503AfterSave" in cfg:
                         state.fail_next_multipart_503_after_save = bool(cfg["failNextMultipart503AfterSave"])
                     if "failNextProbe503" in cfg:
@@ -566,6 +571,16 @@ def make_handler(state: State):
             if path == "/upload/drive/v3/files":
                 upload_type = qs.get("uploadType", [""])[0]
                 if upload_type == "multipart":
+                    with state.lock:
+                        state.multipart_attempts += 1
+                        status = state.next_multipart_status
+                        state.next_multipart_status = None
+                    if status == 307:
+                        self.send_empty(307, [("Location", self.path)])
+                        return
+                    if status == 401:
+                        self.send_json(401, {"error": {"code": 401, "message": "Expired token"}})
+                        return
                     meta, data = parse_multipart_related(self.headers.get("Content-Type", ""), raw)
                     if meta is None:
                         self.send_json(400, {"error": {"code": 400, "message": "Invalid multipart"}})

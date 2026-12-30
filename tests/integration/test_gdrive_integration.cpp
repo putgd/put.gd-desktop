@@ -315,6 +315,52 @@ private slots:
     }
 
 
+    void streamedUploadsRespectRedirectAndRetryBoundaries() {
+        MockGDriveServer server;
+        QVERIFY(server.start());
+        CredentialStore store;
+        GDriveProvider provider(store, UploadPolicy{chunkGranularityBytes, chunkGranularityBytes});
+        const auto dest = makeDest(server.url(), rootFolderId, QStringLiteral("acct-perm-001"));
+        seedCredentials(store, server, dest);
+        QTemporaryDir tmp;
+        UploadRequest req;
+        req.destination = dest;
+        req.candidate = QStringLiteral("multipart.bin");
+        req.publicationId = QStringLiteral("pub-multipart");
+        req.condition = QStringLiteral("absent");
+        req.artifact = writeTempArtifact(tmp, req.candidate, QByteArray(128 * 1024, 'M'));
+        const auto upload = [&] {
+            UploadResult result;
+            provider.upload(req, [&](UploadResult r) { result = r; });
+            return result.status;
+        };
+        const auto state = [&] { return server.adminGet(QStringLiteral("/__admin/state")); };
+
+        // The fixture answers after consuming the body. Only the provider may retry.
+        QVERIFY(server.adminPost(QStringLiteral("/__admin/config"), {{"nextMultipartStatus", 307}}));
+        QCOMPARE(upload(), QStringLiteral("failed"));
+        QCOMPARE(state()["multipartAttempts"].toInt(), 1);
+        QCOMPARE(state()["uploadCount"].toInt(), 0);
+
+        QVERIFY(server.adminPost(QStringLiteral("/__admin/config"), {{"nextMultipartStatus", 401}}));
+        QCOMPARE(upload(), QStringLiteral("uploaded"));
+        const auto retried = state();
+        QCOMPARE(retried["multipartAttempts"].toInt(), 3);
+        QCOMPARE(retried["refreshCount"].toInt(), 1);
+        QCOMPARE(retried["uploadCount"].toInt(), 1);
+
+        // A 308 response advances the file offset. Include a short final chunk.
+        req.candidate = QStringLiteral("resumable.bin");
+        req.publicationId = QStringLiteral("pub-resumable");
+        req.artifact = writeTempArtifact(tmp, req.candidate, QByteArray(chunkGranularityBytes, 'A')
+                                                           + QByteArray(chunkGranularityBytes, 'B') + "tail");
+        int checkpoints = 0;
+        req.checkpoint = [&](const QJsonObject&, std::function<void(Error)> ack) { ++checkpoints; ack({}); };
+        QCOMPARE(upload(), QStringLiteral("uploaded"));
+        QCOMPARE(checkpoints, 1);
+        QCOMPARE(state()["fileIds"].toArray().size(), 2);
+    }
+
     void multipartUploadCollisionReconcileSharingAndConditionalDelete() {
         MockGDriveServer server;
         QVERIFY(server.start());

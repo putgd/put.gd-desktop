@@ -322,7 +322,11 @@ Response performHttp(QNetworkAccessManager& nam, const QByteArray& verb, const Q
     req.setAttribute(QNetworkRequest::Http2AllowedAttribute, true);
     req.setHeader(QNetworkRequest::UserAgentHeader, QByteArray("put.gd/") + QByteArray(putgd::buildVersion()));
     for (const auto& [k, v] : headers) req.setRawHeader(k, v);
-    if (contentLength >= 0) req.setHeader(QNetworkRequest::ContentLengthHeader, contentLength);
+    if (contentLength >= 0) {
+        req.setHeader(QNetworkRequest::ContentLengthHeader, contentLength);
+        // Qt otherwise buffers each sequential body in full before sending it.
+        if (bodyDevice) req.setAttribute(QNetworkRequest::DoNotBufferUploadDataAttribute, true);
+    }
 
     QNetworkReply* reply = nullptr;
     if (verb == "GET") reply = nam.get(req);
