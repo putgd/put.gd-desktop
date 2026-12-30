@@ -18,21 +18,21 @@ dropped on 2026-10-31; CI no longer compiles or provisions Windows.
 
 | Workflow | Runs on | Does |
 | --- | --- | --- |
-| `ci.yml` | every pull request, pushes to `nightly`, manual runs; called by nightly and release | contracts, Linux tests, clang ASan/UBSan core tests, packages, the AppImage's pipewiresrc on PipeWire 1.6; on `nightly` pushes, cache pruning |
+| `ci.yml` | every pull request, pushes to `nightly`, manual runs; called by nightly and release | contracts, Linux tests, clang ASan/UBSan core tests, packages, the AppImage's pipewiresrc on PipeWire 1.6, the test map against the UI catalog; on `nightly` pushes, cache pruning |
 | `nix.yml` | pushes to `nightly` | build the flake and check the installed package independently of CI and publication |
 | `ci-images.yml` | called first by `ci.yml`, `nightly.yml` and `sanitizer-build.yml`; 00:17 UTC daily and manual | check the prebuilt images the container jobs run in and build any whose inputs changed; daily, build the new week's images ([CI images](#ci-images)) |
 | `package.yml` | called by `ci.yml` | five native packages, AppImage, their SBOMs and vulnerability scan, and with a tag the collected `release-assets` |
 | `nightly.yml` | 10:23 UTC daily and manual | skip unchanged source, or tag the commit and publish the packages push CI built for it (testing and packaging here when it can't), then notify put.gd-site; run every test under clang ASan/UBSan; re-scan the latest stable release's SBOMs |
 | `nightly-publish.yml` | called by `nightly.yml` | hold the `nightly-publication` lock while it tags, publishes and prunes, one nightly at a time |
 | `sanitizer-build.yml` | pushes to `nightly` | compile all targets with Clang, ASan and UBSan, save the compiler cache and report failures in a tracking issue |
-| `ui-catalog.yml` | called by `nightly.yml`, by `ci.yml` for a pull request that changes the test map's rows or pin, and by a manual `ci.yml` run with the `package_only` input | render the [UI catalog](../design/ui-catalog.md) |
+| `ui-catalog.yml` | called by `nightly.yml`, by `ci.yml` for a pull request into `nightly` that changes the test map's rows or pin, and by a manual `ci.yml` run with the `package_only` input | render the [UI catalog](../design/ui-catalog.md) |
 | `map-redraw.yml` | manual, or started by `tools/lab/surface_map/evidence_results.py publish` | draw [map.put.gd](https://map.put.gd) again for the newest published nightly, with the automated test results recorded in put.gd-evidence since; it does nothing while a nightly is running, and `-f dry_run=true` uploads nothing. Like the nightly, it writes the front page as `index.html` and the detailed map as `details.html`. If the front page can't be drawn or its numbers don't match the data, the run warns and the detailed map is published as both |
 | `release.yml` | pushes to `main` and manual | tag the stable merge commit, test, package and stage a draft |
 | `renovate.yml` | 04:17 UTC Mondays and manual; pull requests that change it | open dependency-update pull requests against `nightly`; on pull requests, a read-only lookup ([dependency updates](#dependency-updates)) |
 
 The single required status check is the `CI` job. It requires successful
-path selection, contracts, and the Linux, sanitizer, package and PipeWire jobs
-that the change selects. It rejects an unexpected skip or cancellation.
+path selection, contracts, and the Linux, sanitizer, package, PipeWire and
+**map-catalog** jobs that the change selects. It rejects an unexpected skip or cancellation.
 It does not wait for Nix, so check that result separately before merging.
 
 A push to `nightly` builds its packages beside the `CI` check, which doesn't wait
