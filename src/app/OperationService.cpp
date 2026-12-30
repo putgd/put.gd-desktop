@@ -2271,7 +2271,13 @@ Error OperationService::recordingUploadCheck(const Operation& op,const QString& 
  if(encrypt&&!profileId.isEmpty()&&profileId!=op.destination.profileId&&profileId==encryptingProfile(op.settings,op.destination.profileId))
   if(auto weaker=passphraseCarried(op.settings,op.destination.profileId,profileId,false))return weaker;
 
-  const auto refusal=uploadRefusal(op,settings_.snapshot(),profileId,{{name,bytes}},encrypt);
+  auto refusal=uploadRefusal(op,settings_.snapshot(),profileId,{{name,bytes}},encrypt);
+  // #4297: over the inline limit it goes out as a page with a data file beside it, which the destination's links must serve.
+  if(!refusal&&encrypt&&bytes>encryptInlineLimit_&&routeOf(op).destination=="upload"){
+   const auto target=profileId.isEmpty()?op.destination.profileId:profileId;const auto policy=uploadPolicy(op,true);
+   if(const auto found=FileUploads::candidate(op.settings,providers_,policy,target);found&&!FileUploads::servesSplit(found->caps))
+    refusal=FileUploads::withAlternatives({"encrypt_split_unavailable",putgd::strings::resident::operation_service::files_over_64_mb_are(),{{"profileId",target}}},FileUploads::eligibleDestinations(op.settings,providers_,policy,{{name,bytes}},target));
+  }
   // Sol A17: a clip its image-only destination refuses for its format and its link refuses too (can't take the upload
   // at all, or too large once exported): the council's body and recovery, refusedBy the link.
   const auto own=op.destination.profileId;const auto link=FileUploads::otherUploads(op.settings,providers_,own);
