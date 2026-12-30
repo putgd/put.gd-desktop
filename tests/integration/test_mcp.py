@@ -182,12 +182,61 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             await server.call_tool('drive_recording_review', dict(args, action='updateAnnotation', annotation=patch))
         adapter.call.assert_not_awaited()
 
+    async def test_safe_fields_and_aliases(self):
+        from unittest.mock import AsyncMock
+        adapter = CliAdapter('/does/not/exist')
+        adapter.call = AsyncMock(return_value={'ok': True, 'result': {}})
+        server = create_server(adapter)
+        for name, args, field, reason in [
+            ('perform_action', {'action': 123}, 'action', 'invalid_type'),
+            ('perform_action', {'action': 'region', 'delay_seconds': '3'}, 'delay_seconds', 'invalid_type'),
+            ('manage_pins', {'action': 'move', 'x': 10}, 'action', 'invalid_value'),
+            ('manage_pins', {'action': 'list', 'x': 10}, 'x', 'unexpected_field'),
+            ('create_diagnostics_bundle', {'copy_link': True}, 'copy_link', 'invalid_value'),
+            ('drive_recording_review', {'action': 'placeMask', 'id': 'sample'}, None, 'missing'),
+            ('drive_recording_review', {'action': 'timelineHeight', 'id': 'sample'}, None, 'missing'),
+            ('perform_action', {'action': 'ruler', 'delay_seconds': 3}, 'delay_seconds', 'invalid_value'),
+            ('copy_history_image', {}, 'id', 'missing'),
+            ('copy_history_image', {'id': 'test', 'private-key': 'private-value'}, None, 'unexpected_field'),
+            ('upload_files', {'paths': [123]}, 'paths', 'invalid_type'),
+            ('patch_configuration', {'patch': {'token': 'private-value'}, 'expected_revision': 'r'}, 'patch', 'invalid_value'),
+            ('drive_history', {'action': 'setFilter', 'key': 'private-key', 'value': 'true'}, 'key', 'invalid_value'),
+            ('drive_page_composer', {'action': 'move', 'from_index': 0, 'to_index': -1}, 'to_index', 'invalid_value'),
+            ('drive_recording_review', {'action': 'seek', 'id': 'test'}, 'time_us', 'missing'),
+            ('drive_gcs_destination', {'action': 'set', 'field': 'private-key', 'value': '123'}, 'field', 'invalid_value'),
+        ]:
+            reply = await server.call_tool(name, args)
+            envelope = reply.structured_content or json.loads(reply.content[0].text)
+            expected = {'reason': reason}
+            if field:
+                expected['field'] = field
+            self.assertIn('error', envelope, name)
+            self.assertEqual(envelope['error']['details'], expected, name)
+            self.assertNotIn('private-', str(reply))
+        for provider in ('gdrive', 'dropbox'):
+            for field in ('connectTimeoutSeconds', 'requestTimeoutSeconds'):
+                reply = await server.call_tool(f'drive_{provider}_destination', {'action': 'set', 'field': field, 'value': '12'})
+                self.assertEqual(reply.structured_content['error']['details']['field'], 'field')
+        adapter.call.assert_not_awaited()
+        for key in ('includeCanceled', 'includeCancelled'):
+            for params in ({'action': 'setFilter', 'value': 'true'}, {'action': 'removeFilter'}):
+                adapter.call.reset_mock()
+                await server.call_tool('drive_history', params | {'key': key})
+                adapter.call.assert_awaited_once_with('ui.history', params | {'key': 'includeCanceled'})
+        for provider in ('r2', 'gcs'):
+            for field in ('connectTimeout', 'requestTimeout'):
+                for suffix in ('Ms', 'Seconds'):
+                    adapter.call.reset_mock()
+                    await server.call_tool(f'drive_{provider}_destination', {'action': 'set', 'field': field + suffix, 'value': '12'})
+                    adapter.call.assert_awaited_once_with(f'ui.{provider}Destination', {'action': 'set', 'field': field + 'Ms', 'value': '12'})
+
     async def test_invalid_input_never_spawns_cli(self):
         # What an agent must never get through: an action outside the list, a secret
         # written through a configuration patch, a delete without its acknowledgement,
         # an update from an image of its choosing.
         adapter = CliAdapter('/does/not/exist')
         server = create_server(adapter)
+        schemas = {tool.name: tool.input_schema for tool in await server.list_tools()}
         for name, args in [
             ('edit_image', {'id': 'synthetic-operation', 'commands': [{'op': 'redactText', 'categories': ['email']}, {'op': 'undo'}]}),
             # #1618: terms and patterns need the list category, stay inside their limits, and never carry a line break.
@@ -351,6 +400,10 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             result = await server.call_tool(name, args)
             envelope = result.structured_content or json.loads(result.content[0].text)
             self.assertEqual(envelope['error']['code'], 'invalid_request', name)
+            details = envelope['error']['details']
+            self.assertTrue(details['reason'], name)
+            if 'field' in details:
+                self.assertIn(details['field'], schemas[name]['properties'], name)
 
     def test_redact_terms_and_patterns_follow_the_shared_table(self):
         # #1618: the editor's validation table (tests/fixtures/text/redact-validation.json) feeds the same inputs
