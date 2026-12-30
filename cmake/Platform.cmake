@@ -98,12 +98,31 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       DEPENDS "${protocol_xml}" VERBATIM)
     list(APPEND putgd_capture_protocol_sources "${protocol_dir}/${protocol_name}-client-protocol.h" "${protocol_dir}/${protocol_name}-protocol.c")
   endforeach()
-  # A minimised window brought back by labwc's window list (#3570). Apart from putgd_wayland, because every window uses it.
-  add_library(putgd_minimized_window STATIC src/platform/wayland/MinimizedWindow.cpp
+  # The clipboard keeper uses only the data-control protocols. The window
+  # restore code needs only the toplevel list. Keep both independent of Qt.
+  add_library(putgd_wayland_datacontrol_proto STATIC
+    "${protocol_dir}/ext-data-control-v1-client-protocol.h" "${protocol_dir}/ext-data-control-v1-protocol.c"
+    "${protocol_dir}/wlr-data-control-unstable-v1-client-protocol.h" "${protocol_dir}/wlr-data-control-unstable-v1-protocol.c")
+  add_library(putgd_wayland_toplevel_proto STATIC
     "${protocol_dir}/wlr-foreign-toplevel-management-unstable-v1-client-protocol.h"
     "${protocol_dir}/wlr-foreign-toplevel-management-unstable-v1-protocol.c")
-  target_include_directories(putgd_minimized_window PUBLIC src PRIVATE "${protocol_dir}")
-  target_link_libraries(putgd_minimized_window PUBLIC Qt6::Widgets putgd_build_options PRIVATE PkgConfig::PUTGD_WAYLAND)
+  list(FILTER putgd_capture_protocol_sources EXCLUDE REGEX "wlr-foreign-toplevel-management")
+  add_library(putgd_wayland_protocols STATIC ${putgd_capture_protocol_sources}
+    "${protocol_dir}/xdg-output-unstable-v1-client-protocol.h" "${protocol_dir}/xdg-output-unstable-v1-protocol.c")
+  foreach(protocol_target putgd_wayland_datacontrol_proto putgd_wayland_toplevel_proto putgd_wayland_protocols)
+    set_target_properties(${protocol_target} PROPERTIES AUTOMOC OFF)
+    target_include_directories(${protocol_target} PUBLIC "${protocol_dir}")
+    target_link_libraries(${protocol_target} PUBLIC PkgConfig::PUTGD_WAYLAND PRIVATE putgd_build_options)
+  endforeach()
+  target_link_libraries(putgd_wayland_protocols PUBLIC putgd_wayland_toplevel_proto)
+  add_library(putgd_wayland_virtual_pointer STATIC src/platform/wayland/VirtualPointer.cpp)
+  set_target_properties(putgd_wayland_virtual_pointer PROPERTIES AUTOMOC OFF)
+  target_include_directories(putgd_wayland_virtual_pointer PUBLIC src)
+  target_link_libraries(putgd_wayland_virtual_pointer PUBLIC Qt6::Core putgd_build_options PRIVATE putgd_wayland_protocols putgd_strings)
+  # A minimised window brought back by labwc's window list (#3570).
+  add_library(putgd_minimized_window STATIC src/platform/wayland/MinimizedWindow.cpp)
+  target_include_directories(putgd_minimized_window PUBLIC src)
+  target_link_libraries(putgd_minimized_window PUBLIC Qt6::Widgets putgd_build_options PRIVATE putgd_wayland_toplevel_proto)
   add_library(putgd_wayland_region STATIC src/platform/wayland/RegionProcess.cpp src/platform/wayland/RegionProtocol.cpp)
   target_link_libraries(putgd_wayland_region PUBLIC putgd_core putgd_capture_control putgd_build_identity putgd_visual PRIVATE putgd_session_lock)
   find_package(Threads REQUIRED)
@@ -112,13 +131,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_library(putgd_wayland STATIC src/platform/wayland/AsyncFdReader.cpp
     src/platform/wayland/ClipboardKeeper.cpp src/platform/wayland/DataControlClipboard.cpp src/platform/wayland/DataControlSourceAdapter.cpp
     src/platform/wayland/LayerShellRegionOverlay.cpp src/platform/wayland/WaylandOutputs.cpp
-    src/platform/wayland/ImageCopyCapture.cpp src/platform/wayland/CaptureConnection.cpp src/platform/wayland/CursorOutputProbe.cpp src/platform/wayland/PortalGlobalShortcuts.cpp src/platform/wayland/ShortcutBackend.cpp src/platform/wayland/WaylandTransform.h
-    ${putgd_capture_protocol_sources}
-    "${protocol_dir}/ext-data-control-v1-client-protocol.h" "${protocol_dir}/ext-data-control-v1-protocol.c"
-    "${protocol_dir}/wlr-data-control-unstable-v1-client-protocol.h" "${protocol_dir}/wlr-data-control-unstable-v1-protocol.c"
-    "${protocol_dir}/xdg-output-unstable-v1-client-protocol.h" "${protocol_dir}/xdg-output-unstable-v1-protocol.c")
-  target_include_directories(putgd_wayland PRIVATE "${protocol_dir}")
-  target_link_libraries(putgd_wayland PUBLIC putgd_core putgd_wayland_region putgd_session_lock putgd_keyboard_map Qt6::Widgets Qt6::DBus PkgConfig::PUTGD_XKBCOMMON PRIVATE PkgConfig::PUTGD_WAYLAND Threads::Threads)
+    src/platform/wayland/ImageCopyCapture.cpp src/platform/wayland/CaptureConnection.cpp src/platform/wayland/CursorOutputProbe.cpp src/platform/wayland/PortalGlobalShortcuts.cpp src/platform/wayland/ShortcutBackend.cpp src/platform/wayland/WaylandTransform.h)
+  target_link_libraries(putgd_wayland PUBLIC putgd_core putgd_wayland_region putgd_session_lock putgd_keyboard_map Qt6::Widgets Qt6::DBus PkgConfig::PUTGD_XKBCOMMON PRIVATE putgd_wayland_protocols putgd_wayland_datacontrol_proto Threads::Threads)
   # The capture sequence Budgie and Hyprland share (#1446).
   target_sources(putgd_wayland PRIVATE src/platform/wayland/WaylandCaptureAdapter.cpp)
   add_library(putgd_kde STATIC src/platform/kde/KWinTransfer.cpp src/platform/kde/KWinCapture.cpp src/platform/kde/KWinClickEffect.cpp

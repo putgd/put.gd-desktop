@@ -35,14 +35,14 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
       src/record/Overlays.cpp src/record/record.qrc)
     # wlr-capture (#1275): ext-image-copy-capture frames into appsrc on compositors
     # with no screencast service (Budgie on labwc, Magpie).
-    target_sources(putgd_record_session PRIVATE src/record/ImageCopySource.cpp ${putgd_capture_protocol_sources})
+    target_sources(putgd_record_session PRIVATE src/record/ImageCopySource.cpp)
     target_include_directories(putgd_record_session PUBLIC src "${protocol_dir}")
-    target_link_libraries(putgd_record_session PUBLIC PkgConfig::PUTGD_WAYLAND PkgConfig::PUTGD_XCB_XINPUT)
+    target_link_libraries(putgd_record_session PUBLIC putgd_wayland_protocols putgd_wayland_virtual_pointer PkgConfig::PUTGD_XCB_XINPUT)
     # Scroll capture (#1376), the helper's second session kind: the same sources
     # into a frame tap and a stitcher, and one injector per desktop (XTest, Mutter
     # RemoteDesktop, KWin fake input, a wlroots virtual pointer).
     target_sources(putgd_record_session PRIVATE src/core/ScrollTracker.cpp src/core/ScrollSignature.cpp src/core/ScrollCanvas.cpp src/core/ScrollScores.cpp src/core/ScrollSearch.cpp src/core/ScrollChoice.cpp src/core/ScrollRedraw.cpp src/core/ScrollAlignment.cpp src/core/ScrollLists.cpp src/core/ScrollRepeats.cpp src/core/ScrollRecovery.cpp src/core/ScrollWarnings.cpp src/core/ScrollColourCheck.cpp src/core/ScrollWait.cpp src/core/ScrollVideoEdge.cpp src/core/UnevenLines.cpp src/core/SideStep.cpp src/core/MovingScreen.cpp src/record/ScrollSession.cpp src/record/ScrollSpool.cpp src/record/FrameTap.cpp
-      src/record/ScrollCapture.cpp src/record/ScrollInjectors.cpp src/record/X11ScrollInjector.cpp src/record/X11EscapeWatch.cpp src/platform/wayland/VirtualPointer.cpp
+      src/record/ScrollCapture.cpp src/record/ScrollInjectors.cpp src/record/X11ScrollInjector.cpp src/record/X11EscapeWatch.cpp
       src/platform/x11/X11Capture.cpp src/platform/x11/CinnamonRegionCapture.cpp)
     target_link_libraries(putgd_record_session PUBLIC PkgConfig::PUTGD_XCB_XTEST putgd_hyprland_ipc)
     target_link_libraries(putgd_record_session PUBLIC putgd_record_review putgd_ui_control
@@ -66,8 +66,7 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         DEPENDS "${kde_fake_input_protocol}" VERBATIM)
       target_sources(putgd_record_session PRIVATE src/record/KdeFakeInput.cpp "${protocol_dir}/fake-input-client-protocol.h" "${protocol_dir}/fake-input-protocol.c")
       target_sources(putgd_record_session PRIVATE src/record/KdeScreencast.cpp
-        "${protocol_dir}/zkde-screencast-unstable-v1-client-protocol.h" "${protocol_dir}/zkde-screencast-unstable-v1-protocol.c"
-        "${protocol_dir}/xdg-output-unstable-v1-client-protocol.h" "${protocol_dir}/xdg-output-unstable-v1-protocol.c")
+        "${protocol_dir}/zkde-screencast-unstable-v1-client-protocol.h" "${protocol_dir}/zkde-screencast-unstable-v1-protocol.c")
       target_compile_definitions(putgd_record_session PUBLIC PUTGD_RECORD_KDE_SCREENCAST=1)
       if(PUTGD_LAYER_SHELL_REGION)
         # The screenshot region selector and overlay layer surfaces for the
