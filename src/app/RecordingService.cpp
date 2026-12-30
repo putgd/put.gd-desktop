@@ -76,6 +76,12 @@ QJsonObject UnavailableRecordingBackend::capabilities() const {
         {"audio", QJsonObject{{"system", false}, {"microphone", false}}}, {"overlayExclusion", QJsonObject{}}};
 }
 
+void RecordingBackend::microphones(const QString& device, Reply reply) {
+    Q_UNUSED(device);
+    reply({}, {{"available", false}, {"reason", "microphone_unsupported"}, {"message", putgd::strings::resident::recording_backend::microphone_recording_is_not_available()}, {"devices", QJsonArray{}}, {"defaultIsMonitor", false}});
+}
+Error UnavailableRecordingBackend::unavailable() const { return {"recording_unavailable", putgd::strings::resident::failure::recording_unavailable(), {{"reason", reason_}}}; }
+
 RecordingService::RecordingService(QString stagingRoot, Host host, QObject* parent)
     : QObject(parent), silence_(this), stagingRoot_(std::move(stagingRoot)), host_(std::move(host)), backend_(std::make_unique<UnavailableRecordingBackend>()) {
     diagnosticCopies_.setMaxThreadCount(1);
