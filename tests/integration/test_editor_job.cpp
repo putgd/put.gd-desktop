@@ -133,6 +133,18 @@ private slots:
   QCOMPARE(ask(*session,"inspect").result["view"].toObject()["zoomPercent"].toDouble(),200.0);
   QCOMPARE(ask(*session,"view",{{"action","explode"}}).error.code,QString("invalid_request"));
   QCOMPARE(ask(*session,"view",{{"action","select"},{"shapeId",999}}).error.code,QString("edit_shape_missing"));
+  // The same redaction also covers an image inserted later, after the file goes away.
+  const auto path=root.filePath("layer.png");
+  QImage sticker(12,8,QImage::Format_RGB32);sticker.fill(Qt::green);sticker.setText("Camera","Synthetic");
+  QVERIFY(sticker.save(path));
+  const QJsonObject insert{{"op","insertImage"},{"source","file"},{"path",path}};
+  auto added=ask(*session,"apply",{{"commands",QJsonArray{insert}}});
+  QVERIFY2(!added.error,qPrintable(added.error.message));
+  QVERIFY(QFile::remove(path));
+  const auto id=added.result["created"].toArray().first();
+  const QJsonObject move{{"op","update"},{"shapeId",id},{"shape",QJsonObject{{"rect",QJsonArray{35,40,40,20}}}}};
+  QVERIFY(!ask(*session,"apply",{{"commands",QJsonArray{move}}}).error);
+  QCOMPARE(ask(*session,"apply",{{"commands",QJsonArray{insert}}}).error.code,QString("source_unsupported"));
   // A failed copy names its reason and the window offers another location; the draft stays.
   auto refused=ask(*session,"saveCopy",{{"path",root.filePath("missing-folder/copy.png")}});QCOMPARE(refused.error.code,QString("save_failed"));
   QCOMPARE(ask(*session,"view").result["lastSave"].toObject()["status"].toString(),QString("failed"));
@@ -159,6 +171,7 @@ private slots:
   const auto uploaded=QImage::fromData(result.png,"PNG").convertToFormat(QImage::Format_RGB32);
   // Crop moved the origin by (10,10); every covered source pixel is black.
   for(int y=secret.top();y<=secret.bottom();++y)for(int x=secret.left();x<=secret.right();++x)QCOMPARE(uploaded.pixel(x-10,y-10),qRgb(0,0,0));
+  QCOMPARE(uploaded.pixel(26,35),qRgb(0,255,0));
   QCOMPARE(uploaded.pixel(0,0),original.pixel(10,10));
   QFile copyFile(copy);QVERIFY(copyFile.open(QIODevice::ReadOnly));QCOMPARE(copyFile.readAll(),result.png);
   QCOMPARE(filesUnder(staging),0);QCOMPARE(session->phase(),QString("closed"));

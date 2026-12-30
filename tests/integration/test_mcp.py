@@ -277,6 +277,14 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             envelope = result.structured_content or json.loads(result.content[0].text)
             self.assertEqual(envelope['error']['code'], 'invalid_request', name)
 
+    def test_insert_image_is_a_single_local_edit(self):
+        paste = {'op': 'insertImage', 'source': 'clipboard'}
+        self.assertTrue(safe_commands([paste]))
+        self.assertTrue(safe_commands([{'op': 'insertImage', 'source': 'file', 'path': '/tmp/layer.png'}]))
+        self.assertFalse(safe_commands([paste, {'op': 'undo'}]))
+        self.assertFalse(safe_commands([dict(paste, path='/tmp/layer.png')]))
+        self.assertFalse(safe_commands([{'op': 'insertImage', 'source': 'file', 'path': 'layer.png'}]))
+
     def test_redact_terms_and_patterns_follow_the_shared_table(self):
         # #1618: the editor's validation table (tests/fixtures/text/redact-validation.json) feeds the same inputs
         # to this helper. Only the rules it can check without PCRE2 are held to it: valid rows are accepted, and

@@ -428,6 +428,7 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
   // A queued raisePrompt behind the decision never reaches the editor.
   if(!window||name=="decide"||name=="raisePrompt")return denied("editor_finalizing",putgd::strings::editor::image_editor::the_capture_was_already_decided());
   const bool open=!terminal&&!finalizing;
+  if(window->insertingImage()&&QStringList{"submit","saveCopy","copy","pin","apply"}.contains(name))return denied("editor_busy",strings::editor::layer::loading());
   if(window->savingCopy()&&QStringList{"saveCopy","submit","cancel","copy"}.contains(name))return denied("editor_busy",putgd::strings::editor::image_editor::a_copy_is_still_being());
   if(window->copying()&&QStringList{"saveCopy","submit","cancel","copy"}.contains(name))return denied("editor_busy",putgd::strings::editor::image_editor::the_image_is_still_being());
   if(name=="inspect"){
@@ -485,6 +486,12 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
   if(name=="apply"){
    if(!open)return denied("editor_finalizing",putgd::strings::editor::image_editor::the_edit_was_already_submitted());
    if(params.size()!=1||!params["commands"].isArray())return denied("invalid_request",putgd::strings::editor::image_editor::apply_needs_only_a_commands());
+   const auto batch=params["commands"].toArray();
+   if(batch.size()==1&&batch.first().toObject()["op"]=="insertImage"){
+    deferred=true;
+    window->insertImage(batch.first().toObject(),replyText(done));
+    return {};
+   }
    // Quick redact (#1428): alone in its batch, checked before any recognition,
    // answering when the marks are added.
    {

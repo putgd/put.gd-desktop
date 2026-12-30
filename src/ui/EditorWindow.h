@@ -234,6 +234,8 @@ public:
  using TextDone=std::function<void(Error,QJsonObject)>;
  // agent (#1941): asked for through a session command, so a code holding a secret is withheld: replaced in
  // the copied text, refused as a code of its own (code_withheld). A person's own copy keeps it.
+ void insertImage(const QJsonObject& command,TextDone done={});
+ bool insertingImage() const {return inserting_;}
  void copyRecognizedText(bool all,TextDone done={},bool agent=false);
  void copyCode(int index,TextDone done={},bool agent=false);
  void openCode(int index,TextDone done={});
@@ -381,6 +383,7 @@ private:
  // and the document generation the saved copy holds.
  QJsonObject lastSave_,lastShowInFolder_;QString lastCopiedPath_;quint64 savedGeneration_=0,folderRequest_=0;
  QColor annotationColor_=QColor(220,38,38),highlightColor_=QColor(250,204,21);
+ bool inserting_=false;
  bool closing_=false,busy_=false,shown_=false,savingCopy_=false,copying_=false,localOnly_=false,outputEnabled_=true;
  // Copy text: state, Copy selection and Copy all text, the note, codes, the cut line.
  EditorTextRecognition* text_=nullptr;TextCopier textCopier_;

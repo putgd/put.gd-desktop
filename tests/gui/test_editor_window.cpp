@@ -68,6 +68,27 @@ class EditorWindowTest:public QObject {
  Q_OBJECT
  static QImage canvasImage(){QImage image(400,260,QImage::Format_RGB32);image.fill(QColor("#20242c"));return image;}
 private slots:
+ void pastedImageIsAnEditableLayer(){
+  EditDocument doc(canvasImage());EditorWindow window(doc);
+  QImage sticker(20,10,QImage::Format_ARGB32);sticker.fill(Qt::green);sticker.setText("Camera","Synthetic");
+  QApplication::clipboard()->setImage(sticker);
+  window.insertImage({{"op","insertImage"},{"source","clipboard"}});
+  QVERIFY(putgd::test::waitFor([&]{return !window.insertingImage();},5000));
+  QCOMPARE(doc.shapes().size(),1);
+  const auto layer=doc.shapes().first();
+  QCOMPARE(window.canvas().selected(),layer.id);
+  QCOMPARE(layer.rect,QRect(190,125,20,10));
+  QVERIFY(layer.image&&layer.image->textKeys().isEmpty());
+  QVERIFY(window.canvas().setSelectionGeometry({25,30,80,40}));
+  QCOMPARE(doc.render().pixelColor(26,31),QColor(Qt::green));
+  QVERIFY(doc.undo());QCOMPARE(doc.shapes().first().rect,layer.rect);
+  QVERIFY(doc.redo());QVERIFY(doc.shapes().first().image==layer.image);
+  Shape cover;cover.kind=Shape::Kind::Redact;cover.rect={25,30,15,20};doc.add(cover);
+  const auto reopened=QImage::fromData(doc.snapshotForExport().exportPng());
+  QCOMPARE(reopened.pixelColor(26,31),QColor(Qt::black));
+  QCOMPARE(reopened.pixelColor(45,31),QColor(Qt::green));
+  QVERIFY(reopened.textKeys().isEmpty());
+ }
  void photoStylesOnlyAffectNewMarks(){
   EditDocument doc(canvasImage());EditorWindow window(doc);
   window.setAnnotationDefaults({{"step",QJsonObject{{"color","#228844"},{"size",52}}},
