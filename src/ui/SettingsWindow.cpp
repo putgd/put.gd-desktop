@@ -2458,7 +2458,7 @@ connect(combo,&QComboBox::activated,this,[this,combo,edit,showForever](int index
   connect(field,&QLineEdit::textChanged,this,[this,settle]{if(loading_)return;if(updateRegionFeedback(true))settle->stop();else settle->start();});
   connect(field,&QLineEdit::editingFinished,this,[this,settle]{if(loading_)return;settle->stop();updateRegionFeedback();});
  }
- connect(credentials,&QPushButton::clicked,this,[this]{if(!admitSetup())return;resetCredentialSecretDisplay();
+ connect(credentials,&QPushButton::clicked,this,[this,credentials]{if(waitForLookup(credentials)||!admitSetup())return;resetCredentialSecretDisplay();
   // #1361: a custom uploader stores the values typed into its Secret rows, by name.
   if(providerType_->currentData()==CustomUploaderPanel::provider()){QJsonObject values;const auto typed=uploader_->typedSecrets();for(auto it=typed.cbegin();it!=typed.cend();++it)values[it.key()]=it.value();if(values.isEmpty()){status({"credential_invalid",putgd::strings::settings::settings_window::enter_a_value_in_a(),{}});return;}beginSetup("storeCredentials",{{"values",values}});return;}
   // #1871: an SFTP destination stores its password and key passphrase by name; an empty one is not used.
@@ -2471,7 +2471,7 @@ connect(combo,&QComboBox::activated,this,[this,combo,edit,showForever](int index
   if(CatboxPanel::handles(providerType_->currentData().toString())){if(!catboxPanel_->hasTypedSecrets()){status({"credential_invalid",putgd::strings::settings::settings_window::paste_your_catbox_userhash_first(),{}});return;}if(!catboxPanel_->inputValid()){status({"credential_invalid",putgd::strings::settings::settings_window::that_doesnt_look_like_a(),{}});return;}QJsonObject values;const auto typed=catboxPanel_->typedSecrets();for(auto it=typed.cbegin();it!=typed.cend();++it)values[it.key()]=it.value();beginSetup("storeCredentials",{{"values",values}});return;}
   // #2359: Dropbox stores an optional BYO App key override by name.
   if(providerType_->currentData()==dropbox::providerId){if(!dropboxPanel_->hasTypedSecrets()){status({"credential_invalid",putgd::strings::settings::settings_window::enter_a_dropbox_app_key(),{}});return;}QJsonObject values;const auto typed=dropboxPanel_->typedSecrets();for(auto it=typed.cbegin();it!=typed.cend();++it)values[it.key()]=it.value();beginSetup("storeCredentials",{{"values",values}});return;}
-  QJsonObject value{{"accessKey",access_->text()},{"secretKey",secret_->text()},{"sessionToken",token_->text()}};beginSetup("storeCredentials",value);});connect(unlock,&QPushButton::clicked,this,[this]{beginSetup("unlockCredentials");});connect(test,&QPushButton::clicked,this,[this]{
+  QJsonObject value{{"accessKey",access_->text()},{"secretKey",secret_->text()},{"sessionToken",token_->text()}};beginSetup("storeCredentials",value);});connect(unlock,&QPushButton::clicked,this,[this]{beginSetup("unlockCredentials");});connect(test,&QPushButton::clicked,this,[this,test]{
   // Uguu: a typed address that can't be used is never quietly replaced by the last saved one.
   if(UguuPanel::handles(providerType_->currentData().toString()))uguuPanel_->commitTyped();
   if(UguuPanel::handles(providerType_->currentData().toString())&&!uguuPanel_->problem().isEmpty()){status({"uguu_settings_invalid",uguuPanel_->problem(),{{"field","server"}}});return;}
@@ -2492,7 +2492,7 @@ connect(combo,&QComboBox::activated,this,[this,combo,edit,showForever](int index
    });
    return;
   }
-  startTest();});
+  if(!waitForLookup(test))startTest();});
  // Each page's status line carries its recovery actions beside the message:
  // Reload from file… for a conflict, Retry saving for a refused save. Saved
  // notes stay meta type; errors take body type (the style's meta role).
@@ -5691,14 +5691,14 @@ void SettingsWindow::beginSetup(const QString& kind,const QJsonObject& input){
  if(kind=="testDestination"){testAccepting_=true;setupFeedback(testMessage);}
  updateSetupButton();
  setupAsked_.insert(profileId,kind);
- ++setupAccepting_;updateSetupButton();emit viewStateChanged();
- const bool sftpClear=kind=="storeCredentials"&&std::exchange(sftpClearPending_,false);
  // #1892: what an SFTP address check was asked about, so a late answer for another key is dropped.
  const auto sftpInspect=kind=="inspectAccount"&&providerType_->currentData()==SftpPanel::provider()?sftpInspectKey():QString();
+ ++setupAccepting_;if(!sftpInspect.isEmpty())++sftpLookupsAccepting_;updateSetupButton();emit viewStateChanged();
+ const bool sftpClear=kind=="storeCredentials"&&std::exchange(sftpClearPending_,false);
  // #2118: the connection as it is now, when the request goes out, not when its answer arrives.
  const auto fingerprint=destinationcheck::fingerprint(editedProfile());
  settings_.request("setup."+kind,params,this,[this,kind,profileId,revision,testMessage,sftpClear,sftpInspect,fingerprint](Error e,QJsonObject data){
-  if(auto asked=setupAsked_.find(profileId,kind);asked!=setupAsked_.end())setupAsked_.erase(asked);--setupAccepting_;if(kind=="testDestination")testAccepting_=false;
+  if(auto asked=setupAsked_.find(profileId,kind);asked!=setupAsked_.end())setupAsked_.erase(asked);--setupAccepting_;if(!sftpInspect.isEmpty())--sftpLookupsAccepting_;if(kind=="testDestination")testAccepting_=false;
   // #2118: ui.encryptedLinks test answers once the resident took or refused the test.
   // It describes the destination it was asked for, even when another is shown by then.
   const auto answerTest=[this,kind](const Error& error){if(kind!="testDestination")return;if(auto reply=std::exchange(encryptTestReply_,{})){const auto asked=std::exchange(encryptTestFor_,{});
@@ -6045,6 +6045,9 @@ void SettingsWindow::updateSetupButton(){
  // While setup runs only its actionable controls are disabled: names, account
  // identity, loading text and help stay readable.
  setupBusy_=busy;
+ // #4337: put.gd looks up by itself how ssh will connect, right after a field is left and while the next
+ // one is typed in. The form stays usable meanwhile; Save and Test wait for it (waitForLookup).
+ lookupOnly_=busy&&loginForgetting_.isEmpty()&&!testAccepting_&&!waitingButton_&&setupAccepting_==sftpLookupsAccepting_&&std::all_of(setupJobs_.cbegin(),setupJobs_.cend(),[](const QJsonValue& value){return !value.toObject()["sftpInspect"].toString().isEmpty();});
  for(auto* container:{findControl<QWidget*>("destinationEditor"),findControl<QWidget*>("credentialsEditor"),linksPanel_,connectionPanel_,static_cast<QWidget*>(protonPanel_),static_cast<QWidget*>(uploader_),static_cast<QWidget*>(dav_),static_cast<QWidget*>(gdrivePanel_),static_cast<QWidget*>(dropboxPanel_),findControl<QWidget*>("protonAdvancedSettings")}){
   // Disabling the focused control moves the focus on, which can show the next button's tooltip. Qt
   // then deletes the tooltip shown before, a child of the button it was for (#4326).
@@ -6052,9 +6055,10 @@ void SettingsWindow::updateSetupButton(){
   for(const auto& alive:std::as_const(controls)){
    auto* control=alive.data();if(!control)continue;
    const bool editor=qobject_cast<QAbstractButton*>(control)||qobject_cast<QComboBox*>(control)||qobject_cast<QAbstractSpinBox*>(control)||qobject_cast<QPlainTextEdit*>(control)||(qobject_cast<QLineEdit*>(control)&&!qobject_cast<QComboBox*>(control->parentWidget())&&!qobject_cast<QAbstractSpinBox*>(control->parentWidget()));
-   if(editor&&!control->property("settingHelpFor").isValid()){const auto allowed=control->property("providerEnabled");const bool applies=!allowed.isValid()||allowed.toBool();control->setEnabled(!busy&&applies);
+   if(editor&&!control->property("settingHelpFor").isValid()){const auto allowed=control->property("providerEnabled");const bool applies=!allowed.isValid()||allowed.toBool();
+    const bool held=busy&&!(lookupOnly_&&(!qobject_cast<QPushButton*>(control)||QStringList{"sftpChooseKey","storeCredentials","testDestination"}.contains(control->objectName())));control->setEnabled(!held&&applies);
     // A value held while setup runs stays readable; its actions are unavailable.
-    Ui::setLocked(control,busy&&applies&&!qobject_cast<QPushButton*>(control)&&!qobject_cast<QToolButton*>(control));}
+    Ui::setLocked(control,held&&applies&&!qobject_cast<QPushButton*>(control)&&!qobject_cast<QToolButton*>(control));}
   }
  }
  protonBrowserRetry_->setEnabled(!pendingProtonUrl_.isEmpty()&&!protonBrowserOpening_);
@@ -6067,7 +6071,7 @@ void SettingsWindow::updateSetupButton(){
  profile_->setEnabled(!busy);findControl<QPushButton*>("addS3Destination")->setEnabled(!busy);findControl<QPushButton*>("removeDestination")->setEnabled(!busy);findControl<QPushButton*>("importDevelopmentS3")->setEnabled(!busy);
  updateStoreButtons();
  const bool pending=std::any_of(setupJobs_.cbegin(),setupJobs_.cend(),[](const QJsonValue& value){return value.toObject()["kind"]=="testDestination";});
- findControl<QPushButton*>("testDestination")->setEnabled(!testAccepting_&&!pending);
+ findControl<QPushButton*>("testDestination")->setEnabled(!testAccepting_&&!pending&&!waitingButton_);
  if(encryptPanel_){const bool testingHere=std::any_of(setupJobs_.cbegin(),setupJobs_.cend(),[&id](const QJsonValue& value){const auto job=value.toObject();return job["kind"]=="testDestination"&&job["profileId"]==id;});
   encryptPanel_->setTesting(testAccepting_||testingHere,!testAccepting_&&!pending&&!busy);}
 }
@@ -6086,8 +6090,22 @@ void SettingsWindow::updateProtonLoading(){
  const auto text=kind=="connectAccount"?(pendingProtonUrl_.isEmpty()?putgd::strings::settings::settings_window::connecting_to_proton():putgd::strings::settings::settings_window::waiting_proton_sign_in()):kind=="createFolder"?putgd::strings::settings::settings_window::creating_proton_folder():kind=="testDestination"?putgd::strings::settings::settings_window::checking_your_proton():putgd::strings::settings::settings_window::loading_proton();
  protonLoading_->start(text);
 }
+// #4337: whether only put.gd's own look at how ssh will connect is in the way, also of a queued save.
+bool SettingsWindow::lookupInTheWay()const{
+ if(!lookupOnly_||conflict_||autosaveBlocked_||saving_)return false;
+ return !saveQueue_.isEmpty()||setupBlockedReason()==putgd::strings::settings::destination::setup_pending();
+}
+// A click on Save or Test meanwhile goes through once the lookup, and the save it held up, are done.
+bool SettingsWindow::waitForLookup(QPushButton* button){
+ if(!lookupInTheWay())return false;
+ waitingButton_=button;waitingProfile_=profileId_->text();updateSetupButton();emit viewStateChanged();return true;
+}
 void SettingsWindow::updateStoreButtons(){
- const auto reason=setupBlockedReason();
+ if(waitingButton_&&!setupAccepting_&&setupJobs_.isEmpty()&&loginForgetting_.isEmpty()&&(!savePending()||conflict_||autosaveBlocked_)){
+  auto* button=std::exchange(waitingButton_,nullptr);
+  QTimer::singleShot(0,button,[this,button,id=waitingProfile_]{updateSetupButton();if(profileId_->text()==id)button->click();});
+ }
+ const auto reason=lookupInTheWay()?QString():setupBlockedReason();
  for(auto* button:{findControl<QPushButton*>("storeCredentials"),findControl<QPushButton*>("storeProtonPassword")})button->setEnabled(reason.isEmpty());
  for(auto* label:{credentialStoreReason_,passwordStoreReason_}){label->setText(reason);label->setVisible(!reason.isEmpty());}
 }

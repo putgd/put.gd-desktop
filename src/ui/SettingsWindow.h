@@ -332,7 +332,9 @@ private:
  QJsonObject provisionalProfile_;
  UiSession& settings_;
  QJsonArray setupJobs_;QTimer* setupTimer_=nullptr;bool setupPollActive_=false,testAccepting_=false,saving_=false,resetting_=false;
- QJsonArray profileEditors_;int setupAccepting_=0;
+ QJsonArray profileEditors_;int setupAccepting_=0,sftpLookupsAccepting_=0;
+ // #4337: only SFTP's lookup runs, and the button clicked during it, for the destination shown then.
+ bool lookupOnly_=false;QPushButton* waitingButton_=nullptr;QString waitingProfile_;bool lookupInTheWay()const;bool waitForLookup(QPushButton* button);
  QString baseRevision_;
  QString metadataText_; // Canonical metadata; display-only wrap characters never enter diagnostics copies.
  QJsonObject draft_;QString observed_;bool loading_=false,appearancePreviewed_=false,dirty_=false,conflict_=false,initialProfile_=false;int profileIndex_=-1;
