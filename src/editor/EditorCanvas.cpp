@@ -24,26 +24,6 @@
 #include "putgd/strings/editor.h"
 
 namespace putgd::editor {
-QPainterPath Shape::bubblePath() const {
- // A bowed balloon. Start the tail just inside the nearest edge so it
- // stays joined as the tip crosses from one side to another.
- const QRectF body(rect);
- const auto c=body.center();
- const double rx=body.width()/2,ry=body.height()/2;
- const double bend=std::min(rx,ry)*0.55;
- auto path=Ui::roundedPath(body,bend);
- const QPointF tip(to);
- if(body.contains(tip))return path;
- const double half=std::min(rx,ry)*0.26;
- const auto delta=tip-c;
- const bool side=std::abs(delta.x())*ry>std::abs(delta.y())*rx;
- const double x=side?std::copysign(rx-bend/2,delta.x()):std::clamp(delta.x(),bend-rx,rx-bend);
- const double y=side?std::clamp(delta.y(),bend-ry,ry-bend):std::copysign(ry-bend/2,delta.y());
- const QPointF root=c+QPointF(x,y),spread=side?QPointF(0,half):QPointF(half,0);
- QPainterPath tail;tail.moveTo(root-spread);tail.lineTo(tip);tail.lineTo(root+spread);tail.closeSubpath();
- return path.united(tail);
-}
-
 namespace {
 constexpr int tailHandle=8;
 // The image pixel under a fractional image position, like every other pixel index here.
