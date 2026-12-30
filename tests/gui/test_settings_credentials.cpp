@@ -216,10 +216,10 @@ private slots:
   MainWindow window(fixture.session);window.resize(1120,640);window.navigate("destinations");window.show();window.activateWindow();QVERIFY(putgd::test::waitForWindowActive(&window));
   auto* test=window.findChild<QPushButton*>("testDestination");auto* scroll=window.findChild<QScrollArea*>("destinationScroll");
   const auto uncovered=[&]{const auto r=test->rect().adjusted(4,4,-4,-4);for(const auto& at:{r.topLeft(),r.topRight(),r.center(),r.bottomLeft(),r.bottomRight()})if(window.childAt(test->mapTo(&window,at))!=test)return false;return true;};
-  const auto form=[&]{auto state=std::make_shared<QJsonObject>();window.settings()->sftpCommand({{"action","inspect"}},[state](Error,QJsonObject s){*state=s;});waitFor([&]{return !state->isEmpty();});return *state;};
-  const auto status=[&]{return form()["status"].toString();};
+  // SFTP's own status, answered at once; empty while another kind of destination shows.
+  const auto status=[&]{QString text;window.settings()->sftpCommand({{"action","inspect"}},[&text](Error,QJsonObject state){text=state["status"].toString();});return text;};
   // Nothing is being saved or looked up: put.gd takes a click on Trust key or Create folder only then.
-  const auto idle=[&]{const auto now=form();return now["saved"].toBool()&&!now["setupRunning"].toBool();};
+  const auto idle=[&]{const auto state=window.settings()->saveViewState();return !state.contains("stateError")&&state["setupJobs"].toArray().isEmpty();};
   // Presses Test upload as a person does, with time between press and release in which nothing may move. It
   // fails with this error; then comes the button that offers the way out. Answers the step that went wrong.
   bool outOfSight=false;
