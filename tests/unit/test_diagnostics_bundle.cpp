@@ -176,6 +176,37 @@ private slots:
   QVERIFY(environment.contains("osRelease"));QVERIFY(environment.contains("memoryTotalBytes"));QVERIFY(environment.contains("dataFreeBytes"));QCOMPARE(environment["platform"].toString(),QString("offscreen"));
   QVERIFY(QJsonDocument::fromJson(files["diagnostics.json"].toString().toUtf8()).object().contains("logging"));
  }
+ void keychainReferencesStayOutOfPackages_data() {
+  QTest::addColumn<bool>("includeNames");
+  QTest::newRow("hashed")<<false;
+  QTest::newRow("named")<<true;
+ }
+ void keychainReferencesStayOutOfPackages() {
+  QFETCH(bool,includeNames);
+  auto bundle=context();
+  const QString entry="putgd/synthetic-package-entry";
+  const QJsonObject reference{{"mode","keychain"},{"reference",entry}};
+  bundle.settings["profiles"]=QJsonArray{QJsonObject{
+   {"settings",QJsonObject{{"sharePasswordReference",entry}}},
+   {"encrypt",QJsonObject{{"passphraseCredentials",reference}}}}};
+  bundle.diagnostics["sharePasswordReference"]=QJsonValue::Null;
+  bundle.diagnostics["passwordReference"]=entry;
+  bundle.diagnostics["credentialReference"]=reference;
+  Error error;BundleRequest request;request.includeNames=includeNames;
+  request.output=dir_.filePath(includeNames?"references-named.zip":"references-hashed.zip");
+  const auto result=build(bundle,request,error);QVERIFY2(!error,qPrintable(error.message));
+  const auto files=unzip(result["path"].toString());
+  const auto config=QJsonDocument::fromJson(files["config.redacted.json"].toString().toUtf8()).object();
+  const auto profiles=config["profiles"].toArray();QCOMPARE(profiles.size(),1);
+  const auto profile=profiles.first().toObject();
+  QCOMPARE(profile["settings"].toObject()["sharePasswordReference"].toString(),QString("<reference>"));
+  QCOMPARE(profile["encrypt"].toObject()["passphraseCredentials"].toObject(),(QJsonObject{{"mode","keychain"}}));
+  const auto diagnostics=QJsonDocument::fromJson(files["diagnostics.json"].toString().toUtf8()).object();
+  QVERIFY(diagnostics["sharePasswordReference"].isNull());
+  QCOMPARE(diagnostics["passwordReference"].toString(),QString("<reference>"));
+  QCOMPARE(diagnostics["credentialReference"].toObject(),(QJsonObject{{"mode","keychain"}}));
+  for(auto it=files.begin();it!=files.end();++it)QVERIFY2(!it.value().toString().contains(entry),qPrintable(it.key()));
+ }
  void includeNamesKeepsNamesButNeverSecrets() {
   Error error;BundleRequest request;request.includeNames=true;request.output=dir_.filePath("named.zip");
   const auto result=build(context(),request,error);QVERIFY(!error);QVERIFY(!result["defaultFolder"].toBool());QCOMPARE(result["path"].toString(),dir_.filePath("named.zip"));

@@ -143,6 +143,8 @@ QJsonValue PackageRedactor::json(const QJsonValue& value,const QString& key) con
  // Quick redact's word list and patterns (#1618) are the user's own words: no
  // package carries them, with names or without, only how many there are.
  if(quickRedactKeys().contains(key))return QJsonObject{{"count",value.isArray()?int(value.toArray().size()):value.isUndefined()||value.isNull()?0:1}};
+ // Keychain entry names stay private even when the package includes names.
+ if((key=="sharePasswordReference"||key=="passwordReference")&&!value.isNull())return QStringLiteral("<reference>");
  if(value.isString()) {
   const auto string=value.toString();
   if(string.isEmpty())return value;
@@ -164,12 +166,11 @@ QJsonValue PackageRedactor::json(const QJsonValue& value,const QString& key) con
  if(value.isObject()) {
   const auto object=value.toObject();
   // A credential reference names a keychain entry; keep only how it is stored.
-  if(key=="credentials"||key=="sharePasswordReference")return QJsonObject{{"mode",object["mode"].toString("<reference>")}};
+  if(key=="credentials"||key=="passphraseCredentials"||key=="credentialReference")return QJsonObject{{"mode",object["mode"].toString("<reference>")}};
   QJsonObject result;
   for(auto it=object.begin();it!=object.end();++it)result[it.key()]=json(it.value(),it.key());
   return result;
  }
- if(key=="sharePasswordReference"&&!value.isNull())return QStringLiteral("<reference>");
  return value;
 }
 DiagnosticsBundles::DiagnosticsBundles(OperationService& operations,QString stateRoot,QObject* parent):QObject(parent),operations_(operations),stateRoot_(std::move(stateRoot)) {}
