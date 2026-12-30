@@ -3650,6 +3650,7 @@ Error ReviewWindow::uploadProblem(const UploadChoice& choice) const {
         const auto forms = destinationrules::formsFromJson(options_.upload.value("encryptedForms").toObject());
         if (!forms.known()) return {};
         auto problem = destinationrules::encryptedProblem(choice.rules, size ? size->bytes : -1, forms, choice.label);
+        if (!problem && splitRefused(choice)) problem = {"encrypt_split_unavailable", putgd::strings::record::review_window::encrypted_recording_uploads_as_a(choice.label), {{"profileId", choice.profileId}}};
         if (problem && size && size->estimated) problem.details.insert("estimated", true);
         return problem;
     }
