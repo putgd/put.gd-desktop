@@ -226,13 +226,15 @@ private slots:
    if(!waitFor([&]{return button->isVisible()&&button->isEnabled();}))return false;
    scroll->verticalScrollBar()->setValue(0);scroll->ensureWidgetVisible(button);outOfSight=!uncovered();
    steps.clear();QTest::mouseClick(button,Qt::LeftButton);return waitFor([&]{return steps.size()==1;});};
-  Announcements heard;
+  Announcements heard;const int narrowest=scroll->widget()->minimumSizeHint().width();
   const QString fingerprint="ED25519 SHA256:lKD1cde7y8vs6nPz/4s3tCa5I1qSUf7Et8Vb93KG/90";
   QVERIFY(failsWith({"ssh_host_unknown_key","Unknown host key",{{"fingerprint",fingerprint}}},"sftpTrustKey"));QVERIFY(outOfSight);QCOMPARE(steps,QStringList{"trustHostKey"});
   replies.takeFirst()({},{{"fingerprint",fingerprint}});
   PUTGD_TRY_VERIFY(status().contains("Test again"));PUTGD_TRY_VERIFY(uncovered());
   auto* notice=window.findChild<QLabel*>("destinationTestNotice");QVERIFY(notice&&notice->isVisible());
   QVERIFY(notice->text().contains(fingerprint));QCOMPARE(status(),notice->text());
+  // The fingerprint is one long word. It doesn't make the page wider, which would push the button out of a narrow window.
+  PUTGD_TRY_COMPARE(scroll->widget()->minimumSizeHint().width(),narrowest);
   if(Announcements::supported)PUTGD_TRY_COMPARE(Announcements::said().count(notice->text()),1);
 
   // The press starts the test, and the message is gone. A folder the server lacks is the other way to it.

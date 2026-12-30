@@ -232,6 +232,23 @@ private:
  int position(const QPointF& point)const{auto document=makeDocument(width());document->size();return qBound(0,document->documentLayout()->hitTest(point,Qt::FuzzyHit),int(text().size()));}
  std::unique_ptr<QTextDocument> makeDocument(int width)const{auto document=std::make_unique<QTextDocument>();document->setDocumentMargin(0);document->setDefaultFont(font());QTextOption option;option.setWrapMode(QTextOption::WrapAnywhere);option.setAlignment(alignment());document->setDefaultTextOption(option);document->setPlainText(text());document->setTextWidth(qMax(1,width));return document;}
 };
+// The message beside Test upload. A host key's fingerprint is one word that can be wider than the row: it breaks
+// there instead of pushing the button out of a narrow window.
+class TestNotice final:public QLabel {
+public:
+ TestNotice(){setObjectName("destinationTestNotice");setTextFormat(Qt::PlainText);setWordWrap(true);setProperty("uiStatus",true);Ui::role(this,"secondary");}
+ int heightForWidth(int width)const override{return qCeil(lay(width));}
+ QSize minimumSizeHint()const override{return {0,fontMetrics().height()};}
+protected:
+ void paintEvent(QPaintEvent*)override{QPainter painter(this);painter.setPen(palette().color(QPalette::WindowText));lay(width(),&painter);}
+private:
+ qreal lay(int width,QPainter* painter=nullptr)const{
+  QTextLayout layout(text(),font());QTextOption option;option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);layout.setTextOption(option);
+  qreal height=0;layout.beginLayout();
+  for(auto line=layout.createLine();line.isValid();line=layout.createLine()){line.setLineWidth(qMax(1,width));line.setPosition({0,height});height+=line.height();}
+  layout.endLayout();if(painter)layout.draw(painter,{});return height;
+ }
+};
 // Captions request their painted height after the row assigns the wrap width. The text is measured
 // directly: QLabel::heightForWidth never answers less than the label's own minimum height, so a
 // height set while the row was narrow, or for a longer text, would never shrink again (#2403).
@@ -2513,7 +2530,7 @@ connect(combo,&QComboBox::activated,this,[this,combo,edit,showForever](int index
  for(int i=0;i<2;++i){auto* retry=new QPushButton(putgd::strings::settings::settings_window::retry_saving());retry->setObjectName(i?"retryDestinationAutosave":"retryAutosave");retry->hide();retryAutosave_.append(retry);statusRows[i]->addWidget(retry,0,Qt::AlignTop);connect(retry,&QPushButton::clicked,this,&SettingsWindow::retrySaving);}
  for(int i=0;i<2;++i)new VisibleWithParts(feedbackRows[i],{i?destinationStatus_:status_,conflictBanners_[i],retryAutosave_[i],i?destinationFileError_:fileError_});
  auto* testSection=new FormRow;testSection->setObjectName("destinationTestSection");auto* testBox=new QVBoxLayout(testSection);testBox->setContentsMargins(space(Space::l),space(Space::s),space(Space::l),space(Space::s));testBox->setSpacing(space(Space::s));auto* testLine=new QHBoxLayout;testLine->setSpacing(space(Space::l));auto* testText=new QVBoxLayout;testText->setSpacing(space(Space::xs));testText->setAlignment(Qt::AlignVCenter);testText->addWidget(Ui::label(putgd::strings::settings::settings_window::connection_test(),"body"));testText->addWidget(testScope);
- testNotice_=caption({});testNotice_->setObjectName("destinationTestNotice");testNotice_->setTextFormat(Qt::PlainText);testNotice_->hide();testText->addWidget(testNotice_);
+ testNotice_=new TestNotice;testNotice_->hide();testText->addWidget(testNotice_);
  testLine->addLayout(testText,1);testLine->addWidget(test,0,Qt::AlignRight|Qt::AlignVCenter);testBox->addLayout(testLine);new ConnectionTestSizer(testSection,testLine,testScope,test);credentialForm->addRow(testSection);testSection->setProperty("preferenceRow",true);testSection->setProperty("preferenceRowInset",true);testSection->setProperty("preferenceNaturalHeight",true);
  connect(scrollHeight_,&QSpinBox::valueChanged,this,[this]{queueEdit(scrollHeight_);});
  connect(randomLength_,&QSpinBox::valueChanged,this,[this]{queueEdit(randomLength_);});
