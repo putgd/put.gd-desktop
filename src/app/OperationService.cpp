@@ -4274,7 +4274,7 @@ QJsonObject OperationService::capabilities() const {
  return {{"source",sourceCapabilities},{"providers",providers_.capabilities()},{"uploadFiles",uploadFilesState},{"encryptedRegion",encryptedRegionEntry()},{"album",albumEntry()},{"routes",routes()},
   {"editor",QJsonObject{{"available",editor},{"admissionPixels",double(EditorJob::admissionPixels)},{"open",!editingId_.isEmpty()},
    {"sources",QJsonArray{"region","window","desktop","clipboard","file","scroll"}},{"fileFormats",QJsonArray{"png","jpeg"}},{"output","png"},
-   {"shapes",QJsonArray{"redact","blur","arrow","rectangle","text","highlight","step","pen","ellipse","line","image","bubble"}},{"blurStyles",QJsonArray{"blur","pixelate"}},
+   {"shapes",QJsonArray{"redact","blur","arrow","rectangle","text","highlight","step","pen","ellipse","line","image","bubble","magnifier"}},{"blurStyles",QJsonArray{"blur","pixelate"}},
    {"commands",QJsonArray{"inspect","apply","preview","saveCopy","copy","pin","fileDialog","view","encrypt","submit","cancel","raise"}}}},
   {"scroll",scroll_->capabilities()},{"recording",recording_->capabilities()},{"text",text_->capabilities(textSourceErrors())}};
 }

@@ -68,6 +68,97 @@ class EditorWindowTest:public QObject {
  Q_OBJECT
  static QImage canvasImage(){QImage image(400,260,QImage::Format_RGB32);image.fill(QColor("#20242c"));return image;}
 private slots:
+ void magnifierCanBePlacedAndResizedByKeyboard(){
+  EditDocument doc(canvasImage());EditorWindow window(doc);window.resize(1060,720);window.show();
+  QVERIFY(putgd::test::waitForWindowExposed(&window));
+  auto& canvas=window.canvas();window.activateWindow();canvas.setFocus();
+  QTest::keyClick(&canvas,Qt::Key_M);QCOMPARE(canvas.tool(),Tool::Magnifier);
+  QTest::keyClick(&canvas,Qt::Key_Insert);
+  QCOMPARE(doc.shapes().size(),1);
+  const auto lens=doc.shapes().first();
+  QVERIFY(lens.roundLens());QCOMPARE(lens.lens.zoom,2);QCOMPARE(lens.rect.size(),QSize(130,130));
+  QTest::keyClick(&canvas,Qt::Key_Right);
+  QTest::keyClick(&canvas,Qt::Key_Right,Qt::ShiftModifier);
+  QCOMPARE(doc.shapes().first().rect,QRect(lens.rect.topLeft()+QPoint(1,0),QSize(131,131)));
+  QString code,message;
+  window.viewCommand({{"action","magnifier"},{"style","rectangle"},{"zoom",4}},code,message);
+  QVERIFY2(code.isEmpty(),qPrintable(message));
+  const auto fields=Commands::shapeJson(doc.shapes().first());
+  QCOMPARE(fields["zoom"].toInt(),4);QCOMPARE(fields["style"].toString(),QString("rectangle"));
+  QVERIFY(doc.undo());QVERIFY(doc.shapes().first().roundLens());QCOMPARE(doc.shapes().first().lens.zoom,2);
+  QVERIFY(doc.redo());QVERIFY(canvas.setSelectionGeometry({20,30,150,100}));
+  QCOMPARE(doc.shapes().first().rect,QRect(20,30,150,100));
+  QJsonArray ids;
+  const auto change=[&](int zoom){
+   return Commands::apply(doc,{QJsonObject{{"op","update"},{"shapeId",double(lens.id)},{"shape",QJsonObject{{"style","round"},{"zoom",zoom}}}}},ids,code,message);
+  };
+  QVERIFY(!change(9));QVERIFY(change(8));
+  QCOMPARE(doc.shapes().first().rect,QRect(45,30,100,100));
+ }
+ void magnifierReadsWholeFilterBlocks(){
+  for(bool pixelate:{true,false}){
+   auto image=canvasImage();image.fill(Qt::black);
+   {QPainter p(&image);p.fillRect(QRect(190,120,20,20),Qt::white);}
+   EditDocument doc(image);
+   Shape filter;filter.kind=Shape::Kind::Blur;filter.pixelate=pixelate;
+   filter.rect={175,105,64,64};filter.strength=16;doc.add(filter);
+   const int expected=doc.render().pixelColor(190,120).red();
+   // The lens starts at the very last pixel of the first 16x16 block.
+   // A filter applied to the 20x20 white sample alone would leave it white.
+   Shape lens;lens.kind=Shape::Kind::Magnifier;lens.lens={7,false};
+   lens.rect={130,60,140,140};doc.add(lens);
+   QVERIFY(expected<128);
+   QVERIFY(std::abs(doc.render().pixelColor(133,63).red()-expected)<=2);
+  }
+ }
+ void drawingAMagnifierOrRedactionKeepsTheOtherInPlace(){
+  for(bool redactFirst:{false,true}){
+   EditDocument doc(canvasImage());
+   Shape original;original.kind=redactFirst?Shape::Kind::Redact:Shape::Kind::Magnifier;
+   original.rect={140,70,120,120};
+   const auto id=doc.add(original);
+   EditorCanvas canvas(doc);canvas.resize(doc.size());canvas.actualSize();
+   canvas.setTool(redactFirst?Tool::Magnifier:Tool::Redact);
+   QTest::mousePress(&canvas,Qt::LeftButton,{},QPoint(180,110));
+   QTest::mouseMove(&canvas,QPoint(220,150));
+   QTest::mouseRelease(&canvas,Qt::LeftButton,{},QPoint(220,150));
+   QCOMPARE(doc.shapes().size(),2);
+   QCOMPARE(doc.find(id)->rect,original.rect);
+   QCOMPARE(doc.shapes().last().kind,redactFirst?Shape::Kind::Magnifier:Shape::Kind::Redact);
+   QCOMPARE(doc.render().pixelColor(200,130),QColor(Qt::black));
+  }
+ }
+ void magnifierNeverRevealsCoveredPixels(){
+  for(bool round:{true,false}){
+   const auto output=[&](QColor hidden,bool redactFirst,bool layer){
+    auto image=canvasImage();
+    Shape cover;cover.kind=Shape::Kind::Redact;cover.rect={206,124,6,12};
+    {QPainter p(&image);p.fillRect(cover.rect,hidden);p.fillRect(QRect(187,124,6,12),Qt::green);}
+    EditDocument doc(layer?canvasImage():image);
+    if(redactFirst)doc.add(cover);
+    if(layer&&redactFirst)doc.insertImage(image);
+    Shape lens;lens.kind=Shape::Kind::Magnifier;lens.rect={140,70,120,120};lens.lens={3,round};
+    doc.add(lens);
+    if(layer&&!redactFirst)doc.insertImage(image);
+    if(!redactFirst)doc.add(cover);
+    EditorCanvas canvas(doc);canvas.resize(image.size());canvas.actualSize();
+    QImage shown(canvas.size(),QImage::Format_RGB32);canvas.render(&shown);
+    return std::pair{doc.snapshotForExport().exportPng(),shown.copy(lens.rect)};
+   };
+   for(bool layer:{true,false}){
+    const auto a=output(Qt::blue,true,layer);
+    const auto b=output(Qt::red,false,layer);
+    QVERIFY(!a.first.isEmpty());
+    QCOMPARE(a.first,b.first);
+    QCOMPARE(a.second,b.second);
+    QCOMPARE(a.second.pixelColor(87,60),QColor(Qt::black));
+    const auto png=QImage::fromData(a.first);
+    QCOMPARE(png.pixelColor(170,130),QColor(Qt::green));
+    QCOMPARE(png.pixelColor(209,130),QColor(Qt::black));
+    QCOMPARE(png.pixelColor(227,130),QColor(Qt::black));
+   }
+  }
+ }
  void speechBubbleHasAnIndependentTail(){
   EditDocument doc(canvasImage());EditorWindow window(doc);window.resize(1060,720);window.show();
   QVERIFY(putgd::test::waitForWindowExposed(&window));
@@ -290,7 +381,7 @@ private slots:
   QSignalSpy view(&window.canvas(),&EditorCanvas::viewChanged);
   const auto sweep=putgd::test::sweepClosedControls(&window);
   QVERIFY2(sweep.changed.isEmpty(),qPrintable(sweep.changed.join(", ")));
-  for(const auto* name:{"stepNumber","textFont","textSize","geometryWidth","blurStrength","blurStrengthValue"})QVERIFY2(sweep.checked.contains(name),name);
+  for(const auto* name:{"lensShape","lensZoom","stepNumber","textFont","textSize","geometryWidth","blurStrength","blurStrengthValue"})QVERIFY2(sweep.checked.contains(name),name);
   QCOMPARE(view.size(),0);
  }
  void keyboardContractNeverUploadsOnPlainEnter(){
@@ -366,7 +457,7 @@ private slots:
   QVERIFY(refused({{"op","crop"},{"rect",QJsonArray{0,0,100,100}}}));
   QVERIFY(refused({{"op","resetCrop"}}));
   QVERIFY(refused({{"op","undo"}}));
-  for(const auto* action:{"removeMark","removeSuggestions","place","geometry","applyCrop","blurStyle","stepNumber"}){
+  for(const auto* action:{"removeMark","removeSuggestions","place","geometry","applyCrop","blurStyle","stepNumber","magnifier"}){
    code.clear();window.viewCommand({{"action",action}},code,message);QCOMPARE(code,QString("editor_busy"));
   }
   Error asked{"pending","",{}};window.quickRedact({"email"},[&](Error e,QJsonObject){asked=e;});QCOMPARE(asked.code,QString("editor_busy"));

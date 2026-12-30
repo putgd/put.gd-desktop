@@ -9,9 +9,9 @@
 
 namespace putgd::editor {
 // Style (#1893) sets the document's capture style; on the canvas it picks and moves marks like Select.
-enum class Tool {Select,Redact,Blur,Crop,Arrow,Rectangle,Highlight,Text,Step,Pen,Ellipse,Line,CopyText,Style,Bubble};
+enum class Tool {Select,Redact,Blur,Crop,Arrow,Rectangle,Highlight,Text,Step,Pen,Ellipse,Line,CopyText,Style,Bubble,Magnifier};
 inline bool textTool(Tool tool){return tool==Tool::Text||tool==Tool::Bubble;}
-struct ToolStyle {QColor color=QColor(220,38,38);int width=4;int strength=12;bool pixelate=false;int fontPixels=28;QString fontFamily;int stepPixels=defaultStepPixels;};
+struct ToolStyle {QColor color=QColor(220,38,38);int width=4;int strength=12;bool pixelate=false;int fontPixels=28;QString fontFamily;int stepPixels=defaultStepPixels;Lens lens;};
 
 // Interactive view of one EditDocument. The base stays in the document; only
 // bounded display-resolution effect tiles are retained.
@@ -113,7 +113,7 @@ private:
  int selectionHandleAt(const Shape&,const QPointF& widgetPoint) const;
  Shape boundedText(const Shape& original,Shape requested,int handle=4) const;
  Shape scaledText(const Shape& original,int handle,const QPointF& imagePoint) const;
- Shape scaledStep(const Shape& original,int handle,const QPointF& imagePoint) const;
+ Shape scaledCircle(const Shape& original,int handle,const QPointF& imagePoint) const;
  quint64 shapeAt(const QPointF& imagePoint) const;
  quint64 grabAt(const QPointF& imagePoint) const;
  void updateHoverCursor(const QPointF& widgetPoint,Qt::KeyboardModifiers);

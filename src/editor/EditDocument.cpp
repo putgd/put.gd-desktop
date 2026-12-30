@@ -225,7 +225,15 @@ TextGraphic textGraphic(const Shape& shape){
  return cached;
 }
 
+void Shape::fitLens(){
+ if(!roundLens()||rect.width()==rect.height())return;
+ const int side=std::min(rect.width(),rect.height());
+ const auto center=rect.center();
+ rect.setSize(QSize(side,side));rect.moveCenter(center);
+}
+
 QRect Shape::bounds() const {
+ if(kind==Kind::Magnifier)return rect.adjusted(-5,-5,5,7);
  if(kind==Kind::Arrow){const int pad=std::max(12,width*5);return normalizedBox(from,to).adjusted(-pad,-pad,pad,pad);}
  if(kind==Kind::Line){const int pad=width;return normalizedBox(from,to).adjusted(-pad,-pad,pad,pad);}
  if(kind==Kind::Pen){const int pad=width;return box().adjusted(-pad,-pad,pad,pad);}
@@ -539,7 +547,53 @@ void EditDocument::applyRedactions(QImage& image,const QRect& within) const {
  }
 }
 
+void EditDocument::paintLens(QPainter& painter,const Shape& shape) const {
+ const QRectF target(shape.rect);
+ if(target.isEmpty()||!shape.rect.intersects(crop()))return;
+ const auto zoom=std::clamp(shape.lens.zoom,Lens::minimumZoom,Lens::maximumZoom);
+ QRectF source(QPointF(),target.size()/zoom);
+ source.moveCenter(target.center());
+ QRect window=source.toAlignedRect().intersected(crop());
+ if(window.isEmpty())return;
+ // Trace the filters backwards. A block can reach another block width
+ // minus one pixel, and each of the three blur passes reads half a radius.
+ // Earlier filters must also cover the neighbours read by later ones.
+ for(auto it=state_.shapes.crbegin();it!=state_.shapes.crend();++it){
+  if(it->kind!=Shape::Kind::Blur||!it->rect.intersects(window))continue;
+  const int reach=it->pixelate?it->strength-1:3*std::max(1,it->strength/2);
+  window|=window.adjusted(-reach,-reach,reach,reach).intersected(it->rect).intersected(crop());
+ }
+ // Sanitize a fresh source at its native resolution on every paint. Neither
+ // a later redaction nor an undo can leave an older magnified tile behind.
+ auto sample=sourcePixels(window);
+ if(sample.isNull())return;
+ for(const auto& mark:state_.shapes)if(mark.kind==Shape::Kind::Blur&&mark.rect.intersects(window)){
+  const auto area=mark.rect.translated(-window.topLeft());
+  if(mark.pixelate)pixelateInPlace(sample,area,area.topLeft(),mark.strength);
+  else blurInPlace(sample,area,mark.strength);
+ }
+ QRegion visible(crop());
+ for(const auto& cover:redactionRects())visible-=cover;
+ QPainterPath rim;
+ if(shape.lens.round)rim.addEllipse(target);else rim.addRect(target);
+ painter.save();
+ painter.setClipRegion(visible,Qt::IntersectClip);
+ painter.setRenderHint(QPainter::Antialiasing,true);
+ painter.setBrush(Qt::NoBrush);
+ painter.setPen(QPen(QColor(0,0,0,55),8,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+ painter.drawPath(rim.translated(0,2));
+ painter.save();
+ painter.setClipPath(rim,Qt::IntersectClip);
+ painter.setRenderHint(QPainter::SmoothPixmapTransform,true);
+ painter.drawImage(target,sample,source.translated(-window.topLeft()));
+ painter.restore();
+ painter.setPen(QPen(QColor(30,32,36),5,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));painter.drawPath(rim);
+ painter.setPen(QPen(Qt::white,3,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));painter.drawPath(rim);
+ painter.restore();
+}
+
 void EditDocument::paintMark(QPainter& painter,const Shape& shape,const TextGraphic* frozenText) const {
+ if(shape.kind==Shape::Kind::Magnifier)return paintLens(painter,shape);
  if(shape.kind!=Shape::Kind::Image){paintAnnotation(painter,shape,frozenText);return;}
  // Redact covers inserted pixels as well as the capture, in either order.
  if(!shape.image||shape.rect.isEmpty())return;
@@ -645,7 +699,7 @@ void EditDocument::paintAnnotation(QPainter& painter,const Shape& shape,const Te
   }
   break;
  }
- case Shape::Kind::Image:case Shape::Kind::Redact:case Shape::Kind::Blur:break;
+ case Shape::Kind::Magnifier:case Shape::Kind::Image:case Shape::Kind::Redact:case Shape::Kind::Blur:break;
  }
  painter.restore();
 }

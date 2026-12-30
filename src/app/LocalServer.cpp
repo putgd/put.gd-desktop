@@ -552,9 +552,9 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
  }
  // The editor window's view and selection controls, one per call; the helper checks the values.
  if(method=="editor.view") {
-  static const QStringList actions{"inspect","tool","select","selectNext","selectPrevious","selectAffectedText","removeMark","removeSuggestions","place","geometry","applyCrop","cancelCrop","zoom","fit","actualSize","pan","showSavedCopy","copySavedPath","dismissSavedCopy","discard","keepEditing","confirmDiscard","keyboardHelp","geometryDetails","saveDetails","propertiesWidth","blurStyle","stepNumber"};
-  if(!fields(p,{"id"},{"action","tool","shapeId","rect","percent","delta","pixels","style","number"})||!string(p,"id")||(p.contains("action")&&(!string(p,"action",32)||!check("action",actions.contains(p["action"].toString()))))
-     ||(p.contains("tool")&&!string(p,"tool",16))||(p.contains("style")&&!string(p,"style",16))||(p.contains("number")&&!check("number",p["number"].isDouble()))||(p.contains("shapeId")&&!p["shapeId"].isNull()&&!check("shapeId",p["shapeId"].isDouble()))
+  static const QStringList actions{"inspect","tool","select","selectNext","selectPrevious","selectAffectedText","removeMark","removeSuggestions","place","geometry","applyCrop","cancelCrop","zoom","fit","actualSize","pan","showSavedCopy","copySavedPath","dismissSavedCopy","discard","keepEditing","confirmDiscard","keyboardHelp","geometryDetails","saveDetails","propertiesWidth","blurStyle","stepNumber","magnifier"};
+  if(!fields(p,{"id"},{"action","tool","shapeId","rect","percent","delta","pixels","style","number","zoom"})||!string(p,"id")||(p.contains("action")&&(!string(p,"action",32)||!check("action",actions.contains(p["action"].toString()))))
+     ||(p.contains("tool")&&!string(p,"tool",16))||(p.contains("style")&&!string(p,"style",16))||(p.contains("zoom")&&!check("zoom",p["zoom"].isDouble()))||(p.contains("number")&&!check("number",p["number"].isDouble()))||(p.contains("shapeId")&&!p["shapeId"].isNull()&&!check("shapeId",p["shapeId"].isDouble()))
      ||(p.contains("rect")&&(!check("rect",p["rect"].toArray().size()==4)))||(p.contains("percent")&&!check("percent",p["percent"].isDouble()))||(p.contains("pixels")&&!check("pixels",p["pixels"].isDouble()))
      ||(p.contains("delta")&&!check("delta",p["delta"].toArray().size()==2))){reply(invalid(),{});return;}
   auto params=p;params.remove("id");operations_.editorCommand(p["id"].toString(),"view",params,reply);return;
