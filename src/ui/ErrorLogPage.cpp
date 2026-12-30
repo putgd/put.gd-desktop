@@ -437,14 +437,15 @@ void ErrorLogPage::finishClear(bool accepted,std::function<void(Error,QJsonObjec
  });
 }
 void ErrorLogPage::loadThumbnail(const QString& path) {
- if(thumbnailRequested_.contains(path)||thumbnailRequested_.size()>=64)return;
+ // Only what is being read counts: a thumbnail the cache has dropped since is read again (#4307).
+ if(thumbnailRequested_.contains(path))return;
  thumbnailRequested_.insert(path);auto image=std::make_shared<QImage>();const int side=Ui::scaled(32)*2;
  session_.background([path,image,side](Error&){
   QFileInfo file(path);if(!file.isFile()||file.size()>8*1024*1024)return QJsonObject{};
   QImageReader reader(path);preparePreviewReader(reader,path);const auto size=reader.size();if(!size.isValid()||qint64(size.width())*size.height()>16000000)return QJsonObject{};
   reader.setScaledSize(size.scaled(side,side,Qt::KeepAspectRatioByExpanding));*image=reader.read();return QJsonObject{};
  },this,[g=QPointer<ErrorLogPage>(this),path,image](Error,QJsonObject){
-  if(!g||image->isNull())return;
+  if(!g)return;g->thumbnailRequested_.remove(path);if(image->isNull())return;
   const int side=Ui::scaled(32);auto pixmap=QPixmap::fromImage(image->copy(QRect(QPoint((image->width()-qMin(image->width(),image->height()))/2,(image->height()-qMin(image->width(),image->height()))/2),QSize(qMin(image->width(),image->height()),qMin(image->width(),image->height()))))).scaled(side*2,side*2,Qt::KeepAspectRatio,Qt::SmoothTransformation);
   pixmap.setDevicePixelRatio(2);g->thumbnails_.insert(path,new QPixmap(pixmap));
   for(int row=0;row<g->table_->topLevelItemCount();++row){auto* item=g->table_->topLevelItem(row);for(const auto& value:std::as_const(g->entries_))if(value.toObject()["id"].toString()==item->data(0,IdRole).toString()&&value.toObject()["previewPath"].toString()==path)item->setIcon(ItemColumn,QIcon(pixmap));}
