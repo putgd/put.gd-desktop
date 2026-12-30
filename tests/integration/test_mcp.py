@@ -30,6 +30,81 @@ def synthetic_png() -> bytes:
 
 
 class AdapterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_session_actions(self):
+        # Session contracts, not implementation branches. settings.save uses patch_configuration
+        # for edits. Development imports, errors.record and raw credential entry/reveal are
+        # deliberately outside MCP. editor.encrypt is covered by the editor encryption action.
+        from unittest.mock import AsyncMock
+        adapter = CliAdapter('/does/not/exist')
+        adapter.call = AsyncMock(return_value={'ok': True, 'result': {'synthetic': True}})
+        server = create_server(adapter)
+        tools = {tool.name: tool for tool in await server.list_tools()}
+        destination = {'profile_id': 'test', 'expected_revision': 'rev'}
+        profile = {'profileId': 'test', 'expectedRevision': 'rev'}
+        confirmed = {'confirm': True}
+        shortcut = {'action': 'region'}
+        entry = {'id': 'sample'}
+        document = {'document': {'schemaVersion': 1}}
+        for method, tool, arguments, params in [
+            ('ui.show', 'show_window', {'view': 'settings'}, {'view': 'settings'}),
+            ('ui.show', 'show_window', {'view': 'uploadFiles', 'encrypt': True}, {'view': 'uploadFiles', 'encrypt': True}),
+            ('ui.show', 'show_window', {'view': 'otherUploads', 'profile_id': 'test'}, {'view': 'otherUploads', 'profileId': 'test'}),
+            ('ui.quit', 'quit_app', confirmed, {}),
+            ('operation.recent', 'recent_operations', {}, {}),
+            ('scroll.capabilities', 'scroll_capabilities', {}, {}),
+            ('settings.validate', 'validate_configuration', document, document),
+            ('shortcuts.check', 'check_shortcuts', {}, {}),
+            ('shortcuts.restore', 'restore_shortcut', shortcut | confirmed, shortcut),
+            ('shortcuts.clear', 'clear_shortcut', shortcut | confirmed, shortcut),
+            ('history.copyImage', 'copy_history_image', entry, entry),
+            ('history.unlockCredentials', 'unlock_history_credentials', entry, entry),
+            ('history.clear', 'clear_history', confirmed, {}),
+            ('cache.clear', 'clear_cache', confirmed, {}),
+            ('setup.unlockCredentials', 'unlock_destination_credentials', destination, profile),
+            ('setup.unlockEncryptPassphrase', 'unlock_encrypt_passphrase', destination, profile),
+            ('setup.forgetCredentials', 'forget_destination_credentials', destination | confirmed, profile),
+            ('setup.inspectAccount', 'inspect_destination_account', destination, profile),
+            ('setup.inspectAccount', 'inspect_destination_account', destination | {'passive': True}, profile | {'passive': True}),
+            ('setup.signOut', 'sign_out_destination', destination, profile),
+            ('setup.signOut', 'sign_out_destination', destination | confirmed | {'local_only': False, 'erase_all': True},
+             profile | {'input': {'localOnly': False, 'eraseAll': True}}),
+            ('setup.createFolder', 'create_destination_folder', destination, profile | {'input': {'name': 'folder'}}),
+            *[('setup.createFolder', 'create_destination_folder', destination | {'name': 'sample', field: value},
+               profile | {'input': {'name': 'sample', key: value}})
+              for field, key, value in [('path', 'path', '/sample'), ('parent_id', 'parentId', 'root'), ('parent_path', 'parentPath', '')]],
+        ]:
+            with self.subTest(method=method, tool=tool):
+                adapter.call.reset_mock()
+                if 'confirm' in arguments:
+                    self.assertTrue(tools[tool].annotations.destructive_hint)
+                    await server.call_tool(tool, arguments | {'confirm': False})
+                    adapter.call.assert_not_awaited()
+                reply = await server.call_tool(tool, arguments)
+                self.assertEqual(reply.structured_content, adapter.call.return_value)
+                options = {'timeout': 315} if method == 'history.unlockCredentials' else {}
+                adapter.call.assert_awaited_once_with(method, params, **options)
+
+    async def test_reject_invalid_session_actions_before_calling_cli(self):
+        from unittest.mock import AsyncMock
+        adapter = CliAdapter('/does/not/exist')
+        adapter.call = AsyncMock()
+        server = create_server(adapter)
+        destination = {'profile_id': 'test', 'expected_revision': 'rev'}
+        for tool, args in [
+            ('quit_app', {}), ('clear_history', {'confirm': 1}), ('forget_destination_credentials', destination),
+            ('show_window', {'view': 'wrong'}), ('show_window', {'view': 'settings', 'encrypt': False}),
+            ('show_window', {'view': 'otherUploads'}), ('show_window', {'view': 'errors', 'profile_id': 'test'}),
+            ('clear_shortcut', {'action': 'wrong', 'confirm': True}),
+            ('validate_configuration', {'document': {'nested': {'password': 'synthetic'}}}),
+            ('sign_out_destination', destination | {'erase_all': True}),
+            ('create_destination_folder', destination | {'path': '/test', 'parent_id': 'root'}),
+            ('create_destination_folder', destination | {'parent_path': 'é' * 513}),
+            ('create_destination_folder', destination | {'name': '🙂' * 128}),
+        ]:
+            reply = await server.call_tool(tool, args)
+            self.assertEqual(reply.structured_content['error']['code'], 'invalid_request', tool)
+        adapter.call.assert_not_awaited()
+
     async def test_screen_tools_use_the_selection_action(self):
         from unittest.mock import AsyncMock
         adapter = CliAdapter('/does/not/exist')
@@ -427,11 +502,12 @@ class CustomUploaderResidentTests(unittest.IsolatedAsyncioTestCase):
         profile = {
             'id': 'ephemeral-http', 'label': 'Ephemeral HTTP', 'provider': 'custom-http',
             'settings': {
-                'requestMethod': 'POST', 'requestUrl': self.base + '/upload', 'bodyType': 'multipart',
+                'requestMethod': 'POST', 'requestUrl': self.base + '/upload/json', 'body': 'multipart',
+                'allowInsecureHttp': False, 'secrets': [],
                 'fileFormName': 'file', 'headers': [{'name': 'Authorization', 'secret': True}],
-                'parameters': [], 'arguments': [], 'data': '', 'dataSecret': False, 'accepts': ['image', 'video', 'text', 'file'],
+                'parameters': [], 'arguments': [], 'data': '', 'dataSecret': False, 'accepts': ['image', 'text', 'file'],
                 'connectTimeoutMs': 10000, 'requestTimeoutMs': 60000,
-                'responseUrl': '{json:files[0].url}', 'thumbnailUrl': '', 'deletionUrl': '{json:files[0].delete_url}', 'errorMessage': ''
+                'responseUrl': '{json:files[0].url}', 'thumbnailUrl': '', 'deletionUrl': '{json:files[0].delete}', 'errorMessage': ''
             },
             'credentials': {'mode': 'keychain', 'reference': 'putgd/http/ephemeral-http'}
         }

@@ -28,8 +28,11 @@ def failure(code: str, message: str, request_id: str = '') -> Json:
             'result': {}, 'error': {'code': code, 'message': message, 'details': {}}}
 
 
-def invalid() -> Json:
-    return failure('invalid_request', strings.text('mcp.server.invalid_request'))
+def invalid(field: str = '', reason: str = 'invalid_value') -> Json:
+    reply = failure('invalid_request', strings.text('mcp.server.invalid_request'))
+    if field:
+        reply['error']['details'] = {'field': field, 'reason': reason}
+    return reply
 
 
 class _Omitted(str):
@@ -440,6 +443,70 @@ def create_server(adapter: CliAdapter) -> MCPServer:
         'Supply only non-secret configuration and credential references.'))
     read = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False)
     effect = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True)
+
+    local = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
+    destructive = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False)
+    destructive_remote = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=True)
+
+    @server.tool(annotations=local)
+    async def show_window(view: str, encrypt: bool | None = None, profile_id: str | None = None) -> Json:
+        """Open settings, updates, history (also activity), destinations, about, errors, editFile, uploadFiles, albumImages or otherUploads. Only uploadFiles accepts encrypt. Only otherUploads needs profile_id."""
+        if view not in {'settings', 'updates', 'history', 'activity', 'destinations', 'about', 'errors',
+                        'editFile', 'uploadFiles', 'albumImages', 'otherUploads'}:
+            return invalid('view')
+        params: Json = {'view': view}
+        if encrypt is not None:
+            if view != 'uploadFiles':
+                return invalid('encrypt')
+            params['encrypt'] = encrypt
+        if (view == 'otherUploads') != (profile_id is not None):
+            return invalid('profile_id')
+        if profile_id is not None:
+            if not profile_id or not utf16_within(profile_id, 64):
+                return invalid('profile_id')
+            params['profileId'] = profile_id
+        return await adapter.call('ui.show', params)
+
+    @server.tool(annotations=destructive)
+    async def quit_app(confirm: bool) -> Json:
+        """Quit put.gd. Check for work in progress and ask the user before setting confirm to true."""
+        return await adapter.call('ui.quit', {}) if confirm else invalid('confirm')
+
+    @server.tool(annotations=read)
+    async def recent_operations() -> Json:
+        """List recent activity up to the configured limit."""
+        return await adapter.call('operation.recent', {})
+
+    @server.tool(annotations=read)
+    async def scroll_capabilities() -> Json:
+        """Check whether scrolling capture is available and which input and frame sources it uses."""
+        return await adapter.call('scroll.capabilities', {})
+
+    @server.tool(annotations=local)
+    async def check_shortcuts() -> Json:
+        """Recheck desktop hotkeys and rebind them where needed. Return their current status."""
+        return await adapter.call('shortcuts.check', {})
+
+    @server.tool(annotations=destructive)
+    async def restore_shortcut(action: str, confirm: bool) -> Json:
+        """Restore the saved hotkey for one action on supported desktops. Confirm before replacing a desktop edit."""
+        if action not in HOTKEY_ACTIONS:
+            return invalid('action')
+        return await adapter.call('shortcuts.restore', {'action': action}) if confirm else invalid('confirm')
+
+    @server.tool(annotations=destructive)
+    async def clear_shortcut(action: str, confirm: bool) -> Json:
+        """Clear one desktop hotkey where supported. The saved shortcut stays in Settings. Ask before confirming."""
+        if action not in HOTKEY_ACTIONS:
+            return invalid('action')
+        return await adapter.call('shortcuts.clear', {'action': action}) if confirm else invalid('confirm')
+
+    @server.tool(annotations=read)
+    async def validate_configuration(document: Json) -> Json:
+        """Check a complete settings document without saving it. Use credential references only."""
+        if not safe_patch(document):
+            return invalid('document')
+        return await adapter.call('settings.validate', {'document': document})
 
     @server.tool(annotations=read)
     async def inspect() -> Json:
@@ -1359,6 +1426,28 @@ def create_server(adapter: CliAdapter) -> MCPServer:
             params['overwrite'] = True
         return await adapter.call('history.qr', params, timeout=645)
 
+    @server.tool(annotations=local)
+    async def copy_history_image(id: str) -> Json:
+        """Copy the image from a History entry to the clipboard."""
+        return await adapter.call('history.copyImage', {'id': id}) if identifier(id) else invalid('id')
+
+    @server.tool(annotations=destructive)
+    async def clear_history(confirm: bool) -> Json:
+        """Clear local History, including saved links. Ask before confirming. Uploaded files stay at their destinations."""
+        return await adapter.call('history.clear', {}) if confirm else invalid('confirm')
+
+    @server.tool(annotations=destructive_remote)
+    async def clear_cache(confirm: bool) -> Json:
+        """Clear cached files and abort incomplete multipart uploads. Ask before confirming. Check the reply for incomplete uploads."""
+        return await adapter.call('cache.clear', {}) if confirm else invalid('confirm')
+
+    @server.tool(annotations=local)
+    async def unlock_history_credentials(id: str) -> Json:
+        """Unlock the original destination credentials for a History entry. The keyring may prompt."""
+        if not identifier(id):
+            return invalid('id')
+        return await adapter.call('history.unlockCredentials', {'id': id}, timeout=315)
+
     @server.tool(annotations=effect)
     async def unlock_history_link_credentials(id: str) -> Json:
         """Explicitly unlock the original saved keychain reference for an expired S3/B2 History link. The desktop keyring may prompt. This never copies or refreshes the link; call copy_history_link afterwards."""
@@ -1596,7 +1685,7 @@ def create_server(adapter: CliAdapter) -> MCPServer:
 
     @server.tool(annotations=effect)
     async def drive_custom_uploader(action: str, path: str | None = None, profile_id: str | None = None) -> Json:
-        """Drive the Custom uploader (HTTP) form in the open Destinations page as a user does (#1361); profile_id selects that destination first. inspect reads the form: request fields, each header/parameter/field row with secret, typed and stored flags, typedSecrets and missingSecrets by name, the notice and whether Store is enabled; never a value. import (absolute path) reads a .sxcu file into the form as Import .sxcu… does: its secret values wait in masked fields in the window until store. openImport / closeImport show or dismiss the import dialog. store presses Store credentials (keychain or session, as the form's Credential storage says). test presses Test upload and link. Open Destinations first (ui.show destinations)."""
+        """Drive the Custom uploader (HTTP) form in the open Destinations page as a user does (#1361); profile_id selects that destination first. inspect reads the form: request fields, each header/parameter/field row with secret, typed and stored flags, typedSecrets and missingSecrets by name, the notice and whether Store is enabled; never a value. import (absolute path) reads a .sxcu file into the form as Import .sxcu… does: its secret values wait in masked fields in the window until store. openImport / closeImport show or dismiss the import dialog. store presses Store credentials (keychain or session, as the form's Credential storage says). test presses Test upload and link. Open Destinations first (show_window destinations)."""
         if (action not in {'inspect', 'import', 'openImport', 'closeImport', 'store', 'test'} or (action == 'import') != (path is not None) or
                 (path is not None and (not identifier(path, 4096) or not path.startswith('/'))) or (profile_id is not None and not identifier(profile_id, 64))):
             return invalid()
@@ -1609,7 +1698,7 @@ def create_server(adapter: CliAdapter) -> MCPServer:
 
     @server.tool(annotations=effect)
     async def drive_r2_destination(action: str, field: str = OMITTED, value: str = OMITTED, text: str = OMITTED, label: str = OMITTED, profile_id: str = OMITTED) -> Json:
-        """Drive the Cloudflare R2 destination form in the open Destinations page as a user does (#1678). Each action takes only its own fields; omit the others (null is refused). inspect (optional profile_id) reads the form: accountId, jurisdiction (default, eu, fedramp), bucket, objectPrefix, linkMode (public, presigned), linkValidityDays, publicUrlBase, connectTimeoutMs, requestTimeoutMs, lowSpeedBytesPerSecond and lowSpeedTimeSeconds as shown, advancedOpen, the endpoint requests go to, bucketHint, linkDomainWarning (shown for public links with no Link domain, else null), unitStatus (why Account ID, Jurisdiction and Bucket aren't saved: not all valid yet, or refused; else null), errors by field, saved, and moveAvailable. set (field, value, optional profile_id) types value into accountId, bucket, objectPrefix, publicUrlBase or an advanced connection value and leaves it; picks jurisdiction or linkMode; sets linkValidityDays (1-7); or opens or closes Advanced connection settings (field advanced, value open or closed) - advanced values need it open. paste (text, optional profile_id) pastes into Account ID: the bucket's S3 API address from the Cloudflare dashboard (https://ACCOUNT[.eu|.fedramp].r2.cloudflarestorage.com[/BUCKET]) fills Account ID, Jurisdiction and Bucket only when every part is valid. Account ID, Jurisdiction and Bucket save together, once all three are valid. move (optional profile_id) presses Move to Cloudflare R2 on an Amazon S3 or S3-compatible destination whose endpoint is an R2 account endpoint: it becomes a Cloudflare R2 destination in place, with the same ID, routes and credentials. add (label) adds a Cloudflare R2 destination with that name, as Add destination does. A control that isn't shown or usable, such as Move where it isn't offered or Add while it is disabled, answers control_unavailable. Carries no credentials. Open Destinations first (ui.show destinations)."""
+        """Drive the Cloudflare R2 destination form in the open Destinations page as a user does (#1678). Each action takes only its own fields; omit the others (null is refused). inspect (optional profile_id) reads the form: accountId, jurisdiction (default, eu, fedramp), bucket, objectPrefix, linkMode (public, presigned), linkValidityDays, publicUrlBase, connectTimeoutMs, requestTimeoutMs, lowSpeedBytesPerSecond and lowSpeedTimeSeconds as shown, advancedOpen, the endpoint requests go to, bucketHint, linkDomainWarning (shown for public links with no Link domain, else null), unitStatus (why Account ID, Jurisdiction and Bucket aren't saved: not all valid yet, or refused; else null), errors by field, saved, and moveAvailable. set (field, value, optional profile_id) types value into accountId, bucket, objectPrefix, publicUrlBase or an advanced connection value and leaves it; picks jurisdiction or linkMode; sets linkValidityDays (1-7); or opens or closes Advanced connection settings (field advanced, value open or closed) - advanced values need it open. paste (text, optional profile_id) pastes into Account ID: the bucket's S3 API address from the Cloudflare dashboard (https://ACCOUNT[.eu|.fedramp].r2.cloudflarestorage.com[/BUCKET]) fills Account ID, Jurisdiction and Bucket only when every part is valid. Account ID, Jurisdiction and Bucket save together, once all three are valid. move (optional profile_id) presses Move to Cloudflare R2 on an Amazon S3 or S3-compatible destination whose endpoint is an R2 account endpoint: it becomes a Cloudflare R2 destination in place, with the same ID, routes and credentials. add (label) adds a Cloudflare R2 destination with that name, as Add destination does. A control that isn't shown or usable, such as Move where it isn't offered or Add while it is disabled, answers control_unavailable. Carries no credentials. Open Destinations first (show_window destinations)."""
         allowed = {'inspect': {'profile_id'}, 'set': {'field', 'value', 'profile_id'}, 'paste': {'text', 'profile_id'}, 'move': {'profile_id'}, 'add': {'label'}}
         # Presence first, by identity: an omitted field is OMITTED itself, while one given, even empty or
         # a NUL, is checked; an explicit null is not a string and the schema refuses it.
@@ -1631,7 +1720,7 @@ def create_server(adapter: CliAdapter) -> MCPServer:
 
     @server.tool(annotations=effect)
     async def drive_dav_destination(action: str, field: str = OMITTED, value: str = OMITTED, label: str = OMITTED, provider: str = OMITTED, profile_id: str = OMITTED) -> Json:
-        """Drive the Nextcloud or WebDAV destination form in the open Destinations page as a user does (#1872). Each action takes only its own fields; omit the others. inspect (optional profile_id) reads the form: provider, server, folder and accountName (Nextcloud), address and linkBase (WebDAV), allowInsecureHttp and plainHttpShown, signIn (idle, starting, waiting, browserFailed), signInUrl (the Nextcloud page put.gd opened for Login Flow v2 while signIn is waiting: open it in a browser, log in and choose Grant access to finish), account (the Signed in as line), appPasswordShown, createFolderOffered, notice (a Test's warnings), actions (which buttons are usable), storedHint, saved, status, testEnabled and setupRunning. set (field, value, optional profile_id) types into server, folder, address or linkBase and leaves the field (a pasted Nextcloud Files or share link becomes the server's base address), or sets allowInsecureHttp to true or false. add (label, provider nextcloud or webdav) adds a destination as Add destination does. signIn presses Sign in…; cancelSignIn, openBrowser and signOut press theirs (signing out revokes put.gd's app password on the server). appPassword (value show or hide) shows the Login name and App password fields under Credentials, where a person types an app password; the CLI and this helper never carry raw credentials, so agents sign in with signIn (Login Flow v2) instead. createFolder presses Create folder after a WebDAV Test found the folder missing; test presses Test upload and link; unlock presses Unlock saved credentials. A control that isn't shown or usable answers control_unavailable. Carries no credentials. Open Destinations first (ui.show destinations)."""
+        """Drive the Nextcloud or WebDAV destination form in the open Destinations page as a user does (#1872). Each action takes only its own fields; omit the others. inspect (optional profile_id) reads the form: provider, server, folder and accountName (Nextcloud), address and linkBase (WebDAV), allowInsecureHttp and plainHttpShown, signIn (idle, starting, waiting, browserFailed), signInUrl (the Nextcloud page put.gd opened for Login Flow v2 while signIn is waiting: open it in a browser, log in and choose Grant access to finish), account (the Signed in as line), appPasswordShown, createFolderOffered, notice (a Test's warnings), actions (which buttons are usable), storedHint, saved, status, testEnabled and setupRunning. set (field, value, optional profile_id) types into server, folder, address or linkBase and leaves the field (a pasted Nextcloud Files or share link becomes the server's base address), or sets allowInsecureHttp to true or false. add (label, provider nextcloud or webdav) adds a destination as Add destination does. signIn presses Sign in…; cancelSignIn, openBrowser and signOut press theirs (signing out revokes put.gd's app password on the server). appPassword (value show or hide) shows the Login name and App password fields under Credentials, where a person types an app password; the CLI and this helper never carry raw credentials, so agents sign in with signIn (Login Flow v2) instead. createFolder presses Create folder after a WebDAV Test found the folder missing; test presses Test upload and link; unlock presses Unlock saved credentials. A control that isn't shown or usable answers control_unavailable. Carries no credentials. Open Destinations first (show_window destinations)."""
         allowed = {'inspect': {'profile_id'}, 'set': {'field', 'value', 'profile_id'}, 'add': {'label', 'provider'}, 'appPassword': {'value', 'profile_id'},
                    'signIn': {'profile_id'}, 'cancelSignIn': {'profile_id'}, 'openBrowser': {'profile_id'}, 'signOut': {'profile_id'},
                    'createFolder': {'profile_id'}, 'test': {'profile_id'}, 'unlock': {'profile_id'}}
@@ -1656,19 +1745,67 @@ def create_server(adapter: CliAdapter) -> MCPServer:
             return invalid()
         return await adapter.call('setup.connectAccount', {'profileId': profile_id, 'expectedRevision': expected_revision})
 
-    @server.tool(annotations=effect)
-    async def sign_out_destination(profile_id: str, expected_revision: str) -> Json:
-        """Sign a Nextcloud destination out (#1872): revoke put.gd's app password on the server, then forget it in the keychain or session. Returns a setupId; the job's result says revoked, and revokeError when the server could not be reached (the password then stays valid on the server until revoked there). For WebDAV it forgets the stored password."""
-        if not identifier(profile_id, 64) or not isinstance(expected_revision, str) or len(expected_revision) > 256:
-            return invalid()
-        return await adapter.call('setup.signOut', {'profileId': profile_id, 'expectedRevision': expected_revision})
+    async def destination_job(method: str, profile_id: str, expected_revision: str, **options: Any) -> Json:
+        if not profile_id or not utf16_within(profile_id, 64):
+            return invalid('profile_id')
+        if not utf16_within(expected_revision, 256):
+            return invalid('expected_revision')
+        return await adapter.call(method, {'profileId': profile_id, 'expectedRevision': expected_revision, **options})
+
+    @server.tool(annotations=local)
+    async def unlock_destination_credentials(profile_id: str, expected_revision: str) -> Json:
+        """Unlock a destination's saved login. The keyring may prompt. Follow the setupId with get_setup_job."""
+        return await destination_job('setup.unlockCredentials', profile_id, expected_revision)
+
+    @server.tool(annotations=local)
+    async def unlock_encrypt_passphrase(profile_id: str, expected_revision: str) -> Json:
+        """Unlock a destination's saved Encrypted links passphrase. The keyring may prompt. Poll get_setup_job."""
+        return await destination_job('setup.unlockEncryptPassphrase', profile_id, expected_revision)
+
+    @server.tool(annotations=destructive_remote)
+    async def forget_destination_credentials(profile_id: str, expected_revision: str, confirm: bool) -> Json:
+        """Ask before confirming removal of the login put.gd saved. Shared and externally saved entries stay. Proton Drive also signs out and can lose its share password. Check get_setup_job before removing the destination with patch_configuration."""
+        if not confirm:
+            return invalid('confirm')
+        return await destination_job('setup.forgetCredentials', profile_id, expected_revision)
 
     @server.tool(annotations=effect)
-    async def create_destination_folder(profile_id: str, expected_revision: str) -> Json:
-        """Create a Nextcloud or WebDAV destination's folder on the server (#1872), as Create folder does after a Test found it missing. Returns a setupId; the result says created (false when it already existed)."""
-        if not identifier(profile_id, 64) or not isinstance(expected_revision, str) or len(expected_revision) > 256:
-            return invalid()
-        return await adapter.call('setup.createFolder', {'profileId': profile_id, 'expectedRevision': expected_revision, 'input': {'name': 'folder'}})
+    async def inspect_destination_account(profile_id: str, expected_revision: str, passive: bool | None = None) -> Json:
+        """Check the saved account or folder. Only Proton Drive accepts passive. Omit it for other providers. Poll get_setup_job."""
+        options = {} if passive is None else {'passive': passive}
+        return await destination_job('setup.inspectAccount', profile_id, expected_revision, **options)
+
+    @server.tool(annotations=destructive_remote)
+    async def sign_out_destination(profile_id: str, expected_revision: str, local_only: bool | None = None,
+                                   erase_all: bool | None = None, confirm: bool | None = None) -> Json:
+        """Sign out and forget the saved login. Check get_setup_job for revocation errors. Only Google Drive and Dropbox accept local_only (skip remote revocation) and erase_all (also remove the app key or client details). Ask before setting either option to true and pass confirm=true."""
+        if confirm is False or ((local_only or erase_all) and not confirm):
+            return invalid('confirm')
+        flags = {key: value for key, value in (('localOnly', local_only), ('eraseAll', erase_all)) if value is not None}
+        options = {'input': flags} if flags else {}
+        return await destination_job('setup.signOut', profile_id, expected_revision, **options)
+
+    @server.tool(annotations=effect)
+    async def create_destination_folder(profile_id: str, expected_revision: str, name: str = 'folder',
+                                        path: str | None = None, parent_id: str | None = None,
+                                        parent_path: str | None = None) -> Json:
+        """Create the configured Nextcloud or WebDAV folder (omit name), or supply a folder name for Proton Drive, Google Drive (optional parent_id) or Dropbox (optional parent_path). For SFTP give the saved folder as name and the missing path from Test. Poll get_setup_job."""
+        if not name or not utf16_within(name, 4096 if path is not None else 255) or len(name.encode()) > 4096:
+            return invalid('name')
+        folder = {'name': name}
+        if path is not None:
+            if not path or not utf16_within(path, 4096) or len(path.encode()) > 4096:
+                return invalid('path')
+            folder['path'] = path
+        if parent_id is not None:
+            if path is not None or not parent_id or not utf16_within(parent_id, 256):
+                return invalid('parent_id')
+            folder['parentId'] = parent_id
+        if parent_path is not None:
+            if path is not None or parent_id is not None or not utf16_within(parent_path, 1024) or len(parent_path.encode()) > 1024:
+                return invalid('parent_path')
+            folder['parentPath'] = parent_path
+        return await destination_job('setup.createFolder', profile_id, expected_revision, input=folder)
 
     @server.tool(annotations=effect)
     async def cancel_setup_job(id: str) -> Json:
@@ -1678,7 +1815,7 @@ def create_server(adapter: CliAdapter) -> MCPServer:
     @server.tool(annotations=effect)
     async def drive_sftp_destination(action: str, field: str = OMITTED, value: str = OMITTED, text: str = OMITTED, label: str = OMITTED,
                                      fingerprint: str = OMITTED, profile_id: str = OMITTED) -> Json:
-        """Drive the SFTP destination form in the open Destinations page as a user does (#1871). Each action takes only its own fields; omit the others (null is refused). inspect (optional profile_id) reads the form: server, user, folder, publicUrlBase, hostKeyFingerprint, keyFile (the SSH key file's path, or null), resolved (the line saying where ssh connects, as whom and with which key, from ssh -G), problems by field, typedSecrets and storedSecrets (names only), trustOffered ({fingerprint, message} after a test met an unknown or changed host key, else null), createFolderOffered (the missing folder's path, else null), testLabel, saved, setupRunning and status. set (field, value, optional profile_id) types value into server, user, folder, publicUrlBase or keyFile and leaves the field. keyFile is SSH key in the Sign-in section (#1892): an absolute path (or ~/…) to a private key file, passed to ssh with -i and IdentitiesOnly=yes; a .pub path becomes the private key next to it; empty clears it; problems.keyFile says what is wrong with the file (missing, a public or PuTTY key, readable by other users). ui.fileDialog dialog sftpKey opens its Choose… chooser. paste (text, optional profile_id) pastes into Server: sftp://user@host:port/path or user@host:/path fills Server, User and Folder on server; a password in it is refused. test (optional profile_id) presses Test upload; poll inspect until setupRunning is false. trust (fingerprint, optional profile_id) presses Trust key, only with the exact fingerprint trustOffered names; put.gd fetches the key again and trusts it only if it is still that one. createFolder (optional profile_id) presses Create folder for the missing folder a test found. store (optional profile_id) presses Save to keychain or Use for this session for a password or passphrase a person typed into the form; no value travels through this tool. clear (field password or passphrase, optional profile_id) presses Clear beside a stored one. add (label) adds an SFTP destination with that name. A no-link upload's place on the server (Copy path) is its receipt's objectReference.location in get_history_entry. A control that isn't shown or usable answers control_unavailable. Carries no credentials: a password or key passphrase is typed in Settings. Open Destinations first (ui.show destinations)."""
+        """Drive the SFTP destination form in the open Destinations page as a user does (#1871). Each action takes only its own fields; omit the others (null is refused). inspect (optional profile_id) reads the form: server, user, folder, publicUrlBase, hostKeyFingerprint, keyFile (the SSH key file's path, or null), resolved (the line saying where ssh connects, as whom and with which key, from ssh -G), problems by field, typedSecrets and storedSecrets (names only), trustOffered ({fingerprint, message} after a test met an unknown or changed host key, else null), createFolderOffered (the missing folder's path, else null), testLabel, saved, setupRunning and status. set (field, value, optional profile_id) types value into server, user, folder, publicUrlBase or keyFile and leaves the field. keyFile is SSH key in the Sign-in section (#1892): an absolute path (or ~/…) to a private key file, passed to ssh with -i and IdentitiesOnly=yes; a .pub path becomes the private key next to it; empty clears it; problems.keyFile says what is wrong with the file (missing, a public or PuTTY key, readable by other users). ui.fileDialog dialog sftpKey opens its Choose… chooser. paste (text, optional profile_id) pastes into Server: sftp://user@host:port/path or user@host:/path fills Server, User and Folder on server; a password in it is refused. test (optional profile_id) presses Test upload; poll inspect until setupRunning is false. trust (fingerprint, optional profile_id) presses Trust key, only with the exact fingerprint trustOffered names; put.gd fetches the key again and trusts it only if it is still that one. createFolder (optional profile_id) presses Create folder for the missing folder a test found. store (optional profile_id) presses Save to keychain or Use for this session for a password or passphrase a person typed into the form; no value travels through this tool. clear (field password or passphrase, optional profile_id) presses Clear beside a stored one. add (label) adds an SFTP destination with that name. A no-link upload's place on the server (Copy path) is its receipt's objectReference.location in get_history_entry. A control that isn't shown or usable answers control_unavailable. Carries no credentials: a password or key passphrase is typed in Settings. Open Destinations first (show_window destinations)."""
         allowed = {'inspect': {'profile_id'}, 'set': {'field', 'value', 'profile_id'}, 'paste': {'text', 'profile_id'}, 'test': {'profile_id'},
                    'trust': {'fingerprint', 'profile_id'}, 'createFolder': {'profile_id'}, 'store': {'profile_id'}, 'clear': {'field', 'profile_id'}, 'add': {'label'}}
         given = {name for name, item in (('field', field), ('value', value), ('text', text), ('label', label), ('fingerprint', fingerprint), ('profile_id', profile_id)) if item is not OMITTED}
@@ -1699,7 +1836,7 @@ def create_server(adapter: CliAdapter) -> MCPServer:
     @server.tool(annotations=effect)
     async def drive_gcs_destination(action: str, field: str = OMITTED, value: str = OMITTED, label: str = OMITTED,
                                     profile_id: str = OMITTED) -> Json:
-        """Drive the Google Cloud Storage destination form in the open Destinations page as a user does (#2339). Each action takes only its own fields; omit the others (null is refused). inspect (optional profile_id) reads the form: bucket, objectPrefix, linkMode (public or signed), linkValidityDays (1–7), publicUrlBase, storageClass (DEFAULT, STANDARD, NEARLINE, COLDLINE, ARCHIVE), connectTimeoutMs, requestTimeoutMs, advancedOpen, exampleLink, hasKeyInput, keyInputValid, keyFromFile, keyStored, keyStoredKnown, keyProblem, keyChooser, saved, setupRunning and status. set (field, value, optional profile_id) sets bucket, objectPrefix, linkMode, linkValidityDays, publicUrlBase, storageClass, connectTimeoutMs, requestTimeoutMs or advanced (open|closed). test (optional profile_id) presses Test upload and link. store (optional profile_id) presses Save to keychain or Use for this session for a Service Account JSON key a person imported or pasted into the form; no credential value travels through this tool. add (label) adds a Google Cloud Storage destination with that name. ui.fileDialog dialog gcsKey opens its Import key file… chooser. Open Destinations first (ui.show destinations)."""
+        """Drive the Google Cloud Storage destination form in the open Destinations page as a user does (#2339). Each action takes only its own fields; omit the others (null is refused). inspect (optional profile_id) reads the form: bucket, objectPrefix, linkMode (public or signed), linkValidityDays (1–7), publicUrlBase, storageClass (DEFAULT, STANDARD, NEARLINE, COLDLINE, ARCHIVE), connectTimeoutMs, requestTimeoutMs, advancedOpen, exampleLink, hasKeyInput, keyInputValid, keyFromFile, keyStored, keyStoredKnown, keyProblem, keyChooser, saved, setupRunning and status. set (field, value, optional profile_id) sets bucket, objectPrefix, linkMode, linkValidityDays, publicUrlBase, storageClass, connectTimeoutMs, requestTimeoutMs or advanced (open|closed). test (optional profile_id) presses Test upload and link. store (optional profile_id) presses Save to keychain or Use for this session for a Service Account JSON key a person imported or pasted into the form; no credential value travels through this tool. add (label) adds a Google Cloud Storage destination with that name. ui.fileDialog dialog gcsKey opens its Import key file… chooser. Open Destinations first (show_window destinations)."""
         allowed = {'inspect': {'profile_id'}, 'set': {'field', 'value', 'profile_id'}, 'test': {'profile_id'},
                    'store': {'profile_id'}, 'add': {'label'}}
         field_names = {'bucket', 'objectPrefix', 'linkMode', 'linkValidityDays', 'publicUrlBase',
@@ -1722,7 +1859,7 @@ def create_server(adapter: CliAdapter) -> MCPServer:
     @server.tool(annotations=effect)
     async def drive_gdrive_destination(action: str, field: str = OMITTED, value: str = OMITTED, label: str = OMITTED,
                                        name: str = OMITTED, profile_id: str = OMITTED) -> Json:
-        """Drive the Google Drive destination form in the open Destinations page as a user does (#2346). Each action takes only its own fields; omit the others (null is refused). inspect (optional profile_id) reads the form: provider, builtInOAuthClient, accountId, accountName, account, folderId, folderName, folderDisplay, folders, shareByDefault, signIn (idle, starting, waiting, browserFailed), signInUrl (the Google OAuth URL while signIn is waiting), hasClientInput, clientInputValid, clientFromFile, clientStored, sessionStored, storedKnown, clientProblem, customClientShown, clientChooser, actions, saved, setupRunning, storedHint and status. set (field, value, optional profile_id) sets folderId, shareByDefault (true|false), connectTimeoutMs or requestTimeoutMs. add (label) adds a Google Drive destination. signIn, cancelSignIn, openBrowser, signOut, refreshFolders, clearClient, store, test and unlock press their buttons. createFolder (name, optional profile_id) creates a new folder in Google Drive and selects it. customClient (value show|hide, optional profile_id) toggles Use your own OAuth client when a built-in client is present. ui.fileDialog dialog gdriveClient opens its Import JSON file… chooser. Carries no credentials or tokens. Open Destinations first (ui.show destinations)."""
+        """Drive the Google Drive destination form in the open Destinations page as a user does (#2346). Each action takes only its own fields; omit the others (null is refused). inspect (optional profile_id) reads the form: provider, builtInOAuthClient, accountId, accountName, account, folderId, folderName, folderDisplay, folders, shareByDefault, signIn (idle, starting, waiting, browserFailed), signInUrl (the Google OAuth URL while signIn is waiting), hasClientInput, clientInputValid, clientFromFile, clientStored, sessionStored, storedKnown, clientProblem, customClientShown, clientChooser, actions, saved, setupRunning, storedHint and status. set (field, value, optional profile_id) sets folderId, shareByDefault (true|false), connectTimeoutMs or requestTimeoutMs. add (label) adds a Google Drive destination. signIn, cancelSignIn, openBrowser, signOut, refreshFolders, clearClient, store, test and unlock press their buttons. createFolder (name, optional profile_id) creates a new folder in Google Drive and selects it. customClient (value show|hide, optional profile_id) toggles Use your own OAuth client when a built-in client is present. ui.fileDialog dialog gdriveClient opens its Import JSON file… chooser. Carries no credentials or tokens. Open Destinations first (show_window destinations)."""
         allowed = {'inspect': {'profile_id'}, 'set': {'field', 'value', 'profile_id'}, 'add': {'label'},
                    'signIn': {'profile_id'}, 'cancelSignIn': {'profile_id'}, 'openBrowser': {'profile_id'},
                    'signOut': {'profile_id'}, 'refreshFolders': {'profile_id'}, 'createFolder': {'name', 'profile_id'},
@@ -1749,7 +1886,7 @@ def create_server(adapter: CliAdapter) -> MCPServer:
     @server.tool(annotations=effect)
     async def drive_dropbox_destination(action: str, field: str = OMITTED, value: str = OMITTED, label: str = OMITTED,
                                         name: str = OMITTED, profile_id: str = OMITTED) -> Json:
-        """Drive the Dropbox destination form in the open Destinations page as a user does (#2359). Each action takes only its own fields; omit the others (null is refused). inspect (optional profile_id) reads the form: provider, builtInOAuthClient, accountId, accountName, account, folderPath, folderName, folderDisplay, folders, shareByDefault, signIn (idle, starting, waiting, browserFailed), signInUrl (the Dropbox OAuth URL while signIn is waiting), hasClientInput, clientInputValid, clientStored, sessionStored, storedKnown, clientProblem, customClientShown, actions, saved, setupRunning, storedHint and status. set (field, value, optional profile_id) sets folderPath ('' for App folder root or '/Subfolder'), shareByDefault (true|false), connectTimeoutMs or requestTimeoutMs. add (label) adds a Dropbox destination. signIn, cancelSignIn, openBrowser, signOut, refreshFolders, clearClient, store, test and unlock press their buttons. createFolder (name, optional profile_id) creates a new subfolder inside /Apps/put.gd and selects it. customClient (value show|hide, optional profile_id) toggles Use your own App key when a built-in App key is present. Carries no credentials or tokens. Open Destinations first (ui.show destinations)."""
+        """Drive the Dropbox destination form in the open Destinations page as a user does (#2359). Each action takes only its own fields; omit the others (null is refused). inspect (optional profile_id) reads the form: provider, builtInOAuthClient, accountId, accountName, account, folderPath, folderName, folderDisplay, folders, shareByDefault, signIn (idle, starting, waiting, browserFailed), signInUrl (the Dropbox OAuth URL while signIn is waiting), hasClientInput, clientInputValid, clientStored, sessionStored, storedKnown, clientProblem, customClientShown, actions, saved, setupRunning, storedHint and status. set (field, value, optional profile_id) sets folderPath ('' for App folder root or '/Subfolder'), shareByDefault (true|false), connectTimeoutMs or requestTimeoutMs. add (label) adds a Dropbox destination. signIn, cancelSignIn, openBrowser, signOut, refreshFolders, clearClient, store, test and unlock press their buttons. createFolder (name, optional profile_id) creates a new subfolder inside /Apps/put.gd and selects it. customClient (value show|hide, optional profile_id) toggles Use your own App key when a built-in App key is present. Carries no credentials or tokens. Open Destinations first (show_window destinations)."""
         allowed = {'inspect': {'profile_id'}, 'set': {'field', 'value', 'profile_id'}, 'add': {'label'},
                    'signIn': {'profile_id'}, 'cancelSignIn': {'profile_id'}, 'openBrowser': {'profile_id'},
                    'signOut': {'profile_id'}, 'refreshFolders': {'profile_id'}, 'createFolder': {'name', 'profile_id'},
@@ -1776,7 +1913,7 @@ def create_server(adapter: CliAdapter) -> MCPServer:
     @server.tool(annotations=effect)
     async def drive_uguu_destination(action: str, field: str = OMITTED, value: str = OMITTED, label: str = OMITTED,
                                      profile_id: str = OMITTED) -> Json:
-        """Drive the Uguu destination form in the open Destinations page as a user does. Uguu is a self-hosted nokonoko/Uguu server: anyone with a link can open the file, and put.gd can't delete files there. Each action takes only its own fields; omit the others (null is refused). inspect (optional profile_id) reads the form: provider, server (the saved base address), typedServer, allowInsecureHttp, plainHttpShown, problem (why the typed address can't be used, else null), disclosure, testLabel, testScope, testShown, credentialsShown (always false: Uguu takes no credentials), saved, setupRunning and status. set (field, value, optional profile_id) types server (an address such as https://files.example.com; a pasted /upload or page address becomes the base) or sets allowInsecureHttp ('true' or 'false'). add (label) adds an Uguu destination. test presses Test connection, which asks the server's upload.php for Uguu's own "no file" answer and uploads nothing. Open Destinations first (ui.show destinations)."""
+        """Drive the Uguu destination form in the open Destinations page as a user does. Uguu is a self-hosted nokonoko/Uguu server: anyone with a link can open the file, and put.gd can't delete files there. Each action takes only its own fields; omit the others (null is refused). inspect (optional profile_id) reads the form: provider, server (the saved base address), typedServer, allowInsecureHttp, plainHttpShown, problem (why the typed address can't be used, else null), disclosure, testLabel, testScope, testShown, credentialsShown (always false: Uguu takes no credentials), saved, setupRunning and status. set (field, value, optional profile_id) types server (an address such as https://files.example.com; a pasted /upload or page address becomes the base) or sets allowInsecureHttp ('true' or 'false'). add (label) adds an Uguu destination. test presses Test connection, which asks the server's upload.php for Uguu's own "no file" answer and uploads nothing. Open Destinations first (show_window destinations)."""
         allowed = {'inspect': {'profile_id'}, 'set': {'field', 'value', 'profile_id'}, 'add': {'label'}, 'test': {'profile_id'}}
         given = {k for k, item in (('field', field), ('value', value), ('label', label), ('profile_id', profile_id)) if item is not OMITTED}
         field, value, label, profile_id = (None if item is OMITTED else item for item in (field, value, label, profile_id))
@@ -1797,7 +1934,7 @@ def create_server(adapter: CliAdapter) -> MCPServer:
     @server.tool(annotations=effect)
     async def drive_catbox_destination(action: str, field: str = OMITTED, value: str = OMITTED, label: str = OMITTED,
                                        provider: str = OMITTED, profile_id: str = OMITTED) -> Json:
-        """Drive the Catbox or Litterbox destination form in the open Destinations page as a user does. Both are public third-party hosts: anyone with a link can open the file. Each action takes only its own fields; omit the others (null is refused). inspect (optional profile_id) reads the form: profileId, label, provider (catbox or litterbox), disclosure (the panel's note on what the host does with files), testLabel, testScope, credentialsShown, saved, setupRunning, status, and for Catbox uploads (anonymous or userhash), userhashStored, storedKnown, hasUserhashInput, userhashInputValid and userhashProblem, or for Litterbox expiry (1h, 12h, 24h or 72h), expiryLabel and expiries. set (field, value, optional profile_id) sets uploads (anonymous|userhash, Catbox only) or expiry (1h|12h|24h|72h, Litterbox only). add (label, optional provider catbox|litterbox, default catbox) adds a destination. test presses Test connection, which uploads nothing. store presses Save to keychain or Use for this session for a userhash a person typed into the window; clearUserhash removes the stored one; unlock presses Unlock saved credentials. No userhash travels through this tool. Open Destinations first (ui.show destinations)."""
+        """Drive the Catbox or Litterbox destination form in the open Destinations page as a user does. Both are public third-party hosts: anyone with a link can open the file. Each action takes only its own fields; omit the others (null is refused). inspect (optional profile_id) reads the form: profileId, label, provider (catbox or litterbox), disclosure (the panel's note on what the host does with files), testLabel, testScope, credentialsShown, saved, setupRunning, status, and for Catbox uploads (anonymous or userhash), userhashStored, storedKnown, hasUserhashInput, userhashInputValid and userhashProblem, or for Litterbox expiry (1h, 12h, 24h or 72h), expiryLabel and expiries. set (field, value, optional profile_id) sets uploads (anonymous|userhash, Catbox only) or expiry (1h|12h|24h|72h, Litterbox only). add (label, optional provider catbox|litterbox, default catbox) adds a destination. test presses Test connection, which uploads nothing. store presses Save to keychain or Use for this session for a userhash a person typed into the window; clearUserhash removes the stored one; unlock presses Unlock saved credentials. No userhash travels through this tool. Open Destinations first (show_window destinations)."""
         allowed = {'inspect': {'profile_id'}, 'set': {'field', 'value', 'profile_id'}, 'add': {'label', 'provider'},
                    'test': {'profile_id'}, 'store': {'profile_id'}, 'clearUserhash': {'profile_id'}, 'unlock': {'profile_id'}}
         given = {k for k, item in (('field', field), ('value', value), ('label', label), ('provider', provider), ('profile_id', profile_id)) if item is not OMITTED}
@@ -1819,7 +1956,7 @@ def create_server(adapter: CliAdapter) -> MCPServer:
     @server.tool(annotations=effect)
     async def drive_imgur_destination(action: str, field: str = OMITTED, value: str = OMITTED, label: str = OMITTED,
                                       provider: str = OMITTED, other_uploads: str = OMITTED, profile_id: str = OMITTED) -> Json:
-        """Drive the Imgur destination form, and the "Other uploads" card (Go to), in the open Destinations page as a user does. Imgur is a public image host the user doesn't control: put.gd uploads through imgur.com's own upload page in the user's browser, not an official Imgur API, and it takes only PNG, JPEG, GIF and APNG. Each action takes only its own fields; omit the others (null is refused). inspect (optional profile_id) reads the form: profileId, label, provider, scope, account (anonymous or signedIn), browser (auto, chromium or firefox), browserPath, browserChoice (the picker's text), browsers (what the last check found: label, name, path, kind, snap), signIn (unknown, signedIn or signedOut, from the last check, sign-in or sign-out; never kept in settings), signInText, busy (none, checking, signingIn or signingOut), removalNote (anonymous) or signInNote (signed in), apiNote, checkResult, typedBrowserPath and browserPathProblem when set, testLabel, testScope, saved, setupRunning, status, pendingOtherUploads ({for, profileId} until the file holds a destination added from Go to's Add destination…) and otherUploads: {shown, choices [{profileId, label}], otherUploads (profile id or null for Don't upload), line (the help under Go to), noneChoice, addChoice}. add (label) adds an Imgur destination. set (field, value, optional profile_id): account anonymous|signedIn; browser auto|chromium|firefox (the picker's first choice of that kind); browserPath an absolute path to the browser's program, or empty to use the one found on PATH. setOtherUploads (other_uploads, optional profile_id): a profileId from otherUploads.choices, or empty for Don't upload; works for any destination whose card is shown, such as a custom uploader that takes Images only. addOtherUploads (provider, label, optional profile_id) is Add destination… under Go to: adds a destination of that type (any type that takes every file, such as s3, cloudflare-r2 or webdav) and links it once it is saved. test presses Test upload and link: it uploads a small test image through the browser, fetches it back by its link and deletes it and its album. check presses Check browser: it opens Imgur's upload page out of sight and lists the browsers found; nothing is uploaded. signIn opens a visible browser window at imgur.com for a person to sign in (Firefox shows a striped robot address bar while put.gd drives it); signOut deletes the destination's browser profile. Setup steps run in the background: inspect until busy is none. Open Destinations first (ui.show destinations)."""
+        """Drive the Imgur destination form, and the "Other uploads" card (Go to), in the open Destinations page as a user does. Imgur is a public image host the user doesn't control: put.gd uploads through imgur.com's own upload page in the user's browser, not an official Imgur API, and it takes only PNG, JPEG, GIF and APNG. Each action takes only its own fields; omit the others (null is refused). inspect (optional profile_id) reads the form: profileId, label, provider, scope, account (anonymous or signedIn), browser (auto, chromium or firefox), browserPath, browserChoice (the picker's text), browsers (what the last check found: label, name, path, kind, snap), signIn (unknown, signedIn or signedOut, from the last check, sign-in or sign-out; never kept in settings), signInText, busy (none, checking, signingIn or signingOut), removalNote (anonymous) or signInNote (signed in), apiNote, checkResult, typedBrowserPath and browserPathProblem when set, testLabel, testScope, saved, setupRunning, status, pendingOtherUploads ({for, profileId} until the file holds a destination added from Go to's Add destination…) and otherUploads: {shown, choices [{profileId, label}], otherUploads (profile id or null for Don't upload), line (the help under Go to), noneChoice, addChoice}. add (label) adds an Imgur destination. set (field, value, optional profile_id): account anonymous|signedIn; browser auto|chromium|firefox (the picker's first choice of that kind); browserPath an absolute path to the browser's program, or empty to use the one found on PATH. setOtherUploads (other_uploads, optional profile_id): a profileId from otherUploads.choices, or empty for Don't upload; works for any destination whose card is shown, such as a custom uploader that takes Images only. addOtherUploads (provider, label, optional profile_id) is Add destination… under Go to: adds a destination of that type (any type that takes every file, such as s3, cloudflare-r2 or webdav) and links it once it is saved. test presses Test upload and link: it uploads a small test image through the browser, fetches it back by its link and deletes it and its album. check presses Check browser: it opens Imgur's upload page out of sight and lists the browsers found; nothing is uploaded. signIn opens a visible browser window at imgur.com for a person to sign in (Firefox shows a striped robot address bar while put.gd drives it); signOut deletes the destination's browser profile. Setup steps run in the background: inspect until busy is none. Open Destinations first (show_window destinations)."""
         allowed = {'inspect': {'profile_id'}, 'add': {'label'}, 'set': {'field', 'value', 'profile_id'},
                    'setOtherUploads': {'other_uploads', 'profile_id'}, 'addOtherUploads': {'provider', 'label', 'profile_id'},
                    'test': {'profile_id'}, 'check': {'profile_id'}, 'signIn': {'profile_id'}, 'signOut': {'profile_id'}}
@@ -1845,7 +1982,7 @@ def create_server(adapter: CliAdapter) -> MCPServer:
 
     @server.tool(annotations=read)
     async def inspect_proton_destination() -> Json:
-        """Read the Proton Drive destination shown in the open Destinations page (#2149), changing nothing on screen: profileId, label, provider, shown (a Proton destination is on screen), connected, account (the account line as shown), folder, setupRunning, status, and loading: {active, text (the line at the top of the page, such as "Loading your Proton account and folders…"), kind (connectAccount, createFolder, testDestination or inspectAccount, else null), visible}. loading.active turns on when Settings asks the Proton helper for something for this destination and off when its answer arrives, fails or another destination is shown. Open Destinations first (ui.show destinations)."""
+        """Read the Proton Drive destination shown in the open Destinations page (#2149), changing nothing on screen: profileId, label, provider, shown (a Proton destination is on screen), connected, account (the account line as shown), folder, setupRunning, status, and loading: {active, text (the line at the top of the page, such as "Loading your Proton account and folders…"), kind (connectAccount, createFolder, testDestination or inspectAccount, else null), visible}. loading.active turns on when Settings asks the Proton helper for something for this destination and off when its answer arrives, fails or another destination is shown. Open Destinations first (show_window destinations)."""
         return await adapter.call('ui.protonDestination', {'action': 'inspect'})
 
     @server.tool(annotations=effect)
@@ -1986,7 +2123,7 @@ def create_server(adapter: CliAdapter) -> MCPServer:
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
     async def drive_error_log(action: str, id: str | None = None, step: str | None = None, kind: str | None = None, search: str | None = None,
                               show_resolved: bool | None = None, resolved_only: bool | None = None) -> Json:
-        """Drive the open Settings → Error log page as its controls do and read its state (open it first: ui.show errors). action: inspect; refresh; select (id: an entry, shown with its details and buttons); step (step: press one of the selected entry's buttons: unlock_credentials, open_destination (opens Destinations on its destination), retry, remove_from_history (opens History's deletion dialog for the item, answered once it is open: removeConfirmation has heading, text and canRemove; then confirmRemove presses its Remove from History only, refused with history_record_retained when the dialog offers no such button, or cancelRemove closes it), show_in_history (opens History on its item), save_diagnostics); setFilter (kind, or empty for all; search; show_resolved false lists open problems only); nextPage/previousPage; clear (opens Clear's confirmation; resolved_only for Clear resolved entries…), then confirmClear or cancelClear. Returns visible, filter, page (offset, total, size), rows (id, time, kind, action, itemName, thumbnail, destination, message, resolved, occurrences), selected (entry, title, buttons with step/label/enabled, resolution), feedback, feedbackError, confirming, removeConfirmation and package (a saved diagnostics path)."""
+        """Drive the open Settings → Error log page as its controls do and read its state (open it first: show_window errors). action: inspect; refresh; select (id: an entry, shown with its details and buttons); step (step: press one of the selected entry's buttons: unlock_credentials, open_destination (opens Destinations on its destination), retry, remove_from_history (opens History's deletion dialog for the item, answered once it is open: removeConfirmation has heading, text and canRemove; then confirmRemove presses its Remove from History only, refused with history_record_retained when the dialog offers no such button, or cancelRemove closes it), show_in_history (opens History on its item), save_diagnostics); setFilter (kind, or empty for all; search; show_resolved false lists open problems only); nextPage/previousPage; clear (opens Clear's confirmation; resolved_only for Clear resolved entries…), then confirmClear or cancelClear. Returns visible, filter, page (offset, total, size), rows (id, time, kind, action, itemName, thumbnail, destination, message, resolved, occurrences), selected (entry, title, buttons with step/label/enabled, resolution), feedback, feedbackError, confirming, removeConfirmation and package (a saved diagnostics path)."""
         if action not in ERROR_LOG_ACTIONS or (action == 'select') != (id is not None) or (id is not None and not identifier(id, 64)):
             return invalid()
         if (action == 'step') != (step is not None) or (step is not None and step not in ERROR_STEPS):
@@ -2004,7 +2141,7 @@ def create_server(adapter: CliAdapter) -> MCPServer:
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
     async def drive_settings_page(action: str, page: str | None = None) -> Json:
-        """Show or read a page of the open Settings window by its key (#2151; open Settings first: ui.show settings). Keys: General, Capture (region selection, capture delay, scrolling capture, screen recording, capture style), Output (shown as Save & share: Capture output, Local copies, File names), Text (shown as Text & redaction: Text recognition, My redaction list, Sensitive text), Shorteners (shared link services), Shortcuts (shown as Hotkeys), Advanced, Errors (Error log; drive it with drive_error_log). action: show (page required) selects the page as its rail row does; inspect reads the page shown, or the one page names, without changing anything. Returns page, name, current, pages (page, name, current) and cards (title, description, rows). Each visible row has label, kind (choice, number, text, lines, check, disclosure, menu or note), control (its object name), enabled, and value (choice, number, text), checked (check), open (disclosure) or lines (the count of lines in a redaction box; its text is never returned), plus visible notes (text, tone warning or error, name) and buttons (name, text, enabled). Change values with settings.patch."""
+        """Show or read a page of the open Settings window by its key (#2151; open Settings first: show_window settings). Keys: General, Capture (region selection, capture delay, scrolling capture, screen recording, capture style), Output (shown as Save & share: Capture output, Local copies, File names), Text (shown as Text & redaction: Text recognition, My redaction list, Sensitive text), Shorteners (shared link services), Shortcuts (shown as Hotkeys), Advanced, Errors (Error log; drive it with drive_error_log). action: show (page required) selects the page as its rail row does; inspect reads the page shown, or the one page names, without changing anything. Returns page, name, current, pages (page, name, current) and cards (title, description, rows). Each visible row has label, kind (choice, number, text, lines, check, disclosure, menu or note), control (its object name), enabled, and value (choice, number, text), checked (check), open (disclosure) or lines (the count of lines in a redaction box; its text is never returned), plus visible notes (text, tone warning or error, name) and buttons (name, text, enabled). Change values with settings.patch."""
         if action not in {'inspect', 'show'} or (action == 'show' and page is None) or (page is not None and page not in SETTINGS_PAGES):
             return invalid()
         params: Json = {'action': action}
@@ -2014,7 +2151,7 @@ def create_server(adapter: CliAdapter) -> MCPServer:
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
     async def drive_hotkeys(action: str, hotkey_action: str = OMITTED, shortcut: str = OMITTED) -> Json:
-        """Drive the open Settings → Hotkeys page through its own path (open Settings first: ui.show settings). action: inspect reads every group, row state, key, actual desktop key, previous key, conflict owner, reason codes, binding/command notes, holder line, status line and unavailable banner without changing anything; set (hotkey_action, shortcut in Qt PortableText, e.g. 'Ctrl+Shift+1') validates and assigns a hotkey; clear (hotkey_action) clears a hotkey or withdraws a portal request; restore (hotkey_action) presses a changed/removed row's Restore button; check presses Check again or Ask again."""
+        """Drive the open Settings → Hotkeys page through its own path (open Settings first: show_window settings). action: inspect reads every group, row state, key, actual desktop key, previous key, conflict owner, reason codes, binding/command notes, holder line, status line and unavailable banner without changing anything; set (hotkey_action, shortcut in Qt PortableText, e.g. 'Ctrl+Shift+1') validates and assigns a hotkey; clear (hotkey_action) clears a hotkey or withdraws a portal request; restore (hotkey_action) presses a changed/removed row's Restore button; check presses Check again or Ask again."""
         if action not in HOTKEY_COMMANDS:
             return invalid()
         given = {name for name, item in (('hotkey_action', hotkey_action), ('shortcut', shortcut)) if item is not OMITTED}
