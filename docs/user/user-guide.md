@@ -887,12 +887,17 @@ On a [Nix install](#install-on-nixos), update through your profile or system con
 
 **After a package update**, open put.gd from your apps or the tray. If you see
 **put.gd was updated**, the previous version is still running. Choose **Restart put.gd**
-to use the new version. If put.gd asks you to wait, finish your edit, stop and save
-your recording, or let your upload finish. Then choose **Restart put.gd** again.
-If a capture failed during the update, take it again after restarting.
+to use the new version. If put.gd asks you to log out and back in to finish the
+update, save your work first.
 
-On Fedora GNOME, if Settings asks you to load the updated [GNOME extension](#gnome-log-out-once),
-log out and back in once. Restarting put.gd alone doesn't reload the extension.
+If put.gd is busy, follow the message. You may need to finish an edit, stop and
+save a recording, let an upload finish, or save your changes and close the old
+window. If the prompt is still open, choose **Restart put.gd** again. Otherwise,
+open put.gd again. If a capture failed during the update, take it again after restarting.
+
+On GNOME, including Fedora GNOME, log out and back in once if Settings asks you to
+load the updated [GNOME extension](#gnome-log-out-once). Restarting put.gd alone
+doesn't reload the extension.
 
 **Deleting the AppImage** also removes its menu entries and the `putgd` and `putgd-cli` commands in `~/.local/bin`. Its login startup goes the next time you log in. put.gd has to have started at least once since you logged in, so start it once before you delete the AppImage. Menu entries and commands you edited stay. Your settings, History, saved captures and saved passwords stay. So does the GNOME extension; [remove it](#gnome-log-out-once) before you delete the AppImage. The two commands also stay if **File manager menu** is off or if you delete the folder the AppImage is in. You can delete them yourself.
 
