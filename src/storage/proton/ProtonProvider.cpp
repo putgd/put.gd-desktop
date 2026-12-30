@@ -430,10 +430,6 @@ QProcessEnvironment ProtonProvider::helperEnvironment(const QProcessEnvironment&
  env.insert("PUTGD_PROTON_DATA_DIR",dataDirectory);
  return env;
 }
-QJsonObject ProtonProvider::defaults() {
- return {{"accountRootUid",""},{"folderUid",""},{"shareByDefault",true},{"linkExpirationDays",0},
-  {"sharePasswordReference",QJsonValue::Null},{"requestTimeoutMs",120000}};
-}
 std::optional<int> ProtonProvider::retryRequestTimeout(const Destination& accepted,const QJsonObject& profile) const {
  if(profile["id"]!=accepted.profileId||profile["provider"]!=accepted.providerId||profile["credentials"].toObject()!=accepted.credentialReference)return {};
  const auto current=profile["settings"].toObject();if(validateSettings(current))return {};

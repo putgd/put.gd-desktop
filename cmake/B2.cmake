@@ -1,15 +1,19 @@
 # Backblaze B2 native destination (#282). The resident links putgd_b2 (Qt Core only);
 # every B2 request runs in putgd-b2-worker, the only target with Qt Network for it.
-add_library(putgd_b2 STATIC src/storage/b2/B2Common.cpp src/storage/b2/B2Provider.cpp)
-target_link_libraries(putgd_b2 PRIVATE putgd_provider_exchange PUBLIC putgd_core putgd_credentials PRIVATE Qt6::Core)
-add_executable(putgd-b2-worker src/storage/b2/B2WorkerMain.cpp src/storage/b2/B2Common.cpp)
-target_link_libraries(putgd-b2-worker PRIVATE putgd_worker_http putgd_worker_stdio putgd_core putgd_build_identity Qt6::Network Threads::Threads)
+add_library(putgd_b2_rules STATIC src/storage/b2/B2Common.cpp)
+set_target_properties(putgd_b2_rules PROPERTIES AUTOMOC OFF)
+target_link_libraries(putgd_b2_rules PUBLIC Qt6::Core putgd_build_options PRIVATE putgd_strings)
+target_include_directories(putgd_b2_rules PUBLIC src)
+add_library(putgd_b2 STATIC src/storage/b2/B2Provider.cpp)
+target_link_libraries(putgd_b2 PRIVATE putgd_provider_exchange PUBLIC putgd_b2_rules putgd_core putgd_credentials)
+add_executable(putgd-b2-worker src/storage/b2/B2WorkerMain.cpp)
+target_link_libraries(putgd-b2-worker PRIVATE putgd_worker_http putgd_worker_stdio putgd_b2_rules putgd_core putgd_build_identity Qt6::Network Threads::Threads)
 target_compile_definitions(putgd_b2 PRIVATE
   PUTGD_B2_BUILD_APP_DIR="${CMAKE_CURRENT_BINARY_DIR}"
   PUTGD_B2_WORKER_PATH="$<TARGET_FILE:putgd-b2-worker>")
 add_dependencies(putgd_b2 putgd-b2-worker)
 target_link_libraries(putgd PRIVATE putgd_b2)
-target_link_libraries(putgd_ui PRIVATE putgd_b2)
+target_link_libraries(putgd_ui PRIVATE putgd_b2_rules)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set(b2_worker_identity_check [=[
     file(READ "@PUTGD_BUILD_IDENTITY_DIR@/build-info.json" expected_b2_manifest)

@@ -1,5 +1,6 @@
 #pragma once
 #include "core/StorageProvider.h"
+#include "ProtonRules.h"
 #include <QHash>
 #include <QProcessEnvironment>
 #include <atomic>
@@ -14,7 +15,7 @@ class ProtonProvider final : public StorageProvider {
 public:
  bool reportsUploadProgress() const override {return true;}
  using SetupEvent=std::function<void(const QJsonObject&)>;
- static constexpr int MaximumRequestTimeoutMs=86400000;
+ static constexpr int MaximumRequestTimeoutMs=proton::maximumRequestTimeoutMs;
  // An upload counts its stall limit from the last strictly increasing byte count, and switches once
  // to the finalize limit when the helper reports finalizing (the SDK's revision commit request).
  // Both have a 5-minute floor: the pinned SDK uploads up to 5 4-MiB blocks concurrently and reports
@@ -28,7 +29,7 @@ public:
  // input closes to end by itself before it is killed. A helper that took longer than KeptSlowMs to
  // answer a name check, link request, stat or reconcile is neither kept nor passed on (see Session).
  static constexpr int KeptHelperMs=90000,KeptWarmMs=2500,KeptGraceMs=3000,KeptSlowMs=2500;
- static QJsonObject defaults();
+ static QJsonObject defaults() { return proton::defaults(); }
  std::optional<int> retryRequestTimeout(const Destination&,const QJsonObject&) const override;
  ProtonProvider();
  ~ProtonProvider() override;

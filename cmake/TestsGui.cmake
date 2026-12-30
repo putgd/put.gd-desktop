@@ -3,7 +3,7 @@
   # A fixed build identity (tests/gui/catalog_build_identity.cpp) keeps the version in its renders stable.
   add_executable(putgd-ui-catalog tests/gui/ui_catalog.cpp tests/gui/catalog_build_identity.cpp)
   target_include_directories(putgd-ui-catalog PRIVATE tests src)
-  target_link_libraries(putgd-ui-catalog PRIVATE putgd_ui_application putgd_editor_window putgd_tray putgd_app putgd_s3 Qt6::Test)
+  target_link_libraries(putgd-ui-catalog PRIVATE putgd_ui_application putgd_editor_window putgd_tray putgd_app putgd_s3 putgd_proton_rules Qt6::Test)
   # The manifest still names the real source build (the surface driver's live
   # gate binds a catalog to one exact commit): read at run time, so renders
   # keep the fixed identity above.
