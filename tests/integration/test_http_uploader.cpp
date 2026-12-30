@@ -127,10 +127,10 @@ public:
         const QUrl url(link);
         QTcpSocket socket;
         socket.connectToHost(url.host(), quint16(url.port()));
-        if (!socket.waitForConnected(5000)) return {0, {}};
+        if (!socket.waitForConnected(scaled(5000))) return {0, {}};
         socket.write("GET " + url.toEncoded(QUrl::RemoveScheme | QUrl::RemoveAuthority) + " HTTP/1.1\r\nHost: " + url.authority().toUtf8() + "\r\nConnection: close\r\n\r\n");
         QByteArray response;
-        while (socket.waitForReadyRead(3000)) response += socket.readAll();
+        while (socket.waitForReadyRead(scaled(3000))) response += socket.readAll();
         response += socket.readAll();
         const auto boundary = response.indexOf("\r\n\r\n");
         return {response.mid(9, 3).toInt(), boundary < 0 ? QByteArray() : response.mid(boundary + 4)};

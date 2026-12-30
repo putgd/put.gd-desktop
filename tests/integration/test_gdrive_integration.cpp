@@ -13,7 +13,6 @@
 #include "secrets/CredentialStore.h"
 #include <QCryptographicHash>
 #include <QDateTime>
-#include <QEventLoop>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -80,17 +79,16 @@ public:
     }
 
 private:
-    // A control request the server does not answer in time fails the test.
-    static void waitForReply(QNetworkReply& reply, const QString& path) {
-        QEventLoop loop;
-        QObject::connect(&reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-        QTimer::singleShot(putgd::test::scaled(15000), &loop, [&] {
-            QTest::qFail(qPrintable(QStringLiteral("MockGDriveServer %1 timed out").arg(path)), __FILE__, __LINE__);
-            reply.abort();
-        });
-        loop.exec();
+    // A control request the server does not answer in time fails the test. Later ones then end
+    // at once, or a check that polls the server would wait this long each time.
+    void waitForReply(QNetworkReply& reply, const QString& path) const {
+        if (!stalled_ && putgd::test::waitFor([&] { return reply.isFinished(); }, 15000)) return;
+        if (!stalled_) QTest::qFail(qPrintable(QStringLiteral("MockGDriveServer %1 timed out").arg(path)), __FILE__, __LINE__);
+        stalled_ = true;
+        reply.abort();
     }
 
+    mutable bool stalled_ = false;
     QProcess proc_;
     int port_ = 0;
     QString url_;
@@ -251,10 +249,8 @@ private slots:
             const QUrl callback(response["callbackUrl"].toString());
             if (!isLoopbackUrl(callback.toString())) { cancelled->store(true); return; }
             QNetworkAccessManager browser;
-            QEventLoop loop;
             auto* reply = browser.get(QNetworkRequest(callback));
-            connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-            loop.exec();
+            if (!putgd::test::waitFor([&] { return reply->isFinished(); }, 15000)) reply->abort();
             if (reply->error() != QNetworkReply::NoError) cancelled->store(true);
         }, cancelled, {}, [&](const QString&, const QString& account, const QString& client) {
             return peer && provider.mayShareGrant(other.profileId, other.toJson(), server.url(), account, client);

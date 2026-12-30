@@ -7,7 +7,6 @@
 #include "fixtures/U2Fixtures.h"
 #include "fixtures/Waits.h"
 #include <QCryptographicHash>
-#include <QEventLoop>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -154,9 +153,7 @@ public:
         QNetworkAccessManager nam;
         QNetworkRequest req{QUrl(urlText, QUrl::StrictMode)};
         auto* reply = nam.get(req);
-        QEventLoop loop;
-        QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-        loop.exec();
+        if (!test::waitFor([&] { return reply->isFinished(); }, 15000)) reply->abort();
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray body = reply->readAll();
         reply->deleteLater();
@@ -554,9 +551,7 @@ private slots:
                 QNetworkRequest r(QUrl(f.base + QStringLiteral("/storage/v1/b/gcs.put.gd/o/prefix%20%C3%A9%2Fver-retry.txt")));
                 r.setRawHeader("Authorization", "Bearer synthetic-gcs-access-token");
                 auto* rep = nam.deleteResource(r);
-                QEventLoop loop;
-                QObject::connect(rep, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-                loop.exec();
+                if (!test::waitFor([&] { return rep->isFinished(); }, 15000)) rep->abort();
                 rep->deleteLater();
             }
             QCOMPARE(f.state()["noncurrent"].toArray().size(), 2);
@@ -637,9 +632,9 @@ private slots:
 
             QJsonObject cleanupOut;
             Error cleanupErr;
-            QEventLoop loop;
-            ops.cleanup([&](Error e, QJsonObject r) { cleanupErr = e; cleanupOut = r; loop.quit(); });
-            loop.exec();
+            bool cleaned = false;
+            ops.cleanup([&](Error e, QJsonObject r) { cleanupErr = e; cleanupOut = r; cleaned = true; });
+            QVERIFY(test::waitFor([&] { return cleaned; }, 30000));
             QVERIFY2(!cleanupErr, qPrintable(cleanupErr.code + ": " + cleanupErr.message));
             QCOMPARE(cleanupOut["abortedUploads"].toInt(), 1);
             QCOMPARE(activeResumables(), 0);

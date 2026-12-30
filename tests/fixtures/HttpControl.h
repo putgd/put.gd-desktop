@@ -20,7 +20,7 @@ inline std::optional<QJsonObject> tryHttpControl(const QString& base,const QStri
  const auto body=post?QJsonDocument(value).toJson(QJsonDocument::Compact):QByteArray{};
  const auto request=(post?QByteArray("POST "):QByteArray("GET "))+path.toUtf8()+" HTTP/1.1\r\nHost: "+address.authority().toUtf8()+
                     "\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: "+QByteArray::number(body.size())+"\r\n\r\n"+body;
- socket.write(request);
+ if(socket.write(request)!=request.size())return std::nullopt;
  QByteArray response;
  QElapsedTimer deadline;
  deadline.start();
@@ -28,12 +28,17 @@ inline std::optional<QJsonObject> tryHttpControl(const QString& base,const QStri
   if(!socket.bytesAvailable())socket.waitForReadyRead(100);
   response+=socket.readAll();
   if(response.size()>16*1024*1024)return std::nullopt;
+  const bool closed=socket.state()==QAbstractSocket::UnconnectedState&&!socket.bytesAvailable();
   const auto boundary=response.indexOf("\r\n\r\n");
-  if(boundary<0)continue;
+  if(boundary<0) {
+   if(closed)return std::nullopt;
+   continue;
+  }
   qint64 length=-1;
   for(auto header:response.left(boundary).split('\n'))
    if(header.trimmed().toLower().startsWith("content-length:"))length=header.trimmed().mid(15).trimmed().toLongLong();
   if(length>=0&&response.size()-boundary-4>=length)return QJsonDocument::fromJson(response.mid(boundary+4,length)).object();
+  if(closed)return std::nullopt;
  }
  return std::nullopt;
 }

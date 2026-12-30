@@ -9,7 +9,6 @@
 #include "fixtures/ChildProcesses.h"
 #include "fixtures/FixtureServer.h"
 #include <QCryptographicHash>
-#include <QEventLoop>
 #include <QFile>
 #include <QJsonDocument>
 #include <QProcess>
@@ -17,7 +16,6 @@
 #include <QNetworkReply>
 #include <QTemporaryDir>
 #include <QTest>
-#include <QTimer>
 #include <QUuid>
 #include <atomic>
 using namespace putgd;
@@ -34,11 +32,8 @@ QByteArray fetch(const QUrl& url, int* status = nullptr) {
     QNetworkRequest request(url);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     auto* reply = nam.get(request);
-    QEventLoop loop;
-    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
     // A server that never answers ends as status 0.
-    QTimer::singleShot(test::scaled(30000), reply, &QNetworkReply::abort);
-    loop.exec();
+    if (!test::waitFor([&] { return reply->isFinished(); }, 30000)) reply->abort();
     if (status) *status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     const auto body = reply->readAll();
     reply->deleteLater();
