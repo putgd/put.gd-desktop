@@ -491,7 +491,7 @@ minutes, it drops the upload and sends the file again. After eight tries, `gh re
 sends it without a limit. The job's log names each dropped try and its speed.
 
 If the job dies, rerun it: it continues both drafts and deletes only files that GitHub never
-received in full. Without a rerun, the next published nightly removes both drafts
+received in full. Without a rerun, the next published nightly removes the drafts, as long as the workflow made them
 (`tools/releases/prune_nightlies.py`).
 
 These changes need a new hosted run to establish their actual elapsed-time
