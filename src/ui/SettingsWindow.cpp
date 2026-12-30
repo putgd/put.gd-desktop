@@ -4654,6 +4654,13 @@ void SettingsWindow::flushTyping(){
  if(!typingControl_)return;
  QWidget* control=typingControl_.data();typingControl_=nullptr;if(typingPause_)typingPause_->stop();queueEdit(control);
 }
+bool SettingsWindow::flushForClose(){
+ // Finish a log limit before checking for pending saves. Otherwise disabling
+ // the window during close starts the save after the check.
+ for(auto* edit:{numbers_.value("logDays"),numbers_.value("logBytes")})
+  if(edit&&edit->hasFocus())edit->clearFocus();
+ return flushAutosave();
+}
 bool SettingsWindow::flushAutosave(){
  flushTyping();
  // A destination whose login is being deleted (#3090) is removed before the window goes.

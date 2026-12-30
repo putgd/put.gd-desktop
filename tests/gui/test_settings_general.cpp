@@ -317,6 +317,13 @@ private slots:
   QCOMPARE(service.snapshot().logBytes,saved.logBytes);
   QTest::keyClicks(size,"0");days->setFocus();
   PUTGD_TRY_COMPARE(service.snapshot().logBytes,90*1024*1024);
+  // Alt+F4 must finish the edit before the close handshake disables the window.
+  PUTGD_TRY_VERIFY(days->hasFocus());
+  days->selectAll();QTest::keyClicks(days,"28");
+  PUTGD_TRY_VERIFY(window.settings()->flushForClose());
+  QCOMPARE(service.snapshot().logDays,28);
+  window.setEnabled(false);
+  QVERIFY(!window.settings()->saveViewState().contains("stateError"));
   qInfo("settings_limits_ms=%lld",elapsed.elapsed());
  }
  void managePreviewStorage(){
