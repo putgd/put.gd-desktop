@@ -584,11 +584,11 @@ lowercase extension per line (a trailing `*` matches every extension it starts).
 at start and after every settings change, only when the answer changes, and removes it once
 the destination takes any file or names another for the rest.
 
-The Files (Nautilus), Caja and Peony plugins read it at each menu (one small read) and leave
-**Upload with put.gd** out unless every selected item's name ends in one of those extensions.
-They read names only: a folder is left out unless its own name ends in one of them. The rule is `putgd_fm_takes` in
-`src/filemanager/encrypted-entry.h`, the same plain C the plugins and the resident's tests
-share. **Upload encrypted with put.gd** keeps following its own marker.
+The Files (Nautilus), Caja and Peony plugins read the marker at each menu.
+They check file names and remote items against the extension list with `putgd_fm_takes`
+in `src/filemanager/encrypted-entry.h`. Local folders pass this check because
+**Upload each file** can send a folder of images. The resident checks the contents
+at upload time. **Upload encrypted with put.gd** keeps following its own marker.
 
 Static entries can't read it: Dolphin's service menu, Nemo, PCManFM-Qt, Thunar, Pantheon,
 COSMIC, the AppImage's Scripts entries and the DING script still show the entry. Choosing it

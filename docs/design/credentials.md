@@ -9,11 +9,17 @@ entry again after the resident exits.
 S3 never uses the environment/profile/IMDS credential chain. Each effective request
 uses an explicit cached access key, secret key and optional session token. Credentials
 are resolved by a setup action; uploads and hotkeys cannot trigger unlock. Unless
-`preferences.unlockCredentialsAtStartup` is `false`, the resident starts one
-`unlockCredentials` job for each saved keychain profile that uses `CredentialStore`
-(S3, R2, B2, GCS, Nextcloud, WebDAV, custom uploaders with secrets, and keychain-mode SFTP) about three seconds after
-it starts. A locked desktop keyring may show its own unlock prompt for that read. A
-dismissed prompt leaves the cache empty until the user chooses Unlock.
+`preferences.unlockCredentialsAtStartup` is `false`, the resident starts reading saved
+credentials about three seconds after launch, or immediately when launched for an upload.
+It skips cached credentials and checks the current configuration before each batch.
+`unlockCredentials` covers keychain profiles for S3, R2, B2, GCS, Nextcloud, WebDAV,
+SFTP, Dropbox, Google Drive, Catbox and custom uploaders when they need stored values.
+Authenticated shorteners use `unlockShortener`. Saved encrypted-link passphrases use
+`unlockEncryptPassphrase`.
+
+The first read runs alone. If the keyring stays locked, put.gd stops asking.
+Otherwise it starts the remaining reads, leaving quiet checks for destinations
+without a known saved entry until last. A user can still choose **Unlock** later.
 Missing credentials return `credential_setup_required` for the original destination.
 A Store of new credentials advances the credential revision when it starts and again
 when it succeeds, for the destination and for every destination that names the same

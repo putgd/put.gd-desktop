@@ -162,6 +162,12 @@ Tesseract reads the picture with its lines. In small monospaced or narrow type a
 word together, and without it Tesseract reads the word in pieces (`dovecote@hol Lowoak .de`, #3669): on 2,812
 made-up addresses it left 120 readable with the lines and 122 without.
 
+In the editor only, a successful, untruncated Tesseract result with an `@` candidate
+can trigger a second read without the spelling lines. The editor uses that read to
+confirm underlined email addresses for Quick redact. It skips the read after cancellation
+or when less than 100 ms remain after reserving the last second. The second read gets
+at most 12 seconds. See [EditorText.cpp](../../src/ui/EditorText.cpp).
+
 - **Why this works.** Applications draw the line half transparent, and it repeats every few pixels. So its
   color and its strength at each place can be learnt from the gaps between letters, and the pixel under it
   computed back, colored edges of smoothed letters included. Where the line is nearly solid (over 86 %)

@@ -286,8 +286,7 @@ preview never plays the audio.
 The horizontal contextual inspector sits in Row 2 of the workbench deck directly
 above the timeline (swapping in-place to export progress + **Cancel** while an
 export runs), and the collapsible **Edits · N** list opens as a left pillar rail
-beside the viewer when toggled (`ReviewPanel::LayoutMode::Workbench`; the
-standalone `Sidebar` mode remains available for `test_review_panel`). Selecting
+beside the viewer when toggled (`ReviewPanel::LayoutMode::Workbench`). Selecting
 a row never shifts the timeline or moves a row under the pointer. The inspector
 follows the selection:
 
@@ -316,12 +315,11 @@ row switches to the short span form. Controls update in place:
 - After Restore or Remove by key (or Delete on a row), focus goes to the next surviving
   row and its focus ring shows; after a pointer click on the button, or when no row is left,
   it goes to the timeline. A cut or cover selected on the timeline, the picture or with
-  Alt+← and Alt+→ scrolls its row into view. Closing the folded overlay with a press
-  outside it also returns the keys to the timeline.
+  Alt+← and Alt+→ scrolls its row into view.
 - Hovering a cover's bar, its box on the picture or its row highlights the other
   two (a cut's bar and row likewise); nothing changes layout.
 - **Shows from**, **Until** (and a cut's **Starts** and **Ends**) commit on Enter and hand
-  the keys back to the timeline (the folded overlay when it is open). A time or strength
+  the keys back to the timeline. A time or strength
   typed but not yet committed is committed by anything that acts on the clip: a typed time
   is committed when you press **Upload** or **Save a copy…**, and if that change is refused
   before you release the button, nothing is uploaded or saved and a status line says so. A
