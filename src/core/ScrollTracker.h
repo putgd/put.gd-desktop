@@ -661,7 +661,18 @@ class ScrollTracker {
   uint32_t steadyNow_ = 0, movedAt_ = 0;
   long long firstAt_ = -1;  // the first frame time given
   long long comparedAt_ = -1;  // when a placed frame was last compared with the image
+  static constexpr int kLivePanelUpdates = 4;  // Repeated changes, not a single redraw (#3844).
+  // Borrowed only while learn() owns the vote arrays for this step.
+  struct PinVotes {
+    const std::vector<uint16_t>& stay;
+    const std::vector<uint16_t>& stayFlat;
+    const std::vector<uint16_t>& move;
+    const std::vector<uint16_t>& astray;
+    const std::vector<uint8_t>& beyond;
+    const std::array<std::vector<uint16_t>, 4>& apart;
+  };
   void learn(const Signature& cur, const Signature& ref, int d);
+  void finishPinMask(const Signature& cur, const Signature& ref, int d, const PinVotes& evidence, std::vector<uint8_t>& weak);
   void closeMask();
   void close(const std::vector<uint8_t>& src, std::vector<uint8_t>& out, bool lists = false) const;
   void compositionBlockedWords(std::vector<uint64_t>& out, const Signature& current) const;
