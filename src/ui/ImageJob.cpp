@@ -155,7 +155,7 @@ QString execute(const QString& task,PrivateFiles& files,qint64 maxPixels,qint64 
  }
  if(!decoded&&!decodeWith({},true,image,failCode))return failCode;
  width=image.width();height=image.height();
- if(!fastpng::write(files.output,image,{.stripTextMetadata=(edge!=0)}))return files.output.excessive?"input_excessive":"source_unsupported";
+ if(!fastpng::write(files.output,image,{.stripTextMetadata=(edge!=0),.forceEightBit=(edge!=0)}))return files.output.excessive?"input_excessive":"source_unsupported";
  return {};
 }
 }

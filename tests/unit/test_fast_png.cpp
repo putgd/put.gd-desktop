@@ -1,6 +1,7 @@
 #include "core/ArtifactStore.h"
 #include "core/FastPng.h"
 #include "core/ImageFormat.h"
+#include "core/PreviewSize.h"
 #include "core/SanitizedPng.h"
 #include <QBuffer>
 #include <QColorSpace>
@@ -388,6 +389,58 @@ private slots:
         const QString detail = dir.filePath("previews/detail/" + a.id + ".png");
         QVERIFY(QFileInfo::exists(detail));
         QCOMPARE(QImage(detail).size(), QSize(1280, 720));
+    }
+
+    void sixteenBitPreviewIsEncodedAsEightBit() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ArtifactStore store(dir.filePath("spool"));
+
+        QImage src(1280, 720, QImage::Format_RGBA64);
+        for (int y = 0; y < 720; ++y) {
+            auto* row = reinterpret_cast<QRgba64*>(src.scanLine(y));
+            for (int x = 0; x < 1280; ++x) {
+                row[x] = qRgba64(quint16((x * 51) & 0xffff), quint16((y * 89) & 0xffff),
+                                 quint16(((x + y) * 37) & 0xffff), 0xffff);
+            }
+        }
+        const QByteArray srcPng = fastpng::encode(src);
+        QVERIFY(srcPng.size() > 25);
+        QCOMPARE(quint8(srcPng[24]), quint8(16));
+
+        Artifact a;
+        a.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        a.path = dir.filePath("source-16bit");
+        a.category = "images";
+        QFile f(a.path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QCOMPARE(f.write(srcPng), qint64(srcPng.size()));
+        f.close();
+
+        const QString thumb = store.preview(a, 16 * 1024 * 1024, 1280 * 720, true);
+        QVERIFY(!thumb.isEmpty());
+        const QString detail = dir.filePath("previews/detail/" + a.id + ".png");
+        QVERIFY(QFileInfo::exists(detail));
+
+        auto readBitDepth = [](const QString& path) -> int {
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly)) return -1;
+            const QByteArray hdr = file.read(29);
+            return hdr.size() >= 25 ? int(quint8(hdr[24])) : -1;
+        };
+        QCOMPARE(readBitDepth(thumb), 8);
+        QCOMPARE(readBitDepth(detail), 8);
+        QVERIFY(QFileInfo(detail).size() > 0);
+        QVERIFY(QFileInfo(detail).size() <= preview::maxBytes);
+        QCOMPARE(QImage(detail).size(), QSize(1280, 720));
+
+        // 16-bit Display P3 with forceEightBit keeps Display P3 iCCP while downconverting to 8-bit.
+        QImage p3Sixteen = src.copy(0, 0, 16, 12);
+        p3Sixteen.setColorSpace(QColorSpace(QColorSpace::DisplayP3));
+        const QByteArray p3Eight = fastpng::encode(p3Sixteen, {.stripTextMetadata = true, .forceEightBit = true});
+        QVERIFY(p3Eight.size() > 25);
+        QCOMPARE(quint8(p3Eight[24]), quint8(8));
+        QVERIFY(p3Eight.contains("iCCP"));
     }
 
     void magicFormatHintsAndFallbacks() {

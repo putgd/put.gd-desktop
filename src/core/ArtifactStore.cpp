@@ -112,7 +112,7 @@ QString ArtifactStore::preview(const Artifact& artifact,qint64 budget,qint64 max
   auto image=reader.read();if(image.isNull())return {};
   if(image.size()!=target)image=image.scaled(target,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
   if(qMax(image.width(),image.height())>preview::lowEdge){small=thumbnail(image);if(small.isEmpty())return {};}
-  png=fastpng::encode(image,{.stripTextMetadata=true});
+  png=fastpng::encode(image,{.stripTextMetadata=true,.forceEightBit=true});
   if(png.isEmpty()||png.size()>entryLimit)return {};
  }else{
   // Generic codecs may render text (SVG), which requires GUI font services.
@@ -190,7 +190,7 @@ bool publish(const QString& path,const QByteArray& bytes,bool charged){
  return true;
 }
 QByteArray thumbnail(const QImage& image){
- return fastpng::encode(image.scaled(preview::target(image.size(),preview::lowEdge),Qt::IgnoreAspectRatio,Qt::SmoothTransformation),{.stripTextMetadata=true});
+ return fastpng::encode(image.scaled(preview::target(image.size(),preview::lowEdge),Qt::IgnoreAspectRatio,Qt::SmoothTransformation),{.stripTextMetadata=true,.forceEightBit=true});
 }
 }
 void ArtifactStore::trimPreviews(qint64 budget,bool keep){
@@ -256,7 +256,7 @@ bool ArtifactStore::adoptPreview(const QString& id,qint64 budget,bool keep,bool 
   return true;
  };
  if(high){
-  const QByteArray bytes=fastpng::encode(image,{.stripTextMetadata=true});
+  const QByteArray bytes=fastpng::encode(image,{.stripTextMetadata=true,.forceEightBit=true});
   if(bytes.isEmpty())return false;
   if(bytes.size()<=budget-(keep?0:small.size())&&
      (!privateDirectory(dir+"/detail")||!publish(detail,bytes,true)||!preserveAge(detail,bytes.size())))return false;

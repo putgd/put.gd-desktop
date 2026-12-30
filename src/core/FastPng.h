@@ -16,6 +16,9 @@ struct Options {
     // Strip text and ancillary metadata even when encoding falls back to Qt's
     // PNG writer (used by previews so source text chunks never leak into cache).
     bool stripTextMetadata = false;
+    // Downconvert >8-bit-per-channel images to 8-bit (used by cached previews
+    // so 16-bit sources stay compact and within preview::maxBytes).
+    bool forceEightBit = false;
 };
 
 // Losslessly encodes `image` as an 8-bit PNG containing only IHDR, IDAT and

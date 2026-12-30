@@ -78,6 +78,14 @@ bool hasNonSrgbProfile(const QImage& image) {
 
 bool writeViaQtFallback(QIODevice& device, const QImage& image, Options options, bool* outOfMemory) {
     QImage source = image;
+    if (options.forceEightBit && isHighBitDepth(source)) {
+        const auto target = source.hasAlphaChannel() ? QImage::Format_ARGB32 : QImage::Format_RGB32;
+        source = source.convertToFormat(target);
+        if (source.isNull()) {
+            if (outOfMemory) *outOfMemory = true;
+            return false;
+        }
+    }
     if (options.scrubTransparentRgb && source.hasAlphaChannel()) {
         source = source.convertToFormat(QImage::Format_ARGB32);
         if (source.isNull()) {
@@ -374,8 +382,8 @@ bool write(QIODevice& device, const QImage& image, Options options, bool* outOfM
     if (!device.isWritable() || image.isNull() || image.width() < 1 || image.height() < 1) return false;
 
     // Preserve >8-bit channel precision and non-sRGB ICC color profiles via Qt's
-    // PNG writer unless the caller explicitly asked to sanitize to 8-bit pixels alone.
-    const bool preserveBitDepth = !options.scrubTransparentRgb && isHighBitDepth(image);
+    // PNG writer unless the caller explicitly asked to sanitize or downconvert to 8-bit.
+    const bool preserveBitDepth = !options.scrubTransparentRgb && !options.forceEightBit && isHighBitDepth(image);
     const bool preserveProfile = !options.stripColorProfile && hasNonSrgbProfile(image);
     if (preserveBitDepth || preserveProfile) {
         return writeViaQtFallback(device, image, options, outOfMemory);
