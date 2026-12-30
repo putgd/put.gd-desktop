@@ -194,6 +194,7 @@ private:
     QElapsedTimer microphoneQuiet_;
     void loseMicrophone(const QString& reason);
     static GstPadProbeReturn restoreEncodedTime(GstPad*, GstPadProbeInfo*, gpointer);
+    static QString videoEncoderDescription(const QString& name, int kbps, int fps, const QSize& size, bool allCores, bool supportsBoundedVbr);
     static bool aboveUhd30(const GstCaps*);
     static GstPadProbeReturn configureVaReferences(GstPad*, GstPadProbeInfo*, gpointer);
     static GstPadProbeReturn stampFrame(GstPad*, GstPadProbeInfo*, gpointer);

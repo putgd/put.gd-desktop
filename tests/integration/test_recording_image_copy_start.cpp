@@ -259,6 +259,19 @@ private slots:
         const QScopeGuard cleanup([caps] { gst_caps_unref(caps); });
         QCOMPARE(RecordingPipeline::aboveUhd30(caps), aboveUhd30);
     }
+    void vaEncoderDescriptionUsesBoundedVbrOnlyForVah264enc() {
+        QCOMPARE(RecordingPipeline::videoEncoderDescription(QStringLiteral("vah264enc"), 6220, 30, QSize(1920, 1080), false, true),
+                 QStringLiteral("vah264enc rate-control=vbr bitrate=6220 min-qp=24 key-int-max=60 b-frames=0"));
+        QCOMPARE(RecordingPipeline::videoEncoderDescription(QStringLiteral("vah264enc"), 20000, 60, QSize(3840, 2160), false, true),
+                 QStringLiteral("vah264enc rate-control=vbr bitrate=20000 min-qp=24 key-int-max=120 b-frames=0"));
+        QCOMPARE(RecordingPipeline::videoEncoderDescription(QStringLiteral("vah264enc"), 6220, 30, QSize(1920, 1080), false, false),
+                 QStringLiteral("vah264enc bitrate=6220 key-int-max=60 b-frames=0"));
+        // Intel low-power VA encoder stays untouched on its existing compact bitrate configuration.
+        QCOMPARE(RecordingPipeline::videoEncoderDescription(QStringLiteral("vah264lpenc"), 6220, 30, QSize(1920, 1080), false, true),
+                 QStringLiteral("vah264lpenc bitrate=6220 key-int-max=60 b-frames=0"));
+        QCOMPARE(RecordingPipeline::videoEncoderDescription(QStringLiteral("vaapih264enc"), 6220, 30, QSize(1920, 1080), false, true),
+                 QStringLiteral("vaapih264enc rate-control=cqp init-qp=24 keyframe-period=60"));
+    }
     // #3519: when the GPU converter refuses the stream's format (not-negotiated), the pipeline
     // falls back to CPU videoconvert on the same encoder rather than failing or skipping it.
     void refusedGpuConverterFallsBackToCpuVideoconvert() {

@@ -46,18 +46,20 @@ QString x264Preset(const QSize& size, int fps) {
 // input PTS said (vaapih264enc, x264enc and openh264enc keep the input PTS),
 // so a capture that drops repeats must restore each output buffer's time.
 bool encoderRestamps(const QString& name) { return name == "vah264lpenc" || name == "vah264enc"; }
-QString encoderDescription(const QString& name, int kbps, int fps, const QSize& size, bool allCores) {
-    const int keyint = std::max(1, fps * 2);
-    if (encoderRestamps(name)) return QStringLiteral("%1 bitrate=%2 key-int-max=%3 b-frames=0").arg(name).arg(kbps).arg(keyint);
-    // Intel's iHD driver refuses CBR and VBR for this element; constant QP is the one mode every VA driver has.
-    if (name == "vaapih264enc") return QStringLiteral("vaapih264enc rate-control=cqp init-qp=24 keyframe-period=%1").arg(keyint);
-    // A recording has no latency budget: frame threads (one frame in flight
-    // per thread) and a short lookahead encode far more frames per second
-    // than zerolatency's two sliced threads did, which stalled the capture at
-    // 1080p and above and made clips choppy. EOS flushes the frames in flight.
-    if (name == "x264enc") return QStringLiteral("x264enc speed-preset=%1 bitrate=%2 key-int-max=%3 bframes=0 threads=%4 sliced-threads=false rc-lookahead=10 sync-lookahead=0").arg(x264Preset(size, fps)).arg(kbps).arg(keyint).arg(cpuThreads(2, 8, allCores));
-    if (name == "openh264enc") return QStringLiteral("openh264enc bitrate=%1 gop-size=%2 complexity=low multi-thread=%3").arg(qint64(kbps) * 1000).arg(keyint).arg(cpuThreads(2, 4, allCores));
-    return name;
+bool vaSupportsBoundedVbr(const QString& name) {
+    GstElement* element = gst_element_factory_make(name.toUtf8().constData(), nullptr);
+    if (!element) return false;
+    GObjectClass* klass = G_OBJECT_GET_CLASS(element);
+    GParamSpec* spec = g_object_class_find_property(klass, "rate-control");
+    bool ok = false;
+    if (spec && G_IS_PARAM_SPEC_ENUM(spec)) {
+        GEnumClass* enumClass = G_PARAM_SPEC_ENUM(spec)->enum_class;
+        ok = enumClass && g_enum_get_value_by_nick(enumClass, "vbr") != nullptr
+             && g_object_class_find_property(klass, "min-qp") != nullptr
+             && g_object_class_find_property(klass, "bitrate") != nullptr;
+    }
+    gst_object_unref(element);
+    return ok;
 }
 // Capture and encoding run in their own threads. The capture queue leaks its
 // oldest frame when the stages behind it fall behind, so the source (and, for a
@@ -540,6 +542,31 @@ QString RecordingPipeline::resolveGpuConverter(const QString& encoder) const {
     return hasGstElement(name) ? name : QString{};
 }
 
+QString RecordingPipeline::videoEncoderDescription(const QString& name, int kbps, int fps, const QSize& size, bool allCores, bool supportsBoundedVbr) {
+    const int keyint = std::max(1, fps * 2);
+    if (encoderRestamps(name)) {
+        // AMD Mesa's vah264enc defaults to CBR and pads desktop frames to the
+        // full target bitrate (up to ~24x larger working clips on idle/text
+        // screens), while unbounded CQP=24 explodes on 4K60 full motion
+        // (>3 GiB/min). Variable bitrate with min-qp=24 matches CQP=24's
+        // compactness and small-text sharpness on desktop content while capping
+        // high-motion streams at the bitrate budget. Leave Intel vah264lpenc on
+        // its existing compact bitrate configuration.
+        if (name == "vah264enc" && supportsBoundedVbr)
+            return QStringLiteral("%1 rate-control=vbr bitrate=%2 min-qp=24 key-int-max=%3 b-frames=0").arg(name).arg(kbps).arg(keyint);
+        return QStringLiteral("%1 bitrate=%2 key-int-max=%3 b-frames=0").arg(name).arg(kbps).arg(keyint);
+    }
+    // Intel's iHD driver refuses CBR and VBR for this element; constant QP is the one mode every VA driver has.
+    if (name == "vaapih264enc") return QStringLiteral("vaapih264enc rate-control=cqp init-qp=24 keyframe-period=%1").arg(keyint);
+    // A recording has no latency budget: frame threads (one frame in flight
+    // per thread) and a short lookahead encode far more frames per second
+    // than zerolatency's two sliced threads did, which stalled the capture at
+    // 1080p and above and made clips choppy. EOS flushes the frames in flight.
+    if (name == "x264enc") return QStringLiteral("x264enc speed-preset=%1 bitrate=%2 key-int-max=%3 bframes=0 threads=%4 sliced-threads=false rc-lookahead=10 sync-lookahead=0").arg(x264Preset(size, fps)).arg(kbps).arg(keyint).arg(cpuThreads(2, 8, allCores));
+    if (name == "openh264enc") return QStringLiteral("openh264enc bitrate=%1 gop-size=%2 complexity=low multi-thread=%3").arg(qint64(kbps) * 1000).arg(keyint).arg(cpuThreads(2, 4, allCores));
+    return name;
+}
+
 bool RecordingPipeline::aboveUhd30(const GstCaps* caps) {
     const GstStructure* format = gst_caps_get_structure(caps, 0);
     int width, height, fps, divisor;
@@ -638,7 +665,7 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
                             colorimetry.isEmpty() ? QString() : QStringLiteral(",colorimetry=") + colorimetry,
                             QString::number(options.fps))
                    + encodeQueue() + QStringLiteral(" ! %1 name=venc ! h264parse ! queue name=vq max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! matroskamux name=mux ! filesink name=sink location=%2")
-                         .arg(encoderDescription(encoder, kbps, options.fps, encoded, options.allCores), shellQuote(options.output));
+                         .arg(videoEncoderDescription(encoder, kbps, options.fps, encoded, options.allCores, encoder == "vah264enc" && vaSupportsBoundedVbr(encoder)), shellQuote(options.output));
     const bool mixed = options.audio && options.microphone && !audioEncoder.isEmpty();
     if (mixed)
         description += QStringLiteral(" audiomixer name=amix latency=150000000") + audioEncodeBranch(audioEncoder)
