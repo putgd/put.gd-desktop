@@ -7,7 +7,6 @@
 #include <QSet>
 #include <thread>
 #include <functional>
-#include "putgd/strings/platform.h"
 class QWindow;
 class QScreen;
 struct wl_callback;
@@ -36,7 +35,9 @@ public:
  void setTool(const QString& mode){tool_.start(mode,QCursor::pos());}
  QJsonObject reading() const {return tool_.reading();}
  ~LayerShellRegionOverlay() override;
- void start();void cancel(Error={"cancelled",putgd::strings::platform::failure::selection_cancelled(),{}});
+ void start();
+ void cancel();
+ void cancel(Error);
  // The first font metrics populate Qt's whole font database. This does it on a
  // worker; until it ends, surfaces map and draw the outline without the hint and
  // size pills, which follow. Call once after QApplication; join before it ends.

@@ -283,6 +283,7 @@ void LayerShellRegionOverlay::dismiss(){
 #endif
 }
 void LayerShellRegionOverlay::finish(){if(stats_.paints&&!logged_){logged_=true;regionDebugLog(stats_.summary(QStringLiteral("wayland region")));}finished_=true;hint_.stop();for(auto* surface:std::as_const(surfaces_))surface->hide();}
+void LayerShellRegionOverlay::cancel(){cancel({"cancelled",putgd::strings::platform::failure::selection_cancelled(),{}});}
 void LayerShellRegionOverlay::cancel(Error error){
  if(finished_){
 #ifdef PUTGD_NATIVE_REGION

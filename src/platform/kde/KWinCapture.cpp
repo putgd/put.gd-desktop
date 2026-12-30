@@ -40,7 +40,7 @@ struct Transfer final:QObject {
  void finish(QImage image={},Error error={}){if(finished)return;finished=true;cancelled->store(true);auto cb=std::move(reply);reply={};reader.cancel();QPointer<Transfer> self(this);if(cb)cb(std::move(image),metadata,std::move(error));if(self)deleteLater();}
 };
 }
-KWinCapture::KWinCapture(QObject* parent):QObject(parent),watcher_(service,QDBusConnection::sessionBus(),QDBusServiceWatcher::WatchForOwnerChange,this){
+KWinCapture::KWinCapture(QObject* parent):QObject(parent),error_(putgd::strings::platform::kwin_capture::screenshot2_has_not_been_probed()),watcher_(service,QDBusConnection::sessionBus(),QDBusServiceWatcher::WatchForOwnerChange,this){
  connect(&watcher_,&QDBusServiceWatcher::serviceOwnerChanged,this,[this]{cancel();version_=0;error_=putgd::strings::platform::kwin_capture::kwin_screenshot_service_changed();emit changed();probe();});probe();
 }
 KWinCapture::~KWinCapture(){cancel();for(auto* worker:workers_){worker->wait();delete worker;}}

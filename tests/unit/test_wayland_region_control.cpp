@@ -2,6 +2,7 @@
 #include "platform/CountdownProcess.h"
 #include "platform/wayland/CaptureCompose.h"
 #include "platform/wayland/RegionProtocol.h"
+#include "putgd/strings/platform.h"
 #include <QScopeGuard>
 #include <QCoreApplication>
 #include <QFile>

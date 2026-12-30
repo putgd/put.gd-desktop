@@ -549,5 +549,6 @@ void NativeRegionOverlay::finish(){
   xcb_disconnect(connection_);connection_=nullptr;keys_=nullptr;
  }
 }
+void NativeRegionOverlay::cancel(){cancel({"cancelled",putgd::strings::platform::failure::selection_cancelled(),{}});}
 void NativeRegionOverlay::cancel(Error error){if(phase_==Phase::Finished)return;QPointer<NativeRegionOverlay> guard(this);finish();if(guard)emit cancelled(error);}
 }
