@@ -216,18 +216,23 @@ private slots:
   MainWindow window(fixture.session);window.resize(1120,640);window.navigate("destinations");window.show();window.activateWindow();QVERIFY(putgd::test::waitForWindowActive(&window));
   auto* test=window.findChild<QPushButton*>("testDestination");auto* scroll=window.findChild<QScrollArea*>("destinationScroll");
   const auto uncovered=[&]{const auto r=test->rect().adjusted(4,4,-4,-4);for(const auto& at:{r.topLeft(),r.topRight(),r.center(),r.bottomLeft(),r.bottomRight()})if(window.childAt(test->mapTo(&window,at))!=test)return false;return true;};
-  const auto status=[&]{auto state=std::make_shared<QJsonObject>();window.settings()->sftpCommand({{"action","inspect"}},[state](Error,QJsonObject s){*state=s;});waitFor([&]{return !state->isEmpty();});return (*state)["status"].toString();};
+  const auto form=[&]{auto state=std::make_shared<QJsonObject>();window.settings()->sftpCommand({{"action","inspect"}},[state](Error,QJsonObject s){*state=s;});waitFor([&]{return !state->isEmpty();});return *state;};
+  const auto status=[&]{return form()["status"].toString();};
+  // Nothing is being saved or looked up: put.gd takes a click on Trust key or Create folder only then.
+  const auto idle=[&]{const auto now=form();return now["saved"].toBool()&&!now["setupRunning"].toBool();};
   // Presses Test upload as a person does, with time between press and release in which nothing may move. It
   // fails with this error; then comes the button that offers the way out. Answers the step that went wrong.
   bool outOfSight=false;
   const auto failsWith=[&](const Error& error,const char* offer)->QString{
    const auto now=[&](const char* step){const auto place=test->mapTo(&window,QPoint());return QString("%1: Test upload at %2,%3 enabled %4 down %5, steps [%6], says \"%7\"").arg(step).arg(place.x()).arg(place.y()).arg(test->isEnabled()).arg(test->isDown()).arg(steps.join(' '),status());};
-   scroll->ensureWidgetVisible(test);if(!waitFor([&]{return test->isEnabled()&&uncovered();}))return now("Test upload isn't ready");
+   // A person presses a button that has come to rest, not one the page is still laying out.
+   QPoint place;QElapsedTimer still;still.start();
+   if(!waitFor([&]{const auto at=test->mapTo(&window,QPoint());if(at==place&&test->isEnabled()&&uncovered()&&idle())return still.elapsed()>=250;place=at;still.restart();scroll->ensureWidgetVisible(test);return false;}))return now("Test upload isn't ready");
    steps.clear();const auto at=test->mapTo(&window,test->rect().center());auto* native=window.windowHandle();
    QTest::mousePress(native,Qt::LeftButton,{},at);const auto pressed=now("pressed");putgd::test::settle(100);const auto held=now("held");QTest::mouseRelease(native,Qt::LeftButton,{},at);
    if(!waitFor([&]{return steps==QStringList{"testDestination"};}))return now("the press is lost")+"\n"+pressed+"\n"+held;
    replies.takeFirst()(error,{});auto* button=window.findChild<QPushButton*>(offer);
-   if(!waitFor([&]{return button->isVisible()&&button->isEnabled();}))return now("the way out isn't offered");
+   if(!waitFor([&]{return button->isVisible()&&button->isEnabled()&&idle();}))return now("the way out isn't offered");
    scroll->verticalScrollBar()->setValue(0);scroll->ensureWidgetVisible(button);outOfSight=!uncovered();
    steps.clear();QTest::mouseClick(button,Qt::LeftButton);return waitFor([&]{return steps.size()==1;})?QString{}:now("the way out doesn't start");};
   Announcements heard;const int narrowest=scroll->widget()->minimumSizeHint().width();
