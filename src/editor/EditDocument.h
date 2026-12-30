@@ -21,7 +21,7 @@ inline QList<QColor> annotationPalette() {
 // One editable mark. All geometry is in source-image pixels, independent of
 // zoom, so redaction maps exactly through crop and display scaling.
 struct Shape {
- enum class Kind {Redact,Blur,Arrow,Rectangle,Text,Highlight,Step,Pen,Ellipse,Line,Image};
+ enum class Kind {Redact,Blur,Arrow,Rectangle,Text,Highlight,Step,Pen,Ellipse,Line,Image,Bubble};
  Kind kind=Kind::Rectangle;
  quint64 id=0;
  // Quick redact (#1618): the category that suggested this mark (name, list,
@@ -31,7 +31,7 @@ struct Shape {
  QString suggested;
  QRect suggestedAt;
  QRect rect;          // normalized box: Redact, Blur, Rectangle, Highlight, Text, Ellipse; a Step's square
- QPoint from,to;      // Arrow and Line ends (an arrow's head is at `to`)
+ QPoint from,to;      // Arrow and Line ends. A bubble keeps its tip in to.
  QColor color=QColor(220,38,38);
  int width=4;         // outline/line/pen width in image pixels
  int strength=12;     // Blur radius, or a pixelation's block size, in image pixels
@@ -43,6 +43,10 @@ struct Shape {
  QList<QPoint> points; // Pen stroke, in drawing order
  // Shared with geometry snapshots, never reloaded from the original file.
  std::shared_ptr<const QImage> image;
+ bool hasText() const {return kind==Kind::Text||kind==Kind::Bubble;}
+ QSize labelSize() const;
+ QPoint defaultTail(const QRect& crop) const;
+ QPainterPath bubblePath() const;
  QRect bounds() const;
  // Line-like marks: grabbed by their stroke, edited by their two ends.
  bool twoPoint() const {return kind==Kind::Arrow||kind==Kind::Line;}

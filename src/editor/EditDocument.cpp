@@ -45,10 +45,13 @@ void boxLine(QRgb* line,int count,qsizetype step,int radius,std::vector<QRgb>& s
 QColor contrast(const QColor& color){return color.lightnessF()>0.6?QColor(20,20,20):QColor(255,255,255);}
 // A step's label and rim: white while it keeps the 3:1 large-text contrast on
 // the disc (red, blue, black), else near-black (yellow, orange, green, white).
-QColor stepInk(const QColor& color){
+double whiteContrast(const QColor& color){
  auto channel=[](double c){return c<=0.04045?c/12.92:std::pow((c+0.055)/1.055,2.4);};
  const double luminance=0.2126*channel(color.redF())+0.7152*channel(color.greenF())+0.0722*channel(color.blueF());
- return 1.05/(luminance+0.05)>=3.0?QColor(255,255,255):QColor(20,20,20);
+ return 1.05/(luminance+0.05);
+}
+QColor stepInk(const QColor& color){
+ return whiteContrast(color)>=3.0?QColor(255,255,255):QColor(20,20,20);
 }
 struct PictureFontCache {
  std::mutex mutex;
@@ -177,10 +180,27 @@ TextGraphic buildTextGraphicAtZero(const QString& text,const QString& fontFamily
  }
  return result;
 }
+QPoint labelInset(const Shape& shape){
+ return shape.kind==Shape::Kind::Bubble?QPoint(shape.fontPixels/2,shape.fontPixels/4):QPoint{};
+}
+QColor labelInk(const Shape& shape){
+ if(shape.kind!=Shape::Kind::Bubble)return shape.color;
+ return whiteContrast(shape.color)>=4.5?Qt::white:Qt::black;
+}
+}
+QSize Shape::labelSize() const {
+ const QFontMetrics metrics(textFont(fontFamily,fontPixels));
+ const auto pad=labelInset(*this);
+ return {metrics.horizontalAdvance(text)+1+2*pad.x(),metrics.height()+2*pad.y()};
+}
+QPoint Shape::defaultTail(const QRect& crop) const {
+ const int reach=fontPixels*2;
+ const int y=crop.bottom()-rect.bottom()>=rect.top()-crop.top()?rect.bottom()+reach:rect.top()-reach;
+ return {std::clamp(rect.left()+rect.width()/4,crop.left(),crop.right()),std::clamp(y,crop.top(),crop.bottom())};
 }
 TextGraphic textGraphic(const Shape& shape){
  if(shape.text.isEmpty())return {};
- const QString key=shape.text+QChar(0)+shape.fontFamily+QChar(0)+QString::number(shape.fontPixels)+QChar(0)+QString::number(shape.color.rgba())+QChar(0)+QFont().key();
+ const QString key=shape.text+QChar(0)+shape.fontFamily+QChar(0)+QString::number(shape.fontPixels)+QChar(0)+QString::number(labelInk(shape).rgba())+QChar(0)+QFont().key();
  TextGraphic cached;
  bool hit=false;
  {
@@ -190,7 +210,7 @@ TextGraphic textGraphic(const Shape& shape){
   if(it!=cache.entries.cend()){cached=it.value();hit=true;}
  }
  if(!hit){
-  cached=buildTextGraphicAtZero(shape.text,shape.fontFamily,shape.fontPixels,shape.color);
+  cached=buildTextGraphicAtZero(shape.text,shape.fontFamily,shape.fontPixels,labelInk(shape));
   auto& cache=textGraphicCache();
   std::lock_guard guard(cache.mutex);
   if(!cache.entries.contains(key)){
@@ -199,7 +219,7 @@ TextGraphic textGraphic(const Shape& shape){
    cache.entries.insert(key,cached);
   }
  }
- const QPointF shift(shape.rect.topLeft());
+ const QPointF shift(shape.rect.topLeft()+labelInset(shape));
  if(!cached.outline.isEmpty())cached.outline.translate(shift);
  if(!cached.picture.isNull())cached.pictureAt+=shift;
  return cached;
@@ -211,6 +231,10 @@ QRect Shape::bounds() const {
  if(kind==Kind::Pen){const int pad=width;return box().adjusted(-pad,-pad,pad,pad);}
  if(kind==Kind::Rectangle||kind==Kind::Ellipse){const int pad=width;return rect.adjusted(-pad,-pad,pad,pad);}
  if(kind==Kind::Step){const int pad=std::max(2,rect.width()/12);return rect.adjusted(-pad,-pad,pad,pad);}
+ if(kind==Kind::Bubble){
+  const int pad=std::max(2,(fontPixels+39)/40);
+  return rect.united(QRect(to,QSize(1,1))).adjusted(-pad,-pad,pad,pad);
+ }
  if(kind==Kind::Text){const int pad=std::max(2,fontPixels/6);return rect.adjusted(-pad,-pad,pad,pad);}
  return rect;
 }
@@ -307,7 +331,7 @@ QRectF textOutputBounds(const Shape& shape){
  const auto line=layout.createLine();
  layout.endLayout();
  if(!line.isValid())return {};
- const QPointF baseline(shape.rect.left(),shape.rect.top()+QFontMetrics(font).ascent());
+ const QPointF baseline=shape.rect.topLeft()+labelInset(shape)+QPoint(0,QFontMetrics(font).ascent());
  const QPointF origin(baseline.x(),baseline.y()-line.ascent());
  QPainterPath outline;
  QRectF bounds;
@@ -598,13 +622,22 @@ void EditDocument::paintAnnotation(QPainter& painter,const Shape& shape,const Te
   const auto path=frozenText?frozenText->outline:stepLabelPath(shape);
   painter.setPen(Qt::NoPen);painter.setBrush(ink);painter.drawPath(path);break;
  }
+ case Shape::Kind::Bubble:
  case Shape::Kind::Text:{
   if(shape.text.isEmpty())break;
+  if(shape.kind==Shape::Kind::Bubble){
+   painter.setBrush(shape.color);
+   painter.setPen(QPen(labelInk(shape),std::max(1.0,shape.fontPixels/20.0),Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+   painter.drawPath(shape.bubblePath());
+  }
   const auto owned=frozenText?TextGraphic{}:textGraphic(shape);
   const auto& graphic=frozenText?*frozenText:owned;
   if(!graphic.outline.isEmpty()){
-   painter.setPen(QPen(contrast(shape.color),std::max(2.0,shape.fontPixels/7.0),Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));painter.setBrush(Qt::NoBrush);painter.drawPath(graphic.outline);
-   painter.setPen(Qt::NoPen);painter.setBrush(shape.color);painter.drawPath(graphic.outline);
+   if(shape.kind==Shape::Kind::Text){
+    painter.setPen(QPen(contrast(shape.color),std::max(2.0,shape.fontPixels/7.0),Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);painter.drawPath(graphic.outline);
+   }
+   painter.setPen(Qt::NoPen);painter.setBrush(labelInk(shape));painter.drawPath(graphic.outline);
   }
   if(!graphic.picture.isNull()){
    painter.setRenderHint(QPainter::SmoothPixmapTransform,true);
@@ -625,7 +658,7 @@ EditDocument EditDocument::snapshotForExport() const {
  const QFont defaultFont;
  if(textGraphicsGeneration_!=generation_||textGraphicsFont_!=defaultFont){
   textGraphics_.clear();textGraphicsGeneration_=generation_;textGraphicsFont_=defaultFont;
-  for(const auto& shape:state_.shapes){if(shape.kind==Shape::Kind::Text)textGraphics_.insert(shape.id,textGraphic(shape));else if(shape.kind==Shape::Kind::Step)textGraphics_.insert(shape.id,{stepLabelPath(shape),{},{}});}
+  for(const auto& shape:state_.shapes){if(shape.hasText())textGraphics_.insert(shape.id,textGraphic(shape));else if(shape.kind==Shape::Kind::Step)textGraphics_.insert(shape.id,{stepLabelPath(shape),{},{}});}
  }
  // A worker keeps the GUI's resolved outlines and emoji pictures regardless of its default font.
  auto snapshot=*this;snapshot.textGraphicsFrozen_=true;return snapshot;

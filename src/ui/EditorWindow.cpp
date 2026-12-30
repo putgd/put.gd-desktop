@@ -115,7 +115,7 @@ private:
 QLabel* fieldLabel(const QString& text,QWidget* parent){auto* label=new QLabel(text,parent);Ui::role(label,"caption");return label;}
 QWidget* column(QWidget* parent,QVBoxLayout*& layout){auto* widget=new QWidget(parent);layout=new QVBoxLayout(widget);layout->setContentsMargins(0,0,0,0);layout->setSpacing(Ui::space(Space::s));return widget;}
 // Tool names in editor.view, in Tool order.
-const QStringList toolNames{"select","redact","blur","crop","arrow","rectangle","highlight","text","step","pen","ellipse","line","copyText","style"};
+const QStringList toolNames{"select","redact","blur","crop","arrow","rectangle","highlight","text","step","pen","ellipse","line","copyText","style","bubble"};
 QJsonValue rectValue(const std::optional<QRect>& r){if(!r)return QJsonValue();return QJsonArray{r->x(),r->y(),r->width(),r->height()};}
 bool integerIn(const QJsonValue& value,double minimum,double maximum,int& out){
  if(!value.isDouble())return false;const double number=value.toDouble();
@@ -149,7 +149,7 @@ EditorWindow::EditorWindow(editor::EditDocument& doc,QWidget* parent):QWidget(pa
   // #1893: Style, beside Crop: like it, it changes the document, not a mark.
   {Tool::Style,"capture-style",putgd::strings::editor::editor_window::style(),"S",putgd::strings::editor::editor_window::padding_a_backdrop_rounded_corners()},
   {Tool::Arrow,"annotate-arrow",putgd::strings::editor::editor_window::arrow(),"A",""},{Tool::Line,"line",putgd::strings::editor::editor_window::line(),"L",""},{Tool::Rectangle,"rectangle",putgd::strings::editor::editor_window::rectangle(),"R",""},{Tool::Ellipse,"ellipse",putgd::strings::editor::editor_window::ellipse(),"E",""},
-  {Tool::Pen,"pen",putgd::strings::editor::editor_window::pen(),"P",""},{Tool::Highlight,"highlight",putgd::strings::editor::editor_window::highlight(),"H",""},{Tool::Text,"text",putgd::strings::editor::editor_window::text_label(),"T",""},{Tool::Step,"step",putgd::strings::editor::editor_window::step_number(),"N",""},
+  {Tool::Pen,"pen",putgd::strings::editor::editor_window::pen(),"P",""},{Tool::Highlight,"highlight",putgd::strings::editor::editor_window::highlight(),"H",""},{Tool::Text,"text",putgd::strings::editor::editor_window::text_label(),"T",""},{Tool::Bubble,"bubble",strings::editor::bubble::name(),"Q",""},{Tool::Step,"step",putgd::strings::editor::editor_window::step_number(),"N",""},
   {Tool::Redact,"redact",putgd::strings::editor::editor_window::redact(),"X",putgd::strings::editor::editor_window::covers_with_an_opaque_redaction()},{Tool::Blur,"blur",putgd::strings::editor::editor_window::blur(),"B",putgd::strings::editor::editor_window::a_visual_effect_only()},
   // #1428: Copy text, after Blur behind its own separator.
   {Tool::CopyText,"copy-text",putgd::strings::editor::editor_window::copy_text(),"G",putgd::strings::editor::editor_window::reads_the_text_in_the()}};
@@ -469,7 +469,7 @@ EditorWindow::EditorWindow(editor::EditDocument& doc,QWidget* parent):QWidget(pa
    showWidth(shape->width);textSize_->setValue(shape->fontPixels);strength_->setValue(shape->strength);strengthValue_->setValue(shape->strength);
    if(shape->kind==editor::Shape::Kind::Blur)(shape->pixelate?pixelateStyle_:blurStyle_)->setChecked(true);
    if(shape->kind==editor::Shape::Kind::Step)stepPixels_=shape->rect.width();
-   if(shape->kind==editor::Shape::Kind::Text)font_->setCurrentFont(shape->fontFamily.isEmpty()?QFont():QFont(shape->fontFamily));
+   if(shape->hasText())font_->setCurrentFont(shape->fontFamily.isEmpty()?QFont():QFont(shape->fontFamily));
    width_->blockSignals(false);textSize_->blockSignals(false);font_->blockSignals(false);strength_->blockSignals(false);
    syncStyle(false);return;
   }
@@ -578,7 +578,7 @@ void EditorWindow::selectTool(Tool tool){
 void EditorWindow::restoreDrawingStyle(){
  if(canvas_->selected())return;
  const auto tool=canvas_->tool();
- const auto key=tool==Tool::Highlight?QStringLiteral("highlighter"):toolNames.value(int(tool));
+ const auto key=tool==Tool::Highlight?QStringLiteral("highlighter"):tool==Tool::Bubble?QStringLiteral("text"):toolNames.value(int(tool));
  if(!annotationDefaults::tools.contains(key))return;
  editor::ToolStyle style;
  if(!annotationDefaults_.isEmpty()){
@@ -587,7 +587,7 @@ void EditorWindow::restoreDrawingStyle(){
   style.color=QColor(fields["color"].toString(annotationDefaults::initialColor(key)));
   style.fontFamily=fields["font"].toString();
   style.pixelate=fields["pixelate"].toBool();
-  if(tool==Tool::Text)style.fontPixels=size;
+  if(textTool(tool))style.fontPixels=size;
   else if(tool==Tool::Blur)style.strength=size;
   else if(tool==Tool::Step)style.stepPixels=size;
   else style.width=size;
@@ -604,7 +604,7 @@ void EditorWindow::restoreDrawingStyle(){
  }else{
   annotationColor_=style.color;
   if(tool==Tool::Step)stepPixels_=style.stepPixels;
-  else if(tool==Tool::Text){
+  else if(textTool(tool)){
    textSize_->setValue(style.fontPixels);
    font_->setCurrentFont(style.fontFamily.isEmpty()?QFont():QFont(style.fontFamily));
   }else showWidth(style.width);
@@ -818,12 +818,12 @@ void EditorWindow::syncStyle(bool applyToSelection){
  const bool ownTool=!shape||editor::Commands::kindName(shape->kind)==toolNames.value(int(canvas_->tool()));
  if(applyToSelection&&ownTool){
   const auto tool=canvas_->tool();
-  const auto key=tool==Tool::Highlight?QStringLiteral("highlighter"):toolNames.value(int(tool));
+  const auto key=tool==Tool::Highlight?QStringLiteral("highlighter"):tool==Tool::Bubble?QStringLiteral("text"):toolNames.value(int(tool));
   if(annotationDefaults::tools.contains(key)){
    if(!annotationDefaults_.isEmpty())sessionStyles_.insert(int(tool),style);
    else if(tool==Tool::Highlight)defaultHighlightColor_=style.color;
    else if(tool==Tool::Blur){defaultStyle_.strength=style.strength;defaultStyle_.pixelate=style.pixelate;}
-   else if(tool==Tool::Text){defaultStyle_.color=style.color;defaultStyle_.fontPixels=style.fontPixels;defaultStyle_.fontFamily=style.fontFamily;}
+   else if(textTool(tool)){defaultStyle_.color=style.color;defaultStyle_.fontPixels=style.fontPixels;defaultStyle_.fontFamily=style.fontFamily;}
    else if(tool==Tool::Step){defaultStyle_.color=style.color;defaultStyle_.stepPixels=style.stepPixels;}
    else{defaultStyle_.color=style.color;defaultStyle_.width=style.width;}
   }
@@ -847,7 +847,7 @@ void EditorWindow::refresh(){
  auto kind=[&](editor::Shape::Kind k){return shape&&shape->kind==k;};
  using Kind=editor::Shape::Kind;
  const bool annotation=(shape&&shape->kind!=Kind::Redact&&shape->kind!=Kind::Blur)
-  ||tool==Tool::Arrow||tool==Tool::Rectangle||tool==Tool::Text||tool==Tool::Highlight||tool==Tool::Line||tool==Tool::Ellipse||tool==Tool::Pen||tool==Tool::Step;
+  ||tool==Tool::Arrow||tool==Tool::Rectangle||textTool(tool)||tool==Tool::Highlight||tool==Tool::Line||tool==Tool::Ellipse||tool==Tool::Pen||tool==Tool::Step;
  colorRow_->setVisible(annotation&&!kind(Kind::Image)&&tool!=Tool::Crop);
  const bool stroked=tool==Tool::Arrow||tool==Tool::Rectangle||tool==Tool::Line||tool==Tool::Ellipse||tool==Tool::Pen||kind(Kind::Arrow)||kind(Kind::Rectangle)||kind(Kind::Line)||kind(Kind::Ellipse)||kind(Kind::Pen);
  widthRow_->setVisible(tool!=Tool::Crop&&stroked);
@@ -866,7 +866,7 @@ void EditorWindow::refresh(){
   stepLabel_->setText(selectedStep?putgd::strings::editor::editor_window::number():putgd::strings::editor::editor_window::next_number());stepNumber_->setAccessibleName(selectedStep?putgd::strings::editor::editor_window::step_number():putgd::strings::editor::editor_window::next_step_number());
   syncingStep_=true;stepNumber_->setValue(selectedStep?shape->number:canvas_->nextStepNumber());syncingStep_=false;
  }
- textRow_->setVisible(tool!=Tool::Crop&&(tool==Tool::Text||kind(editor::Shape::Kind::Text)));
+ textRow_->setVisible(tool!=Tool::Crop&&(textTool(tool)||(shape&&shape->hasText())));
  copyTextRow_->setVisible(tool==Tool::CopyText);if(tool==Tool::CopyText)syncText();
  quickRedactRow_->setVisible(tool==Tool::Redact);quickRedact_->setEnabled(!busy_&&!quickRedacting_);
  cropRow_->setVisible(tool==Tool::Crop);
@@ -877,17 +877,17 @@ void EditorWindow::refresh(){
  if(suggested_&&quickRedactRemove_){const bool suggestedMark=shape&&tool!=Tool::Crop&&!shape->suggested.isEmpty();suggested_->setText(suggestedMark?putgd::strings::editor::editor_window::suggested_category(quickRedactLabel(shape->suggested)):QString{});suggested_->setVisible(suggestedMark);quickRedactRemove_->setEnabled(!busy_&&std::any_of(doc_.shapes().cbegin(),doc_.shapes().cend(),[](const editor::Shape& mark){return !mark.suggested.isEmpty();}));}
  {
   // The panel names the tool (or the selected mark) and how to use it.
-  static const QStringList titles{putgd::strings::editor::editor_window::select(),putgd::strings::editor::editor_window::redact(),putgd::strings::editor::editor_window::blur(),putgd::strings::editor::editor_window::crop(),putgd::strings::editor::editor_window::arrow(),putgd::strings::editor::editor_window::rectangle(),putgd::strings::editor::editor_window::highlight(),putgd::strings::editor::editor_window::text_label(),putgd::strings::editor::editor_window::step_number(),putgd::strings::editor::editor_window::pen(),putgd::strings::editor::editor_window::ellipse(),putgd::strings::editor::editor_window::line(),putgd::strings::editor::editor_window::copy_text(),putgd::strings::editor::editor_window::style()};
+  static const QStringList titles{putgd::strings::editor::editor_window::select(),putgd::strings::editor::editor_window::redact(),putgd::strings::editor::editor_window::blur(),putgd::strings::editor::editor_window::crop(),putgd::strings::editor::editor_window::arrow(),putgd::strings::editor::editor_window::rectangle(),putgd::strings::editor::editor_window::highlight(),putgd::strings::editor::editor_window::text_label(),putgd::strings::editor::editor_window::step_number(),putgd::strings::editor::editor_window::pen(),putgd::strings::editor::editor_window::ellipse(),putgd::strings::editor::editor_window::line(),putgd::strings::editor::editor_window::copy_text(),putgd::strings::editor::editor_window::style(),strings::editor::bubble::name()};
   static const QStringList help{putgd::strings::editor::editor_window::click_a_mark_to_select(),putgd::strings::editor::editor_window::drag_over_information_to_cover(),putgd::strings::editor::editor_window::drag_over_an_area_to(),putgd::strings::editor::editor_window::drag_to_choose_the_area(),putgd::strings::editor::editor_window::drag_from_the_tail_to(),putgd::strings::editor::editor_window::drag_to_frame_a_with(),putgd::strings::editor::editor_window::drag_across_text_to_highlight(),putgd::strings::editor::editor_window::click_the_image_to_place(),
    putgd::strings::editor::editor_window::click_to_drop_the_next(),putgd::strings::editor::editor_window::drag_to_draw_freehand(),putgd::strings::editor::editor_window::drag_to_circle_a_with(),putgd::strings::editor::editor_window::drag_to_draw_a_straight(),
    putgd::strings::editor::editor_window::drag_across_words_to_select(),
-   putgd::strings::editor::editor_window::puts_the_image_on_a()};
+   putgd::strings::editor::editor_window::puts_the_image_on_a(),strings::editor::bubble::help()};
   int index=int(tool);QString title=titles.value(index);
   if(tool==Tool::Blur&&pixelate)title=putgd::strings::editor::editor_window::pixelate();
   // A selected mark names itself, whichever tool picked it up.
-  if(shape&&tool!=Tool::Crop){const QHash<int,QString> kinds{{int(Kind::Image),strings::editor::layer::name()},{int(editor::Shape::Kind::Redact),putgd::strings::editor::editor_window::redaction()},{int(editor::Shape::Kind::Blur),putgd::strings::editor::editor_window::blur()},{int(editor::Shape::Kind::Arrow),putgd::strings::editor::editor_window::arrow()},{int(editor::Shape::Kind::Rectangle),putgd::strings::editor::editor_window::rectangle()},{int(editor::Shape::Kind::Highlight),putgd::strings::editor::editor_window::highlight()},{int(editor::Shape::Kind::Text),putgd::strings::editor::editor_window::text_label()},
+  if(shape&&tool!=Tool::Crop){const QHash<int,QString> kinds{{int(Kind::Bubble),strings::editor::bubble::name()},{int(Kind::Image),strings::editor::layer::name()},{int(editor::Shape::Kind::Redact),putgd::strings::editor::editor_window::redaction()},{int(editor::Shape::Kind::Blur),putgd::strings::editor::editor_window::blur()},{int(editor::Shape::Kind::Arrow),putgd::strings::editor::editor_window::arrow()},{int(editor::Shape::Kind::Rectangle),putgd::strings::editor::editor_window::rectangle()},{int(editor::Shape::Kind::Highlight),putgd::strings::editor::editor_window::highlight()},{int(editor::Shape::Kind::Text),putgd::strings::editor::editor_window::text_label()},
    {int(Kind::Step),putgd::strings::editor::editor_window::step()},{int(Kind::Pen),putgd::strings::editor::editor_window::pen_stroke()},{int(Kind::Ellipse),putgd::strings::editor::editor_window::ellipse()},{int(Kind::Line),putgd::strings::editor::editor_window::line()}};title=kinds.value(int(shape->kind),putgd::strings::editor::editor_window::mark());if(shape->kind==Kind::Blur&&shape->pixelate)title=putgd::strings::editor::editor_window::pixelation();}
-  toolTitle_->setText(title);toolTitle_->setAccessibleName(shape&&tool!=Tool::Crop?putgd::strings::editor::editor_window::mark_selected_name(title):putgd::strings::editor::editor_window::tool_name(title));toolHelp_->setText(shape&&tool!=Tool::Crop?putgd::strings::editor::editor_window::drag_to_move_it():tool==Tool::Blur&&pixelate?putgd::strings::editor::editor_window::pixelate_hint():help.value(index));
+  toolTitle_->setText(title);toolTitle_->setAccessibleName(shape&&tool!=Tool::Crop?putgd::strings::editor::editor_window::mark_selected_name(title):putgd::strings::editor::editor_window::tool_name(title));toolHelp_->setText(kind(Kind::Bubble)&&tool!=Tool::Crop?strings::editor::bubble::selected():shape&&tool!=Tool::Crop?putgd::strings::editor::editor_window::drag_to_move_it():tool==Tool::Blur&&pixelate?putgd::strings::editor::editor_window::pixelate_hint():help.value(index));
   const auto bounds=doc_.crop();const auto exported=doc_.exportSize();
   // #1893: a styled document names the size it exports at.
   const bool modified=doc_.modified();
@@ -897,7 +897,7 @@ void EditorWindow::refresh(){
  {
   const QHash<int,QPair<QString,const char*>> placing{{int(Tool::Redact),{putgd::strings::editor::editor_window::place_redaction(),"redact"}},{int(Tool::Blur),{putgd::strings::editor::editor_window::place_blur(),"blur"}},{int(Tool::Arrow),{putgd::strings::editor::editor_window::place_arrow(),"annotate-arrow"}},
    {int(Tool::Rectangle),{putgd::strings::editor::editor_window::place_rectangle(),"rectangle"}},{int(Tool::Highlight),{putgd::strings::editor::editor_window::place_highlight(),"highlight"}},{int(Tool::Text),{putgd::strings::editor::editor_window::place_text_label(),"text"}},
-   {int(Tool::Step),{putgd::strings::editor::editor_window::place_step(),"step"}},{int(Tool::Pen),{putgd::strings::editor::editor_window::place_pen_stroke(),"pen"}},{int(Tool::Ellipse),{putgd::strings::editor::editor_window::place_ellipse(),"ellipse"}},{int(Tool::Line),{putgd::strings::editor::editor_window::place_line(),"line"}}};
+   {int(Tool::Bubble),{strings::editor::bubble::place(),"bubble"}},{int(Tool::Step),{putgd::strings::editor::editor_window::place_step(),"step"}},{int(Tool::Pen),{putgd::strings::editor::editor_window::place_pen_stroke(),"pen"}},{int(Tool::Ellipse),{putgd::strings::editor::editor_window::place_ellipse(),"ellipse"}},{int(Tool::Line),{putgd::strings::editor::editor_window::place_line(),"line"}}};
   auto entry=placing.value(int(tool));placeRow_->setVisible(!entry.first.isEmpty());
   if(!entry.first.isEmpty()&&tool==Tool::Blur&&pixelate)entry={putgd::strings::editor::editor_window::place_pixelation(),"blur"};
   if(!entry.first.isEmpty()){place_->setText(entry.first);place_->setIcon(Ui::icon(entry.second));place_->setToolTip(putgd::strings::editor::editor_window::entry_in_the_center_of(entry.first));}
@@ -928,17 +928,23 @@ void EditorWindow::syncGeometry(){
  static const QStringList boxLabels{putgd::strings::editor::editor_window::x(),putgd::strings::editor::editor_window::y(),putgd::strings::editor::editor_window::width(),putgd::strings::editor::editor_window::height()},arrowLabels{putgd::strings::editor::editor_window::tail_x(),putgd::strings::editor::editor_window::tail_y(),putgd::strings::editor::editor_window::head_x(),putgd::strings::editor::editor_window::head_y()};
  static const QStringList boxNames{putgd::strings::editor::editor_window::x_position(),putgd::strings::editor::editor_window::y_position(),putgd::strings::editor::editor_window::width(),putgd::strings::editor::editor_window::height()},arrowNames{putgd::strings::editor::editor_window::arrow_tail_x(),putgd::strings::editor::editor_window::arrow_tail_y(),putgd::strings::editor::editor_window::arrow_head_x(),putgd::strings::editor::editor_window::arrow_head_y()};
  static const QStringList lineLabels{putgd::strings::editor::editor_window::start_x(),putgd::strings::editor::editor_window::start_y(),putgd::strings::editor::editor_window::end_x(),putgd::strings::editor::editor_window::end_y()},lineNames{putgd::strings::editor::editor_window::line_start_x(),putgd::strings::editor::editor_window::line_start_y(),putgd::strings::editor::editor_window::line_end_x(),putgd::strings::editor::editor_window::line_end_y()},stepLabels{putgd::strings::editor::editor_window::x(),putgd::strings::editor::editor_window::y(),putgd::strings::editor::editor_window::size(),putgd::strings::editor::editor_window::size()},stepNames{putgd::strings::editor::editor_window::x_position(),putgd::strings::editor::editor_window::y_position(),putgd::strings::editor::editor_window::diameter(),putgd::strings::editor::editor_window::diameter()};
- const auto r=*geometry;const int values[4]={r.x(),r.y(),arrow?r.x()+r.width():r.width(),arrow?r.y()+r.height():r.height()};
+ const bool bubble=shape&&shape->kind==editor::Shape::Kind::Bubble;
+ const auto r=*geometry;const int values[4]={r.x(),r.y(),bubble?shape->to.x():arrow?r.x()+r.width():r.width(),bubble?shape->to.y():arrow?r.y()+r.height():r.height()};
  const auto image=doc_.size();const int extent=std::max(image.width(),image.height());
  syncingGeometry_=true;
  for(int i=0;i<4;++i){
   auto* box=geometry_[i];
   geometryLabels_[i]->setText((line?lineLabels:arrow?arrowLabels:step?stepLabels:boxLabels)[i]);box->setAccessibleName(putgd::strings::editor::editor_window::name_in_image_pixels((line?lineNames:arrow?arrowNames:step?stepNames:boxNames)[i]));
+  if(bubble&&i>=2){
+   geometryLabels_[i]->setText(arrowLabels[i-2]);
+   box->setAccessibleName(strings::editor::editor_window::name_in_image_pixels(arrowLabels[i-2]));
+  }
   // Text follows its size control; only its position is edited here. A step's one size is its diameter.
   const bool shown=(i<2||!text)&&!(step&&i==3);geometryLabels_[i]->setVisible(shown);box->setVisible(shown);
   // The range always holds the true value, even for marks partly off the image.
   const int low=(i<2||arrow)?-extent:1,high=2*extent;
-  box->setRange(std::min(low,values[i]),std::max(high,values[i]));
+  if(bubble&&i>=2)box->setRange(std::min(0,values[i]),std::max((i==2?image.width():image.height())-1,values[i]));
+  else box->setRange(std::min(low,values[i]),std::max(high,values[i]));
   if(box->value()!=values[i])box->setValue(values[i]);
  }
  syncingGeometry_=false;
@@ -949,6 +955,11 @@ void EditorWindow::applyGeometry(){
  const auto* shape=canvas_->cropPending()?nullptr:doc_.find(canvas_->selected());
  const bool arrow=shape&&shape->twoPoint();const bool step=shape&&shape->kind==editor::Shape::Kind::Step;
  const int x=geometry_[0]->value(),y=geometry_[1]->value(),a=geometry_[2]->value(),b=step?a:geometry_[3]->value();
+ if(shape&&shape->kind==editor::Shape::Kind::Bubble&&shape->to!=QPoint(a,b)){
+  auto next=*shape;next.to={a,b};
+  if(doc_.replace(next))documentEdited();
+  return;
+ }
  // A refused value (empty, or off the image) snaps back to the current one.
  if(!canvas_->setSelectionGeometry(arrow?QRect(x,y,a-x,b-y):QRect(x,y,a,b)))syncGeometry();
 }
@@ -1389,7 +1400,7 @@ QJsonObject EditorWindow::viewCommand(const QJsonObject& params,QString& code,QS
   if(!only({}))return fail("invalid_request",putgd::strings::editor::editor_window::place_has_no_other_parameters());
   // Text needs typing; agents add labels with editor.apply.
   const auto tool=canvas_->tool();
-  if(tool==Tool::Select||tool==Tool::Style||tool==Tool::Crop||tool==Tool::Text)return fail("invalid_request",putgd::strings::editor::editor_window::choose_redact_blur_arrow_line());
+  if(tool==Tool::Select||tool==Tool::Style||tool==Tool::Crop||textTool(tool))return fail("invalid_request",putgd::strings::editor::editor_window::choose_redact_blur_arrow_line());
   canvas_->placeMark();
  }else if(action=="blurStyle"){
   // The Blur / Pixelate choice, as its buttons set it (and restyle a selected blur).

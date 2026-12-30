@@ -44,6 +44,8 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         confirmed = {'confirm': True}
         shortcut = {'action': 'region'}
         entry = {'id': 'sample'}
+        bubble_tool = entry | {'action': 'tool', 'tool': 'bubble'}
+        bubble = entry | {'commands': [{'op': 'add', 'shape': {'kind': 'bubble', 'text': 'Here', 'at': [40, 25], 'tail': [20, 90]}}]}
         document = {'document': {'schemaVersion': 1}}
         for method, tool, arguments, params in [
             ('ui.show', 'show_window', {'view': 'settings'}, {'view': 'settings'}),
@@ -51,6 +53,8 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             ('ui.show', 'show_window', {'view': 'otherUploads', 'profile_id': 'test'}, {'view': 'otherUploads', 'profileId': 'test'}),
             ('ui.quit', 'quit_app', confirmed, {}),
             ('operation.recent', 'recent_operations', {}, {}),
+            ('editor.view', 'drive_editor', bubble_tool, bubble_tool),
+            ('editor.apply', 'edit_image', bubble, bubble),
             ('scroll.capabilities', 'scroll_capabilities', {}, {}),
             ('settings.validate', 'validate_configuration', document, document),
             ('shortcuts.check', 'check_shortcuts', {}, {}),
