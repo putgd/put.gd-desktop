@@ -22,6 +22,7 @@ public:
     const QJsonObject& document() const { return settings_.document; }
     Settings snapshot() const { return settings_; }
     QJsonObject metadata() const;
+    bool fallbackActive() const { return fallback_.isActive(); }
     Result reload();
     Result save(const QJsonObject& candidate, const QString& expectedRevision);
     Result patch(const QJsonObject& patchObject, const QString& expectedRevision);

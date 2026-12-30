@@ -73,7 +73,7 @@ struct ImageCopyCapture::Impl:QObject {
  QList<QThread*> workers;QSet<quint64> turning;QHash<quint64,Error> turnedAway;bool cancelling=false;
  QSocketNotifier* readNotifier=nullptr;QSocketNotifier* writeNotifier=nullptr;QTimer reconnect;wl_callback* initialSync=nullptr;
  QString error=putgd::strings::platform::image_copy_capture::image_copy_capture_has_not();bool connected=false,dispatching=false,lossPending=false,closing=false;
- explicit Impl(ImageCopyCapture& q):q(q){reconnect.setInterval(1000);connect(&reconnect,&QTimer::timeout,this,[this]{if(!display)open();});open();reconnect.start();}
+ explicit Impl(ImageCopyCapture& q):q(q){reconnect.setInterval(1000);connect(&reconnect,&QTimer::timeout,this,[this]{if(!display)open();});open();}
  ~Impl() override{closing=true;reconnect.stop();cancelAll({"cancelled",putgd::strings::platform::image_copy_capture::image_capture_closed(),{}});reset();for(auto* worker:workers){worker->wait();delete worker;}}
  void notify(){announcedWindows=windowState();emit q.changed();}
  // Windows change their title and focus all the time, which status() doesn't show. Each signal costs
@@ -85,7 +85,8 @@ struct ImageCopyCapture::Impl:QObject {
  void open(){
   if(closing||display)return;
   display=connection.connect();
-  if(!display){error=putgd::strings::platform::image_copy_capture::cannot_connect_to_the_wayland();return;}
+  if(!display){error=putgd::strings::platform::image_copy_capture::cannot_connect_to_the_wayland();if(!closing&&!reconnect.isActive())reconnect.start();return;}
+  reconnect.stop();
   registry=wl_display_get_registry(display);static const wl_registry_listener listener={global,removed};wl_registry_add_listener(registry,&listener,this);
   const auto fd=wl_display_get_fd(display);readNotifier=new QSocketNotifier(fd,QSocketNotifier::Read,this);writeNotifier=new QSocketNotifier(fd,QSocketNotifier::Write,this);writeNotifier->setEnabled(false);
   connect(readNotifier,&QSocketNotifier::activated,this,[this]{events();});connect(writeNotifier,&QSocketNotifier::activated,this,[this]{flush();});
@@ -106,7 +107,7 @@ struct ImageCopyCapture::Impl:QObject {
  void lost(){
   // Never inside dispatch or cancelAll(): both walk objects that a nested cancel would delete.
   if(dispatching||cancelling){if(!lossPending){lossPending=true;QTimer::singleShot(0,this,[this]{lossPending=false;lost();});}return;}
-  cancelAll({"capture_failed",putgd::strings::platform::image_copy_capture::the_wayland_compositor_connection_image(),{}});reset();connection.disconnected();error=putgd::strings::platform::image_copy_capture::the_wayland_compositor_connection_image();notify();
+  cancelAll({"capture_failed",putgd::strings::platform::image_copy_capture::the_wayland_compositor_connection_image(),{}});reset();connection.disconnected();error=putgd::strings::platform::image_copy_capture::the_wayland_compositor_connection_image();if(!closing&&!reconnect.isActive())reconnect.start();notify();
  }
  void reset(){
   if(readNotifier){auto* retired=readNotifier;readNotifier=nullptr;retired->setEnabled(false);retired->disconnect(this);retired->deleteLater();}
@@ -371,4 +372,5 @@ void ImageCopyCapture::captureOutput(const QString& name,const ResourceLimits& l
 void ImageCopyCapture::captureToplevel(const QString& identifier,const ResourceLimits& limits,Reply reply){d_->start(true,identifier,limits,std::move(reply));}
 void ImageCopyCapture::cancel(){d_->cancelAll({"cancelled",putgd::strings::platform::image_copy_capture::image_capture_cancelled(),{}});}
 const CaptureConnection& ImageCopyCapture::connection() const{return d_->connection;}
+bool ImageCopyCapture::reconnectActive() const{return d_->reconnect.isActive();}
 }

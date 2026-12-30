@@ -1,17 +1,23 @@
 // What put.gd does when the picture it copies changes its size while it is copied. The compositor here is a small one of
 // its own, in a thread: Hyprland grows a window with an animation when its neighbour goes away, and with every step it
 // announces a new size and ends the copy that waits (ScreenshareSession.cpp of 0.57.2). A real one can't be timed like that.
+#include "platform/wayland/DataControlClipboard.h"
 #include "platform/wayland/ImageCopyCapture.h"
+#include "platform/wayland/WaylandOutputs.h"
 #include "fixtures/Waits.h"
 #include <QElapsedTimer>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 #include <atomic>
+#include <memory>
 #include <optional>
 #include <thread>
 #include <wayland-server.h>
+#include "ext-data-control-v1-server-protocol.h"
 #include "ext-image-capture-source-v1-server-protocol.h"
 #include "ext-image-copy-capture-v1-server-protocol.h"
+#include "xdg-output-unstable-v1-server-protocol.h"
 
 using namespace putgd;
 namespace {
@@ -128,6 +134,103 @@ private:
     std::atomic_int ended_{0};
     std::thread thread_;
 };
+
+// Minimal compositor advertising wl_output, zxdg_output_manager_v1, wl_seat,
+// ext_data_control_manager_v1, and ext_image_copy_capture_manager_v1 so all
+// three native Wayland clients connect, see real socket EOF on shutdown, and
+// reconnect when a new server binds the same socket name.
+class ReconnectCompositor {
+public:
+    explicit ReconnectCompositor(const char* socketName) {
+        display_ = wl_display_create();
+        wl_display_init_shm(display_);
+        ready_ = wl_display_add_socket(display_, socketName) == 0;
+        wl_global_create(display_, &wl_output_interface, 4, this, [](wl_client* client, void*, uint32_t version, uint32_t id) {
+            static const struct wl_output_interface calls = {destroyed};
+            auto* output = wl_resource_create(client, &wl_output_interface, int(version), id);
+            wl_resource_set_implementation(output, &calls, nullptr, nullptr);
+            wl_output_send_geometry(output, 0, 0, 500, 300, WL_OUTPUT_SUBPIXEL_UNKNOWN, "test", "panel", WL_OUTPUT_TRANSFORM_NORMAL);
+            wl_output_send_mode(output, WL_OUTPUT_MODE_CURRENT, 1280, 720, 60000);
+            wl_output_send_scale(output, 1);
+            wl_output_send_name(output, "TEST-1");
+            wl_output_send_done(output);
+        });
+        wl_global_create(display_, &zxdg_output_manager_v1_interface, 2, this, [](wl_client* client, void*, uint32_t version, uint32_t id) {
+            static const struct zxdg_output_manager_v1_interface calls = {
+                destroyed,
+                [](wl_client* client, wl_resource*, uint32_t id, wl_resource*) {
+                    static const struct zxdg_output_v1_interface outputCalls = {destroyed};
+                    auto* xdg = wl_resource_create(client, &zxdg_output_v1_interface, 2, id);
+                    wl_resource_set_implementation(xdg, &outputCalls, nullptr, nullptr);
+                    zxdg_output_v1_send_logical_position(xdg, 0, 0);
+                    zxdg_output_v1_send_logical_size(xdg, 1280, 720);
+                    zxdg_output_v1_send_name(xdg, "TEST-1");
+                    zxdg_output_v1_send_done(xdg);
+                }};
+            auto* manager = wl_resource_create(client, &zxdg_output_manager_v1_interface, int(version), id);
+            wl_resource_set_implementation(manager, &calls, nullptr, nullptr);
+        });
+        wl_global_create(display_, &wl_seat_interface, 5, this, [](wl_client* client, void*, uint32_t version, uint32_t id) {
+            static const struct wl_seat_interface calls = {
+                [](wl_client*, wl_resource*, uint32_t) {},
+                [](wl_client*, wl_resource*, uint32_t) {},
+                [](wl_client*, wl_resource*, uint32_t) {},
+                destroyed};
+            auto* seat = wl_resource_create(client, &wl_seat_interface, int(version), id);
+            wl_resource_set_implementation(seat, &calls, nullptr, nullptr);
+        });
+        wl_global_create(display_, &ext_data_control_manager_v1_interface, 1, this, [](wl_client* client, void*, uint32_t version, uint32_t id) {
+            static const struct ext_data_control_manager_v1_interface calls = {
+                [](wl_client*, wl_resource*, uint32_t) {},
+                [](wl_client* client, wl_resource*, uint32_t id, wl_resource*) {
+                    static const struct ext_data_control_device_v1_interface deviceCalls = {
+                        [](wl_client*, wl_resource*, wl_resource*) {},
+                        destroyed,
+                        [](wl_client*, wl_resource*, wl_resource*) {}};
+                    auto* device = wl_resource_create(client, &ext_data_control_device_v1_interface, 1, id);
+                    wl_resource_set_implementation(device, &deviceCalls, nullptr, nullptr);
+                    ext_data_control_device_v1_send_selection(device, nullptr);
+                },
+                destroyed};
+            auto* manager = wl_resource_create(client, &ext_data_control_manager_v1_interface, int(version), id);
+            wl_resource_set_implementation(manager, &calls, nullptr, nullptr);
+        });
+        wl_global_create(display_, &ext_output_image_capture_source_manager_v1_interface, 1, this, [](wl_client* client, void*, uint32_t, uint32_t id) {
+            static const struct ext_output_image_capture_source_manager_v1_interface calls = {
+                [](wl_client* client, wl_resource*, uint32_t id, wl_resource*) {
+                    static const struct ext_image_capture_source_v1_interface sourceCalls = {destroyed};
+                    wl_resource_set_implementation(wl_resource_create(client, &ext_image_capture_source_v1_interface, 1, id), &sourceCalls, nullptr, nullptr);
+                }, destroyed};
+            wl_resource_set_implementation(wl_resource_create(client, &ext_output_image_capture_source_manager_v1_interface, 1, id), &calls, nullptr, nullptr);
+        });
+        wl_global_create(display_, &ext_image_copy_capture_manager_v1_interface, 1, this, [](wl_client* client, void*, uint32_t, uint32_t id) {
+            static const struct ext_image_copy_capture_manager_v1_interface calls = {
+                [](wl_client*, wl_resource*, uint32_t, wl_resource*, uint32_t) {},
+                [](wl_client*, wl_resource*, uint32_t, wl_resource*, wl_resource*) {},
+                destroyed};
+            wl_resource_set_implementation(wl_resource_create(client, &ext_image_copy_capture_manager_v1_interface, 1, id), &calls, nullptr, nullptr);
+        });
+        thread_ = std::thread([this] {
+            while (!stop_) {
+                wl_event_loop_dispatch(wl_display_get_event_loop(display_), 10);
+                wl_display_flush_clients(display_);
+            }
+        });
+    }
+    ~ReconnectCompositor() {
+        stop_ = true;
+        thread_.join();
+        wl_display_destroy_clients(display_);
+        wl_display_destroy(display_);
+    }
+    bool ready() const { return ready_; }
+
+private:
+    bool ready_ = false;
+    wl_display* display_ = nullptr;
+    std::atomic_bool stop_{false};
+    std::thread thread_;
+};
 }
 
 class ImageCopyCaptureTest : public QObject {
@@ -175,6 +278,67 @@ private slots:
         QVERIFY(answer);
         QCOMPARE(answer->error.code, QString("capture_timeout"));
         QVERIFY(answer->image.isNull());
+    }
+    void reconnectTimersStopWhenConnectedAndRestartOnCompositorRestart() {
+        const auto priorDisplay = qgetenv("WAYLAND_DISPLAY");
+        const auto priorSession = qgetenv("XDG_SESSION_TYPE");
+        const auto priorDesktop = qgetenv("XDG_CURRENT_DESKTOP");
+        const auto priorPlatform = qgetenv("QT_QPA_PLATFORM");
+        auto restoreEnv = qScopeGuard([&] {
+            const auto restore = [](const char* name, const QByteArray& value) {
+                if (value.isNull()) qunsetenv(name);
+                else qputenv(name, value);
+            };
+            restore("WAYLAND_DISPLAY", priorDisplay);
+            restore("XDG_SESSION_TYPE", priorSession);
+            restore("XDG_CURRENT_DESKTOP", priorDesktop);
+            restore("QT_QPA_PLATFORM", priorPlatform);
+        });
+        qputenv("XDG_SESSION_TYPE", "wayland");
+        qputenv("XDG_CURRENT_DESKTOP", "KDE");
+        qunsetenv("QT_QPA_PLATFORM");
+
+        // When no compositor socket exists at startup, reconnect timers stay active.
+        qputenv("WAYLAND_DISPLAY", "reconnect-missing");
+        {
+            WaylandOutputs outputs;
+            DataControlClipboard clipboard;
+            ImageCopyCapture capture;
+            QVERIFY(outputs.layout().isEmpty());
+            QVERIFY(!clipboard.available());
+            QVERIFY(!capture.outputsAvailable());
+            QVERIFY(outputs.reconnectActive());
+            QVERIFY(clipboard.reconnectActive());
+            QVERIFY(capture.reconnectActive());
+        }
+
+        // Connected clients stop their reconnect timers, restart them on real
+        // socket EOF/disconnect, and automatically reconnect after compositor restart.
+        qputenv("WAYLAND_DISPLAY", "reconnect");
+        auto compositor = std::make_unique<ReconnectCompositor>("reconnect");
+        QVERIFY(compositor->ready());
+        WaylandOutputs outputs;
+        DataControlClipboard clipboard;
+        ImageCopyCapture capture;
+        QVERIFY(putgd::test::waitFor([&] { return !outputs.layout().isEmpty() && clipboard.available() && capture.outputsAvailable(); }, 3000));
+        QVERIFY(!outputs.reconnectActive());
+        QVERIFY(!clipboard.reconnectActive());
+        QVERIFY(!capture.reconnectActive());
+
+        // Simulate compositor shutdown / crash: closes all client sockets.
+        compositor.reset();
+        QVERIFY(putgd::test::waitFor([&] { return outputs.layout().isEmpty() && !clipboard.available() && !capture.outputsAvailable(); }, 3000));
+        QVERIFY(outputs.reconnectActive());
+        QVERIFY(clipboard.reconnectActive());
+        QVERIFY(capture.reconnectActive());
+
+        // Compositor comes back on the same socket: all three reconnect and stop polling.
+        compositor = std::make_unique<ReconnectCompositor>("reconnect");
+        QVERIFY(compositor->ready());
+        QVERIFY(putgd::test::waitFor([&] { return !outputs.layout().isEmpty() && clipboard.available() && capture.outputsAvailable(); }, 4000));
+        QVERIFY(!outputs.reconnectActive());
+        QVERIFY(!clipboard.reconnectActive());
+        QVERIFY(!capture.reconnectActive());
     }
 };
 QTEST_GUILESS_MAIN(ImageCopyCaptureTest)

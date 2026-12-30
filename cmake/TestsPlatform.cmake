@@ -63,13 +63,18 @@
 if(BUILD_TESTING AND TARGET putgd_wayland)
   pkg_check_modules(PUTGD_WAYLAND_SERVER REQUIRED IMPORTED_TARGET wayland-server)
   set(putgd_capture_server_headers)
-  foreach(protocol_name ext-image-copy-capture-v1 ext-image-capture-source-v1 wlr-screencopy-unstable-v1)
+  foreach(protocol_name ext-image-copy-capture-v1 ext-image-capture-source-v1 wlr-screencopy-unstable-v1 ext-data-control-v1)
     set(protocol_xml "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/wayland/protocols/${protocol_name}.xml")
     add_custom_command(OUTPUT "${protocol_dir}/${protocol_name}-server-protocol.h"
       COMMAND "${PUTGD_WAYLAND_SCANNER}" server-header "${protocol_xml}" "${protocol_dir}/${protocol_name}-server-protocol.h"
       DEPENDS "${protocol_xml}" VERBATIM)
     list(APPEND putgd_capture_server_headers "${protocol_dir}/${protocol_name}-server-protocol.h")
   endforeach()
+  set(xdg_output_server_header "${protocol_dir}/xdg-output-unstable-v1-server-protocol.h")
+  add_custom_command(OUTPUT "${xdg_output_server_header}"
+    COMMAND "${PUTGD_WAYLAND_SCANNER}" server-header "${PUTGD_WAYLAND_PROTOCOLS_DIR}/unstable/xdg-output/xdg-output-unstable-v1.xml" "${xdg_output_server_header}"
+    DEPENDS "${PUTGD_WAYLAND_PROTOCOLS_DIR}/unstable/xdg-output/xdg-output-unstable-v1.xml" VERBATIM)
+  list(APPEND putgd_capture_server_headers "${xdg_output_server_header}")
   add_executable(test_image_copy_capture tests/integration/test_image_copy_capture.cpp ${putgd_capture_server_headers})
   target_include_directories(test_image_copy_capture PRIVATE src tests "${protocol_dir}")
   target_link_libraries(test_image_copy_capture PRIVATE putgd_wayland Qt6::Test PkgConfig::PUTGD_WAYLAND_SERVER Threads::Threads)
