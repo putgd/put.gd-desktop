@@ -38,6 +38,7 @@ ALLOWED = {
     'platform/hyprland': {'core', 'platform', 'platform/wayland'},
     'platform/x11': {'core', 'ipc', 'platform'},
     'storage/worker': {'core'},
+    'storage/oauth': {'core', 'secrets'},
     'storage/b2': {'core', 'secrets', 'storage/worker'},
     'storage/http': {'core', 'secrets', 'storage/worker'},
     # Nextcloud and WebDAV (#1872) reuse the custom uploader's plain-HTTP and address rules.
@@ -46,8 +47,8 @@ ALLOWED = {
     'storage/s3': {'core', 'ipc', 'secrets', 'storage/worker'},
     'storage/sftp': {'core', 'secrets', 'storage/worker'},
     'storage/gcs': {'core', 'secrets', 'storage/worker'},
-    'storage/gdrive': {'core', 'secrets', 'storage/worker'},
-    'storage/dropbox': {'core', 'secrets', 'storage/worker'},
+    'storage/gdrive': {'core', 'secrets', 'storage/oauth', 'storage/worker'},
+    'storage/dropbox': {'core', 'secrets', 'storage/oauth', 'storage/worker'},
     # Uguu reuses the custom uploader's plain-HTTP and returned-address rules.
     'storage/uguu': {'core', 'storage/http', 'storage/worker'},
     'storage/catbox': {'core', 'secrets', 'storage/worker'},

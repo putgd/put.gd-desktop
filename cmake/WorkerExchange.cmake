@@ -25,3 +25,7 @@ if(BUILD_TESTING)
   target_link_libraries(test_worker_http PRIVATE putgd_worker_http putgd_core Qt6::Network Qt6::Test)
   add_test(NAME worker_http COMMAND test_worker_http)
 endif()
+
+# Credential coordination runs in the resident, with no worker network dependencies.
+add_library(putgd_oauth_session STATIC src/storage/oauth/OAuthSessionCoordinator.cpp)
+target_link_libraries(putgd_oauth_session PRIVATE putgd_core putgd_credentials Qt6::Core Threads::Threads)

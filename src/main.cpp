@@ -460,50 +460,33 @@ int main(int argc,char* argv[]) {
  const bool olderInstall=QFileInfo::exists(locations.configPath());
  putgd::SettingsService settings(locations.configPath(),[&providers](const auto& id,const auto& value) {return providers.validate(id,value);},nullptr,[&providers](const auto& id,const auto& value){return providers.validateCredentials(id,value);},[&providers](const auto& id,const auto& value){return providers.validateStored(id,value);});
  if(auto* graphical=qobject_cast<QApplication*>(&app))putgd::Ui::apply(*graphical);
- auto gdriveProfilesMutex=std::make_shared<std::mutex>();
- auto gdriveProfiles=std::make_shared<QJsonArray>();
- auto syncGDriveProfiles=[&settings,gdriveProfilesMutex,gdriveProfiles]{
-  QJsonArray next;
-  for(const auto& entry:settings.snapshot().document["profiles"].toArray())
-   if(entry.toObject()["provider"].toString()==putgd::gdrive::providerId)
-    next.append(entry.toObject());
-  std::lock_guard lock(*gdriveProfilesMutex);
-  *gdriveProfiles=std::move(next);
+ // Worker calls look up the latest accepted credential reference without
+ // reading SettingsService off its thread. Keep a separate snapshot per provider.
+ const auto watchProfiles=[&settings]<class Provider>(Provider& provider,const QString& providerId){
+  struct Snapshot {std::mutex mutex;QJsonArray profiles;};
+  auto snapshot=std::make_shared<Snapshot>();
+  const auto sync=[&settings,providerId,snapshot]{
+   QJsonArray next;
+   for(const auto& entry:settings.snapshot().document["profiles"].toArray())
+    if(entry.toObject()["provider"].toString()==providerId)next.append(entry.toObject());
+   std::lock_guard lock(snapshot->mutex);
+   snapshot->profiles=std::move(next);
+  };
+  sync();
+  QObject::connect(&settings,&putgd::SettingsService::accepted,&settings,[sync](const QString&){sync();});
+  provider.setCurrentReferenceLookup([snapshot](const putgd::Destination& dest) -> std::optional<typename Provider::ResolvedCredential> {
+   QJsonArray profiles;
+   {
+    std::lock_guard lock(snapshot->mutex);
+    profiles=snapshot->profiles;
+   }
+   const auto matched=putgd::Settings::profileForDestination(dest.toJson(),profiles);
+   if(matched.isEmpty())return std::nullopt;
+   return typename Provider::ResolvedCredential{matched["id"].toString(),matched["credentials"].toObject()};
+  });
  };
- syncGDriveProfiles();
- QObject::connect(&settings,&putgd::SettingsService::accepted,&settings,[syncGDriveProfiles](const QString&){syncGDriveProfiles();});
- gdrive->setCurrentReferenceLookup([gdriveProfilesMutex,gdriveProfiles](const putgd::Destination& dest) -> std::optional<putgd::GDriveProvider::ResolvedCredential> {
-  QJsonArray profiles;
-  {
-   std::lock_guard lock(*gdriveProfilesMutex);
-   profiles=*gdriveProfiles;
-  }
-  const auto matched=putgd::Settings::profileForDestination(dest.toJson(),profiles);
-  if(matched.isEmpty())return std::nullopt;
-  return putgd::GDriveProvider::ResolvedCredential{matched["id"].toString(),matched["credentials"].toObject()};
- });
- auto dropboxProfilesMutex=std::make_shared<std::mutex>();
- auto dropboxProfiles=std::make_shared<QJsonArray>();
- auto syncDropboxProfiles=[&settings,dropboxProfilesMutex,dropboxProfiles]{
-  QJsonArray next;
-  for(const auto& entry:settings.snapshot().document["profiles"].toArray())
-   if(entry.toObject()["provider"].toString()==putgd::dropbox::providerId)
-    next.append(entry.toObject());
-  std::lock_guard lock(*dropboxProfilesMutex);
-  *dropboxProfiles=std::move(next);
- };
- syncDropboxProfiles();
- QObject::connect(&settings,&putgd::SettingsService::accepted,&settings,[syncDropboxProfiles](const QString&){syncDropboxProfiles();});
- dropbox->setCurrentReferenceLookup([dropboxProfilesMutex,dropboxProfiles](const putgd::Destination& dest) -> std::optional<putgd::DropboxProvider::ResolvedCredential> {
-  QJsonArray profiles;
-  {
-   std::lock_guard lock(*dropboxProfilesMutex);
-   profiles=*dropboxProfiles;
-  }
-  const auto matched=putgd::Settings::profileForDestination(dest.toJson(),profiles);
-  if(matched.isEmpty())return std::nullopt;
-  return putgd::DropboxProvider::ResolvedCredential{matched["id"].toString(),matched["credentials"].toObject()};
- });
+ watchProfiles(*gdrive,putgd::gdrive::providerId);
+ watchProfiles(*dropbox,putgd::dropbox::providerId);
  std::unique_ptr<putgd::SourceAdapter> source;
  std::function<void()> bindSource;
  const auto bindings=[&settings]{QHash<QString,QString> result;const auto snapshot=settings.snapshot();for(auto i=snapshot.actions.cbegin();i!=snapshot.actions.cend();++i)result.insert(i.key(),i.value().shortcut);return result;};
@@ -851,21 +834,13 @@ int main(int argc,char* argv[]) {
    operations.background([sftp,kind,destination,input](putgd::Error& error){return sftp->setup(kind,destination,input,error);},std::move(reply));
    return;
   }
-  if(destination.providerId==putgd::gdrive::providerId){
+  const auto setupOAuth=[&]<class Provider>(Provider& provider,typename Provider::SharedGrantCheck sharesGrant){
    const auto current=[&settings](const putgd::Destination& d){
     const auto p=settings.snapshot().profiles.value(d.profileId);
     const auto s=p["settings"].toObject();
     return p["provider"]==d.providerId&&s["apiUrl"]==d.settings["apiUrl"]&&p["credentials"].toObject()==d.credentialReference;
    };
-   const putgd::GDriveProvider::SharedGrantCheck sharesGrant=[&settings,gdrive,origin=putgd::gdrive::canonicalApiUrl(destination.settings)](const QString& profileId,const QString& accountId,const QString& clientId){
-    const auto profiles=settings.snapshot().profiles;
-    for(auto it=profiles.cbegin();it!=profiles.cend();++it){
-     if(it.key()==profileId||it.value()["provider"]!=putgd::gdrive::providerId)continue;
-     if(gdrive->mayShareGrant(it.key(),it.value(),origin,accountId,clientId))return true;
-    }
-    return false;
-   };
-   const putgd::GDriveProvider::SharedReferenceCheck sharesReference=[&settings](const QString& profileId,const QJsonObject& ref){
+   const auto sharesReference=[&settings](const QString& profileId,const QJsonObject& ref){
     if(ref["mode"].toString()!="keychain"||ref["reference"].toString().isEmpty())return false;
     const auto target=ref["reference"].toString();
     const auto profiles=settings.snapshot().profiles;
@@ -876,17 +851,26 @@ int main(int argc,char* argv[]) {
     }
     return false;
    };
-   const putgd::GDriveProvider::DetachReference detachReference=[&settings,expectedApiUrl=destination.settings["apiUrl"]](const QString& profileId,const QJsonObject& expectedRef,const QJsonObject& newRef) -> putgd::Result {
+   const auto detachReference=[&settings,expectedApiUrl=destination.settings["apiUrl"]](const QString& profileId,const QJsonObject& expectedRef,const QJsonObject& newRef) -> putgd::Result {
     auto doc=settings.document();
     const auto rev=settings.revision();
-    if(auto err=putgd::GDriveProvider::detachProfileInDocument(doc,profileId,expectedRef,expectedApiUrl,newRef))return {err,false,false};
+    if(auto err=Provider::detachProfileInDocument(doc,profileId,expectedRef,expectedApiUrl,newRef))return {err,false,false};
     return settings.save(doc,rev);
    };
-   const putgd::GDriveProvider::Background background=[&operations](auto work,auto done){operations.background(std::move(work),std::move(done));};
-   if(kind!="testDestination"){
-    gdrive->setup(kind,destination,input,background,std::move(reply),std::move(event),setup.cancellation(destination.profileId,kind),current,sharesGrant,sharesReference,detachReference);
-    return;
-   }
+   const auto background=[&operations](auto work,auto done){operations.background(std::move(work),std::move(done));};
+   provider.setup(kind,destination,input,background,std::move(reply),std::move(event),
+                  setup.cancellation(destination.profileId,kind),current,std::move(sharesGrant),sharesReference,detachReference);
+  };
+  if(destination.providerId==putgd::gdrive::providerId){
+   const putgd::GDriveProvider::SharedGrantCheck sharesGrant=[&settings,gdrive,origin=putgd::gdrive::canonicalApiUrl(destination.settings)](const QString& profileId,const QString& accountId,const QString& clientId){
+    const auto profiles=settings.snapshot().profiles;
+    for(auto it=profiles.cbegin();it!=profiles.cend();++it){
+     if(it.key()==profileId||it.value()["provider"]!=putgd::gdrive::providerId)continue;
+     if(gdrive->mayShareGrant(it.key(),it.value(),origin,accountId,clientId))return true;
+    }
+    return false;
+   };
+   if(kind!="testDestination"){setupOAuth(*gdrive,sharesGrant);return;}
    if(!operations.destinationTestsReady()){auto error=operations.notReadyError();error.details["notAttempted"]=true;reply(error,{});return;}
    if(const auto overrideCreds=testOverrideCredentials(input)){
     const auto typedClient=overrideCreds->values.value(putgd::gdrive::oauthClientKey()).trimmed();
@@ -923,11 +907,6 @@ int main(int argc,char* argv[]) {
    return;
   }
   if(destination.providerId==putgd::dropbox::providerId){
-   const auto current=[&settings](const putgd::Destination& d){
-    const auto p=settings.snapshot().profiles.value(d.profileId);
-    const auto s=p["settings"].toObject();
-    return p["provider"]==d.providerId&&s["apiUrl"]==d.settings["apiUrl"]&&p["credentials"].toObject()==d.credentialReference;
-   };
    const putgd::DropboxProvider::SharedGrantCheck sharesGrant=[&settings,&credentials](const QString& profileId,const QString& accountId,const QString& appKey){
     const auto profiles=settings.snapshot().profiles;
     for(auto it=profiles.cbegin();it!=profiles.cend();++it){
@@ -956,28 +935,7 @@ int main(int argc,char* argv[]) {
     }
     return false;
    };
-   const putgd::DropboxProvider::SharedReferenceCheck sharesReference=[&settings](const QString& profileId,const QJsonObject& ref){
-    if(ref["mode"].toString()!="keychain"||ref["reference"].toString().isEmpty())return false;
-    const auto target=ref["reference"].toString();
-    const auto profiles=settings.snapshot().profiles;
-    for(auto it=profiles.cbegin();it!=profiles.cend();++it){
-     if(it.key()==profileId)continue;
-     const auto otherRef=it.value()["credentials"].toObject();
-     if(otherRef["mode"].toString()=="keychain"&&otherRef["reference"].toString()==target)return true;
-    }
-    return false;
-   };
-   const putgd::DropboxProvider::DetachReference detachReference=[&settings,expectedApiUrl=destination.settings["apiUrl"]](const QString& profileId,const QJsonObject& expectedRef,const QJsonObject& newRef) -> putgd::Result {
-    auto doc=settings.document();
-    const auto rev=settings.revision();
-    if(auto err=putgd::DropboxProvider::detachProfileInDocument(doc,profileId,expectedRef,expectedApiUrl,newRef))return {err,false,false};
-    return settings.save(doc,rev);
-   };
-   const putgd::DropboxProvider::Background background=[&operations](auto work,auto done){operations.background(std::move(work),std::move(done));};
-   if(kind!="testDestination"){
-    dropbox->setup(kind,destination,input,background,std::move(reply),std::move(event),setup.cancellation(destination.profileId,kind),current,sharesGrant,sharesReference,detachReference);
-    return;
-   }
+   if(kind!="testDestination"){setupOAuth(*dropbox,sharesGrant);return;}
    if(!operations.destinationTestsReady()){auto error=operations.notReadyError();error.details["notAttempted"]=true;reply(error,{});return;}
    if(const auto overrideCreds=testOverrideCredentials(input)){
     const auto typedAppKey=overrideCreds->values.value(putgd::dropbox::appKeyKey()).trimmed();
