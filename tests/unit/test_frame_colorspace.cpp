@@ -5,6 +5,7 @@
 #include <QColor>
 #include <QFile>
 #include <QSignalSpy>
+#include <QSize>
 #include <QTemporaryDir>
 #include <QTest>
 #include <algorithm>
@@ -78,7 +79,7 @@ void fillSwatches(AVFrame* frame, bool bt709, bool fullRange) {
 
 bool writeClip(const QString& path, AVCodecID codecId, AVPixelFormat pixFmt,
                AVColorSpace tagSpace, AVColorRange tagRange,
-               bool encodeBt709, bool encodeFullRange) {
+               bool encodeBt709, bool encodeFullRange, const QSize& size = {kWidth, kHeight}) {
     AVFormatContext* out = nullptr;
     if (avformat_alloc_output_context2(&out, nullptr, "matroska", QFile::encodeName(path).constData()) < 0 || !out)
         return false;
@@ -103,8 +104,8 @@ bool writeClip(const QString& path, AVCodecID codecId, AVPixelFormat pixFmt,
     } owned{ctx, packet, frame};
     if (!codec || !stream || !ctx || !packet || !frame) return false;
 
-    ctx->width = kWidth;
-    ctx->height = kHeight;
+    ctx->width = size.width();
+    ctx->height = size.height();
     ctx->time_base = {1, kFps};
     ctx->framerate = {kFps, 1};
     ctx->pix_fmt = pixFmt;
@@ -137,8 +138,8 @@ bool writeClip(const QString& path, AVCodecID codecId, AVPixelFormat pixFmt,
     for (int i = 0; i < kFrames; ++i) {
         av_frame_unref(frame);
         frame->format = pixFmt;
-        frame->width = kWidth;
-        frame->height = kHeight;
+        frame->width = size.width();
+        frame->height = size.height();
         frame->colorspace = tagSpace;
         frame->color_range = tagRange;
         if (av_frame_get_buffer(frame, 0) < 0) return false;
@@ -149,10 +150,72 @@ bool writeClip(const QString& path, AVCodecID codecId, AVPixelFormat pixFmt,
     return avcodec_send_frame(ctx, nullptr) >= 0 && drain() && av_write_trailer(out) >= 0;
 }
 
-void verifySwatches(const QImage& image, const QString& label) {
+// One picture of an exported file, turned into RGB with the matrix and range the
+// file declares, and with its own arithmetic: libswscale takes an untagged file
+// for BT.601, where a browser takes it for BT.709.
+struct Exported {
+    AVColorSpace space = AVCOL_SPC_UNSPECIFIED;
+    AVColorPrimaries primaries = AVCOL_PRI_UNSPECIFIED;
+    AVColorTransferCharacteristic transfer = AVCOL_TRC_UNSPECIFIED;
+    AVColorRange range = AVCOL_RANGE_UNSPECIFIED;
+    QImage image;
+};
+
+bool readExport(const QString& path, Exported& out) {
+    AVFormatContext* format = nullptr;
+    AVCodecContext* decoder = nullptr;
+    AVPacket* packet = av_packet_alloc();
+    AVFrame* frame = av_frame_alloc();
+    struct Owned {
+        AVFormatContext*& f;
+        AVCodecContext*& c;
+        AVPacket*& p;
+        AVFrame*& i;
+        ~Owned() { av_frame_free(&i); av_packet_free(&p); avcodec_free_context(&c); avformat_close_input(&f); }
+    } owned{format, decoder, packet, frame};
+    if (avformat_open_input(&format, QFile::encodeName(path).constData(), nullptr, nullptr) < 0
+        || avformat_find_stream_info(format, nullptr) < 0) return false;
+    const AVCodec* codec = nullptr;
+    const int video = av_find_best_stream(format, AVMEDIA_TYPE_VIDEO, -1, -1, &codec, 0);
+    if (video < 0 || !codec) return false;
+    const auto* declared = format->streams[video]->codecpar;
+    decoder = avcodec_alloc_context3(codec);
+    if (!decoder || avcodec_parameters_to_context(decoder, declared) < 0 || avcodec_open2(decoder, codec, nullptr) < 0) return false;
+    bool got = false;
+    while (!got) {
+        const int rc = av_read_frame(format, packet);
+        if (rc >= 0 && packet->stream_index != video) { av_packet_unref(packet); continue; }
+        const int sent = avcodec_send_packet(decoder, rc < 0 ? nullptr : packet);
+        av_packet_unref(packet);
+        got = avcodec_receive_frame(decoder, frame) == 0;
+        if (!got && (rc < 0 || sent < 0)) return false;
+    }
+    out.space = frame->colorspace;
+    out.range = frame->color_range;
+    out.primaries = declared->color_primaries;
+    out.transfer = declared->color_trc;
+    if (frame->format != AV_PIX_FMT_YUV420P) return false;
+    const bool bt709 = out.space == AVCOL_SPC_BT709 || (out.space == AVCOL_SPC_UNSPECIFIED && frame->height >= 720);
+    const double kr = bt709 ? 0.2126 : 0.299, kb = bt709 ? 0.0722 : 0.114;
+    out.image = QImage(frame->width, frame->height, QImage::Format_RGB32);
+    auto byte = [](double v) { return std::clamp(int(std::lround(255.0 * v)), 0, 255); };
+    for (int y = 0; y < frame->height; ++y) {
+        auto* line = reinterpret_cast<QRgb*>(out.image.scanLine(y));
+        for (int x = 0; x < frame->width; ++x) {
+            const double luma = (frame->data[0][qint64(y) * frame->linesize[0] + x] - 16) / 219.0;
+            const double cb = (frame->data[1][qint64(y / 2) * frame->linesize[1] + x / 2] - 128) / 224.0;
+            const double cr = (frame->data[2][qint64(y / 2) * frame->linesize[2] + x / 2] - 128) / 224.0;
+            const double r = luma + 2.0 * (1.0 - kr) * cr, b = luma + 2.0 * (1.0 - kb) * cb;
+            line[x] = qRgb(byte(r), byte((luma - kr * r - kb * b) / (1.0 - kr - kb)), byte(b));
+        }
+    }
+    return true;
+}
+
+void verifySwatches(const QImage& image, const QString& label, double height = 0.5, int tolerance = kTolerance) {
     QVERIFY2(!image.isNull(), qPrintable(label + ": image is null"));
     QVERIFY2(image.width() >= 16 && image.height() >= 4, qPrintable(label + ": image too small"));
-    const int y = image.height() / 2;
+    const int y = int(image.height() * height);
     for (int i = 0; i < int(kSwatches.size()); ++i) {
         const auto& expected = kSwatches[size_t(i)];
         const int x = (2 * i + 1) * image.width() / (2 * int(kSwatches.size()));
@@ -161,7 +224,7 @@ void verifySwatches(const QImage& image, const QString& label) {
         const int dg = std::abs(actual.green() - expected.g);
         const int db = std::abs(actual.blue() - expected.b);
         const int delta = std::max({dr, dg, db});
-        QVERIFY2(delta <= kTolerance,
+        QVERIFY2(delta <= tolerance,
                  qPrintable(QStringLiteral("%1 %2: got (%3,%4,%5) expected (%6,%7,%8) delta=%9")
                                 .arg(label, QLatin1String(expected.name))
                                 .arg(actual.red()).arg(actual.green()).arg(actual.blue())
@@ -321,6 +384,109 @@ private slots:
         verifySwatches(out, "reuse/untagged_default");
 
         av_frame_free(&frame);
+    }
+
+    // #4290: an MP4 or WebM shows the clip's colors when it is read with the color
+    // tags it carries, whatever the clip, the size, the encoder and the edit.
+    void exportsShowTheClipsColorsAsTagged_data() {
+        QTest::addColumn<QString>("format");
+        QTest::addColumn<QString>("codec");
+        QTest::addColumn<QSize>("size");
+        QTest::addColumn<int>("maxEdge");
+        QTest::addColumn<int>("tagSpace");
+        QTest::addColumn<bool>("encodeBt709");
+        QTest::addColumn<bool>("covers");
+        QTest::addColumn<bool>("drawing");
+        const QSize small(640, 360), hd(1280, 720);
+        const int bt709 = AVCOL_SPC_BT709, bt601 = AVCOL_SPC_SMPTE170M, none = AVCOL_SPC_UNSPECIFIED;
+        const QString mp4 = "mp4", h264 = "h264";
+        QTest::newRow("h264 small") << mp4 << h264 << small << 0 << bt709 << true << false << false;
+        QTest::newRow("h264 hd") << mp4 << h264 << hd << 0 << bt709 << true << false << false;
+        QTest::newRow("h264 from a BT.601 clip") << mp4 << h264 << small << 0 << bt601 << false << false << false;
+        QTest::newRow("h264 from an untagged hd clip") << mp4 << h264 << hd << 0 << none << true << false << false;
+        QTest::newRow("h264 from an untagged small clip") << mp4 << h264 << small << 0 << none << false << false << false;
+        QTest::newRow("h264 covers") << mp4 << h264 << small << 0 << bt709 << true << true << false;
+        QTest::newRow("h264 covers, scaled down") << mp4 << h264 << hd << 640 << bt709 << true << true << false;
+        QTest::newRow("h264 drawing") << mp4 << h264 << hd << 0 << bt709 << true << false << true;
+        QTest::newRow("h264 covers and drawing") << mp4 << h264 << small << 0 << bt709 << true << true << true;
+        QTest::newRow("h265 small") << mp4 << QStringLiteral("h265") << small << 0 << bt709 << true << false << false;
+        QTest::newRow("webm small") << QStringLiteral("webm") << QStringLiteral("vp9") << small << 0 << bt709 << true << false << false;
+        QTest::newRow("webm covers and drawing") << QStringLiteral("webm") << QStringLiteral("vp9") << small << 0 << bt709 << true << true << true;
+    }
+
+    void exportsShowTheClipsColorsAsTagged() {
+        QFETCH(QString, format);
+        QFETCH(QString, codec);
+        QFETCH(QSize, size);
+        QFETCH(int, maxEdge);
+        QFETCH(int, tagSpace);
+        QFETCH(bool, encodeBt709);
+        QFETCH(bool, covers);
+        QFETCH(bool, drawing);
+        const QString clip = dir_.filePath("tagged.mkv");
+        QVERIFY(writeClip(clip, AV_CODEC_ID_FFV1, AV_PIX_FMT_YUV420P, AVColorSpace(tagSpace),
+                          tagSpace == AVCOL_SPC_UNSPECIFIED ? AVCOL_RANGE_UNSPECIFIED : AVCOL_RANGE_MPEG, encodeBt709, false, size));
+
+        ExportRequest req;
+        req.input = clip;
+        req.output = dir_.filePath("tagged." + format);
+        req.durationUs = 1'000'000;
+        req.canvas = size;
+        req.config.format = format;
+        req.config.codec = codec;
+        req.config.fps = kFps;
+        if (maxEdge > 0) req.config.maxEdge = maxEdge;
+        req.config.audio.system = false;
+        const int w = size.width(), h = size.height(), band = w / int(kSwatches.size());
+        if (covers) {
+            // A blur inside each of two bands leaves its flat color as it was. Two of them, so
+            // the second reads the YUV the first one's overlay wrote.
+            for (int i : {0, 1}) {
+                putgd::RecordingMask blur;
+                blur.id = QStringLiteral("blur%1").arg(i);
+                blur.kind = QStringLiteral("blur");
+                blur.rect = QRect(i * band + band / 4, h / 2, band / 2, h / 4);
+                blur.strength = 8;
+                blur.end = 1'000'000;
+                req.edit.masks.append(blur);
+            }
+            putgd::RecordingMask solid;
+            solid.id = QStringLiteral("solid");
+            solid.kind = QStringLiteral("solid");
+            solid.rect = QRect(w - band, h * 3 / 4, band, h / 4);
+            solid.end = 1'000'000;
+            req.edit.masks.append(solid);
+        }
+        if (drawing) {
+            putgd::RecordingMask mark;
+            mark.id = QStringLiteral("highlight");
+            mark.kind = QStringLiteral("highlighter");
+            mark.rect = QRect(0, 0, w / 8, h / 8);
+            mark.end = 1'000'000;
+            mark.mark.color = QStringLiteral("#ff0000");
+            mark.mark.size = 6;
+            req.edit.masks.append(mark);
+        }
+        ExportResult result;
+        std::atomic_bool cancelled{false};
+        const auto error = exportClip(req, result, cancelled);
+        if (error.code == QLatin1String("recording_unsupported")) QSKIP(qPrintable(error.message));
+        QVERIFY2(!error, qPrintable(error.message));
+
+        Exported exported;
+        QVERIFY(readExport(req.output, exported));
+        QCOMPARE(int(exported.space), int(AVCOL_SPC_SMPTE170M));
+        QCOMPARE(int(exported.primaries), int(AVCOL_PRI_BT709));
+        QCOMPARE(int(exported.transfer), int(AVCOL_TRC_BT709));
+        QCOMPARE(int(exported.range), int(AVCOL_RANGE_MPEG));
+        // The encoders are lossy; a wrong matrix is off by 20 to 40.
+        constexpr int lossy = 8;
+        verifySwatches(exported.image, result.videoEncoder + "/plain", 0.3, lossy);
+        verifySwatches(exported.image, result.videoEncoder + "/blurred", 0.62, lossy);
+        if (covers) {
+            const QColor hidden(exported.image.pixel(exported.image.width() * 7 / 8, exported.image.height() * 7 / 8));
+            QVERIFY2(std::max({hidden.red(), hidden.green(), hidden.blue()}) <= lossy, qPrintable(hidden.name()));
+        }
     }
 
     void previewBlurAndExportMatchForBt709() {
