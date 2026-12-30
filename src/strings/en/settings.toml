@@ -3690,7 +3690,7 @@ text = "Reset limits to defaults"
 context = "Button label in Advanced settings. The window's topic: core.window.title puts it in the window title, and a dialog drawn without a title bar shows it as its heading."
 
 [settings.settings_window.reset_resource_history_limits]
-text = "Reset resource and history limits…"
+text = "Reset resource, history and log limits…"
 context = "Button label in Advanced settings."
 
 [settings.settings_window.reset_to_the_diagnostics_folder]
@@ -3698,7 +3698,7 @@ text = "Reset to the default diagnostics folder"
 context = "Tooltip in the diagnostics package dialog."
 
 [settings.settings_window.reset_upload_image_clipboard_memory]
-text = "Reset upload, image, clipboard, memory, cache, and history limits to their defaults?"
+text = "Reset resource, history and log limits to their defaults? This can delete older logs and false-alarm reports."
 context = "Question for the user in Advanced settings."
 
 [settings.settings_window.resource_limits]
@@ -3714,7 +3714,7 @@ text = "Restarting…"
 context = "Action or status in Updates in Settings."
 
 [settings.settings_window.restore_upload_image_memory_cache]
-text = "Restore default upload, image, memory, cache, and history limits"
+text = "Restore default resource, history and log limits"
 context = "Tooltip in Advanced settings."
 
 [settings.settings_window.result_of_the_last_update]
@@ -7408,6 +7408,11 @@ text = "Template for screen captures. Tokens: %{tokens}. Put a dot before %{ext}
 params = {tokens = "code", ext = "code"}
 context = "File names: help of the screen capture name template. tokens lists the literal tokens such as {name}; ext is the literal {ext}."
 
+[settings.settings_window.template_help_recordings]
+text = "Name screen recordings with %{tokens}. Put a dot before %{ext}. Leave out folder names."
+params = {tokens = "code", ext = "code"}
+context = "Help for the recording file name. The list contains literal tokens and ext is the extension token."
+
 [settings.settings_window.template_help_images]
 text = "Template for clipboard images. Tokens: %{tokens}. Put a dot before %{ext}, with no folders or unknown tokens."
 params = {tokens = "code", ext = "code"}
@@ -7483,6 +7488,50 @@ context = "Text › My redaction list: note under the regular expressions box. (
 [settings.settings_window.unit_gb]
 text = "GB"
 context = "Settings' Resources page: the unit beside a limit set in gigabytes (1024 MB), and in its Reset button's \"Default: 4 GB\"."
+
+[settings.settings_window.animation_exports]
+text = "Animated GIF and WebP"
+context = "Heading for animation limits on exported recordings."
+
+[settings.settings_window.animation_duration]
+text = "Maximum duration"
+context = "Time limit for animated recordings after cuts."
+
+[settings.settings_window.animation_duration_help]
+text = "Choose 1 to 86,400 seconds. Trim a longer recording before you export it as GIF or WebP."
+context = "Help for the animation duration limit."
+
+[settings.settings_window.animation_edge]
+text = "Longest side"
+context = "Size limit for GIF and WebP exports."
+
+[settings.settings_window.animation_edge_help]
+text = "Choose 16 to 16,384 pixels. put.gd scales larger animations down to fit."
+context = "Help for the longer side of an animation."
+
+[settings.settings_window.unit_pixels]
+text = "pixels"
+context = "Unit beside the longest side of an animation."
+
+[settings.settings_window.log_limits_consequence]
+text = "Lower limits can delete older logs and false-alarm reports."
+context = "Warning beside the two limits in Advanced settings."
+
+[settings.settings_window.log_days]
+text = "Keep logs for"
+context = "Label before the number of days to keep logs."
+
+[settings.settings_window.log_days_help]
+text = "Keep logs and false-alarm reports for 1 to 365 days. The size limit can remove them sooner."
+context = "Help for log retention."
+
+[settings.settings_window.log_size]
+text = "Space per folder"
+context = "Maximum size of each of two folders, one for logs and one for reports."
+
+[settings.settings_window.log_size_help]
+text = "Choose 1 to 1,024 MB for each folder. When a folder fills up, put.gd deletes the oldest logs or reports first."
+context = "Help for the log and false-alarm report folders."
 
 [settings.settings_window.unit_mb]
 text = "MB"

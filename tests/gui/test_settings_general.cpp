@@ -249,6 +249,41 @@ private slots:
   PUTGD_TRY_COMPARE(label->text(),totals("0"));
   QCOMPARE(other,1);
  }
+ void recordingNamesAndResourceLimitsInOlderFiles(){
+  QTemporaryDir dir;
+  SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  auto doc=Settings::developmentTemplate();
+  auto naming=doc["naming"].toObject();naming.remove("recordingTemplate");doc["naming"]=naming;
+  auto limits=doc["limits"].toObject();limits.remove("recordingAnimationSeconds");limits.remove("recordingAnimationEdge");doc["limits"]=limits;
+  QVERIFY(service.save(doc,{}));
+  CredentialStore secrets;UiSessionFixture fixture(service,secrets);
+  MainWindow window(fixture.session);window.navigate("settings");window.show();
+  auto* pattern=window.findChild<QLineEdit*>("recordingTemplate");
+  auto* duration=window.findChild<QLineEdit*>("recordingAnimationSeconds");
+  auto* edge=window.findChild<QLineEdit*>("recordingAnimationEdge");
+  auto* days=window.findChild<QLineEdit*>("logDays");
+  auto* size=window.findChild<QLineEdit*>("logBytes");
+  QVERIFY(pattern&&duration&&edge&&days&&size);
+  QCOMPARE(pattern->text(),Settings{}.recordingTemplate);
+  QCOMPARE(duration->text(),QString("60"));QCOMPARE(edge->text(),QString("1280"));
+  QCOMPARE(days->text(),QString("14"));QCOMPARE(size->text(),QString("50"));
+  auto* notifications=window.findChild<QCheckBox*>("notifications");QVERIFY(notifications);
+  notifications->click();
+  PUTGD_TRY_VERIFY(!service.snapshot().notifications&&window.settings()->flushAutosave());
+  QVERIFY(!service.document()["naming"].toObject().contains("recordingTemplate"));
+  QVERIFY(!service.document()["limits"].toObject().contains("recordingAnimationSeconds"));
+  QVERIFY(!service.document()["limits"].toObject().contains("recordingAnimationEdge"));
+  QVERIFY(!service.document()["retention"].toObject().contains("logDays"));
+  QVERIFY(!service.document()["retention"].toObject().contains("logBytes"));
+  pattern->setText("Demo-{yyyy}.{ext}");
+  duration->setText("45");edge->setText("960");days->setText("21");size->setText("80.5");
+  PUTGD_TRY_VERIFY(window.settings()->flushAutosave()&&service.snapshot().logBytes==84410368);
+  const auto saved=service.snapshot();
+  QCOMPARE(saved.recordingTemplate,QString("Demo-{yyyy}.{ext}"));
+  QCOMPARE(saved.limits.recordingAnimationSeconds,45);
+  QCOMPARE(saved.limits.recordingAnimationEdge,960);
+  QCOMPARE(saved.logDays,21);
+ }
  void managePreviewStorage(){
   QTemporaryDir dir;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
   QVERIFY(service.save(Settings::developmentTemplate(),{}));
