@@ -126,8 +126,8 @@ target_compile_definitions(putgd_fonts PRIVATE PUTGD_INSTALL_DATADIR="${PUTGD_FO
 # instead of copying the resource fonts into every interface process's heap.
 install(FILES src/ui/fonts/IBMPlexSans-Regular.ttf src/ui/fonts/IBMPlexSans-Medium.ttf src/ui/fonts/IBMPlexSans-SemiBold.ttf
   src/ui/fonts/IBMPlexMono-Regular.ttf DESTINATION "${CMAKE_INSTALL_DATADIR}/putgd/fonts")
-# No probe OpenGL context from Plasma's platform theme in processes that draw
-# no Qt Quick (#1161).
+# Detects whether Plasma's platform theme is expected and installed so widget
+# processes can suppress it before QApplication construction (#1161, #4221).
 add_library(putgd_quick_backend STATIC src/ui/QuickBackend.cpp)
 target_include_directories(putgd_quick_backend PUBLIC src)
 target_link_libraries(putgd_quick_backend PUBLIC Qt6::Core putgd_build_options)

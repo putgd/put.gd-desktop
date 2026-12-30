@@ -954,14 +954,13 @@ private slots:
   // Only General is built on initial open; unvisited pages and Destinations remain deferred.
   QVERIFY(window.findChild<QComboBox*>("appearanceTheme"));
   auto* foldersCombo=window.findChild<QComboBox*>("fileManagerFolders");QVERIFY(foldersCombo);
-  PUTGD_TRY_VERIFY(foldersCombo->mapTo(&window,QPoint(0,0)).x()>0);
-  QApplication::processEvents();
-  const int generalFieldX=foldersCombo->mapTo(&window,QPoint(0,0)).x();
   QVERIFY(!window.findChild<QLineEdit*>("archiveRoot"));
   QVERIFY(!window.findChild<QLabel*>("previewUsage"));
   QVERIFY(!window.findChild<QWidget*>("shortcutGroups"));
   QVERIFY(!window.findChild<QListWidget*>("destinationList"));
+  PUTGD_TRY_VERIFY(foldersCombo->property("formChoiceWidth").toInt()>=320&&foldersCombo->mapTo(&window,QPoint(0,0)).x()>0);
   PUTGD_VERIFY_STEADY(micProbes==0&&capProbes==0,150);
+  const int generalFieldX=foldersCombo->mapTo(&window,QPoint(0,0)).x();
   // View state and editing General work cleanly without building other pages.
   const auto state=window.settings()->saveViewState();
   QVERIFY2(!state.contains("stateError"),qPrintable(state.value("stateError").toString()));
