@@ -270,6 +270,8 @@ def scroll_test_inputs(root=ROOT):
             while depth:
                 depth += {'(': 1, ')': -1}.get(cmake[end], 0)
                 end += 1
+            if '#' in cmake[call.end():end]:
+                raise AssertionError(f'CMake has a comment inside a list of {target}')
             yield from cmake[call.end():end - 1].replace('"', ' ').split()
 
     keywords = {'PRIVATE', 'PUBLIC', 'INTERFACE', 'STATIC', 'OBJECT', 'EXCLUDE_FROM_ALL'}
@@ -311,7 +313,9 @@ def scroll_test_inputs(root=ROOT):
             raise AssertionError(f'{name} includes a file through a macro')
         if name.startswith('tests/'):
             for line in text.splitlines():
-                if re.search(r'\b(QFile|QDir|QImage|QSaveFile|[io]?fstream|fopen)\b\s*\w*[({]', line):
+                if line.lstrip().startswith(('#', '//')):
+                    continue
+                if re.search(r'\b(QFile|QDir|QImage|QImageReader|QSaveFile|[io]?fstream|fopen)\b|"[^"]*fixtures/', line):
                     data = re.search(r'fixtures/([\w.-]+)"', line)
                     if not data or not (root / 'tests/fixtures' / data[1]).is_file():
                         raise AssertionError(f'{name} opens a file this test cannot name: {line.strip()}')
@@ -336,7 +340,7 @@ class ScrollSelection(unittest.TestCase):
         self.assertEqual(sorted(changes.SCROLL_FILES - inputs), [],
                          'test_scroll_tracker no longer uses these. Remove them from SCROLL_FILES in tools/ci/changes.py')
         for path in inputs:
-            if path.endswith(('.cpp', '.h')):
+            if not path.endswith('.toml'):
                 with self.subTest(path=path):
                     self.assertTrue(changes.select([path])['sanitizers'])
 
@@ -356,7 +360,9 @@ class ScrollSelection(unittest.TestCase):
             self.assertEqual(scroll_test_inputs(root), {
                 'tests/unit/t.cpp', 'tests/fixtures/new.qz', 'src/core/New.cpp', 'src/core/New.h', 'src/core/Lib.cpp'})
             for name, text in (('tests/unit/t.cpp', '#include "gone.h"\n'), ('tests/unit/t.cpp', '#include NAME\n'),
-                               ('tests/unit/t.cpp', 'QFile file(path);\n'),
+                               ('tests/unit/t.cpp', 'QFile file(path);\n'), ('tests/unit/t.cpp', 'QFile file;\n'),
+                               ('tests/unit/t.cpp', 'read("../fixtures/gone.qz");\n'),
+                               ('cmake/T.cmake', 'add_executable(test_scroll_tracker tests/unit/t.cpp # why)\n  gone.cpp)\n'),
                                ('cmake/T.cmake', 'add_executable(test_scroll_tracker ${files})\n'),
                                ('cmake/T.cmake', 'add_executable(${name} tests/unit/t.cpp)\n')):
                 with self.subTest(text=text):

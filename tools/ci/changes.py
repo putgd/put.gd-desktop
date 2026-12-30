@@ -161,7 +161,7 @@ def _packaging(path):
 
 
 def _sanitized(path):
-    if path in SANITIZER_FILES or path in SCROLL_FILES and path.endswith(('.cpp', '.h')):
+    if path in SANITIZER_FILES or path in SCROLL_FILES and not path.endswith('.toml'):
         return True
     # Python suites under tests/unit run in the contracts job, not CTest.
     return path.startswith(SANITIZER_PREFIXES) and not (path.startswith('tests/') and path.endswith('.py'))
