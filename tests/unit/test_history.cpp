@@ -669,6 +669,305 @@ private slots:
   QCOMPARE(counts["categories"].toObject()["failed"].toInt(), 3); // cu-2 (unknown), cu-3 (failed), lb-2 (failed)
   QCOMPARE(reopened.list(hidden).total, qint64(6)); // 8 items minus lb-3 and lb-4
  }
+ // #4221 / #2436: startup partial indexes have zero false negatives on forgetUnsafeKeys()
+ // (including multi-item \u escapes, unsafe data/share URLs, and raw SQL from older binaries)
+ // and scrub keys with secure_delete=ON.
+ void startupPartialIndexesCatchEveryUnsafeKeyAndScrubBytes() {
+  QTemporaryDir d;
+  const auto path = d.filePath("history.sqlite");
+  const auto settings = Settings::fromValidated(Settings::defaults());
+  const QString kSafe = QStringLiteral("v1.KEEPTHISSAFELINKKEY111111111111111111111");
+  const QString kHttp = QStringLiteral("v1.SCRUBUNSAFEHTTPKEY2222222222222222222222");
+  const QString kData = QStringLiteral("v1.SCRUBUNSAFEDATAKEY3333333333333333333333");
+  const QString kShare = QStringLiteral("v1.SCRUBUNSAFESHAREKEY444444444444444444444");
+  const QString kMultiEsc = QStringLiteral("v1.SCRUBMULTIESCAPEDKEY55555555555555555555");
+  const QString kBadHost = QStringLiteral("v1.SCRUBBADHOSTKEY6666666666666666666666666");
+
+  {
+   HistoryStore store(path);
+   QVERIFY(!store.error());
+   auto saveEnc = [&](const QString& opId, const QString& itemId, const QString& key) {
+    Operation op; op.id = opId; op.created = "2026-12-20T00:00:00.000Z";
+    op.restore(OperationState::Completed); op.settings = settings; op.destination.profileId = "prof-1";
+    OperationItem it; it.artifact.id = itemId; it.artifact.name = itemId + ".png";
+    it.artifact.mime = "image/png"; it.artifact.category = "images"; it.uploadStatus = "uploaded";
+    it.receipt.directUrl = QStringLiteral("https://cdn.example.invalid/") + itemId;
+    it.encrypt = QJsonObject{
+     {"status", "encrypted"}, {"form", "split"}, {"key", key},
+     {"data", QJsonObject{{"receipt", QJsonObject{{"directUrl", QStringLiteral("https://cdn.example.invalid/data/") + itemId}}}}}
+    };
+    op.items = {it};
+    QVERIFY(!store.saveOperation(op));
+   };
+   saveEnc("op-safe", "item-safe", kSafe);
+   saveEnc("op-http", "item-http", kHttp);
+   saveEnc("op-data", "item-data", kData);
+   saveEnc("op-share", "item-share", kShare);
+   saveEnc("op-badhost", "item-badhost", kBadHost);
+
+   // Multi-item batch with 2 items so json_array_length > 1 branch is exercised.
+   Operation batch; batch.id = "op-multi"; batch.created = "2026-12-20T00:01:00.000Z";
+   batch.restore(OperationState::Completed); batch.settings = settings; batch.destination.profileId = "prof-1";
+   OperationItem m0; m0.artifact.id = "multi-0"; m0.artifact.name = "m0.png";
+   m0.artifact.mime = "image/png"; m0.artifact.category = "images"; m0.uploadStatus = "uploaded";
+   m0.receipt.directUrl = "https://cdn.example.invalid/m0";
+   OperationItem m1; m1.artifact.id = "multi-1"; m1.artifact.name = "m1.png";
+   m1.artifact.mime = "image/png"; m1.artifact.category = "images"; m1.uploadStatus = "uploaded";
+   m1.receipt.directUrl = "https://cdn.example.invalid/m1";
+   m1.encrypt = QJsonObject{{"status", "encrypted"}, {"form", "inline"}, {"key", kMultiEsc}};
+   batch.items = {m0, m1};
+   QVERIFY(!store.saveOperation(batch));
+  }
+
+  // Raw SQL simulating an older writer introducing unsafe URLs (plain http, unsafe data URL,
+  // unsafe renewed shareReceipt, invalid percent-encoded host, and \u-escaped "encrypted" in multi-item JSON).
+  const QString conn = QStringLiteral("startup-unsafe-raw");
+  {
+   auto db = QSqlDatabase::addDatabase("QSQLITE", conn);
+   db.setDatabaseName(path);
+   QVERIFY(db.open());
+   QSqlQuery q(db);
+   QVERIFY(q.exec("PRAGMA user_version") && q.next());
+   QCOMPARE(q.value(0).toInt(), 7);
+   q.finish();
+   QVERIFY(q.exec("UPDATE operations SET data=json_set(data,'$.items[0].receipt.directUrl','http://insecure.example.invalid/p') WHERE id='op-http'"));
+   QVERIFY(q.exec("UPDATE operations SET data=json_set(data,'$.items[0].encrypt.data.receipt.directUrl','http://insecure.example.invalid/d') WHERE id='op-data'"));
+   QVERIFY(q.exec("UPDATE item_state SET data=json_set(data,'$.shareReceipt.directUrl','http://insecure.example.invalid/s') WHERE id='item-share'"));
+   QVERIFY(q.exec("UPDATE operations SET data=json_set(data,'$.items[0].receipt.directUrl','https://bad%host.invalid/p') WHERE id='op-badhost'"));
+   QVERIFY(q.exec("UPDATE operations SET data=CAST(replace(replace(CAST(data AS TEXT),'\"encrypted\"','\"\\u0065ncrypted\"'),'https://cdn.example.invalid/m1','http://insecure.example.invalid/m1') AS BLOB) WHERE id='op-multi'"));
+   db.close();
+  }
+  QSqlDatabase::removeDatabase(conn);
+
+  {
+   HistoryStore reopened(path);
+   QVERIFY(!reopened.error());
+   QVERIFY(!reopened.forgetUnsafeKeys());
+   QCOMPARE(reopened.operation("op-safe").items[0].encrypt["key"].toString(), kSafe);
+   for (const auto* id : {"op-http", "op-data", "op-share", "op-badhost"}) {
+    const auto item = reopened.operation(QString::fromLatin1(id)).items[0];
+    QVERIFY2(item.encrypt["key"].toString().isEmpty(), id);
+    QVERIFY2(item.encrypt["keyForgotten"].toBool(), id);
+   }
+   const auto multi = reopened.operation("op-multi");
+   QVERIFY(multi.items[1].encrypt["key"].toString().isEmpty());
+   QVERIFY(multi.items[1].encrypt["keyForgotten"].toBool());
+  }
+
+  // PRAGMA secure_delete=ON must have scrubbed every forgotten key from raw DB bytes,
+  // and journal_mode must remain DELETE (no -wal/-shm sidecars).
+  QVERIFY(!QFile::exists(path + "-wal"));
+  QVERIFY(!QFile::exists(path + "-shm"));
+  QFile rawFile(path);
+  QVERIFY(rawFile.open(QIODevice::ReadOnly));
+  const QByteArray raw = rawFile.readAll();
+  QVERIFY(raw.contains(kSafe.toUtf8()));
+  for (const auto& scrubbed : {kHttp, kData, kShare, kMultiEsc, kBadHost}) {
+   QVERIFY2(!raw.contains(scrubbed.toUtf8()), scrubbed.toUtf8().constData());
+  }
+ }
+
+ // #4221: recover() and journaledOperations() return identical results with startup partial indexes
+ // and after stripping them (unindexed legacy v7 fallback), including after raw-SQL downgrade writes.
+ void startupRecoveryAndJournaledOperationsMatchWithAndWithoutIndexes() {
+  auto runScenario = [&](bool stripIndexesBeforeOpen) {
+   QTemporaryDir d;
+   const auto path = d.filePath("history.sqlite");
+   const auto settings = Settings::fromValidated(Settings::defaults());
+   {
+    HistoryStore store(path);
+    QVERIFY(!store.error());
+    auto makeOp = [&](const QString& id, OperationState state) {
+     Operation op; op.id = id; op.created = "2026-12-20T00:00:00.000Z";
+     op.restore(state); op.settings = settings; op.destination.profileId = "prof-1";
+     return op;
+    };
+    // 1) Normal completed op (should NOT be touched by recover or journaledOperations)
+    auto done = makeOp("op-done", OperationState::Completed);
+    OperationItem doneItem; doneItem.artifact.id = "i-done"; doneItem.uploadStatus = "uploaded";
+    done.items = {doneItem};
+    QVERIFY(!store.saveOperation(done));
+
+    // 2) Active running op with an uploadJournal (recovered AND returned by journaledOperations)
+    auto running = makeOp("op-running", OperationState::Running);
+    OperationItem runItem; runItem.artifact.id = "i-run"; runItem.uploadStatus = "uploading";
+    runItem.uploadJournal = QJsonObject{{"uploadId", "mpu-1"}};
+    running.items = {runItem};
+    QVERIFY(!store.saveOperation(running));
+
+    // 3) Completed op with encrypted split data uploadJournal (returned by journaledOperations only)
+    auto encJ = makeOp("op-enc-journal", OperationState::Completed);
+    OperationItem encItem; encItem.artifact.id = "i-enc"; encItem.uploadStatus = "failed";
+    encItem.encrypt = QJsonObject{{"status", "encrypted"}, {"data", QJsonObject{{"uploadJournal", QJsonObject{{"uploadId", "mpu-enc-2"}}}}}};
+    encJ.items = {encItem};
+    QVERIFY(!store.saveOperation(encJ));
+
+    // 4) Interrupted op with pending copyStatus
+    auto pendCopy = makeOp("op-pend-copy", OperationState::Interrupted);
+    pendCopy.copyStatus = "pending";
+    OperationItem pcItem; pcItem.artifact.id = "i-pc"; pcItem.uploadStatus = "uploaded";
+    pendCopy.items = {pcItem};
+    QVERIFY(!store.saveOperation(pendCopy));
+
+    // 5) Interrupted itemless op (needs artifact recovery pass)
+    auto emptyIntr = makeOp("op-empty-intr", OperationState::Interrupted);
+    QVERIFY(!store.saveOperation(emptyIntr));
+
+    // 6) Active deletion
+    QJsonObject del{{"id", "del-active"}, {"state", "running"}, {"items", QJsonArray{QJsonObject{{"historyId", "i-done"}, {"status", "deleting"}}}}};
+    QVERIFY(!store.saveDeletion(del));
+   }
+
+   // Raw SQL simulating an older writer inserting an active op while partial indexes exist (or stripping them).
+   const QString conn = QStringLiteral("startup-rec-%1").arg(stripIndexesBeforeOpen ? 1 : 0);
+   {
+    auto db = QSqlDatabase::addDatabase("QSQLITE", conn);
+    db.setDatabaseName(path);
+    QVERIFY(db.open());
+    QSqlQuery q(db);
+    if (stripIndexesBeforeOpen) {
+     for (const auto* sql : {"DROP INDEX IF EXISTS operations_recovery",
+                             "DROP INDEX IF EXISTS operations_unsafe_key_candidates",
+                             "DROP INDEX IF EXISTS operations_upload_journal",
+                             "DROP INDEX IF EXISTS deletions_active",
+                             "DROP INDEX IF EXISTS item_state_unsafe_share_url"})
+      QVERIFY(q.exec(sql));
+    }
+    db.close();
+   }
+   QSqlDatabase::removeDatabase(conn);
+
+   if (stripIndexesBeforeOpen) {
+    // Keep directory read-only during first query check so ensureStartupIndexes() cannot recreate them,
+    // exercising the unindexed fallback query plan for journaledOperations().
+    const QString roDir = d.path();
+    QVERIFY(QFile::setPermissions(path, QFile::ReadOwner));
+    QVERIFY(QFile::setPermissions(roDir, QFile::ReadOwner | QFile::ExeOwner));
+    auto restorePerms = qScopeGuard([&] {
+     QFile::setPermissions(roDir, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+     QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner);
+    });
+    HistoryStore ro(path);
+    QVERIFY2(!ro.error(), qPrintable(ro.error().code + ": " + ro.error().message));
+    Error err;
+    auto j = ro.journaledOperations(&err);
+    QVERIFY(!err);
+    j.sort();
+    QCOMPARE(j, (QStringList{"op-enc-journal", "op-running"}));
+    QVERIFY(!ro.forgetUnsafeKeys());
+    QCOMPARE(ro.list({}).total, qint64(4));
+    restorePerms.dismiss();
+    QFile::setPermissions(roDir, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner);
+   }
+
+   HistoryStore reopened(path);
+   QVERIFY(!reopened.error());
+   Error err;
+   auto journaled = reopened.journaledOperations(&err);
+   QVERIFY(!err);
+   journaled.sort();
+   QCOMPARE(journaled, (QStringList{"op-enc-journal", "op-running"}));
+
+   const auto recovered = reopened.recover(&err);
+   QVERIFY(!err);
+   QStringList recIds;
+   for (const auto& op : recovered) recIds.append(op.id);
+   recIds.sort();
+   QCOMPARE(recIds, (QStringList{"op-empty-intr", "op-pend-copy", "op-running"}));
+   QCOMPARE(reopened.operation("op-running").stateName(), QString("interrupted"));
+   QCOMPARE(reopened.operation("op-pend-copy").copyStatus, QString("no_result"));
+   QCOMPARE(reopened.deletion("del-active")["state"].toString(), QString("interrupted"));
+   QCOMPARE(reopened.deletion("del-active")["items"].toArray()[0].toObject()["status"].toString(), QString("unknown"));
+  };
+  runScenario(false);
+  runScenario(true);
+ }
+
+ // #4221: When optional startup index creation fails on a full disk (RLIMIT_FSIZE),
+ // HistoryStore rolls back cleanly and still opens, scans unsafe keys, recovers, and lists.
+ void fullDiskDuringStartupIndexSetupOpensRecoversAndListsCleanly() {
+  QTemporaryDir d;
+  const auto path = d.filePath("history.sqlite");
+  {
+   HistoryStore init(path);
+   QVERIFY(!init.error());
+   const auto settings = Settings::fromValidated(Settings::defaults());
+   for (int i = 0; i < 40; ++i) {
+    Operation op; op.id = QString("enospc-op-%1").arg(i);
+    op.created = QString("2026-12-20T00:%1:00.000Z").arg(i, 2, 10, QChar('0'));
+    op.restore(OperationState::Completed); op.settings = settings; op.destination.profileId = "prof-1";
+    OperationItem item; item.artifact.id = QString("enospc-item-%1").arg(i);
+    item.artifact.name = QString("FullDiskShot-%1.png").arg(i);
+    item.artifact.mime = "image/png"; item.artifact.category = "images"; item.uploadStatus = "uploaded";
+    op.items = {item};
+    QVERIFY(!init.saveOperation(op));
+   }
+  }
+  const QString conn = QStringLiteral("enospc-strip-startup");
+  {
+   auto db = QSqlDatabase::addDatabase("QSQLITE", conn);
+   db.setDatabaseName(path);
+   QVERIFY(db.open());
+   QSqlQuery q(db);
+   for (const auto* sql : {"DROP INDEX IF EXISTS operations_recovery",
+                           "DROP INDEX IF EXISTS operations_unsafe_key_candidates",
+                           "DROP INDEX IF EXISTS operations_upload_journal",
+                           "DROP INDEX IF EXISTS deletions_active",
+                           "DROP INDEX IF EXISTS item_state_unsafe_share_url"})
+    QVERIFY(q.exec(sql));
+   db.close();
+  }
+  QSqlDatabase::removeDatabase(conn);
+
+  rlimit before{};
+  QCOMPARE(getrlimit(RLIMIT_FSIZE, &before), 0);
+  auto capped = before;
+  capped.rlim_cur = static_cast<rlim_t>(QFileInfo(path).size());
+  auto* prevSig = std::signal(SIGXFSZ, SIG_IGN);
+  QCOMPARE(setrlimit(RLIMIT_FSIZE, &capped), 0);
+  auto restore = qScopeGuard([&] {
+   setrlimit(RLIMIT_FSIZE, &before);
+   std::signal(SIGXFSZ, prevSig);
+  });
+
+  HistoryStore fullStore(path);
+  QVERIFY2(!fullStore.error(), qPrintable(fullStore.error().code + ": " + fullStore.error().message));
+  QVERIFY(!fullStore.forgetUnsafeKeys());
+  Error err;
+  fullStore.recover(&err);
+  QVERIFY2(!err, qPrintable(err.code + ": " + err.message));
+  QVERIFY(fullStore.journaledOperations(&err).isEmpty());
+  QVERIFY(!err);
+  const auto page = fullStore.list({});
+  QVERIFY(!page.error);
+  QCOMPARE(page.total, qint64(40));
+
+  // New writes that exceed the disk cap must still fail cleanly with history_io.
+  Operation bigOp; bigOp.id = "enospc-big"; bigOp.created = "2026-12-29T00:00:00.000Z";
+  bigOp.restore(OperationState::Completed); bigOp.settings = Settings::fromValidated(Settings::defaults());
+  OperationItem bigItem; bigItem.artifact.id = "enospc-big-item";
+  bigItem.artifact.name = QString(64000, 'x') + ".png";
+  bigItem.artifact.mime = "image/png"; bigItem.artifact.category = "images"; bigItem.uploadStatus = "uploaded";
+  bigOp.items = {bigItem};
+  QCOMPARE(fullStore.saveOperation(bigOp).code, QString("history_io"));
+
+  restore.dismiss();
+  setrlimit(RLIMIT_FSIZE, &before);
+  std::signal(SIGXFSZ, prevSig);
+
+  const QString chk = QStringLiteral("enospc-check-startup");
+  {
+   auto db = QSqlDatabase::addDatabase("QSQLITE", chk);
+   db.setDatabaseName(path);
+   QVERIFY(db.open());
+   QSqlQuery q(db);
+   QVERIFY(q.exec("PRAGMA integrity_check") && q.next());
+   QCOMPARE(q.value(0).toString(), QString("ok"));
+   db.close();
+  }
+  QSqlDatabase::removeDatabase(chk);
+ }
 };
 QTEST_GUILESS_MAIN(HistoryTest)
 #include "test_history.moc"

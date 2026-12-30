@@ -45,6 +45,71 @@ bool isBusyReason() {
  const int code=reason.nativeErrorCode().toInt()&0xff;
  return code==5||code==6; // SQLITE_BUSY / SQLITE_LOCKED
 }
+bool isReadOnlyReason() {
+ const int code=reason.nativeErrorCode().toInt()&0xff;
+ return code==8; // SQLITE_READONLY
+}
+// Shared predicates kept identical between partial index definitions and startup queries
+// so SQLite's planner always matches the partial index.
+QString operationsRecoveryPredicate() {
+ return QStringLiteral(
+  "CASE json_extract(data,'$.state')"
+  " WHEN 'completed' THEN 0"
+  " WHEN 'partial' THEN 0"
+  " WHEN 'failed' THEN 0"
+  " WHEN 'interrupted' THEN (COALESCE(json_extract(data,'$.copyStatus'),'')='pending' OR COALESCE(json_array_length(data,'$.items'),0)=0)"
+  " WHEN 'cancelled' THEN (instr(CAST(data AS TEXT),'\"pending\"')>0 OR instr(CAST(data AS TEXT),'\"stored\"')>0 OR instr(CAST(data AS TEXT),'\\u')>0)"
+  " ELSE 1 END=1"
+  " OR instr(CAST(data AS TEXT),'\"uploading\"')>0"
+  " OR ((instr(CAST(data AS TEXT),'\"pending\"')>0 OR instr(CAST(data AS TEXT),'\"stored\"')>0 OR instr(CAST(data AS TEXT),'\\u')>0)"
+  " AND json_extract(data,'$.cancelled')=1)");
+}
+// Sufficient condition for a URL to pass OperationItem::safePageLink() (or be empty):
+//  - OperationItem::safePageLink() requires QUrl(url, QUrl::StrictMode) valid, absolute,
+//    non-empty host, and scheme == "https" (or local http).
+//  - Here we accept ONLY a strict ASCII subset: starts with "https://", length >= 10,
+//    only unreserved/sub-delim/path/query chars [A-Za-z0-9._~:/?@!$&()*+,;=-] (no '#',
+//    whitespace, controls, '%', quotes, backslashes, non-ASCII, or IPv6 '['/']'), and a
+//    host segment (before the first '/') of length <= 63 starting with [A-Za-z0-9], ending
+//    with [A-Za-z] (excluding numeric IPv4 tricks), containing only [A-Za-z0-9.-] (excluding
+//    '@' userinfo and ':' ports), with no "..", ".-", "-.", or "xn--" punycode labels.
+// Every URL matching safeUrlSql() is guaranteed to pass OperationItem::safePageLink().
+// Anything else enters the partial index for exact C++ validation, guaranteeing zero false
+// negatives while skipping normal https links in O(1).
+QString safeUrlSql(const QString& expr) {
+ const QString tail=QStringLiteral("substr(%1,9)").arg(expr);
+ const QString host=QStringLiteral("substr(%1,9,instr(%2||'/','/')-1)").arg(expr,tail);
+ return QStringLiteral(
+  "((%1) IS NULL OR (%1)='' OR ("
+  "typeof(%1)='text' AND substr(%1,1,8)='https://' AND length(%1)>=10"
+  " AND (%1) NOT GLOB '*[^A-Za-z0-9._~:/?@!$&()*+,;=-]*'"
+  " AND length(%2)<=63 AND %2 GLOB '[A-Za-z0-9]*[A-Za-z]'"
+  " AND %2 NOT GLOB '*[^A-Za-z0-9.-]*'"
+  " AND instr(%2,'..')=0 AND instr(%2,'.-')=0 AND instr(%2,'-.')=0"
+  " AND instr(lower(%2),'xn--')=0))").arg(expr,host);
+}
+QString operationsUnsafeKeyPredicate() {
+ const QString u1=QStringLiteral("json_extract(data,'$.items[0].receipt.directUrl')");
+ const QString u2=QStringLiteral("json_extract(data,'$.items[0].encrypt.data.receipt.directUrl')");
+ // Fast C-level pre-filter: in valid JSON (RFC 8259), any encrypted item must contain
+ // literal '"encrypted"' or a '\u' escape. Checking this first skips JSON parsing on
+ // non-encrypted rows during first-start index creation and writes while keeping zero
+ // false negatives across both single-item and multi-item operations.
+ return QStringLiteral(
+  "(instr(CAST(data AS TEXT),'\"encrypted\"')>0 OR instr(CAST(data AS TEXT),'\\u')>0)"
+  " AND ((json_array_length(data,'$.items')=1 AND json_extract(data,'$.items[0].encrypt.status')='encrypted'"
+  " AND COALESCE(json_extract(data,'$.items[0].encrypt.key'),'')<>''"
+  " AND (NOT %1 OR NOT %2))"
+  " OR COALESCE(json_array_length(data,'$.items'),0)>1)")
+  .arg(safeUrlSql(u1),safeUrlSql(u2));
+}
+QString itemStateUnsafeShareUrlPredicate() {
+ const QString u=QStringLiteral("json_extract(data,'$.shareReceipt.directUrl')");
+ return QStringLiteral("(instr(CAST(data AS TEXT),'\"shareReceipt\"')>0 OR instr(CAST(data AS TEXT),'\\u')>0) AND COALESCE(%1,'')<>'' AND NOT %2").arg(u,safeUrlSql(u));
+}
+QString operationsUploadJournalPredicate() {
+ return QStringLiteral("instr(CAST(data AS TEXT),'\"uploadId\"')>0");
+}
 class Query final:public QSqlQuery {
 public:
  explicit Query(const QSqlDatabase& db):QSqlQuery(db) {}
@@ -204,18 +269,29 @@ HistoryStore::HistoryStore(QString path):root_(QFileInfo(path).absolutePath()),w
 Error HistoryStore::forgetUnsafeKeys() {
  if(error_)return error_;
  // Every keyed encrypted item's addresses (its page's, its data file's and a renewed one), checked with the same rule
- // as every write; only operations that hold such a key are loaded and saved again.
- Query q(db_);q.setForwardOnly(true);
- if(!q.exec("SELECT operations.id,json_extract(item.value,'$.artifact.id'),json_extract(item.value,'$.receipt.directUrl'),json_extract(item.value,'$.encrypt.data.receipt.directUrl'),json_extract(item_state.data,'$.shareReceipt.directUrl') "
-            "FROM operations,json_each(operations.data,'$.items') AS item LEFT JOIN item_state ON item_state.id=json_extract(item.value,'$.artifact.id') "
-            "WHERE json_extract(item.value,'$.encrypt.status')='encrypted' AND coalesce(json_extract(item.value,'$.encrypt.key'),'')<>''"))return sqlError();
+ // as every write; partial indexes narrow the scan to rows whose URLs are not trivially safe https links, while still
+ // covering every row written by older binaries or raw SQL.
  const auto unsafe=[](const QVariant& url){return !url.toString().isEmpty()&&!OperationItem::safePageLink(url.toString());};
  // Items, not just operations: operation() reads a renewed link over the original, so a safe renewal would hide an
  // unsafe original from the write's own check.
  QMap<QString,QSet<QString>> unsafeItems;
- while(q.next())if(unsafe(q.value(2))||unsafe(q.value(3))||unsafe(q.value(4)))unsafeItems[q.value(0).toString()].insert(q.value(1).toString());
- if(q.lastError().isValid())return sqlError();
- q.finish();
+ {
+  auto q=forwardQuery(db_);
+  if(!q.exec("SELECT o.id,json_extract(item.value,'$.artifact.id'),json_extract(item.value,'$.receipt.directUrl'),json_extract(item.value,'$.encrypt.data.receipt.directUrl'),json_extract(item_state.data,'$.shareReceipt.directUrl') "
+             "FROM (SELECT id,data FROM operations WHERE "+operationsUnsafeKeyPredicate()+") AS o,json_each(o.data,'$.items') AS item LEFT JOIN item_state ON item_state.id=json_extract(item.value,'$.artifact.id') "
+             "WHERE json_extract(item.value,'$.encrypt.status')='encrypted' AND coalesce(json_extract(item.value,'$.encrypt.key'),'')<>''"))return sqlError();
+  while(q.next())if(unsafe(q.value(2))||unsafe(q.value(3))||unsafe(q.value(4)))unsafeItems[q.value(0).toString()].insert(q.value(1).toString());
+  if(q.lastError().isValid())return sqlError();
+ }
+ {
+  auto q=forwardQuery(db_);
+  if(!q.exec("SELECT operations.id,json_extract(item.value,'$.artifact.id'),json_extract(item.value,'$.receipt.directUrl'),json_extract(item.value,'$.encrypt.data.receipt.directUrl'),s.url "
+             "FROM (SELECT id,operation_id,json_extract(data,'$.shareReceipt.directUrl') AS url FROM item_state WHERE "+itemStateUnsafeShareUrlPredicate()+") AS s "
+             "JOIN operations ON operations.id=s.operation_id,json_each(operations.data,'$.items') AS item "
+             "WHERE json_extract(item.value,'$.artifact.id')=s.id AND json_extract(item.value,'$.encrypt.status')='encrypted' AND coalesce(json_extract(item.value,'$.encrypt.key'),'')<>''"))return sqlError();
+  while(q.next())if(unsafe(q.value(2))||unsafe(q.value(3))||unsafe(q.value(4)))unsafeItems[q.value(0).toString()].insert(q.value(1).toString());
+  if(q.lastError().isValid())return sqlError();
+ }
  for(auto it=unsafeItems.cbegin();it!=unsafeItems.cend();++it){
   Error e;auto op=operation(it.key(),&e);if(e)return e;
   for(auto& item:op.items)if(it.value().contains(item.artifact.id)){
@@ -228,6 +304,48 @@ Error HistoryStore::forgetUnsafeKeys() {
  return {};
 }
 HistoryStore::~HistoryStore() {db_.close();db_=QSqlDatabase{};QSqlDatabase::removeDatabase(connection_);}
+Error HistoryStore::ensureStartupIndexes() {
+ // Keep PRAGMA user_version=7 and all existing tables/columns untouched so older
+ // releases can still open and write to this database cleanly after a downgrade.
+ // All objects here are optional partial indexes for startup scans: if disk-full,
+ // read-only, or I/O errors prevent creating them, roll back cleanly and continue
+ // using the same queries as full table scans.
+ static const QStringList requiredIndexes{
+  QStringLiteral("operations_recovery"),
+  QStringLiteral("operations_unsafe_key_candidates"),
+  QStringLiteral("operations_upload_journal"),
+  QStringLiteral("deletions_active"),
+  QStringLiteral("item_state_unsafe_share_url"),
+ };
+ Query q(db_);
+ if(!q.exec("SELECT name FROM sqlite_master WHERE type='index' AND name IN ('operations_recovery','operations_unsafe_key_candidates','operations_upload_journal','deletions_active','item_state_unsafe_share_url')"))return sqlError();
+ QSet<QString> existing;
+ while(q.next())existing.insert(q.value(0).toString());
+ q.finish();
+ bool allPresent=true;
+ for(const auto& name:requiredIndexes)if(!existing.contains(name)){allPresent=false;break;}
+ if(allPresent)return {};
+ const auto err=runWrite([&]() -> Error {
+  if(!beginWrite())return isReadOnlyReason()?Error{}:sqlError();
+  Query w(db_);
+  auto exec=[&](const QString& sql){return w.exec(sql);};
+  bool ok=true;
+  if(ok)ok=exec("CREATE INDEX IF NOT EXISTS operations_recovery ON operations(id) WHERE "+operationsRecoveryPredicate());
+  if(ok)ok=exec("CREATE INDEX IF NOT EXISTS operations_unsafe_key_candidates ON operations(id) WHERE "+operationsUnsafeKeyPredicate());
+  if(ok)ok=exec("CREATE INDEX IF NOT EXISTS operations_upload_journal ON operations(id) WHERE "+operationsUploadJournalPredicate());
+  if(ok)ok=exec("CREATE INDEX IF NOT EXISTS deletions_active ON deletions(id) WHERE json_extract(data,'$.state') IN ('accepted','running')");
+  if(ok)ok=exec("CREATE INDEX IF NOT EXISTS item_state_unsafe_share_url ON item_state(operation_id,id) WHERE "+itemStateUnsafeShareUrlPredicate());
+  if(!ok||!db_.commit()){const bool ro=isReadOnlyReason();db_.rollback();return ro?Error{}:sqlError();}
+  return {};
+ });
+ if(err){
+  if(!isReadOnlyReason()){
+   logging::warning(logHistory(),"Optional History startup indexes could not be prepared; continuing with fallback scans",{{"code",err.code},{"sqliteCode",reason.nativeErrorCode()},{"sqliteError",reason.databaseText()}});
+  }
+  reason={};
+ }
+ return {};
+}
 Error HistoryStore::initialize() {
  // #2436: a forgotten encrypted-link key (Forget key, or a link that wasn't safe to give out) leaves no copy in the
  // file's freed pages: SQLite zeroes deleted and overwritten content.
@@ -244,7 +362,8 @@ Error HistoryStore::initialize() {
   if(!hasIndex){
    if(auto e=runWrite([&]{Query w(db_);return w.exec("CREATE INDEX IF NOT EXISTS deletion_targets_history ON deletion_targets(history_id)")?Error{}:sqlError();}))return e;
   }
-  return ensureErrorLog();
+  if(auto e=ensureErrorLog())return e;
+  return ensureStartupIndexes();
  }
  if(auto e=runWrite([&]() -> Error {
   Query w(db_);
@@ -283,7 +402,8 @@ Error HistoryStore::initialize() {
   if(!ok||!db_.commit()) {db_.rollback();return {"history_migration",putgd::strings::core::history_store::couldnt_update_the_history_database(),{}};}
   return {};
  }))return e;
- return ensureErrorLog();
+ if(auto e=ensureErrorLog())return e;
+ return ensureStartupIndexes();
 }
 void HistoryStore::relocate(Operation& op) const {
  for(auto& item:op.items) {
@@ -472,7 +592,7 @@ Operation HistoryStore::operation(const QString& id,Error* error) const {
 }
 QList<Operation> HistoryStore::recover(Error* error) {
  QList<Operation> result;if(error_) {if(error)*error=error_;return result;}
- auto q=forwardQuery(db_);if(!q.exec("SELECT data FROM operations")) {if(error)*error=sqlError();return result;}
+ auto q=forwardQuery(db_);if(!q.exec("SELECT data FROM operations WHERE "+operationsRecoveryPredicate())) {if(error)*error=sqlError();return result;}
  while(q.next()) {auto op=Operation::fromJson(decode(q.value(0)));relocate(op);bool changed=false;
   const auto state=op.state();
   const bool uploadOp=!op.destination.profileId.isEmpty();
@@ -508,7 +628,15 @@ QList<Operation> HistoryStore::recover(Error* error) {
  if(shares.lastError().isValid()) {if(error)*error=sqlError();return {};}
  shares.finish();for(const auto& doc:interruptedShares)if(auto e=saveSharing(doc)){if(error)*error=e;return {};}
  // A driver may have sent a DELETE before the session died. Keep its exact progress.
- auto d=forwardQuery(db_);if(!d.exec("SELECT data FROM deletions")) {if(error)*error=sqlError();return {};}
+ // Touch the deletions table rootpage in O(1) so a corrupted deletions table is detected
+ // even when deletions_active is empty (#1576).
+ {
+  auto probe=forwardQuery(db_);
+  if(!probe.exec("SELECT length(data) FROM deletions LIMIT 1")){if(error)*error=sqlError();return {};}
+  probe.next();
+  if(probe.lastError().isValid()){if(error)*error=sqlError();return {};}
+ }
+ auto d=forwardQuery(db_);if(!d.exec("SELECT data FROM deletions WHERE json_extract(data,'$.state') IN ('accepted','running')")) {if(error)*error=sqlError();return {};}
  QList<QJsonObject> pending;while(d.next()) {auto doc=decode(d.value(0));if(doc["state"]=="accepted"||doc["state"]=="running") {doc["state"]="interrupted";auto items=doc["items"].toArray();for(int i=0;i<items.size();++i) {auto item=items[i].toObject();if(item["status"]=="deleting") item["status"]="unknown";items[i]=item;}doc["items"]=items;pending.append(doc);}}
  if(d.lastError().isValid()) {if(error)*error=sqlError();return {};}
  d.finish();for(const auto& doc:pending) if(auto e=saveDeletion(doc)) {if(error)*error=e;return {};}
@@ -679,7 +807,7 @@ std::optional<Operation> HistoryStore::lastUpload(const QString& profileId,Error
 QStringList HistoryStore::journaledOperations(Error* error) const {
  QStringList result;if(error_) {if(error)*error=error_;return result;}
  auto q=forwardQuery(db_);
- if(!q.exec("SELECT id FROM operations WHERE EXISTS(SELECT 1 FROM json_each(operations.data,'$.items') AS item WHERE json_extract(item.value,'$.uploadJournal.uploadId') IS NOT NULL OR json_extract(item.value,'$.encrypt.data.uploadJournal.uploadId') IS NOT NULL)")) {if(error)*error=sqlError();return result;}
+ if(!q.exec("SELECT id FROM operations WHERE "+operationsUploadJournalPredicate()+" AND EXISTS(SELECT 1 FROM json_each(operations.data,'$.items') AS item WHERE json_extract(item.value,'$.uploadJournal.uploadId') IS NOT NULL OR json_extract(item.value,'$.encrypt.data.uploadJournal.uploadId') IS NOT NULL)")) {if(error)*error=sqlError();return result;}
  while(q.next())result.append(q.value(0).toString());
  return result;
 }
