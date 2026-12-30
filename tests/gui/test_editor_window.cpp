@@ -68,6 +68,44 @@ class EditorWindowTest:public QObject {
  Q_OBJECT
  static QImage canvasImage(){QImage image(400,260,QImage::Format_RGB32);image.fill(QColor("#20242c"));return image;}
 private slots:
+ void speechBubbleHasAnIndependentTail(){
+  EditDocument doc(canvasImage());EditorWindow window(doc);window.resize(1060,720);window.show();
+  QVERIFY(putgd::test::waitForWindowExposed(&window));
+  auto& canvas=window.canvas();window.activateWindow();canvas.setFocus();
+  QTest::keyClick(&canvas,Qt::Key_Q);QCOMPARE(canvas.tool(),Tool::Bubble);
+  QTest::keyClick(&canvas,Qt::Key_Insert);
+  auto* edit=canvas.findChild<QLineEdit*>("annotationText");QVERIFY(edit);
+  QTest::keyClicks(edit,"Here");QTest::keyClick(edit,Qt::Key_Return);
+  QCOMPARE(doc.shapes().size(),1);
+  const auto before=doc.shapes().first();
+  QCOMPARE(before.kind,Shape::Kind::Bubble);QVERIFY(!before.rect.contains(before.to));
+  canvas.fit();
+  const auto start=(QRectF(canvas.rect()).center()+QPointF(before.to-QPoint(200,130))*canvas.zoom()).toPoint();
+  const auto end=start+QPoint(40,0);
+  QTest::mousePress(&canvas,Qt::LeftButton,{},start);
+  QTest::mouseMove(&canvas,end);
+  QTest::mouseRelease(&canvas,Qt::LeftButton,{},end);
+  const auto aimed=doc.shapes().first();
+  QVERIFY(aimed.to.x()>before.to.x());QCOMPARE(aimed.rect,before.rect);
+  QVERIFY(doc.undo());QCOMPARE(doc.shapes().first().to,before.to);
+  QVERIFY(doc.redo());QCOMPARE(doc.shapes().first().to,aimed.to);
+  QTest::keyClick(&canvas,Qt::Key_Right);
+  QCOMPARE(doc.shapes().first().to,aimed.to+QPoint(1,0));
+  QTest::keyClick(&canvas,Qt::Key_Right,Qt::ShiftModifier);
+  QCOMPARE(doc.shapes().first().fontPixels,aimed.fontPixels+1);
+  QJsonArray ids;QString code,message;
+  auto change=[&](QPoint tip){
+   const QJsonObject fields{{"tail",QJsonArray{tip.x(),tip.y()}}};
+   return Commands::apply(doc,{QJsonObject{{"op","update"},{"shapeId",double(aimed.id)},{"shape",fields}}},ids,code,message);
+  };
+  const int x=doc.shapes().first().rect.center().x();
+  QVERIFY(!change({-1,0}));QVERIFY(change({x,245}));
+  const auto json=Commands::shapeJson(doc.shapes().first());
+  QCOMPARE(json["kind"].toString(),QString("bubble"));QCOMPARE(json["tail"].toArray(),QJsonArray({x,245}));
+  const auto png=QImage::fromData(doc.snapshotForExport().exportPng());
+  QVERIFY(!png.isNull());QCOMPARE(png,doc.render().convertToFormat(png.format()));
+  QVERIFY(png.pixelColor(x,225)!=doc.base().pixelColor(x,225));
+ }
  void insertedPictureEffects_data(){
   QTest::addColumn<QString>("effect");
   for(const auto* effect:{"blur","pixelate","highlight"})QTest::newRow(effect)<<QString(effect);

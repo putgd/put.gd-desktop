@@ -19,11 +19,33 @@
 #include <QWheelEvent>
 #include <QtMath>
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include "putgd/strings/editor.h"
 
 namespace putgd::editor {
+QPainterPath Shape::bubblePath() const {
+ // A bowed balloon. Start the tail just inside the nearest edge so it
+ // stays joined as the tip crosses from one side to another.
+ const QRectF body(rect);
+ const auto c=body.center();
+ const double rx=body.width()/2,ry=body.height()/2;
+ const double bend=std::min(rx,ry)*0.55;
+ auto path=Ui::roundedPath(body,bend);
+ const QPointF tip(to);
+ if(body.contains(tip))return path;
+ const double half=std::min(rx,ry)*0.26;
+ const auto delta=tip-c;
+ const bool side=std::abs(delta.x())*ry>std::abs(delta.y())*rx;
+ const double x=side?std::copysign(rx-bend/2,delta.x()):std::clamp(delta.x(),bend-rx,rx-bend);
+ const double y=side?std::clamp(delta.y(),bend-ry,ry-bend):std::copysign(ry-bend/2,delta.y());
+ const QPointF root=c+QPointF(x,y),spread=side?QPointF(0,half):QPointF(half,0);
+ QPainterPath tail;tail.moveTo(root-spread);tail.lineTo(tip);tail.lineTo(root+spread);tail.closeSubpath();
+ return path.united(tail);
+}
+
 namespace {
+constexpr int tailHandle=8;
 // The image pixel under a fractional image position, like every other pixel index here.
 QPoint pixelAt(const QPointF& image){return QPoint(int(std::floor(image.x())),int(std::floor(image.y())));}
 
@@ -59,7 +81,9 @@ QPoint insideFrom(const QPoint& was,const QPoint& p,const QRect& bounds){
 QPoint containedMove(const Shape& shape,const QPoint& d,const QRect& bounds){
  // Line ends and pen points may sit on the image's far edge, one past its last pixel.
  const bool points=shape.twoPoint()||shape.kind==Shape::Kind::Pen;
- const auto box=shape.box();const auto room=points?bounds.adjusted(0,0,1,1):bounds;
+ auto box=shape.box();
+ if(shape.kind==Shape::Kind::Bubble)box|=QRect(shape.to,QSize(1,1));
+ const auto room=points?bounds.adjusted(0,0,1,1):bounds;
  auto axis=[](int delta,int low,int high){return std::clamp(delta,std::min(low,0),std::max(high,0));};
  return {axis(d.x(),room.left()-box.left(),room.right()-box.right()),axis(d.y(),room.top()-box.top(),room.bottom()-box.bottom())};
 }
@@ -108,7 +132,7 @@ void dualLine(QPainter& painter,const QPointF& a,const QPointF& b,const QColor& 
  painter.setPen(QPen(over,1,style));painter.drawLine(a,b);
 }
 QString kindLabel(Shape::Kind kind){
- switch(kind){case Shape::Kind::Image:return strings::editor::layer::name();case Shape::Kind::Redact:return putgd::strings::editor::editor_canvas::redaction();case Shape::Kind::Blur:return putgd::strings::editor::editor_canvas::blur();case Shape::Kind::Arrow:return putgd::strings::editor::editor_canvas::arrow();
+ switch(kind){case Shape::Kind::Bubble:return strings::editor::bubble::name();case Shape::Kind::Image:return strings::editor::layer::name();case Shape::Kind::Redact:return putgd::strings::editor::editor_canvas::redaction();case Shape::Kind::Blur:return putgd::strings::editor::editor_canvas::blur();case Shape::Kind::Arrow:return putgd::strings::editor::editor_canvas::arrow();
  case Shape::Kind::Rectangle:return putgd::strings::editor::editor_canvas::rectangle();case Shape::Kind::Highlight:return putgd::strings::editor::editor_canvas::highlight();case Shape::Kind::Text:return putgd::strings::editor::editor_canvas::text_label();
  case Shape::Kind::Step:return putgd::strings::editor::editor_canvas::step();case Shape::Kind::Pen:return putgd::strings::editor::editor_canvas::pen_stroke();case Shape::Kind::Ellipse:return putgd::strings::editor::editor_canvas::ellipse();case Shape::Kind::Line:return putgd::strings::editor::editor_canvas::line();}
  return putgd::strings::editor::editor_canvas::mark();
@@ -172,8 +196,8 @@ void EditorCanvas::applyStyleToSelection(){
   if(k!=Kind::Redact&&k!=Kind::Blur&&k!=Kind::Image)shape.color=style.color;
   if(k==Kind::Arrow||k==Kind::Rectangle||k==Kind::Line||k==Kind::Ellipse||k==Kind::Pen)shape.width=style.width;
   if(k==Kind::Blur){shape.strength=style.strength;shape.pixelate=style.pixelate;}
-  if(k==Kind::Text){shape.fontPixels=style.fontPixels;shape.fontFamily=style.fontFamily;}
-  if(shape.kind==Shape::Kind::Text&&!shape.text.isEmpty())shape=boundedText(*current,shape);
+  if(shape.hasText()){shape.fontPixels=style.fontPixels;shape.fontFamily=style.fontFamily;}
+  if(shape.hasText()&&!shape.text.isEmpty())shape=boundedText(*current,shape);
   if(doc_.replace(shape))emit changed();
   emit selectionChanged();
  }
@@ -221,7 +245,7 @@ void EditorCanvas::resizeEvent(QResizeEvent*){
 
 Shape::Kind EditorCanvas::kindFor(Tool tool) const {
  switch(tool){case Tool::Redact:return Shape::Kind::Redact;case Tool::Blur:return Shape::Kind::Blur;case Tool::Arrow:return Shape::Kind::Arrow;
- case Tool::Highlight:return Shape::Kind::Highlight;case Tool::Text:return Shape::Kind::Text;case Tool::Step:return Shape::Kind::Step;
+ case Tool::Highlight:return Shape::Kind::Highlight;case Tool::Text:return Shape::Kind::Text;case Tool::Bubble:return Shape::Kind::Bubble;case Tool::Step:return Shape::Kind::Step;
  case Tool::Pen:return Shape::Kind::Pen;case Tool::Ellipse:return Shape::Kind::Ellipse;case Tool::Line:return Shape::Kind::Line;default:return Shape::Kind::Rectangle;}
 }
 bool EditorCanvas::drawingTool() const {return tool_==Tool::Redact||tool_==Tool::Blur||tool_==Tool::Arrow||tool_==Tool::Rectangle||tool_==Tool::Highlight||tool_==Tool::Step||tool_==Tool::Pen||tool_==Tool::Ellipse||tool_==Tool::Line;}
@@ -258,6 +282,7 @@ quint64 EditorCanvas::grabAt(const QPointF& p) const {
  for(auto it=shapes.crbegin();it!=shapes.crend();++it){
   // Apply an effect directly to a picture. Select still moves the layer.
   if(it->kind==Shape::Kind::Image&&(tool_==Tool::Blur||tool_==Tool::Redact||tool_==Tool::Highlight))continue;
+  if(it->kind==Shape::Kind::Bubble&&it->bounds().contains(pixelAt(p))&&it->bubblePath().contains(p))return it->id;
   if(it->twoPoint()){if(distanceToSegment(p,it->from,it->to)<=std::max(tolerance,double(it->width)))return it->id;continue;}
   if(it->kind==Shape::Kind::Pen){if(distanceToStroke(p,it->points)<=std::max(tolerance,double(it->width)))return it->id;continue;}
   const QRectF box(it->rect);
@@ -280,13 +305,13 @@ void EditorCanvas::updateHoverCursor(const QPointF& position,Qt::KeyboardModifie
  // Ctrl draws a new shape even over existing ones.
  if(drawingTool()&&(modifiers&Qt::ControlModifier)){setCursor(fallback);return;}
  const auto image=toImage(position);
- if(const auto* shape=doc_.find(selected_);shape&&(tool_!=Tool::Text||shape->kind==Shape::Kind::Text)){
+ if(const auto* shape=doc_.find(selected_);shape&&(!textTool(tool_)||shape->hasText())){
   const int h=selectionHandleAt(*shape,position);
-  if(h>=0){setCursor(shape->twoPoint()?Qt::SizeAllCursor:resizeCursor(h));return;}
+  if(h>=0){setCursor((shape->twoPoint()||h==tailHandle)?Qt::SizeAllCursor:resizeCursor(h));return;}
  }
  quint64 hit=0;
  if(selecting())hit=shapeAt(image);
- else if(tool_==Tool::Text){const auto* shape=doc_.find(shapeAt(image));hit=shape&&shape->kind==Shape::Kind::Text?shape->id:0;}
+ else if(textTool(tool_)){const auto* shape=doc_.find(shapeAt(image));hit=shape&&shape->hasText()?shape->id:0;}
  else if(drawingTool())hit=grabAt(image);
  setCursor(hit?Qt::SizeAllCursor:fallback);
 }
@@ -294,6 +319,7 @@ quint64 EditorCanvas::shapeAt(const QPointF& p) const {
  const auto& shapes=doc_.shapes();const double tolerance=6/scale_;
  quint64 picture=0;
  for(auto it=shapes.crbegin();it!=shapes.crend();++it){
+  if(it->kind==Shape::Kind::Bubble&&it->bounds().contains(pixelAt(p))&&it->bubblePath().contains(p))return it->id;
   if(it->twoPoint()){if(distanceToSegment(p,it->from,it->to)<=std::max(tolerance,double(it->width)))return it->id;continue;}
   if(it->kind==Shape::Kind::Pen){if(distanceToStroke(p,it->points)<=std::max(tolerance,double(it->width)))return it->id;continue;}
   if(!QRectF(it->rect).adjusted(-tolerance,-tolerance,tolerance,tolerance).contains(p))continue;
@@ -304,8 +330,14 @@ quint64 EditorCanvas::shapeAt(const QPointF& p) const {
  return picture;
 }
 int EditorCanvas::selectionHandleAt(const Shape& shape,const QPointF& p) const {
+ if(shape.kind==Shape::Kind::Bubble){
+  const auto r=toWidget(shape.rect);
+  const QPointF points[]={r.topLeft(),r.topRight(),r.bottomRight(),r.bottomLeft(),toWidget(QPointF(shape.to))};
+  const int handle=nearestHandle(points,p);
+  return handle<0?-1:handle*2;
+ }
  if(shape.twoPoint())return arrowHandleAt(shape,p);
- return handleAt(shape.box(),p,shape.kind==Shape::Kind::Text||shape.kind==Shape::Kind::Step);
+ return handleAt(shape.box(),p,shape.hasText()||shape.kind==Shape::Kind::Step);
 }
 // Size edits stop where both the layout box and the exported glyph stroke
 // fit. A label clipped by a later crop can shrink without jumping its anchor.
@@ -313,8 +345,7 @@ Shape EditorCanvas::boundedText(const Shape& original,Shape requested,int handle
  const QRectF allowed=QRectF(doc_.crop()).united(QRectF(original.rect)).united(textOutputBounds(original));
  for(int pixels=requested.fontPixels;pixels>=minimumFontPixels;--pixels){
   requested.fontPixels=pixels;
-  const QFontMetrics metrics(textFont(requested.fontFamily,pixels));
-  requested.rect.setSize(QSize(metrics.horizontalAdvance(requested.text)+1,metrics.height()));
+  requested.rect.setSize(requested.labelSize());
   if(handle==0)requested.rect.moveBottomRight(original.rect.bottomRight());
   else if(handle==2)requested.rect.moveBottomLeft(original.rect.bottomLeft());
   else if(handle==6)requested.rect.moveTopRight(original.rect.topRight());
@@ -489,7 +520,7 @@ void EditorCanvas::paintEvent(QPaintEvent*){
   for(int i=1;i<3;++i){dualLine(painter,QPointF(crop.left()+crop.width()*i/3,crop.top()),QPointF(crop.left()+crop.width()*i/3,crop.bottom()),thirds,Qt::DashLine);dualLine(painter,QPointF(crop.left(),crop.top()+crop.height()*i/3),QPointF(crop.right(),crop.top()+crop.height()*i/3),thirds,Qt::DashLine);}
   dualRect(painter,crop,guide(),2);
  }
- if(tool_==Tool::Crop)if(const auto* shape=doc_.find(selected_);shape&&shape->kind==Shape::Kind::Text)dualRect(painter,toWidget(shape->rect).adjusted(-2,-2,2,2),guide(),1,Qt::DashLine);
+ if(tool_==Tool::Crop)if(const auto* shape=doc_.find(selected_);shape&&shape->hasText())dualRect(painter,toWidget(shape->rect).adjusted(-2,-2,2,2),guide(),1,Qt::DashLine);
  // Handles: amber squares in a dark rim, legible on any image.
  auto handles=[&](const QList<QPointF>& points){painter.setPen(QPen(underStroke(),2));painter.setBrush(guide());for(const auto& point:points)painter.drawRect(QRectF(point-QPointF(4,4),QSizeF(8,8)));};
  if(tool_==Tool::Crop){const auto r=toWidget(cropDraft_);handles({r.topLeft(),QPointF(r.center().x(),r.top()),r.topRight(),QPointF(r.right(),r.center().y()),r.bottomRight(),QPointF(r.center().x(),r.bottom()),r.bottomLeft(),QPointF(r.left(),r.center().y())});}
@@ -497,7 +528,8 @@ void EditorCanvas::paintEvent(QPaintEvent*){
   if(shape->twoPoint())handles({toWidget(QPointF(shape->from)),toWidget(QPointF(shape->to))});
   else{
    const auto r=toWidget(shape->box());dualRect(painter,r.adjusted(-2,-2,2,2),guide(),1,Qt::DashLine);
-   if(shape->kind==Shape::Kind::Text||shape->kind==Shape::Kind::Step)handles({r.topLeft(),r.topRight(),r.bottomRight(),r.bottomLeft()});
+   if(shape->kind==Shape::Kind::Bubble)handles({toWidget(QPointF(shape->to))});
+   if(shape->hasText()||shape->kind==Shape::Kind::Step)handles({r.topLeft(),r.topRight(),r.bottomRight(),r.bottomLeft()});
    else handles({r.topLeft(),QPointF(r.center().x(),r.top()),r.topRight(),QPointF(r.right(),r.center().y()),r.bottomRight(),QPointF(r.center().x(),r.bottom()),r.bottomLeft(),QPointF(r.left(),r.center().y())});
   }
  }
@@ -527,14 +559,14 @@ void EditorCanvas::mousePressEvent(QMouseEvent* event){
  }
  moved_=false;editOnClick_=0;
  if(tool_==Tool::CopyText){textPress(event);return;}
- if(tool_==Tool::Text){
-  if(const auto* current=doc_.find(selected_);current&&current->kind==Shape::Kind::Text){
+ if(textTool(tool_)){
+  if(const auto* current=doc_.find(selected_);current&&current->hasText()){
    const int handle=selectionHandleAt(*current,press_);
    if(handle>=0){original_=*current;handle_=handle;drag_=Drag::Resize;doc_.beginGesture();return;}
   }
   const auto* shape=doc_.find(shapeAt(image));
   // Dragging a text label moves it; a click edits it.
-  if(shape&&shape->kind==Shape::Kind::Text){
+  if(shape&&shape->hasText()){
    if(selected_!=shape->id){selected_=shape->id;emit selectionChanged();}
    original_=*shape;editOnClick_=shape->id;drag_=Drag::Move;doc_.beginGesture();update();return;
   }
@@ -639,14 +671,16 @@ void EditorCanvas::mouseMoveEvent(QMouseEvent* event){
    if(shape.kind==Shape::Kind::Line&&(event->modifiers()&Qt::ShiftModifier))end=snapLine(other,inside(now,bounds),bounds);
    else end=insideFrom(end,end+delta,bounds);
   }
-  else if(shape.kind==Shape::Kind::Text)shape=scaledText(original_,handle_,now);
+  else if(shape.kind==Shape::Kind::Bubble&&handle_==tailHandle)
+   shape.to=insideFrom(shape.to,shape.to+delta,bounds.adjusted(0,0,-1,-1));
+  else if(shape.hasText())shape=scaledText(original_,handle_,now);
   else if(shape.kind==Shape::Kind::Step)shape=scaledStep(original_,handle_,now);
   else if(shape.kind==Shape::Kind::Pen){const auto from=original_.box();auto to=resized(from,handle_,delta,bounds);if(to.width()<1)to.setWidth(1);if(to.height()<1)to.setHeight(1);shape.points=fitStroke(original_.points,from,to);}
   else shape.rect=resized(shape.rect,handle_,delta,bounds);
  }
  doc_.preview(shape);update();
  // The size control follows a text label while its corner is dragged.
- if(drag_==Drag::Resize&&shape.kind==Shape::Kind::Text)emit selectionChanged();
+ if(drag_==Drag::Resize&&shape.hasText())emit selectionChanged();
 }
 
 void EditorCanvas::mouseReleaseEvent(QMouseEvent* event){
@@ -681,7 +715,7 @@ void EditorCanvas::mouseDoubleClickEvent(QMouseEvent* event){
  // Copy text: a double-click takes the line under the pointer.
  if(tool_==Tool::CopyText){if(textLayer_){const int word=textLayer_->wordAt(toImage(event->position()));if(word>=0){textLayer_->selectLine(word);selectingText_=false;update();emit textSelectionChanged();}}return;}
  const auto* shape=doc_.find(shapeAt(toImage(event->position())));
- if(shape&&shape->kind==Shape::Kind::Text){beginText(QPointF(shape->rect.topLeft()),shape);return;}
+ if(shape&&shape->hasText()){beginText(QPointF(shape->rect.topLeft()),shape);return;}
  // The first click made a word highlight; the double-click grows it to the line.
  if(tool_==Tool::Highlight&&!(event->modifiers()&Qt::AltModifier))if(const auto* current=doc_.find(selected_);current&&current->kind==Shape::Kind::Highlight){
   const auto line=highlight::lineAt(doc_.analysisSource(),pixelAt(toImage(event->position())),doc_.redactionRects()).intersected(doc_.crop());
@@ -728,7 +762,7 @@ void EditorCanvas::keyPressEvent(QKeyEvent* event){
  if(event->key()==Qt::Key_Insert){placeMark();return;}
  if(event->key()==Qt::Key_BracketRight||event->key()==Qt::Key_BracketLeft){selectAdjacent(event->key()==Qt::Key_BracketRight?1:-1,true);return;}
  if((event->key()==Qt::Key_Return||event->key()==Qt::Key_Enter)&&!(event->modifiers()&Qt::ControlModifier)){
-  if(const auto* shape=doc_.find(selected_);shape&&shape->kind==Shape::Kind::Text){beginText(QPointF(shape->rect.topLeft()),shape);return;}
+  if(const auto* shape=doc_.find(selected_);shape&&shape->hasText()){beginText(QPointF(shape->rect.topLeft()),shape);return;}
  }
  if((event->key()==Qt::Key_Delete||event->key()==Qt::Key_Backspace)&&selected_){removeSelected();return;}
  if(event->key()==Qt::Key_Escape&&selected_){selected_=0;emit selectionChanged();update();return;}
@@ -751,7 +785,7 @@ bool EditorCanvas::nudge(const QPoint& d,bool resize){
  auto shape=*current;using Kind=Shape::Kind;const auto area=doc_.crop();
  if(!resize){const auto step=containedMove(shape,d,area);translateShape(shape,step);}
  else if(shape.twoPoint()){shape.to=insideFrom(shape.to,shape.to+d,area);if(shape.to==shape.from)return true;}
- else if(shape.kind==Kind::Text){
+ else if(shape.hasText()){
   shape.fontPixels=std::clamp(shape.fontPixels+d.x()+d.y(),minimumFontPixels,maximumFontPixels);
   shape=boundedText(*current,shape);
  }else if(shape.kind==Kind::Step){
@@ -770,7 +804,7 @@ bool EditorCanvas::nudge(const QPoint& d,bool resize){
   if(shape.rect.width()<1||shape.rect.height()<1)return true;}
  const auto bounds=shape.twoPoint()||shape.kind==Kind::Pen?shape.box().adjusted(0,0,1,1):shape.rect;
  if(!bounds.intersects(doc_.imageRect()))return true;
- if(doc_.replace(shape)){update();emit changed();if(shape.kind==Kind::Text)emit selectionChanged();}
+ if(doc_.replace(shape)){update();emit changed();if(shape.hasText())emit selectionChanged();}
  return true;
 }
 
@@ -792,7 +826,7 @@ bool EditorCanvas::selectAdjacent(int step,bool wrap){
 quint64 EditorCanvas::placeMark(){
  if(textEditor_)finishText(true);
  const auto area=doc_.crop();
- if(tool_==Tool::Text){beginText(QPointF(area.left()+area.width()/4.0,area.center().y()-drawingStyle_.fontPixels/2.0),nullptr);return 0;}
+ if(textTool(tool_)){beginText(QPointF(area.left()+area.width()/4.0,area.center().y()-drawingStyle_.fontPixels/2.0),nullptr);return 0;}
  if(!drawingTool())return 0;
  Shape shape;shape.kind=kindFor(tool_);shape.color=shape.kind==Shape::Kind::Redact?QColor(Qt::black):drawingStyle_.color;
  shape.width=drawingStyle_.width;shape.strength=drawingStyle_.strength;shape.pixelate=drawingStyle_.pixelate;shape.fontPixels=drawingStyle_.fontPixels;shape.fontFamily=drawingStyle_.fontFamily;
@@ -826,7 +860,10 @@ bool EditorCanvas::setSelectionGeometry(const QRect& r){
  const auto* current=doc_.find(selected_);if(!current)return false;
  auto shape=*current;using Kind=Shape::Kind;
  if(shape.twoPoint()){shape.from=r.topLeft();shape.to=QPoint(r.x()+r.width(),r.y()+r.height());if(shape.from==shape.to)return false;}
- else if(shape.kind==Kind::Text)shape.rect.moveTopLeft(r.topLeft());
+ else if(shape.kind==Kind::Bubble){
+  translateShape(shape,r.topLeft()-shape.rect.topLeft());
+  if(!image.contains(shape.to))return false;
+ }else if(shape.kind==Kind::Text)shape.rect.moveTopLeft(r.topLeft());
  else if(shape.kind==Kind::Step){
   // A step stays round: the changed side sets the diameter.
   const int side=r.width()!=current->rect.width()?r.width():r.height();
@@ -841,7 +878,7 @@ bool EditorCanvas::setSelectionGeometry(const QRect& r){
 namespace {
 // "Insert places a … in the middle." for the kind a tool draws, a whole sentence per kind.
 QString insertPlaces(Shape::Kind kind){
- switch(kind){case Shape::Kind::Image:return strings::editor::layer::name();case Shape::Kind::Redact:return putgd::strings::editor::editor_canvas::insert_places_redaction();case Shape::Kind::Blur:return putgd::strings::editor::editor_canvas::insert_places_blur();case Shape::Kind::Arrow:return putgd::strings::editor::editor_canvas::insert_places_arrow();
+ switch(kind){case Shape::Kind::Bubble:return strings::editor::bubble::insert();case Shape::Kind::Image:return strings::editor::layer::name();case Shape::Kind::Redact:return putgd::strings::editor::editor_canvas::insert_places_redaction();case Shape::Kind::Blur:return putgd::strings::editor::editor_canvas::insert_places_blur();case Shape::Kind::Arrow:return putgd::strings::editor::editor_canvas::insert_places_arrow();
  case Shape::Kind::Rectangle:return putgd::strings::editor::editor_canvas::insert_places_rectangle();case Shape::Kind::Highlight:return putgd::strings::editor::editor_canvas::insert_places_highlight();case Shape::Kind::Text:return putgd::strings::editor::editor_canvas::insert_places_text_label();
  case Shape::Kind::Step:return putgd::strings::editor::editor_canvas::insert_places_step();case Shape::Kind::Pen:return putgd::strings::editor::editor_canvas::insert_places_pen_stroke();case Shape::Kind::Ellipse:return putgd::strings::editor::editor_canvas::insert_places_ellipse();case Shape::Kind::Line:return putgd::strings::editor::editor_canvas::insert_places_line();}
  return putgd::strings::editor::editor_canvas::insert_places_mark();
@@ -862,12 +899,12 @@ QString EditorCanvas::selectionSummary() const {
  for(qsizetype i=0;i<shapes.size();++i){
   const auto& shape=shapes[i];if(shape.id!=selected_)continue;
   const auto where=shape.twoPoint()?putgd::strings::editor::editor_canvas::from_x_y_to_x(shape.from.x(), shape.from.y(), shape.to.x(), shape.to.y())
-   :shape.kind==Shape::Kind::Text?putgd::strings::editor::editor_canvas::text_at_x_x_y(shape.text, shape.rect.x(), shape.rect.y(), shape.fontPixels)
+   :shape.hasText()?putgd::strings::editor::editor_canvas::text_at_x_x_y(shape.text, shape.rect.x(), shape.rect.y(), shape.fontPixels)
    :shape.kind==Shape::Kind::Step?putgd::strings::editor::editor_canvas::number_shape_centred_at_x(shape.number, stepCentre(shape.rect).x(), stepCentre(shape.rect).y(), shape.rect.width()):box(shape.box());
   return QStringList{putgd::strings::editor::editor_canvas::shape_selected_summary(kindLabel(shape.kind),i+1,shapes.size(),where),panHelp}.join(QLatin1Char(' '));
  }
  QStringList sentences{shapes.isEmpty()?putgd::strings::editor::editor_canvas::no_marks():putgd::strings::editor::editor_canvas::marks_none_selected(shapes.size())};
- if(drawingTool()||tool_==Tool::Text)sentences<<insertPlaces(kindFor(tool_));
+ if(drawingTool()||textTool(tool_))sentences<<insertPlaces(kindFor(tool_));
  if(tool_==Tool::Step)sentences<<putgd::strings::editor::editor_canvas::next_step_is_number(nextStep_);
  if(!shapes.isEmpty())sentences<<putgd::strings::editor::editor_canvas::cycle_marks_help();
  return (sentences<<panHelp).join(QLatin1Char(' '));
@@ -902,23 +939,24 @@ void EditorCanvas::cancelCrop(){
 
 Shape EditorCanvas::pendingText() const {
  const auto* existing=doc_.find(textShape_);Shape shape=existing?*existing:Shape{};
- if(!existing){shape.kind=Shape::Kind::Text;shape.color=drawingStyle_.color;shape.fontPixels=drawingStyle_.fontPixels;shape.fontFamily=drawingStyle_.fontFamily;shape.width=drawingStyle_.width;}
+ if(!existing){shape.kind=tool_==Tool::Bubble?Shape::Kind::Bubble:Shape::Kind::Text;shape.color=drawingStyle_.color;shape.fontPixels=drawingStyle_.fontPixels;shape.fontFamily=drawingStyle_.fontFamily;shape.width=drawingStyle_.width;}
  shape.text=textEditor_?textEditor_->text().trimmed():QString{};
- const QFontMetrics metrics(textFont(shape.fontFamily,shape.fontPixels));
- shape.rect=QRect(textAnchor_.toPoint(),QSize(metrics.horizontalAdvance(shape.text)+1,metrics.height()));return shape;
+ shape.rect=QRect(textAnchor_.toPoint(),shape.labelSize());
+ if(!existing&&shape.kind==Shape::Kind::Bubble)shape.to=shape.defaultTail(doc_.crop());
+ return shape;
 }
 bool EditorCanvas::textOutsideImage() const {
  const QRectF bounds(tool_==Tool::Crop?cropDraft_:doc_.crop());
  auto outside=[&](const Shape& shape){const auto ink=textOutputBounds(shape);return !ink.isEmpty()&&!bounds.contains(ink);};
  if(textEditor_&&outside(pendingText()))return true;
- for(const auto& shape:doc_.shapes())if(shape.kind==Shape::Kind::Text&&!(textEditor_&&shape.id==textShape_)&&outside(shape))return true;
+ for(const auto& shape:doc_.shapes())if(shape.hasText()&&!(textEditor_&&shape.id==textShape_)&&outside(shape))return true;
  return false;
 }
 bool EditorCanvas::selectAffectedText(){
  if(textEditor_)finishText(true);
  const QRectF bounds(tool_==Tool::Crop?cropDraft_:doc_.crop());
  QList<quint64> affected;
- for(const auto& shape:doc_.shapes())if(shape.kind==Shape::Kind::Text){const auto ink=textOutputBounds(shape);if(!ink.isEmpty()&&!bounds.contains(ink))affected.append(shape.id);}
+ for(const auto& shape:doc_.shapes())if(shape.hasText()){const auto ink=textOutputBounds(shape);if(!ink.isEmpty()&&!bounds.contains(ink))affected.append(shape.id);}
  if(affected.isEmpty())return false;
  const auto id=affected[(affected.indexOf(selected_)+1)%affected.size()];
  // Identifying a clipped mark must not apply or discard the crop being reviewed.

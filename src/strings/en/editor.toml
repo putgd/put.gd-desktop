@@ -255,7 +255,7 @@ text = "Shape has unsupported fields"
 context = "Command feedback for users and agents in editing commands sent to the image editor."
 
 [editor.editor_commands.shape_kind_must_be_redact]
-text = "Shape kind must be redact, blur, arrow, line, rectangle, ellipse, pen, step, text or highlight"
+text = "Shape kind must be redact, blur, arrow, line, rectangle, ellipse, pen, step, text, bubble or highlight"
 context = "Command feedback for users and agents in editing commands sent to the image editor."
 
 [editor.editor_commands.shape_lies_outside_the_image]
@@ -475,7 +475,7 @@ text = "Choose another location…"
 context = "Button label in the image editor."
 
 [editor.editor_window.choose_redact_blur_arrow_line]
-text = "Choose redact, blur, arrow, line, rectangle, ellipse, pen, highlight or step first. Add text with editor.apply"
+text = "Choose redact, blur, arrow, line, rectangle, ellipse, pen, highlight or step first. Add text and speech bubbles with editor.apply"
 context = "Command feedback for users and agents in image editor view controls."
 
 [editor.editor_window.clear_quick_redact_suggestions_keeping]
@@ -2185,7 +2185,7 @@ params = {action = "code"}
 context = "Agent error: an editor action given parameters it does not take. action is the action's API name."
 
 [editor.editor_window.tool_must_be]
-text = "tool must be select, redact, blur, crop, arrow, line, rectangle, ellipse, pen, highlight, text, step, copyText or style"
+text = "tool must be select, redact, blur, crop, arrow, line, rectangle, ellipse, pen, highlight, text, bubble, step, copyText or style"
 context = "Agent error: editor tool action with an unknown tool. The words are API names."
 
 [editor.editor_window.choose_the_step_tool_first]
@@ -2398,3 +2398,27 @@ context = "An image to insert is unreadable or unsupported."
 [editor.layer.full]
 text = "Inserted images can total up to 24 megapixels. Remove one or choose a smaller image."
 context = "The added image would exceed the editor's image layer budget."
+
+[editor.bubble.name]
+text = "Speech bubble"
+context = "Editor tool and selected mark."
+
+[editor.bubble.place]
+text = "Place speech bubble"
+context = "Button to start typing in a new balloon on the canvas."
+
+[editor.bubble.insert]
+text = "Press Insert to type in a speech bubble."
+context = "Keyboard help on the canvas."
+
+[editor.bubble.help]
+text = "Click the image, type your message and press Enter."
+context = "How to add a speech bubble."
+
+[editor.bubble.selected]
+text = "Drag the tip to point at something. Double-click the bubble to edit the text."
+context = "How to aim and edit a selected speech bubble."
+
+[editor.bubble.tail]
+text = "Only a speech bubble takes a tail. Use [x, y] inside the image."
+context = "The tail field in an editor command is invalid."
