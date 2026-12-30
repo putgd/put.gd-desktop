@@ -1,4 +1,5 @@
 #include "SettingsGuiFixture.h"
+#include "Announcements.h"
 #include "storage/b2/B2Common.h"
 #include "storage/s3/R2Settings.h"
 #include "storage/s3/S3Provider.h"
@@ -19,6 +20,8 @@
 #include <QHBoxLayout>
 #include <QPointer>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QToolTip>
 // Secrets typed, stored or revealed in Settings never reach the configuration,
 // saved view state, a credential hint reply or another destination.
@@ -195,6 +198,50 @@ private slots:
   answer("Connects as emma");PUTGD_TRY_COMPARE(int(tests.size()),1);
   QVERIFY(!password->isEnabled()&&!key->isEnabled()&&!passphrase->isEnabled());
   tests.takeFirst()({},{{"summary","Connected"}});PUTGD_TRY_VERIFY(password->isEnabled()&&test->isEnabled());
+ }
+ // #4342: after Trust key and Create folder put.gd asks for another test. It says so beside Test upload,
+ // brings that row into view and covers nothing of the button.
+ void testAgainIsSaidBesideTheButton(){
+  QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  auto doc=Settings::defaults();doc["profiles"]=QJsonArray{QJsonObject{{"id","sftp-again"},{"label","SFTP here"},{"provider","sftp"},
+   {"settings",QJsonObject{{"server","127.0.0.1:2222"},{"user","anna"},{"folder","/upload/captures"},{"publicUrlBase",QJsonValue::Null},{"hostKeyFingerprint",QJsonValue::Null}}},
+   {"credentials",QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}}}}};QVERIFY(service.save(doc,{}));
+  UiSessionFixture fixture(service,secrets);fixture.setup.setNamedCredentials(sftp::namedCredentials);
+  QStringList steps;QList<JsonReply> replies;
+  fixture.setup.setProviderSetup([&](const QString& kind,const Destination&,const QJsonObject&,JsonReply reply,auto){
+   if(kind=="inspectAccount"){reply({},{{"line","Connects as anna"}});return;}
+   steps.append(kind);replies.append(reply);});
+  MainWindow window(fixture.session);window.resize(1120,640);window.navigate("destinations");window.show();window.activateWindow();QVERIFY(putgd::test::waitForWindowActive(&window));
+  auto* test=window.findChild<QPushButton*>("testDestination");auto* scroll=window.findChild<QScrollArea*>("destinationScroll");
+  const auto uncovered=[&]{const auto r=test->rect().adjusted(4,4,-4,-4);for(const auto& at:{r.topLeft(),r.topRight(),r.center(),r.bottomLeft(),r.bottomRight()})if(window.childAt(test->mapTo(&window,at))!=test)return false;return true;};
+  const auto status=[&]{auto state=std::make_shared<QJsonObject>();window.settings()->sftpCommand({{"action","inspect"}},[state](Error,QJsonObject s){*state=s;});waitFor([&]{return !state->isEmpty();});return (*state)["status"].toString();};
+  // Presses Test upload, which fails with this error, and then the button that offers the way out.
+  const auto failsWith=[&](const Error& error,const char* offer){
+   scroll->ensureWidgetVisible(test);if(!waitFor([&]{return test->isEnabled()&&uncovered();}))return false;
+   steps.clear();QTest::mouseClick(test,Qt::LeftButton);if(!waitFor([&]{return steps==QStringList{"testDestination"};}))return false;
+   replies.takeFirst()(error,{});auto* button=window.findChild<QPushButton*>(offer);
+   if(!waitFor([&]{return button->isVisible()&&button->isEnabled();}))return false;
+   scroll->verticalScrollBar()->setValue(0);scroll->ensureWidgetVisible(button);if(uncovered())return false;       // the row is out of sight here
+   steps.clear();QTest::mouseClick(button,Qt::LeftButton);return waitFor([&]{return steps.size()==1;});};
+  Announcements heard;
+  const QString fingerprint="ED25519 SHA256:lKD1cde7y8vs6nPz/4s3tCa5I1qSUf7Et8Vb93KG/90";
+  QVERIFY(failsWith({"ssh_host_unknown_key","Unknown host key",{{"fingerprint",fingerprint}}},"sftpTrustKey"));QCOMPARE(steps,QStringList{"trustHostKey"});
+  replies.takeFirst()({},{{"fingerprint",fingerprint}});
+  PUTGD_TRY_VERIFY(status().contains("Test again"));PUTGD_TRY_VERIFY(uncovered());
+  auto* notice=window.findChild<QLabel*>("destinationTestNotice");QVERIFY(notice&&notice->isVisible());
+  QVERIFY(notice->text().contains(fingerprint));QCOMPARE(status(),notice->text());
+  if(Announcements::supported)PUTGD_TRY_COMPARE(Announcements::said().count(notice->text()),1);
+
+  // The press starts the test, and the message is gone. A folder the server lacks is the other way to it.
+  QVERIFY(failsWith({"sftp_folder_missing","No such folder",{{"path","/upload/captures"}}},"sftpCreateFolder"));QCOMPARE(steps,QStringList{"createFolder"});
+  QVERIFY(notice->isHidden());
+  replies.takeFirst()({},{{"path","/upload/captures"}});
+  PUTGD_TRY_VERIFY(notice->isVisible()&&notice->text().contains("/upload/captures"));PUTGD_TRY_VERIFY(uncovered());QCOMPARE(status(),notice->text());
+  if(Announcements::supported)PUTGD_TRY_COMPARE(Announcements::said().count(notice->text()),1);
+
+  // Another folder is another question: the message doesn't stay beside it.
+  auto* folder=window.findChild<QLineEdit*>("sftpFolder");folder->setFocus();folder->selectAll();QTest::keyClicks(folder,"/upload/other");test->setFocus();
+  PUTGD_TRY_VERIFY(notice->isHidden());
  }
  // #2103: ui.encryptedLinks answers a mode change only once the file has it, so an agent's next
  // call (setup.storeEncryptPassphrase reads the saved mode) never races the save. Two Capture
