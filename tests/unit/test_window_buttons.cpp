@@ -1,3 +1,4 @@
+#include "core/HostEnvironment.h"
 #include "fixtures/Waits.h"
 #include "ui/WindowButtons.h"
 
@@ -51,6 +52,48 @@ esac
 
         WindowButtons buttons("GNOME", fixture.path());
         const WindowButtonLayout startup{{}, {"minimize"}};
+        PUTGD_TRY_COMPARE(buttons.layout(), startup);
+
+        QFile changed(fixture.filePath("changed"));
+        QVERIFY(changed.open(QIODevice::WriteOnly));
+        changed.close();
+        const WindowButtonLayout live{{"close", "minimize", "maximize"}, {}};
+        PUTGD_TRY_COMPARE(buttons.layout(), live);
+    }
+
+    // #4306: putgd-ui --edit-image clears XDG_CURRENT_DESKTOP after host::keep().
+    void editorFollowsTheDesktopItCleared()
+    {
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        QFile gsettings(fixture.filePath("gsettings"));
+        QVERIFY(gsettings.open(QIODevice::WriteOnly));
+        constexpr auto script = R"SH(#!/bin/sh
+set -eu
+test "$2" = org.gnome.desktop.wm.preferences
+test "$3" = button-layout
+case "$1" in
+    get) printf "'%s'\n" 'appmenu:close' ;;
+    monitor)
+        while [ ! -e "$PUTGD_BUTTONS_FIXTURE/changed" ]; do sleep 0.02; done
+        printf "button-layout: '%s'\n" 'close,minimize,maximize:'
+        ;;
+    *) exit 1 ;;
+esac
+)SH";
+        QVERIFY(gsettings.write(script) > 0);
+        QVERIFY(gsettings.flush());
+        gsettings.close();
+        QVERIFY(gsettings.setPermissions(QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+
+        qputenv("PUTGD_BUTTONS_FIXTURE", fixture.path().toLocal8Bit());
+        qputenv("PATH", fixture.path().toLocal8Bit() + ':' + qgetenv("PATH"));
+        qputenv("XDG_CURRENT_DESKTOP", "ubuntu:GNOME");
+        putgd::host::keep("XDG_CURRENT_DESKTOP");
+        qunsetenv("XDG_CURRENT_DESKTOP");
+
+        auto& buttons = WindowButtons::instance();
+        const WindowButtonLayout startup{{}, {"close"}};
         PUTGD_TRY_COMPARE(buttons.layout(), startup);
 
         QFile changed(fixture.filePath("changed"));
