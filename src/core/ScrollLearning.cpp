@@ -448,6 +448,7 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
     if (!above && !below) weak[i] = 0;
   }
   const PinVotes evidence{stay, stayFlat, move, astray, beyond, apart};
+  learnGround(cur, ref, d, evidence);
   finishPinMask(cur, ref, d, evidence, weak);
 }
 
