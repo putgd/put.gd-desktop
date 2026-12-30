@@ -32,6 +32,8 @@ const source = new TextDecoder('utf-8', {fatal: true}).decode(contents)
     .replace(/^import .*;$/gm, '')
     .replace('export default class PutgdExtension', 'globalThis.PutgdExtension = class PutgdExtension')
     .replace('const RegionSelection = ', 'globalThis.RegionSelection = ')
+    .replace('class FrozenPixelSampler ', 'globalThis.FrozenPixelSampler = class FrozenPixelSampler ')
+    .replace('class ScreenTool ', 'globalThis.ScreenTool = class ScreenTool ')
     .replace('const RegionSelector = ', 'globalThis.RegionSelector = ');
 const resident = ':1.50';
 const residentPid = 1000;
@@ -933,4 +935,219 @@ print('PASS helper PID rejection and unauthorized caller refusal');
     assert.deepEqual(popped, [selectorGrab]);
 
     print('PASS hotkeys allow OVERVIEW without lock/modal modes and Esc stops at RegionSelector');
+}
+
+// 10. Color Picker on-demand crop tiles: coalesced fast sweeps, mixed-DPI multi-monitor
+//     coordinate math, edge/corner clamping, click-during-sweep freeze, and clean cancel.
+{
+    const savedComposite = Shell.Screenshot.composite_to_stream;
+    const savedGetPointer = context.global.get_pointer;
+    const savedTheme = context.St.ThemeContext;
+    const savedDrawingArea = context.St.DrawingArea;
+    const savedMemStream = Gio.MemoryOutputStream;
+
+    context.Clutter.EventType.MOTION = 4;
+    context.Clutter.BUTTON_SECONDARY = 3;
+    context.Clutter.KEY_Return = 0xff0d;
+    context.Clutter.KEY_KP_Enter = 0xff8d;
+    context.Clutter.KEY_Left = 0xff51;
+    context.Clutter.KEY_Right = 0xff53;
+    context.Clutter.KEY_Up = 0xff52;
+    context.Clutter.KEY_Down = 0xff54;
+    context.Clutter.ModifierType.CONTROL_MASK = 4;
+    context.St.ThemeContext = {get_for_stage: () => ({scale_factor: 1})};
+    context.St.DrawingArea = class extends Widget {
+        queue_repaint() {this.repaints = (this.repaints ?? 0) + 1;}
+    };
+    let closedStreams = 0;
+    Gio.MemoryOutputStream = {
+        new_resizable: () => ({close() {closedStreams++;}}),
+    };
+
+    // Deterministic pixel generator for a 4800x1620 frozen stage texture (1.5x mixed-DPI 2-monitor layout).
+    const texW = 4800, texH = 1620;
+    const pixelAt = (x, y) => [(x * 7 + y * 3) & 255, (x * 13 + y * 5) & 255, (x ^ y) & 255];
+    const makePixbuf = (x, y, w, h) => {
+        const bytes = new Uint8Array(w * h * 4);
+        for (let row = 0; row < h; row++) {
+            for (let col = 0; col < w; col++) {
+                const [r, g, b] = pixelAt(x + col, y + row);
+                const off = (row * w + col) * 4;
+                bytes[off] = r; bytes[off + 1] = g; bytes[off + 2] = b; bytes[off + 3] = 255;
+            }
+        }
+        return {width: w, height: h, rowstride: w * 4, n_channels: 4, get_pixels: () => bytes};
+    };
+    const fakeTex = {get_width: () => texW, get_height: () => texH};
+
+    // 10a. Tile geometry & screen-edge/corner clamping (including tiny textures).
+    const edgeSampler = new globalThis.FrozenPixelSampler(fakeTex);
+    assert.deepEqual(edgeSampler.tileRect(0, 0), [0, 0, 64, 64]);
+    assert.deepEqual(edgeSampler.tileRect(2, 3), [0, 0, 64, 64]);
+    assert.deepEqual(edgeSampler.tileRect(texW - 1, texH - 1), [texW - 64, texH - 64, 64, 64]);
+    assert.deepEqual(edgeSampler.tileRect(500, 300), [468, 268, 64, 64]);
+    const tinySampler = new globalThis.FrozenPixelSampler({get_width: () => 12, get_height: () => 8});
+    assert.deepEqual(tinySampler.tileRect(6, 4), [0, 0, 12, 8]);
+
+    // Controllable async composite_to_stream queue to test coalescing, click-in-flight, and cancel.
+    const calls = [];
+    const deferreds = [];
+    let deferMode = false;
+    Shell.Screenshot.composite_to_stream = (_tex, x, y, w, h) => {
+        calls.push([x, y, w, h]);
+        if (!deferMode)
+            return Promise.resolve(makePixbuf(x, y, w, h));
+        return new Promise(resolve => deferreds.push(() => resolve(makePixbuf(x, y, w, h))));
+    };
+
+    const makeSelectorAndTool = async (initX, initY, layout, scale) => {
+        context.global.get_pointer = () => [initX, initY];
+        const sampler = new globalThis.FrozenPixelSampler(fakeTex);
+        const initPx = Math.max(0, Math.min(texW - 1, Math.floor(initX * scale)));
+        const initPy = Math.max(0, Math.min(texH - 1, Math.floor(initY * scale)));
+        assert.equal(await sampler.load(initPx, initPy), true);
+        let settledValue = undefined;
+        let desc = '';
+        const hint = Object.assign(new Widget(), {hide() {this.visible = false;}, remove_all_transitions() {}});
+        const size = Object.assign(new Widget(), {
+            style: '',
+            get_style() {return this.style;},
+            set_style(s) {this.style = s;},
+            show() {this.visible = true;},
+        });
+        const selector = {
+            _hint: hint, _size: size, _closed: false, _children: [],
+            add_child(c) {this._children.push(c);},
+            get_accessible: () => ({set_description(d) {desc = d;}}),
+            _settle(v) {settledValue = v; this._closed = true; this._tool?.dispose?.();},
+            cancel() {this._settle(null);},
+            settled: () => settledValue,
+            description: () => desc,
+        };
+        const tool = new globalThis.ScreenTool(selector, 'hex', scale, sampler, layout);
+        selector._tool = tool;
+        return {selector, tool, sampler};
+    };
+
+    // Mixed-DPI dual-monitor layout: 1920x1080 @ 1.0x + 1280x720 @ 1.5x on scale=1.5 stage texture (4800x1620).
+    const dualLayout = [
+        {identity: 'HDMI-1', logical: [0, 0, 1920, 1080], density: 1.0},
+        {identity: 'DP-1', logical: [1920, 0, 1280, 720], density: 1.5},
+    ];
+
+    // 10b. Initial load only crops 64x64 (never 4800x1620) and matches pixel at (0,0) corner edge!
+    calls.length = 0;
+    closedStreams = 0;
+    {
+        const {selector, tool, sampler} = await makeSelectorAndTool(0, 0, dualLayout, 1.5);
+        assert.deepEqual(calls, [[0, 0, 64, 64]]);
+        assert.equal(closedStreams, 1);
+        assert.equal(sampler.coversLoupe(0, 0), true);
+        const [r, g, b] = pixelAt(0, 0);
+        assert.equal(tool.reading.rgb, r * 65536 + g * 256 + b);
+        assert.deepEqual(tool.reading.pixels, [0, 0]);
+        assert.deepEqual(tool.reading.logical, [0, 0]);
+        // Draw 9x9 loupe at (0,0) corner: skips out-of-bounds negative coords without throwing.
+        const filled = [];
+        tool.drawGrid({
+            get_context: () => ({
+                setSourceRGB() {},
+                setLineWidth() {},
+                rectangle(rx, ry, rw, rh) {filled.push([rx, ry, rw, rh]);},
+                fill() {}, stroke() {}, $dispose() {},
+            }),
+        });
+        // 5x5 in-bounds corner cells + 1 swatch + 4 outline strokes = 30 rectangles.
+        assert.equal(filled.length, 25 + 1 + 4);
+        selector.cancel();
+        assert.equal(sampler._texture, null);
+    }
+
+    // 10c. Fast pointer sweep across mixed-DPI second monitor coalesces to 1 in-flight fetch at a time!
+    calls.length = 0;
+    deferreds.length = 0;
+    {
+        const {selector, tool} = await makeSelectorAndTool(100, 100, dualLayout, 1.5);
+        assert.equal(calls.length, 1);
+        deferMode = true;
+        // Rapidly sweep across monitor 1 into monitor 2 (10 events while first tile fetch is in flight).
+        for (let k = 1; k <= 10; k++) {
+            tool.input({type: () => Clutter.EventType.MOTION, get_coords: () => [2000 + k * 50, 200 + k * 20]});
+        }
+        // Only ONE fetch launched so far (for k=1); k=2..10 coalesced into _wanted!
+        assert.equal(calls.length, 2);
+        assert.equal(deferreds.length, 1);
+        assert.equal(tool.reading, null); // Never shows stale color from old tile!
+        // Resolve first sweep fetch -> pump automatically launches ONE fetch for the latest point (k=10).
+        deferreds.shift()();
+        await flush();
+        assert.equal(calls.length, 3);
+        assert.equal(deferreds.length, 1);
+        // Resolve final fetch -> reading updates to exact pixel on monitor 2 (2500, 400).
+        deferreds.shift()();
+        await flush();
+        const expPx = Math.floor(2500 * 1.5), expPy = Math.floor(400 * 1.5);
+        const [r, g, b] = pixelAt(expPx, expPy);
+        assert.equal(tool.reading.rgb, r * 65536 + g * 256 + b);
+        assert.deepEqual(tool.reading.pixels, [expPx - Math.floor(1920 * 1.5), expPy]);
+        assert.deepEqual(tool.reading.logical, [2500, 400]);
+        selector.cancel();
+        deferMode = false;
+    }
+
+    // 10d. Click outside cached tile while another fetch is in flight freezes exact click coord & awaits frozen tile!
+    calls.length = 0;
+    deferreds.length = 0;
+    {
+        const {selector, tool} = await makeSelectorAndTool(100, 100, dualLayout, 1.5);
+        deferMode = true;
+        // Start hover fetch at (500, 300), then immediately click far away at (3100, 700) and jitter pointer!
+        tool.input({type: () => Clutter.EventType.MOTION, get_coords: () => [500, 300]});
+        assert.equal(deferreds.length, 1);
+        tool.input({type: () => Clutter.EventType.BUTTON_RELEASE, get_button: () => Clutter.BUTTON_PRIMARY, get_coords: () => [3100, 700]});
+        // Subsequent mouse jitter while committing MUST NOT move the frozen click coordinate.
+        tool.input({type: () => Clutter.EventType.MOTION, get_coords: () => [10, 10]});
+        assert.equal(selector.settled(), undefined);
+        // Finish in-flight hover fetch -> commit immediately fetches exact click tile at (3100*1.5=4650, 700*1.5=1050).
+        deferreds.shift()();
+        await flush();
+        assert.equal(deferreds.length, 1);
+        deferreds.shift()();
+        await flush();
+        const clickPx = Math.floor(3100 * 1.5), clickPy = Math.floor(700 * 1.5);
+        const [r, g, b] = pixelAt(clickPx, clickPy);
+        assert.deepEqual(selector.settled(), {
+            rgb: r * 65536 + g * 256 + b,
+            pixels: [clickPx - Math.floor(1920 * 1.5), clickPy],
+            logical: [3100, 700],
+        });
+        deferMode = false;
+    }
+
+    // 10e. Escape while a commit tile fetch is in flight cancels cleanly and releases texture.
+    calls.length = 0;
+    deferreds.length = 0;
+    {
+        const {selector, tool, sampler} = await makeSelectorAndTool(100, 100, dualLayout, 1.5);
+        deferMode = true;
+        tool.input({type: () => Clutter.EventType.BUTTON_RELEASE, get_button: () => Clutter.BUTTON_PRIMARY, get_coords: () => [2800, 500]});
+        assert.equal(deferreds.length, 1);
+        tool.input({type: () => Clutter.EventType.KEY_PRESS, get_key_symbol: () => Clutter.KEY_Escape});
+        assert.equal(selector.settled(), null);
+        assert.equal(sampler._texture, null);
+        assert.equal(sampler._tile, null);
+        // Late-resolving fetch is cleanly ignored.
+        deferreds.shift()();
+        await flush();
+        assert.equal(selector.settled(), null);
+        assert.equal(sampler._tile, null);
+        deferMode = false;
+    }
+
+    Shell.Screenshot.composite_to_stream = savedComposite;
+    context.global.get_pointer = savedGetPointer;
+    context.St.ThemeContext = savedTheme;
+    context.St.DrawingArea = savedDrawingArea;
+    Gio.MemoryOutputStream = savedMemStream;
+    print('PASS Color Picker on-demand crop tiles coalesce sweeps, clamp edges, freeze click coords, and cancel cleanly');
 }
