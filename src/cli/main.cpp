@@ -41,7 +41,7 @@ int runPageCommand(int argc,char** argv) {
  parser.addPositionalArgument("items",putgd::strings::cli::main::share_history_ids_in_album(),"ID[:CAPTION]...");
  const auto id=QUuid::createUuid().toString(QUuid::WithoutBraces);
  if(!parser.parse(app.arguments()))return putgd::cli::fail(id,"invalid_request",putgd::strings::cli::main::page_usage());
- if(parser.isSet("help"))parser.showHelp(0);
+ if(parser.isSet("help")||parser.isSet("help-all"))parser.showHelp(0);
  const auto requestId=parser.isSet("request-id")?parser.value("request-id"):id;
  const auto positional=parser.positionalArguments();const auto command=positional.value(1);
  const bool shareOptions=parser.isSet("title")||parser.isSet("profile")||parser.isSet("encrypt")||parser.isSet("passphrase-file");

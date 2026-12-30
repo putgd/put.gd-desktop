@@ -194,7 +194,15 @@ text = "errors.record is for put.gd's own windows. Read the log with errors.list
 context = "Command help and feedback for people using putgd-cli commands."
 
 [cli.main.json_client_the_resident_put]
-text = "JSON client for the resident put.gd session"
+text = """Send a JSON request to the running put.gd session.
+
+Commands
+  upload          Upload files
+  open            Open a shared link
+  page            Share or inspect an album
+  --version-json  Print build details as JSON
+
+Run putgd-cli COMMAND --help for command options."""
 context = "Command help and feedback for people using putgd-cli commands."
 
 [cli.main.json_parameter_object]
