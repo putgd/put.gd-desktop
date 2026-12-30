@@ -2515,7 +2515,15 @@ connect(combo,&QComboBox::activated,this,[this,combo,edit,showForever](int index
  // #1704: typed text is queued once typing pauses or the field is left; a choice, a toggle, a
  // paste or a value set for the user is queued at once.
  typingPause_=new QTimer(this);typingPause_->setSingleShot(true);typingPause_->setInterval(600);connect(typingPause_,&QTimer::timeout,this,&SettingsWindow::flushTyping);
- const auto typing=[this](QWidget* control){if(!control->hasFocus()||pasting_==control)return false;if(typingControl_&&typingControl_!=control)flushTyping();typingControl_=control;typingPause_->start();return true;};
+ const auto typing=[this](QWidget* control){
+  if(!control->hasFocus())return false;
+  // A partial limit can delete logs and reports. Leave these two edits to
+  // editingFinished (Enter or focus loss), even for a paste or a long pause.
+  if(control==numbers_.value("logDays")||control==numbers_.value("logBytes"))return true;
+  if(pasting_==control)return false;
+  if(typingControl_&&typingControl_!=control)flushTyping();
+  typingControl_=control;typingPause_->start();return true;
+ };
  // A paste is marked for the change it makes, then forgotten.
  const auto pasted=[this](QWidget* control){pasting_=control;QTimer::singleShot(0,this,[this]{pasting_=nullptr;});};
  const auto leftField=[this](QWidget* control){if(control==typingControl_)flushTyping();};
@@ -5275,6 +5283,17 @@ QJsonObject SettingsWindow::saveViewState()const{
  QJsonObject state{{"draft",candidate()},{"numbers",numbers},{"profileEditors",editors},{"baseRevision",baseRevision_},{"observedRevision",observed_},{"dirty",dirty_},{"autosaveBlocked",autosaveBlocked_},{"conflict",conflict_},{"initialProfile",initialProfile_},{"profileIndex",profile_->currentIndex()},{"section",currentPage()},{"advanced",findControl<QToolButton*>("advancedSettings")->isChecked()},{"resourceLimits",resourceLimitsToggle_->isChecked()},{"desktopSupportDetails",findChild<QToolButton*>("desktopSupportDetailsToggle")->isChecked()},{"geometry",QJsonArray{x(),y(),width(),height()}},{"setupJobs",setupJobs_},{"provisionalProfile",provisionalProfile_},{"captureRouting",captureRoutingState()}};
  // The configuration the draft was based on, when it is known (#1704).
  if(const auto base=restoredDraft_?restoredBase_:baseDocument_.isEmpty()?acceptedDocument():baseDocument_;!base.isEmpty())state["baseDocument"]=base;
+ // Restoring a checkpoint replays draft edits. Keep a half-typed limit out
+ // of both the replayed document and the text restored to its editor.
+ for(const auto* key:{"logDays","logBytes"}){
+  const auto* edit=numbers_.value(key);
+  if(!edit->hasFocus()||!edit->isModified())continue;
+  const auto saved=state["baseDocument"].toObject()["retention"].toObject().value(key);
+  auto doc=state["draft"].toObject(),retention=doc["retention"].toObject();
+  retention.insert(key,saved);doc["retention"]=retention;state["draft"]=doc;
+  numbers[key]=saved.isUndefined()?edit->property("defaultText").toString():ByteSize::exact(saved.toInteger(),displayUnit(key));
+  state["numbers"]=numbers;
+ }
  // Do not even export unclassified provider text to the resident. A content-free
  // rejection keeps the actual draft in this window until the user corrects it.
  if(auto error=validateUiState({{"schemaVersion",1},{"settings",state}}))return {{"stateError",error.code}};

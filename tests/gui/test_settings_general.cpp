@@ -298,6 +298,25 @@ private slots:
   PUTGD_TRY_VERIFY(window.settings()->flushAutosave()&&service.snapshot().logDays==Settings{}.logDays);
   QVERIFY(!days->property("invalid").toBool());
   QCOMPARE(service.snapshot().logBytes,saved.logBytes);
+  // Flush the same pending edits as the typing timer without waiting for it.
+  // Saving just the first digit could immediately prune logs and reports.
+  QVERIFY(window.settings()->showPage("Advanced"));window.activateWindow();
+  limitsToggle->setChecked(true);days->setFocus();PUTGD_TRY_VERIFY(days->hasFocus());
+  days->selectAll();QTest::keyClicks(days,"3");QCOMPARE(days->text(),QString("3"));
+  PUTGD_TRY_VERIFY(window.settings()->flushAutosave());
+  QCOMPARE(service.snapshot().logDays,14);
+  const auto checkpoint=window.settings()->saveViewState();
+  QCOMPARE(checkpoint["numbers"].toObject()["logDays"].toString(),QString("14"));
+  QCOMPARE(checkpoint["draft"].toObject()["retention"].toObject().value("logDays"),
+           service.document()["retention"].toObject().value("logDays"));
+  QTest::keyClicks(days,"0");QTest::keyClick(days,Qt::Key_Return);
+  PUTGD_TRY_COMPARE(service.snapshot().logDays,30);
+  size->setFocus();PUTGD_TRY_VERIFY(size->hasFocus());
+  size->selectAll();QTest::keyClicks(size,"9");QCOMPARE(size->text(),QString("9"));
+  PUTGD_TRY_VERIFY(window.settings()->flushAutosave());
+  QCOMPARE(service.snapshot().logBytes,saved.logBytes);
+  QTest::keyClicks(size,"0");days->setFocus();
+  PUTGD_TRY_COMPARE(service.snapshot().logBytes,90*1024*1024);
   qInfo("settings_limits_ms=%lld",elapsed.elapsed());
  }
  void managePreviewStorage(){
