@@ -46,9 +46,31 @@ QString x264Preset(const QSize& size, int fps) {
 // input PTS said (vaapih264enc, x264enc and openh264enc keep the input PTS),
 // so a capture that drops repeats must restore each output buffer's time.
 bool encoderRestamps(const QString& name) { return name == "vah264lpenc" || name == "vah264enc"; }
+bool vaSupportsCqp(const QString& name) {
+    GstElement* element = gst_element_factory_make(name.toUtf8().constData(), nullptr);
+    if (!element) return false;
+    GObjectClass* klass = G_OBJECT_GET_CLASS(element);
+    GParamSpec* spec = g_object_class_find_property(klass, "rate-control");
+    bool ok = false;
+    if (spec && G_IS_PARAM_SPEC_ENUM(spec)) {
+        GEnumClass* enumClass = G_PARAM_SPEC_ENUM(spec)->enum_class;
+        ok = enumClass && g_enum_get_value_by_nick(enumClass, "cqp") != nullptr
+             && g_object_class_find_property(klass, "qpi") != nullptr
+             && g_object_class_find_property(klass, "qpp") != nullptr;
+    }
+    gst_object_unref(element);
+    return ok;
+}
 QString encoderDescription(const QString& name, int kbps, int fps, const QSize& size, bool allCores) {
     const int keyint = std::max(1, fps * 2);
-    if (encoderRestamps(name)) return QStringLiteral("%1 bitrate=%2 key-int-max=%3 b-frames=0").arg(name).arg(kbps).arg(keyint);
+    if (encoderRestamps(name)) {
+        // Constant QP matches FFmpeg h264_vaapi (CQP=24) and Intel vah264lpenc;
+        // AMD Mesa's vah264enc defaults to CBR and pads desktop frames to the
+        // full target bitrate (~16x larger working clips).
+        if (vaSupportsCqp(name))
+            return QStringLiteral("%1 rate-control=cqp qpi=24 qpp=24 key-int-max=%2 b-frames=0").arg(name).arg(keyint);
+        return QStringLiteral("%1 bitrate=%2 key-int-max=%3 b-frames=0").arg(name).arg(kbps).arg(keyint);
+    }
     // Intel's iHD driver refuses CBR and VBR for this element; constant QP is the one mode every VA driver has.
     if (name == "vaapih264enc") return QStringLiteral("vaapih264enc rate-control=cqp init-qp=24 keyframe-period=%1").arg(keyint);
     // A recording has no latency budget: frame threads (one frame in flight
@@ -286,6 +308,18 @@ GstPadProbeReturn RecordingPipeline::stampFrame(GstPad* pad, GstPadProbeInfo* in
     if (headerPts >= 0) clock->headerPts = headerPts;
     if (clock->lastArrival >= 0) clock->interval.add(running - clock->lastArrival);
     clock->lastArrival = running;
+    // Check the cadence lock before the full-frame memcmp when an early frame
+    // would be dropped regardless of content: KWin delivers >100 fps under
+    // max-framerate=0/1, so skipping memcmp on early frames avoids gigabytes
+    // per second of wasted memory bandwidth while preserving the afterRepeat
+    // rule (a changed frame right after a passed repeat still takes the next slot).
+    const bool useLock = !clock->compositorTimes && clock->locked;
+    const bool own = useLock && clock->ownFrames && GST_BUFFER_FLAG_IS_SET(buffer, GST_BUFFER_FLAG_DROPPABLE);
+    qint64 locked = -1;
+    if (useLock) {
+        locked = lockedFrameTime(running, clock->previous, clock->lock, own);
+        if (locked < 0 && (!clock->lastWasRepeat || own)) { ++clock->early; if (own) ++clock->ownHeld; return GST_PAD_PROBE_DROP; }
+    }
     // The same content again adds nothing a repeat at the encoder would not,
     // and dropping it keeps its slot for the next new frame. The comparison is
     // exact (a small change anywhere counts) and usually stops at the first
@@ -314,10 +348,6 @@ GstPadProbeReturn RecordingPipeline::stampFrame(GstPad* pad, GstPadProbeInfo* in
     if (!clock->compositorTimes) {
         frame = pipewireFrameTime(-1, 0, running, clock->previous);
         if (clock->locked) {
-            // The image-copy source's cursor-only frame (#1364) is the recorder's own and waits
-            // for its slot's time, so the screen's next change keeps the slot (see FrameLock).
-            const bool own = clock->ownFrames && GST_BUFFER_FLAG_IS_SET(buffer, GST_BUFFER_FLAG_DROPPABLE);
-            qint64 locked = lockedFrameTime(running, clock->previous, clock->lock, own);
             // A change right after a passed repeat takes the next slot rather
             // than waiting for the next keepalive (or missing a clip stopped first).
             if (locked < 0 && clock->lastWasRepeat && !same && !own) { locked = clock->previous + clock->lock.periodNs; ++clock->afterRepeat; }
@@ -818,29 +848,44 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
     // Live sources report ASYNC/NO_PREROLL; watch the bus briefly for a
     // negotiation or device error before accepting this encoder. A PipeWire
     // stream negotiates on its streaming thread after the pipeline is PLAYING,
-    // so an unthrottled or GPU-converted request keeps watching for its refusal
-    // a while longer (relaunchFallback covers one that arrives later still).
+    // so an unthrottled or GPU-converted request watches until either the first
+    // video frame passes the encoder sink pad (proving caps & GPU conversion
+    // succeeded) or the 500 ms fallback timeout elapses (relaunchFallback still
+    // covers any failure that arrives while framesEncoded() == 0).
     GstBus* bus = gst_element_get_bus(pipeline);
     QElapsedTimer clock; clock.start();
     bool failed = false;
     qint64 playingAt = -1;
     const qint64 settleMs = options.pipewireNode && (unthrottled || useGpuConvert) ? 500 : 0;
+    auto handleError = [&](GstMessage* message) {
+        GError* e = nullptr; gchar* debug = nullptr;
+        gst_message_parse_error(message, &e, &debug);
+        failure = QStringLiteral("%1: %2").arg(encoder, e ? QString::fromUtf8(e->message) : QString());
+        noteError(message, e);
+        if (e) g_error_free(e);
+        g_free(debug);
+        failed = true;
+    };
     while (clock.elapsed() < 1500 && !failed) {
-        if (playingAt >= 0 && clock.elapsed() - playingAt >= settleMs) break;
-        GstMessage* message = gst_bus_timed_pop_filtered(bus, 100 * GST_MSECOND, GstMessageType(GST_MESSAGE_ERROR | GST_MESSAGE_STATE_CHANGED));
+        if (playingAt >= 0 && (clock.elapsed() - playingAt >= settleMs || video_.passed.load() >= 1)) {
+            if (GstMessage* err = gst_bus_pop_filtered(bus, GST_MESSAGE_ERROR)) {
+                handleError(err);
+                gst_message_unref(err);
+            }
+            break;
+        }
+        const GstClockTime waitNs = (playingAt >= 0 && settleMs > 0 ? 15 : 50) * GST_MSECOND;
+        GstMessage* message = gst_bus_timed_pop_filtered(bus, waitNs, GstMessageType(GST_MESSAGE_ERROR | GST_MESSAGE_STATE_CHANGED));
         if (!message) continue;
         if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR) {
-            GError* e = nullptr; gchar* debug = nullptr;
-            gst_message_parse_error(message, &e, &debug);
-            failure = QStringLiteral("%1: %2").arg(encoder, e ? QString::fromUtf8(e->message) : QString());
-            noteError(message, e);
-            if (e) g_error_free(e);
-            g_free(debug);
-            failed = true;
+            handleError(message);
         } else if (GST_MESSAGE_SRC(message) == GST_OBJECT(pipeline)) {
             GstState current, pending;
             gst_message_parse_state_changed(message, nullptr, &current, &pending);
-            if (current == GST_STATE_PLAYING && pending == GST_STATE_VOID_PENDING && playingAt < 0) { playingAt = clock.elapsed(); if (settleMs == 0) { gst_message_unref(message); break; } }
+            if (current == GST_STATE_PLAYING && pending == GST_STATE_VOID_PENDING && playingAt < 0) {
+                playingAt = clock.elapsed();
+                if (settleMs == 0) { gst_message_unref(message); break; }
+            }
         }
         gst_message_unref(message);
     }

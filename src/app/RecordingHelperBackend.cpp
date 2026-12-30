@@ -96,6 +96,12 @@ void RecordingHelperBackend::prepare(const QString& id, const RecordingTarget& t
     QJsonObject params{{"id", id}, {"target", target.toJson()}, {"config", config.toJson()}, {"staging", staging}, {"reviewOptions", reviewOptions}};
     if (target.kind == "window" && !target.window.isEmpty()) params["window"] = target.window;
     if (config.allCores) params["allCores"] = true;
+    // Reuse the resident's probed capability inventory so the helper avoids a
+    // redundant synchronous probeMedia() on every start; microphones are still
+    // queried fresh inside RecordSession::prepare.
+    const auto cached = helper_.capabilities();
+    if (cached["available"].toBool() && cached["schemaVersion"].toInt() == 1 && !cached["acquisition"].toString().isEmpty())
+        params["capabilities"] = cached;
     helper_.prepare(id, params, prepareMs_, std::move(reply));
 }
 void RecordingHelperBackend::control(const QString& id, const QString& command, const QJsonObject& params, Reply reply) {

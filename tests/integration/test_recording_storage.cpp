@@ -795,6 +795,53 @@ private slots:
             QVERIFY(!pipeline.running());
         }
     }
+    // 10WH (#4221): prepare reuses validated cached capabilities from the resident
+    // instead of running a redundant synchronous probeMedia(), and falls back cleanly
+    // when the cached object is absent or invalid.
+    void prepareReusesValidatedCachedCapabilities() {
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const QJsonObject validCaps{
+            {"schemaVersion", 1},
+            {"available", true},
+            {"acquisition", QStringLiteral("x11")},
+            {"formats", QJsonArray{"mp4"}},
+            {"codecs", QJsonObject{{"mp4", QJsonArray{"h264"}}}},
+            {"audio", QJsonObject{{"system", false}, {"microphone", false}}},
+            {"sentinel", QStringLiteral("cached-4221")},
+        };
+        {
+            RecordSession session;
+            session.barHidden_ = true;
+            QJsonObject params{
+                {"id", QStringLiteral("cached-caps-1")},
+                {"target", QJsonObject{{"kind", "region"}, {"rect", QJsonArray{0, 0, 320, 240}}}},
+                {"config", QJsonObject{{"format", "mp4"}, {"codec", "h264"}, {"fps", 30}}},
+                {"staging", dir.path()},
+                {"capabilities", validCaps},
+            };
+            bool replied = false;
+            session.prepare(params, [&](Error, QJsonObject) { replied = true; });
+            PUTGD_TRY_VERIFY(replied);
+            QCOMPARE(session.capabilities_["sentinel"].toString(), QStringLiteral("cached-4221"));
+        }
+        {
+            RecordSession session;
+            session.barHidden_ = true;
+            QJsonObject invalidCaps = validCaps;
+            invalidCaps["available"] = false;
+            QJsonObject params{
+                {"id", QStringLiteral("cached-caps-2")},
+                {"target", QJsonObject{{"kind", "region"}, {"rect", QJsonArray{0, 0, 320, 240}}}},
+                {"config", QJsonObject{{"format", "mp4"}, {"codec", "h264"}, {"fps", 30}}},
+                {"staging", dir.path()},
+                {"capabilities", invalidCaps},
+            };
+            bool replied = false;
+            session.prepare(params, [&](Error, QJsonObject) { replied = true; });
+            PUTGD_TRY_VERIFY(replied);
+            QVERIFY(!session.capabilities_.contains("sentinel"));
+        }
+    }
 };
 }
 QTEST_MAIN(putgd::record::RecordingStorageContract)

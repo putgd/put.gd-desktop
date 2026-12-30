@@ -125,6 +125,16 @@ private slots:
         QCOMPARE(renderPoster(text, 256, 100'000'000, poster).code, QString("poster_failed"));
         QCOMPARE(renderPoster(dir_.filePath("missing.mp4"), 256, 100'000'000, poster).code, QString("poster_failed"));
     }
+    void allCoresMatchesDefaultPoster() {
+        Poster normal, unhinged;
+        const auto errNormal = renderPoster(clip_, 256, 100'000'000, normal, false);
+        const auto errAll = renderPoster(clip_, 256, 100'000'000, unhinged, true);
+        QVERIFY2(!errNormal, qPrintable(errNormal.message));
+        QVERIFY2(!errAll, qPrintable(errAll.message));
+        QCOMPARE(unhinged.image, normal.image);
+        QCOMPARE(unhinged.durationUs, normal.durationUs);
+        QCOMPARE(unhinged.frameUs, normal.frameUs);
+    }
 };
 QTEST_GUILESS_MAIN(PosterTest)
 #include "test_poster.moc"

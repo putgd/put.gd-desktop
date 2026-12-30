@@ -494,7 +494,14 @@ void RecordSession::prepare(const QJsonObject& params, Reply reply) {
     config_ = config;
     staging_ = staging;
     workingClip_ = staging + "/working.mkv";
-    capabilities_ = probeMedia();
+    const auto passedCaps = params["capabilities"].toObject();
+    const bool validCachedCaps = passedCaps["available"].toBool()
+        && passedCaps["schemaVersion"].toInt() == 1
+        && !passedCaps["acquisition"].toString().isEmpty()
+        && passedCaps["formats"].isArray()
+        && passedCaps["codecs"].isObject()
+        && passedCaps["audio"].isObject();
+    capabilities_ = validCachedCaps ? passedCaps : probeMedia();
     // #1364: which input the toggle would open. Listing asks the sound server and opens no device.
     microphone_ = {};
     QString missing;
