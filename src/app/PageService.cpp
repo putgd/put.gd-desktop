@@ -1,4 +1,5 @@
 #include "PageService.h"
+#include "OperationService.h"
 #include "core/Log.h"
 #include "core/SaveFile.h"
 #include "core/UploadNaming.h"

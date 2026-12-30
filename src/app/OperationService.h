@@ -3,6 +3,8 @@
 #include "core/HistoryStore.h"
 #include "core/SourceAdapter.h"
 #include "core/EditorJob.h"
+#include "AwaitProvider.h"
+#include "JsonReply.h"
 #include "RecordingService.h"
 #include "ScrollCaptureService.h"
 #include "TextService.h"
@@ -19,11 +21,8 @@
 #include <QLockFile>
 #include <atomic>
 #include <mutex>
-#include <future>
 #include <optional>
-#include "putgd/strings/resident.h"
 namespace putgd {
-using JsonReply=std::function<void(Error,QJsonObject)>;
 class CredentialStore;
 class FalseAlarmReports;
 class UnavailableSource final:public SourceAdapter {
@@ -244,7 +243,7 @@ public:
  // The recording review's upload check (RecordingService::Host::uploadCheck): the destination's own rules, Other uploads'
  // reasons, and the passphrase rule an encrypted clip carries when it follows the link.
  Error recordingUploadCheck(const Operation&,const QString& profileId,const QString& name,qint64 bytes,bool encrypt) const;
- static QString privateBecause() { return strings::resident::operation_service::because_no_private_uploads(); }
+ static QString privateBecause();
  // Image-only council 2026-12-08: the operation now goes to its own destination because `from` refused it; History's
  // note ("Destination changed to Files because Imgur …") and request.routedFrom/because for the notice.
  // `reason` is the stable key the notice decides by (type, encryptedLinks, albums, private); `because` is only words.
@@ -427,7 +426,7 @@ public:
  bool destinationTestsReady() const {return destinationTestsReady_.load();}
  // Why the journal is not ready: the error that stopped its recovery (kept while the recovery is retried), or "initializing" while the
  // first attempt is still running. Every reply to a call that needs the journal carries this, never a bare wait message (#1576).
- Error notReadyError() const {return ready_?Error{}:startupError_?startupError_:Error{"initializing",putgd::strings::resident::operation_service::wait_resident_journal_recovery(),{}};}
+ Error notReadyError() const;
  // Tests shorten the pause before a failed recovery is retried.
  void setRecoveryRetryForTesting(int ms) {recoveryRetryMs_=ms;}
  // Ask the idle gate to return freed heap once current work drains (#1149): a
@@ -793,12 +792,6 @@ private:
  void recoverJournal();
  int recoveryRetryMs_=2000,recoveryAttempts_=0;
 };
-// Callback adapters complete once, including ambiguous outcomes. Waiting occurs
-// exclusively on a worker, so the user session remains responsive.
-template<class T,class Start> T awaitProvider(Start start) {
- auto promise=std::make_shared<std::promise<T>>();auto future=promise->get_future();
- start([promise](T value) {promise->set_value(std::move(value));});return future.get();
-}
 template<class T,class Start> T OperationService::storageRequest(Start start) {
  StorageActivity activity(*this);
  return awaitProvider<T>(std::move(start));

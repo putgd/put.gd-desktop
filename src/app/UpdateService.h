@@ -1,5 +1,5 @@
 #pragma once
-#include "OperationService.h"
+#include "JsonReply.h"
 #include "core/SettingsService.h"
 #include "core/Update.h"
 #include <QDateTime>

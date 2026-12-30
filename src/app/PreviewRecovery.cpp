@@ -1,4 +1,5 @@
 #include "HistoryService.h"
+#include "OperationService.h"
 #include "core/PreviewSize.h"
 #include "putgd/strings/core.h"
 #include "putgd/strings/resident.h"

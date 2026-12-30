@@ -1,10 +1,8 @@
 #pragma once
 #include "core/RecordingModel.h"
 #include "core/RecordingWindows.h"
-#include <QJsonArray>
 #include <functional>
 #include <memory>
-#include "putgd/strings/resident.h"
 
 namespace putgd {
 namespace recording {
@@ -31,10 +29,7 @@ public:
     // source name; empty for the system default input) resolves to:
     // {available, reason?, message?, device?: {id, label}, devices: [{id, label,
     // default}], defaultIsMonitor}. Asks the sound server and opens no device.
-    virtual void microphones(const QString& device, Reply reply) {
-        Q_UNUSED(device);
-        reply({}, {{"available", false}, {"reason", "microphone_unsupported"}, {"message", putgd::strings::resident::recording_backend::microphone_recording_is_not_available()}, {"devices", QJsonArray{}}, {"defaultIsMonitor", false}});
-    }
+    virtual void microphones(const QString& device, Reply reply);
     // Makes capabilities() current (a lazy helper probe); never starts capture.
     virtual void refreshCapabilities(std::function<void()> done, bool retryProbeError = true) { Q_UNUSED(retryProbeError); done(); }
     // Unsolicited events: {"id", "event": "stopped"|"failed"|"progress", ...}; from
@@ -105,7 +100,7 @@ public:
     void exportClip(const QString&, const RecordingEdit&, const RecordingConfig&, const QString&, Reply reply) override { reply(unavailable(), {}); }
     void discard(const QString&) override {}
 private:
-    Error unavailable() const { return {"recording_unavailable", putgd::strings::resident::failure::recording_unavailable(), {{"reason", reason_}}}; }
+    Error unavailable() const;
     QString reason_;
 };
 }

@@ -1,4 +1,5 @@
 #include "ErrorLog.h"
+#include "OperationService.h"
 #include "core/Shorteners.h"
 #include "core/Log.h"
 #include <QCryptographicHash>
