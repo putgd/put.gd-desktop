@@ -25,6 +25,8 @@ class QPushButton;
 class QTimer;
 class QScreen;
 
+namespace putgd::Ui { class Dot; }
+
 namespace putgd::record {
 // How the helper's own surfaces reach the screen. X11 windows bypass the window
 // manager and use root pixels; KDE Wayland places layer-shell surfaces at

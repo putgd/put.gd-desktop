@@ -3,7 +3,6 @@
 // Kept out of SettingsWindow.cpp; the form widgets live in DropboxPanel.
 #include "SettingsWindow.h"
 #include "DropboxPanel.h"
-#include "Ui.h"
 #include "ui/OpenLink.h"
 #include "storage/dropbox/DropboxCommon.h"
 #include <QApplication>

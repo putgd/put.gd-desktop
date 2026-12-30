@@ -3,7 +3,6 @@
 // SettingsWindow.cpp; the panel itself is DavDestinationPanel.
 #include "SettingsWindow.h"
 #include "DavDestinationPanel.h"
-#include "Ui.h"
 #include "ui/OpenLink.h"
 #include "storage/dav/DavCommon.h"
 #include <QApplication>
