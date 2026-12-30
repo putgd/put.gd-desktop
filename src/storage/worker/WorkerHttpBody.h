@@ -1,19 +1,24 @@
 #pragma once
 #include <QFile>
+#include <atomic>
 #include <cstring>
 
-namespace putgd::http {
+namespace putgd::worker {
 // The request body: bytes before the file, the file, bytes after it; or nothing at all,
 // for a request that has no body. It can be read exactly once. Qt Network silently sends
 // a request again when the server closes the connection before replying; a body it
 // cannot rewind turns that into an error, so no upload is ever repeated behind put.gd's
 // back. That is why a request without a body is sent with an empty one.
-class Body final : public QIODevice {
+class OneShotBody final : public QIODevice {
 public:
-    Body(QByteArray before, const QString& path, qint64 fileBytes, QByteArray after)
-        : before_(std::move(before)), after_(std::move(after)), file_(path), fileBytes_(path.isEmpty() ? 0 : fileBytes) {}
+    explicit OneShotBody(QByteArray bytes) : before_(std::move(bytes)) {}
+    OneShotBody(const QString& path, qint64 offset, qint64 length)
+        : file_(path), offset_(offset), fileBytes_(length) {}
+    OneShotBody(QByteArray before, const QString& path, qint64 fileBytes, QByteArray after)
+        : before_(std::move(before)), after_(std::move(after)), file_(path), fileBytes_(fileBytes) {}
     bool open(OpenMode mode) override {
-        if (fileBytes_ > 0 && !file_.open(QIODevice::ReadOnly)) return false;
+        // An empty slice has no file bytes to read, even when its offset is nonzero.
+        if (fileBytes_ > 0 && (!file_.open(QIODevice::ReadOnly) || (offset_ && !file_.seek(offset_)))) return false;
         return QIODevice::open(mode);
     }
     void close() override { file_.close(); QIODevice::close(); }
@@ -28,8 +33,8 @@ public:
     // empty body that is 0, and Qt then reads nothing from here.
     qint64 size() const override { return qMax<qint64>(total(), 1); }
     // Every byte has been handed to the transport: the server may have the whole request.
-    bool consumed() const { return read_ >= total(); }
-    qint64 fileBytes() const { return fileBytes_; }
+    bool consumed() const { return bytesConsumed() >= total(); }
+    qint64 bytesConsumed() const { return sent_.load(); }
 protected:
     qint64 readData(char* data, qint64 maximum) override {
         qint64 done = 0;
@@ -40,13 +45,14 @@ protected:
                 std::memcpy(data + done, before_.constData() + read_, size_t(n));
             } else if (read_ < before_.size() + fileBytes_) {
                 n = file_.read(data + done, qMin(maximum - done, before_.size() + fileBytes_ - read_));
-                if (n <= 0) { failed_ = true; return done > 0 ? done : -1; }
+                if (n <= 0) return done > 0 ? done : -1;
             } else {
                 const auto offset = read_ - before_.size() - fileBytes_;
                 n = qMin(maximum - done, after_.size() - offset);
                 std::memcpy(data + done, after_.constData() + offset, size_t(n));
             }
             read_ += n;
+            sent_ = read_;
             done += n;
         }
         if (done == 0) return read_ >= total() ? -1 : 0;
@@ -56,7 +62,7 @@ protected:
 private:
     QByteArray before_, after_;
     QFile file_;
-    qint64 fileBytes_ = 0, read_ = 0;
-    bool failed_ = false;
+    qint64 offset_ = 0, fileBytes_ = 0, read_ = 0;
+    std::atomic<qint64> sent_{0};
 };
 }

@@ -1,6 +1,6 @@
 #include "ShortenerRequest.h"
 #include "HttpCommon.h"
-#include "RequestBody.h"
+#include "storage/worker/WorkerHttpBody.h"
 #include "core/BuildInfo.h"
 #include "core/Shorteners.h"
 #include "core/Operation.h"
@@ -122,7 +122,7 @@ Result runRequest(const QJsonObject& def, const QString& token, const QString& t
     if (!body.isEmpty()) req.setRawHeader("Content-Type", id == "yourls" ? "application/x-www-form-urlencoded" : "application/json");
     QNetworkAccessManager manager;
     // Even create.php (GET) changes state. Keep Qt from replaying it after a disconnect.
-    http::Body once(body, {}, 0, {});
+    worker::OneShotBody once(body, {}, 0, {});
     if (!once.open(QIODevice::ReadOnly)) return refused();
     req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
     req.setAttribute(QNetworkRequest::DoNotBufferUploadDataAttribute, true);

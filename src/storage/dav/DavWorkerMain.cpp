@@ -17,6 +17,7 @@
 #include "core/CaBundle.h"
 #include "core/StorageProvider.h"
 #include "storage/http/HttpCommon.h"
+#include "storage/worker/WorkerHttpClient.h"
 #include "storage/worker/WorkerStdio.h"
 #include "core/StringsList.h"
 #include <QCoreApplication>
@@ -29,7 +30,6 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
-#include <QNetworkCookieJar>
 #include <QNetworkReply>
 #include <QSslCertificate>
 #include <QSslError>
@@ -42,7 +42,6 @@
 #include <QRegularExpression>
 #include <QXmlStreamReader>
 #include <atomic>
-#include <cstring>
 #include <memory>
 #include <optional>
 #include "putgd/strings/storage.h"
@@ -56,44 +55,7 @@ Error checkpoint(const QJsonObject& journal) { return stdio.checkpoint(journal);
 Error stoppedError() { return {"cancelled", putgd::strings::storage::dav_worker_main::cancelled_requests_already_sent_to(), {}}; }
 using Headers = QList<QPair<QByteArray, QByteArray>>;
 
-// A request body read exactly once (a file range or bytes). Qt Network silently sends a
-// request again when the server closes the connection before replying; a body it cannot
-// rewind turns that into an error, so no upload is ever repeated behind put.gd's back.
-class OneShot final : public QIODevice {
-public:
-    explicit OneShot(QByteArray bytes) : bytes_(std::move(bytes)), length_(bytes_.size()) {}
-    OneShot(const QString& path, qint64 offset, qint64 length) : file_(path), offset_(offset), length_(length), fromFile_(true) {}
-    bool open(OpenMode mode) override {
-        if (fromFile_ && (!file_.open(QIODevice::ReadOnly) || !file_.seek(offset_))) return false;
-        return QIODevice::open(mode);
-    }
-    void close() override { if (fromFile_) file_.close(); QIODevice::close(); }
-    bool isSequential() const override { return true; }
-    qint64 bytesAvailable() const override { return (length_ - read_) + QIODevice::bytesAvailable(); }
-    bool atEnd() const override { return read_ >= length_ && QIODevice::bytesAvailable() == 0; }
-    bool reset() override { return false; }
-    // Never zero: newer Qt drops an upload device of size zero, and with it the guard
-    // against a silent resend. An empty body is still sent with Content-Length: 0.
-    qint64 size() const override { return qMax<qint64>(length_, 1); }
-    qint64 length() const { return length_; }
-    bool consumed() const { return read_ >= length_; }
-protected:
-    qint64 readData(char* data, qint64 maximum) override {
-        const auto want = qMin(maximum, length_ - read_);
-        if (want <= 0) return read_ >= length_ ? -1 : 0;
-        qint64 n = 0;
-        if (fromFile_) n = file_.read(data, want);
-        else { std::memcpy(data, bytes_.constData() + read_, size_t(want)); n = want; }
-        if (n > 0) read_ += n;
-        return n;
-    }
-    qint64 writeData(const char*, qint64) override { return -1; }
-private:
-    QByteArray bytes_;
-    QFile file_;
-    qint64 offset_ = 0, length_ = 0, read_ = 0;
-    bool fromFile_ = false;
-};
+using worker::OneShotBody;
 
 struct Reply {
     int status = 0;            // HTTP status; 0 when no reply arrived
@@ -114,23 +76,10 @@ struct Reply {
     QString ocsMessage() const { return http::boundedMessage(ocs()["meta"].toObject()["message"].toString(), 200); }
 };
 QString transportReason(QNetworkReply::NetworkError error) {
-    switch (error) {
-    case QNetworkReply::ConnectionRefusedError: return putgd::strings::storage::transport::connection_refused();
-    case QNetworkReply::RemoteHostClosedError: return putgd::strings::storage::transport::the_server_closed_the_connection();
-    case QNetworkReply::HostNotFoundError: return putgd::strings::storage::transport::host_not_found();
-    case QNetworkReply::TimeoutError: return putgd::strings::storage::transport::timed_out();
-    case QNetworkReply::SslHandshakeFailedError: return putgd::strings::storage::transport::the_secure_connection_failed();
-    case QNetworkReply::TemporaryNetworkFailureError:
-    case QNetworkReply::NetworkSessionFailedError: return putgd::strings::storage::transport::the_network_is_unavailable();
-    case QNetworkReply::ContentReSendError: return putgd::strings::storage::transport::the_connection_closed_before_the();
-    case QNetworkReply::OperationCanceledError: return putgd::strings::storage::transport::stopped();
-    default: return putgd::strings::storage::transport::network_error_error(int(error));
-    }
+    if (error == QNetworkReply::SslHandshakeFailedError)
+        return putgd::strings::storage::transport::the_secure_connection_failed();
+    return worker::transportReason(error);
 }
-class NoCookies final : public QNetworkCookieJar {
-public:
-    bool setCookiesFromUrl(const QList<QNetworkCookie>&, const QUrl&) override { return false; }
-};
 
 // The command that adds a certificate authority to this distribution's trust store.
 QString trustCommand() {
@@ -199,7 +148,7 @@ public:
     // `stallMs` ends a request that moves no bytes for that long (zero: never, for a request the
     // server is quiet on by design, such as assembling chunks); `heartbeat`, when set, runs every
     // 20 s while the request waits, so the resident knows the helper is alive.
-    Reply send(const QByteArray& verb, const QUrl& url, Headers headers, OneShot* body = nullptr, bool data = false,
+    Reply send(const QByteArray& verb, const QUrl& url, Headers headers, OneShotBody* body = nullptr, bool data = false,
                const std::function<void(qint64)>& sent = {}, int deadlineMs = requestTimeoutMs, const std::function<void(const QByteArray&)>& sink = {},
                int stallMs = stallTimeoutMs, const std::function<void()>& heartbeat = {}, qint64 downloadLimit = -1) {
         Reply out;
@@ -212,16 +161,16 @@ public:
         request.setRawHeader("Accept-Encoding", "identity");
         if (!user_.isEmpty()) request.setRawHeader("Authorization", "Basic " + (user_ + ':' + password_).toUtf8().toBase64());
         for (const auto& [name, value] : headers) request.setRawHeader(name, value);
-        std::unique_ptr<OneShot> empty;
+        std::unique_ptr<OneShotBody> empty;
         if (!body && verb != "GET" && verb != "HEAD") {
-            empty = std::make_unique<OneShot>(QByteArray());
+            empty = std::make_unique<OneShotBody>(QByteArray());
             body = empty.get();
         }
         QNetworkReply* reply = nullptr;
         auto& manager = nam();
         if (body) {
             body->open(QIODevice::ReadOnly);
-            request.setHeader(QNetworkRequest::ContentLengthHeader, body->length());
+            request.setHeader(QNetworkRequest::ContentLengthHeader, body->total());
             request.setAttribute(QNetworkRequest::DoNotBufferUploadDataAttribute, true);
             reply = manager.sendCustomRequest(request, verb, body);
         } else reply = manager.sendCustomRequest(request, verb);
@@ -283,10 +232,10 @@ public:
         query.addQueryItem("format", "json");
         url.setQuery(query);
         Headers headers{{"OCS-APIRequest", "true"}, {"Accept", "application/json"}};
-        std::unique_ptr<OneShot> body;
+        std::unique_ptr<OneShotBody> body;
         if (!form.isEmpty()) {
             headers.append(qMakePair(QByteArray("Content-Type"), QByteArray("application/x-www-form-urlencoded")));
-            body = std::make_unique<OneShot>(form);
+            body = std::make_unique<OneShotBody>(form);
         }
         return send(verb, url, headers, body.get());
     }
@@ -317,8 +266,7 @@ private:
     QNetworkAccessManager& nam() {
         if (sharedNam_) return *sharedNam_;
         if (!ownedNam_) {
-            ownedNam_ = std::make_unique<QNetworkAccessManager>();
-            ownedNam_->setCookieJar(new NoCookies);
+            ownedNam_ = std::make_unique<worker::CookieFreeManager>();
         }
         return *ownedNam_;
     }
@@ -581,7 +529,7 @@ private:
     }
 
     Reply propfind(const QUrl& url) {
-        OneShot body(propfindBody());
+        OneShotBody body(propfindBody());
         return client_.send("PROPFIND", url, {{"Depth", "0"}, {"Content-Type", "application/xml; charset=utf-8"}}, &body);
     }
     // The Nextcloud folder, created segment by segment when missing: it is in the user's own files.
@@ -742,7 +690,7 @@ private:
         if (!left.isEmpty() && checkpoint({{"schemaVersion", 1}, {"earlier", QJsonArray::fromStringList(left)}})) left.clear();
         else if (left.isEmpty() && !earlier.isEmpty()) checkpoint({});
         const auto target = file(name);
-        OneShot body(artifact.path, 0, artifact.bytes);
+        OneShotBody body(artifact.path, 0, artifact.bytes);
         const auto total = artifact.bytes;
         const auto r = client_.send("PUT", target, {{"If-None-Match", "*"}, {"Content-Type", artifact.mime.isEmpty() ? QByteArray("application/octet-stream") : artifact.mime.toUtf8()}},
                                     &body, true, [total](qint64 sent) { stdio.progress("uploading", sent, total); });
@@ -815,7 +763,7 @@ private:
         for (int index = 1; done < total; ++index) {
             if (cancelled.load()) { error = stoppedError(); abandonChunks(id, earlier); return {{"status", "failed"}}; }
             const auto length = qMin(part, total - done);
-            OneShot body(artifact.path, done, length);
+            OneShotBody body(artifact.path, done, length);
             const auto url = QUrl(folderUrl.toString(QUrl::FullyEncoded) + QString("%1").arg(index, 5, 10, QChar('0')), QUrl::StrictMode);
             const auto base = done;
             const auto r = client_.send("PUT", url, {{"Destination", destinationHeader}, {"OC-Total-Length", totalHeader}}, &body, true,
@@ -1231,7 +1179,7 @@ private:
             if (cancelled.load()) { error = {"nextcloud_signin_cancelled", putgd::strings::storage::common::sign_in_cancelled(), {}}; return {}; }
             const auto remaining = timeout - int(clock.elapsed());
             if (remaining <= 0) { error = {"nextcloud_signin_timeout", putgd::strings::storage::dav_worker_main::sign_in_wasnt_finished_in(), {}}; return {}; }
-            OneShot body("token=" + QUrl::toPercentEncoding(token));
+            OneShotBody body("token=" + QUrl::toPercentEncoding(token));
             const auto poll = client.send("POST", endpoint, {{"Content-Type", "application/x-www-form-urlencoded"}, {"Accept", "application/json"}}, &body, false, {},
                                           qMin(requestTimeoutMs, remaining));
             if (poll.ok()) { granted = QJsonDocument::fromJson(poll.body).object(); break; }
@@ -1379,7 +1327,7 @@ private:
             if (!validator) warn("webdav_no_etag", putgd::strings::storage::dav_worker_main::the_server_didnt_a_strong());
             else if (auto e = probeStep("conditional_create")) error = e;
             else {
-                OneShot again(bytes);
+                OneShotBody again(bytes);
                 const auto second = client_.send("PUT", file(artifact.name), {{"If-None-Match", "*"}, {"Content-Type", "text/plain"}}, &again);
                 out["conditionalCreate"] = second.status == 412;
                 if (second.status != 412)
@@ -1453,8 +1401,7 @@ private:
 int main(int argc, char** argv) {
     return putgd::dav::stdio.runSession(argc, argv, "putgd-webdav-worker", putgd::buildManifestJson(), putgd::useHostCaBundle,
         [](const putgd::worker::Stdio::Serve& serve) {
-            QNetworkAccessManager nam;
-            nam.setCookieJar(new putgd::dav::NoCookies);
+            putgd::worker::CookieFreeManager nam;
             serve([&](QJsonObject& request, putgd::Error& error, bool& uncertain) {
                 putgd::dav::Worker worker(nam, request);
                 request = {};

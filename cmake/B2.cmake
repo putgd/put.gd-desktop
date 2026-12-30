@@ -3,7 +3,7 @@
 add_library(putgd_b2 STATIC src/storage/b2/B2Common.cpp src/storage/b2/B2Provider.cpp)
 target_link_libraries(putgd_b2 PRIVATE putgd_provider_exchange PUBLIC putgd_core putgd_credentials PRIVATE Qt6::Core)
 add_executable(putgd-b2-worker src/storage/b2/B2WorkerMain.cpp src/storage/b2/B2Common.cpp)
-target_link_libraries(putgd-b2-worker PRIVATE putgd_worker_stdio putgd_core putgd_build_identity Qt6::Network Threads::Threads)
+target_link_libraries(putgd-b2-worker PRIVATE putgd_worker_http putgd_worker_stdio putgd_core putgd_build_identity Qt6::Network Threads::Threads)
 target_compile_definitions(putgd_b2 PRIVATE
   PUTGD_B2_BUILD_APP_DIR="${CMAKE_CURRENT_BINARY_DIR}"
   PUTGD_B2_WORKER_PATH="$<TARGET_FILE:putgd-b2-worker>")

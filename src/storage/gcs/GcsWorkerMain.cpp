@@ -9,6 +9,7 @@
 #include "core/BuildInfo.h"
 #include "core/CaBundle.h"
 #include "core/StorageProvider.h"
+#include "storage/worker/WorkerHttpClient.h"
 #include "storage/worker/WorkerStdio.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -19,17 +20,14 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
-#include <QNetworkCookieJar>
 #include <QNetworkReply>
 #include <openssl/crypto.h>
-#include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
 #include <QUrl>
 #include <QUuid>
 #include <atomic>
-#include <cstring>
 #include <memory>
 #include <optional>
 #include "putgd/strings/storage.h"
@@ -42,110 +40,13 @@ auto& cancelled = stdio.cancelled;
 bool cancelShielded = false;
 bool isCancelled() { return !cancelShielded && cancelled.load(); }
 
-// Temporarily shields cleanup/abort requests from cancelling without ever clearing stdio.cancelled,
-// so cancellation arriving before or during cleanup is always preserved for the caller.
-struct CancelShield {
-    bool previous;
-    CancelShield() : previous(cancelShielded) { cancelShielded = true; }
-    ~CancelShield() { cancelShielded = previous; }
-};
-
 Error checkpoint(const QJsonObject& journal) { return stdio.checkpoint(journal); }
 Error stoppedError() {
     return {QStringLiteral("cancelled"),
             putgd::strings::storage::gcs_worker_main::cancelled_requests_already_sent_to(), {}};
 }
 
-// One-shot sequential QIODevice so Qt Network never silently replays a mutation on disconnect.
-class OneShot final : public QIODevice {
-public:
-    explicit OneShot(QByteArray bytes) : bytes_(std::move(bytes)), length_(bytes_.size()) {}
-    OneShot(const QString& path, qint64 offset, qint64 length)
-        : file_(path), offset_(offset), length_(length), fromFile_(true) {}
-    bool open(OpenMode mode) override {
-        if (fromFile_ && (!file_.open(QIODevice::ReadOnly) || !file_.seek(offset_))) return false;
-        return QIODevice::open(mode);
-    }
-    void close() override { if (fromFile_) file_.close(); QIODevice::close(); }
-    bool isSequential() const override { return true; }
-    qint64 bytesAvailable() const override { return (length_ - read_) + QIODevice::bytesAvailable(); }
-    bool atEnd() const override { return read_ >= length_ && QIODevice::bytesAvailable() == 0; }
-    bool reset() override { return false; }
-    qint64 size() const override { return length_; }
-    qint64 consumed() const { return consumed_.load(); }
-protected:
-    qint64 readData(char* data, qint64 maximum) override {
-        const auto want = qMin(maximum, length_ - read_);
-        if (want <= 0) return read_ >= length_ ? -1 : 0;
-        qint64 n = 0;
-        if (fromFile_) n = file_.read(data, want);
-        else { std::memcpy(data, bytes_.constData() + read_, size_t(want)); n = want; }
-        if (n > 0) { read_ += n; consumed_ = read_; }
-        return n;
-    }
-    qint64 writeData(const char*, qint64) override { return -1; }
-private:
-    QByteArray bytes_;
-    QFile file_;
-    qint64 offset_ = 0, length_ = 0, read_ = 0;
-    std::atomic<qint64> consumed_{0};
-    bool fromFile_ = false;
-};
-
-// Sequential multipart/related body streaming prefix + file + suffix without buffering the file in RAM.
-class MultipartOneShot final : public QIODevice {
-public:
-    MultipartOneShot(QByteArray prefix, const QString& path, qint64 fileLength, QByteArray suffix)
-        : prefix_(std::move(prefix)), file_(path), fileLength_(fileLength), suffix_(std::move(suffix)),
-          total_(prefix_.size() + fileLength_ + suffix_.size()) {}
-    bool open(OpenMode mode) override {
-        if (fileLength_ > 0 && !file_.open(QIODevice::ReadOnly)) return false;
-        return QIODevice::open(mode);
-    }
-    void close() override { if (file_.isOpen()) file_.close(); QIODevice::close(); }
-    bool isSequential() const override { return true; }
-    qint64 bytesAvailable() const override { return (total_ - pos_) + QIODevice::bytesAvailable(); }
-    bool atEnd() const override { return pos_ >= total_ && QIODevice::bytesAvailable() == 0; }
-    bool reset() override { return false; }
-    qint64 size() const override { return total_; }
-    qint64 consumed() const { return consumed_.load(); }
-protected:
-    qint64 readData(char* data, qint64 maximum) override {
-        if (pos_ >= total_) return -1;
-        qint64 written = 0;
-        while (written < maximum && pos_ < total_) {
-            const qint64 rem = maximum - written;
-            if (pos_ < prefix_.size()) {
-                const qint64 take = qMin(rem, prefix_.size() - pos_);
-                std::memcpy(data + written, prefix_.constData() + pos_, size_t(take));
-                pos_ += take;
-                written += take;
-            } else if (pos_ < prefix_.size() + fileLength_) {
-                const qint64 fileRem = prefix_.size() + fileLength_ - pos_;
-                const qint64 n = file_.read(data + written, qMin(rem, fileRem));
-                if (n <= 0) return written > 0 ? written : -1;
-                pos_ += n;
-                written += n;
-            } else {
-                const qint64 sOff = pos_ - prefix_.size() - fileLength_;
-                const qint64 take = qMin(rem, suffix_.size() - sOff);
-                std::memcpy(data + written, suffix_.constData() + sOff, size_t(take));
-                pos_ += take;
-                written += take;
-            }
-        }
-        consumed_ = pos_;
-        return written;
-    }
-    qint64 writeData(const char*, qint64) override { return -1; }
-private:
-    QByteArray prefix_;
-    QFile file_;
-    qint64 fileLength_ = 0;
-    QByteArray suffix_;
-    qint64 total_ = 0, pos_ = 0;
-    std::atomic<qint64> consumed_{0};
-};
+using worker::OneShotBody;
 
 struct Response {
     int status = 0;
@@ -216,34 +117,8 @@ QString scrubbedUrl(const QString& urlText) {
     return url.toString(QUrl::FullyEncoded);
 }
 
-std::optional<qint64> parseRangeEnd(const QString& rangeHeader) {
-    static const QRegularExpression re(QStringLiteral("^bytes=0-(\\d+)$"));
-    const auto m = re.match(rangeHeader.trimmed());
-    if (!m.hasMatch()) return std::nullopt;
-    bool ok = false;
-    const qint64 end = m.captured(1).toLongLong(&ok);
-    return ok && end >= 0 ? std::optional<qint64>(end) : std::nullopt;
-}
-
-enum class RangeParseStatus { Empty, Valid, Malformed, OutOfRange };
-
-RangeParseStatus parseConfirmedOffset(const QString& rangeHeader, qint64 maxConfirmed, qint64& outOffset) {
-    if (rangeHeader.trimmed().isEmpty()) {
-        outOffset = 0;
-        return RangeParseStatus::Empty;
-    }
-    const auto end = parseRangeEnd(rangeHeader);
-    if (!end) return RangeParseStatus::Malformed;
-    // Validate against maxConfirmed before incrementing so *end + 1 can never overflow signed qint64.
-    if (*end < 0 || *end >= maxConfirmed) return RangeParseStatus::OutOfRange;
-    outOffset = *end + 1;
-    return RangeParseStatus::Valid;
-}
-
-class NoCookies final : public QNetworkCookieJar {
-public:
-    bool setCookiesFromUrl(const QList<QNetworkCookie>&, const QUrl&) override { return false; }
-};
+using worker::parseConfirmedOffset;
+using worker::RangeParseStatus;
 
 struct SessionTokenCache {
     QByteArray accountDigest;
@@ -316,14 +191,14 @@ public:
         const int deadline = settings_.value("requestTimeoutMs").toInt(600000);
         request.setTransferTimeout(qMax(settings_.value("connectTimeoutMs").toInt(10000), 30000));
         QNetworkReply* reply = nullptr;
-        std::unique_ptr<OneShot> owned;
+        std::unique_ptr<OneShotBody> owned;
         if (verb == "GET") {
             reply = nam_.get(request);
         } else if (verb == "DELETE" && !device && body.isEmpty()) {
             reply = nam_.deleteResource(request);
         } else {
             if (!device) {
-                owned = std::make_unique<OneShot>(body);
+                owned = std::make_unique<OneShotBody>(body);
                 owned->open(QIODevice::ReadOnly);
                 device = owned.get();
                 request.setHeader(QNetworkRequest::ContentLengthHeader, body.size());
@@ -365,7 +240,7 @@ public:
     // Fresh unauthenticated client used by Test upload and link so signed/unsigned link checks
     // never share connections, cookies or auth state with the GCS API client.
     Response sendAnonymousGet(const QUrl& url, bool followRedirects) {
-        QNetworkAccessManager anon;
+        putgd::worker::CookieFreeManager anon;
         QNetworkRequest request(url);
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                              followRedirects ? QNetworkRequest::NoLessSafeRedirectPolicy : QNetworkRequest::ManualRedirectPolicy);
@@ -737,7 +612,7 @@ private:
             return {QStringLiteral("gcs_journal_invalid"),
                     putgd::strings::storage::gcs_worker_main::the_saved_resumable_upload_uri(), {}};
         }
-        CancelShield shield;
+        worker::CancelShield shield(cancelShielded);
         const auto r = client_.apiCall("DELETE", QUrl(uploadUri, QUrl::StrictMode), {{"Content-Length", "0"}}, {}, true);
         // GCS returns HTTP 499 (Client Closed Request) when a resumable upload is successfully cancelled.
         if (r.status == 499 || r.ok() || r.status == 404 || r.status == 410) return {};
@@ -810,7 +685,7 @@ private:
             const QByteArray prefix = "--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" +
                                       metaBytes + "\r\n--" + boundary + "\r\nContent-Type: " + mime + "\r\n\r\n";
             const QByteArray suffix = "\r\n--" + boundary + "--\r\n";
-            MultipartOneShot body(prefix, artifact.path, artifact.bytes, suffix);
+            OneShotBody body(prefix, artifact.path, artifact.bytes, suffix);
             if (!body.open(QIODevice::ReadOnly)) {
                 error = {QStringLiteral("artifact_invalid"),
                          putgd::strings::storage::common::couldnt_read_the_temporary_upload(), {}};
@@ -818,7 +693,7 @@ private:
             }
             const QList<QPair<QByteArray, QByteArray>> headers{
                 {"Content-Type", "multipart/related; boundary=" + boundary},
-                {"Content-Length", QByteArray::number(body.size())},
+                {"Content-Length", QByteArray::number(body.total())},
             };
             const auto r = client_.apiCall("POST", url, headers, {}, false, &body,
                                            [&](qint64 sent) { progress(QStringLiteral("uploading"), qMin(sent, artifact.bytes), artifact.bytes); },
@@ -840,7 +715,7 @@ private:
             }
             if (r.status == 401 && !client_.ensureToken(true)) continue;
             if (r.transport || r.status >= 500 || r.status == 408 || r.status == 429) {
-                if (!synthetic_ && body.consumed() < body.size()) {
+                if (!synthetic_ && body.bytesConsumed() < body.total()) {
                     if (r.aborted && cancelled.load()) {
                         error = {QStringLiteral("cancelled"), putgd::strings::storage::gcs_worker_main::cancelled_before_google_cloud_storage(), {}};
                         return {};
@@ -1020,7 +895,7 @@ private:
                                                 : "bytes " + QByteArray::number(offset) + "-" +
                                                       QByteArray::number(offset + len - 1) + "/" +
                                                       QByteArray::number(artifact.bytes);
-            OneShot chunk(artifact.path, offset, len);
+            OneShotBody chunk(artifact.path, offset, len);
             if (len > 0 && !chunk.open(QIODevice::ReadOnly)) {
                 return failAndAbort({QStringLiteral("artifact_invalid"),
                                      putgd::strings::storage::common::couldnt_read_the_temporary_upload(), {}}, false);
@@ -1075,7 +950,7 @@ private:
             if (r.aborted && cancelled.load()) {
                 // If all bytes of the final chunk were already handed to the transport, GCS may have
                 // committed the object: check before declaring non-publication, otherwise stay unknown.
-                if (isFinalChunk && chunk.consumed() >= len) {
+                if (isFinalChunk && chunk.bytesConsumed() >= len) {
                     Error lookup;
                     const auto live = fetchLiveObject(key, lookup);
                     if (live && matchesPublication(*live, publication, artifact.sha256, artifact.bytes)) {
@@ -1403,7 +1278,7 @@ private:
         bool cleanupUncertain = false;
         QJsonObject removed;
         {
-            CancelShield shield;
+            worker::CancelShield shield(cancelShielded);
             removed = remove(cleanup, cleanupUncertain);
         }
         out["cleanupStatus"] = removed["status"];
@@ -1486,8 +1361,7 @@ private:
 int main(int argc, char** argv) {
     return putgd::gcs::stdio.runSession(argc, argv, "putgd-gcs-worker", putgd::buildManifestJson(), putgd::useHostCaBundle,
         [](const putgd::worker::Stdio::Serve& serve) {
-            QNetworkAccessManager nam;
-            nam.setCookieJar(new putgd::gcs::NoCookies);
+            putgd::worker::CookieFreeManager nam;
             nam.setRedirectPolicy(QNetworkRequest::ManualRedirectPolicy);
             putgd::gcs::SessionTokenCache tokenCache;
             serve([&](QJsonObject& request, putgd::Error& error, bool& uncertain) {

@@ -11,7 +11,7 @@
 // {"ok":false,"error":{...},"uncertain":bool}. All HTTP happens here (Qt Network); the
 // resident links none of it.
 #include "HttpCommon.h"
-#include "RequestBody.h"
+#include "storage/worker/WorkerHttpClient.h"
 #include "ShortenerRequest.h"
 #include "HttpTemplate.h"
 #include "core/BuildInfo.h"
@@ -28,8 +28,6 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
-#include <QNetworkCookie>
-#include <QNetworkCookieJar>
 #include <QNetworkInterface>
 #include <QNetworkProxy>
 #include <QNetworkProxyFactory>
@@ -76,26 +74,10 @@ struct Exchange {
     }
     QString text() const { return QString::fromUtf8(body); }
 };
-QString transportReason(QNetworkReply::NetworkError error) {
-    switch (error) {
-    case QNetworkReply::ConnectionRefusedError: return putgd::strings::storage::transport::connection_refused();
-    case QNetworkReply::RemoteHostClosedError: return putgd::strings::storage::transport::the_server_closed_the_connection();
-    case QNetworkReply::HostNotFoundError: return putgd::strings::storage::transport::host_not_found();
-    case QNetworkReply::TimeoutError: return putgd::strings::storage::transport::timed_out();
-    case QNetworkReply::SslHandshakeFailedError: return putgd::strings::storage::transport::the_tls_handshake_failed_the();
-    case QNetworkReply::TemporaryNetworkFailureError:
-    case QNetworkReply::NetworkSessionFailedError: return putgd::strings::storage::transport::the_network_is_unavailable();
-    case QNetworkReply::ContentReSendError: return putgd::strings::storage::transport::the_connection_closed_before_the();
-    case QNetworkReply::OperationCanceledError: return putgd::strings::storage::transport::stopped();
-    default: return putgd::strings::storage::transport::network_error_error(int(error));
-    }
-}
+using worker::transportReason;
+using worker::NoCookies;
+using worker::OneShotBody;
 
-// A cookie jar that keeps nothing: every request goes out as from a fresh visitor.
-class NoCookies final : public QNetworkCookieJar {
-public:
-    bool setCookiesFromUrl(const QList<QNetworkCookie>&, const QUrl&) override { return false; }
-};
 class Client {
 public:
     // `anonymous`: no cookie is kept between requests (the checks of a link, #1603).
@@ -148,7 +130,7 @@ public:
         return {};
     }
     // One request, no redirects followed. `sent` reports body bytes the transport has read.
-    Exchange send(const QByteArray& verb, const QUrl& url, const Headers& headers, Body* body = nullptr, const std::function<void(qint64)>& sent = {}) {
+    Exchange send(const QByteArray& verb, const QUrl& url, const Headers& headers, OneShotBody* body = nullptr, const std::function<void(qint64)>& sent = {}) {
         // A request with an empty body. Qt writes its headers as soon as the connection is
         // up and says nothing about it: no "request sent", no upload progress. Over TLS
         // the handshake tells that the connection is up. Over plain HTTP nothing does
@@ -614,14 +596,14 @@ private:
         bool withValues = true;     // configured headers go to the configured host only
         Exchange r;
         for (int hop = 0;; ++hop) {
-            std::unique_ptr<Body> body;
+            std::unique_ptr<OneShotBody> body;
             if (configured) {
-                // The configured request always goes out through a Body, an empty one when
+                // The configured request always goes out through a OneShotBody, an empty one when
                 // the request has no body of its own (its text travels in the address).
                 // Without one, Qt repeats the request by itself when the connection closes
                 // before the reply, and a server that had stored the file stores it twice.
-                body = plan.body ? std::make_unique<Body>(plan.before, plan.file ? artifact.path : QString(), artifact.bytes, plan.after)
-                                 : std::make_unique<Body>(QByteArray(), QString(), 0, QByteArray());
+                body = plan.body ? std::make_unique<OneShotBody>(plan.before, artifact.path, plan.file ? artifact.bytes : 0, plan.after)
+                                 : std::make_unique<OneShotBody>(QByteArray(), QString(), 0, QByteArray());
                 if (!body->open(QIODevice::ReadOnly)) { error = {"artifact_invalid", putgd::strings::storage::common::couldnt_read_the_temporary_upload(), {}}; return {}; }
             }
             const bool reports = configured && plan.file;
@@ -921,7 +903,7 @@ private:
         bool confirmed = false;
         if (r.status >= 200 && r.status < 300) {
             if (const auto confirm = confirmationForm(r.text(), r.url); confirm.found && transportAllowed(confirm.action, allowInsecure())) {
-                Body body(confirm.body, QString(), 0, {});
+                OneShotBody body(confirm.body, QString(), 0, {});
                 body.open(QIODevice::ReadOnly);
                 r = client_.send("POST", confirm.action, {{QByteArray("Content-Type"), QByteArray("application/x-www-form-urlencoded")}}, &body);
                 details["confirmed"] = true;
