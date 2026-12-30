@@ -52,7 +52,7 @@ GROUPS = {
     },
 }
 # Suites that take minutes, and the number of processes their tests are dealt out to.
-PARTS = {'tests/desktop/test_map_suite_proton.py': 12}
+PARTS = {}
 
 
 def suites(group, root=ROOT):
