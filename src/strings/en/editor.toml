@@ -2346,3 +2346,55 @@ context = "Status or error for users when encoding fails on a local-only route."
 text = "Edited image is %{size}, over the %{output_bytes} limit. Crop it and select Keep in archive again, or select Save a copy… instead."
 params = {size = "string", output_bytes = "string"}
 context = "Status or error for users when the edited PNG exceeds the size limit on a local-only route."
+
+[editor.layer.name]
+text = "Image"
+context = "Selected image layer in the editor and accessible canvas summary."
+
+[editor.layer.insert]
+text = "Insert image"
+context = "Editor toolbar menu and file chooser title."
+
+[editor.layer.tip]
+text = "Insert an image from a file or paste one (Ctrl+V)"
+context = "Editor toolbar tooltip."
+
+[editor.layer.paste]
+text = "Paste image (Ctrl+V)"
+context = "Insert image menu item."
+
+[editor.layer.choose]
+text = "Choose image file…"
+context = "Insert image menu item."
+
+[editor.layer.formats]
+text = "PNG and JPEG images"
+context = "File type filter in the Insert image chooser."
+
+[editor.layer.usage]
+text = "Use insertImage on its own with source clipboard or source file and an absolute path."
+context = "Invalid editor.apply image insertion command."
+
+[editor.layer.busy]
+text = "Finish the current edit before inserting an image."
+context = "The editor cannot insert a layer during another edit."
+
+[editor.layer.loading]
+text = "Inserting image…"
+context = "Editor status while reading an image layer."
+
+[editor.layer.empty_clipboard]
+text = "Copy an image first."
+context = "The clipboard has no image to paste."
+
+[editor.layer.too_large]
+text = "Choose an image up to 24 megapixels and 64 MB."
+context = "The image to insert exceeds the pixel or file size limit."
+
+[editor.layer.unreadable]
+text = "Couldn't read the image. Choose a PNG or JPEG file."
+context = "An image to insert is unreadable or unsupported."
+
+[editor.layer.full]
+text = "Inserted images can total up to 24 megapixels. Remove one or choose a smaller image."
+context = "The added image would exceed the editor's image layer budget."

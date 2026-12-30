@@ -14,6 +14,7 @@
 #include <QPainterPath>
 #include <QPainterPathStroker>
 #include <QRawFont>
+#include <QSet>
 #include <QTextLayout>
 #include <QtMath>
 #include <algorithm>
@@ -352,6 +353,36 @@ void EditDocument::push(State before){
  while(!undo_.isEmpty()&&(undo_.size()>maximumHistory||historyBytes_>maximumHistoryBytes)){historyBytes_-=bytesOf(undo_.first());undo_.removeFirst();truncated_=true;}
 }
 
+quint64 EditDocument::insertImage(const QImage& image){
+ if(image.isNull()||gesture_)return 0;
+ // A layer's pixels never change. Count each id once, newest history first.
+ // Adding clears redo. Drop only undo steps that would exceed the budget.
+ qint64 pixels=qint64(image.width())*image.height();
+ QSet<quint64> seen;
+ auto count=[&](const State& state){
+  for(const auto& shape:state.shapes)if(shape.image&&!seen.contains(shape.id)){
+   seen.insert(shape.id);
+   pixels+=qint64(shape.image->width())*shape.image->height();
+  }
+  return pixels<=maximumLayerPixels;
+ };
+ if(!count(state_))return 0;
+ for(qsizetype i=undo_.size();i>0;--i)if(!count(undo_.at(i-1))){
+  while(i>0){--i;historyBytes_-=bytesOf(undo_.first());undo_.removeFirst();}
+  truncated_=true;
+  break;
+ }
+ Shape layer;
+ layer.kind=Shape::Kind::Image;
+ layer.image=std::make_shared<const QImage>(image);
+ auto size=image.size();
+ if(size.width()>state_.crop.width()||size.height()>state_.crop.height())
+  size.scale(state_.crop.size(),Qt::KeepAspectRatio);
+ layer.rect=QRect(QPoint(),size.expandedTo(QSize(1,1)));
+ layer.rect.moveCenter(state_.crop.center());
+ return add(layer);
+}
+
 quint64 EditDocument::add(Shape shape){
  shape.id=nextId_++;
  shape.text.truncate(maximumTextCharacters);
@@ -486,6 +517,36 @@ void EditDocument::applyRedactions(QImage& image,const QRect& within) const {
  }
 }
 
+void EditDocument::paintMark(QPainter& painter,const Shape& shape,const TextGraphic* frozenText) const {
+ if(shape.kind!=Shape::Kind::Image){paintAnnotation(painter,shape,frozenText);return;}
+ // Redact covers inserted pixels as well as the capture, in either order.
+ if(!shape.image||shape.rect.isEmpty())return;
+ QRegion visible(shape.rect.intersected(crop()));
+ QImage pixels=*shape.image;
+ // Clipping destination writes alone lets bilinear sampling pick up hidden
+ // neighbours. Cover every source pixel touched, rounding out on both axes.
+ const auto range=[](int start,int length,int source,int target){
+  return std::pair{int(qint64(start)*source/target),int((qint64(start+length)*source+target-1)/target)};
+ };
+ for(const auto& cover:redactionRects()){
+  const QRect overlap=cover.intersected(shape.rect);
+  if(overlap.isEmpty())continue;
+  visible-=overlap;
+  if(visible.isEmpty())return;
+  const auto local=overlap.translated(-shape.rect.topLeft());
+  const auto [x,endX]=range(local.x(),local.width(),pixels.width(),shape.rect.width());
+  const auto [y,endY]=range(local.y(),local.height(),pixels.height(),shape.rect.height());
+  QPainter mask(&pixels);
+  if(!mask.isActive())return;
+  mask.fillRect(QRect(x,y,endX-x,endY-y),Qt::black);
+ }
+ painter.save();
+ painter.setClipRegion(visible,Qt::IntersectClip);
+ painter.setRenderHint(QPainter::SmoothPixmapTransform);
+ painter.drawImage(shape.rect,pixels);
+ painter.restore();
+}
+
 void EditDocument::paintAnnotation(QPainter& painter,const Shape& shape,const TextGraphic* frozenText){
  painter.save();painter.setRenderHint(QPainter::Antialiasing,true);painter.setRenderHint(QPainter::TextAntialiasing,true);
  switch(shape.kind){
@@ -543,7 +604,7 @@ void EditDocument::paintAnnotation(QPainter& painter,const Shape& shape,const Te
   }
   break;
  }
- case Shape::Kind::Redact:case Shape::Kind::Blur:break;
+ case Shape::Kind::Image:case Shape::Kind::Redact:case Shape::Kind::Blur:break;
  }
  painter.restore();
 }
@@ -586,7 +647,7 @@ QImage EditDocument::render() const {
  }
  {
   QPainter painter(&out);painter.translate(-crop.topLeft());
-  for(const auto& shape:state_.shapes)if(shape.kind!=Shape::Kind::Redact&&shape.kind!=Shape::Kind::Blur){const auto graphic=textGraphics_.constFind(shape.id);paintAnnotation(painter,shape,textGraphicsGeneration_==generation_&&(textGraphicsFrozen_||textGraphicsFont_==QFont())&&graphic!=textGraphics_.cend()?&graphic.value():nullptr);}
+  for(const auto& shape:state_.shapes)if(shape.kind!=Shape::Kind::Redact&&shape.kind!=Shape::Kind::Blur){const auto graphic=textGraphics_.constFind(shape.id);paintMark(painter,shape,textGraphicsGeneration_==generation_&&(textGraphicsFrozen_||textGraphicsFont_==QFont())&&graphic!=textGraphics_.cend()?&graphic.value():nullptr);}
  }
  if(out.hasAlphaChannel())for(int y=0;y<out.height();++y){auto* line=reinterpret_cast<QRgb*>(out.scanLine(y));for(int x=0;x<out.width();++x)if(qAlpha(line[x])==0)line[x]=0;}
  // #1893: the capture style goes around the finished result, last; the renderer clears hidden colours again.

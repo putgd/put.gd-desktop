@@ -154,6 +154,27 @@ EditorWindow::EditorWindow(editor::EditDocument& doc,QWidget* parent):QWidget(pa
   // #1428: Copy text, after Blur behind its own separator.
   {Tool::CopyText,"copy-text",putgd::strings::editor::editor_window::copy_text(),"G",putgd::strings::editor::editor_window::reads_the_text_in_the()}};
  for(const auto& entry:entries){
+  if(entry.tool==Tool::Redact){
+   auto* insert=new QToolButton(toolbar);
+   insert->setObjectName("editorInsertImage");
+   insert->setIcon(Ui::icon("image"));insert->setIconSize(QSize(Ui::scaled(20),Ui::scaled(20)));
+   insert->setFixedSize(Ui::scaled(36),Ui::scaled(36));insert->setFocusPolicy(Qt::StrongFocus);
+   insert->setAccessibleName(strings::editor::layer::insert());insert->setToolTip(strings::editor::layer::tip());
+   Ui::role(insert,"quiet");tools->addWidget(insert);
+   auto* menu=new QMenu(insert);
+   insert->setMenu(menu);insert->setPopupMode(QToolButton::InstantPopup);
+   menu->addAction(strings::editor::layer::paste(),this,[this]{insertImage({{"op","insertImage"},{"source","clipboard"}});});
+   menu->addAction(strings::editor::layer::choose(),this,[this]{
+    if(chooser_->isOpen())return;
+    if(!canInsert()){setFailure(strings::editor::layer::busy());return;}
+    chooser_->open({FileDialog::Mode::Open,strings::core::window::title(strings::editor::layer::insert()),{},{},
+                    {{strings::editor::layer::formats(),{"*.png","*.jpg","*.jpeg","*.PNG","*.JPG","*.JPEG"}}}},
+                   [this](const FileDialog::Result& result){
+     if(result.chosen())insertImage({{"op","insertImage"},{"source","file"},{"path",result.path}});
+     else if(result.failed())setFailure(result.error);
+    });
+   });
+  }
   if(entry.tool==Tool::Redact||entry.tool==Tool::CopyText){tools->addSpacing(Ui::space(Space::xs));tools->addWidget(separator(toolbar));tools->addSpacing(Ui::space(Space::xs));}
   auto* button=new QToolButton(toolbar);button->setCheckable(true);button->setIcon(Ui::icon(entry.icon));button->setProperty("uiIconBase",QSize(20,20));button->setIconSize(QSize(Ui::scaled(20),Ui::scaled(20)));button->setFixedHeight(Ui::scaled(36));button->setFocusPolicy(Qt::StrongFocus);
   const auto& label=entry.label;const auto& detail=entry.detail;const auto key=QString::fromLatin1(entry.key);
@@ -442,7 +463,7 @@ EditorWindow::EditorWindow(editor::EditDocument& doc,QWidget* parent):QWidget(pa
  connect(canvas_,&editor::EditorCanvas::viewChanged,this,&EditorWindow::refresh);
  connect(canvas_,&editor::EditorCanvas::selectionChanged,this,[this]{
   // A selected annotation shows, and is edited by, its own style controls.
-  if(const auto* shape=doc_.find(canvas_->selected())){
+  if(const auto* shape=doc_.find(canvas_->selected());shape&&shape->kind!=editor::Shape::Kind::Image){
    if(shape->kind==editor::Shape::Kind::Highlight)highlightColor_=shape->color;else if(shape->kind!=editor::Shape::Kind::Redact&&shape->kind!=editor::Shape::Kind::Blur)annotationColor_=shape->color;
    width_->blockSignals(true);textSize_->blockSignals(true);font_->blockSignals(true);strength_->blockSignals(true);
    showWidth(shape->width);textSize_->setValue(shape->fontPixels);strength_->setValue(shape->strength);strengthValue_->setValue(shape->strength);
@@ -469,7 +490,7 @@ EditorWindow::EditorWindow(editor::EditDocument& doc,QWidget* parent):QWidget(pa
  connect(keepEditing_,&QPushButton::clicked,this,[this]{setNotice({});canvas_->setFocus();});
  // The destination the button names, never another.
  connect(uploadInstead_,&QPushButton::clicked,this,[this]{
-  if(insteadProfile_.isEmpty())return;
+  if(inserting_||insteadProfile_.isEmpty())return;
   QString refusal;if(chooseDestination(insteadProfile_,&refusal))emit uploadRequested();});
  connect(saveInstead_,&QPushButton::clicked,this,&EditorWindow::saveCopy);
  connect(cancelCrop,&QPushButton::clicked,this,[this]{canvas_->cancelCrop();});
@@ -484,15 +505,16 @@ EditorWindow::EditorWindow(editor::EditDocument& doc,QWidget* parent):QWidget(pa
  };
  auto standard=[](QKeySequence::StandardKey key,QList<QKeySequence> extra={}){return QKeySequence::keyBindings(key)+extra;};
  bind(standard(QKeySequence::Undo,{QKeySequence("Ctrl+Z")}),undo);bind(standard(QKeySequence::Redo,{QKeySequence("Ctrl+Shift+Z"),QKeySequence("Ctrl+Y")}),redo);
+ bind(standard(QKeySequence::Paste),[this]{if(!busy_&&!canvas_->editingText())insertImage({{"op","insertImage"},{"source","clipboard"}});});
  bind(standard(QKeySequence::Save),[this]{if(!busy_)saveCopy();});
  // Upload is never plain Enter, which completes text entry and crops.
- auto submit=[this]{if(busy_||savingCopy_||copying_||!outputEnabled_)return;finishPendingEdits();emit uploadRequested();};
+ auto submit=[this]{if(busy_||inserting_||savingCopy_||copying_||!outputEnabled_)return;finishPendingEdits();emit uploadRequested();};
  bind({QKeySequence("Ctrl+Return"),QKeySequence("Ctrl+Enter")},submit);
  connect(upload_,&QPushButton::clicked,this,submit);
  connect(save_,&QPushButton::clicked,this,&EditorWindow::saveCopy);
  connect(copyImage_,&QPushButton::clicked,this,&EditorWindow::requestCopy);
  bind({QKeySequence("Ctrl+Shift+C")},[this]{requestCopy();});
- connect(chooser_,&FileDialog::stateChanged,this,[this]{if(auto* dialog=chooser_->fallbackDialog())dialog->setDefaultSuffix("png");});
+ connect(chooser_,&FileDialog::stateChanged,this,[this]{if(auto* dialog=chooser_->fallbackDialog();dialog&&dialog->acceptMode()==QFileDialog::AcceptSave)dialog->setDefaultSuffix("png");});
  connect(cancel_,&QPushButton::clicked,this,&EditorWindow::requestCancel);
 
  resize(initialSize(doc_.size(),screen()?screen()->availableGeometry().size():QSize(1280,800)));Ui::fitToScreen(this);
@@ -822,7 +844,7 @@ void EditorWindow::refresh(){
  using Kind=editor::Shape::Kind;
  const bool annotation=(shape&&shape->kind!=Kind::Redact&&shape->kind!=Kind::Blur)
   ||tool==Tool::Arrow||tool==Tool::Rectangle||tool==Tool::Text||tool==Tool::Highlight||tool==Tool::Line||tool==Tool::Ellipse||tool==Tool::Pen||tool==Tool::Step;
- colorRow_->setVisible(annotation&&tool!=Tool::Crop);
+ colorRow_->setVisible(annotation&&!kind(Kind::Image)&&tool!=Tool::Crop);
  const bool stroked=tool==Tool::Arrow||tool==Tool::Rectangle||tool==Tool::Line||tool==Tool::Ellipse||tool==Tool::Pen||kind(Kind::Arrow)||kind(Kind::Rectangle)||kind(Kind::Line)||kind(Kind::Ellipse)||kind(Kind::Pen);
  widthRow_->setVisible(tool!=Tool::Crop&&stroked);
  const bool blur=tool!=Tool::Crop&&(tool==Tool::Blur||kind(Kind::Blur));const bool pixelate=pixelateStyle_->isChecked();
@@ -859,7 +881,7 @@ void EditorWindow::refresh(){
   int index=int(tool);QString title=titles.value(index);
   if(tool==Tool::Blur&&pixelate)title=putgd::strings::editor::editor_window::pixelate();
   // A selected mark names itself, whichever tool picked it up.
-  if(shape&&tool!=Tool::Crop){const QHash<int,QString> kinds{{int(editor::Shape::Kind::Redact),putgd::strings::editor::editor_window::redaction()},{int(editor::Shape::Kind::Blur),putgd::strings::editor::editor_window::blur()},{int(editor::Shape::Kind::Arrow),putgd::strings::editor::editor_window::arrow()},{int(editor::Shape::Kind::Rectangle),putgd::strings::editor::editor_window::rectangle()},{int(editor::Shape::Kind::Highlight),putgd::strings::editor::editor_window::highlight()},{int(editor::Shape::Kind::Text),putgd::strings::editor::editor_window::text_label()},
+  if(shape&&tool!=Tool::Crop){const QHash<int,QString> kinds{{int(Kind::Image),strings::editor::layer::name()},{int(editor::Shape::Kind::Redact),putgd::strings::editor::editor_window::redaction()},{int(editor::Shape::Kind::Blur),putgd::strings::editor::editor_window::blur()},{int(editor::Shape::Kind::Arrow),putgd::strings::editor::editor_window::arrow()},{int(editor::Shape::Kind::Rectangle),putgd::strings::editor::editor_window::rectangle()},{int(editor::Shape::Kind::Highlight),putgd::strings::editor::editor_window::highlight()},{int(editor::Shape::Kind::Text),putgd::strings::editor::editor_window::text_label()},
    {int(Kind::Step),putgd::strings::editor::editor_window::step()},{int(Kind::Pen),putgd::strings::editor::editor_window::pen_stroke()},{int(Kind::Ellipse),putgd::strings::editor::editor_window::ellipse()},{int(Kind::Line),putgd::strings::editor::editor_window::line()}};title=kinds.value(int(shape->kind),putgd::strings::editor::editor_window::mark());if(shape->kind==Kind::Blur&&shape->pixelate)title=putgd::strings::editor::editor_window::pixelation();}
   toolTitle_->setText(title);toolTitle_->setAccessibleName(shape&&tool!=Tool::Crop?putgd::strings::editor::editor_window::mark_selected_name(title):putgd::strings::editor::editor_window::tool_name(title));toolHelp_->setText(shape&&tool!=Tool::Crop?putgd::strings::editor::editor_window::drag_to_move_it():tool==Tool::Blur&&pixelate?putgd::strings::editor::editor_window::pixelate_hint():help.value(index));
   const auto bounds=doc_.crop();const auto exported=doc_.exportSize();
@@ -936,7 +958,7 @@ QString EditorWindow::pngCopyPath(const QString& path){
  return path.endsWith(".png",Qt::CaseInsensitive)?path:path+".png";
 }
 bool EditorWindow::saveCopy(){
- if(busy_||savingCopy_||copying_||chooser_->isOpen())return false;
+ if(busy_||inserting_||savingCopy_||copying_||chooser_->isOpen())return false;
  finishPendingEdits();
  auto folder=QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);if(folder.isEmpty())folder=QDir::homePath();
  chooseCopy(QDir(folder).filePath("put.gd-edit-"+QDateTime::currentDateTime().toString("yyyy-MM-dd-HH-mm-ss")+".png"));
@@ -953,7 +975,7 @@ void EditorWindow::chooseCopy(const QString& path){
   if(normalized!=result.path&&QFileInfo::exists(normalized)){chooseCopy(normalized);return;}
   writeCopy(normalized);
  });
- if(auto* dialog=chooser_->fallbackDialog())dialog->setDefaultSuffix("png");
+ if(auto* dialog=chooser_->fallbackDialog();dialog&&dialog->acceptMode()==QFileDialog::AcceptSave)dialog->setDefaultSuffix("png");
 }
 void EditorWindow::setSavingCopy(bool saving){
  if(saving)if(auto* popup=saveError_->fullTextPopup())popup->close();
@@ -968,7 +990,7 @@ void EditorWindow::setSavingCopy(bool saving){
  placeDestination();
 }
 bool EditorWindow::writeCopy(const QString& path,CopyDone done){
- if(busy_||savingCopy_||copying_)return false;
+ if(busy_||inserting_||savingCopy_||copying_)return false;
  finishPendingEdits();
  const auto target=pngCopyPath(path);const auto generation=doc_.generation();
  // Qt's image/list copies detach on mutation; no live document reaches the worker.
@@ -993,11 +1015,11 @@ bool EditorWindow::writeCopy(const QString& path,CopyDone done){
 }
 
 bool EditorWindow::requestCopy(){
- if(busy_||savingCopy_||copying_)return false;
+ if(busy_||inserting_||savingCopy_||copying_)return false;
  emit copyRequested();return true;
 }
 bool EditorWindow::exportForCopy(ExportDone done,std::function<QString(const QByteArray&)> stage,bool pin){
- if(busy_||savingCopy_||copying_)return false;
+ if(busy_||inserting_||savingCopy_||copying_)return false;
  finishPendingEdits();
  // The same snapshot and render as Save a copy, off the GUI thread.
  auto snapshot=doc_.snapshotForExport();
@@ -1299,7 +1321,7 @@ QJsonObject EditorWindow::viewState() const {
   {"geometryDetails",QJsonObject{{"open",geometryDisclosure_->isChecked()},{"visible",geometryFields_->isVisibleTo(this)}}},
   {"geometry",rectValue(canvas_->selectionGeometry())},{"cropPending",canvas_->cropPending()},{"selection",canvas_->selectionSummary()},
   {"zoomPercent",std::round(canvas_->zoom()*1000)/10},{"fitted",canvas_->fitted()},{"visibleRect",rectValue(canvas_->visibleImageRect())},
-  {"propertiesWidth",side_->width()},{"canvasSize",QJsonArray{canvas_->width(),canvas_->height()}},{"editingText",canvas_->editingText()},{"textOutsideImage",canvas_->textOutsideImage()},{"busy",busy_},{"savingCopy",savingCopy_},
+  {"propertiesWidth",side_->width()},{"canvasSize",QJsonArray{canvas_->width(),canvas_->height()}},{"editingText",canvas_->editingText()},{"textOutsideImage",canvas_->textOutsideImage()},{"busy",busy_},{"insertingImage",inserting_},{"savingCopy",savingCopy_},
   {"style",QJsonObject{{"color",style.color.name()},{"width",style.width},{"strength",style.strength},{"blurStyle",style.pixelate?"pixelate":"blur"},{"fontPixels",style.fontPixels},{"font",style.fontFamily},{"stepSize",style.stepPixels}}},
   {"nextStepNumber",canvas_->nextStepNumber()},{"copying",copying_},{"lastCopy",lastCopy_.isEmpty()?QJsonValue():QJsonValue(lastCopy_)},
   {"message",message.isEmpty()?QJsonValue():QJsonValue(message)},{"lastSave",save.isEmpty()?QJsonValue():QJsonValue(save)},
@@ -1417,7 +1439,7 @@ QJsonObject EditorWindow::viewCommand(const QJsonObject& params,QString& code,QS
 }
 
 void EditorWindow::requestCancel(){
- if(busy_||savingCopy_||copying_)return;
+ if(busy_||inserting_||savingCopy_||copying_)return;
  if(discard_){discard_->raise();discard_->activateWindow();return;}
  if(!doc_.modified()){emit cancelRequested();return;}
  const auto text=lastSave_.value("status")=="saved"?putgd::strings::editor::editor_window::discard_edits_close_your_unsaved():putgd::strings::editor::editor_window::discard_confirmation();
@@ -1441,7 +1463,7 @@ void EditorWindow::closeEvent(QCloseEvent* event){
 void EditorWindow::showEvent(QShowEvent* event){
  QWidget::showEvent(event);if(!shown_){shown_=true;placeProperties();canvas_->fit();canvas_->setFocus();}
 }
-EditorWindow::~EditorWindow(){if(copyThread_)copyThread_->wait();}
+EditorWindow::~EditorWindow(){if(insertThread_)insertThread_->wait();if(copyThread_)copyThread_->wait();}
 namespace {
 QString codeKind(const QString& format){
  static const QHash<QString,QString> names{{"QRCode",putgd::strings::editor::editor_window::qr_code()},{"MicroQRCode",putgd::strings::editor::editor_window::micro_qr_code()},{"DataMatrix","Data Matrix"},{"Aztec",putgd::strings::editor::editor_window::aztec_code()}};

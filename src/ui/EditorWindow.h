@@ -17,7 +17,7 @@
 #include <QPointer>
 #include <QWidget>
 #include <functional>
-class QTimer;class QCheckBox;class QThread;class QSplitter;class QVBoxLayout;class QScrollArea;class QLabel;class QPushButton;class QToolButton;class QComboBox;class QSlider;class QButtonGroup;class QFontComboBox;class QSpinBox;class QHBoxLayout;class QGridLayout;class QBoxLayout;class QDialog;
+class QFile;class QTimer;class QCheckBox;class QThread;class QSplitter;class QVBoxLayout;class QScrollArea;class QLabel;class QPushButton;class QToolButton;class QComboBox;class QSlider;class QButtonGroup;class QFontComboBox;class QSpinBox;class QHBoxLayout;class QGridLayout;class QBoxLayout;class QDialog;
 
 namespace putgd {
 class FileDialog;
@@ -231,6 +231,9 @@ public:
  // Copy selection, Copy all text and a code's Copy and Open link, as the
  // panel's buttons. `done` gets {copyStatus, characters} or the launch result.
  using TextDone=std::function<void(Error,QJsonObject)>;
+ void insertImage(const QJsonObject& command,TextDone done={});
+ void layerReady(Error,const QString& path={},std::shared_ptr<QFile> staged={},const QString& hash={});
+ bool insertingImage() const {return inserting_;}
  // agent (#1941): asked for through a session command, so a code holding a secret is withheld: replaced in
  // the copied text, refused as a code of its own (code_withheld). A person's own copy keeps it.
  void copyRecognizedText(bool all,TextDone done={},bool agent=false);
@@ -282,6 +285,7 @@ signals:
  void destinationChosen(const QString& profileId);
  void uploadRequested();
  void cancelRequested();
+ void pasteRequested();
  void copyRequested();
  void pinRequested();
 protected:
@@ -380,6 +384,11 @@ private:
  // and the document generation the saved copy holds.
  QJsonObject lastSave_,lastShowInFolder_;QString lastCopiedPath_;quint64 savedGeneration_=0,folderRequest_=0;
  QColor annotationColor_=QColor(220,38,38),highlightColor_=QColor(250,204,21);
+ bool canInsert() const;
+ void finishInsert(Error,const QImage& image={});
+ TextDone insertDone_;
+ QPointer<QThread> insertThread_;
+ bool inserting_=false;
  bool closing_=false,busy_=false,shown_=false,savingCopy_=false,copying_=false,localOnly_=false,outputEnabled_=true;
  // Copy text: state, Copy selection and Copy all text, the note, codes, the cut line.
  EditorTextRecognition* text_=nullptr;TextCopier textCopier_;

@@ -11,6 +11,7 @@
 #include <QRect>
 #include <QString>
 #include <functional>
+#include <memory>
 
 namespace putgd::editor {
 inline QList<QColor> annotationPalette() {
@@ -19,7 +20,7 @@ inline QList<QColor> annotationPalette() {
 // One editable mark. All geometry is in source-image pixels, independent of
 // zoom, so redaction maps exactly through crop and display scaling.
 struct Shape {
- enum class Kind {Redact,Blur,Arrow,Rectangle,Text,Highlight,Step,Pen,Ellipse,Line};
+ enum class Kind {Redact,Blur,Arrow,Rectangle,Text,Highlight,Step,Pen,Ellipse,Line,Image};
  Kind kind=Kind::Rectangle;
  quint64 id=0;
  // Quick redact (#1618): the category that suggested this mark (name, list,
@@ -39,6 +40,8 @@ struct Shape {
  QString fontFamily;  // Empty means the default sans-serif family
  QString text;
  QList<QPoint> points; // Pen stroke, in drawing order
+ // Shared with geometry snapshots, never reloaded from the original file.
+ std::shared_ptr<const QImage> image;
  QRect bounds() const;
  // Line-like marks: grabbed by their stroke, edited by their two ends.
  bool twoPoint() const {return kind==Kind::Arrow||kind==Kind::Line;}
@@ -110,6 +113,9 @@ public:
  // redo), so a saved copy can tell whether it still matches the draft.
  quint64 generation() const {return generation_;}
 
+ // Inserted images have their own pixel budget, including deleted layers in undo.
+ static constexpr qint64 maximumLayerPixels=24000000;
+ quint64 insertImage(const QImage&);
  quint64 add(Shape);
  bool replace(const Shape&);  // same id; returns false when unknown or unchanged
  // Removing a suggested mark remembers where it was suggested, in this
@@ -181,6 +187,7 @@ public:
  // Replaces each block of `block` pixels, on a grid anchored at `origin`, with
  // the average of its pixels inside `area`; pixels outside `area` are untouched.
  static void pixelateInPlace(QImage&,const QRect& area,const QPoint& origin,int block);
+ void paintMark(QPainter&,const Shape&,const TextGraphic* frozenText=nullptr) const;
  static void paintAnnotation(class QPainter&,const Shape&,const TextGraphic* frozenText=nullptr);
 private:
  struct Dismissed {QRect at;QString category;bool operator==(const Dismissed&) const=default;};

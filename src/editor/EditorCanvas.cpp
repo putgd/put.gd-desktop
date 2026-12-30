@@ -108,7 +108,7 @@ void dualLine(QPainter& painter,const QPointF& a,const QPointF& b,const QColor& 
  painter.setPen(QPen(over,1,style));painter.drawLine(a,b);
 }
 QString kindLabel(Shape::Kind kind){
- switch(kind){case Shape::Kind::Redact:return putgd::strings::editor::editor_canvas::redaction();case Shape::Kind::Blur:return putgd::strings::editor::editor_canvas::blur();case Shape::Kind::Arrow:return putgd::strings::editor::editor_canvas::arrow();
+ switch(kind){case Shape::Kind::Image:return strings::editor::layer::name();case Shape::Kind::Redact:return putgd::strings::editor::editor_canvas::redaction();case Shape::Kind::Blur:return putgd::strings::editor::editor_canvas::blur();case Shape::Kind::Arrow:return putgd::strings::editor::editor_canvas::arrow();
  case Shape::Kind::Rectangle:return putgd::strings::editor::editor_canvas::rectangle();case Shape::Kind::Highlight:return putgd::strings::editor::editor_canvas::highlight();case Shape::Kind::Text:return putgd::strings::editor::editor_canvas::text_label();
  case Shape::Kind::Step:return putgd::strings::editor::editor_canvas::step();case Shape::Kind::Pen:return putgd::strings::editor::editor_canvas::pen_stroke();case Shape::Kind::Ellipse:return putgd::strings::editor::editor_canvas::ellipse();case Shape::Kind::Line:return putgd::strings::editor::editor_canvas::line();}
  return putgd::strings::editor::editor_canvas::mark();
@@ -169,7 +169,7 @@ void EditorCanvas::applyStyleToSelection(){
  if(const auto* current=doc_.find(selected_)){
   auto shape=*current;
   using Kind=Shape::Kind;const auto k=shape.kind;
-  if(k!=Kind::Redact&&k!=Kind::Blur)shape.color=style.color;
+  if(k!=Kind::Redact&&k!=Kind::Blur&&k!=Kind::Image)shape.color=style.color;
   if(k==Kind::Arrow||k==Kind::Rectangle||k==Kind::Line||k==Kind::Ellipse||k==Kind::Pen)shape.width=style.width;
   if(k==Kind::Blur){shape.strength=style.strength;shape.pixelate=style.pixelate;}
   if(k==Kind::Text){shape.fontPixels=style.fontPixels;shape.fontFamily=style.fontFamily;}
@@ -453,7 +453,7 @@ void EditorCanvas::paintEvent(QPaintEvent*){
  };
  for(const auto& shape:doc_.shapes())if(shape.kind==Shape::Kind::Blur)paintEffect(blurTile(shape),shape.rect.intersected(doc_.crop()));
  for(const auto& shape:doc_.shapes())if(shape.kind==Shape::Kind::Highlight)paintEffect(highlightTile(shape),shape.rect.intersected(doc_.crop()));
- for(const auto& shape:doc_.shapes())if(shape.kind!=Shape::Kind::Redact&&shape.kind!=Shape::Kind::Blur&&shape.kind!=Shape::Kind::Highlight&&!(textEditor_&&shape.id==textShape_))EditDocument::paintAnnotation(painter,shape);
+ for(const auto& shape:doc_.shapes())if(shape.kind!=Shape::Kind::Redact&&shape.kind!=Shape::Kind::Blur&&shape.kind!=Shape::Kind::Highlight&&!(textEditor_&&shape.id==textShape_))doc_.paintMark(painter,shape);
  // The open field shows the text being typed; painting it here as well showed it twice.
  // Copy text: the selected words are tinted with the selection colour.
  if(tool_==Tool::CopyText&&textLayer_&&textLayer_->hasSelection()){
@@ -821,7 +821,7 @@ bool EditorCanvas::setSelectionGeometry(const QRect& r){
 namespace {
 // "Insert places a … in the middle." for the kind a tool draws, a whole sentence per kind.
 QString insertPlaces(Shape::Kind kind){
- switch(kind){case Shape::Kind::Redact:return putgd::strings::editor::editor_canvas::insert_places_redaction();case Shape::Kind::Blur:return putgd::strings::editor::editor_canvas::insert_places_blur();case Shape::Kind::Arrow:return putgd::strings::editor::editor_canvas::insert_places_arrow();
+ switch(kind){case Shape::Kind::Image:return strings::editor::layer::name();case Shape::Kind::Redact:return putgd::strings::editor::editor_canvas::insert_places_redaction();case Shape::Kind::Blur:return putgd::strings::editor::editor_canvas::insert_places_blur();case Shape::Kind::Arrow:return putgd::strings::editor::editor_canvas::insert_places_arrow();
  case Shape::Kind::Rectangle:return putgd::strings::editor::editor_canvas::insert_places_rectangle();case Shape::Kind::Highlight:return putgd::strings::editor::editor_canvas::insert_places_highlight();case Shape::Kind::Text:return putgd::strings::editor::editor_canvas::insert_places_text_label();
  case Shape::Kind::Step:return putgd::strings::editor::editor_canvas::insert_places_step();case Shape::Kind::Pen:return putgd::strings::editor::editor_canvas::insert_places_pen_stroke();case Shape::Kind::Ellipse:return putgd::strings::editor::editor_canvas::insert_places_ellipse();case Shape::Kind::Line:return putgd::strings::editor::editor_canvas::insert_places_line();}
  return putgd::strings::editor::editor_canvas::insert_places_mark();

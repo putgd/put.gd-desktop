@@ -1132,6 +1132,7 @@ void OperationService::runCheck(Job job) {
  });
  // After Open in editor the helper is an ordinary editor: the same copy paths as Edit & upload.
  setPinHandler(session);
+ setPasteHandler(session);
  session->setCopyHandler([owner,id](QByteArray png,std::function<void(Error)> done){
   QMetaObject::invokeMethod(QCoreApplication::instance(),[owner,id,png=std::move(png),done=std::move(done)]() mutable {
    if(!owner||owner->stopping_){done({"editor_closed",putgd::strings::resident::operation_service::the_editor_closed_before_the(),{}});return;}
@@ -1665,6 +1666,7 @@ void OperationService::startEditing(Operation op,std::shared_ptr<std::atomic_boo
  // native adapter as an explicit copy. It is not an artifact, a history item
  // or an upload input, and nothing of it is kept here after delivery.
  setPinHandler(session);
+ setPasteHandler(session);
  session->setCopyHandler([owner=QPointer<OperationService>(this),id=op.id](QByteArray png,std::function<void(Error)> done){
   QMetaObject::invokeMethod(QCoreApplication::instance(),[owner,id,png=std::move(png),done=std::move(done)]() mutable {
    if(!owner||owner->stopping_){done({"editor_closed",putgd::strings::resident::operation_service::the_editor_closed_before_the(),{}});return;}

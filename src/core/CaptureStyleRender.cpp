@@ -147,7 +147,9 @@ QImage loadPicture(const QString& path, const QSize& canvas) {
     if (std::max(target.width(), target.height()) > maximumPictureEdge) target.scale(maximumPictureEdge, maximumPictureEdge, Qt::KeepAspectRatio);
     reader.setScaledSize(target.expandedTo(QSize(1, 1)));
     // Interlaced and 16-bit PNGs decode at full size before scaling: allow the source's raster.
-    reader.setAllocationLimit(int(std::min<qint64>(qint64(size.width()) * size.height() * 8 / (1024 * 1024) + 2, 1024)));
+    // A layer can be decoding concurrently in the editor. Never lower its process-wide limit.
+    const int needed = int(std::min<qint64>(qint64(size.width()) * size.height() * 8 / (1024 * 1024) + 2, 1024));
+    if (reader.allocationLimit() < needed) reader.setAllocationLimit(needed);
     auto image = reader.read();
     if (image.isNull()) return {};
     // Its pixels only, in sRGB, as the editor converts a source on load.

@@ -1,5 +1,6 @@
 #pragma once
 #include "CaptureStyle.h"
+#include "ClipboardPayload.h"
 #include "Error.h"
 #include <QByteArray>
 #include <QImage>
@@ -41,6 +42,11 @@ public:
  void setPhase(const QString&);
  // Copy image: the resident puts the helper's checked PNG on the clipboard
  // and calls `done` once (from any thread); the worker relays the outcome.
+ using PasteHandler=std::function<void(std::function<void(PayloadResult)>)>;
+ void setPasteHandler(PasteHandler);
+ PasteHandler pasteHandler() const;
+ void finishPaste(PayloadResult);
+ std::optional<PayloadResult> takePaste();
  using CopyHandler=std::function<void(QByteArray png,std::function<void(Error)> done)>;
  void setCopyHandler(CopyHandler);
  using PinHandler=std::function<void(QByteArray,std::function<void(Error,QString)>)>;
@@ -86,6 +92,7 @@ private:
  ReportHandler reportHandler_;QList<ReportResult> reportResults_;
  mutable std::mutex mutex_;
  QList<Pending> queue_;
+ PasteHandler pasteHandler_;std::optional<PayloadResult> paste_;
  CopyHandler copyHandler_;PinHandler pinHandler_;QString newPinId_;std::optional<Error> copyResult_;
  TextCopyHandler textCopyHandler_;QList<std::pair<QString,Error>> textCopyResults_;
  QString phase_="starting",pendingAppearance_;

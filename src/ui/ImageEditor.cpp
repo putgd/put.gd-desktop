@@ -94,6 +94,13 @@ public:
   ::close(fd);
   return QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());
  }
+ std::shared_ptr<QFile> takePaste(const QJsonObject& frame){
+  auto file=std::make_shared<QFile>();
+  struct stat info{};
+  if(!intact()||!staging_.openFile(*file,frame,"paste.png",0400,info)||::unlinkat(staging_.descriptor(),"paste.png",0)||
+     info.st_size<1||info.st_size>128LL*1024*1024||!hashText(frame["sha256"].toString()))return {};
+  return file;
+ }
  void discardCopy(){if(staging_.descriptor()>=0)::unlinkat(staging_.descriptor(),"copy.png",0);}
  // #2134: a false-alarm report's report.json and report-covered.png are written by writeReportAt() through
  // duplicateDirectory(); the resident reads, checks and removes them.
@@ -428,6 +435,7 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
   // A queued raisePrompt behind the decision never reaches the editor.
   if(!window||name=="decide"||name=="raisePrompt")return denied("editor_finalizing",putgd::strings::editor::image_editor::the_capture_was_already_decided());
   const bool open=!terminal&&!finalizing;
+  if(window->insertingImage()&&QStringList{"cancel","submit","saveCopy","copy","pin","apply"}.contains(name))return denied("editor_busy",strings::editor::layer::loading());
   if(window->savingCopy()&&QStringList{"saveCopy","submit","cancel","copy"}.contains(name))return denied("editor_busy",putgd::strings::editor::image_editor::a_copy_is_still_being());
   if(window->copying()&&QStringList{"saveCopy","submit","cancel","copy"}.contains(name))return denied("editor_busy",putgd::strings::editor::image_editor::the_image_is_still_being());
   if(name=="inspect"){
@@ -485,6 +493,13 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
   if(name=="apply"){
    if(!open)return denied("editor_finalizing",putgd::strings::editor::image_editor::the_edit_was_already_submitted());
    if(params.size()!=1||!params["commands"].isArray())return denied("invalid_request",putgd::strings::editor::image_editor::apply_needs_only_a_commands());
+   const auto batch=params["commands"].toArray();
+   for(const auto& entry:batch)if(entry.toObject()["op"]=="insertImage"){
+    if(batch.size()!=1)return denied("edit_command_invalid",strings::editor::layer::usage());
+    deferred=true;
+    window->insertImage(batch.first().toObject(),replyText(done));
+    return {};
+   }
    // Quick redact (#1428): alone in its batch, checked before any recognition,
    // answering when the marks are added.
    {
@@ -706,6 +721,18 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
    if(object.size()!=4||(scheme!="dark"&&scheme!="light")){fail();return;}
    Theme::setScheme(scheme=="light"?Theme::Scheme::Light:Theme::Scheme::Dark);return;
   }
+  if(type=="pasteResult"&&active&&window&&window->insertingImage()){
+   if(object.size()==5&&object["code"].isString()&&object["message"].isString()){
+    window->layerReady({object["code"].toString(),object["message"].toString(),{}});return;
+   }
+   if(object.size()==4&&object["path"].toString().startsWith('/')&&!object["path"].toString().contains(QChar::Null)){
+    window->layerReady({},object["path"].toString());return;
+   }
+   const auto image=object["image"].toObject();
+   auto staged=files.takePaste(image);
+   if(!staged||object.size()!=4){fail();return;}
+   window->layerReady({},{},std::move(staged),image["sha256"].toString());return;
+  }
   if(type=="copyResult"&&active&&window){
    // The resident's answer for the staged copy; copy.png is already gone.
    if(!object["ok"].isBool()||!object["copyId"].isString()||object.size()!=(object["ok"].toBool()?(object.contains("pinId")?6:5):7)||(!object["ok"].toBool()&&(!object["code"].isString()||!object["message"].isString()))){fail();return;}
@@ -816,6 +843,7 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
    QObject::connect(window.get(),&EditorWindow::cancelRequested,&app,[&]{window->setBusy(putgd::strings::editor::image_editor::discarding());refuse("edit_cancelled");});
    QObject::connect(window.get(),&EditorWindow::uploadRequested,&app,submit);
    QObject::connect(window.get(),&EditorWindow::pinRequested,&app,[&]{startCopy({},true);});
+   QObject::connect(window.get(),&EditorWindow::pasteRequested,&app,[&]{if(control.send("pasteImage",envelope(nonce)).isEmpty())fail();});
    QObject::connect(window.get(),&EditorWindow::copyRequested,&app,[&]{startCopy({});});
    // #2134: Not sensitive in the editor the check opened, as the panel's button.
    QObject::connect(window.get(),&EditorWindow::falseAlarmRequested,&app,[&]{QString code,message;reportFalseAlarm({},code,message);});

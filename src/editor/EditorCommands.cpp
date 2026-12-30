@@ -12,7 +12,7 @@ namespace {
 const QHash<QString,Shape::Kind>& kinds(){
  static const QHash<QString,Shape::Kind> values{{"redact",Shape::Kind::Redact},{"blur",Shape::Kind::Blur},{"arrow",Shape::Kind::Arrow},
   {"rectangle",Shape::Kind::Rectangle},{"text",Shape::Kind::Text},{"highlight",Shape::Kind::Highlight},
-  {"step",Shape::Kind::Step},{"pen",Shape::Kind::Pen},{"ellipse",Shape::Kind::Ellipse},{"line",Shape::Kind::Line}};
+  {"step",Shape::Kind::Step},{"pen",Shape::Kind::Pen},{"ellipse",Shape::Kind::Ellipse},{"line",Shape::Kind::Line},{"image",Shape::Kind::Image}};
  return values;
 }
 bool integer(const QJsonValue& value,qint64 minimum,qint64 maximum,int& out){
@@ -47,11 +47,13 @@ bool shapeFrom(const QJsonObject& object,Shape& shape,const EditDocument& doc,bo
  if(creating){
   if(!kinds().contains(object["kind"].toString()))return bad(putgd::strings::editor::editor_commands::shape_kind_must_be_redact());
   shape.kind=kinds().value(object["kind"].toString());
+  if(shape.kind==Shape::Kind::Image)return bad(strings::editor::layer::usage());
   if(shape.kind==Shape::Kind::Redact)shape.color=Qt::black;
   if(shape.kind==Shape::Kind::Highlight)shape.color=QColor(250,204,21);
   if(shape.kind==Shape::Kind::Step){shape.number=doc.nextStepNumber();shape.rect=QRect(0,0,defaultStepPixels,defaultStepPixels);}
  }else if(object.contains("kind")&&kinds().value(object["kind"].toString(),Shape::Kind(-1))!=shape.kind)return bad(putgd::strings::editor::editor_commands::an_existing_shape_cannot_change());
  using Kind=Shape::Kind;
+ if(shape.kind==Kind::Image&&!only(object,{"kind","rect"}))return bad(strings::editor::editor_commands::shape_has_unsupported_fields());
  const bool twoPoint=shape.twoPoint(),text=shape.kind==Kind::Text,step=shape.kind==Kind::Step,pen=shape.kind==Kind::Pen;
  if(object.contains("color")){
   static const QRegularExpression hex("^#[0-9A-Fa-f]{6}$");
@@ -173,7 +175,7 @@ QJsonObject shapeJson(const Shape& shape){
  if(shape.twoPoint()){result["from"]=pointJson(shape.from);result["to"]=pointJson(shape.to);}
  else if(shape.kind==Kind::Pen){QJsonArray points;for(const auto& p:shape.points)points.append(pointJson(p));result["points"]=points;result["rect"]=rectJson(shape.box());}
  else result["rect"]=rectJson(shape.rect);
- if(shape.kind!=Kind::Redact&&shape.kind!=Kind::Blur)result["color"]=shape.color.name();
+ if(shape.kind!=Kind::Redact&&shape.kind!=Kind::Blur&&shape.kind!=Kind::Image)result["color"]=shape.color.name();
  if(shape.twoPoint()||shape.kind==Kind::Rectangle||shape.kind==Kind::Ellipse||shape.kind==Kind::Pen)result["width"]=shape.width;
  if(shape.kind==Kind::Blur){result["strength"]=shape.strength;result["style"]=shape.pixelate?"pixelate":"blur";}
  if(shape.kind==Kind::Step){result["number"]=shape.number;result["size"]=shape.rect.width();result["at"]=pointJson(stepCentre(shape.rect));}
