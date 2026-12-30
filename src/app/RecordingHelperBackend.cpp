@@ -1,4 +1,5 @@
 #include "RecordingHelperBackend.h"
+#include "OneShotProcess.h"
 #include <QCoreApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -69,7 +70,7 @@ void RecordingHelperBackend::setTimeouts(int startupMs, int commandMs, int prepa
 void RecordingHelperBackend::microphones(const QString& device, Reply reply) {
     const QJsonObject none{{"available", false}, {"reason", "microphone_probe_failed"}, {"message", putgd::strings::resident::recording_helper_backend::the_microphone_list_could_not()}, {"devices", QJsonArray{}}, {"defaultIsMonitor", false}};
     if (!helper_.executable()) { reply({}, none); return; }
-    auto* process = new QProcess(this);
+    auto* process = new OneShotProcess(this, probeLimit);
     auto* deadline = new QTimer(process);
     deadline->setSingleShot(true);
     auto answered = std::make_shared<bool>(false);
@@ -77,7 +78,7 @@ void RecordingHelperBackend::microphones(const QString& device, Reply reply) {
         if (std::exchange(*answered, true)) return;
         QJsonObject result = none;
         if (ok) {
-            const auto document = QJsonDocument::fromJson(process->readAllStandardOutput().left(probeLimit));
+            const auto document = QJsonDocument::fromJson(process->reply());
             if (document.isObject() && document.object()["available"].isBool() && document.object()["devices"].isArray()) result = document.object();
         }
         process->deleteLater();
@@ -89,7 +90,6 @@ void RecordingHelperBackend::microphones(const QString& device, Reply reply) {
     QStringList arguments{"--microphones"};
     if (!device.isEmpty()) arguments.append(device);
     deadline->start(helper_.startupMs());
-    process->setProcessChannelMode(QProcess::SeparateChannels);
     process->start(helper_.helperPath(), arguments, QIODevice::ReadOnly);
 }
 void RecordingHelperBackend::prepare(const QString& id, const RecordingTarget& target, const RecordingConfig& config, const QString& staging, Reply reply, const QJsonObject& reviewOptions) {

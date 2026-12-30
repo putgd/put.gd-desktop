@@ -1,4 +1,5 @@
 #include "OcrModelService.h"
+#include "OneShotProcess.h"
 #include "core/Log.h"
 #include "core/TextJob.h"
 #include <QCoreApplication>
@@ -151,19 +152,13 @@ void OcrModelService::probeOrt(bool force, std::function<void()> onDone) {
   finishOrtProbe(false, {}, QStringLiteral("text_helper_missing"));
   return;
  }
- auto* proc = new QProcess(this);
+ auto* proc = new OneShotProcess(this, maximumChildOutput);
  ortProbe_ = proc;
- proc->setProcessChannelMode(QProcess::SeparateChannels);
  // Match TextJob's cleared runtime environment so probe and recognition agree (Sol S8).
  QProcessEnvironment env;
  env.insert(QStringLiteral("OMP_THREAD_LIMIT"), QStringLiteral("1"));
  env.insert(QStringLiteral("LC_ALL"), QStringLiteral("C.UTF-8"));
  proc->setProcessEnvironment(env);
- auto output = std::make_shared<QByteArray>();
- connect(proc, &QProcess::readyReadStandardOutput, proc, [proc, output] {
-  *output += proc->readAllStandardOutput();
-  if (output->size() > maximumChildOutput) proc->kill();
- });
  connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError err) {
   if (err != QProcess::FailedToStart || ortProbe_ != proc) return;
   ortProbeDeadline_.stop();
@@ -171,13 +166,12 @@ void OcrModelService::probeOrt(bool force, std::function<void()> onDone) {
   proc->deleteLater();
   finishOrtProbe(false, {}, QStringLiteral("probe_failed"));
  });
- connect(proc, &QProcess::finished, this, [this, proc, output](int, QProcess::ExitStatus) {
+ connect(proc, &QProcess::finished, this, [this, proc](int, QProcess::ExitStatus) {
   if (ortProbe_ != proc) return;
   ortProbeDeadline_.stop();
-  *output += proc->readAllStandardOutput();
   ortProbe_ = nullptr;
   proc->deleteLater();
-  const auto obj = QJsonDocument::fromJson(output->trimmed()).object();
+  const auto obj = QJsonDocument::fromJson(proc->reply().trimmed()).object();
   const bool avail = obj[QStringLiteral("available")].toBool(false);
   const QString ver = obj[QStringLiteral("version")].toString();
   const QString err = avail ? QString() : obj[QStringLiteral("error")].toString(QStringLiteral("ort_unavailable"));
@@ -403,10 +397,9 @@ void OcrModelService::download(JsonReply reply) {
   return;
  }
 
- auto* proc = new QProcess(this);
+ auto* proc = new OneShotProcess(this, maximumChildOutput, [this](const QByteArray& line) { handleDownloadLine(line); });
  downloader_ = proc;
  cancelling_ = false;
- proc->setProcessChannelMode(QProcess::SeparateChannels);
  download_ = QJsonObject{
      {QStringLiteral("state"), QStringLiteral("running")},
      {QStringLiteral("phase"), QStringLiteral("starting")},
@@ -417,21 +410,6 @@ void OcrModelService::download(JsonReply reply) {
      {QStringLiteral("startedAt"), isoNow()},
  };
 
- auto buffer = std::make_shared<QByteArray>();
- auto last = std::make_shared<QByteArray>();
- connect(proc, &QProcess::readyReadStandardOutput, proc, [this, proc, buffer, last] {
-  *buffer += proc->readAllStandardOutput();
-  for (qsizetype end; (end = buffer->indexOf('\n')) >= 0;) {
-   const QByteArray line = buffer->left(end).trimmed();
-   buffer->remove(0, end + 1);
-   if (QJsonDocument::fromJson(line).object().contains(QStringLiteral("schemaVersion"))) {
-    *last = line;
-   } else {
-    handleDownloadLine(line);
-   }
-  }
-  if (buffer->size() > maximumChildOutput) proc->kill();
- });
  connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError err) {
   if (err != QProcess::FailedToStart || downloader_ != proc) return;
   downloadDeadline_.stop();
@@ -442,21 +420,16 @@ void OcrModelService::download(JsonReply reply) {
                       putgd::strings::resident::ocr_model_service::couldnt_start_the_paddleocr_model(),
                       {{QStringLiteral("program"), cliProgram_}}});
  });
- connect(proc, &QProcess::finished, this, [this, proc, buffer, last](int code, QProcess::ExitStatus exitStatus) {
+ connect(proc, &QProcess::finished, this, [this, proc](int code, QProcess::ExitStatus exitStatus) {
   if (downloader_ != proc) return;
   downloadDeadline_.stop();
   cancelKillTimer_.stop();
-  *buffer += proc->readAllStandardOutput();
-  const QByteArray tail = buffer->trimmed();
-  if (QJsonDocument::fromJson(tail).object().contains(QStringLiteral("schemaVersion"))) {
-   *last = tail;
-  }
   downloader_ = nullptr;
   proc->deleteLater();
   const Error fallback = cancelling_
                              ? Error{QStringLiteral("cancelled"), putgd::strings::resident::ocr_model_service::model_download_cancelled(), {}}
                              : Error{QStringLiteral("ocr_model_download_failed"), putgd::strings::resident::ocr_model_service::the_paddleocr_model_downloader_stopped(), {}};
-  finishDownload(exitStatus == QProcess::NormalExit && (code == 0 || code == 1) ? *last : QByteArray(), fallback);
+  finishDownload(exitStatus == QProcess::NormalExit && (code == 0 || code == 1) ? proc->reply() : QByteArray(), fallback);
  });
 
  QStringList args{QStringLiteral("--download-ocr-model"), QStringLiteral("--model-dir"), modelDir_};
