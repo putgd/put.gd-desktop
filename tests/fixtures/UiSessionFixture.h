@@ -4,6 +4,7 @@
 #include "app/SetupService.h"
 #include "secrets/CredentialStore.h"
 #include "ui/UiSession.h"
+#include <QEventLoop>
 #include <QPointer>
 #include <QSet>
 #include <QTimer>
@@ -40,7 +41,18 @@ public:
  OperationService& operations(){return *operations_;}
  UiSessionFixture(SettingsService& settings,CredentialStore& secrets,SetupService::DestinationTester tester={}):
   ownedOperations_(std::make_unique<OperationService>(data_.path(),settings,registry_,source_)),ownedHistory_(std::make_unique<HistoryService>(*ownedOperations_)),
-  server(settings,*ownedOperations_,*ownedHistory_),setup(settings,secrets,tester?std::move(tester):SetupService::DestinationTester([](const QString&,const QJsonObject&,auto reply){reply({});})),client(server),session(client){initialize(settings,*ownedOperations_,*ownedHistory_);}
+  server(settings,*ownedOperations_,*ownedHistory_),setup(settings,secrets,tester?std::move(tester):SetupService::DestinationTester([](const QString&,const QJsonObject&,auto reply){reply({});})),client(server),session(client){
+   // Views can submit changes on their first turn. A fixture with its own
+   // fresh directory represents a resident that already owns that directory.
+   if(!ownedOperations_->ownsJournal()){
+    QEventLoop loop;
+    QObject::connect(ownedOperations_.get(),&OperationService::journalAcquired,&loop,&QEventLoop::quit);
+    QTimer::singleShot(10000,&loop,&QEventLoop::quit);
+    loop.exec();
+    if(!ownedOperations_->ownsJournal())qFatal("Test resident could not claim its journal");
+   }
+   initialize(settings,*ownedOperations_,*ownedHistory_);
+  }
  UiSessionFixture(SettingsService& settings,OperationService& operations,HistoryService& history):server(settings,operations,history),setup(settings,ownedSecrets_,[](const QString&,const QJsonObject&,auto reply){reply({});}),client(server),session(client){initialize(settings,operations,history);}
 private:
  OperationService* operations_=nullptr;

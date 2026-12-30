@@ -207,8 +207,14 @@ Error DiagnosticsBundles::parse(const QJsonObject& params,BundleRequest& request
 }
 void DiagnosticsBundles::create(const BundleRequest& request,JsonReply reply) {
  if(running_){reply({"diagnostics_busy",putgd::strings::resident::diagnostics_bundle::a_diagnostics_package_is_already(),{}},{});return;}
+ // A broken journal must not prevent a local diagnostic package. Opening
+ // HistoryStore can create or migrate the database, so skip it entirely.
+ if(!operations_.ownsState()||(!operations_.ownsJournal()&&(!request.operationId.isEmpty()||request.upload))){
+  reply(operations_.notReadyError(),{});return;
+ }
  const auto snapshot=operations_.settingsSnapshot();
  Context context;
+ context.includeHistory=operations_.ownsJournal();
  context.databasePath=operations_.databasePath();context.logsDirectory=stateRoot_+"/logs";context.defaultFolder=defaultFolder(snapshot);
  if(auto* reports=operations_.falseAlarmReports())context.falseAlarmsDirectory=reports->directory();
  context.home=QDir::homePath();context.settings=snapshot.document;
@@ -312,6 +318,8 @@ void DiagnosticsBundles::check(const QString& profileId,std::function<void(Error
  });
 }
 void DiagnosticsBundles::uploadTarget(const QString& requested,JsonReply reply) {
+ // Opening the dialog probes the destination's last upload in History.
+ if(!operations_.ownsJournal()){reply(operations_.notReadyError(),{});return;}
  const auto profileId=requested.isEmpty()?defaultUploadProfile(operations_.settingsSnapshot()):requested;
  if(profileId.isEmpty()){reply({},{{"available",false},{"reason","diagnostics_no_destination"},{"message",putgd::strings::resident::diagnostics_bundle::no_upload_destination_is_set()}});return;}
  check(profileId,[reply,profileId](Error error,QJsonObject target) {
@@ -449,11 +457,15 @@ QJsonObject DiagnosticsBundles::build(const Context& context,const BundleRequest
   // last error line, which an error message may carry, names them too.
   if(profile["provider"]=="sftp"){const auto server=settings["server"].toString();redactor.literal("host",server);redactor.literal("host",server.startsWith('[')?server.section(']',0,0).mid(1):server.section(':',0,0));redactor.literal("name",settings["user"].toString());redactor.literal("name",settings["folder"].toString());}
  }
- HistoryStore store(context.databasePath);if(store.error()){error=store.error();return {};}
+ std::optional<HistoryStore> store;
+ if(context.includeHistory){
+  store.emplace(context.databasePath);
+  if(store->error()){error=store->error();return {};}
+ }
  QList<Operation> operations;
  auto from=now.addMSecs(-request.sinceMs),to=now;
- if(!request.operationId.isEmpty()) {
-  Error lookup;auto op=store.operation(request.operationId,&lookup);if(lookup){error=lookup;return {};}
+ if(store&&!request.operationId.isEmpty()) {
+  Error lookup;auto op=store->operation(request.operationId,&lookup);if(lookup){error=lookup;return {};}
   const auto created=QDateTime::fromString(op.created,Qt::ISODateWithMs);
   from=(created.isValid()?created:now).addSecs(-600);
   // A part of a split request (image-only council 2026-12-08): the package names every part, and its log window covers
@@ -462,19 +474,19 @@ QJsonObject DiagnosticsBundles::build(const Context& context,const BundleRequest
   operations.append(std::move(op));
   for(const auto& value:parts){
    const auto id=value.toString();if(id.isEmpty()||id==request.operationId)continue;
-   Error missing;auto sibling=store.operation(id,&missing);if(missing)continue;
+   Error missing;auto sibling=store->operation(id,&missing);if(missing)continue;
    if(const auto when=QDateTime::fromString(sibling.created,Qt::ISODateWithMs);when.isValid()&&when.addSecs(-600)<from)from=when.addSecs(-600);
    operations.append(std::move(sibling));
   }
- }else {
-  Error query;operations=store.operationsSince(iso(from),{"failed","partial","interrupted"},maximumOperations,&query);if(query){error=query;return {};}
+ }else if(store) {
+  Error query;operations=store->operationsSince(iso(from),{"failed","partial","interrupted"},maximumOperations,&query);if(query){error=query;return {};}
  }
  // An uploaded earlier package stays out of later ones, its log records too;
  // one whose upload failed is kept, like any failure (#123).
  QSet<QByteArray> uploadedPackages;
- {
+ if(store){
   Error query;
-  for(const auto& op:store.operationsSince(iso(from),{"completed"},100000,&query)) {
+  for(const auto& op:store->operationsSince(iso(from),{"completed"},100000,&query)) {
    if(op.action==OperationService::diagnosticsAction) {if(op.id!=request.operationId)uploadedPackages.insert("\"operationId\":\""+op.id.toUtf8()+"\"");continue;}
    // A completed upload whose link never reached the clipboard (#473) is a
    // support case too: the copy was refused (suppressed), failed, or only
@@ -550,6 +562,9 @@ QJsonObject DiagnosticsBundles::build(const Context& context,const BundleRequest
   const auto lines=contents.value(name).split('\n');
   for(auto it=lines.crbegin();it!=lines.crend();++it) {
    if(it->isEmpty()||uploadedPackage(*it))continue;
+   // Without History we cannot identify previous package uploads or
+   // collect their names for redaction. Leave operation records out.
+   if(!store&&(it->contains("\"operationId\"")||it->contains("\"itemId\"")))continue;
    const auto object=QJsonDocument::fromJson(*it).object();const auto time=object["time"].toString();
    if(time.isEmpty()||time<fromText||time>toText)continue;
    ++eligible;

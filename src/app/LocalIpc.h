@@ -50,6 +50,9 @@ public:
  explicit LocalIpcServer(QObject* parent=nullptr);
  ~LocalIpcServer() override;
  bool listen(const QString& path);
+#ifdef Q_OS_LINUX
+ void setAccepting(bool enabled);
+#endif
  QString fullServerName() const;
  LocalIpcConnection* nextPendingConnection();
  static bool removeServer(const QString& path);

@@ -128,8 +128,6 @@ private:
  // The next rowId's number, saved with the draft.
  qint64 nextRowId_=1;
  std::function<void()> admissionGateForTesting_;
- // The draft read at startup holds cleanup off until its pins are taken.
- bool startupPinning_=false;
  // The last pin lookup failed: cleanup is held off (one beginPinning) until a later lookup succeeds.
  bool pinsUnknown_=false;
  // The next retry of a failed pin lookup: 0.5 s, doubling to at most a minute, back to 0.5 s once one succeeds.

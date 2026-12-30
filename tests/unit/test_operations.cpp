@@ -1,6 +1,7 @@
 #include <QCryptographicHash>
 #include <QDirIterator>
 #include "fixtures/U2Fixtures.h"
+#include "app/DiagnosticsBundle.h"
 #include "core/LinkFormat.h"
 #include "core/ScreenReading.h"
 #include "core/Log.h"
@@ -478,15 +479,27 @@ private slots:
  // reclaim of its own (a safe one needs a lock protocol across versions): it stays journal_busy, keeps retrying, and
  // tells the user the one manual step (#1576).
  void malformedJournalLockStaysBusyAndIsNeverRemoved() {
-  QTemporaryDir d;ProviderRegistry registry;SettingsService settings(d.filePath("config.json"));QVERIFY(settings.save(configuration(d.path(),true),{}));Source source;const auto root=d.filePath("data");
+  QTemporaryDir d;ProviderRegistry registry;registry.add("opaque",std::make_shared<OpaqueProvider>());
+  SettingsService settings(d.filePath("config.json"),[&](auto id,auto doc){return registry.validate(id,doc);});
+  QVERIFY(settings.save(configuration(d.path()),{}));Source source;const auto root=d.filePath("data");
   QVERIFY(QDir().mkpath(root));const auto lockPath=root+"/resident.lock";
   {QFile f(lockPath);QVERIFY(f.open(QIODevice::WriteOnly|QIODevice::Truncate));QVERIFY(f.write("not a lock")>0);QVERIFY(f.flush());QVERIFY(f.setFileTime(QDateTime::currentDateTime().addSecs(-3600),QFileDevice::FileModificationTime));}
   QVERIFY(QFileInfo(lockPath).lastModified().secsTo(QDateTime::currentDateTime())>3000);   // the backdated time held
-  OperationService ops(root,settings,registry,source);ops.setRecoveryRetryForTesting(40);
+  auto owner=std::make_unique<ResidentLock>(root,d.filePath("state"));
+  QCOMPARE(owner->claim().code,QString("journal_busy"));
+  QVERIFY(owner->ownsState());QVERIFY(!owner->ownsJournal());
+  OperationService ops(root,settings,registry,source,nullptr,std::move(owner));ops.setRecoveryRetryForTesting(40);
+  QVERIFY(ops.ownsState());QVERIFY(!ops.ownsJournal());
+  ResidentLock second(root,d.filePath("state"));
+  QCOMPARE(second.claim().code,QString("journal_busy"));QVERIFY(!second.ownsState());
   PUTGD_TRY_VERIFY(ops.notReadyError().code=="journal_busy");
   const auto message=ops.notReadyError().message;
   QCOMPARE(message,QString("Couldn't lock put.gd's data folder. If no other put.gd is running, quit put.gd, remove %1 and start put.gd again.").arg(QDir::toNativeSeparators(lockPath)));
   QCOMPARE(ops.notReadyError().details["lockPath"].toString(),QDir::toNativeSeparators(lockPath));
+  DiagnosticsBundles bundles(ops,d.filePath("state"));QString refusal;
+  bundles.uploadTarget({},[&](Error error,QJsonObject){refusal=error.code;});
+  PUTGD_TRY_COMPARE(refusal,QString("journal_busy"));
+  QVERIFY(!QFileInfo::exists(ops.databasePath()));
   PUTGD_VERIFY_STEADY(!ops.ready(),500);   // several retries later: still busy
   QFile lock(lockPath);QVERIFY(lock.open(QIODevice::ReadOnly));QCOMPARE(lock.readAll(),QByteArray("not a lock"));
  }
