@@ -40,6 +40,7 @@
 #include <QUrlQuery>
 #include <QUuid>
 #include <QRegularExpression>
+#include <QSet>
 #include <QXmlStreamReader>
 #include <atomic>
 #include <memory>
@@ -134,10 +135,10 @@ Error tlsError(const Reply& r, const QUrl& url) {
 
 class Client {
 public:
-    Client(QString user, QString password, bool allowInsecure)
-        : user_(std::move(user)), password_(std::move(password)), allowInsecure_(allowInsecure) {}
-    Client(QNetworkAccessManager& shared, QString user, QString password, bool allowInsecure)
-        : sharedNam_(&shared), user_(std::move(user)), password_(std::move(password)), allowInsecure_(allowInsecure) {}
+    Client(QString user, QString password, bool allowInsecure, std::function<void(int)> onStatus = {})
+        : user_(std::move(user)), password_(std::move(password)), allowInsecure_(allowInsecure), onStatus_(std::move(onStatus)) {}
+    Client(QNetworkAccessManager& shared, QString user, QString password, bool allowInsecure, std::function<void(int)> onStatus = {})
+        : sharedNam_(&shared), user_(std::move(user)), password_(std::move(password)), allowInsecure_(allowInsecure), onStatus_(std::move(onStatus)) {}
     ~Client() { password_.fill(QChar('\0')); }
     bool anonymous() const { return user_.isEmpty(); }
     // One request, no redirect followed. A request carrying file data (`body` with
@@ -224,6 +225,7 @@ public:
             if (failure == QNetworkReply::RemoteHostClosedError || failure == QNetworkReply::ContentReSendError) out.reached = out.reached || connected;
         }
         reply->deleteLater();
+        if (onStatus_) onStatus_(out.status);
         return out;
     }
     Reply ocs(const QByteArray& verb, const QString& server, const QString& path, const QByteArray& form = {}) {
@@ -274,6 +276,7 @@ private:
     std::unique_ptr<QNetworkAccessManager> ownedNam_;
     QString user_, password_;
     bool allowInsecure_;
+    std::function<void(int)> onStatus_;
 };
 
 struct Entry { bool found = false, collection = false, malformed = false; QString etag, fileId; qint64 bytes = -1; };
@@ -339,26 +342,83 @@ QString isoDate(const QString& nextcloud) {
 // A file's bytes against an artifact: the same, different, or not known (the read failed).
 enum class Content { Same, Different, Unknown };
 
+// Per-session cache shared across sequential requests in one `--session` worker.
+// Strictly validated by provider + endpoint + bound account + credentials digest,
+// and invalidated automatically on transport drops or auth/permission/folder errors.
+struct SessionCache {
+    QByteArray identityKey;
+    QString userId;
+    QJsonObject account;
+    QJsonObject capabilities;
+    QSet<QString> verifiedFolders;
+    struct JustUploaded {
+        QString target;
+        QString etag;
+        QString fileId;
+        QString publicationId;
+        QString userId;
+        QElapsedTimer timer;
+    };
+    std::optional<JustUploaded> justUploaded;
+
+    void clear() {
+        identityKey.clear();
+        userId.clear();
+        account = {};
+        capabilities = {};
+        verifiedFolders.clear();
+        justUploaded.reset();
+    }
+    void ensureIdentity(const QByteArray& key) {
+        if (identityKey != key) {
+            clear();
+            identityKey = key;
+        }
+    }
+};
+
 class Worker {
 public:
-    Worker(QNetworkAccessManager& nam, const QJsonObject& request)
+    Worker(QNetworkAccessManager& nam, SessionCache& cache, const QJsonObject& request)
         : request_(request), destination_(Destination::fromJson(request["destination"].toObject())), provider_(destination_.providerId),
+          cache_(cache),
           client_(nam, request["credentials"].toObject()["user"].toString(), request["credentials"].toObject()["password"].toString(),
-                  destination_.settings["allowInsecureHttp"].toBool()),
+                  destination_.settings["allowInsecureHttp"].toBool(),
+                  [this](int status) {
+                      if (status == 0 || status == 401 || status == 403) cache_.clear();
+                  }),
           anonymous_({}, {}, destination_.settings["allowInsecureHttp"].toBool()) {
+        const auto creds = request_["credentials"].toObject();
+        auto password = creds["password"].toString();
+        QCryptographicHash keyHash(QCryptographicHash::Sha256);
+        keyHash.addData(provider_.toUtf8());
+        keyHash.addData(QByteArrayView("\0", 1));
+        keyHash.addData((provider_ == nextcloudId ? destination_.settings["server"].toString() : destination_.settings["address"].toString()).toUtf8());
+        keyHash.addData(QByteArrayView("\0", 1));
+        keyHash.addData(request_["binding"].toObject()["userId"].toString().toUtf8());
+        keyHash.addData(QByteArrayView("\0", 1));
+        keyHash.addData(creds["user"].toString().toUtf8());
+        keyHash.addData(QByteArrayView("\0", 1));
+        keyHash.addData(password.toUtf8());
+        identityKey_ = keyHash.result();
+        password.fill(QChar('\0'));
         request_.remove("credentials");
     }
     QJsonObject run(Error& error, bool& uncertain) {
         const auto method = request_["method"].toString();
         if (!isDav(provider_)) { error = {"webdav_protocol", putgd::strings::storage::dav_worker_main::not_a_nextcloud_webdav_destination(), {}}; return {}; }
-        if (method == "signIn") return signIn(error);
+        if (method == "signIn") { cache_.clear(); return signIn(error); }
         if (auto e = validateSettings(provider_, settings())) { error = e; return {}; }
         if (provider_ == nextcloudId && settings()["server"].toString().isEmpty()) { error = {"webdav_settings_invalid", putgd::strings::storage::dav_worker_main::enter_the_nextcloud_server_address(), {{"field", "server"}}}; return {}; }
         if (provider_ == webdavId && settings()["address"].toString().isEmpty()) { error = {"webdav_settings_invalid", putgd::strings::storage::dav_worker_main::enter_the_webdav_folder_address(), {{"field", "address"}}}; return {}; }
-        if (method == "signOut") return signOut(error);
+        if (method == "signOut") { cache_.clear(); return signOut(error); }
         if (client_.anonymous()) { error = {"credential_setup_required", provider_ == nextcloudId ? putgd::strings::storage::dav_worker_main::sign_in_to_nextcloud_first() : putgd::strings::storage::dav_worker_main::enter_the_webdav_user_password(), {}}; return {}; }
-        if (method == "inspectAccount") return inspectAccount(error);
-        if (method == "createFolder") return createFolder(error);
+        // Setup and diagnostic methods always talk live to the server without reading cached state.
+        if (method == "inspectAccount") { cache_.clear(); useCache_ = false; return inspectAccount(error); }
+        if (method == "createFolder") { cache_.clear(); useCache_ = false; return createFolder(error); }
+        if (method == "testDestination") { cache_.clear(); useCache_ = false; return testDestination(error); }
+        cache_.ensureIdentity(identityKey_);
+        useCache_ = true;
         if (method == "checkName") return checkName(error);
         if (method == "upload") return upload(error, uncertain);
         if (method == "downloadPreviewSource") return downloadPreviewSource(error);
@@ -373,7 +433,6 @@ public:
             return out;
         }
         if (method == "abandon") return abandon(error);
-        if (method == "testDestination") return testDestination(error);
         error = {"webdav_protocol", putgd::strings::storage::dav_worker_main::unsupported_webdav_worker_method(), {}};
         return {};
     }
@@ -381,6 +440,9 @@ private:
     QJsonObject request_;
     Destination destination_;
     QString provider_;
+    SessionCache& cache_;
+    QByteArray identityKey_;
+    bool useCache_ = false;
     Client client_, anonymous_;
     QString userId_;
     QJsonObject account_, capabilities_;
@@ -453,6 +515,15 @@ private:
     // name). It must be the account the credentials were bound to at sign-in.
     Error resolveAccount() {
         if (!nextcloud() || !userId_.isEmpty()) return {};
+        if (useCache_ && !cache_.userId.isEmpty()) {
+            const auto bound = request_["binding"].toObject()["userId"].toString();
+            if (bound.isEmpty() || bound == cache_.userId) {
+                userId_ = cache_.userId;
+                account_ = cache_.account;
+                return {};
+            }
+            cache_.clear();
+        }
         const auto r = client_.ocs("GET", server(), "/ocs/v2.php/cloud/user");
         if (r.status == 404 || (r.ok() && r.ocs().isEmpty())) return notNextcloud(r);
         if (!r.ok()) return failure(r, QUrl(server()), "account");
@@ -462,6 +533,10 @@ private:
         const auto bound = request_["binding"].toObject()["userId"].toString();
         if (!bound.isEmpty() && bound != id) return signInAgain();
         userId_ = id;
+        if (useCache_) {
+            cache_.userId = userId_;
+            cache_.account = account_;
+        }
         return {};
     }
     Error notNextcloud(const Reply& r) {
@@ -470,8 +545,15 @@ private:
     // Capabilities that couldn't be read leave the link rules unknown; only a confirmed "off" refuses.
     void loadCapabilities() {
         if (!capabilities_.isEmpty()) return;
+        if (useCache_ && !cache_.capabilities.isEmpty()) {
+            capabilities_ = cache_.capabilities;
+            return;
+        }
         const auto r = client_.ocs("GET", server(), "/ocs/v2.php/cloud/capabilities");
-        if (r.ok()) capabilities_ = r.data().toObject();
+        if (r.ok()) {
+            capabilities_ = r.data().toObject();
+            if (useCache_ && !capabilities_.isEmpty()) cache_.capabilities = capabilities_;
+        }
     }
     QJsonObject sharing() const { return capabilities_["capabilities"].toObject()["files_sharing"].toObject(); }
     // 1 public links on, 0 off, -1 not known.
@@ -533,11 +615,21 @@ private:
         return client_.send("PROPFIND", url, {{"Depth", "0"}, {"Content-Type", "application/xml; charset=utf-8"}}, &body);
     }
     // The Nextcloud folder, created segment by segment when missing: it is in the user's own files.
-    Error ensureFolder(bool* created = nullptr) {
+    Error ensureFolder(bool* created = nullptr, bool* usedCache = nullptr) {
         if (created) *created = false;
+        if (usedCache) *usedCache = false;
+        const auto canonicalFolder = canonicalUrl(folder());
+        if (useCache_ && cache_.verifiedFolders.contains(canonicalFolder)) {
+            if (usedCache) *usedCache = true;
+            return {};
+        }
         const auto probe = propfind(folder());
-        if (probe.status == 207) return {};
+        if (probe.status == 207) {
+            if (useCache_) cache_.verifiedFolders.insert(canonicalFolder);
+            return {};
+        }
         if (probe.status != 404 && probe.status != 409) return failure(probe, folder(), "folder");
+        cache_.verifiedFolders.remove(canonicalFolder);
         if (!nextcloud()) return folderMissing();
         auto url = folderUrl(QJsonObject{{"server", server()}, {"folder", ""}}, provider_, userId_).toString(QUrl::FullyEncoded);
         for (const auto& segment : settings()["folder"].toString().split('/', Qt::SkipEmptyParts)) {
@@ -546,6 +638,7 @@ private:
             if (made.status == 201 || made.status == 405) continue; // 405: it exists
             return failure(made, QUrl(url), "folder");
         }
+        if (useCache_) cache_.verifiedFolders.insert(canonicalFolder);
         if (created) *created = true;
         return {};
     }
@@ -629,7 +722,9 @@ private:
             if (fileId.isEmpty()) fileId = verified->fileId;
         } else if (strongTag(writeTag)) {
             etag = writeTag;
-            if (fileId.isEmpty()) {
+            // Only Nextcloud requires oc:fileid (for share item_source verification), and only when
+            // the PUT/MOVE response omitted the OC-FileId header. Plain WebDAV never uses fileId.
+            if (nextcloud() && fileId.isEmpty()) {
                 const auto entry = stored(target);
                 if (entry.etag == writeTag) fileId = entry.fileId;
             }
@@ -662,6 +757,17 @@ private:
         return r.status == 207 ? parsePropfind(r.body) : Entry{};
     }
 
+    void recordJustUploaded(const QJsonObject& receiptJson) {
+        if (!useCache_ || !nextcloud()) return;
+        const auto receipt = StorageReceipt::fromJson(receiptJson);
+        const auto target = receipt.objectReference["target"].toString();
+        const auto fileId = receipt.objectReference["fileId"].toString();
+        if (target.isEmpty() || fileId.isEmpty() || !strongTag(receipt.concurrencyToken) || receipt.publicationId.isEmpty() || userId_.isEmpty()) return;
+        SessionCache::JustUploaded fresh{target, receipt.concurrencyToken, fileId, receipt.publicationId, userId_, {}};
+        fresh.timer.start();
+        cache_.justUploaded = std::move(fresh);
+    }
+
     QJsonObject upload(Error& error, bool& uncertain) {
         uncertain = false;
         const auto artifact = Artifact::fromJson(request_["artifact"].toObject());
@@ -676,7 +782,8 @@ private:
             loadCapabilities();
             if (linkState() == 0) { error = sharingDisabled(); return {{"status", "failed"}}; }
         }
-        if ((error = ensureFolder())) return {{"status", "failed"}};
+        bool folderWasCached = false;
+        if ((error = ensureFolder(nullptr, &folderWasCached))) return {{"status", "failed"}};
         // Chunk folders an earlier attempt journaled are removed first; any that remain stay
         // in the journal, so a later cleanup still finds them.
         QStringList earlier;
@@ -686,24 +793,44 @@ private:
         QStringList left;
         for (const auto& id : std::as_const(earlier)) if (!dropChunks(id)) left.append(id);
         const auto threshold = qint64(request_["chunkThresholdBytes"].toDouble(double(chunkThresholdBytes)));
-        if (nextcloud() && artifact.bytes > threshold) return chunked(artifact, name, left, error, uncertain);
+        if (nextcloud() && artifact.bytes > threshold) return chunked(artifact, name, left, folderWasCached, error, uncertain);
         if (!left.isEmpty() && checkpoint({{"schemaVersion", 1}, {"earlier", QJsonArray::fromStringList(left)}})) left.clear();
         else if (left.isEmpty() && !earlier.isEmpty()) checkpoint({});
         const auto target = file(name);
-        OneShotBody body(artifact.path, 0, artifact.bytes);
         const auto total = artifact.bytes;
-        const auto r = client_.send("PUT", target, {{"If-None-Match", "*"}, {"Content-Type", artifact.mime.isEmpty() ? QByteArray("application/octet-stream") : artifact.mime.toUtf8()}},
-                                    &body, true, [total](qint64 sent) { stdio.progress("uploading", sent, total); });
+        const auto contentType = artifact.mime.isEmpty() ? QByteArray("application/octet-stream") : artifact.mime.toUtf8();
+        const auto sendPut = [&] {
+            OneShotBody body(artifact.path, 0, artifact.bytes);
+            return client_.send("PUT", target, {{"If-None-Match", "*"}, {"Content-Type", contentType}},
+                                &body, true, [total](qint64 sent) { stdio.progress("uploading", sent, total); });
+        };
+        auto r = sendPut();
+        // If the folder came from the session cache and disappeared mid-session, invalidate and
+        // re-ensure via MKCOL (Nextcloud) before retrying PUT once with If-None-Match: *.
+        if (folderWasCached && (r.status == 404 || r.status == 409)) {
+            cache_.verifiedFolders.remove(canonicalUrl(folder()));
+            folderWasCached = false;
+            if (nextcloud()) {
+                if ((error = ensureFolder())) return {{"status", "failed"}};
+                r = sendPut();
+            }
+        }
         // A definite 412 is someone else's file at the name: a collision, never reconciled into ours.
         if (r.status == 412) return {{"status", "collision"}};
         if (!r.ok()) {
-            if (r.status == 404 || r.status == 409) { error = nextcloud() ? recoveryError("webdav_folder_missing", putgd::strings::storage::dav_worker_main::the_nextcloud_folder_disappeared_during(), strings::storage::recovery::recreate_folder(), {}) : folderMissing(); return {{"status", "failed"}}; }
+            if (r.status == 404 || r.status == 409) {
+                cache_.verifiedFolders.remove(canonicalUrl(folder()));
+                error = nextcloud() ? recoveryError("webdav_folder_missing", putgd::strings::storage::dav_worker_main::the_nextcloud_folder_disappeared_during(), strings::storage::recovery::recreate_folder(), {}) : folderMissing();
+                return {{"status", "failed"}};
+            }
             error = failure(r, target, "upload");
             uncertain = uncertainAfter(r);
             return {{"status", uncertain ? "unknown" : "failed"}};
         }
         progress("finalizing", total, total);
-        return {{"status", "uploaded"}, {"receipt", storedReceipt(target, r, name, artifact)}};
+        const auto receiptJson = storedReceipt(target, r, name, artifact);
+        recordJustUploaded(receiptJson);
+        return {{"status", "uploaded"}, {"receipt", receiptJson}};
     }
     QUrl chunkFolder(const QString& id) const {
         return QUrl(server() + "/remote.php/dav/uploads/" + QString::fromLatin1(QUrl::toPercentEncoding(userId_)) + "/" + QString::fromLatin1(QUrl::toPercentEncoding(id)) + "/", QUrl::StrictMode);
@@ -747,7 +874,7 @@ private:
     }
     // Nextcloud chunked upload v2: a folder of chunks, then a MOVE that assembles them. The
     // journal names the chunk folder before it exists, so a failed upload's chunks are removed.
-    QJsonObject chunked(const Artifact& artifact, const QString& name, const QStringList& earlier, Error& error, bool& uncertain) {
+    QJsonObject chunked(const Artifact& artifact, const QString& name, const QStringList& earlier, bool folderWasCached, Error& error, bool& uncertain) {
         const auto target = file(name);
         const auto destinationHeader = target.toString(QUrl::FullyEncoded).toUtf8();
         const auto id = "putgd-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -780,14 +907,24 @@ private:
         // Assembly keeps the server quiet for as long as it takes: no stall limit, a deadline of its
         // own, and a heartbeat so the resident knows the helper is alive. Overwrite: F keeps it
         // from replacing a file that appeared meanwhile.
-        const auto assembled = client_.send("MOVE", QUrl(folderUrl.toString(QUrl::FullyEncoded) + ".file", QUrl::StrictMode),
-                                            {{"Destination", destinationHeader}, {"Overwrite", "F"}, {"OC-Total-Length", totalHeader}}, nullptr, false, {},
-                                            moveTimeoutMs, {}, 0, [total] { stdio.progress("finalizing", total, total); });
+        const auto moveFile = [&] {
+            return client_.send("MOVE", QUrl(folderUrl.toString(QUrl::FullyEncoded) + ".file", QUrl::StrictMode),
+                                {{"Destination", destinationHeader}, {"Overwrite", "F"}, {"OC-Total-Length", totalHeader}}, nullptr, false, {},
+                                moveTimeoutMs, {}, 0, [total] { stdio.progress("finalizing", total, total); });
+        };
+        auto assembled = moveFile();
+        if (folderWasCached && (assembled.status == 404 || assembled.status == 409)) {
+            cache_.verifiedFolders.remove(canonicalUrl(folder()));
+            folderWasCached = false;
+            if (!ensureFolder()) assembled = moveFile();
+        }
         // A definite 412 is a collision, never reconciled into ownership.
         if (assembled.status == 412) { abandonChunks(id, earlier); return {{"status", "collision"}}; }
         if (assembled.ok()) {
             journal({}, earlier);
-            return {{"status", "uploaded"}, {"receipt", storedReceipt(target, assembled, name, artifact)}};
+            const auto receiptJson = storedReceipt(target, assembled, name, artifact);
+            recordJustUploaded(receiptJson);
+            return {{"status", "uploaded"}, {"receipt", receiptJson}};
         }
         // No answer to the MOVE: the file may be assembled. It is ours only when it has this size
         // and its bytes are confirmed; a probe that fails leaves the outcome unknown.
@@ -896,6 +1033,7 @@ private:
         return {{"status", "own"}, {"receipt", storedReceipt(target, Reply{}, name, artifact, strongTag(entry.etag) ? &entry : nullptr)}};
     }
     QJsonObject remove(Error& error, bool& uncertain) {
+        cache_.justUploaded.reset();
         const auto expected = StorageReceipt::fromJson(request_["receipt"].toObject());
         auto progress = request_["progress"].toObject();
         const auto target = expected.toJson();
@@ -1067,27 +1205,51 @@ private:
         // offers to finish (Finish share link).
         const auto notMade = [&](Error e) { error = std::move(e); return action == "create" ? shareResult("private", receipt) : QJsonObject{{"status", "failed"}}; };
         if (auto e = resolveAccount()) return notMade(e);
-        // The file must still be the one uploaded: a replaced file gets no link.
-        Error checked;
-        const auto current = identity(receipt, checked);
-        if (current == "missing" || current == "foreign") return shareResult("changed", receipt);
-        if (checked.details.value("reason") == "identity_unconfirmed") return notMade(checked);
-        if (current != "own") { error = checked; return {{"status", "unknown"}}; }
         const auto path = receipt.objectReference["path"].toString(sharePath(receipt.objectReference["name"].toString()));
-        Error lookup;
-        const auto existing = ownShare(path, receipt, lookup);
-        // Not told apart, or not read: a create that never started stays finishable.
-        if (!existing) { if (action == "create") return notMade(lookup); error = lookup; return {{"status", action == "inspect" ? "unknown" : "failed"}}; }
-        if (action == "inspect") return existing->isEmpty() || !publicReadOnly(*existing, receipt) ? shareResult("private", receipt) : shareResult("shared", receipt, *existing);
-        if (action == "revoke") {
-            if (existing->isEmpty()) return shareResult("revoked", receipt);
-            const auto r = deleteShare(*existing);
-            if (!r.ok() && r.status != 404) { error = failure(r, QUrl(server()), "share_revoke"); uncertain = r.status == 0; return {{"status", uncertain ? "unknown" : "failed"}}; }
-            return shareResult("revoked", receipt);
+        // Immediately after a fresh upload in this same session (with strong ETag + fileId from
+        // PUT/MOVE, empty share progress, and no recorded link), skip the redundant pre-create
+        // PROPFIND + GET /shares round trips. Consume the entry so any retry verifies live.
+        bool skipFreshChecks = false;
+        if (useCache_ && action == "create" && request_["progress"].toObject().isEmpty() && receipt.directUrl.isEmpty() &&
+            cache_.justUploaded && cache_.justUploaded->timer.elapsed() < 10000) {
+            const auto& fresh = *cache_.justUploaded;
+            const auto name = receipt.objectReference["name"].toString();
+            const auto target = receipt.objectReference["target"].toString();
+            const bool targetOk = !target.isEmpty() && target == canonicalUrl(file(name)) &&
+                                  (!receipt.objectReference.contains("userId") || receipt.objectReference["userId"].toString() == userId_);
+            if (targetOk && strongTag(receipt.concurrencyToken) &&
+                target == fresh.target && receipt.concurrencyToken == fresh.etag &&
+                !fresh.fileId.isEmpty() && receipt.objectReference["fileId"].toString() == fresh.fileId &&
+                !receipt.publicationId.isEmpty() && receipt.publicationId == fresh.publicationId &&
+                userId_ == fresh.userId) {
+                skipFreshChecks = true;
+            }
+            cache_.justUploaded.reset();
+        } else {
+            cache_.justUploaded.reset();
         }
-        if (action != "create") { error = {"invalid_request", putgd::strings::storage::dav_worker_main::unknown_sharing_action(), {}}; return {}; }
-        // put.gd's own link from an earlier attempt is the link.
-        if (!existing->isEmpty() && publicReadOnly(*existing, receipt)) return shareResult("shared", receipt, *existing);
+        if (!skipFreshChecks) {
+            // The file must still be the one uploaded: a replaced file gets no link.
+            Error checked;
+            const auto current = identity(receipt, checked);
+            if (current == "missing" || current == "foreign") return shareResult("changed", receipt);
+            if (checked.details.value("reason") == "identity_unconfirmed") return notMade(checked);
+            if (current != "own") { error = checked; return {{"status", "unknown"}}; }
+            Error lookup;
+            const auto existing = ownShare(path, receipt, lookup);
+            // Not told apart, or not read: a create that never started stays finishable.
+            if (!existing) { if (action == "create") return notMade(lookup); error = lookup; return {{"status", action == "inspect" ? "unknown" : "failed"}}; }
+            if (action == "inspect") return existing->isEmpty() || !publicReadOnly(*existing, receipt) ? shareResult("private", receipt) : shareResult("shared", receipt, *existing);
+            if (action == "revoke") {
+                if (existing->isEmpty()) return shareResult("revoked", receipt);
+                const auto r = deleteShare(*existing);
+                if (!r.ok() && r.status != 404) { error = failure(r, QUrl(server()), "share_revoke"); uncertain = r.status == 0; return {{"status", uncertain ? "unknown" : "failed"}}; }
+                return shareResult("revoked", receipt);
+            }
+            if (action != "create") { error = {"invalid_request", putgd::strings::storage::dav_worker_main::unknown_sharing_action(), {}}; return {}; }
+            // put.gd's own link from an earlier attempt is the link.
+            if (!existing->isEmpty() && publicReadOnly(*existing, receipt)) return shareResult("shared", receipt, *existing);
+        }
         // Without the file's ID put.gd couldn't tell its link apart later, nor remove it: none is made.
         if (receipt.objectReference["fileId"].toString().isEmpty())
             return notMade({"webdav_protocol", putgd::strings::storage::dav_worker_main::nextcloud_didnt_report_files_id(), {{"requestStage", "share_create"}}});
@@ -1125,6 +1287,7 @@ private:
         // Nextcloud's own text only tells the cases apart; the message is put.gd's.
         // A request that may have reached the server is unknown, whatever its text says.
         if (uncertainAfter(r)) { error = failure(r, QUrl(server()), "share_create"); uncertain = true; return {{"status", "unknown"}}; }
+        if (r.status == 403 || r.status == 404) cache_.capabilities = {};
         const auto message = r.ocsMessage();
         const auto classified = [&](Error e) {
             const auto statuses = failure(r, QUrl(server()), "share_create").details;
@@ -1134,6 +1297,11 @@ private:
         if (message.contains("assword", Qt::CaseInsensitive)) return classified(passwordRequired());
         if ((r.status == 403 || r.status == 404) && (message.contains("disabled", Qt::CaseInsensitive) || message.contains("not allowed", Qt::CaseInsensitive)))
             return classified(sharingDisabled());
+        if (skipFreshChecks && r.status == 404) {
+            Error checked;
+            const auto current = identity(receipt, checked);
+            if (current == "missing" || current == "foreign") return shareResult("changed", receipt);
+        }
         if (uncertainAfter(r)) { error = failure(r, QUrl(server()), "share_create"); uncertain = true; return {{"status", "unknown"}}; }
         return notMade(failure(r, QUrl(server()), "share_create"));
     }
@@ -1402,8 +1570,9 @@ int main(int argc, char** argv) {
     return putgd::dav::stdio.runSession(argc, argv, "putgd-webdav-worker", putgd::buildManifestJson(), putgd::useHostCaBundle,
         [](const putgd::worker::Stdio::Serve& serve) {
             putgd::worker::CookieFreeManager nam;
+            putgd::dav::SessionCache sessionCache;
             serve([&](QJsonObject& request, putgd::Error& error, bool& uncertain) {
-                putgd::dav::Worker worker(nam, request);
+                putgd::dav::Worker worker(nam, sessionCache, request);
                 request = {};
                 return worker.run(error, uncertain);
             });

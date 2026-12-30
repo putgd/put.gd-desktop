@@ -114,7 +114,7 @@ Error Client::await(quint32 id, wire::Reply& reply, int deadlineMs) {
         if (auto e = pump(100)) return e;
     }
 }
-Error Client::handshake(bool& noise) {
+Error Client::handshake(bool& noise, QByteArray* home, Status* homeStatus) {
     noise = false;
     if (auto e = send(wire::init())) return e;
     QElapsedTimer waited;
@@ -144,11 +144,20 @@ Error Client::handshake(bool& noise) {
         extensions_ = reply->extensions;
         break;
     }
-    if (has("limits@openssh.com", "1")) {
-        const auto id = nextId();
-        if (auto e = request(id, wire::extended(id, "limits@openssh.com", {}))) return e;
+    const bool wantLimits = has("limits@openssh.com", "1");
+    const bool wantHome = home != nullptr && homeStatus != nullptr;
+    quint32 limitsId = 0, homeId = 0;
+    if (wantLimits) {
+        limitsId = nextId();
+        if (auto e = request(limitsId, wire::extended(limitsId, "limits@openssh.com", {}))) return e;
+    }
+    if (wantHome) {
+        homeId = nextId();
+        if (auto e = request(homeId, wire::path(wire::Realpath, homeId, QByteArray(".")))) return e;
+    }
+    if (wantLimits) {
         wire::Reply reply;
-        if (auto e = await(id, reply)) return e;
+        if (auto e = await(limitsId, reply)) return e;
         if (reply.type != wire::ExtendedReply) { protocolError_ = putgd::strings::storage::sftp_client::unexpected_limits_reply(); return lost(); }
         const auto l = wire::limits(reply.data);
         if (!l) { protocolError_ = putgd::strings::storage::sftp_client::the_server_sent_malformed_sftp(); return lost(); }
@@ -161,6 +170,20 @@ Error Client::handshake(bool& noise) {
         writeChunk_ = fit(l->write);
         readChunk_ = fit(l->read);
         if (writeChunk_ < 512 || readChunk_ < 512) { protocolError_ = putgd::strings::storage::sftp_client::the_servers_sftp_packet_limits(); return lost(); }
+    }
+    if (wantHome) {
+        wire::Reply reply;
+        if (auto e = await(homeId, reply)) return e;
+        if (reply.type == wire::Status) {
+            *homeStatus = {reply.code == wire::Ok ? quint32(wire::Failure) : reply.code, reply.message};
+            home->clear();
+        } else if (reply.type == wire::Name && reply.names.size() == 1) {
+            *home = reply.names.first().name;
+            *homeStatus = {};
+        } else {
+            protocolError_ = putgd::strings::storage::sftp_client::unexpected_path_reply();
+            return lost();
+        }
     }
     return {};
 }

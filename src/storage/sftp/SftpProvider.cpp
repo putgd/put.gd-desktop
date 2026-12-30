@@ -13,6 +13,9 @@ namespace putgd {
 namespace {
 // A worker that answered within this long still has its minute left; its own idle exit is 60 s.
 constexpr qint64 reuseWithinMs = 50000;
+// Bounded idle pool per destination (matching maximumConcurrentRequests) and overall.
+constexpr size_t maxIdlePerDestination = 4;
+constexpr size_t maxTotalIdle = 16;
 // The worker reports at least every 250 ms while a file moves and has a 120 s SFTP deadline.
 constexpr qint64 silenceLimitMs = 200000;
 // How long a cancelled request may take to finish before the helper is stopped: the worker's
@@ -46,10 +49,15 @@ SftpProvider::SftpProvider(CredentialStore& credentials, QString knownHostsFile)
         while (!stopping_.load()) {
             wake_.wait_for(lock, std::chrono::seconds(10));
             for (auto it = idle_.begin(); it != idle_.end();) {
-                if (stopping_.load() || it->second->idle.elapsed() >= reuseWithinMs || !it->second->process.running()) {
-                    it->second->process.closeInput();
-                    it = idle_.erase(it);
-                } else ++it;
+                auto& bucket = it->second;
+                for (auto sit = bucket.begin(); sit != bucket.end();) {
+                    if (stopping_.load() || (*sit)->idle.elapsed() >= reuseWithinMs || !(*sit)->process.running()) {
+                        (*sit)->process.closeInput();
+                        sit = bucket.erase(sit);
+                    } else ++sit;
+                }
+                if (bucket.empty()) it = idle_.erase(it);
+                else ++it;
             }
         }
     });
@@ -75,7 +83,8 @@ SftpProvider::~SftpProvider() {
     }
     for (auto& entry : threads) if (entry.thread.joinable()) entry.thread.join();
     std::lock_guard lock(mutex_);
-    for (auto& [key, session] : idle_) session->process.closeInput();
+    for (auto& [key, bucket] : idle_)
+        for (auto& session : bucket) session->process.closeInput();
     idle_.clear();
 }
 QString SftpProvider::workerPath() {
@@ -87,7 +96,9 @@ QString SftpProvider::workerPath() {
 }
 QJsonObject SftpProvider::diagnostics() const {
     std::lock_guard lock(mutex_);
-    return {{"activeRequests", active_.load()}, {"idleSessions", int(idle_.size())}, {"protocolVersion", 1}};
+    int idleCount = 0;
+    for (const auto& [key, bucket] : idle_) idleCount += int(bucket.size());
+    return {{"activeRequests", active_.load()}, {"idleSessions", idleCount}, {"protocolVersion", 1}};
 }
 ProviderCapabilities SftpProvider::receiptCapabilities(const StorageReceipt& receipt) const {
     auto caps = capabilities(receipt.destination);
@@ -142,30 +153,55 @@ QString SftpProvider::sessionKey(const Destination& destination) const {
     return QString::fromLatin1(QCryptographicHash::hash(material, QCryptographicHash::Sha256).toHex());
 }
 std::unique_ptr<SftpProvider::Session> SftpProvider::take(const QString& key) {
-    std::unique_ptr<Session> found;
-    {
-        std::lock_guard lock(mutex_);
-        const auto it = idle_.find(key.toStdString());
-        if (it == idle_.end()) return {};
-        found = std::move(it->second);
-        idle_.erase(it);
+    const auto k = key.toStdString();
+    while (true) {
+        std::unique_ptr<Session> found;
+        {
+            std::lock_guard lock(mutex_);
+            const auto it = idle_.find(k);
+            if (it == idle_.end() || it->second.empty()) return {};
+            found = std::move(it->second.back());
+            it->second.pop_back();
+            if (it->second.empty()) idle_.erase(it);
+        }
+        if (found->idle.elapsed() < reuseWithinMs && found->process.running()) return found;
+        retire(std::move(found));
     }
-    if (found->idle.elapsed() < reuseWithinMs && found->process.running()) return found;
-    retire(std::move(found));
-    return {};
 }
 void SftpProvider::park(const QString& key, std::unique_ptr<Session> session) {
     session->idle.restart();
-    std::unique_ptr<Session> replaced;
+    std::vector<std::unique_ptr<Session>> toRetire;
     {
         std::lock_guard lock(mutex_);
         if (!stopping_.load()) {
-            auto& slot = idle_[key.toStdString()];
-            replaced = std::move(slot);
-            slot = std::move(session);
-        } else replaced = std::move(session);
+            auto& bucket = idle_[key.toStdString()];
+            bucket.push_back(std::move(session));
+            while (bucket.size() > maxIdlePerDestination) {
+                toRetire.push_back(std::move(bucket.front()));
+                bucket.pop_front();
+            }
+            size_t total = 0;
+            for (const auto& [k, b] : idle_) total += b.size();
+            while (total > maxTotalIdle) {
+                auto oldest = idle_.end();
+                qint64 oldestElapsed = -1;
+                for (auto it = idle_.begin(); it != idle_.end(); ++it) {
+                    if (it->second.empty()) continue;
+                    const auto elapsed = it->second.front()->idle.elapsed();
+                    if (oldest == idle_.end() || elapsed > oldestElapsed) {
+                        oldest = it;
+                        oldestElapsed = elapsed;
+                    }
+                }
+                if (oldest == idle_.end()) break;
+                toRetire.push_back(std::move(oldest->second.front()));
+                oldest->second.pop_front();
+                if (oldest->second.empty()) idle_.erase(oldest);
+                --total;
+            }
+        } else toRetire.push_back(std::move(session));
     }
-    retire(std::move(replaced));
+    for (auto& old : toRetire) retire(std::move(old));
 }
 void SftpProvider::retire(std::unique_ptr<Session> session) {
     // Its stdin closes; the worker ends its ssh connection and exits on its own.
@@ -176,7 +212,8 @@ std::shared_ptr<void> SftpProvider::anticipate(const Destination& destination) {
     std::vector<Anticipation> finished;
     {
         std::lock_guard lock(mutex_);
-        if (stopping_.load() || idle_.count(sessionKey(destination).toStdString())) return {};
+        const auto it = idle_.find(sessionKey(destination).toStdString());
+        if (stopping_.load() || (it != idle_.end() && !it->second.empty())) return {};
         // Threads that are done are joined here, so none is ever left behind.
         for (auto it = anticipations_.begin(); it != anticipations_.end();)
             if (it->done->load()) { finished.push_back(std::move(*it)); it = anticipations_.erase(it); } else ++it;

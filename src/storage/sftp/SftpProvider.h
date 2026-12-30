@@ -4,6 +4,7 @@
 #include "secrets/CredentialStore.h"
 #include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -23,6 +24,7 @@ public:
     SftpProvider(CredentialStore&, QString knownHostsFile);
     ~SftpProvider() override;
     bool reportsUploadProgress() const override { return true; }
+    int maximumConcurrentRequests(const Destination&) const override { return 4; }
     std::shared_ptr<void> anticipate(const Destination&) override;
     QJsonObject diagnostics() const override;
     ProviderCapabilities capabilities(const Destination&) const override;
@@ -69,6 +71,6 @@ private:
     struct Anticipation { std::thread thread; std::shared_ptr<std::atomic_bool> done; };
     std::vector<Anticipation> anticipations_;
     std::thread reaper_;
-    std::unordered_map<std::string, std::unique_ptr<Session>> idle_;
+    std::unordered_map<std::string, std::deque<std::unique_ptr<Session>>> idle_;
 };
 }
