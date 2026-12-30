@@ -448,11 +448,12 @@ void EditorCanvas::documentChanged(){
 }
 
 bool EditorCanvas::paintCachedText(QPainter& painter,const Shape& shape,double dpr){
- if(shape.kind!=Shape::Kind::Text||shape.text.isEmpty())return false;
+ if(shape.kind!=Shape::Kind::Text||shape.text.isEmpty()||painter.worldTransform().isRotating())return false;
  const double renderScale=scale_*dpr;
  if(renderScale<=0)return false;
  const qint64 scaleKey=qint64(std::llround(renderScale*10000.0));
- const QString key=shape.text+QChar(0)+shape.fontFamily+QChar(0)+QString::number(shape.fontPixels)+QChar(0)+QString::number(shape.color.rgba())+QChar(0)+QFont().key()+QChar(0)+QString::number(scaleKey);
+ const int dprMilli=int(std::lround(dpr*1000.0));
+ const QString key=shape.text+QChar(0)+shape.fontFamily+QChar(0)+QString::number(shape.fontPixels)+QChar(0)+QString::number(shape.color.rgba())+QChar(0)+QFont().key()+QChar(0)+QString::number(scaleKey)+QChar(0)+QString::number(dprMilli);
  auto it=textSprites_.find(shape.id);
  if(it==textSprites_.end()||it->key!=key){
   Shape local=shape;local.rect.moveTopLeft(QPoint(0,0));
@@ -482,6 +483,7 @@ bool EditorCanvas::paintCachedText(QPainter& painter,const Shape& shape,double d
    p.translate(-bounds.topLeft());
    EditDocument::paintAnnotation(p,local,&graphic);
   }
+  img.setDevicePixelRatio(dpr);
   auto& sprite=textSprites_[shape.id];
   textSpriteBytes_-=sprite.image.sizeInBytes();
   sprite.key=key;
@@ -500,62 +502,61 @@ bool EditorCanvas::paintCachedText(QPainter& painter,const Shape& shape,double d
  }else{
   it->used=++tick_;
  }
+ // Snap sprite origin to the backing store's device pixel grid and disable bilinear
+ // resampling: the sprite is already rasterized at exact device resolution (scale * dpr).
+ const QPointF imgTopLeft=QPointF(shape.rect.topLeft())+it->localTopLeft;
+ const QPointF logicalTopLeft=painter.worldTransform().map(imgTopLeft);
+ const QPointF devTopLeft=painter.deviceTransform().map(imgTopLeft);
+ const QPointF snappedLogical=logicalTopLeft+QPointF(std::round(devTopLeft.x())-devTopLeft.x(),
+                                                     std::round(devTopLeft.y())-devTopLeft.y())/dpr;
  painter.save();
- painter.setRenderHint(QPainter::SmoothPixmapTransform,true);
- const QRectF dst(QPointF(shape.rect.topLeft())+it->localTopLeft,
-                  QSizeF(it->image.width()/it->renderScale,it->image.height()/it->renderScale));
- painter.drawImage(dst,it->image);
+ painter.resetTransform();
+ painter.setRenderHint(QPainter::SmoothPixmapTransform,false);
+ painter.drawImage(snappedLogical,it->image);
  painter.restore();
  return true;
 }
 
-const QImage* EditorCanvas::ensureScaledBase(const QRect& bounds,const QRectF& target,double dpr,QPointF& drawAt){
+const QImage* EditorCanvas::ensureScaledBase(const QRect& bounds,const QRectF& target,double dpr){
  const double effectiveScale=scale_*dpr;
  if(effectiveScale>0.85||bounds.isEmpty()||target.isEmpty()){
   scaledBase_.image={};
   return nullptr;
  }
- const int devLeft=int(std::floor(target.left()*dpr));
- const int devTop=int(std::floor(target.top()*dpr));
- const int devRight=int(std::ceil(target.right()*dpr));
- const int devBottom=int(std::ceil(target.bottom()*dpr));
- const QSize devSize(devRight-devLeft,devBottom-devTop);
- if(devSize.isEmpty()||qint64(devSize.width())*devSize.height()>maxScaledBasePixels){
+ const QSize devSize(std::max(1,int(std::lround(target.width()*dpr))),std::max(1,int(std::lround(target.height()*dpr))));
+ if(qint64(devSize.width())*devSize.height()>maxScaledBasePixels){
   scaledBase_.image={};
   return nullptr;
  }
- const QPoint devOrigin(devLeft,devTop);
  const qint64 scaleKey=qint64(std::llround(scale_*100000.0));
  const int dprMilli=int(std::lround(dpr*1000.0));
- const QPointF logicalOrigin(devOrigin.x()/dpr,devOrigin.y()/dpr);
+ // Keyed on visible bounds, scaled size, zoom, and DPR — independent of pan
+ // position so scrolling or panning hits the cache on every frame.
  if(scaledBase_.image.isNull()||scaledBase_.bounds!=bounds||scaledBase_.deviceSize!=devSize||
-    scaledBase_.deviceOrigin!=devOrigin||scaledBase_.scaleKey!=scaleKey||scaledBase_.dprMilli!=dprMilli){
+    scaledBase_.scaleKey!=scaleKey||scaledBase_.dprMilli!=dprMilli){
   const auto& base=doc_.base();
   const QRect clamped=bounds.intersected(base.rect());
   if(clamped.isEmpty()){scaledBase_.image={};return nullptr;}
-  QImage scaled(devSize,base.format());
+  const auto format=base.hasAlphaChannel()?QImage::Format_ARGB32_Premultiplied:QImage::Format_RGB32;
+  QImage scaled(devSize,format);
   if(scaled.isNull()){scaledBase_.image={};return nullptr;}
-  scaled.setDevicePixelRatio(dpr);
-  if(scaled.hasAlphaChannel())scaled.fill(Qt::transparent);
+  if(base.hasAlphaChannel())scaled.fill(Qt::transparent);
   else scaled.fill(Qt::black);
   const QImage view(base.constScanLine(clamped.top())+qsizetype(clamped.left())*qsizetype(sizeof(QRgb)),
                     clamped.width(),clamped.height(),base.bytesPerLine(),base.format());
-  const double sx=target.width()/bounds.width(),sy=target.height()/bounds.height();
-  const QTransform logical(sx,0,0,sy,target.x()-logicalOrigin.x(),target.y()-logicalOrigin.y());
   {
    QPainter p(&scaled);
    p.setRenderHint(QPainter::SmoothPixmapTransform,true);
-   p.setWorldTransform(logical,true);
-   p.drawImage(QPointF(0,0),view);
+   p.drawImage(QRectF(QPointF(0,0),QSizeF(devSize)),view);
   }
+  scaled.setDevicePixelRatio(dpr);
   scaledBase_.bounds=bounds;
   scaledBase_.deviceSize=devSize;
-  scaledBase_.deviceOrigin=devOrigin;
   scaledBase_.scaleKey=scaleKey;
   scaledBase_.dprMilli=dprMilli;
   scaledBase_.image=std::move(scaled);
+  ++scaledBase_.rebuilds;
  }
- drawAt=logicalOrigin;
  return &scaledBase_.image;
 }
 
@@ -581,11 +582,10 @@ void EditorCanvas::paintEvent(QPaintEvent*){
  const QRectF visible=target.intersected(QRectF(rect()));
  const double dpr=painter.device()?painter.device()->devicePixelRatioF():1.0;
  if(!visible.isEmpty()){
-  QPointF scaledBaseAt;
-  const QImage* scaledBase=painter.worldTransform().isIdentity()?ensureScaledBase(bounds,target,dpr,scaledBaseAt):nullptr;
+  const QImage* scaledBase=painter.worldTransform().isIdentity()?ensureScaledBase(bounds,target,dpr):nullptr;
   painter.setRenderHint(QPainter::SmoothPixmapTransform,scale_<1.0);
   painter.save();painter.setClipRect(visible,Qt::IntersectClip);if(!outline.isEmpty())painter.setClipPath(outline,Qt::IntersectClip);
-  doc_.paintPreviewSource(painter,target,QRectF(bounds),restoreBackdrop,bounds,scaledBase,scaledBaseAt);painter.restore();
+  doc_.paintPreviewSource(painter,target,QRectF(bounds),restoreBackdrop,bounds,scaledBase);painter.restore();
  }
  painter.save();painter.setClipRect(target);if(!outline.isEmpty())painter.setClipPath(outline,Qt::IntersectClip);
  painter.translate(offset_);painter.scale(scale_,scale_);painter.translate(-QPointF(bounds.topLeft()));

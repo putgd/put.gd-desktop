@@ -123,7 +123,7 @@ public:
  // it replaces the unredacted base pass while keeping full-resolution edge sanitization.
  void paintPreviewSource(QPainter&,const QRectF& target,const QRectF& source,
                          const std::function<void(QPainter&,const QRectF&)>& backdrop={},const QRect& samplingBounds={},
-                         const QImage* scaledBase=nullptr,const QPointF& scaledBaseAt={}) const;
+                         const QImage* scaledBase=nullptr) const;
  QImage previewSource(const QRect& area,const QSize& displaySize) const;
  QSize size() const {return base_.size();}
  QRect imageRect() const {return base_.rect();}

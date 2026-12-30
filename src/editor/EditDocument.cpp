@@ -1082,7 +1082,7 @@ QImage EditDocument::renderPreview(int maxEdge) const {
  if(maxEdge<=0||(fullExport.width()<=maxEdge&&fullExport.height()<=maxEdge))return render();
  const auto crop=state_.crop;
  const auto geometry=styleGeometry();
- const QSize target=fullExport.scaled(maxEdge,maxEdge,Qt::KeepAspectRatio);
+ const QSize target=fullExport.scaled(maxEdge,maxEdge,Qt::KeepAspectRatio).expandedTo(QSize(1,1));
  if(target.isEmpty())return {};
 
  const auto renderCropped=[&](const QSize& innerTarget)->QImage{
@@ -1234,7 +1234,7 @@ QRect EditDocument::highlightWindow(const Shape& shape) const {
 
 void EditDocument::paintPreviewSource(QPainter& painter,const QRectF& target,const QRectF& source,
  const std::function<void(QPainter&,const QRectF&)>& backdrop,const QRect& samplingBounds,
- const QImage* scaledBase,const QPointF& scaledBaseAt) const {
+ const QImage* scaledBase) const {
  if(target.isEmpty()||source.isEmpty())return;
  const QRect bounds=samplingBounds.isEmpty()?base_.rect():samplingBounds.intersected(base_.rect());if(bounds.isEmpty())return;
  const QImage view(base_.constScanLine(bounds.top())+qsizetype(bounds.left())*sizeof(QRgb),bounds.width(),bounds.height(),base_.bytesPerLine(),base_.format());
@@ -1247,7 +1247,7 @@ void EditDocument::paintPreviewSource(QPainter& painter,const QRectF& target,con
  painter.save();painter.setClipRect(target,Qt::IntersectClip);
  if(scaledBase&&!scaledBase->isNull()){
   painter.setRenderHint(QPainter::SmoothPixmapTransform,false);
-  painter.drawImage(scaledBaseAt,*scaledBase);
+  painter.drawImage(target,*scaledBase);
  }else{
   painter.setWorldTransform(logical,true);
   painter.drawImage(QPointF(0,0),view);

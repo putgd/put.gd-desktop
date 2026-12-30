@@ -1282,6 +1282,41 @@ private slots:
   QImage imgA(canvasA.size(),QImage::Format_RGB32),imgB(canvasB.size(),QImage::Format_RGB32);
   canvasA.render(&imgA);canvasB.render(&imgB);
   QCOMPARE(imgA,imgB);
+
+  // 3. Panning while zoomed out (scale * dpr <= 0.85) hits scaledBase_ with zero rebuilds.
+  QImage big(2400,1600,QImage::Format_ARGB32);big.fill(qRgba(20,30,40,180));
+  {QPainter p(&big);p.fillRect(200,200,600,400,qRgba(220,38,38,255));p.fillRect(1400,900,600,400,qRgba(34,197,94,255));}
+  EditDocument panDoc(big);
+  Shape smallText;smallText.kind=Shape::Kind::Text;smallText.text=QStringLiteral("Crisp 18px");smallText.fontPixels=18;smallText.color=QColor(255,255,255);smallText.rect=QRect(260,260,200,28);
+  panDoc.add(smallText);
+  EditorCanvas panCanvas(panDoc);panCanvas.resize(520,360);panCanvas.setZoom(0.5);
+  QVERIFY(panCanvas.zoom()<=0.85);
+  auto grabPan=[&](qreal dpr){
+   QImage out(int(std::lround(panCanvas.width()*dpr)),int(std::lround(panCanvas.height()*dpr)),QImage::Format_RGB32);
+   out.setDevicePixelRatio(dpr);
+   panCanvas.render(&out);
+   return out;
+  };
+  const QImage beforePan=grabPan(1.0);
+  const quint64 rebuildsAfterFirstPaint=panCanvas.scaledBaseRebuilds();
+  QVERIFY(rebuildsAfterFirstPaint>=1);
+  for(const QPointF& delta:{QPointF(-40,0),QPointF(-40,-30),QPointF(15,20),QPointF(-25.5,-10.25),QPointF(60,10)}){
+   panCanvas.panBy(delta);
+   const QImage panned=grabPan(1.0);
+   QVERIFY(panned!=beforePan);
+   QCOMPARE(panCanvas.scaledBaseRebuilds(),rebuildsAfterFirstPaint);
+  }
+  // Fractional DPR (1.25 and 1.5) renders crisp small text & scaled transparent base without artifacts.
+  for(const qreal dpr:{1.0,1.25,1.5}){
+   const QImage shot=grabPan(dpr);
+   QVERIFY(!shot.isNull());
+   int whiteTextPx=0;
+   for(int y=0;y<shot.height();++y){
+    const auto* row=reinterpret_cast<const QRgb*>(shot.constScanLine(y));
+    for(int x=0;x<shot.width();++x)if(qRed(row[x])>235&&qGreen(row[x])>235&&qBlue(row[x])>235)++whiteTextPx;
+   }
+   QVERIFY2(whiteTextPx>10,qPrintable(QString("dpr=%1 crisp white text pixels missing: %2").arg(dpr).arg(whiteTextPx)));
+  }
  }
 };
 QTEST_MAIN(EditorWindowTest)

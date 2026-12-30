@@ -559,6 +559,14 @@ private slots:
   QVERIFY(clearPrev.hasAlphaChannel());
   QCOMPARE(clearPrev.pixel(0,0),QRgb(0));
   QCOMPARE(clearPrev.size(),clearDoc.exportSize().scaled(320,320,Qt::KeepAspectRatio));
+  // Very thin crops (2000x1, 4000x1, 1x4000) clamp the narrow axis to >= 1 and never return null.
+  for(const QSize& thinSize:{QSize(2000,1),QSize(4000,1),QSize(1,4000)}){
+   QImage thinImg(thinSize,QImage::Format_RGB32);thinImg.fill(QColor(40,120,200));
+   EditDocument thinDoc(thinImg);
+   const auto thinPrev=thinDoc.renderPreview(1024);
+   QVERIFY(!thinPrev.isNull());
+   QCOMPARE(thinPrev.size(),thinSize.scaled(1024,1024,Qt::KeepAspectRatio).expandedTo(QSize(1,1)));
+  }
  }
 };
 QTEST_MAIN(EditorTest)
