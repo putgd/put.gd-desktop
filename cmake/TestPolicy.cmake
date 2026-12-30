@@ -21,15 +21,18 @@ endforeach()
 # retries a failed one once and reports a pass on the retry in the job summary
 # and the flaky-test tracker issue (tools/ci/ctest_retry.py). A new test is
 # `integration` unless it is added here.
+# Two exceptions stay `unit`: export_av_sync_contract and poster_contract run
+# codec threads, but they wait for them and their results don't depend on timing.
 set(PUTGD_UNIT_TESTS
-  archive_contract command_line_tools_contract
-  export_av_sync_contract history_contract http_uploader_rules ip_address_contract
-  json_ref_lifetime_contract kde_region_plan_contract login_startup_contract
-  payload_contract poster_contract public_url r2_settings sftp_rules gcs_rules gdrive_rules dropbox_rules uguu_rules catbox_rules imgur_rules qr_code_contract quick_redact_contract
-  ${PUTGD_SCROLL_TRACKER_TESTS}
-  spelling_line_contract test_parts_contract text_order_contract text_protocol_contract tray_menu_contract
-  update_appimage_install_child update_check_request update_feed_contract update_minisign_verify
-  update_system_repository upload_naming_contract)
+  archive_contract catbox_rules command_line_tools_contract dav_rules dropbox_rules export_av_sync_contract
+  gcs_rules gdrive_rules gnome_bridge_contract gnome_ui_ownership_contract http_uploader_rules
+  image_pages_contract imgur_rules ip_address_contract json_ref_lifetime_contract kde_region_plan_contract
+  paddle_model_contract poster_contract preview_reader_contract public_url qr_code_contract
+  quick_backend_contract quick_redact_contract r2_settings s3_worker_protocol sftp_rules
+  spelling_line_contract test_parts_contract text_protocol_contract uguu_rules update_appimage_install_files
+  update_feed_contract update_minisign_verify update_system_repository upload_naming_contract
+  version_count_body
+  ${PUTGD_SCROLL_TRACKER_TESTS})
 
 get_property(putgd_tests DIRECTORY PROPERTY TESTS)
 foreach(test IN LISTS putgd_tests)
