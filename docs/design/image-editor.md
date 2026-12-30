@@ -48,7 +48,8 @@ written before this feature inherit the region output route with no hotkey.
 
 | Tool | Key | Behavior |
 | --- | --- | --- |
-| Select | V | Pick, move, resize (handles) or delete (Delete) a mark; arrows nudge, Shift×10 |
+| Select | V | Pick a mark to move, resize or delete. Arrows move it, Shift+arrows resize it and Ctrl changes the step to ten pixels. |
+| Insert image | Ctrl+V | Paste an image, or choose **Insert image → Choose image file…** to add a local PNG or JPEG. The picture starts centered inside the crop. |
 | Redact | X | Opaque black rectangle; covered source pixels are removed from the result |
 | Blur | B | Box blur with a strength slider, or **Pixelate** (Style: Blur / Pixelate): square blocks of the chosen size; both are **a visual effect only** and carry the same warning |
 | Crop | C | Drag the area to keep; Apply (Enter) or Cancel (Esc) |
@@ -59,18 +60,22 @@ written before this feature inherit the region output route with no hotkey.
 | Pen | P | Freehand stroke with light smoothing (a short moving average, then points within half a pixel of the line are dropped; at most 2,000 points); color and width; a click leaves a dot |
 | Highlight | H | Marker paper: the box becomes a band of the marker colour and the text keeps the contrast it had, as dark lettering on the band, on light and dark pages alike; photos get a luminance-keeping wash; snaps to text lines (Alt for a free box); click a word, double-click a line, Shift-click adds a word |
 | Text | T | One line of bold outlined text; choose any installed font family and a size from 8 to 200 image pixels |
+| Speech bubble | Q | Click or press Insert, type and press Enter. Drag the tip independently or use **Tail X** and **Tail Y**. Moving the balloon moves the tip too. Drag a corner to scale the words. |
+| Magnifier | M | Drag or press Insert to enlarge a detail. Choose **Round** or **Rectangle** and set **Magnification** from 2× to 8×. The default is a round 2× lens. Canvas zoom leaves the saved magnification unchanged. |
 | Step number | N | Click to drop a numbered disc (40 image pixels across by default, 16–256). Numbers count up from 1; **Next number** sets the next one, and following clicks count on from it. Deleting a step leaves the others as they are; undo, redo and agent edits count on from the highest step left. The disc takes the palette colour with a white label and rim, or a near-black one where white would fall under 3:1 (yellow, orange, green, white). Dragging a corner resizes it and keeps it round; a selected step's field edits its number |
 | Style | S | Puts the image on a backdrop with padding, rounded corners and a shadow when it is exported; the canvas shows the frame. **Style this image**, **Look** and **Padding**. It adds no mark and, on the canvas, picks marks like Select. See [capture style](capture-style.md) |
 | Copy text | G | Reads the text in the image so it can be selected and copied, and lists the QR codes it finds. It is the last tool, after Blur and behind its own separator, and it adds no mark. See [Copy text and Quick redact](#copy-text-and-quick-redact) |
 
 You don't need Select to adjust a mark:
 
-- Any drawing tool picks up what you can see under the pointer, and the cursor
+- Most drawing tools pick up what you can see under the pointer, and the cursor
   shows a move arrow there. Drag to move the mark, or click it to select it and
   edit its color, width or strength.
   - A rectangle or ellipse is grabbed by its outline, so you can still draw inside it.
   - An arrow, a line or a pen stroke is grabbed by its line.
   - Redactions, blurs, highlights and steps are grabbed anywhere they cover.
+  - Redact, Blur, Highlight and Magnifier draw over a picture. Use Select to move the picture.
+  - Magnifier draws over a redaction and Redact draws over a magnifier. Both leave the other mark in place.
 - Hold Ctrl to draw a new mark on top of an existing one.
 - With Text, dragging a label moves it, and clicking it edits it.
 - A selected text label has four corner handles. Dragging one scales the
@@ -394,21 +399,27 @@ through the resident's native clipboard adapter, the one that copies links:
 
 ## Sanitized export
 
-Every edit is geometry in source-image pixels; no pixel snapshots are kept for
-undo. Export renders once at full resolution into a fresh raster that carries
-none of the reader's text, color-space or container data:
+The editor keeps geometry in source-image pixels. Undo steps share the original pixels
+of inserted pictures. Export renders a fresh, full-resolution image without the source
+files' metadata. It keeps the orientation of an inserted photo and drops its camera and
+location data. A saved PNG reopens as one image.
 
-1. Copy the crop rectangle of the immutable base.
-2. Overwrite every redaction rectangle with opaque black using Source composition
-   and no antialiasing. Canvas drags round outward, so a partly covered pixel is
-   covered.
+1. Copy the crop from the capture. Overwrite every redaction rectangle with opaque black
+   using Source composition and no antialiasing. Canvas drags round outward, so a partly
+   covered pixel is covered.
+2. Draw inserted pictures in insertion order. Before scaling each picture, mask every
+   source pixel that overlaps a redaction. Leave redacted areas black when drawing it.
 3. Blur and pixelate, reading only already-redacted pixels and only inside their
    own rectangles. Pixelation blocks sit on a grid anchored at the mark's own
    top-left corner, so a crop never shifts them; each block is the average of
    its pixels inside the mark.
 4. Tint highlights, then draw arrows, lines, rectangles, ellipses, pen strokes,
-   step numbers and text. Highlights choose colors from the redacted image before
-   blur and tint the result after blur. At an overlap the later highlight wins.
+   step numbers, text, speech bubbles and magnifiers. Highlights choose colors from the
+   redacted image before blur and tint the result after blur. At an overlap the later
+   highlight wins.
+   Each lens reads a fresh copy of the covered capture and inserted pictures at native
+   resolution, applies blur and pixelation there and enlarges the center. It skips covered
+   pixels at the destination too. Adding a redaction before or after a lens has the same effect.
 5. Clear the hidden color of fully transparent pixels.
 6. With a [capture style](capture-style.md) on, place the result on its styled canvas (backdrop,
    shadow, rounded corners), clearing hidden colours again; encode PNG. The pixels inside the
@@ -491,11 +502,11 @@ what the editor itself guarantees.
 - Choosing the tool starts recognition for the current revision. Nothing is recognized before
   that, and the editor never recognizes in the background. While the tool is active a new
   recognition revision starts recognition again by itself. With any other tool active it does not.
-- Recognition reads the source pixels inside the current crop with every Redact mark already
-  painted opaque black. Arrows, text, blur and highlight are not part of its input. **Blur does not
-  hide text from it.** The panel says "Reads the original image. Marks you added are not included,
-  and Blur does not hide text from it."
-- The recognition revision changes only when a Redact mark or the crop changes, including by
+- Recognition reads the capture and inserted pictures inside the crop with Redact applied.
+  It skips annotations, magnifiers, blur and highlight. **Blur does not hide text from it.**
+  Check inserted pictures with Quick redact and review the result before uploading. Pressing
+  Upload in the editor skips the automatic sensitive text check.
+- The recognition revision changes when a picture, Redact mark or the crop changes, including by
   undo and redo. A new revision cancels a running job, clears the result, the selection and the
   code list, and rejects a result that arrives late. A word or code that touches a Redact mark is
   dropped from the result before it can be shown, selected, copied or returned by
@@ -513,7 +524,7 @@ what the editor itself guarantees.
   says "No matches found in the part that was checked." in place of the second, and always adds that it
   stopped before checking every line and that the whole picture needs a check by hand. It always carries
   "Check the image before uploading. Detection can miss text.". It never says a page is safe. **Redact is what removes pixels.** If a
-  Redact mark or the crop changes while Quick redact waits for recognition or while it matches, it
+  picture, Redact mark or the crop changes while Quick redact waits for recognition or while it matches, it
   ends with `edit_stale` and adds nothing. Its menu is Email addresses, Phone numbers, IP
   addresses, Card numbers, Keys and tokens, **My username and name**, **My redaction list**, All
   of these and **Remove suggestions**.
@@ -557,7 +568,7 @@ what the editor itself guarantees.
     waits for the drag to end, for up to 20 s from the start of Quick redact, and becomes its own
     undo step; if the drag is still active then, the command returns `editor_busy` and adds
     nothing. Switching tools or panning mid-drag abandons the drag and drops its half-drawn mark.
-    A Redact mark or crop change that was undone still counts as a change, so the result is
+    A change to a picture, Redact mark or crop that was undone still counts as a change, so the result is
     `edit_stale`. The matcher answers within its budget plus 1 s, which is separate from the drag
     wait.
   - While a pointer gesture is open, agent commands that change the document or the selection
@@ -591,7 +602,13 @@ Every editor capability is available through session methods, the production
 | `editor.copyCode`, `editor.openCode` | `copy_editor_code`, `open_editor_code` | `id`, `result`, `index` into the codes. Open is refused for anything but a valid http or https URL |
 | `editor.raise` | `raise_editor` | `id`, optional `activationToken`; asks the desktop to bring the window to front and answers what it did: `raised: true` once the window is active, otherwise after 1.5 s `raised: false` with `reason: activation_refused` and a message (#911) |
 
-Commands: `add {shape}`, `update {shapeId, shape}`, `remove {shapeId}`,
+To add a picture, send `insertImage` as the only command in `editor.apply` (MCP `edit_image`).
+Use `source` set to `clipboard`, or `file` with an absolute `path` to a PNG or JPEG up to 64 MiB.
+Inserted pictures can total up to 24 million decoded pixels. When a new picture fits but
+older undo steps would exceed that limit, the editor drops the oldest steps. It selects the new
+`image` layer and returns its ID in `created`. Use that ID with `update` to change its `rect`.
+
+The other commands are `add {shape}`, `update {shapeId, shape}`, `remove {shapeId}`,
 `crop {rect}`, `resetCrop`, `undo`, `redo`, `redactText {categories}`, and
 `style {enabled?, preset?, backdrop?, padding?, corners?, shadow?}` ([capture style](capture-style.md#agents)).
 `editor.inspect` reports the document's `style` and `exportSize`. Rectangles are `[x, y, width, height]`.
@@ -615,6 +632,11 @@ at its time limit: part of the image was not checked. A request for `list` alone
 it and `update` keeps it.
 A `result` that is no longer current is refused with `edit_stale` by every method that takes
 one, before anything is copied.
+
+Use the `tool` action in `editor.view` (MCP `drive_editor`) to choose `bubble` or `magnifier`.
+The `magnifier` action sets `style`, `zoom` or both for the selected lens or the next lens.
+The view reports `style.lensShape` and `style.lensZoom`.
+
 `editor.view` also takes `blurStyle {style: blur|pixelate}` (the Blur tool's
 Style buttons; it restyles a selected blur) and `stepNumber {number}` (Next
 number, or the selected step's Number); its state reports `nextStepNumber`,
@@ -625,6 +647,9 @@ or selection-changing `editor.apply` op and `editor.view` action answers `editor
 
 | Shape kind | Geometry | Optional style |
 | --- | --- | --- |
+| `image` | `rect` (update only, create with `insertImage`) | none |
+| `bubble` | `at` for the top left, `text` as for a label, optional `tail` point `[x, y]` | `color`, `fontPixels`, `font`. Changing `at` moves the tip by the same amount unless you supply `tail`. |
+| `magnifier` | `rect` inside the image. A round lens uses the largest centered square that fits. | `style` of `round` (default) or `rectangle`, integer `zoom` 2–8 (default 2) |
 | `redact` | `rect` (clamped to the image) | none; always opaque black |
 | `blur` | `rect` | `strength` 2–64 (the block size when pixelated), `style` `blur` (default) or `pixelate` |
 | `arrow` | `from`, `to` `[x, y]` | `color` `#RRGGBB`, `width` 1–64 |
@@ -636,10 +661,16 @@ or selection-changing `editor.apply` op and `editor.view` action answers `editor
 | `highlight` | `rect`, or `at` `[x, y]` with `snap` `word`/`line` | `color`; `snap` `none` (default, the rect is used as given), `text` (the rect snaps to the text lines it crosses), `word` or `line` (the mark is the word or line at `at`; `edit_command_invalid` "No text at that point" when there is none) |
 | `text` | `at` `[x, y]`, `text` (one line, ≤500) | `color`, `fontPixels` 8–200, `font` (family name ≤100 printable characters; `""` is the default sans-serif) |
 
+This example uses a 960 × 560 image and a picture on the clipboard. Replace
+`OPERATION-ID` with the `operationId` from `editor.open`. The last command saves a local copy.
+
 ```sh
-putgd-cli editor.open '{"source":"file","path":"/home/me/Pictures/screen.png"}'
+putgd-cli editor.open '{"source":"file","path":"/tmp/screen.png"}'
+putgd-cli editor.apply '{"id":"OPERATION-ID","commands":[{"op":"insertImage","source":"clipboard"}]}'
+putgd-cli editor.apply '{"id":"OPERATION-ID","commands":[{"op":"add","shape":{"kind":"bubble","at":[630,99],"text":"Best day","tail":[453,207]}}]}'
+putgd-cli editor.apply '{"id":"OPERATION-ID","commands":[{"op":"add","shape":{"kind":"magnifier","rect":[459,106,206,206],"zoom":3}}]}'
 putgd-cli editor.apply '{"id":"OPERATION-ID","commands":[{"op":"add","shape":{"kind":"redact","rect":[40,30,80,20]}}]}'
-putgd-cli editor.submit '{"id":"OPERATION-ID"}'
+putgd-cli editor.saveCopy '{"id":"OPERATION-ID","path":"/tmp/marked.png"}'
 ```
 
 Commands sent while the window is still opening return `editor_starting`; retry
@@ -656,6 +687,7 @@ R = width × height × 4 bytes (31.6 MiB for 4K, 91.6 MiB for 24 MP).
 | --- | --- |
 | Resident | Acquired raster until staged, then none; finalized PNG during handoff |
 | Helper steady state | One base raster R, Qt backing store, ≤64 MiB display blur tiles (each ≤1.5 MP) |
+| Inserted pictures | Up to 24 MP shared across layers and history, plus a masked copy when needed |
 | Undo/redo | Geometry snapshots; ≤200 steps and ≤4 MiB, oldest step evicted first |
 | Export peak | Base R + crop-sized render ≤R + PNG encoder buffers |
 

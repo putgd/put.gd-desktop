@@ -1339,10 +1339,10 @@ other tool active it does not. The user's side is in the
   `QuickRedact`, stay in `src/editor`. A restart waits for the cancelled child to be reaped.
   Copies go to the resident as a `copyText` frame and through `deliverCopy`, so they survive the
   editor closing.
-- **What recognition reads.** The source pixels inside the current crop, with every Redact
+- **What recognition reads.** The capture and inserted pictures inside the crop, with every Redact
   mark painted opaque black. Other marks (arrows, text, blur, highlight) are not part of the
   input, and Blur does not hide text from it.
-- **The recognition revision** changes only when a Redact mark changes (add, move, resize,
+- **The recognition revision** changes when a picture or Redact mark changes (add, move, resize,
   remove) or the crop does, by any route including undo and redo. Arrows, text and other marks
   do not change it. A new revision cancels a running job and discards its result, clears any text
   selection and the code list, and rejects a result that arrives late.
@@ -1360,7 +1360,7 @@ other tool active it does not. The user's side is in the
   Ctrl+C). Escape clears the selection, and a second Escape returns to Select.
 - **Panel.** The state ("Recognizing…", "214 words", "No text found",
   "Couldn't read any text in time. Try a smaller area.", or a failure's message), Copy selection, Copy all text (codes included, as in the action), the note "Reads the
-  original image. Marks you added are not included, and Blur does not hide text from it.", and
+  capture and inserted pictures. Redact hides text from this tool. Blur does not.", and
   "The text was cut at a size or time limit." for a truncated result that holds something.
 - **Codes.** One row each, with its kind (QR code, Micro QR code, Data Matrix or Aztec code),
   its content on one elided line with unusual characters escaped, and Copy. A valid http or https
@@ -2891,15 +2891,15 @@ other tool active it does not. The user's side is in the
     start of Quick redact (the longest recognition deadline). If the drag is still active then,
     the command returns `editor_busy` ("A mark was still being dragged while Quick redact
     waited"), says "A mark was still being dragged, so nothing was added. Try again." and adds
-    nothing. Staleness uses a counter that rises with every Redact mark or crop change, so a
+    nothing. Staleness uses a counter that rises with every change to an inserted picture, Redact mark or crop, so a
     change that was then undone is still a change, and the result adds nothing (`edit_stale`).
     Switching tools, or a middle-button or space pan, while a mark is being drawn, moved or
     resized abandons that drag and its document gesture together, and the half-drawn mark is
     dropped. While a pointer gesture is open, a document-changing agent command answers
     `editor_busy` and changes nothing: every `editor.apply` op (`add`, `update`, `remove`,
-    `crop`, `resetCrop`, `undo`, `redo` and `redactText`) and the editing and selection
+    `crop`, `resetCrop`, `undo`, `redo`, `insertImage`, `style` and `redactText`) and the editing and selection
     `editor.view` actions (`removeMark`, `removeSuggestions`, `place`, `geometry`, `applyCrop`,
-    `blurStyle`, `stepNumber`, and selection changes). Views that change nothing still answer.
+    `blurStyle`, `stepNumber`, `magnifier` and selection changes). Views that change nothing still answer.
   - **Deleting a suggestion.** Deleting a suggested mark, with the Select tool and Delete or
     `remove {shapeId}`, records the category and the unpadded box of the recognized words it was
     built from in the document's history. Running Quick redact again on the same edit does not
@@ -2915,7 +2915,7 @@ other tool active it does not. The user's side is in the
     anything as deleted. It says "Removed 3 suggested redactions". Removing a mark gives its
     pixels back to the export through the same redaction path as any other mark.
   - Choosing a category with no result for the current revision starts recognition and waits for
-    it, or joins the job already running, under that job's deadline. If a Redact mark or the crop
+    it, or joins the job already running, under that job's deadline. If a picture, Redact mark or crop
     changes while it waits, or while the matcher runs afterwards, it ends with `edit_stale` and
     adds nothing.
   - A match is a suggestion. Redact is what removes pixels. If the edit was already submitted or
@@ -3251,7 +3251,7 @@ error text. The user's side is in
 | `ocr_model_verification_failed` | Resident, CLI | A downloaded or installed PaddleOCR model file failed exact byte-size or SHA-256 verification |
 | `ocr_model_io` | Resident, CLI | Filesystem I/O error or unsupported atomic `RENAME_EXCHANGE` during PaddleOCR model install or deletion |
 | `ocr_model_unavailable` | Resident | This resident does not expose `OcrModelService` |
-| `edit_stale` | Editor | A Redact mark or the crop changed, so the result or the Quick redact is no longer current |
+| `edit_stale` | Editor | An inserted picture, Redact mark or crop changed, so the result or the Quick redact is no longer current |
 | `qr_too_long` | History | The link is over 2,331 bytes |
 
 Others that these methods use are `source_unsupported`, `source_unavailable`,
