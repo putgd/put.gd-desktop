@@ -1,5 +1,5 @@
 #pragma once
-#include "app/AppImageInstall.h"
+#include "core/AppImageInstall.h"
 #include "core/Update.h"
 #include <QHash>
 #include <QJsonObject>

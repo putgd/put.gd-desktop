@@ -3,7 +3,6 @@
 #include "UpdateCheck.h"
 #include "Minisign.h"
 #include "Zsync.h"
-#include "app/AppImageInstall.h"
 #include "core/BuildInfo.h"
 #include "core/CaBundle.h"
 #include "core/Log.h"

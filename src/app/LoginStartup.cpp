@@ -1,4 +1,5 @@
 #include "LoginStartup.h"
+#include "core/AppImageInstall.h"
 #include "core/SaveFile.h"
 #include "LoginStartScript.h"
 #include <QDir>
@@ -9,7 +10,6 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
-#include <QtEndian>
 #include <unistd.h>
 #include "putgd/strings/resident.h"
 namespace putgd {
@@ -85,34 +85,7 @@ Error LoginStartup::prepareMonitor(const QString& root,const QString& dataRoot,c
  return monitor(dataRoot,false);
 }
 QString LoginStartup::appImageUpdateInformation(const QString& path) {
- QFile file(path);
- if(!file.open(QIODevice::ReadOnly))return {};
- const auto header=file.read(64);
- if(header.size()!=64||!header.startsWith("\x7f""ELF")||header[4]!=2||header[5]!=1)return {};
- const auto bytes=reinterpret_cast<const uchar*>(header.constData());
- const auto tableOffset=qFromLittleEndian<quint64>(bytes+0x28);
- const auto entrySize=qFromLittleEndian<quint16>(bytes+0x3A),count=qFromLittleEndian<quint16>(bytes+0x3C),names=qFromLittleEndian<quint16>(bytes+0x3E);
- if(entrySize!=64||count>256||names==0||names>=count||!file.seek(qint64(tableOffset)))return {};
- const auto table=file.read(qint64(entrySize)*count);
- if(table.size()!=qint64(entrySize)*count)return {};
- const auto section=[&](int index,quint64 limit)->QByteArray {
-  const auto entry=reinterpret_cast<const uchar*>(table.constData())+index*entrySize;
-  const auto offset=qFromLittleEndian<quint64>(entry+24),size=qFromLittleEndian<quint64>(entry+32);
-  if(size>limit||!file.seek(qint64(offset)))return {};
-  const auto data=file.read(qint64(size));
-  return data.size()==qint64(size)?data:QByteArray{};
- };
- const auto strings=section(names,64*1024);
- for(int index=0;index<count;++index) {
-  const qsizetype name=qFromLittleEndian<quint32>(reinterpret_cast<const uchar*>(table.constData())+index*entrySize);
-  const auto end=name<strings.size()?strings.indexOf('\0',name):-1;
-  if(end<0||strings.mid(name,end-name)!=".upd_info")continue;
-  const auto data=section(index,64*1024);
-  const auto text=data.left(data.indexOf('\0')<0?data.size():data.indexOf('\0'));
-  for(const auto c:text)if(c<0x20||c>0x7e)return {};
-  return QString::fromLatin1(text);
- }
- return {};
+ return appimage::readUpdateInformation(path);
 }
 Error LoginStartup::apply(const QString& root,const QString& dataRoot,const QString& executable,bool enabled) {
  const auto directory=QDir(root).filePath("autostart"),path=QDir(directory).filePath("putgd.desktop");

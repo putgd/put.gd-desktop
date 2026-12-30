@@ -1,5 +1,5 @@
 #include "app/UpdateService.h"
-#include "app/AppImageInstall.h"
+#include "core/AppImageInstall.h"
 #include "core/Log.h"
 #include "core/SystemUpdates.h"
 #include <QCoreApplication>

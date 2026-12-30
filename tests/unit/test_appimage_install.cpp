@@ -1,4 +1,4 @@
-#include "app/AppImageInstall.h"
+#include "core/AppImageInstall.h"
 #include "fixtures/ElfImage.h"
 #include <QCryptographicHash>
 #include <QDir>

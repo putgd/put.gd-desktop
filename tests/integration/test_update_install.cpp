@@ -1,4 +1,4 @@
-#include "app/AppImageInstall.h"
+#include "core/AppImageInstall.h"
 #include "cli/UpdateInstall.h"
 #include "fixtures/ElfImage.h"
 #include "fixtures/MinisignFixture.h"

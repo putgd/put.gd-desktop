@@ -1,5 +1,5 @@
 #include "AppImageHandover.h"
-#include "AppImageInstall.h"
+#include "core/AppImageInstall.h"
 #include "LocalIpc.h"
 #include "LoginStartup.h"
 #include "core/Update.h"

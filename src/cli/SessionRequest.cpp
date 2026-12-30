@@ -1,6 +1,6 @@
 #include "SessionRequest.h"
 #include <QStringDecoder>
-#include "app/LocalServer.h"
+#include "core/StorageReceipt.h"
 #include "encrypt/EncryptCrypto.h"
 #include "client/SessionProtocol.h"
 #include <QDeadlineTimer>
@@ -11,9 +11,12 @@
 #include "putgd/strings/cli.h"
 namespace putgd::cli {
 void output(const QJsonObject& result) {const auto bytes=QJsonDocument(result).toJson(QJsonDocument::Compact)+'\n';std::fwrite(bytes.constData(),1,bytes.size(),stdout);std::fflush(stdout);}
-int fail(const QString& id,const QString& code,const QString& message,const QJsonObject& details) {output(LocalServer::response(id,{code,message,details},{}));return 1;}
+int fail(const QString& id,const QString& code,const QString& message,const QJsonObject& details) {
+ output(SessionProtocol::response(id,{code,message,StorageReceipt::withoutDeleteKeys(details).toObject()},{}));
+ return 1;
+}
 int sendSessionRequest(const QString& socketPath,const QString& id,const QString& method,const QJsonObject& params) {
- const auto path=socketPath.isEmpty()?LocalServer::defaultSocketPath():socketPath;QLocalSocket socket;socket.connectToServer(path);
+ const auto path=socketPath.isEmpty()?SessionProtocol::defaultSocketPath():socketPath;QLocalSocket socket;socket.connectToServer(path);
  if(!socket.waitForConnected(3000))return fail(id,"session_unavailable",putgd::strings::cli::session_request::put_gd_isnt_running_start());
  // Once any byte reached the socket the resident may have applied the request,
  // so every later failure says outcomeUnknown, as SessionClient and UploadClient
@@ -27,7 +30,7 @@ int sendSessionRequest(const QString& socketPath,const QString& id,const QString
  // One 3 s budget for the whole request, however many writes it takes.
  const QDeadlineTimer sendDeadline(3000);
  while(socket.bytesToWrite()>0)if(!socket.waitForBytesWritten(int(sendDeadline.remainingTime())))return unknown("transport_failed",putgd::strings::cli::session_request::couldnt_send_the_request_to());
- QDeadlineTimer deadline(LocalServer::replyDeadlineMs(method));
+ QDeadlineTimer deadline(SessionProtocol::deadlineMs(method,SessionProtocol::Client::Cli));
  QByteArray reply;while(!reply.contains('\n')) {if(!socket.waitForReadyRead(int(deadline.remainingTime())))return unknown("transport_failed",putgd::strings::cli::session_request::put_gd_didnt_a_complete());reply+=socket.readAll();if(reply.size()>SessionProtocol::maximumResponse)return unknown("response_too_large",putgd::strings::cli::session_request::response_from_put_gd_exceeds());}
  // The whole envelope, as every other session client checks it: an ok without
  // a result object, or an error without code, message and details, is invalid.
