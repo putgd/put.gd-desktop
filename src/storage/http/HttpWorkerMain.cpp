@@ -545,14 +545,22 @@ private:
                 error = {"credential_setup_required", putgd::strings::storage::http_worker_main::the_saved_request_body_is(), {}};
                 return false;
             }
-            auto data = s["dataSecret"].toBool() ? secrets_.value(dataSecretKey()) : s["data"].toString();
+            const auto data = s["dataSecret"].toBool() ? secrets_.value(dataSecretKey()) : s["data"].toString();
             // The Data text is JSON or XML with braces of its own: only these two names are replaced.
             auto encoded = values;
             encoded.encode = body == "json" ? RequestValues::Encode::Json : RequestValues::Encode::Xml;
             QString ignored;
-            data.replace("{input}", renderRequest("{input}", encoded, &ignored), Qt::CaseInsensitive);
-            data.replace("{filename}", renderRequest("{filename}", encoded), Qt::CaseInsensitive);
-            out.before = data.toUtf8();
+            const auto input = renderRequest("{input}", encoded, &ignored), name = renderRequest("{filename}", encoded);
+            // In one pass, so the same words inside the file or its name stay as they are (#4303).
+            static const QRegularExpression names("\\{(input|filename)\\}", QRegularExpression::CaseInsensitiveOption);
+            QString filled;
+            qsizetype end = 0;
+            for (auto found = names.globalMatch(data); found.hasNext();) {
+                const auto match = found.next();
+                filled += data.mid(end, match.capturedStart() - end) + (match.captured(1).compare("input", Qt::CaseInsensitive) == 0 ? input : name);
+                end = match.capturedEnd();
+            }
+            out.before = (filled + data.mid(end)).toUtf8();
             out.headers.append(QPair<QByteArray, QByteArray>("Content-Type", body == "json" ? "application/json" : "application/xml"));
         } else if (body == "binary" && !contentType) {
             out.headers.append(QPair<QByteArray, QByteArray>("Content-Type", artifact.mime.isEmpty() || !controlFree(artifact.mime) ? QByteArray("application/octet-stream") : artifact.mime.toUtf8()));
