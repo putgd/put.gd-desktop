@@ -360,13 +360,23 @@ QJsonObject DiagnosticsBundles::coredumps(const QString& configured,const QDateT
  const auto program=configured.isEmpty()?QStandardPaths::findExecutable("coredumpctl"):configured;
  if(program.isEmpty())return {{"available",false},{"reason","coredumpctl_missing"},{"entries",QJsonArray{}}};
  auto run=[&](const QStringList& arguments,QByteArray& output) {
-  QProcess process;process.setProcessChannelMode(QProcess::SeparateChannels);
+  // waitForFinished drains the pipes and emits readyRead on this worker.
+  // Keep at most the first MiB of a stack. Never parse a partial listing.
+  bool overflow=false;
+  QProcess process;process.setStandardErrorFile(QProcess::nullDevice());
+  const auto drain=[&]{
+   const auto bytes=process.readAllStandardOutput();
+   const auto room=1024*1024-output.size();
+   output.append(bytes.constData(),std::min(room,bytes.size()));
+   if(bytes.size()>room){overflow=true;process.kill();}
+  };
+  QObject::connect(&process,&QProcess::readyReadStandardOutput,&process,drain);
   // The host's coredumpctl, with the host's libraries (#326).
   auto environment=host::environment();environment.insert("SYSTEMD_COLORS","0");environment.insert("SYSTEMD_PAGER","");
   process.setProcessEnvironment(environment);
   process.start(program,QStringList{"--no-pager","--no-legend"}+arguments);
   if(!process.waitForFinished(10000)){process.kill();process.waitForFinished(1000);return -1;}
-  output=process.readAllStandardOutput().left(1024*1024);
+  drain();if(overflow)return -1;
   return process.exitStatus()==QProcess::NormalExit?process.exitCode():-1;
  };
  QByteArray listing;

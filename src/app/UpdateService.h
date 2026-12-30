@@ -76,6 +76,7 @@ public:
  // status()["versionCount"]: the anonymous version count's state, for Settings and update.status.
  void setVersionCountStatus(std::function<QJsonObject()> status) {versionCountStatus_=std::move(status);}
  // Test seams.
+ void setOpenTimeoutForTesting(int ms) {openTimeoutMs_=ms;}
  void setClock(std::function<QDateTime()> clock) {clock_=std::move(clock);}
  void setRandom(std::function<qint64(qint64,qint64)> random) {random_=std::move(random);}
  void setBuild(update::Build build) {build_=std::move(build);}
@@ -118,6 +119,7 @@ private:
  QString stateRoot_,statePath_,program_,image_;
  QStringList prefix_;
  update::Build build_;
+ int openTimeoutMs_=10000;
  QTimer timer_,deadline_;
  QPointer<QProcess> process_;
  QList<JsonReply> waiting_;
