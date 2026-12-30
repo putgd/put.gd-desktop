@@ -254,18 +254,22 @@ int EditorCanvas::arrowHandleAt(const Shape& shape,const QPointF& p) const {
 // shapes and text by their area. Topmost shapes win.
 quint64 EditorCanvas::grabAt(const QPointF& p) const {
  const auto& shapes=doc_.shapes();const double tolerance=6/scale_;
+ quint64 picture=0;
  for(auto it=shapes.crbegin();it!=shapes.crend();++it){
+  // Apply an effect directly to a picture. Select still moves the layer.
+  if(it->kind==Shape::Kind::Image&&(tool_==Tool::Blur||tool_==Tool::Redact||tool_==Tool::Highlight))continue;
   if(it->twoPoint()){if(distanceToSegment(p,it->from,it->to)<=std::max(tolerance,double(it->width)))return it->id;continue;}
   if(it->kind==Shape::Kind::Pen){if(distanceToStroke(p,it->points)<=std::max(tolerance,double(it->width)))return it->id;continue;}
   const QRectF box(it->rect);
   if(!box.adjusted(-tolerance,-tolerance,tolerance,tolerance).contains(p))continue;
+  if(it->kind==Shape::Kind::Image){if(!picture)picture=it->id;continue;}
   if(it->kind==Shape::Kind::Rectangle){const double edge=tolerance+it->width/2.0;if(box.adjusted(edge,edge,-edge,-edge).contains(p))continue;}
   // An ellipse is grabbed by its outline too, so its inside stays drawable.
   if(it->kind==Shape::Kind::Ellipse){const auto inset=QRectF(box).adjusted(it->width/2.0,it->width/2.0,-it->width/2.0,-it->width/2.0);if(distanceToEllipse(p,inset)>tolerance+it->width/2.0)continue;}
   if(it->kind==Shape::Kind::Step&&QLineF(p,box.center()).length()>box.width()/2+tolerance)continue;
   return it->id;
  }
- return 0;
+ return picture;
 }
 void EditorCanvas::updateHoverCursor(const QPointF& position,Qt::KeyboardModifiers modifiers){
  if(drag_!=Drag::None)return;
@@ -288,12 +292,16 @@ void EditorCanvas::updateHoverCursor(const QPointF& position,Qt::KeyboardModifie
 }
 quint64 EditorCanvas::shapeAt(const QPointF& p) const {
  const auto& shapes=doc_.shapes();const double tolerance=6/scale_;
+ quint64 picture=0;
  for(auto it=shapes.crbegin();it!=shapes.crend();++it){
   if(it->twoPoint()){if(distanceToSegment(p,it->from,it->to)<=std::max(tolerance,double(it->width)))return it->id;continue;}
   if(it->kind==Shape::Kind::Pen){if(distanceToStroke(p,it->points)<=std::max(tolerance,double(it->width)))return it->id;continue;}
-  if(QRectF(it->rect).adjusted(-tolerance,-tolerance,tolerance,tolerance).contains(p))return it->id;
+  if(!QRectF(it->rect).adjusted(-tolerance,-tolerance,tolerance,tolerance).contains(p))continue;
+  // Pictures sit below the effects and annotations, even when inserted last.
+  if(it->kind!=Shape::Kind::Image)return it->id;
+  if(!picture)picture=it->id;
  }
- return 0;
+ return picture;
 }
 int EditorCanvas::selectionHandleAt(const Shape& shape,const QPointF& p) const {
  if(shape.twoPoint())return arrowHandleAt(shape,p);
@@ -375,21 +383,30 @@ bool imageHasTransparency(const QImage& image){
 const EditorCanvas::Tile& EditorCanvas::blurTile(const Shape& shape){
  QString key=QString("%1%2/").arg(shape.pixelate?"P":"B").arg(shape.strength);
  for(const auto& other:doc_.shapes())if(other.kind==Shape::Kind::Redact&&other.rect.intersects(shape.rect))key+=QString(";%1,%2,%3,%4").arg(other.rect.x()).arg(other.rect.y()).arg(other.rect.width()).arg(other.rect.height());
- return cachedTile(shape,key,&EditDocument::blurPreview);
+ return cachedTile(shape,key,doc_.hasImageIn(shape.rect),&EditDocument::blurPreview);
 }
 const EditorCanvas::Tile& EditorCanvas::highlightTile(const Shape& shape){
  // Redactions and blurs in the preview's window (the box plus the reach of
  // blurs crossing its edge) change its pixels, so they key the tile.
  QString key=QString("H%1/").arg(shape.color.name());const auto window=doc_.highlightWindow(shape);
- for(const auto& other:doc_.shapes())if((other.kind==Shape::Kind::Redact||other.kind==Shape::Kind::Blur)&&other.rect.intersects(window))key+=QString(";%1,%2,%3,%4,%5").arg(other.rect.x()).arg(other.rect.y()).arg(other.rect.width()).arg(other.rect.height()).arg(other.kind==Shape::Kind::Blur?(other.pixelate?-other.strength:other.strength):0);
- return cachedTile(shape,key,&EditDocument::highlightPreview);
+ bool trackSource=doc_.hasImageIn(window);
+ for(const auto& other:doc_.shapes())if((other.kind==Shape::Kind::Redact||other.kind==Shape::Kind::Blur)&&other.rect.intersects(window)){
+  key+=QString(";%1,%2,%3,%4,%5").arg(other.rect.x()).arg(other.rect.y()).arg(other.rect.width()).arg(other.rect.height()).arg(other.kind==Shape::Kind::Blur?(other.pixelate?-other.strength:other.strength):0);
+  // A pixelation block can read a picture or redaction outside the window.
+  if(other.kind==Shape::Kind::Blur&&other.pixelate)trackSource=true;
+ }
+ return cachedTile(shape,key,trackSource,&EditDocument::highlightPreview);
 }
-const EditorCanvas::Tile& EditorCanvas::cachedTile(const Shape& shape,const QString& prefix,QImage (EditDocument::*render)(const Shape&,double) const){
+const EditorCanvas::Tile& EditorCanvas::cachedTile(const Shape& shape,const QString& prefix,bool trackSource,QImage (EditDocument::*render)(const Shape&,double) const){
  const double bucket=std::pow(2.0,std::round(std::log2(std::max(scale_,1e-3))*2)/2);
  const QString key=prefix+QString("%1,%2,%3,%4/%5/%6,%7,%8,%9").arg(shape.rect.x()).arg(shape.rect.y()).arg(shape.rect.width()).arg(shape.rect.height()).arg(bucket)
   .arg(doc_.crop().x()).arg(doc_.crop().y()).arg(doc_.crop().width()).arg(doc_.crop().height());
  auto& tile=tiles_[shape.id];tile.used=++tick_;
- if(tile.key==key)return tile;
+ // A redaction just outside a tile can still mask a shared source pixel
+ // of a resized picture.
+ const auto source=trackSource?TextLayer::inputSignature(doc_):QByteArray{};
+ if(tile.key==key&&tile.source==source)return tile;
+ tile.source=source;
  cacheBytes_-=tile.image.sizeInBytes();tile.image=(doc_.*render)(shape,bucket);tile.hasTransparency=imageHasTransparency(tile.image);tile.key=key;cacheBytes_+=tile.image.sizeInBytes();
  // Least-recently painted tiles are recomputed later rather than retained.
  while(cacheBytes_>blurCacheBytes&&tiles_.size()>1){
@@ -436,6 +453,9 @@ void EditorCanvas::paintEvent(QPaintEvent*){
  }
  painter.save();painter.setClipRect(target);if(!outline.isEmpty())painter.setClipPath(outline,Qt::IntersectClip);
  painter.translate(offset_);painter.scale(scale_,scale_);painter.translate(-QPointF(bounds.topLeft()));
+ // Draw pictures directly at display scale. Only a filter's own window
+ // needs a native-size composite while a large layer is being dragged.
+ for(const auto& layer:doc_.shapes())if(layer.kind==Shape::Kind::Image)doc_.paintMark(painter,layer);
  // Effects paint in the export's order, whatever order they were added in:
  // redactions, then blurs (whose tiles hold the redactions they cover,
  // blurred), then highlights (which tint the blurred result), then the drawn
@@ -453,7 +473,7 @@ void EditorCanvas::paintEvent(QPaintEvent*){
  };
  for(const auto& shape:doc_.shapes())if(shape.kind==Shape::Kind::Blur)paintEffect(blurTile(shape),shape.rect.intersected(doc_.crop()));
  for(const auto& shape:doc_.shapes())if(shape.kind==Shape::Kind::Highlight)paintEffect(highlightTile(shape),shape.rect.intersected(doc_.crop()));
- for(const auto& shape:doc_.shapes())if(shape.kind!=Shape::Kind::Redact&&shape.kind!=Shape::Kind::Blur&&shape.kind!=Shape::Kind::Highlight&&!(textEditor_&&shape.id==textShape_))doc_.paintMark(painter,shape);
+ for(const auto& shape:doc_.shapes())if(shape.kind!=Shape::Kind::Image&&shape.kind!=Shape::Kind::Redact&&shape.kind!=Shape::Kind::Blur&&shape.kind!=Shape::Kind::Highlight&&!(textEditor_&&shape.id==textShape_))doc_.paintMark(painter,shape);
  // The open field shows the text being typed; painting it here as well showed it twice.
  // Copy text: the selected words are tinted with the selection colour.
  if(tool_==Tool::CopyText&&textLayer_&&textLayer_->hasSelection()){
@@ -525,7 +545,7 @@ void EditorCanvas::mousePressEvent(QMouseEvent* event){
  // Shift-click grows the selected highlight by the word under the pointer,
  // inside the selection too, so it comes before the move and resize hit tests.
  if(tool_==Tool::Highlight&&(event->modifiers()&Qt::ShiftModifier))if(const auto* current=doc_.find(selected_);current&&current->kind==Shape::Kind::Highlight){
-  const auto word=highlight::wordAt(doc_.base(),pixelAt(image),doc_.redactionRects());
+  const auto word=highlight::wordAt(doc_.analysisSource(),pixelAt(image),doc_.redactionRects());
   if(!word.isNull()){auto next=*current;next.rect=next.rect.united(word).intersected(doc_.crop());doc_.replace(next);update();emit changed();}
   return;
  }
@@ -609,7 +629,7 @@ void EditorCanvas::mouseMoveEvent(QMouseEvent* event){
    }else shape.rect=boxFrom(from,end).intersected(bounds);
    // A highlight follows the text lines it crosses; Alt keeps the free box.
    // Snapping waits for a real drag: a click with a pixel of jitter stays tiny and highlights the word on release.
-   if(shape.kind==Shape::Kind::Highlight&&!shape.rect.isEmpty()&&!(event->modifiers()&Qt::AltModifier)&&QLineF(press_,event->position()).length()>=QGuiApplication::styleHints()->startDragDistance())shape.rect=highlight::snapToText(doc_.base(),shape.rect,doc_.redactionRects()).intersected(bounds);
+   if(shape.kind==Shape::Kind::Highlight&&!shape.rect.isEmpty()&&!(event->modifiers()&Qt::AltModifier)&&QLineF(press_,event->position()).length()>=QGuiApplication::styleHints()->startDragDistance())shape.rect=doc_.snapHighlight(shape.rect).intersected(bounds);
   }
  }else if(drag_==Drag::Move){const auto d=containedMove(shape,delta,bounds);translateShape(shape,d);}
  else if(drag_==Drag::Resize){
@@ -647,7 +667,7 @@ void EditorCanvas::mouseReleaseEvent(QMouseEvent* event){
   // A click, or a press that never travelled the drag distance, highlights the word under the pointer.
   const bool click=tiny||QLineF(press_,event->position()).length()<QGuiApplication::styleHints()->startDragDistance();
   if(click&&shape&&shape->kind==Shape::Kind::Highlight&&!(event->modifiers()&Qt::AltModifier)){
-   const auto word=highlight::wordAt(doc_.base(),pixelAt(toImage(press_)),doc_.redactionRects()).intersected(doc_.crop());
+   const auto word=highlight::wordAt(doc_.analysisSource(),pixelAt(toImage(press_)),doc_.redactionRects()).intersected(doc_.crop());
    if(!word.isEmpty()){auto next=*shape;next.rect=word;doc_.preview(next);doc_.commitGesture();update();emit changed();updateHoverCursor(event->position(),event->modifiers());return;}
   }
   if(tiny){doc_.cancelGesture();selected_=0;emit selectionChanged();update();return;}
@@ -664,7 +684,7 @@ void EditorCanvas::mouseDoubleClickEvent(QMouseEvent* event){
  if(shape&&shape->kind==Shape::Kind::Text){beginText(QPointF(shape->rect.topLeft()),shape);return;}
  // The first click made a word highlight; the double-click grows it to the line.
  if(tool_==Tool::Highlight&&!(event->modifiers()&Qt::AltModifier))if(const auto* current=doc_.find(selected_);current&&current->kind==Shape::Kind::Highlight){
-  const auto line=highlight::lineAt(doc_.base(),pixelAt(toImage(event->position())),doc_.redactionRects()).intersected(doc_.crop());
+  const auto line=highlight::lineAt(doc_.analysisSource(),pixelAt(toImage(event->position())),doc_.redactionRects()).intersected(doc_.crop());
   if(!line.isEmpty()&&line!=current->rect){auto next=*current;next.rect=line.united(current->rect);doc_.replace(next);update();emit changed();}
  }
 }

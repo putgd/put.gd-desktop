@@ -319,7 +319,7 @@ text = "Width must be an integer from 1 to 64"
 context = "Command feedback for users and agents in editing commands sent to the image editor."
 
 [editor.editor_text.a_redact_mark_the_crop]
-text = "A Redact mark or the crop changed before recognition finished"
+text = "A picture, Redact mark or the crop changed before recognition finished"
 context = "Text shown to users in text annotations in the image editor."
 
 [editor.editor_text.recognition_was_cancelled]
@@ -347,11 +347,11 @@ text = "A mark was still being dragged while Quick redact waited"
 context = "Command feedback for users and agents in image editing commands."
 
 [editor.editor_window.a_redact_mark_the_crop]
-text = "A Redact mark or the crop changed while Quick redact was matching"
+text = "A picture, Redact mark or the crop changed while Quick redact was matching"
 context = "Text shown to users in image editing commands."
 
 [editor.editor_window.a_redaction_the_crop_changed]
-text = "A redaction or the crop changed, so nothing was added. Try again."
+text = "A picture, redaction or the crop changed, so nothing was added. Try again."
 context = "Command feedback for users and agents in image editing commands."
 
 [editor.editor_window.a_visual_effect_only]
@@ -1127,7 +1127,7 @@ text = "Quick redact stopped before checking every line. Check the whole picture
 context = "Quick redact result line, under what it found or that it found nothing."
 
 [editor.editor_window.reads_the_original_image_marks]
-text = "Reads the original image. Marks you added are not included, and Blur does not hide text from it."
+text = "Reads the capture and inserted pictures. Redact hides text from this tool. Blur does not."
 context = "Text shown to users in the image editor."
 
 [editor.editor_window.reads_the_text_in_the]

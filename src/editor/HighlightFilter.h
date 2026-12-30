@@ -58,6 +58,9 @@ void apply(QImage& image,const QRect& target,const Plan&);
 // holds no text or no dominant background, or is larger than maximumSnapPixels.
 // Pixels inside `redactions` are never text, so a box cannot trace what a
 // redaction hides.
+inline QRect snapWindow(const QRect& box,const QRect& image){
+ return box.adjusted(-8,-24,8,24).intersected(image);
+}
 QRect snapToText(const QImage& source,const QRect& box,const QList<QRect>& redactions);
 // The word or line under `point`; a null rect when there is none or the point is redacted.
 QRect wordAt(const QImage& source,const QPoint& point,const QList<QRect>& redactions);

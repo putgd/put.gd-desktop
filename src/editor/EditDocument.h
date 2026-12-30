@@ -9,6 +9,7 @@
 #include <QList>
 #include <QPoint>
 #include <QRect>
+#include <QRegion>
 #include <QString>
 #include <functional>
 #include <memory>
@@ -96,6 +97,13 @@ public:
  // reader metadata. Callers must already have admitted the pixel count.
  explicit EditDocument(const QImage& base);
  const QImage& base() const {return base_;}
+ // Capture and inserted pictures at native resolution, with Redact applied
+ // before any sampling. No blur, highlights, style or annotation text.
+ QImage sourcePixels(const QRect& area) const;
+ bool hasImageIn(const QRect& area) const;
+ // Detectors that return image coordinates need a full-size source.
+ QImage analysisSource() const;
+ QRect snapHighlight(const QRect& box) const;
  // Axis-aligned display sampling, with sanitized edge patches and no retained source copy.
  void paintPreviewSource(QPainter&,const QRectF& target,const QRectF& source,
                          const std::function<void(QPainter&,const QRectF&)>& backdrop={},const QRect& samplingBounds={}) const;
@@ -198,6 +206,10 @@ private:
  // A pixelation at display scale: block colours from the redacted base, drawn
  // into `target` (mapping `window` onto it) wherever the shape covers it.
  void pixelatePreview(QImage& target,const QRect& window,const Shape&) const;
+ // One reusable source mask per document, never in an undo state.
+ mutable std::weak_ptr<const QImage> maskedSource_;
+ mutable QRegion maskedArea_;
+ mutable QImage maskedPixels_;
  QImage base_;
  CaptureStyle initialStyle_;qint64 styleLimit_=maximumStyledPixels;
  State state_,gestureStart_;

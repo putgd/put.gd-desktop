@@ -392,7 +392,7 @@ QRect snapToText(const QImage& source,const QRect& requested,const QList<QRect>&
  if(box.isEmpty()||source.depth()!=32)return requested;
  // Look a little beyond the box so a drag through the middle of a line
  // still snaps to the whole line height.
- const auto window=box.adjusted(-8,-24,8,24).intersected(source.rect());
+ const auto window=snapWindow(box,source.rect());
  if(qint64(window.width())*window.height()>maximumSnapPixels)return requested;
  Mask mask;if(!inkMask(source,window,redactions,mask))return requested;
  const auto all=linesOf(mask);std::vector<Line> lines;

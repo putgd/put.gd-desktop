@@ -25,9 +25,9 @@ class FileDialog;
 // read one result per recognition revision. The editor starts the putgd-ocr
 // helper as its own child through TextJob, on a worker thread that outlives it.
 //
-// What recognition reads is the source inside the crop with every Redact mark
+// Recognition reads the capture and inserted pictures inside the crop with Redact
 // applied as opaque black; arrows, text, blur and highlight are not part of it.
-// The revision changes only with a Redact mark or the crop (TextLayer::
+// The revision changes with pictures, Redact marks or the crop (TextLayer::
 // inputSignature). A new revision cancels a running job and discards its
 // result, the selection and the codes; a late result for an old revision is
 // rejected; and only while Copy text is the active tool does it start again.
@@ -55,7 +55,7 @@ public:
  Error error() const {return error_;}
  // The identity of the current result; 0 without one. It changes with every result.
  quint64 identity() const {return layer_.identity();}
- // Counts every change to what recognition reads (a Redact mark or the crop), so a change that is undone is still a new revision.
+ // Counts every change to what recognition reads (a picture, a Redact mark or the crop), so a change that is undone is still a new revision.
  quint64 revision() const {return revision_;}
  editor::TextLayer& layer() {return layer_;}
  const editor::TextLayer& layer() const {return layer_;}
@@ -96,8 +96,6 @@ public:
  static QUrl openableLink(const QString& content);
  // Code content as its row shows it: any unusual character escaped as \u{XXXX}.
  static QString shown(const QString& content);
- // The input of the current revision: the crop, with Redact marks black.
- static QImage input(const QImage& base,const QRect& crop,const QList<QRect>& redactions);
 signals:
  void changed();
 private:
