@@ -941,6 +941,31 @@ private slots:
         QVERIFY2(result.error.message.contains("request body"), qPrintable(result.error.message));
         QCOMPARE(f.stored(), 1);
     }
+    // A file whose own text holds {filename} or {input} arrives as it is: only the names
+    // written in the body text are placeholders (#4303). The file's name is kept as it is too.
+    void placeholdersInsideTheFileAreNotReplaced() {
+        HttpFixture f;
+        const QByteArray bytes = "cp {filename} {FileName} \"{input}\" <{INPUT}>\n";
+        const auto file = f.artifact("note {input}.txt", bytes, "text/plain", "text");
+        auto destination = f.destination;
+        destination.settings["body"] = "json";
+        destination.settings["data"] = "{\"name\":\"{filename}\",\"content\":\"{input}\",\"again\":\"{FILENAME}\"}";
+        QVERIFY2(!http::validateSettings(destination.settings), qPrintable(http::validateSettings(destination.settings).message));
+        f.reset();
+        auto uploaded = f.upload(file, destination);
+        QVERIFY2(uploaded.status == "uploaded", qPrintable(uploaded.error.code + ": " + uploaded.error.message));
+        const auto fields = f.events("upload")[0].toObject()["fields"].toObject();
+        QCOMPARE(fields["name"].toString(), file.name);
+        QCOMPARE(fields["again"].toString(), file.name);
+        QCOMPARE(f.fetch(uploaded.receipt.directUrl).second, bytes);
+        destination.settings["body"] = "xml";
+        destination.settings["data"] = "<note name=\"{filename}\">{input}</note>";
+        QVERIFY2(!http::validateSettings(destination.settings), qPrintable(http::validateSettings(destination.settings).message));
+        uploaded = f.upload(file, destination);
+        QVERIFY2(uploaded.status == "uploaded", qPrintable(uploaded.error.code + ": " + uploaded.error.message));
+        QCOMPARE(QString::fromUtf8(f.fetch(uploaded.receipt.directUrl).second),
+                 "<note name=\"" + file.name.toHtmlEscaped() + "\">" + QString::fromUtf8(bytes).toHtmlEscaped() + "</note>");
+    }
     // A value echoed with a control character inside it must not come back together when
     // the message is made fit to show.
     void aStoredValueEchoedAroundAControlCharacterIsScrubbed() {
