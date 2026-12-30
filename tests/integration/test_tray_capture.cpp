@@ -1,5 +1,7 @@
 #include "fixtures/U2Fixtures.h"
 #include "fixtures/Waits.h"
+#include "app/DestinationStatus.h"
+#include "core/DestinationCheck.h"
 #include "ui/NativeTray.h"
 #include "ui/TrayController.h"
 #include <QDBusArgument>
@@ -202,6 +204,27 @@ private slots:
   // A submenu, and an entry put.gd doesn't have.
   state.encryptedRegion=false;
   QCOMPARE(group({58,9999}),(Answer{{58},{9999}}));QCOMPARE(shown(),QVariant(false));
+ }
+ // Omarchy asks for the menu only the first time it opens, so a destination's check that ends later has to change it.
+ void aCheckThatPassesChangesTheMenu(){
+  QTemporaryDir dir;auto provider=std::make_shared<OpaqueProvider>();provider->encryptable=true;ProviderRegistry registry;registry.add("opaque",provider);
+  SettingsService settings(dir.filePath("config.json"),[&registry](auto id,auto value){return registry.validate(id,value);});
+  QVERIFY(settings.save(configuration(dir.path()),{}));
+  HoldingSource source;OperationService operations(dir.filePath("data"),settings,registry,source);
+  DestinationStatus checks(dir.filePath("destination-status.json"),settings);checks.follow(operations);
+  operations.setEncryptHooks([&checks](const QString& id,const QJsonObject& profile){return checks.encryptCheckFor(id,destinationcheck::fingerprint(profile));},{});
+  TrayController tray(operations,[](const QString&){},[]{});
+  PUTGD_TRY_VERIFY(operations.ready());
+  const auto shown=[&tray]{
+   for(const auto& submenu:tray.trayMenuState()["rows"].toArray())for(const auto& value:submenu.toObject()["children"].toArray())
+    if(const auto row=value.toObject();row["id"]==50)return row["visible"].toBool();
+   return false;
+  };
+  QVERIFY(!shown());
+  const auto connection=destinationcheck::fingerprint(settings.snapshot().profiles.value("test"));
+  checks.encryptChecked("test",connection,true,{});QVERIFY(shown());
+  checks.encryptChecked("test",connection,false,"Synthetic refusal");QVERIFY(!shown());
+  operations.shutdown();
  }
 private:
  QTemporaryDir home_;
