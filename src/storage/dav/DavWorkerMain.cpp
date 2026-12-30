@@ -722,8 +722,9 @@ private:
             if (fileId.isEmpty()) fileId = verified->fileId;
         } else if (strongTag(writeTag)) {
             etag = writeTag;
-            // Only Nextcloud requires oc:fileid (for share item_source verification), and only when
-            // the PUT/MOVE response omitted the OC-FileId header. Plain WebDAV never uses fileId.
+            // Only Nextcloud needs oc:fileid (for share creation's item_source check), and only
+            // when the PUT/MOVE response omitted the OC-FileId header; plain WebDAV relies on the
+            // strong ETag from PUT.
             if (nextcloud() && fileId.isEmpty()) {
                 const auto entry = stored(target);
                 if (entry.etag == writeTag) fileId = entry.fileId;
