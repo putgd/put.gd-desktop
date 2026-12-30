@@ -9,7 +9,7 @@ target_link_libraries(putgd_catbox_rules PUBLIC putgd_build_options putgd_string
 add_library(putgd_catbox STATIC src/storage/catbox/CatboxProvider.cpp)
 target_link_libraries(putgd_catbox PRIVATE putgd_provider_exchange PUBLIC putgd_catbox_rules putgd_core putgd_credentials PRIVATE Qt6::Core)
 add_executable(putgd-catbox-worker src/storage/catbox/CatboxWorkerMain.cpp)
-target_link_libraries(putgd-catbox-worker PRIVATE putgd_worker_stdio putgd_catbox_rules putgd_core putgd_build_identity Qt6::Network Threads::Threads)
+target_link_libraries(putgd-catbox-worker PRIVATE putgd_worker_http putgd_worker_stdio putgd_catbox_rules putgd_core putgd_build_identity Qt6::Network Threads::Threads)
 target_compile_definitions(putgd_catbox PRIVATE
   PUTGD_CATBOX_BUILD_APP_DIR="${CMAKE_CURRENT_BINARY_DIR}"
   PUTGD_CATBOX_WORKER_PATH="$<TARGET_FILE:putgd-catbox-worker>")

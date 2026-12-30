@@ -35,6 +35,7 @@ public:
     // Every byte has been handed to the transport: the server may have the whole request.
     bool consumed() const { return bytesConsumed() >= total(); }
     qint64 bytesConsumed() const { return sent_.load(); }
+    qint64 before() const { return before_.size(); }
 protected:
     qint64 readData(char* data, qint64 maximum) override {
         qint64 done = 0;
