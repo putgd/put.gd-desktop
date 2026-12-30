@@ -977,7 +977,7 @@ private slots:
    newer->click();PUTGD_TRY_VERIFY(pictured(table,0,50));
   }
   // Going on to the next page before the pictures of the first are read leaves no row without its own.
-  MainWindow window(fixture.session);window.show();
+  MainWindow window(fixture.session);window.show();window.settings();
   auto* table=window.findChild<QTreeWidget*>("errorLogTable");auto* older=window.findChild<QPushButton*>("errorLogOlder");QVERIFY(table&&older);
   auto gate=std::make_shared<QSemaphore>();const int workers=fixture.session.previewWorkers();
   const auto open=qScopeGuard([gate,workers]{gate->release(workers);});
