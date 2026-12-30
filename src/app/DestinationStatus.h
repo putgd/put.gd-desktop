@@ -22,7 +22,7 @@ public:
  DestinationStatus(QString path,SettingsService&,QObject* parent=nullptr);
  // Reads the file. A missing, unreadable or invalid file starts empty.
  void load();
- // Follows uploads and forgets removed destinations from then on.
+ // Follows uploads, forgets removed destinations and passes on each change from then on.
  void follow(OperationService& operations);
  // Whether a destination keeps keys (SetupService::storesKeys, and a custom uploader with secret
  // values). A session-mode destination that does is kept in memory only, so after a restart it is

@@ -106,6 +106,8 @@ void DestinationStatus::follow(OperationService& operations) {
  connect(&settings_,&SettingsService::accepted,this,[this]{prune();});
  connect(&operations,&OperationService::uploadStarting,this,&DestinationStatus::uploadStarting);
  connect(&operations,&OperationService::uploadSettled,this,&DestinationStatus::uploadSettled);
+ // The tray menu offers Capture region (encrypted) by these checks, and Omarchy doesn't ask before it shows the menu.
+ connect(this,&DestinationStatus::changed,&operations,&OperationService::observationsChanged);
 }
 bool DestinationStatus::sessionOnlyNow(const QString& id) const {
  const auto profiles=settings_.snapshot().profiles;const auto found=profiles.constFind(id);
