@@ -1795,24 +1795,47 @@ private slots:
    assertPlanUses("counts.category",
     "SELECT count(*) FROM history WHERE 1=1 AND category='images' AND upload_status<>'cancelled'",
     {"history_cat_created"});
+   assertPlanUses("counts.categoryDay",
+    "SELECT count(*) FROM history WHERE 1=1 AND category='images' AND upload_status<>'cancelled' "
+    "AND created>='2026-12-01T06:00:00.000Z' AND created<='2026-12-02T05:59:59.999Z'",
+    {"history_cat_created"});
    assertPlanUses("list.profile",
     "SELECT data FROM history WHERE 1=1 AND profile_id='prof-1' AND upload_status<>'cancelled' ORDER BY created DESC,id LIMIT 50 OFFSET 0",
     {"history_profile_created"});
    assertPlanUses("counts.profile",
     "SELECT count(*) FROM history WHERE 1=1 AND profile_id='prof-1' AND upload_status<>'cancelled'",
     {"history_profile_created"});
+   assertPlanUses("counts.profileDay",
+    "SELECT count(*) FROM history WHERE 1=1 AND profile_id='prof-1' AND upload_status<>'cancelled' "
+    "AND created>='2026-12-01T06:00:00.000Z' AND created<='2026-12-02T05:59:59.999Z'",
+    {"history_profile_created"});
    assertPlanUses("list.remoteAvailable",
     "SELECT data FROM history WHERE 1=1 AND upload_status<>'cancelled' "
     "AND ((upload_status='uploaded' OR category='links') AND remote_status IN ('present','not_requested')) IS TRUE "
     "ORDER BY created DESC,id LIMIT 50 OFFSET 0",
     {"history_remote_available"});
+   assertPlanUses("counts.remoteAvailable",
+    "SELECT count(*) FROM history WHERE 1=1 AND upload_status<>'cancelled' "
+    "AND ((upload_status='uploaded' OR category='links') AND remote_status IN ('present','not_requested')) IS TRUE",
+    {"history_remote_available"});
+   assertPlanUses("counts.remoteAvailableDay",
+    "SELECT count(*) FROM history WHERE 1=1 AND upload_status<>'cancelled' "
+    "AND ((upload_status='uploaded' OR category='links') AND remote_status IN ('present','not_requested')) IS TRUE "
+    "AND created>='2026-12-01T06:00:00.000Z' AND created<='2026-12-02T05:59:59.999Z'",
+    {"history_remote_available"});
    assertPlanUses("list.remoteDeleted",
     "SELECT data FROM history WHERE 1=1 AND upload_status<>'cancelled' "
     "AND (remote_status IN ('removed','already_missing')) IS TRUE ORDER BY created DESC,id LIMIT 50 OFFSET 0",
     {"history_remote_deleted"});
+   assertPlanUses("counts.remoteDeleted",
+    "SELECT count(*) FROM history WHERE 1=1 AND (remote_status IN ('removed','already_missing')) IS TRUE",
+    {"history_remote_deleted"});
    assertPlanUses("list.remoteAttention",
     "SELECT data FROM history WHERE 1=1 AND upload_status<>'cancelled' "
     "AND (remote_status NOT IN ('present','not_requested','removed','already_missing')) IS TRUE ORDER BY created DESC,id LIMIT 50 OFFSET 0",
+    {"history_remote_attention"});
+   assertPlanUses("counts.remoteAttention",
+    "SELECT count(*) FROM history WHERE 1=1 AND (remote_status NOT IN ('present','not_requested','removed','already_missing')) IS TRUE",
     {"history_remote_attention"});
    assertPlanUses("list.failedUnknown",
     "SELECT data FROM history WHERE 1=1 AND (upload_status IN ('failed','unknown')) IS TRUE ORDER BY created DESC,id LIMIT 50 OFFSET 0",
@@ -1828,6 +1851,13 @@ private slots:
     {"history_text_other"});
    assertPlanUses("list.mimePages",
     "SELECT data FROM history WHERE 1=1 AND (mime='application/vnd.putgd.page') IS TRUE ORDER BY created DESC,id LIMIT 200 OFFSET 0",
+    {"history_mime_pages"});
+   assertPlanUses("counts.mimePages",
+    "SELECT count(*) FROM history WHERE 1=1 AND (mime='application/vnd.putgd.page') IS TRUE",
+    {"history_mime_pages"});
+   assertPlanUses("counts.mimePagesDay",
+    "SELECT count(*) FROM history WHERE 1=1 AND (mime='application/vnd.putgd.page') IS TRUE "
+    "AND created>='2026-12-01T06:00:00.000Z' AND created<='2026-12-02T05:59:59.999Z'",
     {"history_mime_pages"});
    assertPlanUses("pagesHolding",
     "SELECT data FROM history WHERE (mime='application/vnd.putgd.page') IS TRUE ORDER BY created DESC,id",
@@ -1847,17 +1877,13 @@ private slots:
     "SELECT data FROM history WHERE 1=1 AND created<='2026-12-20T00:00:00.000Z' "
     "AND (created<'2026-12-20T00:00:00.000Z' OR id>'it-1') ORDER BY created DESC,id LIMIT 50 OFFSET 0",
     {"history_created"});
-   assertPlanUses("counts.utcAll",
-    "SELECT substr(created,1,10),count(*) FROM history WHERE 1=1 "
-    "AND created>='2026-12-01T00:00:00.000Z' AND created<='2026-12-31T23:59:59.999Z' "
-    "AND created>=substr(created,1,10)||'T00:00:00.000Z' AND created<=substr(created,1,10)||'T23:59:59.999Z' GROUP BY 1",
-    {"history_created"}, false);
-   assertPlanUses("counts.utcCancelled",
-    "SELECT substr(created,1,10),count(*) FROM history WHERE 1=1 "
-    "AND created>='2026-12-01T00:00:00.000Z' AND created<='2026-12-31T23:59:59.999Z' "
-    "AND upload_status='cancelled' "
-    "AND created>=substr(created,1,10)||'T00:00:00.000Z' AND created<=substr(created,1,10)||'T23:59:59.999Z' GROUP BY 1",
-    {"history_upload"}, false);
+   assertPlanUses("counts.dayAll",
+    "SELECT count(*) FROM history WHERE created>='2026-12-01T06:00:00.000Z' AND created<='2026-12-02T05:59:59.999Z'",
+    {"history_created"});
+   assertPlanUses("counts.dayCancelled",
+    "SELECT count(*) FROM history WHERE upload_status='cancelled' "
+    "AND created>='2026-12-01T06:00:00.000Z' AND created<='2026-12-02T05:59:59.999Z'",
+    {"history_upload"});
    db.close();
   }
   QSqlDatabase::removeDatabase(conn);
@@ -2130,6 +2156,11 @@ private slots:
     QCOMPARE(imgCnt["total"].toInt(), 5);
     QCOMPARE(imgCnt["days"].toArray(), QJsonArray({2.0, 0.0, 3.0, 0.0, 0.0}));
 
+    const auto imgCstCnt = store.counts(qCat, cstDays, &err);
+    QVERIFY(!err);
+    QCOMPARE(imgCstCnt["total"].toInt(), 5);
+    QCOMPARE(imgCstCnt["days"].toArray(), QJsonArray({2.0, 0.0, 3.0}));
+
     const auto failCnt = store.counts(qFailed, utcDays, &err);
     QVERIFY(!err);
     QCOMPARE(failCnt["total"].toInt(), 2);
@@ -2144,6 +2175,30 @@ private slots:
     QVERIFY(!err);
     QCOMPARE(availCnt["total"].toInt(), 5);
     QCOMPARE(availCnt["days"].toArray(), QJsonArray({1.0, 0.0, 1.0, 1.0, 2.0}));
+
+    const auto availCstCnt = store.counts(qAvail, cstDays, &err);
+    QVERIFY(!err);
+    QCOMPARE(availCstCnt["total"].toInt(), 5);
+    QCOMPARE(availCstCnt["days"].toArray(), QJsonArray({1.0, 0.0, 1.0}));
+
+    // Search text + CST days (disjoint), plus unsorted/overlapping/inverted/null day ranges.
+    HistoryQuery qSearch; qSearch.includeCancelled = false; qSearch.search = "Shot";
+    const auto searchCst = store.counts(qSearch, cstDays, &err);
+    QVERIFY(!err);
+    QCOMPARE(searchCst["total"].toInt(), 2);
+    QCOMPARE(searchCst["days"].toArray(), QJsonArray({2.0, 0.0, 0.0}));
+
+    HistoryQuery qSearchAll; qSearchAll.includeCancelled = false; qSearchAll.search = ".png";
+    const QList<std::pair<QString, QString>> mixedDays{
+     {"2026-12-22T06:00:00.000Z", "2026-12-23T05:59:59.999Z"}, // id-f, id-g, id-h (3)
+     {"2026-12-20T06:00:00.000Z", "2026-12-22T11:00:00.000Z"}, // overlapping: id-a, id-b, id-f, id-g (4)
+     {"2026-12-23T00:00:00.000Z", "2026-12-20T00:00:00.000Z"}, // inverted -> 0
+     {QString(), "2026-12-31T23:59:59.999Z"},                  // SQL NULL bound -> 0
+    };
+    const auto searchMixed = store.counts(qSearchAll, mixedDays, &err);
+    QVERIFY(!err);
+    QCOMPARE(searchMixed["total"].toInt(), 5);
+    QCOMPARE(searchMixed["days"].toArray(), QJsonArray({3.0, 4.0, 0.0, 0.0}));
    }
    storeHolder.reset();
 
@@ -2480,6 +2535,67 @@ private slots:
    QVERIFY2(!fourth.error(), qPrintable(fourth.error().code + ": " + fourth.error().message));
   }
   QCOMPARE(countQueryIndexes(path, QStringLiteral("b1-after-reset")), kQueryIndexNames.size());
+ }
+
+ // #4221: When another SQLite connection holds BEGIN IMMEDIATE across the write retry window,
+ // ensureQueryIndexes() must stop after the first busy timeout (never multiplying the timeout
+ // across all 14 indexes) and must NOT record the indexes in failedQueryIndexes(), so reopening
+ // after the lock releases builds all 14 indexes cleanly.
+ void busyTimeoutDefersQueryIndexesWithoutMultiplyingOrSuppressing() {
+  QTemporaryDir d;
+  const auto path = d.filePath("busy-indexes.sqlite");
+  const auto settings = Settings::fromValidated(Settings::defaults());
+  {
+   HistoryStore init(path);
+   QVERIFY(!init.error());
+   Operation op; op.id = "busy-op"; op.created = "2026-12-20T00:00:00.000Z";
+   op.restore(OperationState::Completed); op.settings = settings; op.destination.profileId = "prof-1";
+   OperationItem item; item.artifact.id = "busy-it"; item.artifact.name = "busy.png";
+   item.artifact.mime = "image/png"; item.artifact.category = "images"; item.uploadStatus = "uploaded";
+   op.items = {item};
+   QVERIFY(!init.saveOperation(op));
+  }
+  QVERIFY(dropAllQueryIndexes(path, QStringLiteral("busy-strip")));
+  QCOMPARE(countQueryIndexes(path, QStringLiteral("busy-strip-chk")), 0);
+  HistoryStore::clearFailedQueryIndexesForTesting(path);
+
+  auto restoreBusy = qScopeGuard([] { HistoryStore::setBusyHandlingForTesting(-1, -1); });
+  HistoryStore::setBusyHandlingForTesting(50, 200);
+
+  const QString lockConn = QStringLiteral("busy-ext-writer");
+  {
+   auto db = QSqlDatabase::addDatabase("QSQLITE", lockConn);
+   db.setDatabaseName(path);
+   QVERIFY(db.open());
+   QSqlQuery q(db);
+   QVERIFY(q.exec("BEGIN IMMEDIATE"));
+
+   QElapsedTimer timer;
+   timer.start();
+   {
+    HistoryStore locked(path);
+    const qint64 elapsedMs = timer.elapsed();
+    QVERIFY2(!locked.error(), qPrintable(locked.error().code + ": " + locked.error().message));
+    // Must stop on the first busy timeout (~200 ms), never 14 * 200 ms (2800 ms).
+    QVERIFY2(elapsedMs < 1500, qPrintable(QStringLiteral("ensureQueryIndexes waited %1 ms under lock").arg(elapsedMs)));
+    Error err;
+    QCOMPARE(locked.counts({}, {}, &err)["total"].toInt(), 1);
+    QVERIFY(!err);
+   }
+   QCOMPARE(countQueryIndexes(path, QStringLiteral("busy-while-locked")), 0);
+
+   QVERIFY(q.exec("ROLLBACK"));
+   db.close();
+  }
+  QSqlDatabase::removeDatabase(lockConn);
+
+  // Without calling clearFailedQueryIndexesForTesting(), reopening after the lock clears must
+  // retry and build all 14 query indexes.
+  {
+   HistoryStore reopened(path);
+   QVERIFY2(!reopened.error(), qPrintable(reopened.error().code + ": " + reopened.error().message));
+  }
+  QCOMPARE(countQueryIndexes(path, QStringLiteral("busy-after-release")), kQueryIndexNames.size());
  }
 
  // #4221: A single damaged SQLite B-tree leaf page must fail the read that touches it

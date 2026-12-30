@@ -14,8 +14,10 @@
 #include <QThread>
 #include <QUuid>
 #include <QCryptographicHash>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <iterator>
 #include "putgd/strings/core.h"
 namespace putgd {
@@ -50,15 +52,15 @@ constexpr QueryIndexSpec kQueryIndexes[]={
  {"history_remote_available",
   "CREATE INDEX IF NOT EXISTS history_remote_available ON history(created DESC,id,upload_status) WHERE ((upload_status='uploaded' OR category='links') AND remote_status IN ('present','not_requested')) IS TRUE"},
  {"history_remote_deleted",
-  "CREATE INDEX IF NOT EXISTS history_remote_deleted ON history(created DESC,id,upload_status) WHERE (remote_status IN ('removed','already_missing')) IS TRUE"},
+  "CREATE INDEX IF NOT EXISTS history_remote_deleted ON history(created DESC,id,upload_status,remote_status) WHERE (remote_status IN ('removed','already_missing')) IS TRUE"},
  {"history_remote_attention",
-  "CREATE INDEX IF NOT EXISTS history_remote_attention ON history(created DESC,id,upload_status) WHERE (remote_status NOT IN ('present','not_requested','removed','already_missing')) IS TRUE"},
+  "CREATE INDEX IF NOT EXISTS history_remote_attention ON history(created DESC,id,upload_status,remote_status) WHERE (remote_status NOT IN ('present','not_requested','removed','already_missing')) IS TRUE"},
  {"history_failed_unknown",
   "CREATE INDEX IF NOT EXISTS history_failed_unknown ON history(created DESC,id,upload_status) WHERE (upload_status IN ('failed','unknown')) IS TRUE"},
  {"history_text_other",
   "CREATE INDEX IF NOT EXISTS history_text_other ON history(created DESC,id,upload_status,category) WHERE (category IN ('text','other')) IS TRUE"},
  {"history_mime_pages",
-  "CREATE INDEX IF NOT EXISTS history_mime_pages ON history(created DESC,id,upload_status) WHERE (mime='application/vnd.putgd.page') IS TRUE"},
+  "CREATE INDEX IF NOT EXISTS history_mime_pages ON history(created DESC,id,upload_status,mime) WHERE (mime='application/vnd.putgd.page') IS TRUE"},
  {"history_shortening_url",
   "CREATE INDEX IF NOT EXISTS history_shortening_url ON history(json_extract(data,'$.shortening.url')) WHERE json_extract(data,'$.shortening.url') IS NOT NULL"},
  {"history_preview_media",
@@ -446,14 +448,17 @@ Error HistoryStore::ensureQueryIndexes() {
  for(qsizetype i=0;i<missing.size();++i){
   const auto& spec=*missing[i];
   const auto name=QString::fromLatin1(spec.name);
+  bool ranAttempt=false;
   bool readOnly=false;
+  bool busy=false;
   bool diskFull=false;
   bool statementFailed=false;
   QSqlError failureReason;
   const auto err=runWrite([&]() -> Error {
-   readOnly=false;diskFull=false;statementFailed=false;failureReason={};
+   ranAttempt=true;readOnly=false;busy=false;diskFull=false;statementFailed=false;failureReason={};
    if(!beginWrite()){
     if(isReadOnlyReason()){readOnly=true;return {};}
+    busy=isBusyReason();
     diskFull=((reason.nativeErrorCode().toInt()&0xff)==13); // SQLITE_FULL
     statementFailed=true;failureReason=reason;
     return {"history_io",{},{}};
@@ -461,10 +466,12 @@ Error HistoryStore::ensureQueryIndexes() {
    Query w(db_);
    if(!w.exec(QString::fromLatin1(spec.ddl))||!db_.commit()){
     const bool ro=isReadOnlyReason();
+    const bool b=isBusyReason();
     const int code=reason.nativeErrorCode().toInt()&0xff;
     failureReason=reason;
     db_.rollback();
     if(ro){readOnly=true;return {};}
+    busy=b;
     diskFull=(code==13); // SQLITE_FULL
     statementFailed=true;
     return {"history_io",{},{}};
@@ -479,6 +486,13 @@ Error HistoryStore::ensureQueryIndexes() {
    break;
   }
   if(err){
+   if(busy||!ranAttempt){
+    if(statementFailed){
+     logging::warning(logHistory(),"Optional History query index deferred because the database was busy; will retry on a later open",{{"index",name},{"sqliteCode",failureReason.nativeErrorCode()},{"sqliteError",failureReason.databaseText()}});
+    }
+    reason={};
+    break;
+   }
    recordFailure(name);
    if(statementFailed){
     logging::warning(logHistory(),"Optional History query index could not be created; continuing with fallback scans",{{"index",name},{"sqliteCode",failureReason.nativeErrorCode()},{"sqliteError",failureReason.databaseText()}});
@@ -894,6 +908,18 @@ bool reuseCategoryTotal(const HistoryQuery& query,qint64 catAll,qint64 catImages
  if(query.category.isEmpty()&&query.uploadStatus==QLatin1String("failed+unknown")){total=catFailed;return true;}
  return false;
 }
+// Matches SQLite TEXT BINARY (UTF-8 byte) order on valid UTF-16 QStrings without allocating.
+int compareUtf8Order(QStringView a,QStringView b) {
+ auto rank=[](char16_t c) -> uint32_t {
+  return c>=0xD800u?(c<0xE000u?uint32_t(c)+0x2000u:uint32_t(c)-0x0800u):uint32_t(c);
+ };
+ const qsizetype n=std::min(a.size(),b.size());
+ for(qsizetype i=0;i<n;++i){
+  const char16_t ca=a[i].unicode(),cb=b[i].unicode();
+  if(ca!=cb)return rank(ca)<rank(cb)?-1:1;
+ }
+ return a.size()<b.size()?-1:(a.size()>b.size()?1:0);
+}
 }
 // A clipboard link has no upload, file or operation journal. Keep the original
 // only in the private History row, never in diagnostics' operation snapshots.
@@ -966,99 +992,117 @@ QJsonObject HistoryStore::counts(const HistoryQuery& query,const QList<std::pair
  // calendar; the count is the query's stored files created in it.
  qint64 total=0;
  QJsonArray dayCounts;
- if(reuseCategoryTotal(query,catAll,catImages,catVideos,catTextOther,catFailed,catLinks,total)){
-  if(!days.isEmpty()){
-   if(total==0){
-    for(qsizetype i=0;i<days.size();++i)dayCounts.append(0.0);
-   }else{
-    QString where;QVariantList values;historyWhere(query,where,values);
-    QString minFrom,maxTo;
-    bool allFrom=true,allTo=true,utcDays=true;
-    for(const auto& [from,to]:days){
-     if(from.isEmpty())allFrom=false;else if(minFrom.isEmpty()||from<minFrom)minFrom=from;
-     if(to.isEmpty())allTo=false;else if(maxTo.isEmpty()||to>maxTo)maxTo=to;
-     if(from.size()!=24||to.size()!=24||from.left(10)!=to.left(10)||!from.endsWith(QLatin1String("T00:00:00.000Z"))||!to.endsWith(QLatin1String("T23:59:59.999Z")))utcDays=false;
+ const bool reusedTotal=reuseCategoryTotal(query,catAll,catImages,catVideos,catTextOther,catFailed,catLinks,total);
+ if(!reusedTotal&&!query.search.isEmpty()&&!days.isEmpty()){
+  // Search evaluates LIKE/json_extract predicates that cannot use a created-range
+  // index; scan matching rows once and bucket their timestamps in memory so search
+  // predicates run once instead of once per day (and without N*days SQLite sum()s).
+  QString where;QVariantList values;historyWhere(query,where,values);
+  if(!q.prepare("SELECT created FROM history"+where)){if(error)*error=sqlError();return {};}
+  for(const auto& v:std::as_const(values))q.addBindValue(v);
+  if(!q.exec()){if(error)*error=sqlError();return {};}
+  struct DayBucket {QString from;QString to;qsizetype index;};
+  QList<DayBucket> buckets;buckets.reserve(days.size());
+  for(qsizetype i=0;i<days.size();++i)
+   if(!days[i].first.isNull()&&!days[i].second.isNull()&&compareUtf8Order(days[i].first,days[i].second)<=0)
+    buckets.append({days[i].first,days[i].second,i});
+  std::sort(buckets.begin(),buckets.end(),[](const DayBucket& a,const DayBucket& b){
+   const int c=compareUtf8Order(a.from,b.from);
+   return c!=0?c<0:compareUtf8Order(a.to,b.to)<0;
+  });
+  bool disjoint=true;
+  for(qsizetype i=1;i<buckets.size();++i){
+   if(compareUtf8Order(buckets[i-1].to,buckets[i].from)>=0){disjoint=false;break;}
+  }
+  QList<qint64> matched(days.size(),0);
+  qsizetype lastBucket=-1;
+  while(q.next()){
+   ++total;
+   const auto v=q.value(0);
+   if(v.isNull()||buckets.isEmpty())continue;
+   const auto created=v.toString();
+   if(disjoint){
+    if(lastBucket>=0&&compareUtf8Order(created,buckets[lastBucket].from)>=0&&compareUtf8Order(created,buckets[lastBucket].to)<=0){
+     ++matched[buckets[lastBucket].index];
+     continue;
     }
-    const bool unfilteredExcludeCancelled=query.category.isEmpty()&&query.uploadStatus.isEmpty()&&!query.includeCancelled;
-    QString rangeBounds;
-    if(allFrom&&!minFrom.isEmpty())rangeBounds+=QStringLiteral(" AND created>=?");
-    if(allTo&&!maxTo.isEmpty())rangeBounds+=QStringLiteral(" AND created<=?");
-    auto bindRange=[&](Query& stmt){
-     if(allFrom&&!minFrom.isEmpty())stmt.addBindValue(minFrom);
-     if(allTo&&!maxTo.isEmpty())stmt.addBindValue(maxTo);
-    };
-    if(utcDays){
-     QHash<QString,qint64> byDay;
-     // Guard against non-standard created strings that share a YYYY-MM-DD prefix outside
-     // [T00:00:00.000Z, T23:59:59.999Z]; references only `created` so covering indexes stay covering.
-     const QString dayExact=QStringLiteral(" AND created>=substr(created,1,10)||'T00:00:00.000Z' AND created<=substr(created,1,10)||'T23:59:59.999Z'");
-     if(unfilteredExcludeCancelled){
-      // Covering scans on legacy history_created(created DESC, id) and history_upload(upload_status, created DESC).
-      if(!q.prepare("SELECT substr(created,1,10),count(*) FROM history WHERE 1=1"+rangeBounds+dayExact+" GROUP BY 1")){if(error)*error=sqlError();return {};}
-      bindRange(q);
-      if(!q.exec()){if(error)*error=sqlError();return {};}
-      while(q.next())byDay.insert(q.value(0).toString(),q.value(1).toLongLong());
-      if(q.lastError().isValid()){if(error)*error=sqlError();return {};}
-      q.finish();
-      if(!q.prepare("SELECT substr(created,1,10),count(*) FROM history WHERE 1=1"+rangeBounds+" AND upload_status='cancelled'"+dayExact+" GROUP BY 1")){if(error)*error=sqlError();return {};}
-      bindRange(q);
-      if(!q.exec()){if(error)*error=sqlError();return {};}
-      while(q.next())byDay[q.value(0).toString()]-=q.value(1).toLongLong();
-      if(q.lastError().isValid()){if(error)*error=sqlError();return {};}
-      q.finish();
-     }else{
-      if(!q.prepare("SELECT substr(created,1,10),count(*) FROM history"+where+rangeBounds+dayExact+" GROUP BY 1")){if(error)*error=sqlError();return {};}
-      for(const auto& v:std::as_const(values))q.addBindValue(v);
-      bindRange(q);
-      if(!q.exec()){if(error)*error=sqlError();return {};}
-      while(q.next())byDay.insert(q.value(0).toString(),q.value(1).toLongLong());
-      if(q.lastError().isValid()){if(error)*error=sqlError();return {};}
-      q.finish();
+    auto it=std::upper_bound(buckets.cbegin(),buckets.cend(),created,[](const QString& ts,const DayBucket& b){
+     return compareUtf8Order(ts,b.from)<0;
+    });
+    if(it!=buckets.cbegin()){
+     --it;
+     if(compareUtf8Order(created,it->to)<=0){
+      lastBucket=it-buckets.cbegin();
+      ++matched[it->index];
      }
-     for(const auto& [from,to]:days){(void)to;dayCounts.append(double(qMax<qint64>(0,byDay.value(from.left(10),0))));}
-    }else{
-     QStringList exprs;exprs.reserve(days.size());
-     for(qsizetype i=0;i<days.size();++i)exprs.append(QStringLiteral("coalesce(sum(created>=? AND created<=?),0)"));
-     if(unfilteredExcludeCancelled){
-      if(!q.prepare("SELECT "+exprs.join(QLatin1Char(','))+" FROM history WHERE 1=1"+rangeBounds)){if(error)*error=sqlError();return {};}
-      for(const auto& [from,to]:days){q.addBindValue(from);q.addBindValue(to);}
-      bindRange(q);
-      if(!q.exec()||!q.next()){if(error)*error=sqlError();return {};}
-      QList<qint64> totals;totals.reserve(days.size());
-      for(qsizetype i=0;i<days.size();++i)totals.append(q.value(int(i)).toLongLong());
-      q.finish();
-      if(!q.prepare("SELECT "+exprs.join(QLatin1Char(','))+" FROM history WHERE 1=1"+rangeBounds+" AND upload_status='cancelled'")){if(error)*error=sqlError();return {};}
-      for(const auto& [from,to]:days){q.addBindValue(from);q.addBindValue(to);}
-      bindRange(q);
-      if(!q.exec()||!q.next()){if(error)*error=sqlError();return {};}
-      for(qsizetype i=0;i<days.size();++i)dayCounts.append(double(qMax<qint64>(0,totals[i]-q.value(int(i)).toLongLong())));
-      q.finish();
-     }else{
-      if(!q.prepare("SELECT "+exprs.join(QLatin1Char(','))+" FROM history"+where+rangeBounds)){if(error)*error=sqlError();return {};}
-      for(const auto& [from,to]:days){q.addBindValue(from);q.addBindValue(to);}
-      for(const auto& v:std::as_const(values))q.addBindValue(v);
-      bindRange(q);
-      if(!q.exec()||!q.next()){if(error)*error=sqlError();return {};}
-      for(qsizetype i=0;i<days.size();++i)dayCounts.append(double(q.value(int(i)).toLongLong()));
-      q.finish();
-     }
+    }
+   }else{
+    for(const auto& b:std::as_const(buckets)){
+     if(compareUtf8Order(created,b.from)<0)break;
+     if(compareUtf8Order(created,b.to)<=0)++matched[b.index];
     }
    }
   }
- }else{
-  // Compute both the filtered/searched total and all day ranges in a single pass
-  // so filter/search predicates are never evaluated multiple times.
-  QString where;QVariantList values;historyWhere(query,where,values);
-  QStringList exprs;exprs.reserve(1+days.size());
-  exprs.append(QStringLiteral("count(*)"));
-  for(qsizetype i=0;i<days.size();++i)exprs.append(QStringLiteral("coalesce(sum(created>=? AND created<=?),0)"));
-  if(!q.prepare("SELECT "+exprs.join(QLatin1Char(','))+" FROM history"+where)){if(error)*error=sqlError();return {};}
-  for(const auto& [from,to]:days){q.addBindValue(from);q.addBindValue(to);}
+  if(q.lastError().isValid()){if(error)*error=sqlError();return {};}
+  q.finish();
+  for(const auto count:std::as_const(matched))dayCounts.append(double(count));
+  return {{"categories",categories},{"total",double(total)},{"days",dayCounts}};
+ }
+ QString where;QVariantList values;
+ if(!reusedTotal){
+  historyWhere(query,where,values);
+  if(!q.prepare("SELECT count(*) FROM history"+where)){if(error)*error=sqlError();return {};}
   for(const auto& v:std::as_const(values))q.addBindValue(v);
   if(!q.exec()||!q.next()){if(error)*error=sqlError();return {};}
   total=q.value(0).toLongLong();
-  for(qsizetype i=0;i<days.size();++i)dayCounts.append(double(q.value(int(i+1)).toLongLong()));
   q.finish();
+ }
+ if(days.isEmpty())return {{"categories",categories},{"total",double(total)},{"days",dayCounts}};
+ if(total==0){
+  for(qsizetype i=0;i<days.size();++i)dayCounts.append(0.0);
+  return {{"categories",categories},{"total",double(total)},{"days",dayCounts}};
+ }
+ const bool unfilteredExcludeCancelled=reusedTotal&&query.category.isEmpty()&&query.uploadStatus.isEmpty()&&!query.includeCancelled;
+ if(unfilteredExcludeCancelled){
+  // Count each requested [from, to] window via covering range scans on
+  // history_created(created DESC, id) and history_upload(upload_status, created DESC)
+  // so every timezone (UTC, CST, DST boundaries) gets O(log N + rows_in_days)
+  // performance without table lookups.
+  bool hasCancelled=false;
+  if(!q.exec("SELECT 1 FROM history WHERE upload_status='cancelled' LIMIT 1")){if(error)*error=sqlError();return {};}
+  hasCancelled=q.next();
+  if(!hasCancelled&&q.lastError().isValid()){if(error)*error=sqlError();return {};}
+  q.finish();
+  auto allStmt=forwardQuery(db_);
+  if(!allStmt.prepare("SELECT count(*) FROM history WHERE created>=? AND created<=?")){if(error)*error=sqlError();return {};}
+  auto cancelStmt=forwardQuery(db_);
+  if(hasCancelled&&!cancelStmt.prepare("SELECT count(*) FROM history WHERE upload_status='cancelled' AND created>=? AND created<=?")){if(error)*error=sqlError();return {};}
+  for(const auto& [from,to]:days){
+   allStmt.bindValue(0,from);allStmt.bindValue(1,to);
+   if(!allStmt.exec()||!allStmt.next()){if(error)*error=sqlError();return {};}
+   qint64 count=allStmt.value(0).toLongLong();
+   allStmt.finish();
+   if(hasCancelled&&count>0){
+    cancelStmt.bindValue(0,from);cancelStmt.bindValue(1,to);
+    if(!cancelStmt.exec()||!cancelStmt.next()){if(error)*error=sqlError();return {};}
+    count-=cancelStmt.value(0).toLongLong();
+    cancelStmt.finish();
+   }
+   dayCounts.append(double(qMax<qint64>(0,count)));
+  }
+ }else{
+  if(reusedTotal)historyWhere(query,where,values);
+  auto dayStmt=forwardQuery(db_);
+  if(!dayStmt.prepare("SELECT count(*) FROM history"+where+" AND created>=? AND created<=?")){if(error)*error=sqlError();return {};}
+  const int baseCount=int(values.size());
+  for(const auto& [from,to]:days){
+   for(int i=0;i<baseCount;++i)dayStmt.bindValue(i,values[i]);
+   dayStmt.bindValue(baseCount,from);
+   dayStmt.bindValue(baseCount+1,to);
+   if(!dayStmt.exec()||!dayStmt.next()){if(error)*error=sqlError();return {};}
+   dayCounts.append(double(dayStmt.value(0).toLongLong()));
+   dayStmt.finish();
+  }
  }
  return {{"categories",categories},{"total",double(total)},{"days",dayCounts}};
 }
