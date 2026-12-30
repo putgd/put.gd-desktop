@@ -1,7 +1,8 @@
 #include "EditDocument.h"
 #include "core/CaptureStyleRender.h"
+#include "core/ColorEmojiFont.h"
+#include "core/RoundedPath.h"
 #include "HighlightFilter.h"
-#include "ui/Ui.h"
 #include <QBuffer>
 #include <QColorSpace>
 #include <QFont>
@@ -193,6 +194,26 @@ QSize Shape::labelSize() const {
  const auto pad=labelInset(*this);
  return {metrics.horizontalAdvance(text)+1+2*pad.x(),metrics.height()+2*pad.y()};
 }
+QPainterPath Shape::bubblePath() const {
+ // A bowed balloon. Start the tail just inside the nearest edge so it
+ // stays joined as the tip crosses from one side to another.
+ const QRectF body(rect);
+ const auto c=body.center();
+ const double rx=body.width()/2,ry=body.height()/2;
+ const double bend=std::min(rx,ry)*0.55;
+ auto path=geometry::roundedPath(body,bend);
+ const QPointF tip(to);
+ if(body.contains(tip))return path;
+ const double half=std::min(rx,ry)*0.26;
+ const auto delta=tip-c;
+ const bool side=std::abs(delta.x())*ry>std::abs(delta.y())*rx;
+ const double x=side?std::copysign(rx-bend/2,delta.x()):std::clamp(delta.x(),bend-rx,rx-bend);
+ const double y=side?std::clamp(delta.y(),bend-ry,ry-bend):std::copysign(ry-bend/2,delta.y());
+ const QPointF root=c+QPointF(x,y),spread=side?QPointF(0,half):QPointF(half,0);
+ QPainterPath tail;tail.moveTo(root-spread);tail.lineTo(tip);tail.lineTo(root+spread);tail.closeSubpath();
+ return path.united(tail);
+}
+
 QPoint Shape::defaultTail(const QRect& crop) const {
  const int reach=fontPixels*2;
  const int y=crop.bottom()-rect.bottom()>=rect.top()-crop.top()?rect.bottom()+reach:rect.top()-reach;
@@ -328,7 +349,7 @@ QRect EditDocument::clampRect(const QRect& rect,const QRect& bounds){return rect
 QFont textFont(const QString& family,int pixels){
  QFont font;if(!family.isEmpty())font.setFamily(family);
  font.setPixelSize(std::max(4,pixels));font.setBold(true);
- return Ui::withColorEmoji(font);
+ return withColorEmoji(font);
 }
 QRectF textOutputBounds(const Shape& shape){
  if(shape.text.isEmpty())return {};

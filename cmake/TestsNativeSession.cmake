@@ -15,7 +15,9 @@
       PUTGD_STALE_RESIDENT_FIXTURE="$<TARGET_FILE:test_stale_resident_fixture>" PUTGD_XVFB_PATH="${PUTGD_XVFB}"
       PUTGD_HTTP_FIXTURE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/http_uploader_server.py")
     add_dependencies(test_resident_lifecycle putgd putgd-cli putgd-ui putgd-http-worker test_stale_resident_fixture)
-    add_test(NAME resident_retire_integration COMMAND test_resident_lifecycle retireEndsTheExactResident retireRefusesAnyOtherProcess)
+    # CTest runs only the methods named below. Register each new test_resident_lifecycle slot here.
+    add_test(NAME resident_retire_integration COMMAND test_resident_lifecycle
+      retireEndsTheExactResident retireRefusesAnyOtherProcess crashOutputIsOpenBeforeSettingsLoad)
     set_tests_properties(resident_retire_integration PROPERTIES TIMEOUT 60)
     # #2976: legacy 9027 resident warning and handover timeout without killing.
     add_test(NAME resident_handover_legacy_integration COMMAND test_resident_lifecycle handoverLegacy9027AndTimeout)
