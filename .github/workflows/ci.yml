@@ -64,6 +64,7 @@ jobs:
       sanitizers: ${{ steps.select.outputs.sanitizers }}
       scroll: ${{ steps.select.outputs.scroll }}
       pipewire: ${{ steps.select.outputs.pipewire }}
+      catalog: ${{ steps.select.outputs.catalog }}
       defer: ${{ steps.select.outputs.defer }}
     steps:
       - &quick-fetch
@@ -502,8 +503,8 @@ jobs:
       - name: Render and check the UI catalog
         # Staged stable releases (release.yml) render and retain an exact-build
         # catalog for desktop acceptance (tools/lab/surface_driver/gate.py).
-        # Nightlies render theirs in nightly.yml's ui-catalog job; pull requests
-        # and pushes to nightly skip catalog rendering.
+        # Nightlies render theirs in nightly.yml's ui-catalog job, and pull requests
+        # that change the map's rows or pin in map-catalog. Pushes to nightly skip it.
         if: matrix.distribution == '26.04' && matrix.part == 'build' && inputs.release_tag != '' && !inputs.reuse_source_ci
         run: |
           chown -R putgd-ci:putgd-ci build/dev
@@ -804,12 +805,25 @@ jobs:
           docker run --rm --volume "$PWD:/src:ro" --workdir /src "$IMAGE" \
             bash tests/native/pipewire/ci_check.sh build/pipewire/squashfs-root
 
+  map-catalog:
+    # The nightly's own catalog job. A map row whose control is in no picture passes every other
+    # check and then keeps the nightly's map from being published.
+    needs: [changes, images]
+    if: needs.changes.outputs.catalog == 'true'
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/ui-catalog.yml
+    with:
+      image: ${{ fromJSON(needs.images.outputs.images)['linux-26.04'] }}
+      ref: ${{ github.sha }}
+
   ci:
     name: ${{ inputs.package_only && inputs.package_only != 'off' && 'Full CI (not selected)' || 'CI' }}
     if: ${{ always() && (!inputs.package_only || inputs.package_only == 'off') }}
     # This needs the whole sanitizer matrix, including resident on PRs and nightly pushes.
     # A release checks nightly-packages separately.
-    needs: [changes, contracts, contracts-surface, contracts-secrets, linux, sanitizers, sanitizer-report, packages, pipewire]
+    needs: [changes, contracts, contracts-surface, contracts-secrets, linux, sanitizers, sanitizer-report, packages, pipewire, map-catalog]
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
@@ -830,7 +844,8 @@ jobs:
                       'sanitizers': 'success' if selected.get('sanitizers') == 'true' else 'skipped',
                       'packages': 'success' if selected.get('packages') == 'true'
                                   and os.environ['PACKAGES_BESIDE'] != 'true' else 'skipped',
-                      'pipewire': 'success' if selected.get('pipewire') == 'true' and selected.get('packages') != 'true' else 'skipped'}
+                      'pipewire': 'success' if selected.get('pipewire') == 'true' and selected.get('packages') != 'true' else 'skipped',
+                      'map-catalog': 'success' if selected.get('catalog') == 'true' else 'skipped'}
           failed = False
           for job, want in expected.items():
               got = needs[job]['result']
@@ -844,7 +859,7 @@ jobs:
     # only informs: `CI` doesn't wait for it, and neither a failed step nor a failed job fails the run.
     # A cancelled run skips it, so the push that waits for that run starts sooner.
     name: cache report
-    needs: [changes, contracts, contracts-surface, contracts-secrets, linux, sanitizers, sanitizer-report, packages, pipewire]
+    needs: [changes, contracts, contracts-surface, contracts-secrets, linux, sanitizers, sanitizer-report, packages, pipewire, map-catalog]
     if: ${{ !cancelled() && !contains(needs.*.result, 'cancelled') && (!inputs.package_only || inputs.package_only == 'off') }}
     continue-on-error: true
     runs-on: ubuntu-24.04

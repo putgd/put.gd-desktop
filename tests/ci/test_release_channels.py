@@ -160,23 +160,24 @@ exit "$STATUS"
         summary = job(workflow('ci.yml'), 'ci')
         script = textwrap.dedent(summary.split("python3 - <<'PY'\n", 1)[1].rsplit('          PY', 1)[0])
         # A push to nightly builds its packages beside the summary: `packages` must be skipped there.
-        for build, sanitizers, packages, pipewire, beside, full in (
-                (False, False, False, False, False, False), (True, False, False, False, False, False),
-                (True, True, False, False, False, False), (False, False, False, True, False, False),
-                (True, True, True, True, False, False), (True, True, True, True, True, False),
-                (False, True, False, False, False, True)):
+        for build, sanitizers, packages, pipewire, beside, full, catalog in (
+                (False, False, False, False, False, False, False), (True, False, False, False, False, False, False),
+                (True, True, False, False, False, False, False), (False, False, False, True, False, False, False),
+                (True, True, True, True, False, False, False), (True, True, True, True, True, False, False),
+                (False, True, False, False, False, True, False), (False, False, False, False, False, False, True)):
             expected = {'changes': 'success', 'contracts': 'success', 'contracts-surface': 'success',
                         'contracts-secrets': 'success',
                         'sanitizer-report': 'success' if full else 'skipped',
                         'linux': 'success' if build else 'skipped',
                         'sanitizers': 'success' if sanitizers else 'skipped',
                         'packages': 'success' if packages and not beside else 'skipped',
-                        'pipewire': 'success' if pipewire and not packages else 'skipped'}
+                        'pipewire': 'success' if pipewire and not packages else 'skipped',
+                        'map-catalog': 'success' if catalog else 'skipped'}
             self.assertCountEqual(re.search(r'\n    needs: \[(.+)\]\n', summary)[1].split(', '), expected)
             needs = {name: {'result': result} for name, result in expected.items()}
             needs['changes']['outputs'] = {name: str(value).lower() for name, value in
                                            (('build', build), ('sanitizers', sanitizers), ('packages', packages),
-                                            ('pipewire', pipewire))}
+                                            ('pipewire', pipewire), ('catalog', catalog))}
 
             def run():
                 return subprocess.run([sys.executable, '-c', script], capture_output=True, text=True,
@@ -190,7 +191,7 @@ exit "$STATUS"
                     if result == want:
                         continue
                     with self.subTest(build=build, sanitizers=sanitizers, packages=packages,
-                                      pipewire=pipewire, beside=beside,
+                                      pipewire=pipewire, beside=beside, catalog=catalog,
                                       job=name, result=result):
                         needs[name]['result'] = result
                         self.assertNotEqual(run().returncode, 0)
@@ -744,7 +745,7 @@ exit "$STATUS"
             with self.subTest(caller=caller):
                 for name in secret_names:
                     self.assertIn(f'{name}: ${{{{ secrets.{name} }}}}', block)
-        for non_package_job in ('changes', 'images', 'contracts', 'contracts-surface', 'contracts-secrets', 'linux', 'sanitizers', 'sanitizer-report', 'stale-caches', 'caches', 'pipewire', 'ci', 'cache-report',
+        for non_package_job in ('changes', 'images', 'contracts', 'contracts-surface', 'contracts-secrets', 'linux', 'sanitizers', 'sanitizer-report', 'stale-caches', 'caches', 'pipewire', 'map-catalog', 'ci', 'cache-report',
                                 'branch-images', 'branch-packages', 'branch-catalog'):
             block = job(ci, non_package_job)
             for name in secret_names:

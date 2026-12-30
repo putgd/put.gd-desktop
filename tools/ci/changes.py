@@ -4,7 +4,8 @@
 The contracts job always runs. `build` selects the Linux test matrix; `packages` selects the native/AppImage package builds;
 `sanitizers` selects the clang ASan/UBSan contract jobs, and `scroll` keeps the five of them that
 only test the scroll tracker; `pipewire` selects
-the AppImage pipewiresrc check against a PipeWire 1.6 daemon.
+the AppImage pipewiresrc check against a PipeWire 1.6 daemon; `catalog` renders the UI catalog and
+checks the map against it, as each nightly does.
 Any path not explicitly known to be build-neutral selects `build`, so a new
 directory is tested by default. Push, schedule, dispatch and called runs
 select everything unless a nightly explicitly reuses successful source CI for the exact commit.
@@ -97,6 +98,10 @@ SCROLL_FILES = frozenset({
 # are read by that job alone, so they don't select `build`.
 PIPEWIRE_CHECK_PREFIXES = ('tests/native/pipewire/',)
 PIPEWIRE_PREFIXES = PIPEWIRE_CHECK_PREFIXES + ('src/record/',)
+
+# The map's rows name controls that must be in the UI catalog's pictures, and the pin brings the
+# checks behind them. Only a rendered catalog can tell, and a miss stops the next nightly's map.
+CATALOG_FILES = frozenset({'tools/lab/surface_map/model.json', 'tools/maintenance/harness.py'})
 
 
 def _documentation(path):
@@ -221,6 +226,7 @@ def select_pr(paths, target):
     result['paths'] = paths
     if any(p in PR_TEST_FILES | PR_TEST_CMAKE for p in paths):
         result.update(build=True, sanitizers=True)
+    result['catalog'] = any(p in CATALOG_FILES for p in paths)
     # Every push runs all seven sanitizer jobs, whatever changed.
     result['scroll'] = any(map(_scroll, paths))
     result['defer'] = deferred(paths) if result['packages'] else []
@@ -265,6 +271,7 @@ def main():
             if args.event == 'pull_request':
                 stream.write(f"nix_eval_only={str(nix_eval_only(result['paths'])).lower()}\n")
                 stream.write(f"scroll={str(result.get('scroll', True)).lower()}\n")
+                stream.write(f"catalog={str(result.get('catalog', False)).lower()}\n")
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as stream:
             stream.write('| Job group | Selected |\n| --- | --- |\n| contracts | yes |\n')
@@ -272,6 +279,7 @@ def main():
             stream.write(f"| packages | {'yes' if result['packages'] else 'no'} |\n")
             stream.write(f"| sanitizers | {'yes' if result['sanitizers'] else 'no'} |\n")
             stream.write(f"| pipewire | {'yes' if result['pipewire'] else 'no'} |\n")
+            stream.write(f"| map-catalog | {'yes' if result.get('catalog') else 'no'} |\n")
     print(json.dumps(result, indent=2))
 
 
