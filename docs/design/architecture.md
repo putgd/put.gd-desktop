@@ -11,11 +11,12 @@ and the behavioral contracts shared by GUI, hotkeys and agent clients.
 `OperationService`, `HistoryService`, `RecordingService`, `SetupService`,
 `UpdateService`, `OcrModelService`, the tray and the private `LocalServer` command endpoint.
 The production registry contains Amazon S3, Backblaze B2, Cloudflare R2, Google Cloud
-Storage, Nextcloud, WebDAV, SFTP, custom HTTP uploaders and Proton Drive. Shared core,
+Storage, Dropbox, Google Drive, Nextcloud, WebDAV, SFTP, custom HTTP uploaders,
+Uguu, Catbox, Litterbox, Imgur and Proton Drive. Shared core,
 GUI, history and platform contracts are provider-neutral; AWS headers stay under
 `src/storage/s3/`.
 
-Cinnamon/X11, GNOME Wayland, KDE Wayland and Budgie Wayland use `QCoreApplication` residents.
+Cinnamon/X11 and Wayland sessions on GNOME, KDE, Budgie and Hyprland use `QCoreApplication` residents.
 `src/platform/NativeSession.h` guards routing before application construction;
 the adapters independently verify their native connections and capabilities.
 Other or ambiguous routes retain a `QApplication` fallback, including GNOME/X11
@@ -28,6 +29,7 @@ QtGui remains linked for image and key-sequence support on Core routes.
 | Cinnamon/X11 | Native XCB hotkeys, target/layout snapshots and `X11Clipboard`; session-bus tray | `putgd-capture` selects and captures against the frozen target |
 | GNOME Wayland | `GnomeAdapter` authenticates the GNOME Shell bridge over the session bus; the extension owns Shell selection, capture, hotkeys and clipboard MIME transfer | Shell actors provide selection; `putgd-ui` provides application windows |
 | KDE Wayland | Independent native Wayland output/data-control connections, KGlobalAccel and KWin ScreenShot2; session-bus tray | `putgd-region` provides the LayerShellQt selector; KWin pixel capture stays in the resident, preserving executable authorization |
+| Hyprland Wayland | Native Wayland connections, Hyprland shortcuts and compositor IPC | `putgd-region` handles selection on the frozen outputs |
 | Budgie Wayland (labwc, Magpie) | Independent native Wayland output/data-control/ext-image-copy-capture connections; the labwc bridge or GlobalShortcuts portal for hotkeys; session-bus tray | `putgd-region` provides the LayerShellQt selector; screenshots stay in the resident, recordings copy frames in `putgd-record` ([Budgie](../desktops/budgie.md)) |
 
 Targets and display layouts are frozen at invocation. A later focus change never

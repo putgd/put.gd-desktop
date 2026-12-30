@@ -10,7 +10,9 @@ Backblaze B2's under `src/storage/b2/` ([b2.md](../user/b2.md)), Cloudflare R2's
 `src/storage/dropbox/` ([dropbox.md](../user/dropbox.md), [below](#dropbox)), Google Drive's under
 `src/storage/gdrive/` ([google-drive.md](../user/google-drive.md), [below](#google-drive)), the custom HTTP
 uploader's under `src/storage/http/` ([custom-uploader.md](../user/custom-uploader.md)), Nextcloud's and
-plain WebDAV's under `src/storage/dav/` ([nextcloud.md](../user/nextcloud.md)), Catbox's and
+plain WebDAV's under `src/storage/dav/` ([nextcloud.md](../user/nextcloud.md)),
+Imgur's under `src/storage/imgur/` ([imgur.md](../user/imgur.md)), Uguu's under
+`src/storage/uguu/` ([uguu.md](../user/uguu.md)), Catbox's and
 Litterbox's under `src/storage/catbox/` ([catbox.md](../user/catbox.md), [below](#catbox-and-litterbox)), and the SFTP
 destination's under `src/storage/sftp/` ([sftp.md](../user/sftp.md), [below](#sftp)).
 
@@ -98,7 +100,7 @@ to return true. The tray then waits for `uploading` or `finalizing` before turni
 green, remaining blue through provider setup and `preparing`. Other providers keep
 request-boundary activity tracking. All current production providers (S3, Cloudflare R2,
 Backblaze B2, Google Cloud Storage, Nextcloud, WebDAV, SFTP, custom HTTP uploaders,
-Catbox, Litterbox and Proton Drive) declare phase reporting.
+Dropbox, Google Drive, Uguu, Imgur, Catbox, Litterbox and Proton Drive) declare phase reporting.
 
 Capabilities explicitly describe conditional create/replace/delete, version addressing,
 stat, removal, URL availability, naming byte limits and deletion effects. Unsupported
@@ -145,6 +147,9 @@ Per provider:
 | SFTP | Empty with a Link address, else "Encrypted links need a Link address for this destination." | True with a Link address |
 | Custom uploader | Empty | False |
 | Proton Drive | "Proton Drive already encrypts files end to end." | False |
+| Dropbox and Google Drive | Their links open a preview or viewer instead of running the encrypted page. | False |
+| Uguu | The server refuses HTML files. | False |
+| Imgur | The host accepts only images. | False |
 | Catbox, Litterbox | "Catbox serves HTML files as plain text, so an encrypted page can't open there." (or Litterbox) | False |
 
 A non-empty `encryptUnavailable` also hides the ways to ask for encryption (#2145): a destination page's

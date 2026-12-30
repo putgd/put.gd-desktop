@@ -10,7 +10,7 @@ and CPU accompany RSS so shared mappings and active work remain visible.
 
 The resident owns hotkeys, clipboard ownership, tray/menu, shared operation and
 history services, recovery and the private command endpoint. Cinnamon/X11,
-GNOME Wayland and KDE Wayland use `QCoreApplication`, avoiding graphical platform
+GNOME Wayland, KDE Wayland, Budgie Wayland and Hyprland Wayland use `QCoreApplication`, avoiding graphical platform
 initialization simply to wait for an action. QtGui stays linked for images and
 key sequences. Other session routes retain the graphical fallback described in
 [architecture](architecture.md).

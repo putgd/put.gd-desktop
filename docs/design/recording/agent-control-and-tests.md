@@ -67,7 +67,7 @@ anyway. These are `setIn`, `setOut`,
   playing or skimming turned off (`skim`), every cover already shown in the lanes
   (`moreCovers`, `scrollLanes`), the timeline at Fit (`scrollTimeline`), a timeline drag in progress
   (`timelineZoom`, `timelineFit`, `zoomIn`, `zoomOut`, which the timeline ignores then), the frame at the
-  playhead not shown yet (`setCutEdge` with `edge: end`), a panel that is not folded (`panel`), the picture at Fit (`viewerPan`), an
+  playhead not shown yet (`setCutEdge` with `edge: end`), the picture at Fit (`viewerPan`), an
   export running, the discard confirmation or the **Save a copy…** chooser open.
 - **The outcome of the action's own proposals** is its result. Proposals are applied
   **individually**, and each action reports only the proposals it made: a proposal the
@@ -149,8 +149,8 @@ anyway. These are `setIn`, `setOut`,
 | `viewerPan` | `dx`, `dy` (source pixels) | pans at 100 %; `recording_state` at Fit |
 | `skim` | `time` | paused hover on the timeline, as the pointer after hover intent: the viewer keeps its picture until the exact frame with its covers arrives (it never shows a thumbnail), or a cached or nearby one when no cover edge lies between; `recording_state` while playing and while skimming is off (`setSkimming` first) |
 | `skimEnd` | none | leaves the skim and restores the playhead frame; takes no time and also clears a skim while playing |
-| `panel` | `open` (boolean) | the folded Edits overlay; `recording_state` while the panel is beside the viewer |
-| `resize` | `width`, `height` (200–16000) | resizes the window, so the panel folds or unfolds |
+| `panel` | `open` (boolean) | show or hide the **Edits** rail beside the viewer |
+| `resize` | `width`, `height` (200–16000) | resizes the review window |
 | `format` | `format`, `codec` | the output format menu. Offered combinations: `mp4` with `h264` or `h265`, `webm` with `vp9`, and `gif` or `webp` with an empty or omitted `codec`; anything else is `invalid_request` |
 | `destination` | `profileId` (a saved destination's ID, or `""` for the recording's own) | the **Upload to** switcher beside Upload, shown when the clip won't fit its destination: the window's Upload then goes to that destination. The choice is the window's own. A direct `recording.upload` goes to the recording's own destination unless it passes `profileId` (`profile_id` in MCP `upload_recording`). `profile_not_found` for one the switcher doesn't offer, `destination_unavailable` when it can't take encrypted uploads while **Encrypt** is on or the recording has no other destination, and the size or type refusal's own code when it doesn't take this clip ([destination limits](../recording.md#destination-limits-before-upload)) |
 | `saveCopyDialog`, `closeFileDialog` | | opens **Save a copy…** as the button does, or closes it as a cancel. `saveCopyDialog` commits typed changes first, like the press; it is `recording_state` when it detects a refusal ("No copy was saved: a change wasn't applied. Check the edits, then save again.") or when a chosen copy is already waiting for the last change to be saved |
@@ -182,8 +182,8 @@ removed: those controls no longer exist.
 | `placement` | `null`, or `{kind, start, end, whole, banner}` while a box is being placed |
 | `warning` | the blur banner's text, or `null` |
 | `tools` | `{cut, undo, redo, pictureZoom, editsToggle}`: whether Cut, Undo and Redo are enabled, the toolbar's "Fit · n%" text, and whether the Edits toggle is shown |
-| `folded` | whether the right panel is folded into the Edits overlay |
-| `panel` | `{mode: empty\|selection\|cover\|cut\|edits, title, rows, buttons, folded, overlayOpen}`: the panel's state, its heading (`"Edits"` in `edits` mode, otherwise the panel's own title text), the Edits rows (the same as `edits`) and the visible buttons with their enabled state |
+| `folded` | compatibility flag, always true in the current workbench |
+| `panel` | `{mode: empty\|selection\|cover\|cut\|edits, title, rows, buttons, folded, overlayOpen}`: `overlayOpen` reports whether the **Edits** rail is open. The remaining fields describe the panel’s state, heading (`"Edits"` in `edits` mode, otherwise the panel's own title text), the Edits rows (the same as `edits`) and the visible buttons with their enabled state |
 | `size` | the window's `[width, height]` |
 | `timeline` | `zoom`, `zoomLevels` (the levels `timelineZoom` accepts; 1 is Fit), `visible {start, end}`, `selection {start, end}` or `null`, `selectedEdit {kind, id}` (empty strings when nothing is selected), `skim {time, exact}` or `null`, `snapping` and `skimming` (booleans), `hover {kind, id}` or `null` (the part under the pointer: `trim-start`, `trim-end`, `selection-start`, `selection-end`, `cut`, `cut-start`, `cut-end`, `cover`, `cover-start`, `cover-end`, `playhead`, `more`, `overview` or `lane-scroll`), `pending {kind trim\|cut\|cover, id, start, end}` or `null` (a released drag painted where it was dropped until the resident answers; it clears when the timeline starts easing back, after 1 s), `lanes` (populated lanes currently visible), `totalLanes`, `visibleLanes` (lane capacity at current height), `laneScroll`, `maxLaneScroll`, `height`, `minHeight`, `maxHeight`, `divider` (draggable divider rect in window coordinates; all zeros while a small window hides it), `hiddenCovers`, `tiles {shown, placeholders}`, and the rectangles `rect`, `strip` and `ruler` (window coordinates) |
 | `lastRefusal` | `null`, or `{code, message, revision, proposal}` for the latest edit the resident refused |
@@ -207,107 +207,31 @@ costly. What they no longer check (wording, capability reasons, frame rate,
 budgets, the control bar's placement, click highlights, microphones, helper
 lifecycle walk-throughs, A/V sync tones) is left to desktop acceptance.
 
-- `recording_model_contract` (`tests/unit/test_recording_model.cpp`): the live
-  disk budget leaves room to finalize and copy; trim and masks use source time
-  and are rebased at export; a recording artifact streams its exact bytes with
-  its declared type and naming template.
-- `recording_model_contract` also covers the cut rules (#1613): `addCut` and
-  `updateCut` clamp, merge and keep the list sorted, a cut or trim that leaves
-  less than one frame is refused, at most 64 cuts, and `undo` and `redo` step the
-  history, always advance the revision, are refused when mixed with other commands,
-  and drop the oldest step past 200. The kept-span map (trim minus cuts, both
-  directions, seams, a cover across a cut) is checked beside it.
 - `recording_service_integration` (`tests/integration/test_recording_service.cpp`):
-  the lifecycle through `LocalServer` with a fake backend. Only the explicit
-  Upload export is admitted; cancel and failure admit no bytes; review uses the
-  destination snapshot accepted at the start; a stop on a full disk keeps the
-  clip and its private review; a failed finalization claims neither review nor
-  upload; retry from review repeats only the failed upload; a late stop reply
-  keeps the edits of a pending export and cannot change a cancelled session's
-  successor.
-- `recording_helper_integration` (`tests/integration/test_recording_helper.cpp`):
-  a helper crash and protocol faults fail the session without an upload.
-- `recording_storage_integration` and `recording_pipeline_throughput`: a stopped
-  bar cannot reappear over review, a pipeline failure and an automatic stop end
-  the portal share, a recording produces a clip with frames, and a refused
-  PipeWire request is retried with the plain one.
-- `bar_placement_contract`: one click never discards a recording, and no
-  microphone is recorded unless asked for.
+  exercises `LocalServer` with a fake backend. Only an explicit upload sends bytes.
+  Review uses the destination and animation limits from the start of the recording.
+  A failed finalization opens no review and uploads nothing. An encrypted upload
+  stays encrypted on retry.
+- `recording_storage_integration` (`tests/integration/test_recording_storage.cpp`) covers
+  pipeline failure, automatic stop, the diagnostic source, desktop indicators and
+  the physical canvas and crop on KDE.
 - `gnome_ui_ownership_contract` (`tests/native/test_gnome_ownership.mjs`,
-  GNOME hosts only): `SelectArea` answering and `Release` cancelling, bar
+  when GJS is installed): `SelectArea` answering and `Release` cancelling, bar
   placement order, refusing a bar whose process is not the resident's child,
   and `WatchClicks` reporting presses to the resident only, never key presses.
-- `hyprland_contracts`: the click binds do not consume the press, need the
-  token and are removed only when put.gd's bind is alone.
-- `labwc_bridge_contract`: Budgie's click binds in `rc.xml` come out byte for
-  byte, a broken file is left alone, and binds a crash left behind are removed.
-- `tests/integration/test_config_schema.py`: optional `record` action,
-  template and limits.
-- `export_av_sync_contract`: an export with sound keeps the audio start and an
-  audio gap, and a WebM's audio decodes every packet. Since #1613 it also exports
-  cut clips (the kept footage joins on the frame grid, 60 fps included, and no tone from
-  inside a cut is heard), frame-gap clips (a span whose first frame comes after a gap
-  starts at its start instant and keeps its audio), covers inside a gap, on a frame
-  held across a cut and ending inside a gap (decoded pixels in MP4 and GIF), a one-frame
-  GIF or WebP, and the GIF length limit. Animated WebP is decoded by the test itself,
-  because some FFmpeg builds read still WebP only.
-- `filmstrip_contract`: the thumbnail worker returns tiles at the requested size
-  from their keyframe, decodes the times in one keyframe's group once, drops
-  queued times when a new request replaces them, stops promptly on cancel or
-  destruction, reports a missing clip once, and the skimmer decodes the exact
-  frame with covers applied and drops a cancelled answer.
-- `gui_filmstrip_timeline` (`tests/gui/test_filmstrip_timeline.cpp`) pins the timeline's
-  pointer rules: the hit priority and zones (`hitPriorityAndZones`,
-  `cutBodiesAndCoincidentGrips`), press, click and drag (`stripPressSeeksDragSelectsClickClears`,
-  `stripPressWhilePlaying`, `capClickAwayFromTheLineSeeks`), one edit on release with the
-  grab offset and dead zone (`cutEdgeDragSelectsAndAdjustsOnceOnRelease`,
-  `coverEndAndSlideRetimeOnceOnRelease`, `dragLimitsAndRestores`), cancel by Esc or a right
-  press (`escapeAndRightPressCancel`), a released drag waiting for its answer
-  (`releasedEdgeWaitsForItsAnswer`), the late press (`aLatePressKeepsTheGripItLeft`),
-  snapping in screen pixels (`snappingTargets`, `snapReachIsInPixelsOnLongClips`),
-  autoscroll (`dragAutoscrollsAboveFit`), the zoom ladder and trackpad zoom
-  (`zoomLadder`, `trackpadZoomSettlesAndPanKeepsItsStart`), skim intent and its
-  settling (`skimNeedsIntentThenMovesRestsAndLeaves`, `crossingOrSkimmingOffNeverSkims`,
-  `skimIntentAndSeeks`, `noSkimAfterAClickUntilThePointerMoves`), hover reporting
-  (`hoverReportsTheItemUnderThePointer`), that selecting a shown cover keeps the lanes
-  (`selectingAShownCoverKeepsTheLanes`), the skim's drift and presses
-  (`skimDriftAndPresses`, `skimEntryEndsAndCoverEdges`), a scrub's narrow snap and the cap
-  following the pointer (`scrubSnapsNarrowlyAndTheCapFollowsThePointer`) and the ends of a
-  recording and a cut press (`endsSeeksAndCutPressRestore`), and a slide keeping its frame count,
-  the armed range of one frame and zoom ignored mid-drag (`slideFramesArmedRangeAndZoomMidDrag`).
-- `gui_review_panel` shows the controls of every selection state, that its buttons and
-  fields emit their edits, that Remove by pointer returns focus to the timeline and by key
-  moves on (`removeByPointerReturnsFocusAndByKeyMovesOn`), and that the folded overlay's
-  list keeps its fit after an edit (`overlayListKeepsItsFitAfterAnEdit`), and that a refused cut time shows the cut again
-  (`aRefusedCutTimeShowsTheCutAgain`).
-- `gui_review_window_*` (`tests/gui/test_review_window_actions.cpp`) covers the window's
-  action and safety contracts, including sticky Redact/Blur placement, micro-drag
-  refusal, mid-drag Escape, non-evicting multi-lane layout, upward divider expansion,
-  and vertical lane scrolling (`#2536`, `#2538`).
-  wiring: a cut lands the playhead before the seam, a cover spans the selection on whole
-  frames, undo follows the resident's history and the length limit counts kept time; and
-  the feel rules: plain Enter never uploads (`plainEnterNeverUploads`), the keys work from
-  any focus (`windowKeysWorkFromAnyFocus`), timeline clicks keep playing and the selection
-  (`timelineClicksKeepPlayingAndTheSelection`, `pressesWhilePlaying`), every picture handle
-  resizes from the opposite side (`everyHandleResizesFromTheOppositeSide`,
-  `handlesAnswerOnEverySide`), picture gestures have a dead zone and cancel
-  (`viewerGesturesHaveADeadZoneAndCancel`), a moved cover stays covered until its frame
-  arrives (`aMovedCoverStaysCoveredUntilItsFrameArrives`), edge frames are held until the
-  answer (`edgeFramesHoldUntilTheAnswer`), the skim settles on the clip's last frame
-  (`skimAtTheLastFrameSettles`, `skimPictureEndsCleanly`), a placement follows the
-  selection (`placementFollowsTheSelection`), panel fields hand the keys back
-  (`panelFieldsHandTheKeysBack`), typed times commit before an upload
-  (`typedTimesAreCommittedBeforeUpload`) and a cut's times can be typed
-  (`cutTimesAreTyped`), the transport shows the recording time and a steady speed button
-  (`transportShowsRecordingTime`, `theSpeedButtonKeepsItsWidth`) and the arrows come back at
-  100 % (`arrowsComeBackAtActualSize`), a cancelled press restores a trim selection and zoom is
-  ignored during a drag (`timelineTrimSelectionAndZoomDuringADrag`), `placeMask` takes one shape in
-  whole pixels (`placeMaskTakesOneShapeInWholePixels`) and Save a copy waits for typed changes
-  (`saveACopyWaitsForTypedChanges`).
-- The surface-driver recipe `review.wheel-lanes` (`tools/lab/surface_driver/recipes/review.py`) waits for `viewer.placeWaiting` to clear before pressing Enter to place each cover, because Enter placement expires after 1 s while the frame loads, and places five covers over 10–40 % of the recording to check that two lanes show with a "+3" chip.
-- `tests/integration/test_mcp.py` checks the MCP helper strictly: every
-  `drive_recording_review` action and field maps to its session field, including `on`,
-  `at`, `retimeCover`, `markSelection`, `editPoint` and any `timelineZoom` level, and bad
-  values are refused before anything is sent.
+- `hyprland_shortcuts_contract` and `budgie_labwc_integration` cover the native
+  desktop adapters. See [platform tests](../../../cmake/TestsPlatform.cmake).
+- The [configuration schema](../../../schemas/config.schema.json) lists the
+  `record` action, recording template and animation limits.
+- `export_av_sync_contract` (`tests/unit/test_export_av_sync.cpp`) checks audio at
+  cuts, covers on held frames, annotation order, text in the preview and export,
+  progress and cancellation.
+- `gui_review_window_actions` (`tests/gui/test_review_window_actions.cpp`) exercises
+  the review window, including fitting the viewer on small screens, keeping the
+  timeline in reach and arming a tool without moving the timeline.
+- The [desktop harness](https://github.com/putgd/test-harness/blob/trunk/tools/lab/surface_driver/recipes/review.py)
+  checks scrolling a crowded timeline with `review.wheel_lanes`.
+- `tests/integration/test_mcp.py` checks the requests for recording annotations
+  and rejects malformed inputs before calling the CLI.
 
 None of these records a real microphone.

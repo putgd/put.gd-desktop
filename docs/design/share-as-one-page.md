@@ -405,6 +405,9 @@ never show a page, empty when it can. `capabilities` reports it per provider as 
 | **Nextcloud** | **No.** "Nextcloud share links download HTML files instead of opening them, so an album can't open there." | — | — |
 | **SFTP without a Link address** | **No.** "Albums need a Link address for this destination." | — | — |
 | **Proton Drive** | **No.** "Proton Drive share links open in Proton's own viewer, which can't show a put.gd album." | — | — |
+| **Dropbox, Google Drive** | **No.** Shared links open the provider’s preview or viewer. | — | — |
+| **Uguu** | **No.** The server refuses HTML uploads. | — | — |
+| **Imgur** | **No.** Imgur accepts only images. | — | — |
 | **Catbox, Litterbox** | **No.** "Catbox serves HTML files as plain text, so an album can't open there." (or Litterbox) | — | — |
 
 A destination type that says nothing says "This destination type can't show put.gd albums." Retry sends

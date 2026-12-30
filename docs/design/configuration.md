@@ -370,7 +370,10 @@ destination order; or one setting outside the list, each capture route being one
 operation is applied to the latest accepted document when it is sent.
 
 - **When edits are queued.** Typed text is queued after a 600 ms pause or when the field loses
-  focus; choices, toggles and pastes at once. Focusing an unchanged field issues no save.
+  focus. Choices, toggles and pastes are usually queued at once. For `retention.logDays`
+  and `retention.logBytes`, the form waits for Enter or focus loss even after a paste.
+  A partial number could otherwise delete older logs or false-alarm reports.
+  Focusing an unchanged field issues no save.
 - **Queue order.** A later edit of a destination, or a later move, replaces the queued one in its
   place. A setting outside the list changed again goes to the end, after the destinations its
   routes may name. An operation waiting for a destination lets later ones go first.

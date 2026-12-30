@@ -406,8 +406,9 @@ none of the reader's text, color-space or container data:
    own rectangles. Pixelation blocks sit on a grid anchored at the mark's own
    top-left corner, so a crop never shifts them; each block is the average of
    its pixels inside the mark.
-4. Draw arrows, lines, rectangles, ellipses, pen strokes, step numbers,
-   highlights and text.
+4. Tint highlights, then draw arrows, lines, rectangles, ellipses, pen strokes,
+   step numbers and text. Highlights choose colors from the redacted image before
+   blur and tint the result after blur. At an overlap the later highlight wins.
 5. Clear the hidden color of fully transparent pixels.
 6. With a [capture style](capture-style.md) on, place the result on its styled canvas (backdrop,
    shadow, rounded corners), clearing hidden colours again; encode PNG. The pixels inside the
@@ -580,6 +581,8 @@ Every editor capability is available through session methods, the production
 | `editor.pin` | `manage_pins` | Supply only the editor `id`. For MCP also set `action` to `editor`. The snapshot opens in a separate window, leaving the edit and clipboard unchanged. Returns `pinned`, `pinId`, `bytes`, `sha256`, `width` and `height`. |
 | `editor.copy` | `copy_editor_image` | `id`; Copy image: the sanitized PNG on the clipboard; returns `copied`, `bytes`, `sha256`, `width`, `height` |
 | `editor.destination` | `choose_editor_destination` | `id`, `profileId` (MCP `profile_id`; `""` for the capture's own); the **Upload to** switcher. Answers `upload`: `checked`, `profileId`, `destination`, `chosen`, `bytes`, `warning`, `action`, `switcherShown` and `choices` `[{profileId, label, active, eligible, reason?, maximumBytes?}]`, which `editor.inspect` also reports. A refusal is `destination_unavailable` with the reason |
+| `editor.encrypt` | `set_encrypt` via `operation.encrypt` | Set the current upload’s Encrypt toggle with `id` and `on` (MCP `enabled`). |
+| `operation.reportFalseAlarm` | `report_false_alarm` | Use the operation `id` while the sensitive text prompt or the editor opened by that check is on screen. The resident asks the editor to save the report. |
 | `editor.submit` | `submit_editor` | `id`; same as Upload |
 | `editor.cancel` | `cancel_editor` | `id`; discard without confirmation |
 | `editor.recognize` | `recognize_editor_text` | `id`; starts recognition for the current revision, as choosing Copy text does. Returns `state` and `result`. `editor.inspect` then has a `text` member: `state`, `result` (the identity of this recognition result), `words`, `codes`, `truncated` and `selection`, in source pixels |
