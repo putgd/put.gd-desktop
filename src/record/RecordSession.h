@@ -86,6 +86,7 @@ private:
     RecordingConfig config_;
     ResolvedTarget resolved_;
     QJsonObject capabilities_, reviewOptions_;
+    bool usedCachedCapabilities_ = false;
     bool allCores_ = false; // Unhinged mode (#1937), from prepare
     QString staging_, workingClip_;
     bool residentKeepsWorkingClip_ = false;

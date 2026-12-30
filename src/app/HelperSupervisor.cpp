@@ -85,6 +85,11 @@ QJsonObject HelperSupervisor::capabilities() const {
     if (!cached_.isEmpty()) return cached_;
     return policy_.probe.unavailable(executable() ? policy_.prefix + (probe_ ? "_probe_pending" : "_not_probed") : QStringLiteral("recording_helper_missing"));
 }
+void HelperSupervisor::invalidateCapabilities() {
+    cached_ = {};
+    cachedAt_ = 0;
+    cachedProbeError_ = false;
+}
 void HelperSupervisor::refreshCapabilities(std::function<void()> done, bool retryProbeError) {
     const auto now = QDateTime::currentMSecsSinceEpoch();
     // value(), not []: [] on an empty cache inserts null members, and capabilities() would return those (#1455).

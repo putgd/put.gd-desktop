@@ -494,7 +494,15 @@ void RecordSession::prepare(const QJsonObject& params, Reply reply) {
     config_ = config;
     staging_ = staging;
     workingClip_ = staging + "/working.mkv";
-    capabilities_ = probeMedia();
+    const auto passedCaps = params["capabilities"].toObject();
+    const bool validCachedCaps = passedCaps["available"].toBool()
+        && passedCaps["schemaVersion"].toInt() == 1
+        && !passedCaps["acquisition"].toString().isEmpty()
+        && passedCaps["formats"].isArray()
+        && passedCaps["codecs"].isObject()
+        && passedCaps["audio"].isObject();
+    usedCachedCapabilities_ = validCachedCaps;
+    capabilities_ = validCachedCaps ? passedCaps : probeMedia();
     // #1364: which input the toggle would open. Listing asks the sound server and opens no device.
     microphone_ = {};
     QString missing;
@@ -509,6 +517,31 @@ void RecordSession::prepare(const QJsonObject& params, Reply reply) {
 void RecordSession::acquire(Reply reply) {
     // A cancel that arrived while the selector was closing opens nothing.
     if (phase_ == HelperPhase::Cancelled) { reply({"cancelled", putgd::strings::record::record_session::recording_cancelled_before_the_capture(), {}}, {}); return; }
+    if (usedCachedCapabilities_) {
+        QPointer<RecordSession> guard(this);
+        Reply original = std::move(reply);
+        reply = [guard, original = std::move(original)](Error error, QJsonObject result) mutable {
+            if (guard && error && guard->usedCachedCapabilities_ && guard->phase_ != HelperPhase::Cancelled
+                && error.code != "cancelled" && error.code != "invalid_request" && error.code != "recording_io") {
+                guard->usedCachedCapabilities_ = false;
+                const QJsonObject stale = guard->capabilities_;
+                const QJsonObject fresh = probeMedia();
+                const bool changed = fresh["acquisition"] != stale["acquisition"]
+                    || fresh["portal"] != stale["portal"]
+                    || fresh["available"] != stale["available"]
+                    || fresh["codecs"] != stale["codecs"];
+                guard->capabilities_ = fresh;
+                if (changed && fresh["available"].toBool()) {
+                    debugLog(QStringLiteral("prepare: cached capabilities (%1) failed; retrying with fresh probe (%2)")
+                                 .arg(stale["acquisition"].toString(), fresh["acquisition"].toString()));
+                    guard->releaseAcquisition();
+                    guard->acquire(std::move(original));
+                    return;
+                }
+            }
+            original(std::move(error), std::move(result));
+        };
+    }
     const auto acquisition = capabilities_["acquisition"].toString();
     if (acquisition == "kde-screencast" || acquisition == "mutter-screencast") { prepareNative(std::move(reply)); return; }
     if (acquisition == "wlr-capture") { prepareImageCopy(std::move(reply)); return; }

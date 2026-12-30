@@ -652,8 +652,8 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
     GError* error = nullptr;
     GstElement* pipeline = gst_parse_launch(description.toUtf8().constData(), &error);
     if (!pipeline || error) { failure = error ? QString::fromUtf8(error->message) : putgd::strings::record::recording_pipeline::parse_failed(); if (error) g_error_free(error); if (pipeline) gst_object_unref(pipeline); return false; }
-    video_.firstPassed = -1; video_.lastPassed = -1; video_.passed = 0; video_.lateness = {}; video_.clock.reset();
-    audio_.firstPassed = -1; audio_.lastPassed = -1; audio_.passed = 0; audio_.lateness = {}; audio_.clock.reset();
+    video_.firstPassed = -1; video_.lastPassed = -1; video_.passed = 0; video_.encoded = 0; video_.lateness = {}; video_.clock.reset();
+    audio_.firstPassed = -1; audio_.lastPassed = -1; audio_.passed = 0; audio_.encoded = 0; audio_.lateness = {}; audio_.clock.reset();
     for (AudioTap* tap : {&microphone_, &system_}) { tap->clock.reset(); tap->level.take(); tap->lost.store(false); tap->source = nullptr; tap->device.clear(); tap->buffers.store(0); tap->first = -1; tap->expected = 0; tap->count = 0; tap->drift.clear(); }
     microphone_.meter = true;
     clicks_.clear();
@@ -749,8 +749,16 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
         return true;
     };
     if (!attach("venc", video_) || ((options.audio || options.microphone) && !audioEncoder.isEmpty() && !attach("aenc", audio_))) { failure = putgd::strings::record::recording_pipeline::probe_attach_failed(); gst_object_unref(pipeline); return false; }
-    if (repeatSkip_.restamps) if (GstElement* venc = gst_bin_get_by_name(GST_BIN(pipeline), "venc")) {
-        if (GstPad* pad = gst_element_get_static_pad(venc, "src")) { gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, &RecordingPipeline::restoreEncodedTime, &repeatSkip_, nullptr); gst_object_unref(pad); }
+    if (GstElement* venc = gst_bin_get_by_name(GST_BIN(pipeline), "venc")) {
+        if (GstPad* pad = gst_element_get_static_pad(venc, "src")) {
+            gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, +[](GstPad*, GstPadProbeInfo*, gpointer user) -> GstPadProbeReturn {
+                static_cast<std::atomic<gint64>*>(user)->fetch_add(1);
+                return GST_PAD_PROBE_OK;
+            }, &video_.encoded, nullptr);
+            if (repeatSkip_.restamps)
+                gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, &RecordingPipeline::restoreEncodedTime, &repeatSkip_, nullptr);
+            gst_object_unref(pad);
+        }
         gst_object_unref(venc);
     }
     // Frames the capture queue had to leak: the stages behind it were slower
@@ -818,29 +826,44 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
     // Live sources report ASYNC/NO_PREROLL; watch the bus briefly for a
     // negotiation or device error before accepting this encoder. A PipeWire
     // stream negotiates on its streaming thread after the pipeline is PLAYING,
-    // so an unthrottled or GPU-converted request keeps watching for its refusal
-    // a while longer (relaunchFallback covers one that arrives later still).
+    // so an unthrottled or GPU-converted request watches until either the first
+    // encoded frame leaves the encoder src pad (proving caps, GPU conversion,
+    // and VA-API frame submission all succeeded) or the 500 ms fallback timeout
+    // elapses (relaunchFallback still covers any failure while video_.encoded == 0).
     GstBus* bus = gst_element_get_bus(pipeline);
     QElapsedTimer clock; clock.start();
     bool failed = false;
     qint64 playingAt = -1;
     const qint64 settleMs = options.pipewireNode && (unthrottled || useGpuConvert) ? 500 : 0;
+    auto handleError = [&](GstMessage* message) {
+        GError* e = nullptr; gchar* debug = nullptr;
+        gst_message_parse_error(message, &e, &debug);
+        failure = QStringLiteral("%1: %2").arg(encoder, e ? QString::fromUtf8(e->message) : QString());
+        noteError(message, e);
+        if (e) g_error_free(e);
+        g_free(debug);
+        failed = true;
+    };
     while (clock.elapsed() < 1500 && !failed) {
-        if (playingAt >= 0 && clock.elapsed() - playingAt >= settleMs) break;
-        GstMessage* message = gst_bus_timed_pop_filtered(bus, 100 * GST_MSECOND, GstMessageType(GST_MESSAGE_ERROR | GST_MESSAGE_STATE_CHANGED));
+        if (playingAt >= 0 && (clock.elapsed() - playingAt >= settleMs || video_.encoded.load() >= 1)) {
+            if (GstMessage* err = gst_bus_pop_filtered(bus, GST_MESSAGE_ERROR)) {
+                handleError(err);
+                gst_message_unref(err);
+            }
+            break;
+        }
+        const GstClockTime waitNs = (playingAt >= 0 && settleMs > 0 ? 15 : 50) * GST_MSECOND;
+        GstMessage* message = gst_bus_timed_pop_filtered(bus, waitNs, GstMessageType(GST_MESSAGE_ERROR | GST_MESSAGE_STATE_CHANGED));
         if (!message) continue;
         if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR) {
-            GError* e = nullptr; gchar* debug = nullptr;
-            gst_message_parse_error(message, &e, &debug);
-            failure = QStringLiteral("%1: %2").arg(encoder, e ? QString::fromUtf8(e->message) : QString());
-            noteError(message, e);
-            if (e) g_error_free(e);
-            g_free(debug);
-            failed = true;
+            handleError(message);
         } else if (GST_MESSAGE_SRC(message) == GST_OBJECT(pipeline)) {
             GstState current, pending;
             gst_message_parse_state_changed(message, nullptr, &current, &pending);
-            if (current == GST_STATE_PLAYING && pending == GST_STATE_VOID_PENDING && playingAt < 0) { playingAt = clock.elapsed(); if (settleMs == 0) { gst_message_unref(message); break; } }
+            if (current == GST_STATE_PLAYING && pending == GST_STATE_VOID_PENDING && playingAt < 0) {
+                playingAt = clock.elapsed();
+                if (settleMs == 0) { gst_message_unref(message); break; }
+            }
         }
         gst_message_unref(message);
     }
@@ -1072,7 +1095,7 @@ void RecordingPipeline::poll() {
         const QString srcName = GST_MESSAGE_SRC(message) ? QString::fromUtf8(GST_OBJECT_NAME(GST_MESSAGE_SRC(message))) : QString();
         const bool notNegotiated = e && e->domain == GST_STREAM_ERROR && (e->code == GST_STREAM_ERROR_FORMAT || (debug && std::strstr(debug, "not-negotiated")));
         const bool skipFallback = srcName == "msrc" || (srcName == "src" && options_.reopenableSource && !notNegotiated && !unthrottled_);
-        if (!skipFallback && (unthrottled_ || gpuConvert_) && !stopping_ && framesEncoded() == 0) {
+        if (!skipFallback && (unthrottled_ || gpuConvert_) && !stopping_ && video_.encoded.load() == 0) {
             const bool dropGpu = gpuConvert_ && (!unthrottled_ || srcName == "vconv");
             const bool dropUnthrottled = unthrottled_ && !dropGpu;
             if (dropUnthrottled && gpuConvert_) droppedUnthrottledOnGpu_ = true;

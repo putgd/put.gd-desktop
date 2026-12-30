@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QPointer>
 #include "putgd/strings/resident.h"
 
 namespace putgd {
@@ -96,7 +97,25 @@ void RecordingHelperBackend::prepare(const QString& id, const RecordingTarget& t
     QJsonObject params{{"id", id}, {"target", target.toJson()}, {"config", config.toJson()}, {"staging", staging}, {"reviewOptions", reviewOptions}};
     if (target.kind == "window" && !target.window.isEmpty()) params["window"] = target.window;
     if (config.allCores) params["allCores"] = true;
-    helper_.prepare(id, params, prepareMs_, std::move(reply));
+    // Reuse the resident's probed capability inventory so the helper avoids a
+    // redundant synchronous probeMedia() on every start; microphones are still
+    // queried fresh inside RecordSession::prepare.
+    const auto cached = helper_.capabilities();
+    const bool sentCached = cached["available"].toBool() && cached["schemaVersion"].toInt() == 1 && !cached["acquisition"].toString().isEmpty();
+    if (!sentCached) {
+        helper_.prepare(id, params, prepareMs_, std::move(reply));
+        return;
+    }
+    params["capabilities"] = cached;
+    QPointer<RecordingHelperBackend> guard(this);
+    helper_.prepare(id, params, prepareMs_, [guard, reply = std::move(reply)](Error error, QJsonObject result) {
+        // If prepare failed on a non-cancel error while using cached
+        // capabilities (e.g. portal or PipeWire restarted since the resident
+        // probed), drop the cached capabilities so the next attempt re-probes.
+        if (guard && error && error.code != "cancelled")
+            guard->helper_.invalidateCapabilities();
+        reply(std::move(error), std::move(result));
+    });
 }
 void RecordingHelperBackend::control(const QString& id, const QString& command, const QJsonObject& params, Reply reply) {
     // stop finalizes the file; recording::helperStopMs is this doubled deadline.
