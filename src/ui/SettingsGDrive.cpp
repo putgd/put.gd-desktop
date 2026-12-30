@@ -3,7 +3,6 @@
 // Kept out of SettingsWindow.cpp; the form widgets live in GDrivePanel.
 #include "SettingsWindow.h"
 #include "GDrivePanel.h"
-#include "Ui.h"
 #include "ui/OpenLink.h"
 #include "storage/gdrive/GDriveCommon.h"
 #include <QApplication>

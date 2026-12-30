@@ -1,5 +1,5 @@
 #pragma once
-#include "ui/Ui.h"
+#include "ui/UiMetrics.h"
 #include <QApplication>
 
 namespace putgd::record {

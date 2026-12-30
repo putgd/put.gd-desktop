@@ -1,6 +1,8 @@
 #pragma once
 #include "platform/Geometry.h"
-#include "Ui.h"
+#include "UiMetrics.h"
+#include "Theme.h"
+#include "RoundedBox.h"
 #include <cmath>
 #include <QAccessible>
 #include <QGuiApplication>

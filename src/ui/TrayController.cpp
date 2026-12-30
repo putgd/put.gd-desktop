@@ -6,7 +6,7 @@
 #include <QScopeGuard>
 #include <QJsonDocument>
 #include "app/FileManagerIntegration.h"
-#include "Ui.h"
+#include "UiMetrics.h"
 #include "Theme.h"
 #include "core/ByteSize.h"
 #include "core/CommandText.h"

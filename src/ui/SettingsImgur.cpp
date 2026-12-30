@@ -6,7 +6,6 @@
 #include "EncryptedLinksPanel.h"
 #include "ImgurPanel.h"
 #include "OtherUploadsCard.h"
-#include "Ui.h"
 #include "core/ImageTypes.h"
 #include "storage/imgur/ImgurCommon.h"
 #include <QApplication>
