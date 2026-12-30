@@ -23,7 +23,6 @@ tests/desktop/test_map_suite_names.py
 tests/desktop/test_map_suite_next_login.py
 tests/desktop/test_map_suite_no_tray.py
 tests/desktop/test_map_suite_proof.py
-tests/desktop/test_map_suite_proton.py
 tests/desktop/test_map_suite_round.py
 tests/desktop/test_map_suite_runner.py
 tests/desktop/test_map_suite_source.py

@@ -130,13 +130,16 @@ def test_guest_sources_still_match_the_migration_snapshot(pin, tmp_path):
             row = dict(placement=placement, code=path + '@' + oid)
             assert automated.outdated(row) == (placement != 'container' and oid != recipes.get(path))
 
-    # The last desktop checks tree is still in the verified pin. Only its
-    # declarations and file identities belong in the desktop archive.
+    # The last desktop checks tree is still in the verified pin, but for the Proton
+    # checks that were removed there. Only its declarations and file identities
+    # belong in the desktop archive, which also names older results' checks.
     assert not harness.git(api.ROOT, 'ls-tree', 'HEAD', '--', str(CHECKS))
     assert not os.path.lexists(api.ROOT / CHECKS)
-    assert harness.git(pin, 'rev-parse', f'HEAD:{CHECKS}').strip() == '3744fbf5286d04d5d0359e5604cd5ea47943523f'
+    assert harness.git(pin, 'rev-parse', f'HEAD:{CHECKS}').strip() == '4f29269cc13dcbee4bfd8af4a6b7e301ff8e584b'
     listing = harness.git(pin, 'ls-tree', '-r', '--format=%(path)@%(objectname)', 'HEAD', '--', str(CHECKS))
-    assert (automated.HERE / 'guest-checks.txt').read_bytes() == listing.encode()
+    archive = (automated.HERE / 'guest-checks.txt').read_text().splitlines()
+    removed = [line for line in archive if line.startswith(str(CHECKS / 'proton.py') + '@')]
+    assert len(removed) == 1 and [line for line in archive if line not in removed] == listing.splitlines()
     for line in listing.splitlines():
         name, oid = line.split('@')
         assert_snapshot_file(pin / name, oid)
@@ -497,8 +500,11 @@ def test_pinned_registry_moves_the_update_checks_without_losing_claims(pin, monk
                 if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == 'guest_check':
                     actions = next((ast.literal_eval(k.value) for k in call.keywords if k.arg == 'interactions'), ())
                     guests.append((ast.literal_eval(call.args[0]), actions))
-    assert len(guests) == len(dict(guests)) == 42
-    assert list(automated.of_the_guests()) == guests
+    assert len(guests) == len(dict(guests)) == 39
+    archive = list(automated.of_the_guests())
+    removed = {'proton.folder', 'proton.sharing', 'proton.history-link'}    # with the harness's Proton guest
+    assert removed == dict(archive).keys() - dict(guests).keys()
+    assert [check for check in archive if check[0] not in removed] == guests
     required = proven.required()
     for key, actions in guests:
         assert claims[key] == offline[key] == {key, *actions, *required.get(key, ())}
