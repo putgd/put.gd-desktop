@@ -542,13 +542,198 @@ const EditorCanvas::Tile& EditorCanvas::cachedTile(const Shape& shape,const QStr
  return tiles_[shape.id];
 }
 
+void EditorCanvas::setRenderCachesEnabled(bool enabled){
+ if(renderCachesEnabled_==enabled)return;
+ renderCachesEnabled_=enabled;
+ if(!enabled){
+  scaledBase_.image={};
+  textSprites_.clear();
+  textSpriteBytes_=0;
+ }
+ update();
+}
+
 void EditorCanvas::documentChanged(){
  if(!doc_.find(selected_)){selected_=0;emit selectionChanged();}
  bool steps=false;for(const auto& shape:doc_.shapes())steps=steps||shape.kind==Shape::Kind::Step;
  nextStep_=steps?doc_.nextStepNumber():stepStart_;
  QSet<quint64> live;for(const auto& shape:doc_.shapes())live.insert(shape.id);
  for(auto it=tiles_.begin();it!=tiles_.end();){if(!live.contains(it.key())){cacheBytes_-=it->image.sizeInBytes();it=tiles_.erase(it);}else ++it;}
+ for(auto it=textSprites_.begin();it!=textSprites_.end();){if(!live.contains(it.key())){textSpriteBytes_-=it->image.sizeInBytes();it=textSprites_.erase(it);}else ++it;}
  if(fitted_)fit();else{clampOffset();placeTextEditor();update();}
+}
+
+bool EditorCanvas::paintCachedText(QPainter& painter,const Shape& shape){
+ if(shape.kind!=Shape::Kind::Text||shape.text.isEmpty())return false;
+ const QTransform dev=painter.deviceTransform();
+ if(dev.type()>QTransform::TxScale||dev.m11()<=0||dev.m22()<=0)return false;
+ const double scaleX=dev.m11();
+ const double scaleY=dev.m22();
+ const QPointF devOrigin=dev.map(QPointF(shape.rect.topLeft()));
+ int anchorDevX=int(std::floor(devOrigin.x()));
+ int anchorDevY=int(std::floor(devOrigin.y()));
+ double fracX=devOrigin.x()-anchorDevX;
+ double fracY=devOrigin.y()-anchorDevY;
+ int fracXKey=int(std::llround(fracX*256.0));
+ int fracYKey=int(std::llround(fracY*256.0));
+ if(fracXKey>=256){fracXKey=0;++anchorDevX;}
+ if(fracYKey>=256){fracYKey=0;++anchorDevY;}
+ const double qFracX=fracXKey/256.0;
+ const double qFracY=fracYKey/256.0;
+ const qint64 scaleXKey=qint64(std::llround(scaleX*1000000.0));
+ const qint64 scaleYKey=qint64(std::llround(scaleY*1000000.0));
+ const QString key=shape.text+QChar(0)+shape.fontFamily+QChar(0)+QString::number(shape.fontPixels)+QChar(0)+
+                   QString::number(shape.color.rgba())+QChar(0)+QFont().key()+QChar(0)+
+                   QString::number(scaleXKey)+QChar(0)+QString::number(scaleYKey)+QChar(0)+
+                   QString::number(fracXKey)+QChar(0)+QString::number(fracYKey);
+ auto it=textSprites_.find(shape.id);
+ if(it==textSprites_.end()||it->key!=key){
+  // Avoid allocating throwaway sprites while dragging a text label across fractional positions.
+  if(drag_==Drag::Move&&selected_==shape.id)return false;
+  Shape local=shape;local.rect.moveTopLeft(QPoint(0,0));
+  const auto graphic=textGraphic(local);
+  if(graphic.isEmpty())return true;
+  QRectF bounds;
+  if(!graphic.outline.isEmpty()){
+   const double halfStroke=textStrokeWidth(shape.fontPixels)*0.5;
+   const double padX=halfStroke+2.0/scaleX;
+   const double padY=halfStroke+2.0/scaleY;
+   bounds=graphic.outline.boundingRect().adjusted(-padX,-padY,padX,padY);
+  }
+  if(!graphic.picture.isNull()){
+   const QRectF picRect(graphic.pictureAt,QSizeF(graphic.picture.size()));
+   const QRectF padded=picRect.adjusted(-2.0/scaleX,-2.0/scaleY,2.0/scaleX,2.0/scaleY);
+   bounds=bounds.isEmpty()?padded:bounds.united(padded);
+  }
+  const int relX0=int(std::floor(qFracX+bounds.left()*scaleX));
+  const int relY0=int(std::floor(qFracY+bounds.top()*scaleY));
+  const int relX1=int(std::ceil(qFracX+bounds.right()*scaleX));
+  const int relY1=int(std::ceil(qFracY+bounds.bottom()*scaleY));
+  const int pxW=relX1-relX0;
+  const int pxH=relY1-relY0;
+  if(pxW<=0||pxH<=0||qint64(pxW)*pxH>maxSingleTextSpritePixels){
+   if(it!=textSprites_.end()){textSpriteBytes_-=it->image.sizeInBytes();textSprites_.erase(it);}
+   return false;
+  }
+  QImage img(pxW,pxH,QImage::Format_ARGB32_Premultiplied);
+  if(img.isNull())return false;
+  img.fill(Qt::transparent);
+  {
+   QPainter p(&img);
+   p.setWorldTransform(QTransform(scaleX,0,0,scaleY,qFracX-relX0,qFracY-relY0));
+   EditDocument::paintAnnotation(p,local,&graphic);
+  }
+  auto& sprite=textSprites_[shape.id];
+  textSpriteBytes_-=sprite.image.sizeInBytes();
+  sprite.key=key;
+  sprite.image=std::move(img);
+  sprite.relOrigin=QPoint(relX0,relY0);
+  sprite.used=++tick_;
+  textSpriteBytes_+=sprite.image.sizeInBytes();
+  while(textSpriteBytes_>maxTextSpriteBytes&&textSprites_.size()>1){
+   auto oldest=textSprites_.end();
+   for(auto o=textSprites_.begin();o!=textSprites_.end();++o)if(o.key()!=shape.id&&(oldest==textSprites_.end()||o->used<oldest->used))oldest=o;
+   if(oldest==textSprites_.end())break;
+   textSpriteBytes_-=oldest->image.sizeInBytes();textSprites_.erase(oldest);
+  }
+  it=textSprites_.find(shape.id);
+ }else{
+  it->used=++tick_;
+ }
+ // Blit 1:1 at the exact integer device pixel so glyph sub-pixel phase matches direct rendering.
+ const int devX=anchorDevX+it->relOrigin.x();
+ const int devY=anchorDevY+it->relOrigin.y();
+ painter.save();
+ painter.resetTransform();
+ const QTransform baseDev=painter.deviceTransform();
+ if(baseDev.type()>QTransform::TxScale||baseDev.m11()<=0||baseDev.m22()<=0){
+  painter.restore();
+  return false;
+ }
+ painter.setWorldTransform(QTransform(1.0/baseDev.m11(),0,0,1.0/baseDev.m22(),
+                                      (devX-baseDev.dx())/baseDev.m11(),
+                                      (devY-baseDev.dy())/baseDev.m22()),false);
+ painter.setRenderHint(QPainter::SmoothPixmapTransform,false);
+ painter.drawImage(QPointF(0,0),it->image);
+ painter.restore();
+ return true;
+}
+
+const QImage* EditorCanvas::ensureScaledBase(const QPainter& painter,const QRect& bounds,const QRectF& target){
+ if(bounds.isEmpty()||target.isEmpty()){
+  scaledBase_.image={};
+  return nullptr;
+ }
+ const QTransform dt=painter.deviceTransform();
+ if(dt.type()>QTransform::TxScale||dt.m11()<=0||dt.m22()<=0)return nullptr;
+ const double deviceM11=(target.width()/bounds.width())*dt.m11();
+ const double deviceM22=(target.height()/bounds.height())*dt.m22();
+ if(std::max(deviceM11,deviceM22)>0.85){
+  scaledBase_.image={};
+  return nullptr;
+ }
+ const QRectF devTarget=dt.mapRect(target);
+ const int devX0=int(std::floor(devTarget.left()));
+ const int devY0=int(std::floor(devTarget.top()));
+ const int devX1=int(std::ceil(devTarget.right()));
+ const int devY1=int(std::ceil(devTarget.bottom()));
+ const QSize devSize(devX1-devX0,devY1-devY0);
+ if(devSize.isEmpty()||qint64(devSize.width())*devSize.height()>maxScaledBasePixels){
+  scaledBase_.image={};
+  return nullptr;
+ }
+ const double fracX=devTarget.left()-devX0;
+ const double fracY=devTarget.top()-devY0;
+ const qint64 scaleXKey=qint64(std::llround(deviceM11*1000000.0));
+ const qint64 scaleYKey=qint64(std::llround(deviceM22*1000000.0));
+ const int dprMilli=int(std::lround(dt.m11()*1000.0));
+ const int fracXKey=int(std::llround(fracX*1024.0));
+ const int fracYKey=int(std::llround(fracY*1024.0));
+ const bool geometryMatches=!scaledBase_.image.isNull()&&
+                            scaledBase_.bounds==bounds&&
+                            scaledBase_.scaleXKey==scaleXKey&&
+                            scaledBase_.scaleYKey==scaleYKey&&
+                            scaledBase_.dprMilli==dprMilli;
+ if(geometryMatches&&scaledBase_.deviceSize==devSize&&
+    scaledBase_.fracXKey==fracXKey&&scaledBase_.fracYKey==fracYKey){
+  scaledBase_.lastOffset=offset_;
+  return &scaledBase_.image;
+ }
+ // Active pan shifted sub-pixel phase: bypass cache without thrashing it so
+ // direct viewport-clipped sampling stays exact at zero rebuild cost.
+ if(geometryMatches&&offset_!=scaledBase_.lastOffset){
+  scaledBase_.lastOffset=offset_;
+  return nullptr;
+ }
+ const auto& base=doc_.base();
+ const QRect clamped=bounds.intersected(base.rect());
+ if(clamped.isEmpty()){scaledBase_.image={};return nullptr;}
+ const bool exactOpaque=!base.hasAlphaChannel()&&
+                        fracX==0.0&&fracY==0.0&&
+                        std::abs(devTarget.width()-devSize.width())<1e-9&&
+                        std::abs(devTarget.height()-devSize.height())<1e-9;
+ QImage scaled(devSize,exactOpaque?QImage::Format_RGB32:QImage::Format_ARGB32_Premultiplied);
+ if(scaled.isNull()){scaledBase_.image={};return nullptr;}
+ if(!exactOpaque)scaled.fill(Qt::transparent);
+ const QImage view(base.constScanLine(clamped.top())+qsizetype(clamped.left())*qsizetype(sizeof(QRgb)),
+                   clamped.width(),clamped.height(),base.bytesPerLine(),base.format());
+ {
+  QPainter p(&scaled);
+  p.setRenderHint(QPainter::SmoothPixmapTransform,scale_<1.0);
+  p.setWorldTransform(QTransform(deviceM11,0,0,deviceM22,fracX,fracY));
+  p.drawImage(QPointF(0,0),view);
+ }
+ scaledBase_.bounds=bounds;
+ scaledBase_.deviceSize=devSize;
+ scaledBase_.scaleXKey=scaleXKey;
+ scaledBase_.scaleYKey=scaleYKey;
+ scaledBase_.dprMilli=dprMilli;
+ scaledBase_.fracXKey=fracXKey;
+ scaledBase_.fracYKey=fracYKey;
+ scaledBase_.lastOffset=offset_;
+ scaledBase_.image=std::move(scaled);
+ ++scaledBase_.rebuilds;
+ return &scaledBase_.image;
 }
 
 void EditorCanvas::paintEvent(QPaintEvent*){
@@ -572,9 +757,10 @@ void EditorCanvas::paintEvent(QPaintEvent*){
  // Paint only the visible source rectangle; never allocate a scaled full frame.
  const QRectF visible=target.intersected(QRectF(rect()));
  if(!visible.isEmpty()){
+  const QImage* scaledBase=(renderCachesEnabled_&&painter.worldTransform().isIdentity())?ensureScaledBase(painter,bounds,target):nullptr;
   painter.setRenderHint(QPainter::SmoothPixmapTransform,scale_<1.0);
   painter.save();painter.setClipRect(visible,Qt::IntersectClip);if(!outline.isEmpty())painter.setClipPath(outline,Qt::IntersectClip);
-  doc_.paintPreviewSource(painter,target,QRectF(bounds),restoreBackdrop,bounds);painter.restore();
+  doc_.paintPreviewSource(painter,target,QRectF(bounds),restoreBackdrop,bounds,scaledBase);painter.restore();
  }
  painter.save();painter.setClipRect(target);if(!outline.isEmpty())painter.setClipPath(outline,Qt::IntersectClip);
  painter.translate(offset_);painter.scale(scale_,scale_);painter.translate(-QPointF(bounds.topLeft()));
@@ -598,7 +784,9 @@ void EditorCanvas::paintEvent(QPaintEvent*){
  };
  for(const auto& shape:doc_.shapes())if(shape.kind==Shape::Kind::Blur)paintEffect(blurTile(shape),shape.rect.intersected(doc_.crop()));
  for(const auto& shape:doc_.shapes())if(shape.kind==Shape::Kind::Highlight)paintEffect(highlightTile(shape),shape.rect.intersected(doc_.crop()));
- for(const auto& shape:doc_.shapes())if(shape.kind!=Shape::Kind::Image&&shape.kind!=Shape::Kind::Redact&&shape.kind!=Shape::Kind::Blur&&shape.kind!=Shape::Kind::Highlight&&!(textEditor_&&shape.id==textShape_))doc_.paintMark(painter,shape);
+ for(const auto& shape:doc_.shapes())if(shape.kind!=Shape::Kind::Image&&shape.kind!=Shape::Kind::Redact&&shape.kind!=Shape::Kind::Blur&&shape.kind!=Shape::Kind::Highlight&&!(textEditor_&&shape.id==textShape_)){
+  if(!renderCachesEnabled_||!paintCachedText(painter,shape))doc_.paintMark(painter,shape);
+ }
  // The open field shows the text being typed; painting it here as well showed it twice.
  // Copy text: the selected words are tinted with the selection colour.
  if(tool_==Tool::CopyText&&textLayer_&&textLayer_->hasSelection()){

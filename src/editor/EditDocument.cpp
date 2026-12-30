@@ -479,45 +479,69 @@ QFont textFont(const QString& family,int pixels){
  font.setPixelSize(std::max(4,pixels));font.setBold(true);
  return withColorEmoji(font);
 }
+struct TextBoundsCache {
+ std::mutex mutex;
+ QHash<QString,QRectF> entries;
+ QList<QString> order;
+};
+TextBoundsCache& textBoundsCache(){static TextBoundsCache cache;return cache;}
 QRectF textOutputBounds(const Shape& shape){
  if(shape.text.isEmpty())return {};
- const auto font=textFont(shape.fontFamily,shape.fontPixels);
- QTextLayout layout(shape.text,font);
- layout.setCacheEnabled(true);
- layout.beginLayout();
- const auto line=layout.createLine();
- layout.endLayout();
- if(!line.isValid())return {};
- const QPointF baseline=shape.rect.topLeft()+labelInset(shape)+QPoint(0,QFontMetrics(font).ascent());
- const QPointF origin(baseline.x(),baseline.y()-line.ascent());
- QPainterPath outline;
- QRectF bounds;
- for(const auto& run:layout.glyphRuns()){
-  const auto rawFont=run.rawFont();
-  if(isPictureFont(rawFont)){
-   // Compute picture-glyph bounds from glyph metrics without rasterizing a scratch
-   // image, since boundedText() probes many font sizes during interactive resize.
-   QRectF runBox=run.boundingRect();
-   if(!runBox.isEmpty()){
-    bounds=bounds.united(runBox.translated(origin));
-   }else{
-    for(const auto& pos:run.positions())
-     bounds=bounds.united(QRectF(origin.x()+pos.x(),origin.y()+pos.y()-line.ascent(),shape.fontPixels,line.height()));
+ const QString key=shape.text+QChar(0)+shape.fontFamily+QChar(0)+QString::number(shape.fontPixels)+QChar(0)+QFont().key();
+ QRectF local;
+ bool hit=false;
+ {
+  auto& cache=textBoundsCache();
+  std::lock_guard guard(cache.mutex);
+  const auto it=cache.entries.constFind(key);
+  if(it!=cache.entries.cend()){local=it.value();hit=true;}
+ }
+ if(!hit){
+  const auto font=textFont(shape.fontFamily,shape.fontPixels);
+  QTextLayout layout(shape.text,font);
+  layout.setCacheEnabled(true);
+  layout.beginLayout();
+  const auto line=layout.createLine();
+  layout.endLayout();
+  if(line.isValid()){
+   const QPointF baseline(0.0,QFontMetrics(font).ascent());
+   const QPointF origin(baseline.x(),baseline.y()-line.ascent());
+   QPainterPath outline;
+   for(const auto& run:layout.glyphRuns()){
+    const auto rawFont=run.rawFont();
+    if(isPictureFont(rawFont)){
+     // Compute picture-glyph bounds from glyph metrics without rasterizing a scratch
+     // image, since boundedText() probes many font sizes during interactive resize.
+     QRectF runBox=run.boundingRect();
+     if(!runBox.isEmpty()){
+      local=local.united(runBox.translated(origin));
+     }else{
+      for(const auto& pos:run.positions())
+       local=local.united(QRectF(origin.x()+pos.x(),origin.y()+pos.y()-line.ascent(),shape.fontPixels,line.height()));
+     }
+     continue;
+    }
+    const auto glyphs=run.glyphIndexes();const auto positions=run.positions();
+    const auto count=std::min(glyphs.size(),positions.size());
+    for(qsizetype i=0;i<count;++i){
+     const auto glyph=rawFont.pathForGlyph(glyphs[i]);
+     if(!glyph.isEmpty())outline.addPath(glyph.translated(origin+positions[i]));
+    }
    }
-   continue;
+   if(!outline.isEmpty()){
+    QPainterPathStroker stroke;stroke.setWidth(textStrokeWidth(shape.fontPixels));stroke.setCapStyle(Qt::RoundCap);stroke.setJoinStyle(Qt::RoundJoin);
+    local=local.united(outline.boundingRect().united(stroke.createStroke(outline).boundingRect()));
+   }
   }
-  const auto glyphs=run.glyphIndexes();const auto positions=run.positions();
-  const auto count=std::min(glyphs.size(),positions.size());
-  for(qsizetype i=0;i<count;++i){
-   const auto glyph=rawFont.pathForGlyph(glyphs[i]);
-   if(!glyph.isEmpty())outline.addPath(glyph.translated(origin+positions[i]));
+  auto& cache=textBoundsCache();
+  std::lock_guard guard(cache.mutex);
+  if(!cache.entries.contains(key)){
+   if(cache.order.size()>=64){cache.entries.remove(cache.order.takeFirst());}
+   cache.order.append(key);
+   cache.entries.insert(key,local);
   }
  }
- if(!outline.isEmpty()){
-  QPainterPathStroker stroke;stroke.setWidth(textStrokeWidth(shape.fontPixels));stroke.setCapStyle(Qt::RoundCap);stroke.setJoinStyle(Qt::RoundJoin);
-  bounds=bounds.united(outline.boundingRect().united(stroke.createStroke(outline).boundingRect()));
- }
- return bounds;
+ return local.isEmpty()?local:local.translated(QPointF(shape.rect.topLeft()+labelInset(shape)));
 }
 qint64 EditDocument::bytesOf(const State& state){
  qint64 total=qint64(sizeof(State))+qint64(state.shapes.size())*qint64(sizeof(Shape))+qint64(state.dismissed.size())*qint64(sizeof(Dismissed));
@@ -1104,7 +1128,8 @@ QRect EditDocument::highlightWindow(const Shape& shape) const {
 }
 
 void EditDocument::paintPreviewSource(QPainter& painter,const QRectF& target,const QRectF& source,
- const std::function<void(QPainter&,const QRectF&)>& backdrop,const QRect& samplingBounds) const {
+ const std::function<void(QPainter&,const QRectF&)>& backdrop,const QRect& samplingBounds,
+ const QImage* scaledBase) const {
  if(target.isEmpty()||source.isEmpty())return;
  const QRect bounds=samplingBounds.isEmpty()?base_.rect():samplingBounds.intersected(base_.rect());if(bounds.isEmpty())return;
  const QImage view(base_.constScanLine(bounds.top())+qsizetype(bounds.left())*sizeof(QRgb),bounds.width(),bounds.height(),base_.bytesPerLine(),base_.format());
@@ -1114,8 +1139,31 @@ void EditDocument::paintPreviewSource(QPainter& painter,const QRectF& target,con
  // Share one source-to-target transform across the base and every patch.
  // Re-deriving a scale from each patch's rectangle changes fixed-point
  // sampling phase (especially at fractional zoom on a high-DPI backing store).
- painter.save();painter.setClipRect(target,Qt::IntersectClip);painter.setWorldTransform(logical,true);
- painter.drawImage(QPointF(0,0),view);painter.restore();
+ painter.save();painter.setClipRect(target,Qt::IntersectClip);
+ bool usedScaledBase=false;
+ if(scaledBase&&!scaledBase->isNull()&&painter.worldTransform().isIdentity()&&source==QRectF(bounds)){
+  const QTransform dt=painter.deviceTransform();
+  if(dt.type()<=QTransform::TxScale&&dt.m11()>0&&dt.m22()>0){
+   const QRectF devTarget=dt.mapRect(target);
+   const int devX0=int(std::floor(devTarget.left()));
+   const int devY0=int(std::floor(devTarget.top()));
+   const int devX1=int(std::ceil(devTarget.right()));
+   const int devY1=int(std::ceil(devTarget.bottom()));
+   if(scaledBase->width()==devX1-devX0&&scaledBase->height()==devY1-devY0&&
+      std::abs(scaledBase->devicePixelRatio()-1.0)<1e-6){
+    painter.setWorldTransform(QTransform(1.0/dt.m11(),0,0,1.0/dt.m22(),
+                                         (devX0-dt.dx())/dt.m11(),(devY0-dt.dy())/dt.m22()),false);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform,false);
+    painter.drawImage(QPointF(0,0),*scaledBase);
+    usedScaledBase=true;
+   }
+  }
+ }
+ if(!usedScaledBase){
+  painter.setWorldTransform(logical,true);
+  painter.drawImage(QPointF(0,0),view);
+ }
+ painter.restore();
  auto masks=redactionRects();if(masks.isEmpty())return;
  for(auto& mask:masks)mask.translate(-origin);
  const auto device=logical*painter.deviceTransform();const auto fromDevice=device.inverted();

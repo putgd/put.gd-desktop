@@ -1893,14 +1893,87 @@ std::function<void(const QJsonObject&)> BrowserFeedback::opening(const QUrl& url
 
 void paintImageShadow(QPainter& painter, const QRectF& image) {
     if (Theme::scheme() != Theme::Scheme::Dark || image.isEmpty()) return;
+    constexpr int pad = 16, inner = 4, mid = 12;
+    constexpr int corner = pad + inner;
+    constexpr int core = 2 * inner + mid;
+    constexpr int side = 2 * pad + core;
+    const auto paintDirect = [&](QPainter& p, const QRectF& box) {
+        p.save();
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setBrush(Qt::NoBrush);
+        // A bounded 12 px falloff: no full-frame image or effect allocation.
+        for (int spread = 12; spread >= 0; --spread) {
+            const int alpha = int(std::lround(89 * std::exp(-spread * spread / 32.0)));
+            p.setPen(QPen(QColor(0, 0, 0, alpha), 1));
+            p.drawPath(roundedPath(QRectF(box.adjusted(-spread, -spread, spread, spread)), spread, AllCorners, 0));
+        }
+        p.restore();
+    };
+    const QRectF box = image.translated(0, 2);
+    if (painter.worldTransform().type() > QTransform::TxTranslate || box.width() < core + 1 || box.height() < core + 1) {
+        paintDirect(painter, box);
+        return;
+    }
+    const QTransform dt = painter.deviceTransform();
+    if (dt.type() > QTransform::TxScale || dt.m11() <= 0 || dt.m22() <= 0 || std::abs(dt.m11() - dt.m22()) > 1e-4) {
+        paintDirect(painter, box);
+        return;
+    }
+    const qreal dpr = dt.m11();
+    const int dprQuarter = int(std::lround(dpr * 4.0));
+    if (dprQuarter < 4 || dprQuarter > 16 || std::abs(dpr * 4.0 - dprQuarter) > 1e-4) {
+        paintDirect(painter, box);
+        return;
+    }
+    const qreal exactDpr = qreal(dprQuarter) / 4.0;
+    const int tilePx = (side * dprQuarter) / 4;
+    // Tiny bounded 9-slice cache keyed by exact quarter-DPR (1.0, 1.25, 1.5, 1.75, 2.0, ...):
+    // corners stay exact while straight edges stretch the uniform middle strip.
+    static QHash<int, QImage> shadowTiles;
+    auto it = shadowTiles.constFind(dprQuarter);
+    if (it == shadowTiles.cend()) {
+        QImage tile(tilePx, tilePx, QImage::Format_ARGB32_Premultiplied);
+        if (tile.isNull()) {
+            paintDirect(painter, box);
+            return;
+        }
+        tile.fill(Qt::transparent);
+        {
+            QPainter tp(&tile);
+            tp.scale(exactDpr, exactDpr);
+            paintDirect(tp, QRectF(pad, pad, core, core));
+        }
+        if (shadowTiles.size() >= 16) shadowTiles.clear();
+        it = shadowTiles.insert(dprQuarter, std::move(tile));
+    }
+    const QImage& tile = it.value();
+    const QRectF outer = box.adjusted(-pad, -pad, pad, pad);
+    const qreal xTo[4] = {outer.left(), outer.left() + corner, outer.right() - corner, outer.right()};
+    const qreal yTo[4] = {outer.top(), outer.top() + corner, outer.bottom() - corner, outer.bottom()};
+    const qreal cornerPx = qreal((corner * dprQuarter) / 4);
+    const qreal midStartPx = qreal(((corner + 4) * dprQuarter) / 4);
+    const qreal midEndPx = qreal(((corner + 8) * dprQuarter) / 4);
+    const qreal rightStartPx = qreal(((corner + mid) * dprQuarter) / 4);
+    const qreal sidePx = qreal(tilePx);
+    const qreal xFrom0[3] = {0, midStartPx, rightStartPx};
+    const qreal xFrom1[3] = {cornerPx, midEndPx, sidePx};
+    const qreal yFrom0[3] = {0, midStartPx, rightStartPx};
+    const qreal yFrom1[3] = {cornerPx, midEndPx, sidePx};
+    const QRectF devOuter = dt.mapRect(outer);
+    const bool exactGrid =
+        std::abs(devOuter.left() - std::round(devOuter.left())) < 1e-4 &&
+        std::abs(devOuter.top() - std::round(devOuter.top())) < 1e-4 &&
+        std::abs(devOuter.right() - std::round(devOuter.right())) < 1e-4 &&
+        std::abs(devOuter.bottom() - std::round(devOuter.bottom())) < 1e-4;
     painter.save();
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setBrush(Qt::NoBrush);
-    // A bounded 12 px falloff: no full-frame image or effect allocation.
-    for (int spread = 12; spread >= 0; --spread) {
-        const int alpha = int(std::lround(89 * std::exp(-spread * spread / 32.0)));
-        painter.setPen(QPen(QColor(0, 0, 0, alpha), 1));
-        painter.drawPath(roundedPath(QRectF(image.translated(0, 2).adjusted(-spread, -spread, spread, spread)), spread, AllCorners, 0));
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, !exactGrid);
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            if (row == 1 && col == 1) continue;
+            const QRectF dst(QPointF(xTo[col], yTo[row]), QPointF(xTo[col + 1], yTo[row + 1]));
+            const QRectF src(QPointF(xFrom0[col], yFrom0[row]), QPointF(xFrom1[col], yFrom1[row]));
+            if (!dst.isEmpty() && !src.isEmpty()) painter.drawImage(dst, tile, src);
+        }
     }
     painter.restore();
 }
