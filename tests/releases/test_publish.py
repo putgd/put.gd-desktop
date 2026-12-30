@@ -576,7 +576,8 @@ class NightlyPublicationTest(unittest.TestCase):
         self.assertFalse((self.directory / 'publication.json').exists())
         # The next run continues with that draft.
         self.commands.clear()
-        with patch.object(publish.support_assets, 'verify_proton'), patch.object(publish.support_assets, 'publish'):
+        with patch.object(publish.support_assets, 'verify_proton'), patch.object(publish.support_assets, 'publish'), \
+                patch.object(publish.support_assets, 'verify_public'):
             self.invoke()
         self.assertEqual([command[2] for command in self.commands], ['edit'])
 
@@ -598,6 +599,7 @@ class NightlyPublicationTest(unittest.TestCase):
             self.commands.append(['gh', 'release', 'sources public'])
         with patch.object(self, 'command', side_effect=command), \
                 patch.object(publish.support_assets, 'verify_proton'), \
+                patch.object(publish.support_assets, 'verify_public'), \
                 patch.object(publish.support_assets, 'publish', side_effect=sources):
             self.invoke()
         self.assertEqual([command[2] for command in self.commands], ['create', 'upload', 'sources public', 'edit'])
@@ -607,6 +609,7 @@ class NightlyPublicationTest(unittest.TestCase):
         self.metadata = self.metadata_for(False)
         self.remote_files = dict(self.files)
         with patch.object(publish.support_assets, 'verify_proton'), \
+                patch.object(publish.support_assets, 'verify_public'), \
                 patch.object(publish.support_assets, 'publish', side_effect=ValueError('source unavailable')), \
                 self.assertRaisesRegex(ValueError, 'source unavailable'):
             self.invoke()

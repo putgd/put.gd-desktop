@@ -81,7 +81,7 @@ class Retention(unittest.TestCase):
     def test_the_next_nightly_removes_both_drafts_of_a_failed_one(self):
         failed = 'v26.1031.6-nightly'
         self.releases[5]['draft'] = True  # number 6 failed, 7 is public
-        self.releases.insert(0, release('v26.1030.1-nightly', 50))
+        self.releases.insert(0, release('v26.1030.1-nightly', 0))
         # Both releases are drafts, and the installers' manifest links a file the sources never got.
         source = release(prune.source_tag(failed), 20, draft=True)
         self.releases.append(source)
