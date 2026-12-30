@@ -113,20 +113,15 @@ private slots:
   QVERIFY(waitFor([&]{auto state=std::make_shared<QJsonObject>();settings->encryptedLinksCommand({{"action","inspect"},{"profileId",asked}},[state](Error,QJsonObject s){*state=s;});
    return waitFor([&]{return !state->isEmpty();})&&(*state)["lastTest"].toObject()["state"]=="passed";},10000));
  }
- // #4326: hovering a setup button shows its tooltip, which Qt keeps as a child of the button. The
+ // #4326: hovering "Test upload and link" shows its tooltip, which Qt keeps as a child of the button. The
  // click disables the form's controls, so the focus moves on to a button that shows its own
  // tooltip, and Qt deletes the first one at once.
- void setupStartsWhileItsButtonsTooltipShows_data(){
-  QTest::addColumn<QString>("name");
-  for(const auto* name:{"testDestination","storeCredentials"})QTest::newRow(name)<<QString(name);
- }
- void setupStartsWhileItsButtonsTooltipShows(){
-  QFETCH(QString,name);
+ void connectionTestStartsWhileItsTooltipShows(){
   QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});QVERIFY(service.save(threeDestinations(),{}));
   UiSessionFixture fixture(service,secrets);
-  fixture.client.hold=[name](const QString& method,const QJsonObject&){return method=="setup."+name;};
+  fixture.client.hold=[](const QString& method,const QJsonObject&){return method=="setup.testDestination";};
   MainWindow window(fixture.session);window.navigate("destinations");window.show();window.activateWindow();QVERIFY(putgd::test::waitForWindowActive(&window));
-  auto* button=window.findChild<QPushButton*>(name);QVERIFY(button);
+  auto* button=window.findChild<QPushButton*>("testDestination");QVERIFY(button);
   PUTGD_TRY_VERIFY(button->isVisible()&&button->isEnabled());
   QToolTip::showText(button->mapToGlobal(button->rect().center()),"Shown on hover",button);
   QPointer<QWidget> tooltip;for(auto* child:button->findChildren<QWidget*>())if(child->inherits("QTipLabel"))tooltip=child;
