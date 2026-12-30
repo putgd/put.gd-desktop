@@ -10,7 +10,12 @@ namespace putgd::editor {
 QByteArray TextLayer::inputSignature(const EditDocument& doc) {
  QByteArray bytes;QDataStream out(&bytes,QIODevice::WriteOnly);
  out<<doc.crop();
- for(const auto& shape:doc.shapes())if(shape.kind==Shape::Kind::Redact)out<<shape.id<<EditDocument::clampRect(shape.rect,doc.imageRect());
+ // A layer's pixels are immutable for its lifetime. Use the unclipped
+ // rectangle because resizing beyond the crop changes the pixels inside it.
+ for(const auto& shape:doc.shapes()){
+  if(shape.kind==Shape::Kind::Redact)out<<shape.id<<EditDocument::clampRect(shape.rect,doc.imageRect());
+  if(shape.kind==Shape::Kind::Image)out<<shape.id<<shape.rect;
+ }
  return bytes;
 }
 bool TextLayer::touchesRedaction(const QRect& box,const QList<QRect>& redactions) {

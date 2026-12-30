@@ -837,7 +837,7 @@ void EditorWindow::syncStyle(bool applyToSelection){
 }
 
 void EditorWindow::refresh(){
- // Every edit passes here: a Redact or crop change is a new recognition revision.
+ // Every edit passes here: changing a picture, Redact mark or crop invalidates recognition.
  text_->documentChanged();text_->setActive(canvas_->tool()==Tool::CopyText);
  const auto tool=canvas_->tool();const auto* shape=doc_.find(canvas_->selected());
  auto kind=[&](editor::Shape::Kind k){return shape&&shape->kind==k;};
@@ -1674,6 +1674,7 @@ void EditorWindow::quickRedact(const QStringList& categories,TextDone done,QStri
     auto pendingEmails=spellingEmails;
     QList<QRect> recoveredMarks;
     const auto bounds=g->doc_.imageRect();
+    const auto pixels=g->doc_.analysisSource();
     const auto priority=[&](const QString& category){
      static const QStringList kinds{"key","email","card","ip","phone","name","list"};
      return (first.contains(category)?0:kinds.size())+kinds.indexOf(category);
@@ -1694,7 +1695,7 @@ void EditorWindow::quickRedact(const QStringList& categories,TextDone done,QStri
     for(const auto& match:std::as_const(ordered)){
      const bool afterEmail=!spellingEmails.isEmpty()&&priority(match.category)>priority(QStringLiteral("email"));
      if(afterEmail&&!pendingEmails.isEmpty())placeRecovered();
-     const auto boxes=markedWords(candidates,match,bounds,g->doc_.base());
+     const auto boxes=markedWords(candidates,match,bounds,pixels);
      // Match the auto-cover and category order even when a lower priority
      // match used raw words that the clean read covered as an email.
      if(afterEmail&&!warnEmail&&!recoveredMarks.isEmpty()&&std::all_of(boxes.cbegin(),boxes.cend(),[&](const auto& box){

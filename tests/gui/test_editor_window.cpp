@@ -68,6 +68,68 @@ class EditorWindowTest:public QObject {
  Q_OBJECT
  static QImage canvasImage(){QImage image(400,260,QImage::Format_RGB32);image.fill(QColor("#20242c"));return image;}
 private slots:
+ void insertedPictureEffects_data(){
+  QTest::addColumn<QString>("effect");
+  for(const auto* effect:{"blur","pixelate","highlight"})QTest::newRow(effect)<<QString(effect);
+ }
+ void insertedPictureEffects(){
+  QFETCH(QString,effect);
+  Shape mark;mark.kind=effect=="highlight"?Shape::Kind::Highlight:Shape::Kind::Blur;
+  mark.color=QColor(250,204,21);mark.rect={140,90,120,80};mark.pixelate=effect=="pixelate";mark.strength=12;
+  Shape cover;cover.kind=Shape::Kind::Redact;cover.rect={164,100,13,32};
+  QImage expected;
+  for(bool first:{false,true}){
+   EditDocument doc(canvasImage());
+   QImage layer(mark.rect.size(),QImage::Format_RGB32);layer.fill(Qt::white);
+   {QPainter p(&layer);p.fillRect(56,0,5,80,Qt::black);p.fillRect(cover.rect.translated(-mark.rect.topLeft()),first?Qt::red:Qt::blue);}
+   if(first)doc.add(cover);
+   const auto id=doc.insertImage(layer);
+   if(!first)doc.add(cover);
+   const auto plain=doc.render();doc.add(mark);
+   const auto output=doc.snapshotForExport().render();
+   QVERIFY(output!=plain);
+   if(first)QCOMPARE(output,expected);else expected=output;
+   const auto tile=effect=="highlight"?doc.highlightPreview(mark,1):doc.blurPreview(mark,1);
+   QCOMPARE(tile,output.copy(mark.rect));
+   EditorCanvas canvas(doc);canvas.resize(400,260);canvas.actualSize();
+   const auto shown=[&]{QImage image(canvas.size(),QImage::Format_RGB32);canvas.render(&image);return image.copy(mark.rect);};
+   QCOMPARE(shown(),tile);
+   auto moved=*doc.find(id);moved.rect.translate(130,0);QVERIFY(doc.replace(moved));
+   QVERIFY(shown()!=tile);
+   QVERIFY(doc.undo());QCOMPARE(shown(),tile);
+  }
+ }
+ void insertedPictureChangesRecognition(){
+  EditDocument doc(canvasImage());EditorWindow window(doc);auto& text=window.text();
+  text.setRunner([](const QImage& input,const textjob::Options&,Error&,TextJob::Cancel){
+   TextResult result;
+   if(input.pixelColor(200,130)==Qt::green){
+    result.text="jane@example.com";result.lineTops={120};
+    result.words={{result.text,QRect(120,120,160,20),98}};result.candidates=result.words;
+   }
+   return result;
+  });
+  const auto read=[&]{text.start();return putgd::test::waitFor([&]{return text.state()=="completed";});};
+  const auto invalidated=[&]{
+   const auto before=text.revision();text.documentChanged();
+   return before!=text.revision()&&!text.identity()&&text.allText().isEmpty()&&text.candidates().isEmpty();
+  };
+  QVERIFY(read());QVERIFY(text.allText().isEmpty());
+  QImage layer(180,60,QImage::Format_RGB32);layer.fill(Qt::green);
+  const auto id=doc.insertImage(layer);QVERIFY(invalidated());QVERIFY(read());
+  QCOMPARE(text.allText(),QString("jane@example.com"));
+  auto shape=*doc.find(id);shape.rect.translate(1,0);QVERIFY(doc.replace(shape));QVERIFY(invalidated());
+  QVERIFY(read());shape.rect.setWidth(185);QVERIFY(doc.replace(shape));QVERIFY(invalidated());
+  QVERIFY(read());QVERIFY(doc.remove(id));QVERIFY(invalidated());
+  QVERIFY(read());QVERIFY(text.allText().isEmpty());
+  QVERIFY(doc.undo());QVERIFY(invalidated());QVERIFY(doc.redo());QVERIFY(invalidated());QVERIFY(doc.undo());QVERIFY(invalidated());
+  bool answered=false;Error error;
+  window.quickRedact({"email"},[&](Error e,QJsonObject){error=e;answered=true;});
+  QVERIFY(putgd::test::waitFor([&]{return answered;}));QVERIFY2(!error,qPrintable(error.message));
+  QCOMPARE(doc.shapes().last().kind,Shape::Kind::Redact);
+  QCOMPARE(doc.render().pixelColor(200,130),QColor(Qt::black));
+  QVERIFY(read());QVERIFY(text.allText().isEmpty());
+ }
  void insertedImageIsAnEditableLayer(){
   EditDocument doc(canvasImage());EditorWindow window(doc);
   QImage sticker(20,10,QImage::Format_ARGB32);sticker.fill(Qt::green);sticker.setText("Camera","Synthetic");

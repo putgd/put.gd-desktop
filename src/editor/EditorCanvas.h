@@ -122,7 +122,7 @@ private:
  void placeTextEditor();
  void placeTextWarning();
  void beginText(const QPointF& imagePoint,const Shape* existing);
- struct Tile {QString key;QImage image;quint64 used=0;bool hasTransparency=false;};
+ struct Tile {QString key;QByteArray source;QImage image;quint64 used=0;bool hasTransparency=false;};
  const Tile& blurTile(const Shape&);
  const Tile& highlightTile(const Shape&);
  const Tile& cachedTile(const Shape&,const QString& key,QImage (EditDocument::*render)(const Shape&,double) const);

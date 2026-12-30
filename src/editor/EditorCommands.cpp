@@ -123,10 +123,10 @@ bool shapeFrom(const QJsonObject& object,Shape& shape,const EditDocument& doc,bo
   if(pointSnap){
    QPoint at;if(!pointFrom(object["at"],at))return bad(putgd::strings::editor::editor_commands::snap_word_line_needs_at());
    if(!image.contains(at))return bad(putgd::strings::editor::editor_commands::at_lies_outside_the_image());
-   const auto found=snap=="word"?highlight::wordAt(doc.base(),at,doc.redactionRects()):highlight::lineAt(doc.base(),at,doc.redactionRects());
+   const auto found=snap=="word"?highlight::wordAt(doc.analysisSource(),at,doc.redactionRects()):highlight::lineAt(doc.analysisSource(),at,doc.redactionRects());
    if(found.isNull())return bad(putgd::strings::editor::editor_commands::no_text_at_that_point());
    shape.rect=found;
-  }else if(snap=="text")shape.rect=highlight::snapToText(doc.base(),shape.rect,doc.redactionRects());
+  }else if(snap=="text")shape.rect=doc.snapHighlight(shape.rect);
  }
  const auto bounds=twoPoint||pen?shape.box().adjusted(0,0,1,1):shape.rect;
  if(!bounds.intersects(image))return bad(putgd::strings::editor::editor_commands::shape_lies_outside_the_image());

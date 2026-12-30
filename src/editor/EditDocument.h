@@ -96,6 +96,13 @@ public:
  // reader metadata. Callers must already have admitted the pixel count.
  explicit EditDocument(const QImage& base);
  const QImage& base() const {return base_;}
+ // Capture and inserted pictures at native resolution, with Redact applied
+ // before any sampling. No blur, highlights, style or annotation text.
+ QImage sourcePixels(const QRect& area) const;
+ bool hasImageIn(const QRect& area) const;
+ // Detectors that return image coordinates need a full-size source.
+ QImage analysisSource() const;
+ QRect snapHighlight(const QRect& box) const;
  // Axis-aligned display sampling, with sanitized edge patches and no retained source copy.
  void paintPreviewSource(QPainter&,const QRectF& target,const QRectF& source,
                          const std::function<void(QPainter&,const QRectF&)>& backdrop={},const QRect& samplingBounds={}) const;

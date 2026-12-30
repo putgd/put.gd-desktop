@@ -30,7 +30,7 @@ struct RecognizedCode {
 class TextLayer {
 public:
  // The recognition revision: what recognition reads changes only with a
- // Redact mark (added, moved, resized, removed) or the crop, by any route,
+ // Redact mark, an inserted picture or the crop, by any route,
  // undo and redo included. Arrows, text and other marks leave it alone.
  static QByteArray inputSignature(const EditDocument&);
  // True when a box or a code touches a Redact mark (sharing an edge counts).

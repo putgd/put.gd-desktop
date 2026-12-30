@@ -4,7 +4,6 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QLocale>
-#include <QPainter>
 #include <QThread>
 #include <algorithm>
 #include "putgd/strings/editor.h"
@@ -60,14 +59,6 @@ QString EditorTextRecognition::shown(const QString& content) {
  return out;
 }
 void EditorTextRecognition::setRunner(Runner runner,SpellingRunner spellingRunner) {runner_=std::move(runner);spellingRunner_=std::move(spellingRunner);}
-QImage EditorTextRecognition::input(const QImage& base,const QRect& crop,const QList<QRect>& redactions) {
- auto part=base.copy(crop);
- if(!redactions.isEmpty()){
-  QPainter painter(&part);painter.setCompositionMode(QPainter::CompositionMode_Source);
-  for(const auto& mark:redactions)if(const auto area=mark.intersected(crop);!area.isEmpty())painter.fillRect(area.translated(-crop.topLeft()),Qt::black);
- }
- return part;
-}
 void EditorTextRecognition::setActive(bool active) {
  if(active_==active)return;
  active_=active;if(active_)start();
@@ -97,7 +88,9 @@ void EditorTextRecognition::whenRecognized(std::function<void(Error)> done) {
 }
 void EditorTextRecognition::run() {
  restart_=false;jobRevision_=revision_;state_="recognizing";error_={};
- const auto base=doc_.base();const auto crop=doc_.crop();const auto redactions=doc_.redactionRects();
+ // Freeze the revision by value. The raster and immutable layers are
+ // shared until the worker materializes just the cropped recognition input.
+ const auto snapshot=doc_;
  textjob::Options options;options.words=true;options.candidates=true;options.allCores=allCores_;
  options.engine=engine_;options.modelDirectory=modelDirectory_;
  const QString locale=localeOverride_.isEmpty()?textjob::systemLocaleName():localeOverride_;
@@ -127,9 +120,10 @@ void EditorTextRecognition::run() {
  const auto revision=revision_;const auto runner=runner_;const auto cancel=cancel_;
  const auto spellingRunner=options.engine==QLatin1String("tesseract")?spellingRunner_:SpellingRunner{};
  // The worker starts and reaps the helper, so it outlives it.
- auto* thread=QThread::create([base,crop,redactions,options,runner,cancel,result,error,kinds,candidates,spellingEmails,spellingRunner]{
+ auto* thread=QThread::create([snapshot,options,runner,cancel,result,error,kinds,candidates,spellingEmails,spellingRunner]{
   QElapsedTimer clock;clock.start();
-  auto pixels=input(base,crop,redactions);
+  const auto crop=snapshot.crop();
+  auto pixels=snapshot.sourcePixels(crop);
   if(cancel->load()){*error=textjob::failure("cancelled");return;}
   *result=runner(spellingRunner?pixels:std::move(pixels),options,*error,cancel);
   *candidates=words(result->candidates,{});
