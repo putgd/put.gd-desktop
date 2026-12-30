@@ -1,6 +1,7 @@
 #include "WorkerHttpClient.h"
 #include "core/BuildInfo.h"
 #include "putgd/strings/storage.h"
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QJsonDocument>
 #include <QTimer>
@@ -40,6 +41,74 @@ QString transportReason(QNetworkReply::NetworkError error) {
     case QNetworkReply::OperationCanceledError: return putgd::strings::storage::transport::stopped();
     default: return putgd::strings::storage::transport::network_error_error(int(error));
     }
+}
+
+WorkerHttpClient::WorkerHttpClient(int connectMs, int requestMs, const std::atomic_bool& cancelled, Options options)
+    : connectMs_(connectMs), requestMs_(requestMs), cancelled_(cancelled), options_(std::move(options)) {}
+
+HttpReply WorkerHttpClient::send(const QByteArray& verb, const QUrl& url, const QByteArray& contentType,
+                                 OneShotBody* body, const std::function<void(qint64)>& sent) {
+    constexpr qsizetype maximumReplyBytes = 64 * 1024;
+    HttpReply out;
+    QNetworkRequest request(url);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    // HTTP/1.1: one request on one connection, so "was it sent" has a plain answer.
+    request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+    request.setRawHeader("User-Agent", QByteArray("put.gd/") + buildVersion());
+    if (!options_.accept.isEmpty()) request.setRawHeader("Accept", options_.accept);
+    request.setRawHeader("Accept-Encoding", "identity");
+    if (!contentType.isEmpty()) request.setRawHeader("Content-Type", contentType);
+    QNetworkReply* reply = nullptr;
+    if (body) {
+        request.setHeader(QNetworkRequest::ContentLengthHeader, body->total());
+        request.setAttribute(QNetworkRequest::DoNotBufferUploadDataAttribute, true);
+        reply = nam_.sendCustomRequest(request, verb, body);
+    } else reply = nam_.sendCustomRequest(request, verb);
+    QEventLoop loop;
+    bool requestSent = false;
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    QObject::connect(reply, &QNetworkReply::requestSent, &loop, [&] { requestSent = true; out.connected = true; });
+    QObject::connect(reply, &QNetworkReply::encrypted, &loop, [&] { out.connected = true; });
+    QObject::connect(reply, &QNetworkReply::metaDataChanged, &loop, [&] { out.connected = true; });
+    QObject::connect(reply, &QNetworkReply::uploadProgress, &loop, [&](qint64 bytes, qint64) {
+        if (bytes > 0) out.connected = true;
+        if (sent) sent(bytes);
+    });
+    const auto take = [&](const QByteArray& chunk) {
+        if (out.body.size() + chunk.size() > maximumReplyBytes) out.overflow = true;
+        if (out.body.size() < maximumReplyBytes) out.body.append(chunk.left(maximumReplyBytes - out.body.size()));
+    };
+    QObject::connect(reply, &QNetworkReply::readyRead, &loop, [&] { take(reply->readAll()); });
+    QTimer poll;
+    poll.setInterval(50);
+    QElapsedTimer clock;
+    clock.start();
+    QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
+        if (out.stopped || out.deadline) return;
+        if (cancelled_.load()) { out.stopped = true; reply->abort(); }
+        else if (clock.elapsed() > requestMs_ || (!out.connected && clock.elapsed() > connectMs_)) { out.deadline = true; reply->abort(); }
+    });
+    poll.start();
+    if (!reply->isFinished()) loop.exec();
+    poll.stop();
+    out.status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    out.location = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
+    take(reply->readAll());
+    out.reached = body ? body->consumed() : requestSent;
+    const auto failure = reply->error();
+    if (out.status == 0 || out.stopped || out.deadline) {
+        if (out.stopped || out.deadline) out.status = 0;
+        out.detail = out.stopped ? QStringLiteral("cancelled")
+                   : out.deadline ? (out.connected ? putgd::strings::storage::transport::no_reply_within_the_request() : putgd::strings::storage::transport::could_not_connect_within_the())
+                                  : transportReason(failure);
+    } else if (failure != QNetworkReply::NoError && !(out.status >= options_.errorStatus && int(failure) > 200 && failure != QNetworkReply::ContentReSendError &&
+                                                     failure != QNetworkReply::ProtocolUnknownError && failure != QNetworkReply::ProtocolFailure)) {
+        // A status that is not itself an error, ended by a transport error: not a whole reply.
+        out.cut = true;
+        out.detail = failure == QNetworkReply::ContentReSendError ? putgd::strings::storage::transport::incomplete_reply() : transportReason(failure);
+    }
+    reply->deleteLater();
+    return out;
 }
 
 JsonReply sendJsonRequest(QNetworkAccessManager& nam, const QByteArray& verb, const QUrl& url,

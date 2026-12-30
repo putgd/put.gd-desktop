@@ -10,180 +10,25 @@
 #include "core/BuildInfo.h"
 #include "core/CaBundle.h"
 #include "core/StorageProvider.h"
+#include "storage/worker/WorkerHttpClient.h"
 #include "storage/worker/WorkerStdio.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
-#include <QElapsedTimer>
-#include <QEventLoop>
 #include <QFile>
 #include <QJsonDocument>
-#include <QNetworkAccessManager>
-#include <QNetworkCookieJar>
-#include <QNetworkReply>
-#include <QTimer>
 #include <QUrl>
 #include <QUuid>
-#include <cstring>
 #include "putgd/strings/storage.h"
 namespace putgd::uguu {
 namespace {
 constexpr qint64 maximumLine = 64 * 1024;
-constexpr qsizetype maximumReplyBytes = 64 * 1024;
 worker::Stdio stdio{maximumLine, "uguu"};
 auto& cancelled = stdio.cancelled;
 Error stoppedError() { return {"cancelled", putgd::strings::storage::common::upload_cancelled(), {}}; }
 
-// The request body: bytes before the file, the file, bytes after it. It can be read exactly
-// once: Qt Network silently sends a request again when the server closes the connection
-// before replying, and a body it cannot rewind turns that into an error, so no upload is
-// ever repeated behind put.gd's back.
-class Body final : public QIODevice {
-public:
-    Body(QByteArray before, const QString& path, qint64 fileBytes, QByteArray after)
-        : before_(std::move(before)), after_(std::move(after)), file_(path), fileBytes_(fileBytes) {}
-    bool open(OpenMode mode) override {
-        if (fileBytes_ > 0 && !file_.open(QIODevice::ReadOnly)) return false;
-        return QIODevice::open(mode);
-    }
-    void close() override { file_.close(); QIODevice::close(); }
-    bool isSequential() const override { return true; }
-    qint64 total() const { return before_.size() + fileBytes_ + after_.size(); }
-    qint64 bytesAvailable() const override { return (total() - read_) + QIODevice::bytesAvailable(); }
-    bool atEnd() const override { return read_ >= total() && QIODevice::bytesAvailable() == 0; }
-    bool reset() override { return false; }
-    qint64 size() const override { return qMax<qint64>(total(), 1); }
-    bool consumed() const { return read_ >= total(); }
-    qint64 before() const { return before_.size(); }
-protected:
-    qint64 readData(char* data, qint64 maximum) override {
-        qint64 done = 0;
-        while (done < maximum && read_ < total()) {
-            qint64 n = 0;
-            if (read_ < before_.size()) {
-                n = qMin(maximum - done, before_.size() - read_);
-                std::memcpy(data + done, before_.constData() + read_, size_t(n));
-            } else if (read_ < before_.size() + fileBytes_) {
-                n = file_.read(data + done, qMin(maximum - done, before_.size() + fileBytes_ - read_));
-                if (n <= 0) return done > 0 ? done : -1;
-            } else {
-                const auto offset = read_ - before_.size() - fileBytes_;
-                n = qMin(maximum - done, after_.size() - offset);
-                std::memcpy(data + done, after_.constData() + offset, size_t(n));
-            }
-            read_ += n;
-            done += n;
-        }
-        if (done == 0) return read_ >= total() ? -1 : 0;
-        return done;
-    }
-    qint64 writeData(const char*, qint64) override { return -1; }
-private:
-    QByteArray before_, after_;
-    QFile file_;
-    qint64 fileBytes_ = 0, read_ = 0;
-};
-
-struct Exchange {
-    int status = 0;          // HTTP status; 0 when no reply arrived
-    QByteArray body;         // at most maximumReplyBytes
-    QUrl location;           // a redirect's target, never followed
-    bool reached = false;    // the complete request was handed to the transport
-    bool connected = false;  // the connection was up before the request ended
-    bool stopped = false;    // cancelled
-    bool deadline = false;   // past the connect or request deadline
-    bool cut = false;        // a status arrived, but the reply ended early
-    QString detail;          // bounded transport description, never request data
-};
-QString transportReason(QNetworkReply::NetworkError error) {
-    switch (error) {
-    case QNetworkReply::ConnectionRefusedError: return putgd::strings::storage::transport::connection_refused();
-    case QNetworkReply::RemoteHostClosedError: return putgd::strings::storage::transport::the_server_closed_the_connection();
-    case QNetworkReply::HostNotFoundError: return putgd::strings::storage::transport::host_not_found();
-    case QNetworkReply::TimeoutError: return putgd::strings::storage::transport::timed_out();
-    case QNetworkReply::SslHandshakeFailedError: return putgd::strings::storage::transport::the_tls_handshake_failed_the();
-    case QNetworkReply::TemporaryNetworkFailureError:
-    case QNetworkReply::NetworkSessionFailedError: return putgd::strings::storage::transport::the_network_is_unavailable();
-    case QNetworkReply::ContentReSendError: return putgd::strings::storage::transport::the_connection_closed_before_the();
-    case QNetworkReply::OperationCanceledError: return putgd::strings::storage::transport::stopped();
-    default: return putgd::strings::storage::transport::network_error_error(int(error));
-    }
-}
-// A cookie jar that keeps nothing: every request goes out as from a fresh visitor.
-class NoCookies final : public QNetworkCookieJar {
-public:
-    bool setCookiesFromUrl(const QList<QNetworkCookie>&, const QUrl&) override { return false; }
-};
-
-class Client {
-public:
-    Client(int connectMs, int requestMs) : connectMs_(connectMs), requestMs_(requestMs) { nam_.setCookieJar(new NoCookies); }
-    // One request; redirects are never followed: put.gd sends a file only to the address the
-    // user entered. `sent` reports body bytes the transport has read.
-    Exchange send(const QByteArray& verb, const QUrl& url, const QByteArray& contentType, Body* body, const std::function<void(qint64)>& sent = {}) {
-        Exchange out;
-        QNetworkRequest request(url);
-        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-        // HTTP/1.1: one request on one connection, so "was it sent" has a plain answer.
-        request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
-        request.setRawHeader("User-Agent", QByteArray("put.gd/") + buildVersion());
-        request.setRawHeader("Accept", "application/json");
-        request.setRawHeader("Accept-Encoding", "identity");
-        if (!contentType.isEmpty()) request.setRawHeader("Content-Type", contentType);
-        QNetworkReply* reply = nullptr;
-        if (body) {
-            request.setHeader(QNetworkRequest::ContentLengthHeader, body->total());
-            request.setAttribute(QNetworkRequest::DoNotBufferUploadDataAttribute, true);
-            reply = nam_.sendCustomRequest(request, verb, body);
-        } else reply = nam_.sendCustomRequest(request, verb);
-        QEventLoop loop;
-        bool requestSent = false;
-        QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-        QObject::connect(reply, &QNetworkReply::requestSent, &loop, [&] { requestSent = true; out.connected = true; });
-        QObject::connect(reply, &QNetworkReply::encrypted, &loop, [&] { out.connected = true; });
-        QObject::connect(reply, &QNetworkReply::metaDataChanged, &loop, [&] { out.connected = true; });
-        QObject::connect(reply, &QNetworkReply::uploadProgress, &loop, [&](qint64 bytes, qint64) {
-            if (bytes > 0) out.connected = true;
-            if (sent) sent(bytes);
-        });
-        const auto take = [&](const QByteArray& chunk) {
-            if (out.body.size() < maximumReplyBytes) out.body.append(chunk.left(maximumReplyBytes - out.body.size()));
-        };
-        QObject::connect(reply, &QNetworkReply::readyRead, &loop, [&] { take(reply->readAll()); });
-        QTimer poll;
-        poll.setInterval(50);
-        QElapsedTimer clock;
-        clock.start();
-        QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
-            if (out.stopped || out.deadline) return;
-            if (cancelled.load()) { out.stopped = true; reply->abort(); }
-            else if (clock.elapsed() > requestMs_ || (!out.connected && clock.elapsed() > connectMs_)) { out.deadline = true; reply->abort(); }
-        });
-        poll.start();
-        if (!reply->isFinished()) loop.exec();
-        poll.stop();
-        out.status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        out.location = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
-        take(reply->readAll());
-        out.reached = body ? body->consumed() : requestSent;
-        const auto failure = reply->error();
-        if (out.status == 0 || out.stopped || out.deadline) {
-            if (out.stopped || out.deadline) out.status = 0;
-            out.detail = out.stopped ? QStringLiteral("cancelled")
-                       : out.deadline ? (out.connected ? putgd::strings::storage::transport::no_reply_within_the_request() : putgd::strings::storage::transport::could_not_connect_within_the())
-                                      : transportReason(failure);
-        } else if (failure != QNetworkReply::NoError && !(out.status >= 300 && int(failure) > 200 && failure != QNetworkReply::ContentReSendError &&
-                                                         failure != QNetworkReply::ProtocolUnknownError && failure != QNetworkReply::ProtocolFailure)) {
-            // A status that is not itself an error, ended by a transport error: not a whole reply.
-            out.cut = true;
-            out.detail = failure == QNetworkReply::ContentReSendError ? putgd::strings::storage::transport::incomplete_reply() : transportReason(failure);
-        }
-        reply->deleteLater();
-        return out;
-    }
-private:
-    QNetworkAccessManager nam_;
-    int connectMs_, requestMs_;
-};
+using worker::OneShotBody;
+using worker::HttpReply;
+using worker::WorkerHttpClient;
 
 // A multipart/form-data body around Uguu's one file field, files[].
 struct Form {
@@ -216,7 +61,8 @@ QByteArray safeMime(const QString& mime) {
 class Worker {
 public:
     explicit Worker(const QJsonObject& request) : request_(request), destination_(Destination::fromJson(request["destination"].toObject())),
-          client_(destination_.settings.value("connectTimeoutMs").toInt(10000), destination_.settings.value("requestTimeoutMs").toInt(600000)) {}
+          client_(destination_.settings.value("connectTimeoutMs").toInt(10000), destination_.settings.value("requestTimeoutMs").toInt(600000),
+                  cancelled, {.accept = "application/json", .errorStatus = 300}) {}
     QJsonObject run(Error& error, bool& uncertain) {
         const auto method = request_.value("method").toString();
         if (destination_.providerId != providerId) { error = {"uguu_protocol", putgd::strings::storage::uguu_worker_main::request_is_not_an_uguu(), {}}; return {}; }
@@ -230,7 +76,7 @@ public:
 private:
     QString server() const { return serverLabel(destination_.settings); }
     // A refusal the server answered with, quoting what it said where that is short, plain text.
-    Error refusal(const Exchange& r, const QString& stage) const {
+    Error refusal(const HttpReply& r, const QString& stage) const {
         const auto said = replyDescription(r.body);
         const QJsonObject details{{"requestStage", stage}, {"httpStatus", r.status}};
         // The server's words, quoted when there are any, end with one period whether or not it wrote one.
@@ -273,7 +119,7 @@ private:
         if (cancelled.load()) { error = stoppedError(); return {{"status", "failed"}}; }
         Form form;
         form.file("files[]", formFileName(fileName), safeMime(artifact.mime));
-        Body body(form.before, artifact.path, artifact.bytes, form.after);
+        OneShotBody body(form.before, artifact.path, artifact.bytes, form.after);
         if (!body.open(QIODevice::ReadOnly)) { error = {"artifact_invalid", putgd::strings::storage::common::couldnt_read_the_temporary_upload(), {}}; return {{"status", "failed"}}; }
         const auto sent = [&](qint64 bytes) { stdio.progress("uploading", qBound<qint64>(0, bytes - body.before(), artifact.bytes), artifact.bytes); };
         const auto r = client_.send("POST", uploadUrl(destination_.settings), form.contentType(), &body, sent);
@@ -380,7 +226,7 @@ private:
     }
     QJsonObject request_;
     Destination destination_;
-    Client client_;
+    WorkerHttpClient client_;
 };
 }
 }
