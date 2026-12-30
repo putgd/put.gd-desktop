@@ -892,11 +892,13 @@ bool TrayExport::handleMessage(const QDBusMessage& m, const QDBusConnection& bus
  }
  if (member == "AboutToShowGroup" && sig == "ai") {
   const auto ids = qdbus_cast<QList<int>>(args.at(0)); if (ids.size() > maxGroupItems) return error();
-  QList<int> missing; bool found = false;
-  for (int id : ids) { if (knownId(id)) found = true; else missing.append(id); }
-  if (!ids.isEmpty() && !found) return error();
+  QList<int> known, missing;
+  for (int id : ids) (knownId(id) ? known : missing).append(id);
+  if (!ids.isEmpty() && known.isEmpty()) return error();
   if (ids.contains(0)) {++owner_->menuShows;owner_->menuShowing();}
-  return reply({QVariant::fromValue(QList<int>{}), QVariant::fromValue(missing)});
+  // Cinnamon asks only this way, so the menu is brought up to date here as in AboutToShow (#4305).
+  const auto revision=owner_->menuRevision();if(!known.isEmpty())owner_->aboutToShow();
+  return reply({QVariant::fromValue(revision!=owner_->menuRevision()?known:QList<int>{}), QVariant::fromValue(missing)});
  }
  return error("org.freedesktop.DBus.Error.UnknownMethod");
 }
