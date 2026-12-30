@@ -168,7 +168,18 @@ The **sanitizers** jobs run for changes to `src/core/`, `src/app/`, `src/ipc/`
 and non-Python files under `tests/unit/`, `tests/integration/`, `tests/fixtures/`,
 `tests/fuzz/` and `tests/sanitizer/`. They also run for `cmake/`, `tools/ci/`
 (except the files above that select only contracts), `.github/actions/sanitizers/`,
-`CMakeLists.txt`, `CMakePresets.json` and `.github/workflows/ci.yml`.
+`CMakeLists.txt`, `CMakePresets.json` and `.github/workflows/ci.yml`, and for the
+session code in `src/record/` that the scroll tracker's test compiles.
+
+On a pull request into `nightly`, the five scroll jobs among them run only when the
+change can affect `test_scroll_tracker`. `SCROLL_FILES` and `SCROLL_PREFIXES` in
+`tools/ci/changes.py` name what it is built from: its sources, everything they
+include, its recorded data and the string library. CMake files, CI helpers
+(except those that select only contracts), the sanitizer action, `tests/sanitizer/`,
+the CI images and unknown files select the scroll jobs too. A test works the list out
+again from CMake and the sources. It fails when a file is missing
+from the list or no longer used, and when it can't follow a source or an include.
+Every push to `nightly` still runs all five.
 
 The **pipewire** check runs whenever packages are selected or a change touches
 `src/record/` or `tests/native/pipewire/`. Only this check reads the PipeWire test
@@ -257,10 +268,11 @@ runs all cases in one process. The contract in `tests/ci/test_release_channels.p
 compares every group name in the C++ table with the CTest registrations and
 checks that the sanitizer preset selects each one.
 
-When selected on a pull request or a push to `nightly`, all seven sanitizer test jobs
-must pass. `resident` runs the contract labelled `asan-resident`
-(`storage_locations_integration`). `core` runs every contract outside the resident and
-scroll groups. Both jobs take their build targets from the selected CTest commands.
+A push to `nightly` runs seven sanitizer test jobs, and all must pass. A pull request
+that selects sanitizers runs the same seven, or, into `nightly`, only `core` and
+`resident` when it [can't affect the scroll tracker](#job-selection). `resident` runs the contract
+labelled `asan-resident` (`storage_locations_integration`). `core` runs every contract
+outside the resident and scroll groups. Both jobs take their build targets from the selected CTest commands.
 Ninja builds their dependencies, including the app programs the tests start. A planned
 rehearsal uses the same seven jobs and still builds every target in `core`. Other manual
 and tagged contract runs build every target in `core` and include the resident test
