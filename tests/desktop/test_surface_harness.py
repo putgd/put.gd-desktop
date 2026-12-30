@@ -543,6 +543,7 @@ def test_pinned_registry_moves_the_update_checks_without_losing_claims(pin, monk
         'encrypt_files.file_manager': {'event.file-manager-upload-encrypted'},
         'encrypt_files.folders': {'general.file-manager-folders'},
         'destination_cards.webdav': {'destinations.webdav'},
+        'destination_cards.sftp': {'destinations.sftp'},
         'destination_cards.nextcloud': {'destinations.nextcloud'},
         'destination_cards.r2_fields': {'destinations.r2-fields'},
         'destination_cards.encrypted_links': {'destinations.encrypted-links'},
