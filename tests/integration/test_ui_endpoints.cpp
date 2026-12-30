@@ -302,6 +302,22 @@ private slots:
   }());
   f.operations.shutdown();
  }
+ void quittingCancelsOnlyTheShortenerCheck() {
+  Fixture f;QVERIFY(f.saveProfiles());CredentialStore credentials;
+  std::shared_ptr<std::atomic_bool> check,other;
+  {
+   SetupService setup(f.settings,credentials,[](const QString&,const QJsonObject&,auto){});
+   const auto accepted=[](Error e,QJsonObject){QVERIFY(!e);};
+   setup.start("testDestination","test",f.settings.revision(),{},accepted);
+   other=setup.cancellation("test","testDestination");
+   // No key means no network request. Completion is queued to this thread.
+   const QJsonObject def{{"id","demo"},{"label","Demo"},{"service","shlink"},{"baseUrl","http://127.0.0.1"}};
+   setup.start("testShortener","demo",f.settings.revision(),{{"definition",def}},accepted);
+   check=setup.cancellation("demo","testShortener");
+   QVERIFY(!check->load());
+  }
+  QVERIFY(check->load());QVERIFY(!other->load());
+ }
 };
 QTEST_GUILESS_MAIN(UiEndpointsTest)
 #include "test_ui_endpoints.moc"
