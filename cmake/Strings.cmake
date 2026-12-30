@@ -34,9 +34,14 @@ add_custom_command(OUTPUT ${putgd_strings_outputs} ${putgd_strings_headers}
   DEPENDS ${putgd_strings_files} "${putgd_strings_generator}"
   COMMENT "Generating the English string catalog"
   VERBATIM)
-add_library(putgd_strings STATIC src/core/Strings.cpp src/core/StringsList.cpp src/core/ByteSize.cpp src/core/ImageTypes.cpp src/core/Recovery.cpp "${putgd_strings_dir}/catalog.cpp" ${putgd_strings_headers}
+# The catalog reports fallback through the log, which in turn formats errors
+# from the catalog. Keep the two in one Qt Core archive so the linker can
+# resolve both directions without repeating either archive.
+add_library(putgd_strings STATIC src/core/Log.cpp src/core/RunMarker.cpp src/core/CrashRecord.cpp
+  src/core/Strings.cpp src/core/StringsList.cpp src/core/ByteSize.cpp src/core/ImageTypes.cpp src/core/Recovery.cpp "${putgd_strings_dir}/catalog.cpp" ${putgd_strings_headers}
   "${putgd_strings_cat}")
-set_target_properties(putgd_strings PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_library(putgd_log ALIAS putgd_strings)
+set_target_properties(putgd_strings PROPERTIES POSITION_INDEPENDENT_CODE ON AUTOMOC OFF)
 target_include_directories(putgd_strings PUBLIC src "${putgd_strings_dir}")
-target_link_libraries(putgd_strings PUBLIC Qt6::Core putgd_build_options PRIVATE putgd_log)
+target_link_libraries(putgd_strings PUBLIC Qt6::Core putgd_build_options)
 install(FILES "${putgd_strings_cat}" DESTINATION "${CMAKE_INSTALL_DATADIR}/putgd/strings")

@@ -32,7 +32,7 @@ oldest=$(printf '%s\n1.5.81\n' "$daemon" | sort -V | head -1)
 w=$(mktemp -d)
 trap 'rm -r -- "$w"' EXIT
 # WaylandAcquisition's messages come from the string catalog: its generated headers, the lookup
-# (putgd_strings) and the log it warns through (putgd_log), as cmake/Strings.cmake and Core.cmake build them.
+# and the log it warns through, as cmake/Strings.cmake builds them.
 python3 "$root/tools/strings/generate.py" --catalog "$root/src/strings/en" --headers "$w/strings" \
     --catalog-cpp "$w/strings/catalog.cpp"
 g++ -std=c++20 -fPIC -O1 -I"$root/src" -I"$w/strings" -o "$w/recorder_properties" "$here/recorder_properties.cpp" \
