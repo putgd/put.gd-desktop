@@ -582,7 +582,7 @@ Every editor capability is available through session methods, the production
 | `editor.copy` | `copy_editor_image` | `id`; Copy image: the sanitized PNG on the clipboard; returns `copied`, `bytes`, `sha256`, `width`, `height` |
 | `editor.destination` | `choose_editor_destination` | `id`, `profileId` (MCP `profile_id`; `""` for the capture's own); the **Upload to** switcher. Answers `upload`: `checked`, `profileId`, `destination`, `chosen`, `bytes`, `warning`, `action`, `switcherShown` and `choices` `[{profileId, label, active, eligible, reason?, maximumBytes?}]`, which `editor.inspect` also reports. A refusal is `destination_unavailable` with the reason |
 | `editor.encrypt` | `set_encrypt` via `operation.encrypt` | Set the current upload’s Encrypt toggle with `id` and `on` (MCP `enabled`). |
-| `operation.reportFalseAlarm` | `report_false_alarm` | Use the operation `id` while the sensitive text prompt is waiting. The resident asks the editor to save the report. |
+| `operation.reportFalseAlarm` | `report_false_alarm` | Use the operation `id` while the sensitive text prompt or the editor opened by that check is on screen. The resident asks the editor to save the report. |
 | `editor.submit` | `submit_editor` | `id`; same as Upload |
 | `editor.cancel` | `cancel_editor` | `id`; discard without confirmation |
 | `editor.recognize` | `recognize_editor_text` | `id`; starts recognition for the current revision, as choosing Copy text does. Returns `state` and `result`. `editor.inspect` then has a `text` member: `state`, `result` (the identity of this recognition result), `words`, `codes`, `truncated` and `selection`, in source pixels |

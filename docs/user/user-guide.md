@@ -850,7 +850,7 @@ Settings has eight pages in the sidebar.
 - **Text & redaction**: reading and hiding text. Text recognition languages, My redaction list and the sensitive-text check.
 - **Hotkeys**, **Advanced** and **Error log**.
 
-Use **Save** when adding or editing a shortener. Other settings save automatically. Text saves when you pause or leave the field. Toggles, selections and pastes save immediately. Opening a field and leaving it unchanged won’t save anything.
+Use **Save** when adding or editing a shortener. Other settings save automatically. Most text saves when you pause or leave the field. Toggles, selections and pastes usually save immediately. For log limits, press Enter or leave the field to save a typed or pasted number. Opening a field and leaving it unchanged won’t save anything.
 
 A value that can't be saved, such as a Region that isn't a region code, shows why beside it and isn't sent. The saved value stays in use, and your other changes still save. Some fields only save together: Region with Endpoint, and on Cloudflare R2, Account ID, Jurisdiction and Bucket. The footer can name another destination whose settings weren't saved: "<name> wasn't saved: <reason>". If saving fails, for example because put.gd isn't answering, your changes stay and put.gd offers **Retry saving**; it doesn't try again by itself.
 

@@ -67,7 +67,7 @@ anyway. These are `setIn`, `setOut`,
   playing or skimming turned off (`skim`), every cover already shown in the lanes
   (`moreCovers`, `scrollLanes`), the timeline at Fit (`scrollTimeline`), a timeline drag in progress
   (`timelineZoom`, `timelineFit`, `zoomIn`, `zoomOut`, which the timeline ignores then), the frame at the
-  playhead not shown yet (`setCutEdge` with `edge: end`), a panel that is not folded (`panel`), the picture at Fit (`viewerPan`), an
+  playhead not shown yet (`setCutEdge` with `edge: end`), the picture at Fit (`viewerPan`), an
   export running, the discard confirmation or the **Save a copy…** chooser open.
 - **The outcome of the action's own proposals** is its result. Proposals are applied
   **individually**, and each action reports only the proposals it made: a proposal the
@@ -150,7 +150,7 @@ anyway. These are `setIn`, `setOut`,
 | `skim` | `time` | paused hover on the timeline, as the pointer after hover intent: the viewer keeps its picture until the exact frame with its covers arrives (it never shows a thumbnail), or a cached or nearby one when no cover edge lies between; `recording_state` while playing and while skimming is off (`setSkimming` first) |
 | `skimEnd` | none | leaves the skim and restores the playhead frame; takes no time and also clears a skim while playing |
 | `panel` | `open` (boolean) | show or hide the **Edits** rail beside the viewer |
-| `resize` | `width`, `height` (200–16000) | resizes the window, so the panel folds or unfolds |
+| `resize` | `width`, `height` (200–16000) | resizes the review window |
 | `format` | `format`, `codec` | the output format menu. Offered combinations: `mp4` with `h264` or `h265`, `webm` with `vp9`, and `gif` or `webp` with an empty or omitted `codec`; anything else is `invalid_request` |
 | `destination` | `profileId` (a saved destination's ID, or `""` for the recording's own) | the **Upload to** switcher beside Upload, shown when the clip won't fit its destination: the window's Upload then goes to that destination. The choice is the window's own. A direct `recording.upload` goes to the recording's own destination unless it passes `profileId` (`profile_id` in MCP `upload_recording`). `profile_not_found` for one the switcher doesn't offer, `destination_unavailable` when it can't take encrypted uploads while **Encrypt** is on or the recording has no other destination, and the size or type refusal's own code when it doesn't take this clip ([destination limits](../recording.md#destination-limits-before-upload)) |
 | `saveCopyDialog`, `closeFileDialog` | | opens **Save a copy…** as the button does, or closes it as a cancel. `saveCopyDialog` commits typed changes first, like the press; it is `recording_state` when it detects a refusal ("No copy was saved: a change wasn't applied. Check the edits, then save again.") or when a chosen copy is already waiting for the last change to be saved |
