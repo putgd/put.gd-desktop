@@ -3559,7 +3559,7 @@ context = "Label in Save & share in Settings."
 
 [settings.settings_window.recordings]
 text = "Recordings"
-context = "Short label in the Local copies section of Save & share."
+context = "Row label in both Local copies and File names under Save & share."
 
 [settings.settings_window.records_arrived_faster_than_they]
 text = "records arrived faster than they could be written"
@@ -7498,7 +7498,7 @@ text = "Maximum duration"
 context = "Time limit for animated recordings after cuts."
 
 [settings.settings_window.animation_duration_help]
-text = "Choose 1 to 86,400 seconds. Trim a longer recording before you export it as GIF or WebP."
+text = "The default limit is 60 seconds. Choose 1 to 86,400 seconds. Trim a longer recording before you export it as GIF or WebP."
 context = "Help for the animation duration limit."
 
 [settings.settings_window.animation_edge]
@@ -7506,7 +7506,7 @@ text = "Longest side"
 context = "Size limit for GIF and WebP exports."
 
 [settings.settings_window.animation_edge_help]
-text = "Choose 16 to 16,384 pixels. put.gd scales larger animations down to fit."
+text = "The longest side defaults to 1,280 pixels. Choose 16 to 16,384 pixels. put.gd scales larger animations down to fit."
 context = "Help for the longer side of an animation."
 
 [settings.settings_window.unit_pixels]
@@ -7522,7 +7522,7 @@ text = "Keep logs for"
 context = "Label before the number of days to keep logs."
 
 [settings.settings_window.log_days_help]
-text = "Keep logs and false-alarm reports for 1 to 365 days. The size limit can remove them sooner."
+text = "By default, put.gd keeps logs and false-alarm reports for 14 days. Choose 1 to 365 days. The size limit can remove them sooner."
 context = "Help for log retention."
 
 [settings.settings_window.log_size]
@@ -7530,7 +7530,7 @@ text = "Space per folder"
 context = "Maximum size of each of two folders, one for logs and one for reports."
 
 [settings.settings_window.log_size_help]
-text = "Choose 1 to 1,024 MB for each folder. When a folder fills up, put.gd deletes the oldest logs or reports first."
+text = "Each folder holds up to 50 MB by default. Choose 1 to 1,024 MB. When a folder fills up, put.gd deletes the oldest logs or reports first."
 context = "Help for the log and false-alarm report folders."
 
 [settings.settings_window.unit_mb]

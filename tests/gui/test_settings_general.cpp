@@ -20,6 +20,7 @@
 #include <QAccessible>
 #include <QClipboard>
 #include <QDialog>
+#include <QElapsedTimer>
 #include <QKeyEvent>
 #include <QRadioButton>
 #include <QRegularExpression>
@@ -250,6 +251,7 @@ private slots:
   QCOMPARE(other,1);
  }
  void recordingNamesAndResourceLimitsInOlderFiles(){
+  QElapsedTimer elapsed;elapsed.start();
   QTemporaryDir dir;
   SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
   auto doc=Settings::developmentTemplate();
@@ -283,6 +285,20 @@ private slots:
   QCOMPARE(saved.limits.recordingAnimationSeconds,45);
   QCOMPARE(saved.limits.recordingAnimationEdge,960);
   QCOMPARE(saved.logDays,21);
+  auto* limitsToggle=window.findChild<QToolButton*>("resourceLimitsToggle");QVERIFY(limitsToggle);
+  limitsToggle->setChecked(false);
+  days->setText("366");
+  PUTGD_TRY_VERIFY(window.settings()->flushAutosave()&&days->property("invalid").toBool());
+  QVERIFY(limitsToggle->isChecked());
+  QCOMPARE(service.snapshot().logDays,21);
+  QPushButton* reset=nullptr;
+  const auto resetName=putgd::strings::settings::settings_window::reset_to_default(days->accessibleName());
+  for(auto* button:window.findChildren<QPushButton*>())if(button->accessibleName()==resetName)reset=button;
+  QVERIFY(reset);reset->click();
+  PUTGD_TRY_VERIFY(window.settings()->flushAutosave()&&service.snapshot().logDays==Settings{}.logDays);
+  QVERIFY(!days->property("invalid").toBool());
+  QCOMPARE(service.snapshot().logBytes,saved.logBytes);
+  qInfo("settings_limits_ms=%lld",elapsed.elapsed());
  }
  void managePreviewStorage(){
   QTemporaryDir dir;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
