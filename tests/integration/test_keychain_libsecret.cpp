@@ -1,8 +1,14 @@
 #include "secrets/CredentialStore.h"
 #include "secrets/KeyringState.h"
+#include "core/HelperFiles.h"
+#include <QCryptographicHash>
+#include <QFile>
 #include <QTest>
+#include <atomic>
 #include <functional>
+#include <thread>
 #include <utility>
+#include <vector>
 #include <QDBusArgument>
 #include <QDBusConnection>
 #include <QDBusMessage>
@@ -777,6 +783,65 @@ private slots:
         QVERIFY2(!eraseErr, qPrintable(eraseErr.code));
         QVERIFY(service.items.isEmpty());
         QVERIFY(!store.cached("profile", reference).has_value());
+    }
+    // Concurrent real libsecret save/unlock/erase alongside multi-threaded helperfiles::digest():
+    // verifies zero race, crash, or secmem/init conflict when both touch libgcrypt.so.20 in parallel.
+    void concurrentLibsecretAndHelperDigest() {
+        reset("healthy");
+        QTemporaryDir digestDir;
+        QVERIFY(digestDir.isValid());
+        const QByteArray payload = QByteArray(256 * 1024 + 19, 'k');
+        const QString expectedSha = QString::fromLatin1(QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex());
+        const QString filePath = digestDir.filePath("concurrent.bin");
+        {
+            QFile f(filePath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QCOMPARE(f.write(payload), qint64(payload.size()));
+            QVERIFY(f.flush());
+        }
+
+        std::atomic<bool> keepRunning{true};
+        std::atomic<int> digestOk{0};
+        std::atomic<int> digestBad{0};
+        std::vector<std::thread> workers;
+        for (int t = 0; t < 4; ++t) {
+            workers.emplace_back([&] {
+                QFile f(filePath);
+                if (!f.open(QIODevice::ReadOnly)) {
+                    digestBad.fetch_add(1, std::memory_order_relaxed);
+                    return;
+                }
+                while (keepRunning.load(std::memory_order_relaxed)) {
+                    if (helperfiles::digest(f, payload.size()) == expectedSha)
+                        digestOk.fetch_add(1, std::memory_order_relaxed);
+                    else
+                        digestBad.fetch_add(1, std::memory_order_relaxed);
+                }
+            });
+        }
+
+        CredentialStore store;
+        for (int round = 0; round < 10; ++round) {
+            const QString secret = QStringLiteral("synthetic-secret-%1").arg(round);
+            bool saved = false, unlocked = false, erased = false;
+            Error saveErr, unlockErr, eraseErr;
+            store.save("profile", reference, {"synthetic-key", secret, {}}, [&](Error e) { saveErr = e; saved = true; });
+            PUTGD_TRY_VERIFY(saved);
+            QVERIFY2(!saveErr, qPrintable(saveErr.code));
+            store.forget("profile", reference);
+            store.unlock("profile", reference, [&](Error e) { unlockErr = e; unlocked = true; });
+            PUTGD_TRY_VERIFY(unlocked);
+            QVERIFY2(!unlockErr, qPrintable(unlockErr.code));
+            QCOMPARE(store.cached("profile", reference)->secretKey, secret);
+            store.erase("profile", reference, [&](Error e) { eraseErr = e; erased = true; });
+            PUTGD_TRY_VERIFY(erased);
+            QVERIFY2(!eraseErr, qPrintable(eraseErr.code));
+        }
+
+        keepRunning.store(false, std::memory_order_relaxed);
+        for (auto& w : workers) w.join();
+        QCOMPARE(digestBad.load(), 0);
+        QVERIFY(digestOk.load() > 0);
     }
 };
 QTEST_GUILESS_MAIN(KeychainLibsecretTest)

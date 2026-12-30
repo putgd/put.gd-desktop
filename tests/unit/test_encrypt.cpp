@@ -4,6 +4,9 @@
 #include "encrypt/EncryptPage.h"
 #include "encrypt/PageBundle.h"
 #include <openssl/evp.h>
+#ifdef Q_OS_UNIX
+#include <dlfcn.h>
+#endif
 #include <QBuffer>
 #include <QCryptographicHash>
 #include <QFile>
@@ -456,8 +459,9 @@ private slots:
    QFile kept(request["page"].toString());QVERIFY(kept.open(QIODevice::ReadOnly));QCOMPARE(kept.readAll(),bytes);
   }
  }
- // helperfiles::digest matches NIST FIPS 180-4 vectors, Qt QCryptographicHash, and OpenSSL EVP_sha256
- // across block boundaries and multi-MiB files, and cleanly refuses negative size, short reads, and cancellation.
+ // helperfiles::digest exercises BOTH the Qt fallback path (when libgcrypt is not mapped and via
+ // DigestBackend::Qt) and the already-mapped libgcrypt.so.20 path (after dlopen in this test),
+ // matching NIST FIPS 180-4 vectors, Qt QCryptographicHash, and OpenSSL EVP_sha256.
  void helperFilesDigestMatchesNistQtAndOpenSsl() {
   auto evpHex=[](const QByteArray& data){
    unsigned char dig[EVP_MAX_MD_SIZE];unsigned int len=0;
@@ -475,24 +479,41 @@ private slots:
    {"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu","cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1"},
    {QByteArray(1000000,'a'),"cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"},
   };
-  int idx=0;
-  for(const auto& v:vectors) {
-   QFile f(dir.filePath(QStringLiteral("vec_%1").arg(++idx)));QVERIFY(f.open(QIODevice::ReadWrite));
-   QCOMPARE(f.write(v.in),qint64(v.in.size()));QVERIFY(f.flush());
-   QCOMPARE(helperfiles::digest(f,v.in.size()),v.hex);
-   QCOMPARE(evpHex(v.in),v.hex);
+  auto runSuite=[&](helperfiles::DigestBackend backend,const QString& tag) {
+   int idx=0;
+   for(const auto& v:vectors) {
+    QFile f(dir.filePath(QStringLiteral("%1_vec_%2").arg(tag).arg(++idx)));QVERIFY(f.open(QIODevice::ReadWrite));
+    QCOMPARE(f.write(v.in),qint64(v.in.size()));QVERIFY(f.flush());
+    QCOMPARE(helperfiles::digest(f,v.in.size(),{},backend),v.hex);
+    QCOMPARE(evpHex(v.in),v.hex);
+   }
+   for(const qsizetype size:{0,1,55,56,63,64,65,128,1024,1048576+17}) {
+    QByteArray data(size,Qt::Uninitialized);
+    for(qsizetype i=0;i<size;++i)data[i]=char((i*41+3)&0xFF);
+    QFile f(dir.filePath(QStringLiteral("%1_sz_%2").arg(tag).arg(size)));QVERIFY(f.open(QIODevice::ReadWrite));
+    QCOMPARE(f.write(data),qint64(size));QVERIFY(f.flush());
+    const auto expected=QString::fromLatin1(QCryptographicHash::hash(data,QCryptographicHash::Sha256).toHex());
+    QCOMPARE(helperfiles::digest(f,size,{},backend),expected);
+    QCOMPARE(evpHex(data),expected);
+    QVERIFY(helperfiles::digest(f,-1,{},backend).isEmpty());
+    if(size>0){QVERIFY(helperfiles::digest(f,size+1,{},backend).isEmpty());QVERIFY(helperfiles::digest(f,size,[]{return true;},backend).isEmpty());}
+   }
+  };
+  // 1) Explicit Qt fallback path (always runs regardless of whether libgcrypt is mapped).
+  runSuite(helperfiles::DigestBackend::Qt,"qt");
+  // 2) Auto path before loading libgcrypt: test_encrypt does not link libsecret, so RTLD_NOLOAD must NOT load it.
+  if(!helperfiles::libgcryptDigestReady()) {
+   runSuite(helperfiles::DigestBackend::Auto,"auto_unmapped");
+   QVERIFY(!helperfiles::libgcryptDigestReady());
   }
-  for(const qsizetype size:{0,1,55,56,63,64,65,128,1024,1048576+17}) {
-   QByteArray data(size,Qt::Uninitialized);
-   for(qsizetype i=0;i<size;++i)data[i]=char((i*41+3)&0xFF);
-   QFile f(dir.filePath(QStringLiteral("sz_%1").arg(size)));QVERIFY(f.open(QIODevice::ReadWrite));
-   QCOMPARE(f.write(data),qint64(size));QVERIFY(f.flush());
-   const auto expected=QString::fromLatin1(QCryptographicHash::hash(data,QCryptographicHash::Sha256).toHex());
-   QCOMPARE(helperfiles::digest(f,size),expected);
-   QCOMPARE(evpHex(data),expected);
-   QVERIFY(helperfiles::digest(f,-1).isEmpty());
-   if(size>0){QVERIFY(helperfiles::digest(f,size+1).isEmpty());QVERIFY(helperfiles::digest(f,size,[]{return true;}).isEmpty());}
+#ifdef Q_OS_UNIX
+  // 3) Explicitly map libgcrypt.so.20 in this test process and verify Auto picks it up via RTLD_NOLOAD.
+  if(void* gcry=::dlopen("libgcrypt.so.20",RTLD_LAZY|RTLD_LOCAL)) {
+   QVERIFY(helperfiles::libgcryptDigestReady());
+   runSuite(helperfiles::DigestBackend::Auto,"auto_gcrypt");
+   ::dlclose(gcry);
   }
+#endif
  }
 };
 QTEST_GUILESS_MAIN(EncryptTest)
