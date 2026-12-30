@@ -516,6 +516,9 @@ def test_pinned_registry_moves_the_update_checks_without_losing_claims(pin, monk
     for check in ('done_back_up', 'done_after_auto', 'late_picture_mid_scroll', 'late_picture_at_rest', 'chat_sidebar'):
         assert 'scroll.' + check not in offline
         offline['scroll.' + check] = {'scroll.' + check.replace('_', '-')}
+    for check, action in (('tray_rows.repeat_hotkey', 'shortcut.repeat'), ('notices.desktop_setup', 'notification.desktop-setup')):
+        assert check not in offline
+        offline[check] = {action}
     assert claims == offline
     # Private trials can have no interactions and disappear from claims even
     # if a decorator accidentally registers them. Check both inventories.
@@ -638,9 +641,9 @@ def test_contract_tree_keeps_desktop_inputs_and_runs_every_suite(pin, tmp_path):
     assert local.intersection(surface) == {*harness_tree.MAP_TESTS, 'tests/desktop/test_surface_live_evidence.py'}
     assert local.intersection(lab) == {'tests/desktop/test_map_suite_round.py'}
     for name, expected in {
-        'test_map_suite_round.py': '02595b8f54fd0ab008b4e6b5991e77b5f5c92749',
+        'test_map_suite_round.py': '8f77e28a6211a502bb0b5e6789e6931c8fe3bdc9',
         'test_map_suite_proof.py': '07c9edb4c416b4dd836ebfd040794fd4afb11f6b',
-        'test_surface_live_evidence.py': '31770e4b77afad18c29f08ca4ed4a6c2f52c9735',
+        'test_surface_live_evidence.py': '05c99a570d12e27ca383d254e96c686e187b4794',
         'test_surface_release_checks.py': '0b3a87dc3b524f32c96c6fcdb74a0cb8d78e51a5',
         'surface_live_fixture.py': '8c0a526efe733b7947d86e2d3ef601151a6ef6f4',
     }.items():
