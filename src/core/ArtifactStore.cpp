@@ -14,6 +14,8 @@
 #include <QMimeDatabase>
 #include <QImageReader>
 #include "ImageFormat.h"
+#include "FastPng.h"
+#include "SanitizedPng.h"
 #include "PreviewSize.h"
 #include "PreviewImage.h"
 #include "ImageJob.h"
@@ -25,6 +27,7 @@
 #include <QSaveFile>
 #include <QStorageInfo>
 #include <QUuid>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <mutex>
@@ -85,13 +88,38 @@ Error ArtifactStore::remove(const QString& id) {
  for(const auto& name:directory.entryList(QDir::Files|QDir::Hidden))if(!QUuid(name).isNull()&&!QFile::remove(directory.filePath(name)))return {"artifact_io",putgd::strings::core::artifact_store::couldnt_remove_the_queued_files(),{}};
  QFile::remove(directory.filePath("_manifest.json"));QDir().rmdir(directory.path());return {};
 }
-namespace { QByteArray thumbnail(const QImage&); }
+namespace {
+QByteArray thumbnail(const QImage&);
+// Keeps a downscaled detail PNG from growing larger than the original file
+// (for example anti-aliased screenshots or compact JPEGs) while preserving
+// small test fixtures (<= 64 KiB) and the PNG format contract.
+QByteArray boundedDetailPng(const QImage& image,qint64 sourceBytes,qint64 entryLimit,const QByteArray& initialPng={}) {
+ constexpr qint64 minBloatCheckBytes=64*1024;
+ const QByteArray png=initialPng.isEmpty()?fastpng::encode(image):initialPng;
+ if(png.isEmpty()||png.size()>entryLimit)return {};
+ if(sourceBytes<=0||png.size()<=sourceBytes||png.size()<=minBloatCheckBytes)return png;
+ const int currentEdge=qMax(image.width(),image.height());
+ if(currentEdge<=preview::lowEdge)return png;
+ const double scale=std::sqrt(double(sourceBytes)/double(png.size()))*0.90;
+ const int fittedEdge=std::clamp(int(std::floor(double(currentEdge)*scale)),preview::lowEdge+64,currentEdge-1);
+ const QSize fittedSize=preview::target(image.size(),fittedEdge);
+ if(fittedSize!=image.size()&&qMax(fittedSize.width(),fittedSize.height())>preview::lowEdge){
+  const QImage fitted=image.scaled(fittedSize,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
+  if(!fitted.isNull()){
+   const QByteArray smaller=fastpng::encode(fitted);
+   if(!smaller.isEmpty()&&smaller.size()<=sourceBytes&&smaller.size()<=entryLimit)return smaller;
+  }
+ }
+ return {};
+}
+}
 QString ArtifactStore::preview(const Artifact& artifact,qint64 budget,qint64 maxPixels,bool highResolution,bool keep) {
  const auto entryLimit=preview::maxBytes;
  if(budget<=0||artifact.category!="images"||diskBudget(root_).available()==0)return {};
  // UUID spool files have no suffix. Hint only a signature-proven PNG; keep
  // content detection for other formats, including inaccurate MIME metadata.
  QFile input(artifact.path);if(!input.open(QIODevice::ReadOnly))return {};
+ const qint64 sourceBytes=input.size();
  QByteArray png,small;
 #ifdef Q_OS_UNIX
  const bool useWorker=imageFormatHint(input.peek(8))!="png";
@@ -99,6 +127,7 @@ QString ArtifactStore::preview(const Artifact& artifact,qint64 budget,qint64 max
  // Non-Unix residents retain GUI initialization and their existing codec path.
  const bool useWorker=false;
 #endif
+ bool decodeInCache=useWorker;
  if(!useWorker){
   const auto hint=imageFormatHint(input.peek(8));QImageReader reader(&input,hint);
   // Qt 6.4.2 and 6.8.2 instantiate every installed image plugin for a named
@@ -110,15 +139,40 @@ QString ArtifactStore::preview(const Artifact& artifact,qint64 budget,qint64 max
   if(target!=size)reader.setScaledSize(target);
   auto image=reader.read();if(image.isNull())return {};
   if(image.size()!=target)image=image.scaled(target,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
-  if(qMax(image.width(),image.height())>preview::lowEdge){small=thumbnail(image);if(small.isEmpty())return {};}
-  QBuffer buffer(&png);buffer.open(QIODevice::WriteOnly);QImageWriter writer(&buffer,"png");if(!preview::writePixels(writer,image)||png.size()>entryLimit)return {};
+  if(qMax(image.width(),image.height())>preview::lowEdge){
+   small=thumbnail(image);if(small.isEmpty())return {};
+   png=fastpng::encode(image);
+   if(png.isEmpty()||png.size()>entryLimit)return {};
+   if(target==size&&sourceBytes>0&&png.size()>sourceBytes&&sourceBytes<=entryLimit&&input.seek(0)){
+    const QByteArray clean=sanitizePngBytes(input.read(entryLimit+1),image);
+    if(!clean.isEmpty()&&clean.size()<png.size())png=clean;
+   }
+   const QByteArray detail=boundedDetailPng(image,sourceBytes,entryLimit,png);
+   png=detail.isEmpty()?small:detail;
+  }else{
+   png=fastpng::encode(image);
+   if(png.isEmpty()||png.size()>entryLimit)return {};
+  }
  }else{
   // Generic codecs may render text (SVG), which requires GUI font services.
   // The transient job preserves content sniffing without adding those services
   // or plugin caches to a Core resident. Retained upload bytes are unchanged.
   input.close();Error error;png=ImageJob().preview(artifact.path,maxPixels,entryLimit,error,highResolution);if(error||png.isEmpty())return {};
+  if(highResolution&&sourceBytes>0&&png.size()>sourceBytes&&png.size()>64*1024){
+   QBuffer buffer(&png);
+   if(buffer.open(QIODevice::ReadOnly)){
+    QImageReader reader(&buffer,"png");reader.setAutoDetectImageFormat(false);
+    const auto decoded=reader.read();
+    if(!decoded.isNull()&&qMax(decoded.width(),decoded.height())>preview::lowEdge){
+     small=thumbnail(decoded);if(small.isEmpty())return {};
+     const QByteArray detail=boundedDetailPng(decoded,sourceBytes,entryLimit,png);
+     png=detail.isEmpty()?small:detail;
+     decodeInCache=false;
+    }
+   }
+  }
  }
- return cache(artifact.id,png,budget,keep,useWorker,small);
+ return cache(artifact.id,png,budget,keep,decodeInCache,small);
 }
 void ArtifactStore::setPosterHelperForTesting(const QString& path) {std::lock_guard lock(posterHelperMutex);posterHelper=path;}
 QString ArtifactStore::poster(const Artifact& artifact,qint64 budget,qint64 maxPixels,std::shared_ptr<std::atomic_bool> cancelled,Error* failure,bool allCores,bool keep) {
@@ -188,8 +242,7 @@ bool publish(const QString& path,const QByteArray& bytes,bool charged){
  return true;
 }
 QByteArray thumbnail(const QImage& image){
- QByteArray bytes;QBuffer buffer(&bytes);buffer.open(QIODevice::WriteOnly);QImageWriter writer(&buffer,"png");
- return preview::writePixels(writer,image.scaled(preview::target(image.size(),preview::lowEdge),Qt::IgnoreAspectRatio,Qt::SmoothTransformation))?bytes:QByteArray{};
+ return fastpng::encode(image.scaled(preview::target(image.size(),preview::lowEdge),Qt::IgnoreAspectRatio,Qt::SmoothTransformation));
 }
 }
 void ArtifactStore::trimPreviews(qint64 budget,bool keep){
@@ -255,8 +308,8 @@ bool ArtifactStore::adoptPreview(const QString& id,qint64 budget,bool keep,bool 
   return true;
  };
  if(high){
-  QByteArray bytes;QBuffer buffer(&bytes);buffer.open(QIODevice::WriteOnly);QImageWriter writer(&buffer,"png");
-  if(!preview::writePixels(writer,image))return false;
+  const QByteArray bytes=fastpng::encode(image);
+  if(bytes.isEmpty())return false;
   if(bytes.size()<=budget-(keep?0:small.size())&&
      (!privateDirectory(dir+"/detail")||!publish(detail,bytes,true)||!preserveAge(detail,bytes.size())))return false;
  }
@@ -431,7 +484,7 @@ Acquisition ArtifactStore::acquire(const QString& op,const ClipboardPayload& p,c
    if(p.image.isNull()||qint64(p.image.width())*p.image.height()>limits.imagePixels||p.image.sizeInBytes()>limits.imageBytes) {fail("input_excessive",putgd::strings::core::artifact_store::the_image_is_larger_than(),i); return result;}
    // A capture that arrived as a verified PNG of exactly these pixels is stored as it is, not encoded again.
    if(!p.encodedPng.isEmpty())encoded=p.encodedPng;
-   else {QBuffer buffer(&encoded); buffer.open(QIODevice::WriteOnly); if(!p.image.save(&buffer,"PNG",capturePngQuality)) {fail("encoding_failed",putgd::strings::core::artifact_store::cannot_encode_image(),i); return result;}}
+   else {encoded=fastpng::encode(p.image); if(encoded.isEmpty()) {fail("encoding_failed",putgd::strings::core::artifact_store::cannot_encode_image(),i); return result;}}
    a.mime="image/png"; a.name="image.png";
   } else if(p.kind=="png") {
    // Finalized editor bytes are stored exactly as validated; never re-encoded.

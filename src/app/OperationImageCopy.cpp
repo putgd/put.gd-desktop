@@ -4,6 +4,7 @@
 // sensitive text check (#1804) do not apply: nothing is shared.
 #include "OperationService.h"
 #include "core/ScreenReading.h"
+#include "core/FastPng.h"
 #include "core/ImageFormat.h"
 #include "core/ImageJob.h"
 #include "core/Log.h"
@@ -14,7 +15,6 @@
 #include <QPointer>
 #include <QThread>
 #include <QUuid>
-#include <cstring>
 #include "putgd/strings/core.h"
 #include "putgd/strings/resident.h"
 
@@ -55,20 +55,9 @@ QByteArray sanitizedPng(ClipboardPayload& payload,const ResourceLimits& limits,E
  if(error)return {};
  if(image.isNull()){error=unreadableSelection();return {};}
  if(qint64(image.width())*image.height()>limits.imagePixels||image.sizeInBytes()>limits.imageBytes){error={"input_excessive",putgd::strings::resident::operation_image_copy::the_selected_region_exceeds_the(),{}};return {};}
- const auto format=image.hasAlphaChannel()?QImage::Format_ARGB32:QImage::Format_RGB32;
- const QImage pixels=image.convertToFormat(format);image={};
- QImage clean(pixels.size(),format);
- if(pixels.isNull()||clean.isNull()){error={"input_excessive",putgd::strings::resident::operation_image_copy::there_isnt_enough_memory_to(),{}};return {};}
- for(int y=0;y<pixels.height();++y){
-  if(format==QImage::Format_ARGB32){
-   const auto* src=reinterpret_cast<const QRgb*>(pixels.constScanLine(y));
-   auto* dst=reinterpret_cast<QRgb*>(clean.scanLine(y));
-   for(int x=0;x<pixels.width();++x)dst[x]=qAlpha(src[x])==0?0:src[x];
-  }else std::memcpy(clean.scanLine(y),pixels.constScanLine(y),size_t(pixels.width())*4);
- }
- QByteArray png;QBuffer out(&png);out.open(QIODevice::WriteOnly);
- if(!clean.save(&out,"PNG")){error={"encoding_failed",putgd::strings::resident::operation_image_copy::couldnt_encode_the_image(),{}};return {};}
- size=clean.size();return png;
+ const auto png=fastpng::encode(image,{.scrubTransparentRgb=true});
+ if(png.isEmpty()){error={"encoding_failed",putgd::strings::resident::operation_image_copy::couldnt_encode_the_image(),{}};return {};}
+ size=image.size();return png;
 }
 }
 

@@ -13,4 +13,20 @@ inline QByteArray imageFormatHint(QByteArrayView bytes) {
  static constexpr char pngSignature[]="\x89PNG\r\n\x1a\n";
  return bytes.startsWith(QByteArrayView(pngSignature,8))?QByteArray("png"):QByteArray{};
 }
+// Magic-byte format hint for isolated codec workers (putgd-ui --image-job) so
+// QImageReader opens the matching plugin directly instead of probing every
+// installed plugin. Callers must still fall back to full content detection if
+// the hinted reader fails (for example on a mislabeled or truncated header).
+inline QByteArray magicImageFormatHint(QByteArrayView bytes) {
+ static constexpr char pngSignature[]="\x89PNG\r\n\x1a\n";
+ static constexpr char jpegSignature[]="\xff\xd8\xff";
+ static constexpr char gif87Signature[]="GIF87a";
+ static constexpr char gif89Signature[]="GIF89a";
+ if(bytes.startsWith(QByteArrayView(pngSignature,8)))return QByteArray("png");
+ if(bytes.startsWith(QByteArrayView(jpegSignature,3)))return QByteArray("jpeg");
+ if(bytes.size()>=12&&bytes.first(4)=="RIFF"&&bytes.sliced(8,4)=="WEBP")return QByteArray("webp");
+ if(bytes.startsWith(QByteArrayView(gif87Signature,6))||bytes.startsWith(QByteArrayView(gif89Signature,6)))return QByteArray("gif");
+ if(bytes.size()>=2&&bytes[0]=='B'&&bytes[1]=='M')return QByteArray("bmp");
+ return {};
+}
 }
