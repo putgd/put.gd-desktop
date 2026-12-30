@@ -76,7 +76,6 @@ TOLERATED = {
     ('src/editor/EditorCanvas.cpp', 'ui'): 'the canvas draws with the app style (Theme, Ui)',
     ('src/ipc/CaptureControl.h', 'core'): 'only the putgd::Error value type, from a header with no core link',
     ('src/ipc/UiControl.h', 'core'): 'only the putgd::Error value type, from a header with no core link',
-    ('src/platform/gnome/GnomeAdapter.h', 'app'): 'the GNOME adapter is also the app\'s RecordingShell',
     ('src/platform/wayland/LayerShellRegionOverlay.cpp', 'ui'): 'the layer-shell selector shares the region widgets',
     ('src/platform/wayland/LayerShellRegionOverlay.h', 'ui'): 'the layer-shell selector shares the region widgets',
     ('src/platform/wayland/region_main.cpp', 'ui'): 'the Wayland region helper uses the app theme and Quick backend',

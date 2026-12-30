@@ -37,7 +37,7 @@ include(GNUInstallDirs)
 include(cmake/BuildVersion.cmake)
 include(cmake/Dependencies.cmake)
 set(CMAKE_AUTOMOC ON)
-set(CMAKE_AUTOUIC ON)
+set(CMAKE_AUTOUIC OFF)
 set(CMAKE_AUTORCC ON)
 
 # The build, in order: each file below uses the targets and variables of the ones before it.

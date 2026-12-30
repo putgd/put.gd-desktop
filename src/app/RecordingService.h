@@ -1,6 +1,7 @@
 #pragma once
 #include "JsonReply.h"
 #include "RecordingBackend.h"
+#include "core/RecordingShell.h"
 #include "core/RecordingClicks.h"
 #include "core/Operation.h"
 #include <QElapsedTimer>
