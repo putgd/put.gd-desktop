@@ -74,6 +74,9 @@ public:
  // the tool is active. The window owns the layer and the recognition.
  void setTextLayer(TextLayer* layer) {textLayer_=layer;update();}
  TextLayer* textLayer() const {return textLayer_;}
+ // Largest text/bubble size in [minimumFontPixels, requested.fontPixels] whose
+ // layout box and exported glyph stroke stay inside the allowed bounds.
+ Shape boundedText(const Shape& original,Shape requested,int handle=4) const;
 signals:
  // Copy text: the selection changed, Ctrl+C on the canvas, Escape with nothing selected.
  void textSelectionChanged();
@@ -111,7 +114,6 @@ private:
  // The selected shape's handle under the pointer: arrow ends, a box's eight
  // handles, or a text label's four corners (text keeps its proportions).
  int selectionHandleAt(const Shape&,const QPointF& widgetPoint) const;
- Shape boundedText(const Shape& original,Shape requested,int handle=4) const;
  Shape scaledText(const Shape& original,int handle,const QPointF& imagePoint) const;
  Shape scaledCircle(const Shape& original,int handle,const QPointF& imagePoint) const;
  quint64 shapeAt(const QPointF& imagePoint) const;

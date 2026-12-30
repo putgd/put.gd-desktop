@@ -19,11 +19,17 @@
 #include <QDBusMessage>
 #endif
 #include <algorithm>
+#include <cmath>
+#include <vector>
+#include <QBuffer>
 #include <QClipboard>
 #include <QColorDialog>
 #include <QComboBox>
 #include <QFileDialog>
+#include <QFontDatabase>
 #include <QImageReader>
+#include <QImageWriter>
+#include <QtEndian>
 #include <QDialog>
 #include <QDir>
 #include <QFile>
@@ -1260,6 +1266,295 @@ private slots:
   const QByteArray recovered=writeCopy(window,root.filePath("after-error.png"),reason);
   QVERIFY2(!recovered.isEmpty(),qPrintable(reason));
   QCOMPARE(recovered,saved);
+ }
+ // Exhaustive parity check: EditorCanvas::boundedText() must choose the exact
+ // same fontPixels and rect as the descending reference linear scan across
+ // text kinds, picture edges/corners/interior, all handles, font sizes 8..200,
+ // and bad/degenerate inputs.
+ void boundedTextMatchesReferenceLinearScan(){
+  auto referenceDirect=[](const EditDocument& doc,const Shape& original,Shape requested,int handle){
+   const QRectF allowed=QRectF(doc.crop()).united(QRectF(original.rect)).united(textOutputBounds(original));
+   for(int pixels=requested.fontPixels;pixels>=minimumFontPixels;--pixels){
+    requested.fontPixels=pixels;
+    requested.rect.setSize(requested.labelSize());
+    if(handle==0)requested.rect.moveBottomRight(original.rect.bottomRight());
+    else if(handle==2)requested.rect.moveBottomLeft(original.rect.bottomLeft());
+    else if(handle==6)requested.rect.moveTopRight(original.rect.topRight());
+    else requested.rect.moveTopLeft(original.rect.topLeft());
+    if(allowed.contains(QRectF(requested.rect))&&allowed.contains(textOutputBounds(requested)))return requested;
+   }
+   return original;
+  };
+  // Precomputing the descending linear scan for every requested size in 8..200
+  // in a single ascending pass is mathematically identical: for each r, the
+  // largest fitting p <= r is the last fitting p seen up to r.
+  auto referenceTable=[](const EditDocument& doc,const Shape& original,const Shape& requestedTemplate,int handle){
+   const QRectF allowed=QRectF(doc.crop()).united(QRectF(original.rect)).united(textOutputBounds(original));
+   std::vector<Shape> table(size_t(maximumFontPixels+1),original);
+   Shape best=original;
+   for(int pixels=minimumFontPixels;pixels<=maximumFontPixels;++pixels){
+    Shape cand=requestedTemplate;
+    cand.fontPixels=pixels;
+    cand.rect.setSize(cand.labelSize());
+    if(handle==0)cand.rect.moveBottomRight(original.rect.bottomRight());
+    else if(handle==2)cand.rect.moveBottomLeft(original.rect.bottomLeft());
+    else if(handle==6)cand.rect.moveTopRight(original.rect.topRight());
+    else cand.rect.moveTopLeft(original.rect.topLeft());
+    if(allowed.contains(QRectF(cand.rect))&&allowed.contains(textOutputBounds(cand)))best=cand;
+    table[size_t(pixels)]=best;
+   }
+   return table;
+  };
+  // Minimal synthetic CBDT/CBLC color bitmap emoji font (U+1F680 🚀, U+1F389 🎉)
+  // so picture-font bounds are covered even when no system emoji font is installed.
+  auto makeColorEmojiFont=[](const QString& familyName){
+   auto be16=[](QByteArray& out,quint16 v){char b[2];qToBigEndian(v,b);out.append(b,2);};
+   auto be32=[](QByteArray& out,quint32 v){char b[4];qToBigEndian(v,b);out.append(b,4);};
+   auto solidPng=[](const QColor& c){
+    QImage img(16,16,QImage::Format_ARGB32);img.fill(Qt::transparent);
+    for(int y=2;y<14;++y)for(int x=2;x<14;++x)img.setPixelColor(x,y,c);
+    QByteArray png;QBuffer buf(&png);buf.open(QIODevice::WriteOnly);QImageWriter(&buf,"png").write(img);return png;
+   };
+   const QByteArray png1=solidPng(QColor(0,188,212)),png2=solidPng(QColor(34,197,94));
+   QByteArray cbdt;be32(cbdt,0x00030000);
+   auto addGlyph=[&](const QByteArray& png){
+    const quint32 off=quint32(cbdt.size())-4;
+    cbdt.append(char(16)).append(char(16)).append(char(0)).append(char(16)).append(char(16));
+    be32(cbdt,quint32(png.size()));cbdt.append(png);return off;
+   };
+   const quint32 off1=addGlyph(png1),off2=addGlyph(png2),offEnd=quint32(cbdt.size())-4;
+   QByteArray cblc;be32(cblc,0x00030000);be32(cblc,1);
+   be32(cblc,56);be32(cblc,28);be32(cblc,1);be32(cblc,0);
+   cblc.append(char(16)).append(char(0)).append(char(16)).append(QByteArray(9,0));
+   cblc.append(QByteArray(12,0));
+   be16(cblc,1);be16(cblc,2);cblc.append(char(16)).append(char(16)).append(char(32)).append(char(1));
+   be16(cblc,1);be16(cblc,2);be32(cblc,8);
+   be16(cblc,1);be16(cblc,17);be32(cblc,4);be32(cblc,off1);be32(cblc,off2);be32(cblc,offEnd);
+   QByteArray cmap;be16(cmap,0);be16(cmap,1);be16(cmap,3);be16(cmap,10);be32(cmap,12);
+   be16(cmap,12);be16(cmap,0);be32(cmap,16+24);be32(cmap,0);be32(cmap,2);
+   be32(cmap,0x1F389);be32(cmap,0x1F389);be32(cmap,2);
+   be32(cmap,0x1F680);be32(cmap,0x1F680);be32(cmap,1);
+   QByteArray head(54,0);
+   qToBigEndian<quint32>(0x00010000,head.data()+0);qToBigEndian<quint32>(0x00010000,head.data()+4);
+   qToBigEndian<quint32>(0x5F0F3CF5,head.data()+12);qToBigEndian<quint16>(0x000B,head.data()+16);
+   qToBigEndian<quint16>(1024,head.data()+18);qToBigEndian<qint16>(-256,head.data()+38);
+   qToBigEndian<qint16>(1024,head.data()+40);qToBigEndian<qint16>(1024,head.data()+42);
+   qToBigEndian<quint16>(8,head.data()+46);qToBigEndian<qint16>(2,head.data()+48);
+   QByteArray hhea(36,0);
+   qToBigEndian<quint32>(0x00010000,hhea.data()+0);qToBigEndian<qint16>(900,hhea.data()+4);
+   qToBigEndian<qint16>(-250,hhea.data()+6);qToBigEndian<quint16>(1024,hhea.data()+10);
+   qToBigEndian<qint16>(1,hhea.data()+18);qToBigEndian<quint16>(3,hhea.data()+34);
+   QByteArray hmtx;for(int i=0;i<3;++i){be16(hmtx,1024);be16(hmtx,0);}
+   QByteArray maxp;be32(maxp,0x00005000);be16(maxp,3);
+   QByteArray os2(96,0);
+   qToBigEndian<quint16>(4,os2.data()+0);qToBigEndian<qint16>(1024,os2.data()+2);
+   qToBigEndian<quint16>(400,os2.data()+4);qToBigEndian<quint16>(5,os2.data()+6);
+   qToBigEndian<quint16>(0x0040,os2.data()+62);qToBigEndian<quint16>(0xFFFF,os2.data()+64);qToBigEndian<quint16>(0xFFFF,os2.data()+66);
+   qToBigEndian<qint16>(900,os2.data()+68);qToBigEndian<qint16>(-250,os2.data()+70);
+   qToBigEndian<quint16>(900,os2.data()+74);qToBigEndian<quint16>(250,os2.data()+76);
+   QByteArray post(32,0);qToBigEndian<quint32>(0x00030000,post.data()+0);
+   auto utf16be=[&](const QString& s){QByteArray b;for(const QChar ch:s)be16(b,ch.unicode());return b;};
+   const QList<QPair<quint16,QByteArray>> names{{1,utf16be(familyName)},{2,utf16be("Regular")},{4,utf16be(familyName)},{6,utf16be(familyName)}};
+   QByteArray name;be16(name,0);be16(name,quint16(names.size()));be16(name,quint16(6+names.size()*12));
+   QByteArray nameStr;
+   for(const auto& [id,bytes]:names){be16(name,3);be16(name,1);be16(name,0x0409);be16(name,id);be16(name,quint16(bytes.size()));be16(name,quint16(nameStr.size()));nameStr.append(bytes);}
+   name.append(nameStr);
+   const QList<QPair<QByteArray,QByteArray>> tables{{"CBDT",cbdt},{"CBLC",cblc},{"OS/2",os2},{"cmap",cmap},{"head",head},{"hhea",hhea},{"hmtx",hmtx},{"maxp",maxp},{"name",name},{"post",post}};
+   QByteArray sfnt;be32(sfnt,0x00010000);be16(sfnt,quint16(tables.size()));be16(sfnt,128);be16(sfnt,3);be16(sfnt,quint16(tables.size()*16-128));
+   quint32 offset=quint32(12+tables.size()*16);QByteArray body;
+   auto checksum=[](const QByteArray& data){
+    quint32 sum=0;for(qsizetype i=0;i<data.size();i+=4){quint32 w=0;for(int j=0;j<4;++j)w=(w<<8)|(i+j<data.size()?quint8(data[i+j]):0);sum+=w;}return sum;
+   };
+   for(const auto& [tag,data]:tables){
+    sfnt.append(tag);be32(sfnt,checksum(data));be32(sfnt,offset);be32(sfnt,quint32(data.size()));
+    body.append(data);while(body.size()%4)body.append('\0');offset=quint32(12+tables.size()*16+body.size());
+   }
+   return sfnt+body;
+  };
+  const QString emojiFamily=QStringLiteral("PutgdTestEmojiBoundedText");
+  const int emojiFontId=QFontDatabase::addApplicationFontFromData(makeColorEmojiFont(emojiFamily));
+  QVERIFY2(emojiFontId>=0,"failed to load synthetic CBDT/CBLC test font");
+  const auto cleanupFont=qScopeGuard([emojiFontId]{QFontDatabase::removeApplicationFont(emojiFontId);});
+
+  auto makeLabel=[](Shape::Kind kind,const QString& text,int initPx,QPoint at,const QString& family={}){
+   Shape s;s.kind=kind;s.text=text;s.fontPixels=initPx;s.fontFamily=family;s.color=QColor(220,38,38);
+   s.rect=QRect(at,s.labelSize());
+   if(kind==Shape::Kind::Bubble)s.to=s.rect.bottomLeft()+QPoint(8,24);
+   return s;
+  };
+  auto verifyAllSizes=[&](const QString& label,const EditDocument& doc,const EditorCanvas& canvas,
+                          const Shape& original,const Shape& requestedTemplate,int handle){
+   const auto table=referenceTable(doc,original,requestedTemplate,handle);
+   for(int reqPx=minimumFontPixels;reqPx<=maximumFontPixels;++reqPx){
+    Shape req=requestedTemplate;req.fontPixels=reqPx;
+    const Shape actual=canvas.boundedText(original,req,handle);
+    const Shape& expected=table[size_t(reqPx)];
+    QVERIFY2(actual.fontPixels==expected.fontPixels&&actual.rect==expected.rect&&actual==expected,
+             qPrintable(QString("%1 handle=%2 req=%3: actual=(px=%4 rect=%5,%6 %7x%8) expected=(px=%9 rect=%10,%11 %12x%13)")
+              .arg(label).arg(handle).arg(reqPx)
+              .arg(actual.fontPixels).arg(actual.rect.x()).arg(actual.rect.y()).arg(actual.rect.width()).arg(actual.rect.height())
+              .arg(expected.fontPixels).arg(expected.rect.x()).arg(expected.rect.y()).arg(expected.rect.width()).arg(expected.rect.height())));
+   }
+   // Spot-check direct reference linear scan on boundary values.
+   for(const int reqPx:{0,minimumFontPixels-1,minimumFontPixels,13,14,19,20,64,maximumFontPixels}){
+    Shape req=requestedTemplate;req.fontPixels=reqPx;
+    const Shape actual=canvas.boundedText(original,req,handle);
+    const Shape expected=referenceDirect(doc,original,req,handle);
+    QVERIFY2(actual==expected,qPrintable(QString("%1 direct handle=%2 req=%3: actual px=%4 expected px=%5")
+             .arg(label).arg(handle).arg(reqPx).arg(actual.fontPixels).arg(expected.fontPixels)));
+   }
+  };
+
+  const QString shortWord=QStringLiteral("Important");
+  const QString sawtoothText=QString::fromUtf8("\xC3\x84\xC3\xB6\xC3\xBC \xC3\x89\xC3\x85 gyjpq");
+  const QString mediumFive=QStringLiteral("Click here to save changes");
+  const QString longTwenty=QStringLiteral("Please verify the deployment configuration settings carefully before publishing this production release to all connected regional edge servers today");
+  const QString multiline=QStringLiteral("First line\nSecond line");
+  const QString unicodeEmoji=QString::fromUtf8("\xC3\x84\xC3\xB6\xC3\xBC \xF0\x9F\x9A\x80 \xF0\x9F\x8E\x89");
+
+  // 1. 1080p edge at (0,0) (exercises the full 200 -> ~19 textOutputBounds range
+  //    where layout box fits well past the stroke edge).
+  {
+   QImage hd(1920,1080,QImage::Format_RGB32);hd.fill(QColor("#20242c"));
+   EditDocument doc(hd);EditorCanvas canvas(doc);
+   const struct {const char* name;Shape::Kind kind;QString text;int initPx;QString family;} cases[]={
+    {"1080p_short_1w_0_0",Shape::Kind::Text,shortWord,12,{}},
+    {"1080p_long_20w_0_0",Shape::Kind::Text,longTwenty,12,{}},
+    {"1080p_bubble_0_0",Shape::Kind::Bubble,QStringLiteral("Bubble note"),12,{}},
+   };
+   for(const auto& c:cases){
+    const Shape orig=makeLabel(c.kind,c.text,c.initPx,QPoint(0,0),c.family);
+    verifyAllSizes(QString::fromLatin1(c.name),doc,canvas,orig,orig,4);
+   }
+   // Spot-check 5-word 1080p across key sizes (full 8..200 runs on 420x260 below).
+   {
+    const Shape orig=makeLabel(Shape::Kind::Text,mediumFive,12,QPoint(0,0));
+    for(const int reqPx:{8,9,12,13,14,15,18,19,20,24,32,64,100,128,129,160,200}){
+     Shape req=orig;req.fontPixels=reqPx;
+     QCOMPARE(canvas.boundedText(orig,req,4),referenceDirect(doc,orig,req,4));
+    }
+   }
+  }
+
+  // 2. All 4 picture edges + corners + interior across handles 0, 2, 4, 6 on compact 420x260.
+  {
+   QImage compact(420,260,QImage::Format_RGB32);compact.fill(QColor("#20242c"));
+   EditDocument doc(compact);EditorCanvas canvas(doc);
+   auto placedAtEdge=[&](Shape::Kind kind,const QString& text,int initPx,const QString& where,const QString& family={}){
+    Shape s=makeLabel(kind,text,initPx,QPoint(0,0),family);
+    if(where==QStringLiteral("top_edge"))s.rect.moveTopLeft(QPoint(120,0));
+    else if(where==QStringLiteral("bottom_right"))s.rect.moveBottomRight(QPoint(compact.width()-1,compact.height()-1));
+    else if(where==QStringLiteral("left_edge"))s.rect.moveTopLeft(QPoint(0,110));
+    else if(where==QStringLiteral("interior"))s.rect.moveTopLeft(QPoint(120,96));
+    if(kind==Shape::Kind::Bubble)s.to=s.defaultTail(doc.crop());
+    return s;
+   };
+   // Short 1w across all 5 placements covering all 4 corner handles (0, 2, 4, 6).
+   for(const QString& where:{QStringLiteral("origin"),QStringLiteral("top_edge"),QStringLiteral("bottom_right"),QStringLiteral("left_edge"),QStringLiteral("interior")}){
+    const Shape orig=placedAtEdge(Shape::Kind::Text,shortWord,12,where);
+    const QList<int> handles=(where==QStringLiteral("interior"))?QList<int>{0,2,4,6}
+     :(where==QStringLiteral("bottom_right"))?QList<int>{0,4}
+     :(where==QStringLiteral("top_edge"))?QList<int>{6}
+     :(where==QStringLiteral("left_edge"))?QList<int>{2}
+     :QList<int>{4};
+    for(const int h:handles)verifyAllSizes(QString("short_%1").arg(where),doc,canvas,orig,orig,h);
+   }
+   // Sawtooth-prone accented/descender text on top edge, bottom-right, and origin.
+   for(const auto& [where,h]:QList<QPair<QString,int>>{{"origin",4},{"top_edge",4},{"bottom_right",0}}){
+    const Shape orig=placedAtEdge(Shape::Kind::Text,sawtoothText,14,where);
+    verifyAllSizes(QString("sawtooth_%1").arg(where),doc,canvas,orig,orig,h);
+   }
+   // Medium 5w and Long 20w across all 5 placements.
+   for(const auto& [name,text]:QList<QPair<QString,QString>>{{"medium5",mediumFive},{"long20",longTwenty}}){
+    for(const QString& where:{QStringLiteral("origin"),QStringLiteral("top_edge"),QStringLiteral("bottom_right"),QStringLiteral("left_edge"),QStringLiteral("interior")}){
+     const Shape orig=placedAtEdge(Shape::Kind::Text,text,12,where);
+     const int handle=(where==QStringLiteral("bottom_right"))?0:(where==QStringLiteral("left_edge"))?2:(where==QStringLiteral("top_edge"))?6:4;
+     verifyAllSizes(QString("%1_%2").arg(name,where),doc,canvas,orig,orig,handle);
+    }
+   }
+   // Multiline, Unicode/Emoji, and Speech Bubble across origin, bottom-right, and interior.
+   const struct {const char* name;Shape::Kind kind;QString text;QString family;} extraKinds[]={
+    {"multiline",Shape::Kind::Text,multiline,{}},
+    {"emoji",Shape::Kind::Text,unicodeEmoji,emojiFamily},
+    {"bubble",Shape::Kind::Bubble,QStringLiteral("Speech bubble"),{}},
+   };
+   for(const auto& ek:extraKinds){
+    for(const auto& [where,h]:QList<QPair<QString,int>>{{"origin",4},{"bottom_right",0},{"interior",2}}){
+     const Shape orig=placedAtEdge(ek.kind,ek.text,12,where,ek.family);
+     verifyAllSizes(QString("%1_%2").arg(QString::fromLatin1(ek.name),where),doc,canvas,orig,orig,h);
+    }
+   }
+   // Font-family change (applyStyleToSelection path where requested.fontFamily != original.fontFamily).
+   {
+    const Shape orig=placedAtEdge(Shape::Kind::Text,shortWord,24,QStringLiteral("origin"));
+    Shape reqTemplate=orig;reqTemplate.fontFamily=QStringLiteral("DejaVu Serif");
+    verifyAllSizes(QStringLiteral("font_family_switch"),doc,canvas,orig,reqTemplate,4);
+   }
+   // Label partially outside a later crop: can shrink without jumping its anchor.
+   {
+    EditDocument croppedDoc(compact);
+    const Shape orig=makeLabel(Shape::Kind::Text,shortWord,28,QPoint(20,20));
+    QVERIFY(croppedDoc.setCrop(QRect(60,40,300,180)));
+    EditorCanvas croppedCanvas(croppedDoc);
+    for(const int h:{0,4})verifyAllSizes(QStringLiteral("cropped_outside"),croppedDoc,croppedCanvas,orig,orig,h);
+   }
+  }
+
+  // 3. Bad / degenerate conditions: tiny image (< minimumFontPixels), empty text,
+  //    whitespace-only text, and single huge word.
+  {
+   QImage tiny(4,4,QImage::Format_RGB32);tiny.fill(Qt::black);
+   EditDocument tinyDoc(tiny);EditorCanvas tinyCanvas(tinyDoc);
+   Shape orig=makeLabel(Shape::Kind::Text,shortWord,8,QPoint(0,0));
+   verifyAllSizes(QStringLiteral("tiny_image_4x4"),tinyDoc,tinyCanvas,orig,orig,4);
+   Shape tinyBox=orig;tinyBox.rect=QRect(0,0,4,4);
+   verifyAllSizes(QStringLiteral("tiny_image_4x4_tiny_box"),tinyDoc,tinyCanvas,tinyBox,tinyBox,0);
+  }
+  {
+   EditDocument doc(canvasImage());EditorCanvas canvas(doc);
+   for(const auto& [name,text]:QList<QPair<QString,QString>>{
+        {"empty_text",QString()},
+        {"spaces_only",QStringLiteral("   ")},
+        {"leading_space",QStringLiteral("  Indented")},
+        {"huge_word",QString(120,QLatin1Char('W'))}}){
+    Shape orig=makeLabel(Shape::Kind::Text,text,12,QPoint(0,0));
+    verifyAllSizes(name,doc,canvas,orig,orig,4);
+   }
+  }
+
+  // 4. End-to-end interactive corner-resize drag on EditorCanvas at (0,0) and interior.
+  {
+   QImage hd(1920,1080,QImage::Format_RGB32);hd.fill(QColor("#20242c"));
+   EditDocument doc(hd);
+   EditorCanvas canvas(doc);canvas.resize(1121,741);canvas.fit();
+   const double scale=canvas.zoom();
+   const QPointF offset((canvas.width()-hd.width()*scale)/2.0,(canvas.height()-hd.height()*scale)/2.0);
+   auto toWidgetPt=[&](QPointF img){return offset+img*scale;};
+   for(const bool atEdge:{true,false}){
+    const Shape orig=makeLabel(Shape::Kind::Text,mediumFive,atEdge?12:28,atEdge?QPoint(0,0):QPoint(300,300));
+    const quint64 id=doc.add(orig);
+    canvas.setTool(Tool::Text);canvas.select(id);
+    const QPointF tl=toWidgetPt(QPointF(orig.rect.topLeft()));
+    const QPointF br=toWidgetPt(QPointF(orig.rect.left()+orig.rect.width(),orig.rect.top()+orig.rect.height()));
+    const QPointF target=atEdge?(tl+(br-tl)*18.0):(tl+(br-tl)*3.0);
+    QTest::mousePress(&canvas,Qt::LeftButton,{},br.toPoint());
+    QVERIFY(doc.inGesture());
+    QTest::mouseMove(&canvas,target.toPoint());
+    const Shape dragged=*doc.find(id);
+    QTest::mouseRelease(&canvas,Qt::LeftButton,{},target.toPoint());
+    QVERIFY(!doc.inGesture());
+    // Compute exact reference for the same projected drag scale.
+    const QRectF exact(orig.rect);
+    const QPointF imgNow=(QPointF(target.toPoint())-offset)/scale;
+    const QPointF diag=exact.bottomRight()-exact.topLeft();
+    const double projScale=std::max(0.0,QPointF::dotProduct(imgNow-exact.topLeft(),diag)/QPointF::dotProduct(diag,diag));
+    Shape req=orig;req.fontPixels=std::clamp(int(std::lround(orig.fontPixels*projScale)),minimumFontPixels,maximumFontPixels);
+    const Shape expected=referenceDirect(doc,orig,req,4);
+    QCOMPARE(dragged.fontPixels,expected.fontPixels);
+    QCOMPARE(dragged.rect,expected.rect);
+    QVERIFY(doc.remove(id));
+   }
+  }
  }
 };
 QTEST_MAIN(EditorWindowTest)

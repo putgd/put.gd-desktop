@@ -14,6 +14,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QRawFont>
 #include <QSet>
 #include <QStyleHints>
 #include <QWheelEvent>
@@ -327,15 +328,111 @@ int EditorCanvas::selectionHandleAt(const Shape& shape,const QPointF& p) const {
 // Size edits stop where both the layout box and the exported glyph stroke
 // fit. A label clipped by a later crop can shrink without jumping its anchor.
 Shape EditorCanvas::boundedText(const Shape& original,Shape requested,int handle) const {
+ if(requested.fontPixels<minimumFontPixels||requested.text.isEmpty())return original;
  const QRectF allowed=QRectF(doc_.crop()).united(QRectF(original.rect)).united(textOutputBounds(original));
- for(int pixels=requested.fontPixels;pixels>=minimumFontPixels;--pixels){
-  requested.fontPixels=pixels;
-  requested.rect.setSize(requested.labelSize());
-  if(handle==0)requested.rect.moveBottomRight(original.rect.bottomRight());
-  else if(handle==2)requested.rect.moveBottomLeft(original.rect.bottomLeft());
-  else if(handle==6)requested.rect.moveTopRight(original.rect.topRight());
-  else requested.rect.moveTopLeft(original.rect.topLeft());
-  if(allowed.contains(QRectF(requested.rect))&&allowed.contains(textOutputBounds(requested)))return requested;
+ if(allowed.isEmpty())return original;
+ auto candidateAt=[&](int pixels){
+  Shape candidate=requested;
+  candidate.fontPixels=pixels;
+  candidate.rect.setSize(candidate.labelSize());
+  if(handle==0)candidate.rect.moveBottomRight(original.rect.bottomRight());
+  else if(handle==2)candidate.rect.moveBottomLeft(original.rect.bottomLeft());
+  else if(handle==6)candidate.rect.moveTopRight(original.rect.topRight());
+  else candidate.rect.moveTopLeft(original.rect.topLeft());
+  return candidate;
+ };
+ auto fits=[&](const Shape& candidate){
+  return allowed.contains(QRectF(candidate.rect))&&allowed.contains(textOutputBounds(candidate));
+ };
+ // Fast O(1) interior path: try the requested size directly.
+ {
+  const Shape top=candidateAt(requested.fontPixels);
+  if(allowed.contains(QRectF(top.rect))){
+   const QRectF ink=textOutputBounds(top);
+   if(ink.isEmpty())return original;
+   if(allowed.contains(ink))return top;
+  }
+ }
+ if(requested.fontPixels<=minimumFontPixels)return original;
+
+ // Above strokeLinearMinPixels (14 px), textOutputBounds()'s contrast stroke
+ // width std::max(2.0, pixels / 7.0) scales linearly with pixels instead of
+ // staying flat at 2.0 px. Split the search there so the flat-stroke band
+ // [minimumFontPixels, 13] never lets an anchor-edge dip prune a larger fit.
+ constexpr int strokeLinearMinPixels=14;
+ const bool anchorLeft=handle!=0&&handle!=6;
+ // True when the string has only basic LTR Latin printable characters (no
+ // leading space, control/format chars, combining marks, RTL, or emoji), so on
+ // a vector Text shape origin.x() is fixed with zero integer-metric rounding.
+ const bool basicLatinText=[&]{
+  if(requested.kind!=Shape::Kind::Text||requested.text.at(0).isSpace()||requested.text.at(0)==QChar(0x00AD))return false;
+  for(const QChar c:requested.text){
+   const ushort u=c.unicode();
+   const bool asciiPrintable=u>=0x20&&u<=0x7E;
+   const bool latinPrintable=u>=0xA0&&u<=0x024F&&u!=0x00AD;
+   if(!asciiPrintable&&!latinPrintable)return false;
+  }
+  return true;
+ }();
+ std::optional<bool> vectorOutlineFont;
+ auto isVectorLeftAnchor=[&]{
+  if(!basicLatinText)return false;
+  if(!vectorOutlineFont){
+   const QRawFont raw=QRawFont::fromFont(textFont(requested.fontFamily,strokeLinearMinPixels));
+   vectorOutlineFont=raw.isValid()&&raw.fontTable("CBLC").isEmpty()&&raw.fontTable("CPAL").isEmpty()&&
+                     raw.fontTable("sbix").isEmpty()&&raw.fontTable("SVG ").isEmpty()&&
+                     (!raw.fontTable("loca").isEmpty()||!raw.fontTable("CFF ").isEmpty()||!raw.fontTable("CFF2").isEmpty());
+  }
+  return *vectorOutlineFont;
+ };
+ const qreal generalMargin=basicLatinText?2.0:4.0;
+ bool inkAlwaysEmpty=false;
+
+ // Exact pruning search for the largest pixels in [lo, hi] (lo >= 14) that
+ // fits. Fitting at mid discards [lo, mid-1] without assumption; failing with
+ // an overflow strictly beyond that edge's rounding/sawtooth margin guarantees
+ // no q > mid can fit and prunes [mid, hi]. Inside the narrow gray zone
+ // (0 < overflow <= margin), searching [mid+1, hi] before [lo, mid-1] keeps
+ // exact bit-identical parity with the descending linear scan.
+ auto searchMax=[&](auto&& self,int lo,int hi)->std::optional<Shape>{
+  if(lo>hi||inkAlwaysEmpty)return std::nullopt;
+  const int mid=lo+(hi-lo)/2;
+  const Shape candidate=candidateAt(mid);
+  const QRectF box(candidate.rect);
+  if(!allowed.contains(box)){
+   if(!box.isEmpty()){
+    const qreal boxOv=std::max({allowed.left()-box.left(),box.right()-allowed.right(),
+                                allowed.top()-box.top(),box.bottom()-allowed.bottom()});
+    if(boxOv>generalMargin)return self(self,lo,mid-1);
+   }
+   if(auto higher=self(self,mid+1,hi))return higher;
+   return self(self,lo,mid-1);
+  }
+  const QRectF ink=textOutputBounds(candidate);
+  if(ink.isEmpty()){inkAlwaysEmpty=true;return std::nullopt;}
+  if(allowed.contains(ink)){
+   if(auto higher=self(self,mid+1,hi))return higher;
+   return candidate;
+  }
+  const qreal ovL=allowed.left()-ink.left();
+  const qreal ovR=ink.right()-allowed.right();
+  const qreal ovT=allowed.top()-ink.top();
+  const qreal ovB=ink.bottom()-allowed.bottom();
+  const qreal leftMargin=(anchorLeft&&ovL>0.12&&ovL<=generalMargin&&isVectorLeftAnchor())?0.12:generalMargin;
+  if(ovL>leftMargin||ovR>generalMargin||ovT>generalMargin||ovB>generalMargin)
+   return self(self,lo,mid-1);
+  if(auto higher=self(self,mid+1,hi))return higher;
+  return self(self,lo,mid-1);
+ };
+
+ const int upperLo=std::max(minimumFontPixels,strokeLinearMinPixels);
+ if(requested.fontPixels-1>=upperLo){
+  if(auto found=searchMax(searchMax,upperLo,requested.fontPixels-1))return *found;
+ }
+ if(inkAlwaysEmpty)return original;
+ // At most 6 sizes remain below strokeLinearMinPixels (13 down to 8).
+ for(int pixels=std::min(requested.fontPixels-1,strokeLinearMinPixels-1);pixels>=minimumFontPixels;--pixels){
+  if(auto candidate=candidateAt(pixels);fits(candidate))return candidate;
  }
  return original;
 }
