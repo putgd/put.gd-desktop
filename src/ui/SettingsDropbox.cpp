@@ -3,7 +3,7 @@
 // Kept out of SettingsWindow.cpp; the form widgets live in DropboxPanel.
 #include "SettingsWindow.h"
 #include "DropboxPanel.h"
-#include "ui/OpenLink.h"
+#include "OAuthSignInController.h"
 #include "storage/dropbox/DropboxCommon.h"
 #include <QApplication>
 #include <QComboBox>
@@ -11,110 +11,28 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
-#include <QPointer>
 #include <QPushButton>
 #include <QRadioButton>
-#include <QTimer>
 #include "putgd/strings/settings.h"
 
 namespace putgd {
+OAuthSignInController SettingsWindow::dropboxController() {
+    return {*this, dropboxPanel_, dropboxSignInSetup_, dropboxAdoptedSetup_,
+            dropboxCancelPending_, dropbox::authUrlAllowed};
+}
+
 void SettingsWindow::dropboxSignInEvent(const QString& setupId, const QUrl& url) {
-    if (!dropboxPanel_ || providerType_->currentData().toString() != dropbox::providerId) return;
-    QJsonObject job;
-    for (const auto& value : std::as_const(setupJobs_))
-        if (value.toObject()["setupId"] == setupId) job = value.toObject();
-    if (job["kind"] != QLatin1String("connectAccount") || job["profileId"] != profileId_->text()) return;
-    if (dropboxSignInSetup_.isEmpty()) {
-        dropboxSignInSetup_ = setupId;
-        dropboxAdoptedSetup_ = setupId;
-        if (dropboxPanel_->signIn() == DropboxPanel::SignIn::Idle)
-            dropboxPanel_->setSignIn(DropboxPanel::SignIn::Starting);
-    }
-    if (setupId != dropboxSignInSetup_ || url.isEmpty() ||
-        dropboxPanel_->signIn() == DropboxPanel::SignIn::Waiting ||
-        dropboxPanel_->signIn() == DropboxPanel::SignIn::BrowserFailed)
-        return;
-    const auto settings = dropboxPanel_->settings();
-    if (!dropbox::authUrlAllowed(url, settings)) return;
-    dropboxPanel_->setSignIn(DropboxPanel::SignIn::Waiting, url);
-    if (dropboxAdoptedSetup_ != setupId) openDropboxBrowser();
-    emit viewStateChanged();
+    if (providerType_->currentData().toString() == dropbox::providerId)
+        dropboxController().receive(setupId, url);
 }
 
-void SettingsWindow::openDropboxBrowser() {
-    if (!dropboxPanel_ || !dropboxPanel_->signInUrl().isValid()) return;
-    const auto settings = dropboxPanel_->settings();
-    if (!dropbox::authUrlAllowed(dropboxPanel_->signInUrl(), settings)) return;
-    const auto id = dropboxSignInSetup_;
-    Ui::openLink(dropboxPanel_->signInUrl(), [guard = QPointer<SettingsWindow>(this), id](const QJsonObject& result) {
-        if (!guard || guard->dropboxSignInSetup_ != id ||
-            guard->dropboxPanel_->signIn() == DropboxPanel::SignIn::Idle)
-            return;
-        guard->dropboxPanel_->setSignIn(result["opened"].toBool()
-                                            ? DropboxPanel::SignIn::Waiting
-                                            : DropboxPanel::SignIn::BrowserFailed);
-        emit guard->viewStateChanged();
-    });
-}
-
-void SettingsWindow::cancelDropboxSignIn() {
-    if (dropboxSignInSetup_.isEmpty()) {
-        if (dropboxPanel_->signIn() != DropboxPanel::SignIn::Idle) dropboxCancelPending_ = true;
-        dropboxPanel_->setSignIn(DropboxPanel::SignIn::Idle);
-        emit viewStateChanged();
-        return;
-    }
-    settings_.request("setup.cancel", {{"id", dropboxSignInSetup_}}, this, [this](Error e, QJsonObject) {
-        if (e) status(e);
-    });
-}
+void SettingsWindow::openDropboxBrowser() { dropboxController().openBrowser(); }
+void SettingsWindow::cancelDropboxSignIn() { dropboxController().cancel(); }
 
 void SettingsWindow::revokeDropboxBeforeRemoving(const QString& profileId) {
-    const auto proceed = [guard = QPointer<SettingsWindow>(this), profileId, keychain = selectedLoginInKeychain()](bool confirmed, bool sharedPreserved, const QJsonObject& job) {
-        if (!guard) return;
-        const int index = guard->profile_->findData(profileId);
-        if (index < 0) return;
-        if (guard->profile_->currentIndex() != index) guard->profile_->setCurrentIndex(index);
-        if (guard->profileId_->text() != profileId || guard->removalWaitsForKeychain(job)) return;
-        guard->dropboxRemoving_ = profileId;
-        if (auto* remove = guard->findControl<QPushButton*>("removeDestination")) remove->click();
-        if (!confirmed && !sharedPreserved) {
-            guard->sayOnceRemoved(profileId, withLoginLeft(putgd::strings::settings::settings_dropbox::removed_locally_but_couldnt_confirm(), keychain, job));
-        }
-    };
-    setupFeedback(putgd::strings::settings::settings_dropbox::signing_out_of_dropbox());
-    settings_.request("setup.signOut",
-                      {{"profileId", profileId}, {"expectedRevision", settings_.revision()}, {"input", QJsonObject{{"eraseAll", true}}}},
-                      this, [this, proceed](Error e, QJsonObject data) {
-        if (e) { proceed(false, false, {}); return; }
-        const auto id = data["setupId"].toString();
-        QPointer<QTimer> timer = new QTimer(this);
-        auto polls = std::make_shared<int>(0);
-        auto inFlight = std::make_shared<bool>(false);
-        connect(timer, &QTimer::timeout, this, [this, timer, id, polls, inFlight, proceed] {
-            if (*inFlight || !timer) return;
-            if (++*polls > 400) { timer->stop(); timer->deleteLater(); proceed(false, false, {}); return; }
-            *inFlight = true;
-            settings_.request("setup.inspect", {{"id", id}}, this, [this, timer, inFlight, proceed](Error e, QJsonObject job) {
-                *inFlight = false;
-                if (!timer || !timer->isActive()) return;
-                if (!e && job["state"] == QLatin1String("running")) return;
-                timer->stop();
-                timer->deleteLater();
-                const auto res = job["result"].toObject();
-                const bool confirmed = !e && job["state"] == QLatin1String("completed") && res["revoked"].toBool();
-                const bool sharedPreserved = res["sharedGrantPreserved"].toBool();
-                if (!e && res["credentialReferenceDetached"].toBool()) {
-                    settings_.refreshSnapshot([proceed, confirmed, sharedPreserved, job](Error) {
-                        proceed(confirmed, sharedPreserved, job);
-                    });
-                    return;
-                }
-                proceed(confirmed, sharedPreserved, job);
-            });
-        });
-        timer->start(300);
-    });
+    revokeOAuthBeforeRemoving(profileId, dropboxRemoving_,
+        putgd::strings::settings::settings_dropbox::signing_out_of_dropbox(),
+        putgd::strings::settings::settings_dropbox::removed_locally_but_couldnt_confirm());
 }
 
 bool SettingsWindow::dropboxSetupFinished(const QJsonObject& job, const QJsonObject& data, const Error& error, bool currentTest) {

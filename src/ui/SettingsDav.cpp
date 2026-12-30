@@ -54,26 +54,10 @@ void SettingsWindow::revokeBeforeRemoving(const QString& profileId) {
     setupFeedback(putgd::strings::settings::settings_dav::signing_out_of_nextcloud());
     settings_.request("setup.signOut", {{"profileId", profileId}, {"expectedRevision", settings_.revision()}}, this, [this, proceed](Error e, QJsonObject data) {
         if (e) { proceed(false, {}); return; }
-        const auto id = data["setupId"].toString();
-        // One inspection in flight at a time; the timer goes with this window.
-        QPointer<QTimer> timer = new QTimer(this);
-        auto polls = std::make_shared<int>(0);
-        auto inFlight = std::make_shared<bool>(false);
-        connect(timer, &QTimer::timeout, this, [this, timer, id, polls, inFlight, proceed] {
-            if (*inFlight || !timer) return;
-            if (++*polls > 400) { timer->stop(); timer->deleteLater(); proceed(false, {}); return; }
-            *inFlight = true;
-            settings_.request("setup.inspect", {{"id", id}}, this, [timer, inFlight, proceed](Error e, QJsonObject job) {
-                *inFlight = false;
-                if (!timer || !timer->isActive()) return;
-                if (!e && job["state"] == "running") return;
-                timer->stop();
-                timer->deleteLater();
-                // Confirmed only when the server said so: revoked false, with a reason or without, isn't.
-                proceed(!e && job["state"] == "completed" && job["result"].toObject()["revoked"].toBool(), job);
-            });
+        pollSignOut(data["setupId"].toString(), [proceed](bool ok, const QJsonObject& job) {
+            // Only an explicit confirmation from the server counts.
+            proceed(ok && job["state"] == "completed" && job["result"].toObject()["revoked"].toBool(), job);
         });
-        timer->start(300);
     });
 }
 void SettingsWindow::openDavBrowser() {
