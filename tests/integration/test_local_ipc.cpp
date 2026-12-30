@@ -296,6 +296,7 @@ private slots:
   QCOMPARE(inputs,(QList<QJsonObject>{{{"passive",true}},{{"passive",false}}}));
  }
  void rejectedFieldsAndWindowAliases() {
+  QElapsedTimer elapsed;elapsed.start();
   QTemporaryDir dir;
   ProviderRegistry providers;
   SettingsService settings(dir.filePath("config.json"));
@@ -303,6 +304,8 @@ private slots:
   OperationService operations(dir.filePath("data"),settings,providers,source);
   HistoryService history(operations);
   LocalServer server(settings,operations,history);
+  PUTGD_TRY_VERIFY(operations.ready());
+  PageService pages(operations);server.setPageService(&pages);
   server.setUiCommand([](const QString&,const QJsonObject& params,JsonReply reply){reply({},params);});
   const auto call=[&](const QString& method,const QJsonObject& params){
    QJsonObject response;
@@ -317,6 +320,14 @@ private slots:
    QCOMPARE(error["code"].toString(),QString("invalid_request"));
    QCOMPARE(error["details"].toObject(),(QJsonObject{{"field",field},{"reason",reason}}));
   };
+  rejected("page.addToDraft",{{"historyIds",QJsonArray{}}},"historyIds","invalid_value");
+  rejected("page.addToDraft",{{"historyIds",QJsonArray{"id"}},{"unexpected",true}},"params","unexpected_field");
+  rejected("page.addToDraft",{},"params","missing");
+  rejected("recording.review",{{"action","setTrim"},{"id","id"},{"end",QJsonValue::Null},{"cutId",42}},"cutId","invalid_value");
+  rejected("editor.view",{{"id","id"},{"delta",QJsonArray{1}}},"delta","invalid_value");
+  rejected("ui.encryptedLinks",{{"action","mode"},{"mode","invalid"}},"mode","invalid_value");
+  rejected("ui.hotkeys",{{"action","set"},{"hotkeyAction","region"},{"shortcut",""}},"shortcut","invalid_value");
+  rejected("ui.errorLog",{{"action","step"},{"step","unknown"}},"step","invalid_value");
   rejected("ui.show",{{"view","settings"},{"encrypt",true}},"encrypt","invalid_value");
   rejected("ui.show",{{"view","settings"},{"untrusted-name","untrusted-value"}},"params","unexpected_field");
   rejected("settings.patch",{{"patch",QJsonObject{}}},"expectedRevision","missing");
@@ -332,10 +343,16 @@ private slots:
     QCOMPARE(call(method,params)["result"].toObject(),params);
    }
   }
+  for(const auto* method:{"ui.gdriveDestination","ui.dropboxDestination"})
+   for(const auto* field:{"connectTimeoutSeconds","requestTimeoutSeconds"})
+    rejected(method,{{"action","set"},{"field",field},{"value","5"}},"field","invalid_value");
   for(const auto* key:{"includeCancelled","includeCanceled"}){
+   const auto set=call("ui.history",{{"action","setFilter"},{"key",key},{"value","true"}})["result"].toObject();
+   QCOMPARE(set["key"].toString(),QString("includeCanceled"));
    const auto result=call("ui.history",{{"action","removeFilter"},{"key",key}})["result"].toObject();
    QCOMPARE(result["key"].toString(),QString("includeCanceled"));
   }
+  qInfo("session_validation_ms=%lld",elapsed.elapsed());
  }
 #endif
 };

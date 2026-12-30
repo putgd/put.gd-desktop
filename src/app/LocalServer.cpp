@@ -143,6 +143,10 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   if(normalized.value("field")=="requestTimeoutSeconds")normalized["field"]="requestTimeoutMs";
  }
  const auto& p=normalized;
+ const auto destinationFields=[&](const QString& action,const QHash<QString,QStringList>& allowed){
+  return check("action",p.contains("action"),"missing")&&check("action",allowed.contains(action))
+      &&fields(p,{"action"},allowed.value(action));
+ };
  if(stopping_){reply({"ui_stopping",putgd::strings::resident::handover::stopping(),{}},{});return;}
  if(method=="app.handover") {
   if(!fields(p,{"image","version","channel","view","background"})||
@@ -157,7 +161,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
  }
  if(!operations_.ready()&&(method.startsWith("operation.")||method.startsWith("history.")||method.startsWith("delete.")||method=="cache.clear"||(method.startsWith("recording.")&&method!="recording.capabilities"&&method!="recording.windows"&&method!="recording.microphones"))) {reply(operations_.notReadyError(),{});return;}
  if(method=="ui.quit") {
-  if(!p.isEmpty()){reply(invalid(),{});return;}
+  if(!fields(p,{})){reply(invalid(),{});return;}
   if(!uiQuit_){reply({"ui_unavailable",putgd::strings::resident::local_server::resident_has_no_application_quit(),{}},{});return;}
   // No deletion is admitted once the quit is accepted, not only once it runs (#1602).
   history_.stopDeletions();
@@ -198,7 +202,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
  // masked, until store; the reply is the form's state and never carries a value.
  if(method=="ui.customUploader") {
   static const QStringList actions{"inspect","import","openImport","closeImport","store","test"};const auto action=p["action"].toString();
-  if(!fields(p,{"action"},{"path","profileId"})||!check("action",actions.contains(action))||!check("path",(action=="import")==p.contains("path"))||(p.contains("path")&&(!string(p,"path",4096)||!QDir::isAbsolutePath(p["path"].toString())))||(p.contains("profileId")&&!string(p,"profileId",64))){reply(invalid(),{});return;}
+  if(!fields(p,{"action"},{"path","profileId"})||!check("action",actions.contains(action))||!check("path",(action=="import")==p.contains("path"))||(p.contains("path")&&(!string(p,"path",4096)||!check("path",QDir::isAbsolutePath(p["path"].toString()))))||(p.contains("profileId")&&!string(p,"profileId",64))){reply(invalid(),{});return;}
   if(!uiCommand_){reply({"ui_unavailable",putgd::strings::resident::failure::headless(),{}},{});return;}
   uiCommand_("customUploader",p,std::move(reply));return;
  }
@@ -215,7 +219,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   static const QHash<QString,QStringList> allowed{{"inspect",{"profileId"}},{"set",{"field","value","profileId"}},{"paste",{"text","profileId"}},{"add",{"label"}},
    {"test",{"profileId"}},{"trust",{"fingerprint","profileId"}},{"createFolder",{"profileId"}},{"store",{"profileId"}},{"clear",{"field","profileId"}}};
   const auto action=p["action"].toString();
-  bool valid=check("action",allowed.contains(action))&&fields(p,{"action"},allowed.value(action));
+  bool valid=destinationFields(action,allowed);
   // keyFile (#1892): the SSH key file's path, a setting like the others; empty clears it.
   if(valid&&action=="set")valid=check("field",QStringList{"server","user","folder","publicUrlBase","keyFile"}.contains(p["field"].toString()))&&check("value",p["value"].isString()&&p["value"].toString().size()<=4096);
   if(valid&&action=="paste")valid=string(p,"text",4096);
@@ -235,7 +239,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   static const QHash<QString,QStringList> allowed{{"inspect",{"profileId"}},{"set",{"field","value","profileId"}},{"paste",{"text","profileId"}},{"move",{"profileId"}},{"add",{"label"}}};
   static const QStringList fieldNames{"accountId","jurisdiction","bucket","objectPrefix","linkMode","linkValidityDays","publicUrlBase","connectTimeoutMs","requestTimeoutMs","lowSpeedBytesPerSecond","lowSpeedTimeSeconds","advanced"};
   const auto action=p["action"].toString();
-  bool valid=check("action",allowed.contains(action))&&fields(p,{"action"},allowed.value(action));
+  bool valid=destinationFields(action,allowed);
   if(valid&&action=="set")valid=check("field",fieldNames.contains(p["field"].toString()))&&check("value",p["value"].isString()&&p["value"].toString().size()<=2048
    &&(p["field"]!="advanced"||p["value"]=="open"||p["value"]=="closed"));
   if(valid&&action=="paste")valid=string(p,"text",2048);
@@ -252,7 +256,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
    {"test",{"profileId"}},{"store",{"profileId"}}};
   static const QStringList fieldNames{"bucket","objectPrefix","linkMode","linkValidityDays","publicUrlBase","storageClass","connectTimeoutMs","requestTimeoutMs","advanced"};
   const auto action=p["action"].toString();
-  bool valid=check("action",allowed.contains(action))&&fields(p,{"action"},allowed.value(action));
+  bool valid=destinationFields(action,allowed);
   if(valid&&action=="set")valid=check("field",fieldNames.contains(p["field"].toString()))&&check("value",p["value"].isString()&&p["value"].toString().size()<=2048
    &&(p["field"]!="advanced"||p["value"]=="open"||p["value"]=="closed"));
   if(valid&&action=="add")valid=string(p,"label",128);
@@ -270,7 +274,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
    {"clearClient",{"profileId"}},{"store",{"profileId"}},{"test",{"profileId"}},{"unlock",{"profileId"}}};
   static const QStringList fieldNames{"folderId","shareByDefault","connectTimeoutMs","requestTimeoutMs"};
   const auto action=p["action"].toString();
-  bool valid=check("action",allowed.contains(action))&&fields(p,{"action"},allowed.value(action));
+  bool valid=destinationFields(action,allowed);
   if(valid&&action=="set")valid=check("field",fieldNames.contains(p["field"].toString()))&&check("value",p["value"].isString()&&p["value"].toString().size()<=512);
   if(valid&&action=="add")valid=string(p,"label",128);
   if(valid&&action=="createFolder")valid=string(p,"name",255);
@@ -285,7 +289,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
  if(method=="ui.uguuDestination") {
   static const QHash<QString,QStringList> allowed{{"inspect",{"profileId"}},{"set",{"field","value","profileId"}},{"add",{"label"}},{"test",{"profileId"}}};
   const auto action=p["action"].toString();
-  bool valid=check("action",allowed.contains(action))&&fields(p,{"action"},allowed.value(action));
+  bool valid=destinationFields(action,allowed);
   if(valid&&action=="set")valid=check("field",QStringList{"server","allowInsecureHttp"}.contains(p["field"].toString()))&&check("value",p["value"].isString()&&((p["field"]=="server"&&p["value"].toString().size()<=2048)||(p["field"]=="allowInsecureHttp"&&(p["value"]=="true"||p["value"]=="false"))));
   if(valid&&action=="add")valid=string(p,"label",128);
   if(valid&&p.contains("profileId"))valid=string(p,"profileId",64);
@@ -302,7 +306,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
    {"clearClient",{"profileId"}},{"store",{"profileId"}},{"test",{"profileId"}},{"unlock",{"profileId"}}};
   static const QStringList fieldNames{"folderPath","shareByDefault","connectTimeoutMs","requestTimeoutMs"};
   const auto action=p["action"].toString();
-  bool valid=check("action",allowed.contains(action))&&fields(p,{"action"},allowed.value(action));
+  bool valid=destinationFields(action,allowed);
   if(valid&&action=="set")valid=check("field",fieldNames.contains(p["field"].toString()))&&check("value",p["value"].isString()&&p["value"].toString().size()<=1024);
   if(valid&&action=="add")valid=string(p,"label",128);
   if(valid&&action=="createFolder")valid=string(p,"name",255);
@@ -318,9 +322,9 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   static const QHash<QString,QStringList> allowed{{"inspect",{"profileId"}},{"set",{"field","value","profileId"}},{"add",{"label","provider"}},
    {"test",{"profileId"}},{"store",{"profileId"}},{"clearUserhash",{"profileId"}},{"unlock",{"profileId"}}};
   const auto action=p["action"].toString();
-  bool valid=check("action",allowed.contains(action))&&fields(p,{"action"},allowed.value(action));
+  bool valid=destinationFields(action,allowed);
   if(valid&&action=="set")valid=check("field",QStringList{"uploads","expiry"}.contains(p["field"].toString()))&&check("value",p["value"].isString()&&((p["field"]=="uploads"&&(p["value"]=="anonymous"||p["value"]=="userhash"))||(p["field"]=="expiry"&&QStringList{"1h","12h","24h","72h"}.contains(p["value"].toString()))));
-  if(valid&&action=="add")valid=string(p,"label",128)&&(!p.contains("provider")||p["provider"]=="catbox"||p["provider"]=="litterbox");
+  if(valid&&action=="add")valid=string(p,"label",128)&&(!p.contains("provider")||check("provider",p["provider"]=="catbox"||p["provider"]=="litterbox"));
   if(valid&&p.contains("profileId"))valid=string(p,"profileId",64);
   if(!valid){reply(invalid(),{});return;}
   if(!uiCommand_){reply({"ui_unavailable",putgd::strings::resident::failure::headless(),{}},{});return;}
@@ -334,7 +338,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
    {"setOtherUploads",{"otherUploads","profileId"}},{"addOtherUploads",{"provider","label","profileId"}},
    {"test",{"profileId"}},{"check",{"profileId"}},{"signIn",{"profileId"}},{"signOut",{"profileId"}}};
   const auto action=p["action"].toString();
-  bool valid=check("action",allowed.contains(action))&&fields(p,{"action"},allowed.value(action));
+  bool valid=destinationFields(action,allowed);
   if(valid&&action=="set")valid=check("field",QStringList{"account","browser","browserPath"}.contains(p["field"].toString()))&&check("value",p["value"].isString()&&((p["field"]=="account"&&(p["value"]=="anonymous"||p["value"]=="signedIn"))||(p["field"]=="browser"&&QStringList{"auto","chromium","firefox"}.contains(p["value"].toString()))||(p["field"]=="browserPath"&&p["value"].toString().size()<=4096&&!p["value"].toString().contains('\n'))));
   if(valid&&action=="add")valid=string(p,"label",128);
   if(valid&&action=="setOtherUploads")valid=check("otherUploads",p["otherUploads"].isString()&&p["otherUploads"].toString().size()<=64);
@@ -350,7 +354,9 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
  // #2118: show {profileId} opens Destinations at that destination's card, as the tray's Capture region
  // (encrypted) does while its check doesn't pass.
  if(method=="ui.encryptedLinks") {
-  if(!fields(p,{"action"},{"profileId","mode"})||!QStringList{"inspect","mode","unlock","test","show"}.contains(p["action"].toString())||(p["action"]=="mode")!=p.contains("mode")||(p.contains("mode")&&!QStringList{"off","on","passphrase"}.contains(p["mode"].toString()))||(p.contains("profileId")&&!string(p,"profileId",64))||(p["action"]=="show"&&!p.contains("profileId"))){reply(invalid(),{});return;}
+  if(!fields(p,{"action"},{"profileId","mode"})||!check("action",QStringList{"inspect","mode","unlock","test","show"}.contains(p["action"].toString()))
+     ||!check("mode",(p["action"]=="mode")==p.contains("mode")&&(!p.contains("mode")||QStringList{"off","on","passphrase"}.contains(p["mode"].toString())))
+     ||(p.contains("profileId")&&!string(p,"profileId",64))||!check("profileId",p["action"]!="show"||p.contains("profileId"),"missing")){reply(invalid(),{});return;}
   if(p["action"]=="show"){
    if(!uiActivation_){reply({"ui_unavailable",putgd::strings::resident::failure::headless(),{}},{});return;}
    const auto id=p["profileId"].toString();if(!settings_.snapshot().profiles.contains(id)){reply({"profile_not_found",putgd::strings::resident::local_server::no_destination_has_id(),{}},{});return;}
@@ -402,12 +408,16 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   }
   // Exactly one of historyIds (History items) and paths (images on this computer, each an absolute path), with the
   // same answer.
-  if(fields(p,{"paths"})){
+  if(!fields(p,{},{"paths","historyIds"})){reply(invalid(),{});return;}
+  if(p.contains("paths")==p.contains("historyIds")){
+   reply(invalidRequest("params",p.isEmpty()?"missing":"invalid_value"),{});return;
+  }
+  if(p.contains("paths")){
    if(!check("paths",p["paths"].isArray())||p["paths"].toArray().isEmpty()||p["paths"].toArray().size()>PageService::maximumPaths){reply(invalid("paths"),{});return;}
    QStringList paths;for(const auto& path:p["paths"].toArray()){const auto text=path.toString();if(!path.isString()||text.isEmpty()||text.size()>4096||!text.startsWith('/')||text.contains(QChar(0))){reply(invalid("paths"),{});return;}paths.append(text);}
    pages_->addImages(paths,std::move(reply));return;
   }
-  if(!fields(p,{"historyIds"})||!check("historyIds",p["historyIds"].isArray())||p["historyIds"].toArray().isEmpty()||p["historyIds"].toArray().size()>PageService::maximumAdd){reply(invalid("historyIds"),{});return;}
+  if(!check("historyIds",p["historyIds"].isArray())||p["historyIds"].toArray().isEmpty()||p["historyIds"].toArray().size()>PageService::maximumAdd){reply(invalid("historyIds"),{});return;}
   QStringList ids;for(const auto& id:p["historyIds"].toArray()){if(!id.isString()||id.toString().isEmpty()||id.toString().size()>128){reply(invalid("historyIds"),{});return;}ids.append(id.toString());}
   pages_->addToDraft(ids,std::move(reply));return;
  }
@@ -452,7 +462,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
    {"signIn",{"profileId"}},{"cancelSignIn",{"profileId"}},{"openBrowser",{"profileId"}},{"signOut",{"profileId"}},{"createFolder",{"profileId"}},{"test",{"profileId"}},{"unlock",{"profileId"}}};
   static const QStringList fieldNames{"server","folder","address","linkBase","allowInsecureHttp"};
   const auto action=p["action"].toString();
-  bool valid=check("action",allowed.contains(action))&&fields(p,{"action"},allowed.value(action));
+  bool valid=destinationFields(action,allowed);
   if(valid&&action=="set")valid=check("field",fieldNames.contains(p["field"].toString()))&&check("value",p["value"].isString()&&p["value"].toString().size()<=2048);
   if(valid&&action=="add")valid=string(p,"label",128)&&check("provider",p["provider"]=="nextcloud"||p["provider"]=="webdav");
   if(valid&&action=="appPassword")valid=check("value",p["value"]=="show"||p["value"]=="hide");
@@ -463,7 +473,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
  }
  if(method.startsWith("pin.")){operations_.pinCommand(method.mid(4),p,reply);return;}
  if(method=="action.invoke") {
-  if(!fields(p,{"action"},{"source","path","mode","delaySeconds","sensitiveText","captureStyle","person","encrypt"})||(p.contains("encrypt")&&!check("encrypt",p["encrypt"].isBool()))||(p.contains("person")&&!string(p,"person",128))||(p.contains("captureStyle")&&(p["action"]!="edit"||!check("captureStyle",p["captureStyle"].isBool())))||!string(p,"action")||(p.contains("source")&&!string(p,"source",32))||(p.contains("path")&&!string(p,"path",4096))||(p.contains("mode")&&(p["action"]!="record"||!string(p,"mode",16)))){reply(invalid(),{});return;}
+  if(!fields(p,{"action"},{"source","path","mode","delaySeconds","sensitiveText","captureStyle","person","encrypt"})||(p.contains("encrypt")&&!check("encrypt",p["encrypt"].isBool()))||(p.contains("person")&&!string(p,"person",128))||(p.contains("captureStyle")&&!check("captureStyle",p["action"]=="edit"&&p["captureStyle"].isBool()))||!string(p,"action")||(p.contains("source")&&!string(p,"source",32))||(p.contains("path")&&!string(p,"path",4096))||(p.contains("mode")&&!check("mode",p["action"]=="record"&&string(p,"mode",16)))){reply(invalid(),{});return;}
   auto options=p;options.remove("action");options.remove("person");operations_.invoke(p["action"].toString(),reply,options,!fromPerson(p));return;
  }
  // "Upload with put.gd" from a file manager (#1105): absolute paths only; the
@@ -472,7 +482,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
  if(method=="upload.files") {
   // #2079: encrypt {enabled, passphrase?}: this upload's own Encrypt choice, and putgd-cli upload --passphrase-file's passphrase.
   const auto encrypt=p["encrypt"].toObject();
-  if(p.contains("encrypt")&&(!check("encrypt",p["encrypt"].isObject())||!encrypt["enabled"].isBool()||!fields(encrypt,{"enabled"},{"passphrase"})||(encrypt.contains("passphrase")&&(!encrypt["enabled"].toBool()||!string(encrypt,"passphrase",1024)||encrypt["passphrase"].toString().normalized(QString::NormalizationForm_C).toUtf8().size()>1024||encrypt["passphrase"].toString().contains('\n')||encrypt["passphrase"].toString().contains('\r'))))){reply(invalid(),{});return;}
+  if(p.contains("encrypt")&&(!check("encrypt",p["encrypt"].isObject())||!fields(encrypt,{"enabled"},{"passphrase"})||!check("enabled",encrypt["enabled"].isBool())||(encrypt.contains("passphrase")&&!check("passphrase",encrypt["enabled"].toBool()&&string(encrypt,"passphrase",1024)&&encrypt["passphrase"].toString().normalized(QString::NormalizationForm_C).toUtf8().size()<=1024&&!encrypt["passphrase"].toString().contains('\n')&&!encrypt["passphrase"].toString().contains('\r'))))){reply(invalid(),{});return;}
   if(!fields(p,{"paths"},{"installation","profileId","sensitiveText","encrypt"})||!check("paths",!p["paths"].toArray().isEmpty()&&p["paths"].toArray().size()<=10000)
      ||(p.contains("installation")&&!check("installation",QStringList{"system","appimage"}.contains(p["installation"].toString())))||(p.contains("sensitiveText")&&!check("sensitiveText",p["sensitiveText"]=="prompt"||p["sensitiveText"]=="report"))||(p.contains("profileId")&&!string(p,"profileId",64))){reply(invalid(),{});return;}
   QStringList paths;for(const auto& value:p["paths"].toArray()){if(!value.isString()||value.toString().isEmpty()||value.toString().size()>4096||!QDir::isAbsolutePath(value.toString())){reply(invalid("paths"),{});return;}paths.append(value.toString());}
@@ -503,7 +513,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   if(!fields(p,{"id"},{"action","tool","shapeId","rect","percent","delta","pixels","style","number"})||!string(p,"id")||(p.contains("action")&&(!string(p,"action",32)||!check("action",actions.contains(p["action"].toString()))))
      ||(p.contains("tool")&&!string(p,"tool",16))||(p.contains("style")&&!string(p,"style",16))||(p.contains("number")&&!check("number",p["number"].isDouble()))||(p.contains("shapeId")&&!p["shapeId"].isNull()&&!check("shapeId",p["shapeId"].isDouble()))
      ||(p.contains("rect")&&(!check("rect",p["rect"].toArray().size()==4)))||(p.contains("percent")&&!check("percent",p["percent"].isDouble()))||(p.contains("pixels")&&!check("pixels",p["pixels"].isDouble()))
-     ||(p.contains("delta")&&(!check("delta",p["delta"].isArray())||p["delta"].toArray().size()!=2))){reply(invalid(),{});return;}
+     ||(p.contains("delta")&&!check("delta",p["delta"].toArray().size()==2))){reply(invalid(),{});return;}
   auto params=p;params.remove("id");operations_.editorCommand(p["id"].toString(),"view",params,reply);return;
  }
  if(method.startsWith("scroll.")){operations_.scrollCommand(method.mid(7),p,reply);return;}
@@ -514,9 +524,9 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
  if(method=="text.recognize") {
   const auto source=p["source"].toString();const bool screen=QStringList{"region","window","monitor","desktop"}.contains(source);QStringList languages;
   bool valid=fields(p,{"source"},{"path","historyId","languages","copy","delaySeconds"})&&check("source",p["source"].isString()&&TextService::sources().contains(source))
-   &&check("path",(source=="file")==p.contains("path"))&&(!p.contains("path")||(string(p,"path",4096)&&QDir::isAbsolutePath(p["path"].toString())))
+   &&check("path",(source=="file")==p.contains("path"))&&(!p.contains("path")||(string(p,"path",4096)&&check("path",QDir::isAbsolutePath(p["path"].toString()))))
    &&check("historyId",(source=="history")==p.contains("historyId"))&&(!p.contains("historyId")||string(p,"historyId"))
-   &&(!p.contains("copy")||check("copy",p["copy"].isBool()))&&(!p.contains("delaySeconds")||(screen&&wholeNumber("delaySeconds",0,10)&&Settings::captureDelayChoices().contains(p["delaySeconds"].toInt())))
+   &&(!p.contains("copy")||check("copy",p["copy"].isBool()))&&(!p.contains("delaySeconds")||check("delaySeconds",screen&&wholeNumber("delaySeconds",0,10)&&Settings::captureDelayChoices().contains(p["delaySeconds"].toInt())))
    &&(!p.contains("languages")||check("languages",p["languages"].isArray()));
   if(valid&&p.contains("languages")){for(const auto& language:p["languages"].toArray()){valid=valid&&check("languages",language.isString());languages.append(language.toString());}valid=valid&&check("languages",textjob::validLanguages(languages));}
   if(!valid){reply(invalid(),{});return;}
@@ -556,7 +566,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   reply({},operations_.textCapabilities());return;
  }
  if(method=="text.downloadModel"||method=="text.cancelModelDownload"||method=="text.deleteModel") {
-  if(!p.isEmpty()){reply(invalid(),{});return;}
+  if(!fields(p,{})){reply(invalid(),{});return;}
   if(!ocrModels_){reply({"ocr_model_unavailable",putgd::strings::resident::local_server::resident_cannot_manage_paddleocr_models(),{}},{});return;}
   if(method=="text.downloadModel")ocrModels_->download(std::move(reply));
   else if(method=="text.cancelModelDownload")ocrModels_->cancelDownload(std::move(reply));
@@ -596,16 +606,16 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
  // save needs an absolute path and may overwrite; copy and show take neither.
  if(method=="history.qr") {
   const auto mode=p["mode"].toString();const bool save=mode=="save";
-  if(!fields(p,{"id","mode"},{"path","overwrite"})||!string(p,"id")||!check("mode",p["mode"].isString())||!QStringList{"copy","save","show"}.contains(mode)||save!=p.contains("path")
-     ||(save&&(!string(p,"path",4096)||!QDir::isAbsolutePath(p["path"].toString())))||(p.contains("overwrite")&&(!save||!check("overwrite",p["overwrite"].isBool())))){reply(invalid(),{});return;}
+  if(!fields(p,{"id","mode"},{"path","overwrite"})||!string(p,"id")||!check("mode",QStringList{"copy","save","show"}.contains(mode))||!check("path",save==p.contains("path"))
+     ||(save&&(!string(p,"path",4096)||!check("path",QDir::isAbsolutePath(p["path"].toString()))))||(p.contains("overwrite")&&!check("overwrite",save&&p["overwrite"].isBool()))){reply(invalid(),{});return;}
   // show opens the code in the History window, which the user (or ui.show) opened.
   QPointer<LocalServer> guarded(this);
   const auto show=[guarded](const QJsonObject& link,JsonReply done){if(!guarded||!guarded->uiCommand_){done({"ui_unavailable",putgd::strings::resident::failure::headless(),{}},{});return;}guarded->uiCommand_("historyQr",link,std::move(done));};
   history_.qr(p["id"].toString(),mode,p["path"].toString(),p["overwrite"].toBool(),reply,uiCommand_?HistoryService::QrShow(show):HistoryService::QrShow{});return;
  }
  // Screen recording: one session, backend-neutral; the service validates semantics.
- if(method=="recording.capabilities") {if(!p.isEmpty())reply(invalid(),{});else operations_.recordingCommand("capabilities",{},reply);return;}
- if(method=="recording.windows") {if(!p.isEmpty())reply(invalid(),{});else operations_.recordingCommand("windows",{},reply);return;}
+ if(method=="recording.capabilities") {if(!fields(p,{}))reply(invalid(),{});else operations_.recordingCommand("capabilities",{},reply);return;}
+ if(method=="recording.windows") {if(!fields(p,{}))reply(invalid(),{});else operations_.recordingCommand("windows",{},reply);return;}
  if(method=="recording.microphones") {if(!fields(p,{},{"device"})||(p.contains("device")&&!string(p,"device",256))){reply(invalid(),{});return;}operations_.recordingCommand("microphones",p,reply);return;}
  if(method=="recording.prepare") {
   if(!fields(p,{"target","format"},{"codec","fps","adaptiveFps","audio","clickHighlights","maxEdge"})||!check("target",p["target"].isObject())||!string(p,"format",8)||(p.contains("codec")&&!string(p,"codec",8))||(p.contains("audio")&&!check("audio",p["audio"].isObject()))||(p.contains("adaptiveFps")&&!check("adaptiveFps",p["adaptiveFps"].isBool()))||(p.contains("clickHighlights")&&!check("clickHighlights",p["clickHighlights"].isBool()))){reply(invalid(),{});return;}
@@ -643,8 +653,8 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
      ||(p.contains("annotation")&&!check("annotation",p["annotation"].isObject()))
      ||(p.contains("rect")&&(!check("rect",p["rect"].toArray().size()==4)))||(p.contains("maskId")&&!p["maskId"].isNull()&&!string(p,"maskId"))
      ||(p.contains("strength")&&!check("strength",p["strength"].isDouble()))||(p.contains("format")&&!string(p,"format",8))||(p.contains("codec")&&!check("codec",p["codec"].isString()))
-     ||!number("start")||!(number("end")||p["end"].isNull())||(p.contains("cutId")&&!string(p,"cutId"))||(p.contains("editId")&&!string(p,"editId"))||(p.contains("edge")&&!string(p,"edge",8))
-     ||!number("level")||(p.contains("mode")&&!string(p,"mode",8))||!number("dx")||!number("dy")||!number("delta")||(p.contains("open")&&!check("open",p["open"].isBool()))||(p.contains("on")&&!check("on",p["on"].isBool()))||(p.contains("profileId")&&(!check("profileId",p["profileId"].isString())||p["profileId"].toString().size()>128))||(p.contains("at")&&(!check("at",p["at"].isArray())||p["at"].toArray().size()!=2))||!number("width")||!number("height")||!number("lanes")||!number("offset")){reply(invalid(),{});return;}
+     ||!number("start")||(!p["end"].isNull()&&!number("end"))||(p.contains("cutId")&&!string(p,"cutId"))||(p.contains("editId")&&!string(p,"editId"))||(p.contains("edge")&&!string(p,"edge",8))
+     ||!number("level")||(p.contains("mode")&&!string(p,"mode",8))||!number("dx")||!number("dy")||!number("delta")||(p.contains("open")&&!check("open",p["open"].isBool()))||(p.contains("on")&&!check("on",p["on"].isBool()))||(p.contains("profileId")&&!check("profileId",p["profileId"].isString()&&p["profileId"].toString().size()<=128))||(p.contains("at")&&!check("at",p["at"].toArray().size()==2))||!number("width")||!number("height")||!number("lanes")||!number("offset")){reply(invalid(),{});return;}
   operations_.recordingCommand("review",p,reply);return;
  }
  if(method=="recording.saveCopy") {if(!fields(p,{"id","path"},{"overwrite"})||!string(p,"id")||!string(p,"path",4096)||(p.contains("overwrite")&&!check("overwrite",p["overwrite"].isBool()))){reply(invalid(),{});return;}operations_.recordingCommand("saveCopy",p,reply);return;}
@@ -654,10 +664,10 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   operations_.recordingCommand("upload",p,reply);return;}
  // #2079: the Encrypt toggle beside Upload in the editor and recording review, for a capture that hasn't started uploading.
  if(method=="operation.encrypt") {if(!fields(p,{"id","enabled"})||!string(p,"id")||!check("enabled",p["enabled"].isBool())){reply(invalid(),{});return;}operations_.setEncrypt(p["id"].toString(),p["enabled"].toBool(),reply);return;}
- if(method=="operation.recent") {if(!p.isEmpty())reply(invalid(),{});else operations_.recent(reply);return;}
+ if(method=="operation.recent") {if(!fields(p,{}))reply(invalid(),{});else operations_.recent(reply);return;}
  // #1804, #1898: Redact and upload, Open in editor, Upload anyway or Cancel for a capture waiting in sensitive_text_found.
  if(method=="operation.decide") {
-  if(!fields(p,{"id","choice"},{"prompt"})||!string(p,"id")||!string(p,"choice",16)||(p.contains("prompt")&&(!check("prompt",p["prompt"].isDouble())||p["prompt"].toDouble()!=p["prompt"].toInt()||p["prompt"].toInt()<1))){reply(invalid(),{});return;}
+  if(!fields(p,{"id","choice"},{"prompt"})||!string(p,"id")||!string(p,"choice",16)||(p.contains("prompt")&&!check("prompt",p["prompt"].isDouble()&&p["prompt"].toDouble()==p["prompt"].toInt()&&p["prompt"].toInt()>=1))){reply(invalid(),{});return;}
   operations_.decideSensitive(p["id"].toString(),p["choice"].toString(),reply,p["prompt"].toInt());return;
  }
  // #2134: Not sensitive for a capture's sensitive text warning, or in the editor it opened: a false-alarm report.
@@ -687,7 +697,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   if(action=="refresh")required<<"id";
   if(recovery)optional<<"allowRemote";
   if(clear)required<<"confirm";
-  if(!fields(p,required,optional)||(!recovery&&!clear&&action!="usage"&&action!="status"&&action!="scan"&&action!="cancel")||
+  if(!fields(p,required,optional)||!check("action",recovery||clear||action=="usage"||action=="status"||action=="scan"||action=="cancel")||
      (clear&&!check("confirm",p["confirm"]==true))||(p.contains("allowRemote")&&!check("allowRemote",p["allowRemote"].isBool()))||
      (p.contains("id")&&!string(p,"id"))||(p.contains("jobId")&&!string(p,"jobId"))){reply(invalid(),{});return;}
   history_.previewStorage(p,reply);return;
@@ -723,7 +733,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   history_.copyLink(p["id"].toString(),reply,p["format"].toString("link"));return;
  }
  if(method=="history.copyLinks") {
-  if(!fields(p,{"ids"},{"format"})||(p.contains("format")&&!check("format",linkformat::valid(p["format"].toString())))||!check("ids",p["ids"].isArray())||p["ids"].toArray().isEmpty()||p["ids"].toArray().size()>1000) {reply(invalid(),{});return;}
+  if(!fields(p,{"ids"},{"format"})||(p.contains("format")&&!check("format",linkformat::valid(p["format"].toString())))||!check("ids",!p["ids"].toArray().isEmpty()&&p["ids"].toArray().size()<=1000)) {reply(invalid(),{});return;}
   QStringList ids;for(const auto& id:p["ids"].toArray()) {if(!id.isString()||id.toString().isEmpty()||id.toString().size()>128||ids.contains(id.toString())) {reply(invalid("ids"),{});return;}ids.append(id.toString());}
   history_.copyLinks(ids,reply,p["format"].toString("link"));return;
  }
@@ -733,12 +743,12 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   operations_.deleteShortLink(p["id"].toString(),reply);return;
  }
  if(method=="history.forget") {
-  if(!fields(p,{"ids"})||!check("ids",p["ids"].isArray())||p["ids"].toArray().isEmpty()||p["ids"].toArray().size()>1000){reply(invalid(),{});return;}
+  if(!fields(p,{"ids"})||!check("ids",!p["ids"].toArray().isEmpty()&&p["ids"].toArray().size()<=1000)){reply(invalid(),{});return;}
   QStringList ids;for(const auto& id:p["ids"].toArray()){if(!id.isString()||id.toString().isEmpty()||id.toString().size()>138){reply(invalid("ids"),{});return;}ids<<id.toString();}
   history_.forget(ids,std::move(reply));return;
  }
  if(method=="delete.prepare"||method=="delete.confirm") {
-  if(!fields(p,method=="delete.confirm"?QStringList{"ids","acknowledgement"}:QStringList{"ids"})||!check("ids",p["ids"].isArray())||p["ids"].toArray().size()>1000||(method=="delete.confirm"&&!string(p,"acknowledgement",64))) {reply(invalid(),{});return;}
+  if(!fields(p,method=="delete.confirm"?QStringList{"ids","acknowledgement"}:QStringList{"ids"})||!check("ids",p["ids"].isArray()&&p["ids"].toArray().size()<=1000)||(method=="delete.confirm"&&!string(p,"acknowledgement",64))) {reply(invalid(),{});return;}
   QStringList ids;for(const auto& id:p["ids"].toArray()) {if(!id.isString()||id.toString().isEmpty()||id.toString().size()>128) {reply(invalid("ids"),{});return;}ids.append(id.toString());}
   if(method=="delete.prepare")history_.prepareDelete(ids,reply);else history_.deleteConfirmed(ids,p["acknowledgement"].toString(),reply);return;
  }
@@ -825,7 +835,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
  if(method=="ui.diagnostics") {
   static const QStringList actions{"inspect","setDebugLogging","setDesktopDetails","copyDetails","showConfigFolder","refreshDesktopSupport","clearLogs","openPackage","setPackage","savePackage","showInFolder","closePackage"};
   if(!fields(p,{"action"},{"enabled","includeNames","folder","operation","upload"})||!check("action",actions.contains(p["action"].toString()))||(p.contains("enabled")&&!check("enabled",p["enabled"].isBool()))||(p.contains("includeNames")&&!check("includeNames",p["includeNames"].isBool()))||(p.contains("upload")&&!check("upload",p["upload"].isBool()))
-     ||(p.contains("folder")&&(!string(p,"folder",4096)||!QDir::isAbsolutePath(p["folder"].toString())))||(p.contains("operation")&&!string(p,"operation",128))){reply(invalid(),{});return;}
+     ||(p.contains("folder")&&(!string(p,"folder",4096)||!check("folder",QDir::isAbsolutePath(p["folder"].toString()))))||(p.contains("operation")&&!string(p,"operation",128))){reply(invalid(),{});return;}
   if(!uiCommand_){reply({"ui_unavailable",putgd::strings::resident::failure::headless(),{}},{});return;}
   uiCommand_("diagnostics",p,std::move(reply));return;
  }
@@ -881,7 +891,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   });return;
  }
  if(method=="errors.clear") {
-  if(!fields(p,{},{"ids","resolvedOnly"})||(p.contains("resolvedOnly")&&!check("resolvedOnly",p["resolvedOnly"].isBool()))||(p.contains("ids")&&(!check("ids",p["ids"].isArray())||p["ids"].toArray().isEmpty()||p["ids"].toArray().size()>500))){reply(invalid(),{});return;}
+  if(!fields(p,{},{"ids","resolvedOnly"})||(p.contains("resolvedOnly")&&!check("resolvedOnly",p["resolvedOnly"].isBool()))||(p.contains("ids")&&(!check("ids",!p["ids"].toArray().isEmpty()&&p["ids"].toArray().size()<=500)))){reply(invalid(),{});return;}
   QStringList ids;for(const auto& id:p["ids"].toArray()){if(!id.isString()||id.toString().isEmpty()||id.toString().size()>64){reply(invalid("ids"),{});return;}ids<<id.toString();}
   errorLog_->clear(ids,p["resolvedOnly"].toBool(),std::move(reply));return;
  }
@@ -890,8 +900,8 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
  if(method=="errors.record") {
   static const QStringList kinds=ErrorLog::kinds();
   static const QRegularExpression codePattern("^[a-z][a-z0-9_]{0,63}$"),idPattern("^[A-Za-z0-9][A-Za-z0-9._:-]{0,137}$");
-  const auto identifier=[&p](const char* key){return !p.contains(QLatin1String(key))||(p[QLatin1String(key)].isString()&&idPattern.match(p[QLatin1String(key)].toString()).hasMatch());};
-  if(!fields(p,{"kind","code","message"},{"historyId","operationId","profileId","itemName"})||!check("kind",p["kind"].isString())||!kinds.contains(p["kind"].toString())||!string(p,"code",64)||!codePattern.match(p["code"].toString()).hasMatch()||!string(p,"message",4096)
+  const auto identifier=[&](const char* key){return !p.contains(QLatin1String(key))||check(key,p[QLatin1String(key)].isString()&&idPattern.match(p[QLatin1String(key)].toString()).hasMatch());};
+  if(!fields(p,{"kind","code","message"},{"historyId","operationId","profileId","itemName"})||!check("kind",p["kind"].isString()&&kinds.contains(p["kind"].toString()))||!string(p,"code",64)||!check("code",codePattern.match(p["code"].toString()).hasMatch())||!string(p,"message",4096)
      ||!identifier("historyId")||!identifier("operationId")||!identifier("profileId")||(p.contains("itemName")&&!string(p,"itemName",512))){reply(invalid(),{});return;}
   ErrorLog::Entry entry;entry.kind=p["kind"].toString();entry.code=p["code"].toString();entry.message=p["message"].toString();entry.historyId=p["historyId"].toString();entry.itemId=entry.historyId;
   entry.operationId=p["operationId"].toString();entry.profileId=p["profileId"].toString();entry.itemName=p["itemName"].toString();
@@ -906,12 +916,12 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   static const QStringList steps{"unlock_credentials","open_destination","retry","remove_from_history","show_in_history","save_diagnostics"};
   const auto action=p["action"].toString();
   if(!fields(p,{"action"},{"id","step","kind","search","showResolved","resolvedOnly"})||!check("action",p["action"].isString())||!check("action",actions.contains(action))
-     ||(action=="select")!=p.contains("id")||(p.contains("id")&&!string(p,"id",64))
-     ||(action=="step")!=p.contains("step")||(p.contains("step")&&(!check("step",p["step"].isString())||!steps.contains(p["step"].toString())))
-     ||(action!="setFilter"&&(p.contains("kind")||p.contains("search")||p.contains("showResolved")))
-     ||(p.contains("kind")&&(!check("kind",p["kind"].isString())||(!p["kind"].toString().isEmpty()&&!ErrorLog::kinds().contains(p["kind"].toString()))))
-     ||(p.contains("search")&&(!check("search",p["search"].isString())||p["search"].toString().size()>256))||(p.contains("showResolved")&&!check("showResolved",p["showResolved"].isBool()))
-     ||(p.contains("resolvedOnly")&&(action!="clear"||!check("resolvedOnly",p["resolvedOnly"].isBool())))){reply(invalid(),{});return;}
+     ||!check("id",(action=="select")==p.contains("id"))||(p.contains("id")&&!string(p,"id",64))
+     ||!check("step",(action=="step")==p.contains("step"))||(p.contains("step")&&!check("step",steps.contains(p["step"].toString())))
+     ||(action!="setFilter"&&(!check("kind",!p.contains("kind"))||!check("search",!p.contains("search"))||!check("showResolved",!p.contains("showResolved"))))
+     ||(p.contains("kind")&&!check("kind",p["kind"].isString()&&(p["kind"].toString().isEmpty()||ErrorLog::kinds().contains(p["kind"].toString()))))
+     ||(p.contains("search")&&!check("search",p["search"].isString()&&p["search"].toString().size()<=256))||(p.contains("showResolved")&&!check("showResolved",p["showResolved"].isBool()))
+     ||(p.contains("resolvedOnly")&&!check("resolvedOnly",action=="clear"&&p["resolvedOnly"].isBool()))){reply(invalid(),{});return;}
   if(!uiCommand_){reply({"ui_unavailable",putgd::strings::resident::failure::headless(),{}},{});return;}
   uiCommand_("errorLog",p,std::move(reply));return;
  }
@@ -930,15 +940,14 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   const auto hotkeyAction=p["hotkeyAction"].toString();
   const bool needsHotkey=action=="set"||action=="clear"||action=="restore";
   if(!fields(p,{"action"},{"hotkeyAction","shortcut"})||!check("action",p["action"].isString())||!check("action",actions.contains(action))
-     ||(needsHotkey&&(!string(p,"hotkeyAction",32)||!Settings::shortcutOrder().contains(hotkeyAction)))
-     ||(!needsHotkey&&p.contains("hotkeyAction"))
-     ||(action=="set"&&(!p.contains("shortcut")||!check("shortcut",p["shortcut"].isString())||p["shortcut"].toString().isEmpty()||p["shortcut"].toString().size()>128))
-     ||(action!="set"&&p.contains("shortcut"))){reply(invalid(),{});return;}
+     ||(needsHotkey&&(!string(p,"hotkeyAction",32)||!check("hotkeyAction",Settings::shortcutOrder().contains(hotkeyAction))))
+     ||(!needsHotkey&&!check("hotkeyAction",!p.contains("hotkeyAction")))
+     ||!check("shortcut",(action=="set")==p.contains("shortcut"))||(action=="set"&&!string(p,"shortcut",128))){reply(invalid(),{});return;}
   if(!uiCommand_){reply({"ui_unavailable",putgd::strings::resident::failure::headless(),{}},{});return;}
   uiCommand_("hotkeys",p,std::move(reply));return;
  }
  if(method=="shortcuts.check") {
-  if(!p.isEmpty()){reply(invalid(),{});return;}
+  if(!fields(p,{})){reply(invalid(),{});return;}
   if(!shortcutControl_){reply({},{{"shortcuts",operations_.shortcutStatus()}});return;}
   shortcutControl_("check",{},std::move(reply));return;
  }
@@ -960,9 +969,9 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   static const QStringList actions{"open","inspect","cancel"};
   static const QStringList folderFields{"root","images","videos","text","other"};
   const auto dialog=p["dialog"].toString();
-  if(!fields(p,{"dialog","action"},{"field","id"})||!string(p,"dialog",32)||!dialogs.contains(dialog)||!string(p,"action",16)||!check("action",actions.contains(p["action"].toString()))
-     ||(p.contains("field")&&(dialog!="outputFolder"||!string(p,"field",16)||!folderFields.contains(p["field"].toString())))
-     ||(p.contains("id")&&(dialog!="historySaveAs"||!string(p,"id",128)))){reply(invalid(),{});return;}
+  if(!fields(p,{"dialog","action"},{"field","id"})||!string(p,"dialog",32)||!check("dialog",dialogs.contains(dialog))||!string(p,"action",16)||!check("action",actions.contains(p["action"].toString()))
+     ||(p.contains("field")&&!check("field",dialog=="outputFolder"&&string(p,"field",16)&&folderFields.contains(p["field"].toString())))
+     ||(p.contains("id")&&!check("id",dialog=="historySaveAs"&&string(p,"id",128)))){reply(invalid(),{});return;}
   if(!uiCommand_){reply({"ui_unavailable",putgd::strings::resident::failure::headless(),{}},{});return;}
   // Upload files… opens only where its route can take the files, as ui.show uploadFiles; the encrypted picker opens
   // through ui.show uploadFiles encrypt, which runs the destination's check first.
@@ -1009,7 +1018,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   if(method=="update.install")updates_->install(p,reply);else updates_->restart(p,reply);
   return;
  }
- if(!p.isEmpty()) {reply(invalid(),{});return;}
+ if(!fields(p,{})) {reply(invalid(),{});return;}
  if(method=="ui.snapshot"){
   QJsonObject snapshot{{"build",QJsonDocument::fromJson(buildManifestJson()).object()},{"residentEpoch",residentEpoch_},{"operationsReady",operations_.ready()},{"settings",QJsonObject{{"document",settings_.document()},{"metadata",settings_.metadata()}}},{"diagnostics",uiDiagnostics_?uiDiagnostics_():operations_.diagnostics()}};
   // Why the journal is unavailable, while it is: History shows this instead of a bare wait (#1576).
@@ -1064,7 +1073,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   }
   return result;},reply);
  // #2134: the saved false-alarm reports, without their contents.
- else if(method=="diagnostics.falseAlarms"){if(!p.isEmpty()){reply(invalid(),{});return;}auto* reports=operations_.falseAlarmReports();if(!reports){reply({"false_alarm_unavailable",putgd::strings::resident::local_server::reports_cant_be_saved_here(),{}},{});return;}operations_.background([reports](Error&){return reports->list();},reply);}
+ else if(method=="diagnostics.falseAlarms"){if(!fields(p,{})){reply(invalid(),{});return;}auto* reports=operations_.falseAlarmReports();if(!reports){reply({"false_alarm_unavailable",putgd::strings::resident::local_server::reports_cant_be_saved_here(),{}},{});return;}operations_.background([reports](Error&){return reports->list();},reply);}
  else reply({"unknown_method",putgd::strings::resident::local_server::unknown_session_method(),{}},{});
 }
 
