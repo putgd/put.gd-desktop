@@ -6045,13 +6045,18 @@ void SettingsWindow::updateSetupButton(){
  // While setup runs only its actionable controls are disabled: names, account
  // identity, loading text and help stay readable.
  setupBusy_=busy;
- for(auto* container:{findControl<QWidget*>("destinationEditor"),findControl<QWidget*>("credentialsEditor"),linksPanel_,connectionPanel_,static_cast<QWidget*>(protonPanel_),static_cast<QWidget*>(uploader_),static_cast<QWidget*>(dav_),static_cast<QWidget*>(gdrivePanel_),static_cast<QWidget*>(dropboxPanel_),findControl<QWidget*>("protonAdvancedSettings")})
-  for(auto* control:container->findChildren<QWidget*>()){
+ for(auto* container:{findControl<QWidget*>("destinationEditor"),findControl<QWidget*>("credentialsEditor"),linksPanel_,connectionPanel_,static_cast<QWidget*>(protonPanel_),static_cast<QWidget*>(uploader_),static_cast<QWidget*>(dav_),static_cast<QWidget*>(gdrivePanel_),static_cast<QWidget*>(dropboxPanel_),findControl<QWidget*>("protonAdvancedSettings")}){
+  // Disabling the focused control moves the focus on, which can show the next button's tooltip. Qt
+  // then deletes the tooltip shown before, a child of the button it was for (#4326).
+  QList<QPointer<QWidget>> controls;for(auto* child:container->findChildren<QWidget*>())controls.append(child);
+  for(const auto& alive:std::as_const(controls)){
+   auto* control=alive.data();if(!control)continue;
    const bool editor=qobject_cast<QAbstractButton*>(control)||qobject_cast<QComboBox*>(control)||qobject_cast<QAbstractSpinBox*>(control)||qobject_cast<QPlainTextEdit*>(control)||(qobject_cast<QLineEdit*>(control)&&!qobject_cast<QComboBox*>(control->parentWidget())&&!qobject_cast<QAbstractSpinBox*>(control->parentWidget()));
    if(editor&&!control->property("settingHelpFor").isValid()){const auto allowed=control->property("providerEnabled");const bool applies=!allowed.isValid()||allowed.toBool();control->setEnabled(!busy&&applies);
     // A value held while setup runs stays readable; its actions are unavailable.
     Ui::setLocked(control,busy&&applies&&!qobject_cast<QPushButton*>(control)&&!qobject_cast<QToolButton*>(control));}
   }
+ }
  protonBrowserRetry_->setEnabled(!pendingProtonUrl_.isEmpty()&&!protonBrowserOpening_);
  // A Nextcloud, Google Drive or Dropbox sign-in keeps its Cancel and browser buttons while it waits.
  if(dav_)dav_->setBusy(busy);
