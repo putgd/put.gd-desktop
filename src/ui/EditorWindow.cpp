@@ -1226,7 +1226,7 @@ QList<const EditorWindow::UploadChoice*> EditorWindow::eligibleUploads(qint64 by
   // The capture's own destination took the Encrypt choice as it is; another must be able to encrypt.
   if(encrypt_->isChecked()&&&choice!=&uploadChoices_.first()&&!choice.encrypt)continue;
   if(splitRefused(choice,bytes))continue;
-  if(ruleProblem(choice,bytes))continue;
+  if(ruleProblem(choice,bytes,putgd::strings::editor::editor_window::file()))continue;
   eligible.append(&choice);
  }
  return eligible;

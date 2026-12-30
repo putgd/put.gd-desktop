@@ -1,7 +1,6 @@
 #pragma once
 #include <QJsonObject>
 #include <QList>
-#include "putgd/strings/history.h"
 #include <QStringList>
 #include <QWidget>
 #include <functional>
@@ -40,8 +39,8 @@ public:
     QString line() const;
     QJsonObject state() const;
     QComboBox* picker() const { return picker_; }
-    static QString noneLabel() { return strings::history::other_uploads::none(); }
-    static QString addChoiceLabel() { return strings::history::other_uploads::add_choice(); }
+    static QString noneLabel();
+    static QString addChoiceLabel();
 signals:
     void chosen(const QString& id);
     void addRequested();

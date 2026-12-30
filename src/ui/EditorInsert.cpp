@@ -1,4 +1,5 @@
 #include "EditorWindow.h"
+#include "putgd/strings/editor.h"
 #include "core/HelperFiles.h"
 #include <QDialog>
 #include <QFile>

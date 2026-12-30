@@ -17,7 +17,6 @@
 #include <QPointer>
 #include <QWidget>
 #include <functional>
-#include "putgd/strings/editor.h"
 class QFile;class QTimer;class QCheckBox;class QThread;class QSplitter;class QVBoxLayout;class QScrollArea;class QLabel;class QPushButton;class QToolButton;class QComboBox;class QSlider;class QButtonGroup;class QFontComboBox;class QSpinBox;class QHBoxLayout;class QGridLayout;class QBoxLayout;class QDialog;
 
 namespace putgd {
@@ -232,11 +231,11 @@ public:
  // Copy selection, Copy all text and a code's Copy and Open link, as the
  // panel's buttons. `done` gets {copyStatus, characters} or the launch result.
  using TextDone=std::function<void(Error,QJsonObject)>;
- // agent (#1941): asked for through a session command, so a code holding a secret is withheld: replaced in
- // the copied text, refused as a code of its own (code_withheld). A person's own copy keeps it.
  void insertImage(const QJsonObject& command,TextDone done={});
  void layerReady(Error,const QString& path={},std::shared_ptr<QFile> staged={},const QString& hash={});
  bool insertingImage() const {return inserting_;}
+ // agent (#1941): asked for through a session command, so a code holding a secret is withheld: replaced in
+ // the copied text, refused as a code of its own (code_withheld). A person's own copy keeps it.
  void copyRecognizedText(bool all,TextDone done={},bool agent=false);
  void copyCode(int index,TextDone done={},bool agent=false);
  void openCode(int index,TextDone done={});
@@ -367,7 +366,7 @@ private:
  QString insteadProfile_;
  void refreshUploadRefusal();
  bool splitRefused(const UploadChoice&,qint64 bytes) const;
- Error ruleProblem(const UploadChoice&,qint64 bytes,const QString& subject=putgd::strings::editor::editor_window::file()) const;
+ Error ruleProblem(const UploadChoice&,qint64 bytes,const QString& subject) const;
  void refreshUploadChoice();
  QPushButton *upload_=nullptr,*save_=nullptr,*cancel_=nullptr,*place_=nullptr,*showFolder_=nullptr,*copyPath_=nullptr,*chooseAnother_=nullptr,*remove_=nullptr;
  QSplitter* splitter_=nullptr;int propertiesWidth_=240;

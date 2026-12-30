@@ -8,8 +8,7 @@
 // --upload client (#1105) and SessionClient (QLocalSocket, QtNetwork) share
 // these so the resident never links QtNetwork (acceptance matrix gate C).
 namespace putgd {
-// The resident answers these only after a destination test or an upload (#123);
-// LocalServer::replyDeadlineMs gives them the same time.
+// The resident answers these only after a destination test or an upload (#123).
 inline constexpr int diagnosticsBundleReplyMs = 600000, diagnosticsUploadTargetReplyMs = 300000;
 // history.preview answers once a missing preview is made (#190), after at most
 // a short wait behind other previews and one bounded decode.
@@ -47,9 +46,14 @@ inline constexpr qsizetype maximumResponse = 16 * 1024 * 1024;
 // One request frame: the compact JSON envelope and its terminating newline.
 QByteArray encodeRequest(const QString& wireId, const QString& session, const QString& method,
                          const QJsonObject& params);
-// How long a request waits for its reply: 15 s, or longer for the methods
-// the resident answers late, plus the time for the reply to cross the socket.
-int deadlineMs(const QString& method);
+QString defaultRuntimeDirectory();
+QString defaultSocketPath();
+// Callers filter private fields before sending a reply.
+QJsonObject response(const QString& requestId, const Error& error, const QJsonObject& result);
+
+enum class Client { WindowOrUpload, Cli };
+inline constexpr int defaultDeadlineMs = 15000;
+int deadlineMs(const QString& method, Client client = Client::WindowOrUpload);
 // One complete reply frame checked against the request's wireId. False when
 // the frame does not match the protocol; error and result are then untouched.
 bool decodeReply(const QByteArray& frame, const QString& wireId, Error& error, QJsonObject& result);

@@ -1,4 +1,5 @@
 #include "VersionCountService.h"
+#include "OneShotProcess.h"
 #include "core/BuildInfo.h"
 #include "core/SaveFile.h"
 #include "core/Log.h"
@@ -46,16 +47,15 @@ void VersionCountService::attempt() {
  if(process_||!enabled())return;
  const auto ping=version_count::due(state_,now().toUTC().date(),build_.version,olderInstall_);
  if(!ping)return;
- auto* process=new QProcess(this);process_=process;process->setProcessChannelMode(QProcess::SeparateChannels);
- auto output=std::make_shared<QByteArray>();const auto next=ping->next;
- connect(process,&QProcess::readyReadStandardOutput,process,[process,output]{*output+=process->readAllStandardOutput();if(output->size()>maximumOutput)process->kill();});
+ auto* process=new OneShotProcess(this,maximumOutput);process_=process;
+ const auto next=ping->next;
  connect(process,&QProcess::errorOccurred,this,[this,process,next](QProcess::ProcessError error){
   if(error!=QProcess::FailedToStart||process_!=process)return;
   deadline_.stop();process_=nullptr;process->deleteLater();finished({},next);
  });
- connect(process,&QProcess::finished,this,[this,process,output,next]{
+ connect(process,&QProcess::finished,this,[this,process,next]{
   if(process_!=process)return;
-  deadline_.stop();*output+=process->readAllStandardOutput();process_=nullptr;process->deleteLater();finished(*output,next);
+  deadline_.stop();process_=nullptr;process->deleteLater();finished(process->reply(),next);
  });
  deadline_.start();process->start(program_,prefix_+QStringList{"--send-version-count",QString::fromUtf8(ping->body)},QIODevice::ReadOnly);
 }

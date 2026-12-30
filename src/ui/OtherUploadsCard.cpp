@@ -17,6 +17,9 @@ namespace {
 
 const QString addChoice = QStringLiteral("\x01add");
 }
+QString OtherUploadsCard::noneLabel() { return strings::history::other_uploads::none(); }
+QString OtherUploadsCard::addChoiceLabel() { return strings::history::other_uploads::add_choice(); }
+
 OtherUploadsCard::OtherUploadsCard(QWidget* parent) : QWidget(parent) {
     setObjectName(QStringLiteral("otherUploadsCard"));
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);

@@ -314,6 +314,35 @@ private slots:
         QVERIFY(SessionClient::deadlineMs("recording.stop") >= recordingStopReplyMs + 15000);
         QVERIFY(SessionClient::deadlineMs("scroll.capabilities") >= scrollProbeReplyMs + 15000);
     }
+
+    void clientReplyBudgets() {
+        const auto check = [](const QStringList& methods, int cli, int windowOrUpload) {
+            for (const auto& method : methods) {
+                QVERIFY2(SessionProtocol::deadlineMs(method, SessionProtocol::Client::Cli) == cli, qPrintable(method));
+                QVERIFY2(SessionClient::deadlineMs(method) == windowOrUpload, qPrintable(method));
+            }
+        };
+        check({"capabilities", "operation.inspect", "unknown"}, 15000, 15000);
+        check({"app.handover"}, 10000, 15000);
+        check({"history.copyLink", "history.copyLinks", "history.qr"}, 630000, 645000);
+        check({"history.unlockCredentials", "history.unlockLinkCredentials", "errors.act",
+               "diagnostics.uploadTarget"}, 300000, 315000);
+        check({"diagnostics.bundle"}, 600000, 615000);
+        check({"upload.files", "page.share", "page.addToDraft", "page.draft", "settings.importUploader"}, 120000, 135000);
+        check({"desktop.setup.recheck", "operation.reportFalseAlarm"}, 90000, 105000);
+        check({"editor.saveCopy"}, 80000, 95000);
+        check({"editor.apply", "text.cancel"}, 35000, 50000);
+        check({"update.check"}, 55000, 70000);
+        check({"history.preview", "text.status", "text.downloadModel", "text.cancelModelDownload",
+               "text.deleteModel"}, 45000, 60000);
+        check({"scroll.prepare", "action.invoke"}, 70000, 70000);
+        check({"scroll.capabilities", "scroll.stop", "recording.stop"}, 45000, 45000);
+        check({"scroll.inspect", "scroll.unknown"}, 40000, 55000);
+        check({"recording.capabilities", "recording.microphones", "recording.prepare"}, 55000, 55000);
+        check({"recording.select", "recording.start", "recording.pause", "recording.resume", "recording.raise",
+               "recording.overlay", "recording.audio", "recording.preview", "recording.review"}, 30000, 45000);
+        check({"recording.export", "recording.unknown"}, 15000, 45000);
+    }
 };
 QTEST_GUILESS_MAIN(SessionClientContract)
 #include "test_session_client.moc"

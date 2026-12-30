@@ -631,6 +631,23 @@ private slots:
   auto updates=service(settings,build("0.1.0"));QSignalSpy announced(updates.get(),&UpdateService::updateAvailable);updates->start();
   PUTGD_TRY_COMPARE(calls().size(),1);PUTGD_TRY_VERIFY(!updates->status()["checking"].toBool());QCOMPARE(announced.size(),0);
  }
+ void openingSoftwareUpdatesRejectsAHungOrOversizedReply(){
+  SettingsService settings(dir.filePath("config.json"));configure(settings);
+  auto updates=service(settings,build("0.1.0","debian13"));
+  // Even a success line is not a result until the launcher exits normally.
+  const auto success=QStringLiteral(R"sh(printf '%s\n' '{"schemaVersion":1,"ok":true,"result":{"opened":"test"}}')sh");
+  const auto run=[&](const QString& script){
+   updates->setProgram("/bin/sh",{"-c",script,"fake"});
+   int answers=0;Error error;
+   updates->openSoftwareUpdates([&](Error e,QJsonObject){error=e;++answers;});
+   PUTGD_TRY_COMPARE(answers,1);
+   QCOMPARE(error.code,QString("software_updates_failed"));
+  };
+  // Trailing spaces would still parse as JSON if the size check were missed.
+  run(success+QStringLiteral("; printf '%70000s' ''"));
+  updates->setOpenTimeoutForTesting(50);
+  run(success+QStringLiteral("; kill -STOP $$"));
+ }
 };
 QTEST_GUILESS_MAIN(UpdateServiceTest)
 #include "test_update_service.moc"
