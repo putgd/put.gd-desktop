@@ -2,6 +2,7 @@
 # The resident facade and credential cache carry no SDK link requirement.
 # The same URL rules run in the resident, worker and dynamically loaded SDK module.
 add_library(putgd_s3_urls STATIC src/storage/s3/PublicUrl.cpp)
+target_include_directories(putgd_s3_urls PUBLIC src)
 set_target_properties(putgd_s3_urls PROPERTIES AUTOMOC OFF POSITION_INDEPENDENT_CODE ON
   CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 target_link_libraries(putgd_s3_urls PUBLIC Qt6::Core putgd_build_options PRIVATE putgd_strings)

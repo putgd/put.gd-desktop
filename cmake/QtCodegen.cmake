@@ -3,7 +3,7 @@
 # target here when adding its first Q_OBJECT, Q_GADGET or Q_NAMESPACE.
 foreach(target IN ITEMS
     putgd putgd-ui putgd-cli putgd-capture putgd-region putgd-record putgd-ocr
-    putgd-clipboard-keeper putgd-sftp-askpass putgd-session-lock-fixture
+    putgd-sftp-askpass putgd-session-lock-fixture
     putgd_crash putgd_text_protocol putgd_text_child putgd_capture_style
     putgd_capture_style_render putgd_host_environment putgd_credentials
     putgd_session_lock putgd_x11_native_snapshot putgd_capture_cursor
