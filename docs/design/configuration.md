@@ -833,9 +833,10 @@ a timeout, is therefore shown after a restart as untested.
 `result.configuration.result.destinationStatus`) carry `destinationStatus`, keyed by
 profile ID, with an entry for every configured destination against its saved settings
 and current credential revision. An untested entry is `{state: "untested"}`. A passed
-entry adds `source` and `fingerprint`; a failed one adds `errorCode` too. Any entry
-of a destination set to **This session only** adds `savedEntry`, the name of the keychain
-entry where put.gd saved its login before, unless that is `putgd/<profile id>` (#4318). The
+entry adds `source` and `fingerprint`; a failed one adds `errorCode` too. For a
+destination set to **This session only** whose login put.gd saved to the keychain before,
+any entry adds `savedEntry`, the name of that keychain entry, unless it is
+`putgd/<profile id>` (#4318). The
 Destinations tab shows it: **Connected** (Proton: **Account and folder checked**), **Test
 failed** (Proton: **Check failed**), **Needs testing** after an upload failure
 (Proton: **Needs checking**), and **Ready to test** (Proton: **Configured**)
