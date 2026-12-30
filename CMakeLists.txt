@@ -146,5 +146,6 @@ include(cmake/TestsScroll.cmake)
 include(cmake/NativeMetadata.cmake)
 # libFuzzer targets for process-boundary decoders (off unless PUTGD_FUZZ).
 include(cmake/Fuzz.cmake)
+include(cmake/QtCodegen.cmake)
 # Test labels and scheduling; last, once every test is registered.
 include(cmake/TestPolicy.cmake)
