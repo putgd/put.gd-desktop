@@ -83,7 +83,7 @@ operation to the journal.
 | --- | --- |
 | Region, Capture region & edit, Copy text, Copy image from region and Pin to screen, live selection | The area is chosen first, then the countdown runs, then the area is captured |
 | Region, Copy text, Copy image from region and Pin to screen, screenshot first | The countdown runs first, then every monitor is frozen, then the area is chosen on the frozen frame |
-| Window | The countdown runs, then the window that is active at that moment is frozen and captured |
+| Window | The countdown runs, then the window that is active at that moment is frozen and captured. From the tray on Hyprland, the person then [clicks the window](../desktops/hyprland.md#capture) |
 | Monitor | The countdown runs, then the monitor under the pointer at that moment is captured |
 | Desktop, Repeat last region | The countdown runs, then the capture |
 
