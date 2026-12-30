@@ -396,7 +396,15 @@ private slots:
         QCOMPARE(gnome::runExtensionSetup(in).state, expected);
         QCOMPARE(written, writes);
     }
+    void turnedOffIsNoticedOnceTheSettingsAreSaved_data() {
+        QTest::addColumn<int>("loaded");
+        QTest::addColumn<QString>("on");
+        QTest::newRow("current") << gnome::extensionVersion << QString("ready");
+        QTest::newRow("older one until the next login") << 25 << QString("login_required");
+    }
     void turnedOffIsNoticedOnceTheSettingsAreSaved() {
+        QFETCH(int, loaded);
+        QFETCH(QString, on);
         const QString path = "/org/gnome/Shell/Extensions/Putgd";
         auto bus = QDBusConnection::sessionBus();
         QFile program(data.filePath("gsettings"));
@@ -404,7 +412,7 @@ private slots:
         program.write("#!/bin/sh\nread -r line < \"${0%/*}/$3\" && printf '%s\\n' \"$line\"\n");
         program.close();
         QVERIFY(program.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
-        shell.hello = {{"version", 1}, {"shellMajor", 50}, {"extensionVersion", gnome::extensionVersion},
+        shell.hello = {{"version", 1}, {"shellMajor", 50}, {"extensionVersion", loaded},
                        {"captureVersion", 2}, {"previewVersion", 1}, {"recordingVersion", 3}, {"uiProcessVersion", 1}};
         QVERIFY(setting("disable-user-extensions", "false"));
         QVERIFY(setting("enabled-extensions", "['putgd@put.gd']"));
@@ -418,7 +426,7 @@ private slots:
             message.setArguments({"/org/gnome/shell/" + key, QStringList{QString()}, "tag"});
             return bus.send(message);
         };
-        PUTGD_TRY_COMPARE(state(), QString("ready"));
+        PUTGD_TRY_COMPARE(state(), on);
         for (int time = 1; time <= 2; ++time) {
             // The first look still finds the lists as they were.
             bus.unregisterObject(path);
@@ -439,7 +447,7 @@ private slots:
             extensions.state = 1;
             QVERIFY(bus.registerObject(path, &shell, QDBusConnection::ExportAllSlots));
             QVERIFY(changed());
-            PUTGD_TRY_COMPARE(state(), QString("ready"));
+            PUTGD_TRY_COMPARE(state(), on);
         }
         QCOMPARE(notices.size(), 2);
         QVERIFY(program.remove());

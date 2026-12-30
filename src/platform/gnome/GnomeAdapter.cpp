@@ -620,10 +620,11 @@ gnome::SetupStatus GnomeAdapter::currentSetup()const{
  return gnome::reportedSetup(setup_,ready_,helper_["extensionVersion"].toInt(),gnome::extensionVersion);
 }
 void GnomeAdapter::emitSetupNotice(const gnome::SetupStatus& status){
+ const bool updated=status.code=="gnome_extension_updated";
+ // The extension is on, also when an older one is loaded: the next time it is turned off is news.
+ if(updated||status.state=="ready")setupNotified_.removeAll(QStringLiteral("gnome_extension_disabled"));
  // A staged update can wait for the next normal login. Keep setup failures visible.
- if(status.code=="gnome_extension_updated")return;
- // Turned on again: the next time it is turned off is news.
- if(status.state=="ready")setupNotified_.removeAll(QStringLiteral("gnome_extension_disabled"));
+ if(updated)return;
  if(!status.needsUser()||setupNotified_.contains(status.code))return;
  setupNotified_.append(status.code);
  emit setupNotice(status.code,status.message);
