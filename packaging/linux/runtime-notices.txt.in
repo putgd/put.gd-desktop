@@ -139,7 +139,7 @@ ScrollScores.h, ScrollScores.cpp, ScrollSearch.cpp, ScrollChoice.cpp,
 ScrollRedraw.cpp, ScrollAlignment.cpp, ScrollLists.cpp, ScrollRepeats.cpp,
 ScrollRecovery.cpp, ScrollWarnings.cpp, ScrollColourCheck.cpp,
 ScrollWait.cpp, ScrollVideoEdge.cpp, ScrollDynamic.cpp, ScrollLatePictures.cpp,
-ScrollVeil.cpp, ScrollLearning.cpp and ScrollStore.h.
+ScrollVeil.cpp, ScrollLearning.cpp, ScrollGround.cpp and ScrollStore.h.
 
 wayscrollshot, https://github.com/jswysnemc/wayscrollshot
 commit 703474ad7b94a504306d7a93d21668ee162ebf1c
