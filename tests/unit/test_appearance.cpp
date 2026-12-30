@@ -1,5 +1,6 @@
 // #3761: the desktop portal decides System appearance before Qt's libqgtk3 style hint.
 #include "ui/Appearance.h"
+#include "ui/ResidentTheme.h"
 #include "fixtures/Waits.h"
 #include <QElapsedTimer>
 #include <QScopeGuard>
@@ -392,6 +393,43 @@ private slots:
         QCOMPARE(appearance.scheme(), Theme::Scheme::Light);
     }
 #endif
+
+    void genericResidentThemeUnsetsAndRestoresStyleOverride() {
+        const bool hadTheme = qEnvironmentVariableIsSet("QT_QPA_PLATFORMTHEME");
+        const QByteArray origTheme = qgetenv("QT_QPA_PLATFORMTHEME");
+        const bool hadStyle = qEnvironmentVariableIsSet("QT_STYLE_OVERRIDE");
+        const QByteArray origStyle = qgetenv("QT_STYLE_OVERRIDE");
+        const bool origDesktopAware = QGuiApplication::desktopSettingsAware();
+        const auto restore = qScopeGuard([&] {
+            if (hadTheme) qputenv("QT_QPA_PLATFORMTHEME", origTheme);
+            else qunsetenv("QT_QPA_PLATFORMTHEME");
+            if (hadStyle) qputenv("QT_STYLE_OVERRIDE", origStyle);
+            else qunsetenv("QT_STYLE_OVERRIDE");
+            QGuiApplication::setDesktopSettingsAware(origDesktopAware);
+        });
+
+        qputenv("QT_QPA_PLATFORMTHEME", "kde");
+        qputenv("QT_STYLE_OVERRIDE", "Breeze");
+        QGuiApplication::setDesktopSettingsAware(true);
+        {
+            GenericResidentTheme guard;
+            QCOMPARE(qgetenv("QT_QPA_PLATFORMTHEME"), QByteArray("generic"));
+            QVERIFY(!qEnvironmentVariableIsSet("QT_STYLE_OVERRIDE"));
+            QVERIFY(!QGuiApplication::desktopSettingsAware());
+        }
+        QCOMPARE(qgetenv("QT_QPA_PLATFORMTHEME"), QByteArray("kde"));
+        QCOMPARE(qgetenv("QT_STYLE_OVERRIDE"), QByteArray("Breeze"));
+
+        qunsetenv("QT_QPA_PLATFORMTHEME");
+        qunsetenv("QT_STYLE_OVERRIDE");
+        {
+            GenericResidentTheme guard;
+            QCOMPARE(qgetenv("QT_QPA_PLATFORMTHEME"), QByteArray("generic"));
+            QVERIFY(!qEnvironmentVariableIsSet("QT_STYLE_OVERRIDE"));
+        }
+        QVERIFY(!qEnvironmentVariableIsSet("QT_QPA_PLATFORMTHEME"));
+        QVERIFY(!qEnvironmentVariableIsSet("QT_STYLE_OVERRIDE"));
+    }
 };
 
 QTEST_MAIN(AppearanceTest)

@@ -28,9 +28,11 @@ QJsonObject profileIn(const QJsonArray& profiles, const QString& id) {
 }
 
 void SettingsWindow::refreshOtherUploads() {
-    if (!otherUploads_) return;
+    if (!destinationsBuilt_) return;
     const auto profile = profileIndex_ >= 0 ? editedProfile() : QJsonObject{};
     const bool show = !profile.isEmpty() && OtherUploadsCard::takesOnlySomeTypes(profile);
+    if (show) ensureOtherUploadsCard();
+    if (!otherUploads_) return;
     otherUploads_->setVisible(show);
     if (!show) return;
     // Only destinations the file holds: a link must name a saved destination (Settings::validate).
@@ -101,7 +103,7 @@ bool SettingsWindow::imgurSetupFinished(const QJsonObject& job, const QJsonObjec
     const auto profileId = job["profileId"].toString();
     const auto kind = job["kind"].toString();
     if (!ImgurPanel::handles(profileIn(draft_["profiles"].toArray(), profileId).value("provider").toString())) return false;
-    const bool onScreen = profileId == profileId_->text() && ImgurPanel::handles(providerType_->currentData().toString());
+    const bool onScreen = destinationsBuilt_ && imgurPanel_ && profileId == profileId_->text() && ImgurPanel::handles(providerType_->currentData().toString());
     const auto result = data["result"].toObject();
     if (onScreen) imgurPanel_->setBusy(ImgurPanel::Busy::None);
     // The test's answer is the shared one: its message and the row's state follow every destination's.
@@ -165,6 +167,7 @@ void SettingsWindow::imgurCommand(const QJsonObject& params, std::function<void(
     const auto usable = [&shown](QWidget* widget) { return shown(widget) && widget->isEnabled(); };
     const Error unavailable{"control_unavailable", putgd::strings::settings::destination::control_unavailable(), {}};
     if (!destinationPage_ || !destinationPage_->isVisible()) { reply({"ui_view_closed", putgd::strings::settings::destination::open_first(), {}}, {}); return; }
+    ensureDestinations();
     if (QApplication::activeModalWidget()) { reply(unavailable, {}); return; }
     if (action == QLatin1String("add")) {
         if (!usable(addDestination_)) { reply(unavailable, {}); return; }

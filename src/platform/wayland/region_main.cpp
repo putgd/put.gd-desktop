@@ -1,5 +1,5 @@
 #include "LayerShellRegionOverlay.h"
-#include "PlasmaDesktopFont.h"
+#include "platform/PlasmaDesktopFont.h"
 #include "ui/QuickBackend.h"
 #include "RegionProtocol.h"
 #include "ipc/CaptureControl.h"

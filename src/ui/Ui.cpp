@@ -306,6 +306,10 @@ qreal opticalBaseline(const QFontMetricsF& metrics, const QString& text, qreal c
     const qreal cap = metrics.capHeight() > 0 ? metrics.capHeight() : metrics.tightBoundingRect(QStringLiteral("H")).height();
     return centre + cap / 2;
 }
+namespace {
+QFont& desktopGeneralFont() { static QFont value; return value; }
+}
+void setDesktopFont(const QFont& value) { desktopGeneralFont() = value; }
 qreal textScale() {
     // Pixel sizes do not follow the desktop's text size, so the language
     // scales them by it explicitly: the desktop's general font against the
@@ -315,7 +319,9 @@ qreal textScale() {
         bool ok = false;
         const qreal forced = qEnvironmentVariable("PUTGD_TEXT_SCALE").toDouble(&ok);
         if (ok && forced > 0) return std::clamp(forced, 0.5, 3.0);
-        const auto system = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
+        const auto system = desktopGeneralFont().family().isEmpty()
+            ? QFontDatabase::systemFont(QFontDatabase::GeneralFont)
+            : desktopGeneralFont();
         qreal pixels = system.pixelSize() > 0 ? system.pixelSize() : system.pointSizeF() * 96.0 / 72.0;
         // Desktop defaults are 10-11 pt (13-15 px); only a larger text size scales.
         return std::clamp(pixels / 14.666, 1.0, 2.0);

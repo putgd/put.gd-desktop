@@ -130,7 +130,7 @@ install(FILES src/ui/fonts/IBMPlexSans-Regular.ttf src/ui/fonts/IBMPlexSans-Medi
 # no Qt Quick (#1161).
 add_library(putgd_quick_backend STATIC src/ui/QuickBackend.cpp)
 target_include_directories(putgd_quick_backend PUBLIC src)
-target_link_libraries(putgd_quick_backend PUBLIC Qt6::Core putgd_build_options PRIVATE ${CMAKE_DL_LIBS})
+target_link_libraries(putgd_quick_backend PUBLIC Qt6::Core putgd_build_options)
 # Modal dialogs that move on their own on GNOME instead of dragging their
 # parent window along.
 add_library(putgd_dialog_attachment STATIC src/ui/DialogAttachment.cpp)

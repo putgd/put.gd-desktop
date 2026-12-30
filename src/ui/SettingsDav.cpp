@@ -21,7 +21,7 @@ namespace putgd {
 // meanwhile) is taken up as it stands: waiting, with Open browser again and Cancel, and no browser
 // opened by itself.
 void SettingsWindow::davSignInEvent(const QString& setupId, const QUrl& url) {
-    if (!dav_ || dav_->provider() != dav::nextcloudId) return;
+    if (!destinationsBuilt_ || !dav_ || dav_->provider() != dav::nextcloudId) return;
     QJsonObject job;
     for (const auto& value : std::as_const(setupJobs_)) if (value.toObject()["setupId"] == setupId) job = value.toObject();
     if (job["kind"] != "connectAccount" || job["profileId"] != profileId_->text()) return;
@@ -90,7 +90,7 @@ bool SettingsWindow::davSetupFinished(const QJsonObject& job, const QJsonObject&
     for (int i = 0; i < profiles.size(); ++i) if (profiles[i].toObject()["id"] == profileId) index = i;
     const auto provider = index >= 0 ? profiles[index].toObject()["provider"].toString() : QString();
     if (!dav::isDav(provider)) return false;
-    const bool shown = profileId == profileId_->text() && dav_->provider() == provider;
+    const bool shown = destinationsBuilt_ && dav_ && profileId == profileId_->text() && dav_->provider() == provider;
     const auto result = data["result"].toObject();
     // The account name Settings shows as "Signed in as …": saved with the destination, never a credential.
     const auto applyAccount = [&](const QString& name) -> bool {
@@ -180,6 +180,7 @@ void SettingsWindow::davCommand(const QJsonObject& params, std::function<void(Er
     const auto usable = [&shown](QWidget* widget) { return shown(widget) && widget->isEnabled(); };
     const Error unavailable{"control_unavailable", putgd::strings::settings::destination::control_unavailable(), {}};
     if (!destinationPage_ || !destinationPage_->isVisible()) { reply({"ui_view_closed", putgd::strings::settings::destination::open_first(), {}}, {}); return; }
+    ensureDestinations();
     if (QApplication::activeModalWidget()) { reply(unavailable, {}); return; }
     if (action == "add") {
         const auto provider = params["provider"].toString();
@@ -201,6 +202,7 @@ void SettingsWindow::davCommand(const QJsonObject& params, std::function<void(Er
         reply({"dav_not_selected", putgd::strings::settings::settings_dav::select_a_nextcloud_webdav_destination(), {}}, {});
         return;
     }
+    ensureDavPanel();
     const auto press = [&](const char* name) -> bool {
         auto* button = findControl<QPushButton*>(name);
         if (!usable(button)) return false;

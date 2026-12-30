@@ -44,6 +44,7 @@ QFont labelFont(bool selected = false);
 QFont monoFont(int pixels = Type::metadata);
 // The desktop text size against the design's 14 px body (1 to 2); type and
 // control heights scale with it. See Ui.cpp.
+void setDesktopFont(const QFont&);
 qreal textScale();
 int scaled(int pixels);
 // A glyph in the active scheme's icon colours. QIcon users repaint it in the

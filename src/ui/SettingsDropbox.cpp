@@ -22,7 +22,7 @@ OAuthSignInController SettingsWindow::dropboxController() {
 }
 
 void SettingsWindow::dropboxSignInEvent(const QString& setupId, const QUrl& url) {
-    if (providerType_->currentData().toString() == dropbox::providerId)
+    if (destinationsBuilt_ && dropboxPanel_ && providerType_->currentData().toString() == dropbox::providerId)
         dropboxController().receive(setupId, url);
 }
 
@@ -45,7 +45,7 @@ bool SettingsWindow::dropboxSetupFinished(const QJsonObject& job, const QJsonObj
     const auto provider = index >= 0 ? profiles[index].toObject()["provider"].toString() : QString();
     if (provider != dropbox::providerId) return false;
 
-    const bool shown = profileId == profileId_->text() && providerType_->currentData().toString() == dropbox::providerId;
+    const bool shown = destinationsBuilt_ && dropboxPanel_ && profileId == profileId_->text() && providerType_->currentData().toString() == dropbox::providerId;
     const auto result = data["result"].toObject();
 
     const auto applySettings = [&](const QJsonObject& updated) -> bool {
@@ -220,6 +220,7 @@ void SettingsWindow::dropboxCommand(const QJsonObject& params, std::function<voi
         reply({QStringLiteral("ui_view_closed"), putgd::strings::settings::destination::open_first(), {}}, {});
         return;
     }
+    ensureDestinations();
     if (QApplication::activeModalWidget()) { reply(unavailable, {}); return; }
 
     if (action == QLatin1String("add")) {
