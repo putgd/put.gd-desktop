@@ -2392,7 +2392,7 @@ connect(combo,&QComboBox::activated,this,[this,combo,edit,showForever](int index
  connect(publicMode,&QRadioButton::clicked,this,[this]{protonShare_->setChecked(true);});connect(privateMode,&QRadioButton::clicked,this,[this]{protonShare_->setChecked(false);});connect(protonShare_,&QCheckBox::toggled,this,[=,this](bool share){publicMode->setChecked(share);privateMode->setChecked(!share);if(!loading_)updateCaptureInheritance();});
  protonExpiration_=Ui::wheelSafe<QSpinBox>();protonExpiration_->setObjectName("protonExpiration");protonExpiration_->setRange(0,365);protonExpiration_->setSpecialValueText(putgd::strings::settings::settings_window::no_expiration());protonExpiration_->setSuffix(QLatin1Char(' ')+putgd::strings::settings::settings_window::days_suffix());setting(protonAdvancedForm,putgd::strings::settings::settings_window::link_expiration(),protonExpiration_,"/profiles/{profile}/settings/linkExpirationDays");protonTimeout_=new ConnectionSpin(1000);protonTimeout_->setObjectName("protonRequestTimeout");protonTimeout_->setDecimals(3);protonTimeout_->setRange(1,proton::maximumRequestTimeoutMs/1000);protonTimeout_->setSuffix(QLatin1Char(' ')+putgd::strings::settings::settings_window::seconds_suffix());setting(protonAdvancedForm,putgd::strings::settings::settings_window::request_deadline(),protonTimeout_,"/profiles/{profile}/settings/requestTimeoutMs");protonPassword_=input(this,"protonSharePassword");protonPassword_->setEchoMode(QLineEdit::Password);setting(protonAdvancedForm,putgd::strings::settings::settings_window::link_password(),protonPassword_,{});auto* storePassword=new QPushButton(putgd::strings::settings::settings_window::store_link_password());storePassword->setObjectName("storeProtonPassword");protonAdvancedForm->addRow(storePassword);passwordStoreReason_=new QLabel;passwordStoreReason_->setObjectName("passwordStoreReason");passwordStoreReason_->setWordWrap(true);Ui::role(passwordStoreReason_,"muted");protonAdvancedForm->addRow(passwordStoreReason_);auto* clearPassword=new QPushButton(putgd::strings::settings::settings_window::use_no_link_password());clearPassword->setObjectName("clearProtonPassword");protonAdvancedForm->addRow(clearPassword);
  connect(connectProton,&QPushButton::clicked,this,[this]{protonBrowserOpened_=false;pendingProtonUrl_.clear();pendingProtonSetup_.clear();protonBrowserOpening_=false;protonBrowserRetry_->hide();sizeProtonAccountButtons();beginSetup("connectAccount");});connect(inspectProton,&QPushButton::clicked,this,[this]{beginSetup("inspectAccount");});connect(createProton,&QPushButton::clicked,this,[this]{bool ok=false;const auto name=Ui::askText(this,putgd::strings::settings::settings_window::new_proton_folder_title(),putgd::strings::settings::settings_window::folder_name(),"put.gd",putgd::strings::settings::settings_window::create_folder(),&ok);if(ok&&!name.isEmpty())beginSetup("createFolder",{{"name",name}});});
- connect(storePassword,&QPushButton::clicked,this,[this]{if(!admitSetup())return;const auto reference="putgd/proton/link/"+QUuid::createUuid().toString(QUuid::Id128);auto value=protonPassword_->text();beginSetup("storeSharePassword",{{"password",value},{"reference",reference}});value.fill(QChar{});});connect(clearPassword,&QPushButton::clicked,this,[this]{auto profiles=draft_["profiles"].toArray();if(profileIndex_<0||profileIndex_>=profiles.size())return;auto p=profiles[profileIndex_].toObject();auto s=p["settings"].toObject();s["sharePasswordReference"]=QJsonValue::Null;p["settings"]=s;profiles[profileIndex_]=p;draft_["profiles"]=profiles;queueEdit(protonShare_,"/profiles/{profile}/settings");});
+ connect(storePassword,&QPushButton::clicked,this,[this,storePassword]{if(waitForOwnWork(storePassword)||!admitSetup())return;const auto reference="putgd/proton/link/"+QUuid::createUuid().toString(QUuid::Id128);auto value=protonPassword_->text();beginSetup("storeSharePassword",{{"password",value},{"reference",reference}});value.fill(QChar{});});connect(clearPassword,&QPushButton::clicked,this,[this]{auto profiles=draft_["profiles"].toArray();if(profileIndex_<0||profileIndex_>=profiles.size())return;auto p=profiles[profileIndex_].toObject();auto s=p["settings"].toObject();s["sharePasswordReference"]=QJsonValue::Null;p["settings"]=s;profiles[profileIndex_]=p;draft_["profiles"]=profiles;queueEdit(protonShare_,"/profiles/{profile}/settings");});
  auto formRow=[this](QWidget* field)->QWidget*{return errors_.contains(field)?errors_[field]->parentWidget():field;};
  const auto relabel=[](QFormLayout* form,QWidget* row,const QString& text){auto* holder=PreferenceRows::labelFor(form,row);if(auto* label=holder?holder->findChild<QLabel*>():nullptr)label->setText(text);};
  auto* publicLinks=PreferenceRows::card(pageLayout,strings::settings::shorteners::card());
@@ -2481,7 +2481,7 @@ connect(combo,&QComboBox::activated,this,[this,combo,edit,showForever](int index
   connect(field,&QLineEdit::textChanged,this,[this,settle]{if(loading_)return;if(updateRegionFeedback(true))settle->stop();else settle->start();});
   connect(field,&QLineEdit::editingFinished,this,[this,settle]{if(loading_)return;settle->stop();updateRegionFeedback();});
  }
- connect(credentials,&QPushButton::clicked,this,[this,credentials]{if(waitForLookup(credentials)||!admitSetup())return;resetCredentialSecretDisplay();
+ connect(credentials,&QPushButton::clicked,this,[this,credentials]{if(waitForOwnWork(credentials)||!admitSetup())return;resetCredentialSecretDisplay();
   // #1361: a custom uploader stores the values typed into its Secret rows, by name.
   if(providerType_->currentData()==CustomUploaderPanel::provider()){QJsonObject values;const auto typed=uploader_->typedSecrets();for(auto it=typed.cbegin();it!=typed.cend();++it)values[it.key()]=it.value();if(values.isEmpty()){status({"credential_invalid",putgd::strings::settings::settings_window::enter_a_value_in_a(),{}});return;}beginSetup("storeCredentials",{{"values",values}});return;}
   // #1871: an SFTP destination stores its password and key passphrase by name; an empty one is not used.
@@ -2515,7 +2515,7 @@ connect(combo,&QComboBox::activated,this,[this,combo,edit,showForever](int index
    });
    return;
   }
-  if(!waitForLookup(test))startTest();});
+  if(!waitForOwnWork(test))startTest();});
  // Each page's status line carries its recovery actions beside the message:
  // Reload from file… for a conflict, Retry saving for a refused save. Saved
  // notes stay meta type; errors take body type (the style's meta role).
@@ -6083,7 +6083,7 @@ void SettingsWindow::updateSetupButton(){
  // identity, loading text and help stay readable.
  setupBusy_=busy;
  // #4337: put.gd looks up by itself how ssh will connect, right after a field is left and while the next
- // one is typed in. The form stays usable meanwhile; Save and Test wait for it (waitForLookup).
+ // one is typed in. The form stays usable meanwhile; Save and Test wait for it (waitForOwnWork).
  lookupOnly_=busy&&loginForgetting_.isEmpty()&&!testAccepting_&&!waitingButton_&&setupAccepting_==sftpLookupsAccepting_&&std::all_of(setupJobs_.cbegin(),setupJobs_.cend(),[](const QJsonValue& value){return !value.toObject()["sftpInspect"].toString().isEmpty();});
  for(auto* container:{findControl<QWidget*>("destinationEditor"),findControl<QWidget*>("credentialsEditor"),linksPanel_,connectionPanel_,static_cast<QWidget*>(protonPanel_),static_cast<QWidget*>(uploader_),static_cast<QWidget*>(dav_),static_cast<QWidget*>(gdrivePanel_),static_cast<QWidget*>(dropboxPanel_),findControl<QWidget*>("protonAdvancedSettings")}){
   // Disabling the focused control moves the focus on, which can show the next button's tooltip. Qt
@@ -6127,22 +6127,28 @@ void SettingsWindow::updateProtonLoading(){
  const auto text=kind=="connectAccount"?(pendingProtonUrl_.isEmpty()?putgd::strings::settings::settings_window::connecting_to_proton():putgd::strings::settings::settings_window::waiting_proton_sign_in()):kind=="createFolder"?putgd::strings::settings::settings_window::creating_proton_folder():kind=="testDestination"?putgd::strings::settings::settings_window::checking_your_proton():putgd::strings::settings::settings_window::loading_proton();
  protonLoading_->start(text);
 }
-// #4337: whether only put.gd's own look at how ssh will connect is in the way, also of a queued save.
-bool SettingsWindow::lookupInTheWay()const{
- if(!lookupOnly_||conflict_||autosaveBlocked_||saving_)return false;
- return !saveQueue_.isEmpty()||setupBlockedReason()==putgd::strings::settings::destination::setup_pending();
+// An edit is being saved, or will be as soon as nothing holds it up. One that waits for its destination's form isn't.
+bool SettingsWindow::saveUnderWay()const{
+ if(saving_||saveQueue_.isEmpty())return saving_;
+ const auto accepted=acceptedDocument();return std::any_of(saveQueue_.cbegin(),saveQueue_.cend(),[&](const SaveOperation& op){return !waitsForDestination(op,accepted);});
 }
-// A click on Save or Test meanwhile goes through once the lookup, and the save it held up, are done.
-bool SettingsWindow::waitForLookup(QPushButton* button){
- if(!lookupInTheWay())return false;
+// Whether only put.gd's own work is in the way, which ends by itself: its look at how ssh will connect (#4337), and the
+// save of the field that a click on Save has just left (#4359).
+bool SettingsWindow::ownWorkInTheWay()const{
+ if(waitingButton_||conflict_||autosaveBlocked_||(setupBusy_&&!lookupOnly_))return false;
+ return saveUnderWay()||(lookupOnly_&&setupBlockedReason()==putgd::strings::settings::destination::setup_pending());
+}
+// A click on Save or Test meanwhile goes through once that is done.
+bool SettingsWindow::waitForOwnWork(QPushButton* button){
+ if(!ownWorkInTheWay())return false;
  waitingButton_=button;waitingProfile_=profileId_->text();updateSetupButton();emit viewStateChanged();return true;
 }
 void SettingsWindow::updateStoreButtons(){
- if(waitingButton_&&!setupAccepting_&&setupJobs_.isEmpty()&&loginForgetting_.isEmpty()&&(!savePending()||conflict_||autosaveBlocked_)){
+ if(waitingButton_&&!setupAccepting_&&setupJobs_.isEmpty()&&loginForgetting_.isEmpty()&&(!saveUnderWay()||conflict_||autosaveBlocked_)){
   auto* button=std::exchange(waitingButton_,nullptr);
   QTimer::singleShot(0,button,[this,button,id=waitingProfile_]{updateSetupButton();if(profileId_->text()==id)button->click();});
  }
- const auto reason=lookupInTheWay()?QString():setupBlockedReason();
+ const auto reason=ownWorkInTheWay()?QString():setupBlockedReason();
  for(auto* button:{findControl<QPushButton*>("storeCredentials"),findControl<QPushButton*>("storeProtonPassword")})button->setEnabled(reason.isEmpty());
  for(auto* label:{credentialStoreReason_,passwordStoreReason_}){label->setText(reason);label->setVisible(!reason.isEmpty());}
 }
