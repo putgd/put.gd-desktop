@@ -803,17 +803,17 @@ What updates the record:
   `gdrive_auth_failed`, `gdrive_permission_denied`, `gdrive_folder_unavailable`,
   `gdrive_folder_required`, `gdrive_client_required`, `gdrive_scope_missing`,
   `proton_credentials_invalid`, `proton_account_changed`, `proton_folder_unavailable`,
-  `webdav_auth_failed`, `webdav_forbidden` and `webdav_folder_missing` (Nextcloud and
-  WebDAV), `ssh_auth_failed`, `ssh_needs_one_time_code`, `ssh_no_sftp`,
+  `webdav_auth_failed` and `webdav_folder_missing` (Nextcloud and WebDAV),
+  `ssh_auth_failed`, `ssh_needs_one_time_code`, `ssh_no_sftp`,
   `ssh_key_missing`, `ssh_key_unreadable`, `ssh_key_permissions`, `ssh_key_public`,
-  `ssh_key_putty`, `sftp_permission_denied`, `sftp_folder_missing`, `sftp_not_folder`,
+  `ssh_key_putty`, `sftp_folder_missing`, `sftp_not_folder`,
   `http_authentication_failed`, and the Proton helper's own `authentication_required`,
   `permission_denied`, `account_changed` and `destination_unavailable`, which only the
   Proton provider passes on. Every other outcome, such as a network failure, a
   timeout, a rate limit, a cancel, a size limit or an unknown outcome, leaves the
-  record. So do a changed SFTP host key, because another network can answer at the same
-  address, and Imgur's, Catbox's, Litterbox's and Uguu's refusals, whose error codes
-  don't tell a refused login from a refused file.
+  record. So does a changed SFTP host key, because another network can answer at the same
+  address. So do `webdav_forbidden`, `sftp_permission_denied` and the refusals of Imgur,
+  Catbox, Litterbox and Uguu, because the server may have refused only that file.
 - A Test or upload records nothing when, at the moment it finishes, the destination's
   fingerprint or credential revision differs from the ones it started with.
 
