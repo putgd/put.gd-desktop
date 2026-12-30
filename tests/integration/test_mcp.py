@@ -599,6 +599,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                     mode['kind'] = 'hang'
                     timed_out = await live.call('settings.get', {})
                     self.assertEqual(timed_out['error']['code'], 'cli_timeout', timed_out)
+                    self.assertTrue(timed_out['error']['details'].get('outcomeUnknown'), timed_out)
                 finally:
                     srv.close()
                     await srv.wait_closed()
@@ -644,6 +645,12 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 with patch('asyncio.create_subprocess_exec', side_effect=lambda *a, **k: make_proc()) as start:
                     await CliAdapter('putgd-cli', sock_path, direct_socket=False).call('settings.get', {})
                     self.assertEqual(start.call_count, 1)
+
+                # Relative --socket path falls back to putgd-cli instead of resolving relative to CWD.
+                with patch('asyncio.create_subprocess_exec', side_effect=lambda *a, **k: make_proc()) as start:
+                    await CliAdapter('putgd-cli', 'relative/session.sock').call('settings.get', {})
+                    self.assertEqual(start.call_count, 1)
+                    self.assertIn('relative/session.sock', start.call_args.args)
 
                 # CLI-only flags (--key-file, --credentials-file) and local-only methods fall back to CLI.
                 for method, params, expected_flag in [
@@ -694,6 +701,147 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(calls, 1)
         self.assertEqual(adapter.call.await_count, 5)
+
+    async def test_cached_validators_use_best_match_on_multiple_errors(self):
+        from unittest.mock import AsyncMock
+
+        adapter = CliAdapter('/does/not/exist')
+        adapter.call = AsyncMock(return_value={'ok': True})
+        server = create_server(adapter)
+
+        # Wrong type + unexpected extra field -> best_match selects root additionalProperties error.
+        both_extra = await server.call_tool('get_error', {'id': 5, 'extra': 1})
+        self.assertEqual(both_extra.structured_content['error']['code'], 'invalid_request')
+        self.assertEqual(both_extra.structured_content['error']['details'], {'reason': 'unexpected_field'})
+
+        # Wrong type + missing required field -> best_match selects root required error.
+        both_missing = await server.call_tool('act_on_error', {'id': 5})
+        self.assertEqual(both_missing.structured_content['error']['code'], 'invalid_request')
+        self.assertEqual(both_missing.structured_content['error']['details'], {'reason': 'missing', 'field': 'action'})
+        adapter.call.assert_not_awaited()
+
+    async def test_direct_unix_socket_retries_eagain_on_connect(self):
+        import errno
+        import socket as std_socket
+        from unittest.mock import patch
+
+        async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+            req = json.loads(await reader.readline())
+            reply = {
+                'schemaVersion': 1,
+                'requestId': req['requestId'],
+                'ok': True,
+                'result': {'retried': True},
+                'error': {'code': '', 'message': '', 'details': {}},
+            }
+            writer.write(json.dumps(reply, separators=(',', ':')).encode('utf-8') + b'\n')
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        with tempfile.TemporaryDirectory(prefix='pgmcp-') as tmp:
+            sock_path = str(Path(tmp) / 'session.sock')
+            srv = await asyncio.start_unix_server(handle, path=sock_path)
+            try:
+                real_socket = std_socket.socket
+                attempts = 0
+
+                class FlakyUnixSocket(real_socket):
+                    def connect(self, address):
+                        nonlocal attempts
+                        attempts += 1
+                        if attempts <= 2:
+                            raise BlockingIOError(errno.EAGAIN, 'backlog full')
+                        return super().connect(address)
+
+                with patch('share_mcp.server.socket.socket', FlakyUnixSocket), \
+                        patch('asyncio.create_subprocess_exec', side_effect=AssertionError('CLI should not run')):
+                    res = await CliAdapter('putgd-cli', sock_path).call('settings.get', {})
+                    self.assertTrue(res['ok'], res)
+                    self.assertEqual(res['result'], {'retried': True})
+                    self.assertEqual(attempts, 3)
+
+                # Persistent EAGAIN until outer timeout -> cli_timeout without outcomeUnknown (nothing sent).
+                class AlwaysBusyUnixSocket(real_socket):
+                    def connect(self, address):
+                        raise BlockingIOError(errno.EAGAIN, 'backlog full')
+
+                with patch('share_mcp.server.socket.socket', AlwaysBusyUnixSocket), \
+                        patch('asyncio.create_subprocess_exec', side_effect=AssertionError('CLI should not run')):
+                    res_to = await CliAdapter('putgd-cli', sock_path, timeout=0.06).call('settings.get', {})
+                    self.assertFalse(res_to['ok'])
+                    self.assertEqual(res_to['error']['code'], 'cli_timeout', res_to)
+                    self.assertEqual(res_to['error']['details'], {}, res_to)
+            finally:
+                srv.close()
+                await srv.wait_closed()
+
+    def test_reply_deadlines_match_session_protocol_cpp(self):
+        import re
+        from share_mcp.server import (
+            RECORDING_COMMAND_METHODS,
+            SESSION_REPLY_DEADLINES_SECONDS,
+            _reply_deadline_seconds,
+        )
+
+        repo = Path(__file__).resolve().parents[2]
+        header = (repo / 'src/client/SessionProtocol.h').read_text(encoding='utf-8')
+        source = (repo / 'src/client/SessionProtocol.cpp').read_text(encoding='utf-8')
+
+        constants: dict[str, int] = {}
+        for decl in re.findall(r'inline constexpr int ([^;]+);', header):
+            for name, value in re.findall(r'([A-Za-z0-9_]+)\s*=\s*(\d+)', decl):
+                constants[name] = int(value)
+        m_tm = re.search(r'constexpr int transportMarginMs\s*=\s*(\d+);', source)
+        self.assertIsNotNone(m_tm)
+        constants['transportMarginMs'] = int(m_tm.group(1))
+        constants['margin'] = 0  # Client::Cli
+
+        body_match = re.search(r'int deadlineMs\(const QString& method, Client client\)\s*\{(.*?)\n\}', source, re.S)
+        self.assertIsNotNone(body_match)
+        body = body_match.group(1)
+
+        def eval_expr(expr: str) -> float:
+            total = 0
+            for token in expr.split('+'):
+                token = token.strip()
+                total += int(token) if token.isdigit() else constants[token]
+            return total / 1000.0
+
+        rec_block_match = re.search(r'if \(method\.startsWith\("recording\."\)\)\s*\{(.*?)\}', body, re.S)
+        self.assertIsNotNone(rec_block_match)
+        expected_recording = set(re.findall(r'method == "([^"]+)"', rec_block_match.group(1)))
+        m_rec_ret = re.search(r'return ([^;]+);', rec_block_match.group(1))
+        self.assertIsNotNone(m_rec_ret)
+        rec_seconds = eval_expr(m_rec_ret.group(1))
+
+        top_level_body = body[:rec_block_match.start()] + body[rec_block_match.end():]
+        expected_explicit: dict[str, float] = {}
+        for line in top_level_body.splitlines():
+            stripped = line.strip()
+            if not stripped.startswith('if ('):
+                continue
+            if 'method.startsWith("scroll.")' in stripped:
+                m_ret = re.search(r'return ([^;]+);', stripped)
+                self.assertEqual(_reply_deadline_seconds('scroll.custom'), eval_expr(m_ret.group(1)))
+                continue
+            methods = re.findall(r'method == "([^"]+)"', stripped)
+            if not methods:
+                continue
+            m_ret = re.search(r'return ([^;]+);', stripped)
+            self.assertIsNotNone(m_ret, stripped)
+            seconds = eval_expr(m_ret.group(1))
+            for method in methods:
+                expected_explicit[method] = seconds
+
+        self.assertEqual(set(SESSION_REPLY_DEADLINES_SECONDS), set(expected_explicit))
+        for method, expected in expected_explicit.items():
+            self.assertEqual(_reply_deadline_seconds(method), expected, method)
+        self.assertEqual(set(RECORDING_COMMAND_METHODS), expected_recording)
+        for method in expected_recording:
+            self.assertEqual(_reply_deadline_seconds(method), rec_seconds, method)
+        self.assertEqual(_reply_deadline_seconds('recording.export'), constants['defaultDeadlineMs'] / 1000.0)
+        self.assertEqual(_reply_deadline_seconds('settings.get'), constants['defaultDeadlineMs'] / 1000.0)
 
     async def test_inspect_reuses_embedded_capabilities_and_falls_back_when_absent(self):
         from unittest.mock import AsyncMock
@@ -815,6 +963,29 @@ class CustomUploaderResidentTests(unittest.IsolatedAsyncioTestCase):
             if path.is_file() and path.suffix != '.sxcu' and self.TOKEN.encode() in path.read_bytes():
                 found.append(str(path.relative_to(self.root)))
         return found
+
+    async def test_inspect_over_direct_socket_matches_resident_state(self):
+        from unittest.mock import patch
+        adapter = CliAdapter(self.cli, self.socket)
+        server = create_server(adapter)
+        with patch('asyncio.create_subprocess_exec', side_effect=AssertionError('CLI should not run')):
+            inspected = (await server.call_tool('inspect', {})).structured_content
+            direct_caps = await adapter.call('capabilities', {})
+            direct_settings = await adapter.call('settings.get', {})
+        self.assertTrue(inspected['ok'], inspected)
+        self.assertTrue(direct_caps['ok'], direct_caps)
+        self.assertTrue(direct_settings['ok'], direct_settings)
+        self.assertEqual(set(inspected['result']), {'capabilities', 'diagnostics', 'configuration'})
+        self.assertEqual(inspected['requestId'], inspected['result']['configuration']['requestId'])
+        self.assertEqual(inspected['result']['diagnostics']['result']['schemaVersion'], 1)
+        self.assertEqual(inspected['result']['capabilities']['result'],
+                         inspected['result']['diagnostics']['result']['capabilities'])
+        self.assertEqual(set(inspected['result']['capabilities']['result']), set(direct_caps['result']))
+        self.assertTrue({'source', 'providers', 'routes', 'editor', 'scroll', 'recording', 'text'}
+                        <= set(inspected['result']['capabilities']['result']))
+        self.assertEqual(inspected['result']['configuration']['result'], direct_settings['result'])
+        self.assertIn('document', inspected['result']['configuration']['result'])
+        self.assertIn('observedRevision', inspected['result']['configuration']['result']['metadata'])
 
     async def test_shortener_draft_uses_a_private_file_without_saving_or_creating_a_link(self):
         adapter = CliAdapter(self.cli, self.socket)

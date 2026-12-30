@@ -10,13 +10,14 @@ import math
 import os
 import re
 import shutil
+import socket
 import stat
 import time
 import unicodedata
 from typing import Any
 from uuid import uuid4
 
-from jsonschema import ValidationError
+from jsonschema.exceptions import best_match
 from jsonschema.validators import validator_for
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context, Image
@@ -500,9 +501,8 @@ class StrictMCPServer(MCPServer):
         entry = validators.get(name)
         if entry is not None:
             schema, validator = entry
-            try:
-                validator.validate(arguments)
-            except ValidationError as error:
+            error = best_match(validator.iter_errors(arguments))
+            if error is not None:
                 # Never echo the exception, property names from input, or nested values.
                 field = next(iter(error.absolute_path), None)
                 if field in schema.get('properties', {}):
@@ -551,7 +551,7 @@ class CliAdapter:
             if resolved and os.path.dirname(os.path.realpath(resolved)) == '/usr/bin':
                 return None
         if self.socket:
-            return self.socket
+            return self.socket if os.path.isabs(self.socket) else None
         default_path = _default_socket_path()
         if default_path and os.path.exists(default_path):
             return default_path
@@ -579,6 +579,7 @@ class CliAdapter:
 
         outer_deadline = time.monotonic() + timeout
         connect_deadline = min(outer_deadline, time.monotonic() + CONNECT_TIMEOUT_SECONDS)
+        raw_sock: socket.socket | None = None
         reader: asyncio.StreamReader | None = None
         writer: asyncio.StreamWriter | None = None
         submitted = False
@@ -588,34 +589,53 @@ class CliAdapter:
             return {'outcomeUnknown': True} if submitted else {}
 
         try:
+            # Connect a non-blocking AF_UNIX socket directly so EAGAIN (full listen backlog)
+            # retries cleanly instead of being misclassified as in-progress by asyncio.
             while True:
                 remaining = connect_deadline - time.monotonic()
                 if remaining <= 0:
                     if time.monotonic() >= outer_deadline:
-                        return failure('cli_timeout', strings.text('mcp.cli.timeout'), request_id)
+                        return failure('cli_timeout', strings.text('mcp.cli.timeout'), request_id, unknown_details())
                     return failure('session_unavailable', strings.text('cli.session_request.put_gd_isnt_running_start'), request_id)
+                raw_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                raw_sock.setblocking(False)
                 try:
-                    reader, writer = await asyncio.wait_for(
-                        asyncio.open_unix_connection(socket_path), remaining)
+                    raw_sock.connect(socket_path)
                     break
-                except TimeoutError:
-                    if time.monotonic() >= outer_deadline:
-                        return failure('cli_timeout', strings.text('mcp.cli.timeout'), request_id)
-                    return failure('session_unavailable', strings.text('cli.session_request.put_gd_isnt_running_start'), request_id)
-                except OSError as exc:
+                except BlockingIOError as exc:
+                    raw_sock.close()
+                    raw_sock = None
                     if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
                         sleep_for = min(CONNECT_RETRY_SECONDS, connect_deadline - time.monotonic())
                         if sleep_for > 0:
                             await asyncio.sleep(sleep_for)
                             continue
                         if time.monotonic() >= outer_deadline:
-                            return failure('cli_timeout', strings.text('mcp.cli.timeout'), request_id)
+                            return failure('cli_timeout', strings.text('mcp.cli.timeout'), request_id, unknown_details())
                     return failure('session_unavailable', strings.text('cli.session_request.put_gd_isnt_running_start'), request_id)
+                except OSError:
+                    raw_sock.close()
+                    raw_sock = None
+                    return failure('session_unavailable', strings.text('cli.session_request.put_gd_isnt_running_start'), request_id)
+
+            try:
+                remaining = connect_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError()
+                reader, writer = await asyncio.wait_for(
+                    asyncio.open_unix_connection(sock=raw_sock), remaining)
+                raw_sock = None
+            except TimeoutError:
+                if time.monotonic() >= outer_deadline:
+                    return failure('cli_timeout', strings.text('mcp.cli.timeout'), request_id, unknown_details())
+                return failure('session_unavailable', strings.text('cli.session_request.put_gd_isnt_running_start'), request_id)
+            except OSError:
+                return failure('session_unavailable', strings.text('cli.session_request.put_gd_isnt_running_start'), request_id)
 
             send_deadline = min(outer_deadline, time.monotonic() + SEND_TIMEOUT_SECONDS)
             try:
                 writer.write(frame)
-                if writer.transport.get_write_buffer_size() < len(frame):
+                if not writer.transport.is_closing() and writer.transport.get_write_buffer_size() < len(frame):
                     submitted = True
                 remaining = send_deadline - time.monotonic()
                 if remaining <= 0:
@@ -623,13 +643,13 @@ class CliAdapter:
                 await asyncio.wait_for(writer.drain(), remaining)
                 submitted = True
             except TimeoutError:
+                if not writer.transport.is_closing() and writer.transport.get_write_buffer_size() < len(frame):
+                    submitted = True
                 if time.monotonic() >= outer_deadline:
-                    return failure('cli_timeout', strings.text('mcp.cli.timeout'), request_id)
+                    return failure('cli_timeout', strings.text('mcp.cli.timeout'), request_id, unknown_details())
                 return failure('transport_failed', strings.text('cli.session_request.couldnt_send_the_request_to'),
                                request_id, unknown_details())
             except OSError:
-                if writer.transport.get_write_buffer_size() < len(frame):
-                    submitted = True
                 return failure('transport_failed', strings.text('cli.session_request.couldnt_send_the_request_to'),
                                request_id, unknown_details())
 
@@ -640,7 +660,7 @@ class CliAdapter:
                 remaining = read_deadline - time.monotonic()
                 if remaining <= 0:
                     if outer_deadline <= reply_deadline and time.monotonic() >= outer_deadline:
-                        return failure('cli_timeout', strings.text('mcp.cli.timeout'), request_id)
+                        return failure('cli_timeout', strings.text('mcp.cli.timeout'), request_id, unknown_details())
                     return failure('transport_failed', strings.text('cli.session_request.put_gd_didnt_a_complete'),
                                    request_id, unknown_details())
                 to_read = min(READ_CHUNK_BYTES, MAX_RESPONSE_BYTES + 1 - len(buf))
@@ -648,7 +668,7 @@ class CliAdapter:
                     chunk = await asyncio.wait_for(reader.read(to_read), remaining)
                 except TimeoutError:
                     if outer_deadline <= reply_deadline and time.monotonic() >= outer_deadline:
-                        return failure('cli_timeout', strings.text('mcp.cli.timeout'), request_id)
+                        return failure('cli_timeout', strings.text('mcp.cli.timeout'), request_id, unknown_details())
                     return failure('transport_failed', strings.text('cli.session_request.put_gd_didnt_a_complete'),
                                    request_id, unknown_details())
                 except OSError:
@@ -678,6 +698,8 @@ class CliAdapter:
             cancelled = True
             raise
         finally:
+            if raw_sock is not None:
+                raw_sock.close()
             if writer is not None:
                 writer.close()
                 if not cancelled:
