@@ -313,6 +313,8 @@ void HistoryService::copyLinks(const QStringList& ids,JsonReply reply,const QStr
   for(const auto& id:ids){const auto data=copyableLink(id,e);if(e)return QJsonObject{};if(!data["linkAvailable"].toBool()){e={"link_unavailable",putgd::strings::resident::failure::link_unavailable(),{{"historyId",id}}};return QJsonObject{};}urls.append(linkformat::recordText(data,format));}
   return QJsonObject{{"text",urls.join('\n')}};
  },[this,ids,reply,ticket,format](Error e,QJsonObject links) {
+  // Links renewed before one that failed are saved too (#4302).
+  notifyChanged();
   if(e){reply(e,{});return;}
   operations_.copyHistoryUrl(links["text"].toString(),[this,ids,reply,format](Error e,QJsonObject result) {
    result["format"]=format;
