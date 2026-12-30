@@ -239,7 +239,10 @@ public:
  TestNotice(){setObjectName("destinationTestNotice");setTextFormat(Qt::PlainText);setWordWrap(true);setProperty("uiStatus",true);Ui::role(this,"secondary");}
  int heightForWidth(int width)const override{return qCeil(lay(width));}
  QSize minimumSizeHint()const override{return {0,fontMetrics().height()};}
+ // The row centres its text and gives it no more than this height, so it follows the width.
+ QSize sizeHint()const override{auto size=QLabel::sizeHint();size.setHeight(heightForWidth(width()));return size;}
 protected:
+ void resizeEvent(QResizeEvent* event)override{QLabel::resizeEvent(event);if(event->oldSize().width()!=width())updateGeometry();}
  void paintEvent(QPaintEvent*)override{QPainter painter(this);painter.setPen(palette().color(QPalette::WindowText));lay(width(),&painter);}
 private:
  qreal lay(int width,QPainter* painter=nullptr)const{
@@ -2210,7 +2213,7 @@ connect(combo,&QComboBox::activated,this,[this,combo,edit,showForever](int index
  pageLayout->insertWidget(pageLayout->indexOf(PreferenceRows::sectionFor(credentialForm)),dav_);
  // Each setting saves on its own, so a refused address never holds back the folder (#1872). An
  // address and the plain HTTP switch it may need go together.
- connect(dav_,&DavDestinationPanel::edited,this,[this](const QString& field){if(loading_)return;showTestNotice({});dirty();
+ connect(dav_,&DavDestinationPanel::edited,this,[this](const QString& field){if(loading_)return;dirty();
   // An address and the plain HTTP switch are one field group (fieldGroups): one edit queues the group.
   queueEdit(dav_,"/profiles/{profile}/settings/"+field);
   if(updateProviderVisibility_)updateProviderVisibility_();});
@@ -2231,7 +2234,10 @@ connect(combo,&QComboBox::activated,this,[this,combo,edit,showForever](int index
    if(at>=0){auto taken=credentialForm->takeRow(at);QWidget* caption=taken.labelItem?taken.labelItem->widget():nullptr;delete taken.labelItem;delete taken.fieldItem;credentialForm->insertRow(sftpSignInAt++,caption,made);}
    return made;});
  pageLayout->insertWidget(pageLayout->indexOf(PreferenceRows::sectionFor(credentialForm)),sftpPanel_);
- connect(sftpPanel_,&SftpPanel::edited,this,[this]{if(loading_)return;showTestNotice({});dirty();queueEdit(sftpPanel_,"/profiles/{profile}/settings");if(updateProviderVisibility_)updateProviderVisibility_();});
+ connect(sftpPanel_,&SftpPanel::edited,this,[this]{if(loading_)return;dirty();queueEdit(sftpPanel_,"/profiles/{profile}/settings");if(updateProviderVisibility_)updateProviderVisibility_();});
+ // "Test again" is about the form as it was. It goes with the typing, never as a field is left: a press on Test upload leaves
+ // one, and the button would move away under the pointer.
+ for(QWidget* panel:{static_cast<QWidget*>(sftpPanel_),static_cast<QWidget*>(dav_)})for(auto* edit:panel->findChildren<QLineEdit*>())connect(edit,&QLineEdit::textChanged,this,[this]{if(!loading_)showTestNotice({});});
  // #2145: the Encrypted links card comes and goes with the Link address as it is typed, before the edit is sent.
  if(auto* link=sftpPanel_->findChild<QLineEdit*>("sftpPublicUrlBase"))connect(link,&QLineEdit::textChanged,this,[this]{if(!loading_&&providerType_->currentData()==SftpPanel::provider())loadEncryptPanel(true);});
  connect(sftpPanel_,&SftpPanel::secretsEdited,this,[this]{if(!loading_){updateStoreButtons();emit viewStateChanged();}});

@@ -217,11 +217,14 @@ private slots:
   auto* test=window.findChild<QPushButton*>("testDestination");auto* scroll=window.findChild<QScrollArea*>("destinationScroll");
   const auto uncovered=[&]{const auto r=test->rect().adjusted(4,4,-4,-4);for(const auto& at:{r.topLeft(),r.topRight(),r.center(),r.bottomLeft(),r.bottomRight()})if(window.childAt(test->mapTo(&window,at))!=test)return false;return true;};
   const auto status=[&]{auto state=std::make_shared<QJsonObject>();window.settings()->sftpCommand({{"action","inspect"}},[state](Error,QJsonObject s){*state=s;});waitFor([&]{return !state->isEmpty();});return (*state)["status"].toString();};
-  // Presses Test upload, which fails with this error, and then the button that offers the way out.
+  // Presses Test upload as a person does, with time between press and release in which nothing may move. It
+  // fails with this error; then comes the button that offers the way out.
   bool outOfSight=false;
   const auto failsWith=[&](const Error& error,const char* offer){
    scroll->ensureWidgetVisible(test);if(!waitFor([&]{return test->isEnabled()&&uncovered();}))return false;
-   steps.clear();QTest::mouseClick(test,Qt::LeftButton);if(!waitFor([&]{return steps==QStringList{"testDestination"};}))return false;
+   steps.clear();const auto at=test->mapTo(&window,test->rect().center());auto* native=window.windowHandle();
+   QTest::mousePress(native,Qt::LeftButton,{},at);QTest::qWait(100);QTest::mouseRelease(native,Qt::LeftButton,{},at);
+   if(!waitFor([&]{return steps==QStringList{"testDestination"};}))return false;
    replies.takeFirst()(error,{});auto* button=window.findChild<QPushButton*>(offer);
    if(!waitFor([&]{return button->isVisible()&&button->isEnabled();}))return false;
    scroll->verticalScrollBar()->setValue(0);scroll->ensureWidgetVisible(button);outOfSight=!uncovered();
@@ -237,7 +240,13 @@ private slots:
   PUTGD_TRY_COMPARE(scroll->widget()->minimumSizeHint().width(),narrowest);
   if(Announcements::supported)PUTGD_TRY_COMPARE(Announcements::said().count(notice->text()),1);
 
-  // The press starts the test, and the message is gone. A folder the server lacks is the other way to it.
+  // Every line of it shows in a narrow window as well.
+  const auto wide=window.size();
+  for(const int width:{800,660}){window.resize(width,640);PUTGD_TRY_VERIFY(window.width()==width&&notice->height()>=notice->heightForWidth(notice->width()));}
+  window.resize(wide);PUTGD_TRY_COMPARE(window.size(),wide);scroll->ensureWidgetVisible(test);PUTGD_TRY_VERIFY(uncovered());
+
+  // The press starts the test, though it takes the keyboard from a field, and the message is gone. A folder the server lacks is the other way to it.
+  window.findChild<QLineEdit*>("sftpServer")->setFocus();
   QVERIFY(failsWith({"sftp_folder_missing","No such folder",{{"path","/upload/captures"}}},"sftpCreateFolder"));QCOMPARE(steps,QStringList{"createFolder"});
   QVERIFY(notice->isHidden());
   replies.takeFirst()({},{{"path","/upload/captures"}});
@@ -245,8 +254,8 @@ private slots:
   if(Announcements::supported)PUTGD_TRY_COMPARE(Announcements::said().count(notice->text()),1);
 
   // Another folder is another question: the message doesn't stay beside it.
-  auto* folder=window.findChild<QLineEdit*>("sftpFolder");folder->setFocus();folder->selectAll();QTest::keyClicks(folder,"/upload/other");test->setFocus();
-  PUTGD_TRY_VERIFY(notice->isHidden());
+  auto* folder=window.findChild<QLineEdit*>("sftpFolder");folder->setFocus();folder->selectAll();QTest::keyClicks(folder,"/upload/other");
+  QVERIFY(notice->isHidden());test->setFocus();
 
   // WebDAV asks for the same press after Create folder. Its message doesn't follow to another destination.
   auto* list=window.findChild<QListWidget*>("destinationList");list->setCurrentRow(1);
