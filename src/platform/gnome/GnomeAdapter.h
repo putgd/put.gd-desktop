@@ -1,5 +1,6 @@
 #pragma once
-#include "app/RecordingBackend.h"
+#include "core/RecordingShell.h"
+#include "core/RecordingWindows.h"
 #include "core/SourceAdapter.h"
 #include "core/RecordingClicks.h"
 #include "platform/gnome/GnomeExtensionSetup.h"
