@@ -43,6 +43,7 @@ void OAuthSignInController::openBrowser() const {
 
 void OAuthSignInController::cancel() const {
     if (setup.isEmpty()) {
+        if (!panel) return;
         if (panel->signIn() != SignIn::Idle) cancelPending = true;
         panel->setSignIn(SignIn::Idle);
         emit window.viewStateChanged();

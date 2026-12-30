@@ -47,6 +47,7 @@ private slots:
   PUTGD_TRY_COMPARE(fixture.client.held.size(),qsizetype(1));
   auto* passphrase=window.findChild<QLineEdit*>("encryptedLinksPassphrase");
   passphrase->setText("synthetic-pending-passphrase");
+  QVERIFY(window.settings()->showPage("Shorteners"));
   auto* list=window.findChild<QListWidget*>("savedShorteners");
   QCOMPARE(list->count(),1);list->itemClicked(list->item(0));
   window.findChild<QLineEdit*>("shortenerLabel")->setText("New name");
@@ -94,6 +95,7 @@ private slots:
   QTimer::singleShot(0,[]{for(auto* widget:QApplication::topLevelWidgets())if(auto* message=qobject_cast<QMessageBox*>(widget))message->button(QMessageBox::Yes)->click();});window.findChild<QPushButton*>("removeDestination")->click();
   PUTGD_TRY_VERIFY(!profileIds(service.document()).contains("development-s3")&&window.settings()->flushAutosave());
   auto elsewhere=service.document();auto preferences=elsewhere["preferences"].toObject();preferences["captureDelaySeconds"]=5;elsewhere["preferences"]=preferences;QVERIFY(service.save(elsewhere,service.revision()));
+  QVERIFY(window.settings()->showPage("Capture"));
   auto* delay=window.settings()->findChild<QComboBox*>("captureDelaySeconds");QVERIFY(delay);
   PUTGD_TRY_COMPARE(delay->currentData().toInt(),5);
   PUTGD_VERIFY_STEADY(!window.settings()->saveViewState()["conflict"].toBool()&&!window.findChild<QWidget*>("destinationConflictBanner")->isVisible(),500);
@@ -115,6 +117,7 @@ private slots:
   UiSessionFixture fixture(service,secrets);fixture.client.failOnce.insert("settings.save",Error{"config_unwritable","Synthetic refusal.",{}});
   MainWindow window(fixture.session);window.navigate("destinations");window.show();
   auto* status=window.findChild<QLabel*>("destinationStatus");auto* retry=window.findChild<QPushButton*>("retryDestinationAutosave");QVERIFY(status&&retry);
+  QVERIFY(window.settings()->showPage("Capture"));
   auto* delay=window.settings()->findChild<QComboBox*>("captureDelaySeconds");QVERIFY(delay);delay->setCurrentIndex(delay->findData(5));emit delay->activated(delay->currentIndex());
   PUTGD_TRY_VERIFY(retry->isVisible());
   QTimer::singleShot(0,[]{for(auto* widget:QApplication::topLevelWidgets())if(auto* message=qobject_cast<QMessageBox*>(widget))message->button(QMessageBox::Yes)->click();});window.findChild<QPushButton*>("removeDestination")->click();
@@ -299,6 +302,7 @@ private slots:
   UiSessionFixture fixture(service,secrets);int prefixSaves=0;fixture.client.beforeDispatch=[&](const QString& method,const QJsonObject& params){if(method=="settings.save"&&params["document"].toObject()["profiles"].toArray()[0].toObject()["settings"].toObject()["objectPrefix"]=="screens/")++prefixSaves;};
   MainWindow window(fixture.session);window.navigate("destinations");window.show();
   auto* prefix=window.findChild<QLineEdit*>("s3ObjectPrefix");QVERIFY(prefix);prefix->setText("screens/");QMetaObject::invokeMethod(prefix,"editingFinished");
+  QVERIFY(window.settings()->showPage("General"));
   auto* notifications=window.settings()->findChild<QCheckBox*>("notifications");const bool before=service.document()["preferences"].toObject()["notifications"].toBool();notifications->click();
   PUTGD_TRY_COMPARE(service.document()["preferences"].toObject()["notifications"].toBool(),!before);
   PUTGD_VERIFY_STEADY(prefixSaves==1,1000);
@@ -426,6 +430,7 @@ private slots:
   QVERIFY(!service.document().contains("captureDefaults"));
   UiSessionFixture fixture(service,secrets);fixture.client.hold=[](const QString& method,const QJsonObject&){return method=="settings.save";};
   MainWindow window(fixture.session);window.navigate("destinations");window.show();
+  QVERIFY(window.settings()->showPage("Output"));
   auto* route=window.settings()->findChild<QComboBox*>("defaultCaptureDestination");QVERIFY(route);route->setCurrentIndex(route->findData(QString()));
   PUTGD_TRY_COMPARE(fixture.client.held.size(),qsizetype(1));
   auto elsewhere=service.document();elsewhere["captureDefaults"]=QJsonObject{{"destination","upload"},{"profileId","development-s3"},{"publicationMode","share"}};QVERIFY(service.save(elsewhere,service.revision()));
@@ -450,6 +455,7 @@ private slots:
   window.findChild<QListWidget*>("destinationList")->setCurrentRow(2);
   QTimer::singleShot(0,[]{for(auto* widget:QApplication::topLevelWidgets())if(auto* message=qobject_cast<QMessageBox*>(widget))message->button(QMessageBox::Yes)->click();});window.findChild<QPushButton*>("removeDestination")->click();
   PUTGD_TRY_VERIFY(!profileIds(service.document()).contains("synthetic-third"));
+  QVERIFY(window.settings()->showPage("Output"));
   auto* route=window.settings()->findChild<QComboBox*>("defaultCaptureDestination");route->setCurrentIndex(route->findData("synthetic-alternate"));
   PUTGD_TRY_COMPARE(service.document()["captureDefaults"].toObject()["profileId"].toString(),QString("synthetic-alternate"));
   PUTGD_TRY_VERIFY(window.settings()->flushAutosave()&&!window.settings()->actionSaveError());
