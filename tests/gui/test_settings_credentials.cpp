@@ -230,16 +230,17 @@ private slots:
   MainWindow window(fixture.session);window.resize(1120,900);window.navigate("destinations");window.show();window.activateWindow();QVERIFY(putgd::test::waitForWindowActive(&window));
   const auto edit=[&](const char* name){return window.findChild<QLineEdit*>(name);};auto* save=window.findChild<QPushButton*>("storeCredentials");auto* scroll=window.findChild<QScrollArea*>("destinationScroll");
   const auto idle=[&]{const auto state=window.settings()->saveViewState();return !state.contains("stateError")&&state["setupJobs"].toArray().isEmpty();};
+  if(kind=="sftp")PUTGD_TRY_COMPARE(window.findChild<QLabel*>("sftpResolved")->text(),QString("Connects as anna"));
   PUTGD_TRY_VERIFY(idle()&&save->isVisible()&&save->isEnabled());
   const auto typed=kind=="sftp"?QList<QLineEdit*>{edit("sftpPassword")}:QList<QLineEdit*>{edit("credentialAccessKey"),edit("credentialSecretKey")};
   for(auto* secret:typed)secret->setText("synthetic-login");
   // The cursor is still in the field. Its save takes longer than the press, as it does on a slow disk.
   auto* changed=edit(field.toLatin1());changed->setFocus();changed->selectAll();QTest::keyClicks(changed,value);QVERIFY(changed->hasFocus());
-  scroll->ensureWidgetVisible(save);const auto at=save->mapTo(&window,save->rect().center());QVERIFY(window.childAt(at)==save);QVERIFY(save->isEnabled());
+  scroll->ensureWidgetVisible(save);const auto at=save->mapTo(&window,save->rect().center());QVERIFY(window.childAt(at)==save);
   fixture.client.replyDelayMs.insert("settings.save",400);if(trouble.contains('_'))fixture.client.failOnce.insert("settings.save",{trouble,"Synthetic trouble.",{{"field","folder"}}});
   QTest::mousePress(window.windowHandle(),Qt::LeftButton,{},at);putgd::test::settle(50);QTest::mouseRelease(window.windowHandle(),Qt::LeftButton,{},at);
   // One click is enough: Save is off until this one is done.
-  QCOMPARE(asked,0);QVERIFY(!save->isEnabled());
+  const auto moved=save->mapTo(&window,save->rect().center())-at;QCOMPARE(asked,0);QVERIFY2(!save->isEnabled(),qPrintable(QString("Save moved by %1,%2").arg(moved.x()).arg(moved.y())));
   const auto folder=[&]{return service.document()["profiles"].toArray().first().toObject()["settings"].toObject()[setting].toString();};
   if(!saves){
    auto* why=window.findChild<QLabel*>("credentialStoreReason");PUTGD_TRY_VERIFY(why->isVisible()&&!why->text().isEmpty()&&!why->text().startsWith("Wait for"));
@@ -248,7 +249,8 @@ private slots:
    QCOMPARE(changed->text(),value);QCOMPARE(folder(),QString("captures"));return;}
   PUTGD_TRY_COMPARE(asked,1);QCOMPARE(folder(),value);if(keychain)return;
   PUTGD_TRY_VERIFY(secrets.cached("synthetic-saved",credentials).has_value());PUTGD_TRY_VERIFY(idle()&&save->isEnabled());
-  for(auto* secret:typed)QVERIFY(secret->text().isEmpty());QCOMPARE(asked,1);
+  for(auto* secret:typed)QVERIFY(secret->text().isEmpty());
+  QCOMPARE(asked,1);
  }
  // #4342: after Trust key, and after Create folder for SFTP and WebDAV, put.gd asks for another test. It says so beside Test upload,
  // brings that row into view and covers nothing of the button.

@@ -2558,6 +2558,9 @@ connect(combo,&QComboBox::activated,this,[this,combo,edit,showForever](int index
  for(auto* edit:findChildren<QLineEdit*>()){if(edit==access_||edit==secret_||edit==token_||edit==protonPassword_||edit->property("configPath").toString().isEmpty())continue;new TypingWatch(edit,pasted,leftField);connect(edit,&QLineEdit::textChanged,this,[this,edit,typing]{if(loading_||edit->property("presetLabel").toBool())return;dirty();if(!edit->isReadOnly()&&typing(edit))return;
   // Endpoint follows a Region being typed and saves with it.
   if(edit==s3_.value("endpoint")&&s3_.value("region")&&s3_.value("region")->hasFocus())return;queueEdit(edit);});connect(edit,&QLineEdit::editingFinished,this,[this,edit]{queueEdit(edit);});}
+ // #4359: a field left with a value that can't be saved turns Save off at once and says why beside it. Its own message can
+ // be out of sight, and it moves Save away under the pointer that is pressing it.
+ for(auto* edit:findChildren<QLineEdit*>())connect(edit,&QLineEdit::editingFinished,this,[this]{if(!loading_)updateStoreButtons();});
  for(auto* edit:{access_,secret_,token_,protonPassword_})connect(edit,&QLineEdit::textChanged,this,&SettingsWindow::viewStateChanged);
  for(auto* combo:findChildren<QComboBox*>())if(combo!=profile_&&combo->objectName()!="previewCacheChoice"&&!combo->property("configPath").toString().isEmpty())connect(combo,&QComboBox::currentIndexChanged,this,[this,combo]{queueEdit(combo);});
  for(auto* box:{quickRedactTerms_,quickRedactPatterns_}){new TypingWatch(box,pasted,leftField);connect(box,&QPlainTextEdit::textChanged,this,[this,box,typing]{if(loading_)return;dirty();if(!typing(box))queueEdit(box);});}
