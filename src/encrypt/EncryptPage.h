@@ -2,8 +2,10 @@
 #include "core/Error.h"
 #include "core/EncryptedForms.h"
 #include <QByteArray>
+#include <QByteArrayView>
 #include <QList>
 #include <QString>
+#include <functional>
 // The recipient viewer page (#2079, #2179). src/encrypt/viewer.html is the current viewer: its
 // exact bytes are compiled in and pinned by SHA-256 (viewerSha256, checked by a test and by
 // tools/encrypt/pin_viewer.py --check). Every viewer put.gd released before it is kept byte for
@@ -63,8 +65,18 @@ struct ParsedPage {
  // The viewer the page carries: viewerSha256 or one of earlierViewerSha256.
  QByteArray viewerSha256;
 };
+// Zero-copy view into `page` (valid while the caller's page buffer stays alive and unchanged).
+struct ParsedPageView {
+ PageForm form=PageForm::Inline;bool split=false;QString bin;QByteArrayView base64;
+ QByteArray viewerSha256;
+};
 // Checks that `page` is exactly a pinned viewer (the current one or an earlier one) around one
 // well-formed data element of a form that viewer has. encrypt_page_changed when anything else
 // differs: it is not put.gd's viewer.
 Error parsePage(const QByteArray& page,ParsedPage& parsed);
+Error parsePageView(QByteArrayView page,ParsedPageView& parsed);
+// Strict canonical standard base64 decoding (exact same character & padding rules as parsePage).
+// Returns false on any invalid byte, whitespace, misplaced padding, non-multiple-of-4 length, or sink error.
+bool decodeBase64(QByteArrayView base64,const std::function<bool(const char*,qint64)>& sink);
+bool decodeBase64(QByteArrayView base64,QByteArray& out);
 }

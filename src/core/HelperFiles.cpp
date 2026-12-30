@@ -1,5 +1,5 @@
 #include "HelperFiles.h"
-#include <QCryptographicHash>
+#include "FastSha256.h"
 #include <algorithm>
 #include <memory>
 namespace putgd::helperfiles {
@@ -10,17 +10,21 @@ QJsonObject descriptor(const QString& path, const struct stat& s, const QString&
 }
 #endif
 QString digest(QFile& file, qint64 size, const std::function<bool()>& stop) {
-    if (!file.seek(0)) return {};
-    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (size < 0 || !file.seek(0)) return {};
+    FastSha256 hash;
     qint64 total = 0;
+    const qint64 chunkSize = std::min<qint64>(1024 * 1024, size);
+    QByteArray buffer;
+    if (chunkSize > 0) buffer.resize(qsizetype(chunkSize));
     while (total < size) {
         if (stop && stop()) return {};
-        const auto chunk = file.read(std::min<qint64>(1024 * 1024, size - total));
-        if (chunk.isEmpty()) return {};
-        hash.addData(chunk);
-        total += chunk.size();
+        const qint64 want = std::min<qint64>(chunkSize, size - total);
+        const qint64 got = file.read(buffer.data(), want);
+        if (got <= 0) return {};
+        hash.update(buffer.constData(), size_t(got));
+        total += got;
     }
-    return QString::fromLatin1(hash.result().toHex());
+    return QString::fromLatin1(hash.finishHex());
 }
 void captureStandardError(QProcess& process, bool& flooded, std::function<void(const QByteArray&)> sink) {
     auto bytes = std::make_shared<qint64>(0);

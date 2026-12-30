@@ -1,7 +1,10 @@
 #include "encrypt/EncryptCrypto.h"
 #include "core/EncryptJob.h"
+#include "core/FastSha256.h"
+#include "core/HelperFiles.h"
 #include "encrypt/EncryptPage.h"
 #include "encrypt/PageBundle.h"
+#include <openssl/evp.h>
 #include <QBuffer>
 #include <QCryptographicHash>
 #include <QFile>
@@ -453,6 +456,116 @@ private slots:
    QCOMPARE(refused["ok"],QJsonValue(false));QCOMPARE(refused["error"].toObject()["code"].toString(),QString("encrypt_failed"));
    QFile kept(request["page"].toString());QVERIFY(kept.open(QIODevice::ReadOnly));QCOMPARE(kept.readAll(),bytes);
   }
+ }
+ // FastSha256 (both portable scalar and SHA-NI when available) matches OpenSSL EVP_sha256 and Qt on
+ // NIST vectors, block-boundary lengths, chunked streaming, reset() reuse, and helperfiles::digest.
+ void fastSha256MatchesOpenSslAndQt() {
+  auto evpHex=[](const QByteArray& data){
+   unsigned char dig[EVP_MAX_MD_SIZE];unsigned int len=0;
+   std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(),EVP_MD_CTX_free);
+   if(!ctx||EVP_DigestInit_ex(ctx.get(),EVP_sha256(),nullptr)!=1||EVP_DigestUpdate(ctx.get(),data.constData(),size_t(data.size()))!=1
+      ||EVP_DigestFinal_ex(ctx.get(),dig,&len)!=1||len!=32)return QByteArray();
+   return QByteArray(reinterpret_cast<const char*>(dig),32).toHex();
+  };
+  // NIST FIPS 180-4 vectors.
+  struct Vec{QByteArray in,hex;};
+  const QList<Vec> vectors={
+   {"","e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+   {"abc","ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
+   {"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq","248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"},
+   {"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu","cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1"},
+   {QByteArray(1000000,'a'),"cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"},
+  };
+  for(const auto& v:vectors) {
+   QCOMPARE(evpHex(v.in),v.hex);
+   QCOMPARE(FastSha256::hashHex(v.in),v.hex);
+   FastSha256 scalar(FastSha256::Backend::Scalar);scalar.update(v.in);QCOMPARE(scalar.finishHex(),v.hex);
+   if(FastSha256::hasShaNi()){FastSha256 ni(FastSha256::Backend::ShaNi);ni.update(v.in);QCOMPARE(ni.finishHex(),v.hex);}
+  }
+  // Block boundaries, multi-chunk streaming, and reset() reuse.
+  FastSha256 reusedScalar(FastSha256::Backend::Scalar),reusedAuto(FastSha256::Backend::Auto);
+  for(const qsizetype size:{0,1,2,3,54,55,56,57,63,64,65,119,120,127,128,129,1023,1024,1025,65537,300007}) {
+   QByteArray data(size,Qt::Uninitialized);
+   for(qsizetype i=0;i<size;++i)data[i]=char((i*73+19)&0xFF);
+   const auto expected=QCryptographicHash::hash(data,QCryptographicHash::Sha256).toHex();
+   QCOMPARE(evpHex(data),expected);
+   reusedScalar.reset();reusedAuto.reset();
+   for(qsizetype off=0,step=1;off<size;off+=step,step=(step*3)%257+1) {
+    const qsizetype n=qMin(step,size-off);
+    reusedScalar.update(data.constData()+off,size_t(n));
+    reusedAuto.update(data.constData()+off,size_t(n));
+   }
+   QCOMPARE(reusedScalar.finishHex(),expected);
+   QCOMPARE(reusedAuto.finishHex(),expected);
+  }
+  // helperfiles::digest: empty file, multi-MiB file, truncated read, and cancellation.
+  QTemporaryDir dir;QVERIFY(dir.isValid());
+  for(const qsizetype size:{0,13,1048576+17}) {
+   QByteArray data(size,Qt::Uninitialized);
+   for(qsizetype i=0;i<size;++i)data[i]=char((i*41+3)&0xFF);
+   QFile f(dir.filePath(QStringLiteral("f_%1").arg(size)));QVERIFY(f.open(QIODevice::ReadWrite));
+   QCOMPARE(f.write(data),qint64(size));QVERIFY(f.flush());
+   QCOMPARE(helperfiles::digest(f,size),QString::fromLatin1(QCryptographicHash::hash(data,QCryptographicHash::Sha256).toHex()));
+   if(size>0){QVERIFY(helperfiles::digest(f,size+1).isEmpty());QVERIFY(helperfiles::digest(f,size,[]{return true;}).isEmpty());}
+  }
+ }
+ // parsePage, parsePageView, and decodeBase64 accept valid canonical base64 (including >256 KiB chunked)
+ // and reject every non-canonical or invalid input identically.
+ void base64ValidationAndDecodeStrictness() {
+  const auto prefix=encrypt::pagePrefix(false)+encrypt::dataOpen(false);
+  const auto suffix=encrypt::dataClose()+encrypt::pageSuffix();
+  for(const qsizetype size:{0,1,2,3,4,5,6,7,15,16,17,63,64,65,1024,300001}) {
+   QByteArray raw(size,Qt::Uninitialized);
+   for(qsizetype i=0;i<size;++i)raw[i]=char((i*97+13)&0xFF);
+   const QByteArray b64=raw.toBase64();
+   const QByteArray page=prefix+b64+suffix;
+   encrypt::ParsedPage parsed;encrypt::ParsedPageView view;
+   QVERIFY2(!encrypt::parsePage(page,parsed),qPrintable(QString::number(size)));
+   QVERIFY2(!encrypt::parsePageView(page,view),qPrintable(QString::number(size)));
+   QCOMPARE(parsed.base64,b64);QCOMPARE(view.base64,QByteArrayView(b64));
+   QVERIFY(view.base64.data()>=page.constData()&&view.base64.data()<=page.constData()+page.size());
+   QByteArray decoded;QVERIFY(encrypt::decodeBase64(view.base64,decoded));QCOMPARE(decoded,raw);
+   QByteArray streamed;QVERIFY(encrypt::decodeBase64(view.base64,[&streamed](const char* d,qint64 n){streamed.append(d,qsizetype(n));return true;}));
+   QCOMPARE(streamed,raw);
+  }
+  const QList<QByteArray> invalid={
+   "A","AA","AAA","AAAAA","AA=",
+   "QU JD","QU\nJD","QU\rJD","QU\tJD"," QUJD","QUJD ",
+   "QU-D","QU_D",
+   QByteArray("QU\0D",4),QByteArray("QU\x80""D",4),QByteArray("QU\xff""D",4),
+   "=AAA","A=AA","AA=A","A===","====","QUJ=D===","QU==QU==","QUJ=QUJD",
+   "QUJD</script><script>x"
+  };
+  for(const auto& bad:invalid) {
+   encrypt::ParsedPage parsed;encrypt::ParsedPageView view;
+   QCOMPARE(encrypt::parsePage(prefix+bad+suffix,parsed).code,QString("encrypt_page_changed"));
+   QCOMPARE(encrypt::parsePageView(prefix+bad+suffix,view).code,QString("encrypt_page_changed"));
+   QByteArray out("untouched");QVERIFY2(!encrypt::decodeBase64(bad,out),bad.toHex().constData());QVERIFY(out.isEmpty());
+   QVERIFY2(!encrypt::decodeBase64(bad,[](const char*,qint64){return true;}),bad.toHex().constData());
+  }
+  // Sink write failure propagates cleanly (e.g. disk full while opening).
+  const QByteArray sample=QByteArray(300000,'z').toBase64();
+  int calls=0;
+  QVERIFY(!encrypt::decodeBase64(sample,[&calls](const char*,qint64){return ++calls<2;}));
+ }
+ // Bad condition: truncated output or size/hash mismatch from helper is refused cleanly and leaves no files.
+ void encryptJobRefusesTruncatedAndMismatchedOutput() {
+  QTemporaryDir dir;QVERIFY(dir.isValid());
+  const auto inPath=dir.filePath("in.bin");
+  {QFile f(inPath);QVERIFY(f.open(QIODevice::WriteOnly));f.write("synthetic payload");}
+  Artifact file;file.path=inPath;file.bytes=17;file.name="in.bin";file.mime="application/octet-stream";
+  const auto helperPath=dir.filePath("trunc_helper.sh");
+  {QFile s(helperPath);QVERIFY(s.open(QIODevice::WriteOnly));
+   s.write("#!/bin/sh\nreq=$(cat)\npage=$(printf '%s' \"$req\" | sed -n 's/.*\"page\":\"\\([^\"]*\\)\".*/\\1/p')\n"
+           "printf 'short' > \"$page\"\n"
+           "echo '{\"ok\":true,\"page\":{\"bytes\":999,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"},\"key\":\"v1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}'\n");
+   s.close();QVERIFY(QFile::setPermissions(helperPath,QFileDevice::ReadOwner|QFileDevice::WriteOwner|QFileDevice::ExeOwner));}
+  const auto outDir=dir.filePath("out");QVERIFY(QDir().mkpath(outDir));
+  EncryptJob job(helperPath);
+  const auto res=job.run(file,outDir,"inline","a.html",{},{});
+  QCOMPARE(res.error.code,QString("encrypt_failed"));
+  QVERIFY(res.page.path.isEmpty());
+  QVERIFY(QDir(outDir).entryList(QDir::Files).isEmpty());
  }
 };
 QTEST_GUILESS_MAIN(EncryptTest)

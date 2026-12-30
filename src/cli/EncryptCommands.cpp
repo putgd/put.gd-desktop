@@ -144,8 +144,7 @@ int open(const QStringList& args) {
  const auto got=fetch(url,maximumPageBytes,page);
  if(got.tooLarge)return finish({"encrypt_page_changed",putgd::strings::cli::encrypt_commands::page_is_larger_than_any(),{}});
  if(!got.network.isEmpty()||got.status!=200)return finish({"encrypt_download_failed",putgd::strings::cli::encrypt_commands::couldnt_download_the_link(),{{"httpStatus",got.status},{"network",got.network},{"url",shown(url)}}});
- encrypt::ParsedPage parsed;if(auto e=encrypt::parsePage(page.data(),parsed))return finish(e);
- page.close();
+ encrypt::ParsedPageView parsed;if(auto e=encrypt::parsePageView(page.data(),parsed))return finish(e);
  const bool plainForm=parsed.form==encrypt::PageForm::Plain;
  const auto finalUrl=got.finalUrl.isValid()&&!got.finalUrl.isEmpty()?got.finalUrl:url;
  // A redirect from https to plain http never gets here: the fetch refuses it (NoLessSafeRedirectPolicy)
@@ -161,17 +160,15 @@ int open(const QStringList& args) {
  // The container, or the plain form's stream, in a private temporary file.
  QTemporaryFile container(QDir::tempPath()+"/putgd-encrypted-XXXXXX");if(!container.open())return finish({"encrypt_write_failed",putgd::strings::cli::encrypt_commands::couldnt_create_a_temporary_file(),{}});
  if(parsed.split) {
+  page.close();page.setData({});
   const auto binUrl=finalUrl.resolved(QUrl("./"+parsed.bin));
   const auto data=fetch(binUrl,encrypt::containerBytes(encrypt::encryptLimit+encrypt::maximumMetaBytes+4)+1,container);
   if(data.tooLarge)return finish({"encrypt_damaged",putgd::strings::cli::encrypt_commands::link_is_incomplete_damaged(),{}});
   if(!data.network.isEmpty()||data.status!=200)return finish({"encrypt_download_failed",putgd::strings::cli::encrypt_commands::couldnt_download_the_encrypted_file(),{{"httpStatus",data.status},{"network",data.network}}});
  }else {
-  constexpr qsizetype step=4*1024*1024;
-  for(qsizetype at=0;at<parsed.base64.size();at+=step) {
-   const auto decoded=QByteArray::fromBase64Encoding(parsed.base64.mid(at,step),QByteArray::AbortOnBase64DecodingErrors);
-   if(!decoded||container.write(decoded.decoded)!=decoded.decoded.size())return finish(plainForm?pageDamaged():Error{"encrypt_damaged",putgd::strings::cli::encrypt_commands::link_is_incomplete_damaged(),{}});
-  }
-  parsed.base64.clear();
+  if(!encrypt::decodeBase64(parsed.base64,[&container](const char* d,qint64 n){return container.write(d,n)==n;}))
+   return finish(plainForm?pageDamaged():Error{"encrypt_damaged",putgd::strings::cli::encrypt_commands::link_is_incomplete_damaged(),{}});
+  parsed.base64={};page.close();page.setData({});
  }
  if(!container.flush()||!container.seek(0))return finish({"encrypt_write_failed",putgd::strings::cli::encrypt_commands::couldnt_read_the_temporary_file(),{}});
  const QJsonObject about{{"form",plainForm?"plain":parsed.split?"split":"inline"},{"encrypted",!plainForm},{"viewerSha256",QString::fromLatin1(parsed.viewerSha256)}};

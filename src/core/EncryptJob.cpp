@@ -43,8 +43,11 @@ struct Outputs {
  bool artifact(const QString& id,const QString& path,const QString& name,const QString& mime,const QJsonObject& reported,const EncryptJob::Cancel& cancelled,Artifact& out) const {
   int fd=-1;for(const auto& file:owned)if(file.path==path)fd=file.fd;
   QFile written;if(fd<0||::lseek(fd,0,SEEK_SET)!=0||!written.open(fd,QIODevice::ReadOnly,QFileDevice::DontCloseHandle))return false;
+  if(cancelled&&cancelled->load())return false;
+  const qint64 expectedBytes=qint64(reported.value("bytes").toDouble(-1));
+  if(written.size()!=expectedBytes)return false;
   const auto sha=helperfiles::digest(written,written.size(),[&]{return cancelled&&cancelled->load();});
-  if(sha.isEmpty()||written.size()!=qint64(reported.value("bytes").toDouble(-1))||sha!=reported.value("sha256").toString())return false;
+  if(sha.isEmpty()||sha!=reported.value("sha256").toString())return false;
   out.id=id;out.path=path;out.name=name;out.mime=mime;out.category="other";out.sha256=sha;out.bytes=written.size();out.namingPrepared=true;
   return true;
  }

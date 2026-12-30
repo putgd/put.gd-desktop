@@ -2,6 +2,8 @@
 #include "CompiledViewers.h"
 #include "EncryptCrypto.h"
 #include <QCryptographicHash>
+#include <array>
+#include <cstdint>
 #include <iterator>
 #include "putgd/strings/encrypt.h"
 namespace putgd::encrypt {
@@ -30,22 +32,83 @@ const QByteArray splitOpen=QByteArrayLiteral("<script id=\"putgd-sealed\" type=\
 const QByteArray inlineOpen=QByteArrayLiteral("<script id=\"putgd-sealed\" type=\"application/octet-stream\" data-form=\"inline\">");
 const QByteArray plainOpen=QByteArrayLiteral("<script id=\"putgd-sealed\" type=\"application/octet-stream\" data-form=\"plain\">");
 Error changed() {return {"encrypt_page_changed",putgd::strings::encrypt::encrypt_page::page_isnt_put_gds_encrypted(),{}};}
-bool base64Text(const QByteArray& text) {
- if(text.size()%4)return false;
- for(qsizetype i=0;i<text.size();++i){const char c=text[i];
-  if((c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='+'||c=='/')continue;
-  if(c=='='&&i>=text.size()-2&&(i==text.size()-1||text[text.size()-1]=='='))continue;
-  return false;}
- return true;
+constexpr std::array<uint8_t,256> makeBase64Table() {
+ std::array<uint8_t,256> t{};
+ for(auto& v:t)v=0x80u;
+ for(uint8_t c='A';c<='Z';++c)t[c]=uint8_t(c-'A');
+ for(uint8_t c='a';c<='z';++c)t[c]=uint8_t(26+(c-'a'));
+ for(uint8_t c='0';c<='9';++c)t[c]=uint8_t(52+(c-'0'));
+ t[uint8_t('+')]=62u;
+ t[uint8_t('/')]=63u;
+ return t;
+}
+constexpr std::array<uint8_t,256> kB64=makeBase64Table();
+constexpr std::array<uint32_t,256> makeShiftedTable(int shift) {
+ std::array<uint32_t,256> t{};
+ for(int i=0;i<256;++i)t[size_t(i)]=(kB64[size_t(i)]&0x80u)?0x80000000u:(uint32_t(kB64[size_t(i)])<<shift);
+ return t;
+}
+constexpr std::array<uint32_t,256> kDec0=makeShiftedTable(18);
+constexpr std::array<uint32_t,256> kDec1=makeShiftedTable(12);
+constexpr std::array<uint32_t,256> kDec2=makeShiftedTable(6);
+constexpr std::array<uint32_t,256> kDec3=makeShiftedTable(0);
+bool base64Text(QByteArrayView text) {
+ const qsizetype n=text.size();
+ if((n&3)!=0)return false;
+ if(n==0)return true;
+ const auto* p=reinterpret_cast<const uint8_t*>(text.data());
+ const qsizetype bodyEnd=n-2;
+ qsizetype i=0;
+ while(i<bodyEnd) {
+  const qsizetype limit=qMin(bodyEnd,i+4096);
+  uint8_t bad=0;
+  for(;i+8<=limit;i+=8) {
+   bad|=kB64[p[i]]|kB64[p[i+1]]|kB64[p[i+2]]|kB64[p[i+3]]
+       |kB64[p[i+4]]|kB64[p[i+5]]|kB64[p[i+6]]|kB64[p[i+7]];
+  }
+  for(;i<limit;++i)bad|=kB64[p[i]];
+  if((bad&0x80u)!=0)return false;
+ }
+ const uint8_t c0=p[n-2],c1=p[n-1];
+ if(c0=='=')return c1=='=';
+ if((kB64[c0]&0x80u)!=0)return false;
+ return c1=='='||(kB64[c1]&0x80u)==0;
 }
 QByteArray sha(const QByteArray& bytes) {return QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex();}
 // A viewer as pages are checked against it: whole, with one marker and the inline CSP once.
 bool wellFormed(const QByteArray& page) {return page.count(marker)==1&&page.count(inlineCsp)==1&&!page.contains(splitCsp);}
+struct PreparedViewer {
+ QByteArray sha,inlinePrefix,splitPrefix,suffix;
+ bool pages=false;
+};
+// Verified once per process against the pinned SHA-256 and wellFormed() on the immutable compiled-in viewers.
+const QList<PreparedViewer>& preparedViewers() {
+ static const QList<PreparedViewer> list=[] {
+  QList<PreparedViewer> out;
+  auto add=[&](const QByteArray& pin,const QByteArray& bytes,bool pages) {
+   if(bytes.isEmpty())return;
+   const auto at=bytes.indexOf(marker);
+   const auto head=bytes.left(at),suffix=bytes.mid(at+marker.size());
+   auto splitHead=head;splitHead.replace(inlineCsp,splitCsp);
+   out.append({pin,head,splitHead,suffix,pages});
+  };
+  if(viewerIntact())add(QByteArray(viewerSha256),viewer(),true);
+  for(int i=0;i<earlierViewerCount;++i) {
+   const QByteArray pin(earlierViewerSha256[i]);
+   add(pin,earlierViewer(pin),viewerShowsPages(pin));
+  }
+  return out;
+ }();
+ return list;
+}
 }
 QByteArray viewer() {return QByteArray(reinterpret_cast<const char*>(encryptViewerBytes),qsizetype(encryptViewerSize));}
 bool viewerIntact() {
- const auto page=viewer();
- return sha(page)==QByteArray(viewerSha256)&&wellFormed(page);
+ static const bool intact=[] {
+  const auto page=viewer();
+  return sha(page)==QByteArray(viewerSha256)&&wellFormed(page);
+ }();
+ return intact;
 }
 bool viewerShowsPages(const QByteArray& pin) {
  if(pin==QByteArray(viewerSha256))return true;
@@ -104,36 +167,122 @@ EncryptedSize encryptedSize(qint64 fileBytes,bool split) {
  const auto sizes=destinationrules::encryptedSizes(encryptedForms(),fileBytes,split);
  return {sizes.page,sizes.data};
 }
-Error parsePage(const QByteArray& page,ParsedPage& parsed) {
- // The current viewer first, then each earlier one; only viewers that show pages have the plain form.
- struct Candidate {QByteArray sha,bytes;bool pages;};
- QList<Candidate> candidates;
- if(viewerIntact())candidates.append({QByteArray(viewerSha256),viewer(),true});
- for(int i=0;i<earlierViewerCount;++i){const QByteArray pin(earlierViewerSha256[i]);const auto bytes=earlierViewer(pin);if(!bytes.isEmpty())candidates.append({pin,bytes,viewerShowsPages(pin)});}
+bool decodeBase64(QByteArrayView base64,const std::function<bool(const char*,qint64)>& sink) {
+ const qsizetype n=base64.size();
+ if((n&3)!=0)return false;
+ if(n==0)return true;
+ const auto* p=reinterpret_cast<const uint8_t*>(base64.data());
+ // Decode in chunks (multiple of 4 input -> multiple of 3 output) for flat memory and cache locality.
+ constexpr qsizetype kChunkIn=262144; // 256 KiB in -> 192 KiB out
+ constexpr qsizetype kChunkOut=(kChunkIn/4)*3;
+ QByteArray buf(kChunkOut,Qt::Uninitialized);
+ const qsizetype mainEnd=n-4;
+ qsizetype i=0;
+ while(i<mainEnd) {
+  const qsizetype limit=qMin(mainEnd,i+kChunkIn);
+  char* dst=buf.data();
+  uint32_t bad=0;
+  for(;i<limit;i+=4,dst+=3) {
+   const uint32_t v=kDec0[p[i]]|kDec1[p[i+1]]|kDec2[p[i+2]]|kDec3[p[i+3]];
+   bad|=v;
+   dst[0]=char(v>>16);
+   dst[1]=char(v>>8);
+   dst[2]=char(v);
+  }
+  if((bad&0x80000000u)!=0)return false;
+  const qint64 wrote=dst-buf.data();
+  if(wrote>0&&!sink(buf.constData(),wrote))return false;
+ }
+ // Final 4-byte group: accepts XXXX, XXX=, XX==; rejects any other padding or invalid byte.
+ const uint8_t c0=p[n-4],c1=p[n-3],c2=p[n-2],c3=p[n-1];
+ char tail[3];qint64 tailLen=0;
+ if(c2=='=') {
+  if(c3!='=')return false;
+  const uint32_t v=kDec0[c0]|kDec1[c1];
+  if((v&0x80000000u)!=0)return false;
+  tail[0]=char(v>>16);tailLen=1;
+ }else if(c3=='=') {
+  const uint32_t v=kDec0[c0]|kDec1[c1]|kDec2[c2];
+  if((v&0x80000000u)!=0)return false;
+  tail[0]=char(v>>16);tail[1]=char(v>>8);tailLen=2;
+ }else {
+  const uint32_t v=kDec0[c0]|kDec1[c1]|kDec2[c2]|kDec3[c3];
+  if((v&0x80000000u)!=0)return false;
+  tail[0]=char(v>>16);tail[1]=char(v>>8);tail[2]=char(v);tailLen=3;
+ }
+ return sink(tail,tailLen);
+}
+bool decodeBase64(QByteArrayView base64,QByteArray& out) {
+ out.clear();
+ const qsizetype n=base64.size();
+ if((n&3)!=0)return false;
+ if(n==0)return true;
+ const auto* p=reinterpret_cast<const uint8_t*>(base64.data());
+ qsizetype outLen=(n/4)*3;
+ if(p[n-1]=='=')--outLen;
+ if(p[n-2]=='=')--outLen;
+ out.resize(outLen);
+ char* dst=out.data();
+ const qsizetype mainEnd=n-4;
+ uint32_t bad=0;
+ for(qsizetype i=0;i<mainEnd;i+=4,dst+=3) {
+  const uint32_t v=kDec0[p[i]]|kDec1[p[i+1]]|kDec2[p[i+2]]|kDec3[p[i+3]];
+  bad|=v;
+  dst[0]=char(v>>16);
+  dst[1]=char(v>>8);
+  dst[2]=char(v);
+ }
+ if((bad&0x80000000u)!=0){out.clear();return false;}
+ const uint8_t c0=p[n-4],c1=p[n-3],c2=p[n-2],c3=p[n-1];
+ if(c2=='=') {
+  if(c3!='='){out.clear();return false;}
+  const uint32_t v=kDec0[c0]|kDec1[c1];
+  if((v&0x80000000u)!=0){out.clear();return false;}
+  dst[0]=char(v>>16);
+ }else if(c3=='=') {
+  const uint32_t v=kDec0[c0]|kDec1[c1]|kDec2[c2];
+  if((v&0x80000000u)!=0){out.clear();return false;}
+  dst[0]=char(v>>16);dst[1]=char(v>>8);
+ }else {
+  const uint32_t v=kDec0[c0]|kDec1[c1]|kDec2[c2]|kDec3[c3];
+  if((v&0x80000000u)!=0){out.clear();return false;}
+  dst[0]=char(v>>16);dst[1]=char(v>>8);dst[2]=char(v);
+ }
+ return true;
+}
+Error parsePageView(QByteArrayView page,ParsedPageView& parsed) {
+ static const QByteArray closeTag=dataClose();
+ const auto& candidates=preparedViewers();
  for(const auto& candidate:candidates) {
-  const auto at=candidate.bytes.indexOf(marker);
-  const auto head=candidate.bytes.left(at),suffix=candidate.bytes.mid(at+marker.size());
-  if(!page.endsWith(suffix))continue;
+  if(!page.endsWith(candidate.suffix))continue;
   for(const bool split:{false,true}) {
-   auto prefix=head;if(split)prefix.replace(inlineCsp,splitCsp);
-   if(!page.startsWith(prefix)||page.size()<prefix.size()+suffix.size())continue;
-   const auto element=page.mid(prefix.size(),page.size()-prefix.size()-suffix.size());
-   if(!element.endsWith(dataClose()))return changed();
+   const auto& prefix=split?candidate.splitPrefix:candidate.inlinePrefix;
+   if(page.size()<prefix.size()+candidate.suffix.size()||!page.startsWith(prefix))continue;
+   const QByteArrayView element=page.sliced(prefix.size(),page.size()-prefix.size()-candidate.suffix.size());
+   if(!element.endsWith(closeTag))return changed();
    if(split) {
     if(!element.startsWith(splitOpen))return changed();
-    const auto rest=element.mid(splitOpen.size());const auto end=rest.indexOf("\">");if(end<0)return changed();
-    const auto bin=QString::fromLatin1(rest.left(end));
-    if(!validBinName(bin)||rest.mid(end+2)!=dataClose())return changed();
+    const QByteArrayView rest=element.sliced(splitOpen.size());
+    const auto end=rest.indexOf("\">");
+    if(end<0)return changed();
+    const auto bin=QString::fromLatin1(rest.data(),end);
+    if(!validBinName(bin)||rest.sliced(end+2)!=closeTag)return changed();
     parsed={PageForm::Split,true,bin,{},candidate.sha};return {};
    }
    const bool plain=candidate.pages&&element.startsWith(plainOpen);
    const auto& open=plain?plainOpen:inlineOpen;
-   if(!element.startsWith(open))return changed();
-   const auto body=element.mid(open.size(),element.size()-open.size()-dataClose().size());
+   if(!element.startsWith(open)||element.size()<open.size()+closeTag.size())return changed();
+   const QByteArrayView body=element.sliced(open.size(),element.size()-open.size()-closeTag.size());
    if(!base64Text(body))return changed();
    parsed={plain?PageForm::Plain:PageForm::Inline,false,{},body,candidate.sha};return {};
   }
  }
  return changed();
+}
+Error parsePage(const QByteArray& page,ParsedPage& parsed) {
+ ParsedPageView view;
+ if(auto e=parsePageView(page,view))return e;
+ parsed={view.form,view.split,view.bin,view.base64.toByteArray(),view.viewerSha256};
+ return {};
 }
 }
