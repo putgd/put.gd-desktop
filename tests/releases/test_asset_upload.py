@@ -178,14 +178,17 @@ class Upload(unittest.TestCase):
         self.github.assets = {name: {'id': number, 'name': name, 'state': state}
                               for number, (name, state) in enumerate(
                                   {'whole': 'uploaded', 'half': 'starter', 'other-half': 'starter'}.items(), 1)}
-        release = self.github.json('releases/7')
+        release = {**self.github.json('releases/7'), 'author': {'login': 'github-actions[bot]'}}
+        expected = {'whole', 'half', 'other-half', 'missing'}
         with contextlib.redirect_stderr(io.StringIO()):
-            asset_upload.drop_unfinished(self.github, {**release, 'draft': False})
-            self.assertEqual(self.github.deleted, [])
-            asset_upload.drop_unfinished(self.github, release, 'half')
-            self.assertEqual(self.github.deleted, [('half', 'starter')])
-            asset_upload.drop_unfinished(self.github, self.github.json('releases/7'))
-        self.assertEqual(set(self.github.assets), {'whole'})
+            for change, names in (({'draft': False}, expected), ({'author': {'login': 'someone'}}, expected),
+                                  ({'author': None}, expected), ({}, expected - {'other-half'})):
+                with self.subTest(change=change, names=names):
+                    asset_upload.resume(self.github, {**release, **change}, names)
+                    self.assertEqual(self.github.deleted, [])
+            resumed = asset_upload.resume(self.github, release, expected)
+        self.assertEqual(self.github.deleted, [('half', 'starter'), ('other-half', 'starter')])
+        self.assertEqual([asset['name'] for asset in resumed['assets']], ['whole'])
 
 
 if __name__ == '__main__':

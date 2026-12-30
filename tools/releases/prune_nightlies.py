@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Keep five calendar nightlies and all repository/site/source dependencies.
 
-Drafts of a nightly that failed go too, once a newer nightly is public.
+The drafts that a failed nightly left go too, once a newer nightly is public.
 
 Only GitHub release IDs are deleted; git refs are never mutated. Any unreadable
 protection input aborts the entire plan before a deletion can be attempted.
@@ -22,6 +22,7 @@ from urllib.parse import unquote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import xml.etree.ElementTree as ET
 
+from asset_upload import by_workflow
 from github_api import GitHub
 import repository_names
 from release_identity import parse_tag, parse_version
@@ -261,19 +262,19 @@ def links(api, release, by_tag):
 
 
 def abandoned(by_tag, newest):
-    """The drafts of nightlies older than the newest public one: their runs failed.
+    """The nightly workflow's drafts that are older than the newest public nightly: their runs failed.
 
-    A newer draft may still be uploading, so it stays.
+    A newer draft may still be uploading, so it stays. So does a draft that a person made.
     """
-    found = set()
+    found = {}
     for tag, release in by_tag.items():
         installer = tag.removeprefix('sources-').removesuffix('-files')
         key = nightly_key(installer)
-        if (release['draft'] is True and release['prerelease'] is True and key and key < newest
-                and tag in (installer, source_tag(installer))
-                and (installer not in by_tag or by_tag[installer]['draft'] is True)):
-            found.add(tag)
-    return found
+        if (by_workflow(release) and release['draft'] is True and release['prerelease'] is True
+                and key and key < newest and tag in (installer, source_tag(installer))):
+            found[tag] = installer
+    # Sources stay while their installers' release does.
+    return {tag for tag, installer in found.items() if installer in found or installer not in by_tag}
 
 
 def inventory(api):
@@ -296,12 +297,12 @@ def plan(api, releases, indexes, site):
         if site[channel] is not None:
             protected.add(site[channel]['tag'])
     candidates = {r['tag_name'] for r in nightlies} - newest - protected
-    if nightlies:
-        candidates |= abandoned(by_tag, nightly(nightlies[0])) - protected
     # Never sweep public orphan, stable, legacy or unknown source releases.
     candidates |= {source_tag(tag) for tag in candidates
                    if source_tag(tag) in by_tag and by_tag[source_tag(tag)]['draft'] is False
                    and by_tag[source_tag(tag)]['prerelease'] is True}
+    if nightlies:
+        candidates |= abandoned(by_tag, nightly(nightlies[0])) - protected
     keep = set(by_tag) - candidates
     pending = list(keep)
     while pending:

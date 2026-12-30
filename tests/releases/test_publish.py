@@ -408,6 +408,7 @@ class NightlyPublicationTest(unittest.TestCase):
     def metadata_for(self, draft, names=None):
         ordered = sorted(self.files)
         return {'id': 42, 'tag_name': self.tag, 'draft': draft, 'prerelease': True,
+            'author': {'login': 'github-actions[bot]'},
             'assets': [{'id': ordered.index(name) + 1, 'name': name, 'size': len(self.files[name]),
                         'state': 'uploaded', 'updated_at': '2026-10-12T00:00:00Z'}
                        for name in (ordered if names is None else names)]}
@@ -614,6 +615,21 @@ class NightlyPublicationTest(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, 'source unavailable'):
             self.invoke()
         self.assertFalse((self.directory / 'publication.json').exists())
+
+    def test_a_draft_that_is_refused_loses_no_file(self):
+        half = sorted(self.files)[0]
+        for change, error in (({'prerelease': False}, 'must be a prerelease'), ({'author': {'login': 'someone'}}, 'incomplete'),
+                              ({'assets': [{'id': 99, 'name': 'unrelated', 'size': 0, 'state': 'starter'}]}, 'inventory'),
+                              ({'tag': 'b' * 40}, 'differs from the release source')):
+            with self.subTest(change=change):
+                self.metadata = self.metadata_for(True, [half])
+                self.metadata['assets'][0].update(state='starter', size=0)
+                self.metadata['assets'] += change.pop('assets', [])
+                self.commit = change.pop('tag', 'a' * 40)
+                self.metadata.update(change)
+                with self.assertRaisesRegex(ValueError, error):
+                    self.invoke()
+                self.assertEqual((self.deleted, self.commands), ([], []))
 
     def test_a_rerun_after_a_run_died_uploading_replaces_only_the_unfinished_file(self):
         whole, half = sorted(self.files)[:2]

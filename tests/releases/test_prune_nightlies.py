@@ -17,7 +17,8 @@ import prune_nightlies as prune
 
 def release(tag, number=1, **extra):
     return {'id': number, 'tag_name': tag, 'draft': False, 'prerelease': True,
-            'published_at': f'2026-10-31T01:{number:02}:00Z', 'assets': [], **extra}
+            'published_at': f'2026-10-31T01:{number:02}:00Z', 'assets': [],
+            'author': {'login': 'github-actions[bot]'}, **extra}
 
 
 class API:
@@ -88,13 +89,21 @@ class Retention(unittest.TestCase):
         self.api.delivery(self.releases[6], source)
         source['assets'] = []
         self.assertEqual(self.deleted(), {'v26.1030.1-nightly', 'v26.1031.1-nightly', failed, source['tag_name']})
-        # The sources were already public.
+        # The sources were already public: only the draft goes.
         source['draft'] = False
-        self.assertEqual(self.deleted(), {'v26.1030.1-nightly', 'v26.1031.1-nightly', failed, source['tag_name']})
+        self.assertEqual(self.deleted(), {'v26.1030.1-nightly', 'v26.1031.1-nightly', failed})
         # Only the sources' draft exists.
         source['draft'] = True
         self.releases.remove(self.releases[6])
         self.assertEqual(self.deleted(), {'v26.1030.1-nightly', 'v26.1031.1-nightly', source['tag_name']})
+
+    def test_a_draft_that_a_person_made_stays(self):
+        self.releases += [release('v26.1030.5-nightly', 20, draft=True, author={'login': 'someone'}),
+                          release(prune.source_tag('v26.1030.6-nightly'), 21, draft=True, author=None)]
+        # The workflow's sources stay with the installers' draft that a person made.
+        self.releases.append(release(prune.source_tag('v26.1030.5-nightly'), 22, draft=True))
+        self.api.delivery(self.releases[-3], self.releases[-1])
+        self.assertEqual(self.deleted(), {'v26.1031.1-nightly', 'v26.1031.2-nightly'})
 
     def test_drafts_that_are_newer_stable_or_beside_a_public_nightly_stay(self):
         self.releases += [release('v26.1031.8-nightly', 20, draft=True),

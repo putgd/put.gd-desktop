@@ -72,17 +72,35 @@ def _send(endpoint, path, token):
         connection.close()
 
 
-def drop_unfinished(api, release, name=None):
+def by_workflow(release):
+    """True if one of this repository's workflows made the release, not a person."""
+    return (release.get('author') or {}).get('login') == 'github-actions[bot]'
+
+
+def drop_unfinished(api, release, names):
     """Delete what a dropped upload left in a draft, because its name blocks the next one.
 
-    Only assets GitHub never got in full are deleted: every one, or the one called name.
+    Only assets with one of these names that GitHub never got in full are deleted.
     """
     if release['draft'] is not True:
         return
     for asset in release['assets']:
-        if asset['state'] != 'uploaded' and name in (None, asset['name']):
+        if asset['state'] != 'uploaded' and asset['name'] in names:
             api.json(f'releases/assets/{asset["id"]}', method='DELETE')
             print('Deleted the unfinished ' + asset['name'], file=sys.stderr, flush=True)
+
+
+def resume(api, release, expected):
+    """Clear the files a dead run left half uploaded in its draft, and return the draft as it is then.
+
+    A draft made by a person or holding any other file stays as it is; the caller refuses it.
+    """
+    names = {asset['name'] for asset in release['assets']}
+    if (not by_workflow(release) or not names.issubset(expected)
+            or all(asset['state'] == 'uploaded' for asset in release['assets'])):
+        return release
+    drop_unfinished(api, release, names)
+    return api.json(f'releases/{release["id"]}')
 
 
 def _finished(api, release_id, name):
@@ -91,7 +109,7 @@ def _finished(api, release_id, name):
         release = api.json(f'releases/{release_id}')
         if any(asset['name'] == name and asset['state'] == 'uploaded' for asset in release['assets']):
             return True
-        drop_unfinished(api, release, name)
+        drop_unfinished(api, release, {name})
     except subprocess.SubprocessError as error:
         # GitHub refuses the next upload while the name is taken, so nothing is overwritten.
         print(f'Could not clear the unfinished {name}: {type(error).__name__}', file=sys.stderr, flush=True)

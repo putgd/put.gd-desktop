@@ -131,8 +131,11 @@ def release_title(release):
     return 'put.gd ' + release['version']
 
 
-def stage_draft(tag, directory, listed, release, notes):
-    """Resume only a matching draft; never replace unverified existing assets."""
+def stage_draft(tag, directory, listed, release, notes, api=None):
+    """Resume only a matching draft; never replace unverified existing assets.
+
+    With api, files that a dead run left half uploaded are cleared first.
+    """
     if remote_tag_commit(tag) != release['gitCommit']:
         raise ValueError('Remote tag differs from the release source commit')
     matches = matching_releases(tag)
@@ -165,6 +168,8 @@ def stage_draft(tag, directory, listed, release, notes):
     if release.get('channel') == 'nightly' and matches[0].get('prerelease') is not True:
         raise ValueError('Nightly draft must be a prerelease')
     expected = {**listed, 'SHA256SUMS': sha256(directory / 'SHA256SUMS')}
+    if api:
+        matches = [asset_upload.resume(api, matches[0], expected)]
     assets = asset_snapshot(matches[0], expected, directory)
     verify_uploaded_assets(assets, expected)
     if release.get('channel') == 'nightly':
@@ -324,10 +329,7 @@ def publish_nightly(args, release, listed, sources_public=lambda: None):
             receipt.update(rehearsal=True, published=False)
             (args.directory / 'publication-rehearsal.json').write_text(json.dumps(receipt, indent=2) + '\n')
             return
-        for draft in matching_releases(args.tag):
-            # An earlier run may have died while it uploaded some of these.
-            asset_upload.drop_unfinished(api, draft)
-        stage_draft(args.tag, args.directory, listed, release, notes)
+        stage_draft(args.tag, args.directory, listed, release, notes, api)
         sources_public()
         verified = verify_remote_draft(args.tag, args.directory, listed, release['gitCommit'], nightly=True)
         final = matching_releases(args.tag)

@@ -166,10 +166,8 @@ def publish(api, delivery, release, directory):
     if metadata.get('prerelease') is not True:
         raise ValueError('Source release must remain separate from stable installers')
     public = metadata.get('draft') is False
-    if any(asset['state'] != 'uploaded' for asset in metadata['assets']) and not public:
-        # An earlier run died while it uploaded these.
-        asset_upload.drop_unfinished(api, metadata)
-        metadata = api.json('releases/' + str(metadata['id']))
+    if not public:
+        metadata = asset_upload.resume(api, metadata, expected)
     verify_metadata(api, metadata, expected, complete=public)
     if not public:
         missing = set(expected) - {a['name'] for a in metadata['assets']}

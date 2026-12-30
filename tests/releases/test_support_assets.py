@@ -19,6 +19,7 @@ class API:
         self.release = release
         self.tag_commit = release['gitCommit']
         self.metadata = {'id': 2, 'tag_name': delivery['tag'], 'draft': False, 'prerelease': True,
+                         'author': {'login': 'github-actions[bot]'},
                          'assets': [{'id': i, 'name': name, 'size': item['bytes'], 'state': 'uploaded',
                                      'digest': 'sha256:' + item['sha256'], 'updated_at': 'fixed'}
                                     for i, (name, item) in enumerate(delivery['assets'].items(), 1)]}
@@ -138,6 +139,14 @@ class Sources(unittest.TestCase):
         self.assertEqual(self.api.uploads, sorted([missing, half['name']]))
         self.assertEqual([(path, kwargs['method']) for path, kwargs in self.api.mutations],
                          [('releases/assets/1', 'DELETE'), ('releases/2', 'PATCH')])
+
+    def test_a_draft_with_another_file_is_refused_and_loses_nothing(self):
+        self.api.metadata['draft'] = True
+        self.api.metadata['assets'][0].update(state='starter', size=0, digest=None)
+        self.api.metadata['assets'].append({'id': 9, 'name': 'unrelated', 'state': 'starter', 'size': 0})
+        with self.assertRaisesRegex(ValueError, 'inventory differs'):
+            sources.publish(self.api, self.delivery, self.release, self.directory)
+        self.assertFalse(self.api.mutations)
 
     def test_an_upload_that_arrives_wrong_never_goes_public(self):
         self.api.metadata['draft'] = True
