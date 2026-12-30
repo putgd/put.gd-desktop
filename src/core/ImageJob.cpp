@@ -51,10 +51,12 @@ bool sameModificationTime(const struct stat& a,const struct stat& b){
 #endif
 }
 bool sameChangeTime(const struct stat& a,const struct stat& b){
+ // Require sub-second timestamp granularity; on coarse 1s/2s filesystems
+ // (tv_nsec == 0) fall back to the full SHA-256 re-hash.
 #ifdef Q_OS_DARWIN
- return a.st_ctimespec.tv_sec==b.st_ctimespec.tv_sec&&a.st_ctimespec.tv_nsec==b.st_ctimespec.tv_nsec;
+ return a.st_ctimespec.tv_nsec!=0&&b.st_ctimespec.tv_nsec!=0&&a.st_ctimespec.tv_sec==b.st_ctimespec.tv_sec&&a.st_ctimespec.tv_nsec==b.st_ctimespec.tv_nsec;
 #else
- return a.st_ctim.tv_sec==b.st_ctim.tv_sec&&a.st_ctim.tv_nsec==b.st_ctim.tv_nsec;
+ return a.st_ctim.tv_nsec!=0&&b.st_ctim.tv_nsec!=0&&a.st_ctim.tv_sec==b.st_ctim.tv_sec&&a.st_ctim.tv_nsec==b.st_ctim.tv_nsec;
 #endif
 }
 using helperfiles::descriptor;

@@ -55,8 +55,13 @@ QByteArray sanitizedPng(ClipboardPayload& payload,const ResourceLimits& limits,E
  if(error)return {};
  if(image.isNull()){error=unreadableSelection();return {};}
  if(qint64(image.width())*image.height()>limits.imagePixels||image.sizeInBytes()>limits.imageBytes){error={"input_excessive",putgd::strings::resident::operation_image_copy::the_selected_region_exceeds_the(),{}};return {};}
- const auto png=fastpng::encode(image,{.scrubTransparentRgb=true});
- if(png.isEmpty()){error={"encoding_failed",putgd::strings::resident::operation_image_copy::couldnt_encode_the_image(),{}};return {};}
+ bool outOfMemory=false;
+ const auto png=fastpng::encode(image,{.scrubTransparentRgb=true,.stripColorProfile=true,.stripTextMetadata=true},&outOfMemory);
+ if(png.isEmpty()){
+  if(outOfMemory)error={"input_excessive",putgd::strings::resident::operation_image_copy::there_isnt_enough_memory_to(),{}};
+  else error={"encoding_failed",putgd::strings::resident::operation_image_copy::couldnt_encode_the_image(),{}};
+  return {};
+ }
  size=image.size();return png;
 }
 }

@@ -76,6 +76,12 @@ private slots:
         const auto prev=ImageJob(helper,60000).preview(fakeJpg,1000000,1024*1024,error,false);
         QVERIFY2(!error,qPrintable(error.code));QVERIFY(!prev.isEmpty());
         QCOMPARE(QImage::fromData(prev,"PNG").pixelColor(0,0),QColor(0x10,0x80,0xf0));
+        // 4. High-resolution JPEG preview preserves full 1280x720 detail resolution.
+        QImage hd(1600,900,QImage::Format_RGB32);hd.fill(QColor(40,90,160));
+        const auto realJpg=dir.filePath("hd.jpg");QVERIFY(hd.save(realJpg,"JPEG",85));
+        const auto highPrev=ImageJob(helper,60000).preview(realJpg,1600*900,8*1024*1024,error,true);
+        QVERIFY2(!error,qPrintable(error.code));
+        QCOMPARE(QImage::fromData(highPrev,"PNG").size(),QSize(1280,720));
     }
 };
 QTEST_GUILESS_MAIN(ImageJobTest)

@@ -8,6 +8,7 @@
 #include <QFileInfo>
 #include <QImage>
 #include <QImageReader>
+#include <QRgba64>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUuid>
@@ -144,7 +145,8 @@ private slots:
                     QImage src = photo ? makePhotoTile(sz.width(), sz.height(), fmt)
                                        : makeUiTile(sz.width(), sz.height(), fmt);
                     src.setText("Comment", "CANARY-TEXT");
-                    src.setColorSpace(QColorSpace(QColorSpace::DisplayP3));
+                    // Test both untagged and explicit sRGB: both take the FastPng path.
+                    if (photo) src.setColorSpace(QColorSpace(QColorSpace::SRgb));
                     src.setDotsPerMeterX(4321);
 
                     const QByteArray png = fastpng::encode(src, {.scrubTransparentRgb = false});
@@ -293,13 +295,79 @@ private slots:
         }
     }
 
-    void detailPreviewNeverExceedsCompactOriginal() {
+    void preservesNonSrgbIccProfileAndStripsWhenRequested() {
+        QImage p3 = makePhotoTile(24, 16, QImage::Format_RGB32);
+        p3.setColorSpace(QColorSpace(QColorSpace::DisplayP3));
+        p3.setText("Comment", "CANARY-P3");
+
+        // Default options preserve non-sRGB ICC profile via Qt fallback.
+        const QByteArray preserved = fastpng::encode(p3);
+        QVERIFY(!preserved.isEmpty());
+        QVERIFY(preserved.contains("iCCP"));
+        const QImage decPreserved = decodePng(preserved);
+        QVERIFY(decPreserved.colorSpace().isValid());
+        QVERIFY(decPreserved.colorSpace() != QColorSpace(QColorSpace::SRgb));
+        QCOMPARE(decPreserved.colorSpace().primaries(), QColorSpace::Primaries::DciP3D65);
+        const QImage a = decPreserved.convertToFormat(QImage::Format_RGB32);
+        for (int y = 0; y < p3.height(); ++y) {
+            QCOMPARE(std::memcmp(a.constScanLine(y), p3.constScanLine(y), size_t(p3.width()) * 4), 0);
+        }
+
+        // stripTextMetadata preserves Display P3 profile while stripping text chunks.
+        const QByteArray noText = fastpng::encode(p3, {.stripTextMetadata = true});
+        QVERIFY(!noText.isEmpty());
+        QVERIFY(noText.contains("iCCP"));
+        QVERIFY(!noText.contains("CANARY-P3"));
+        const QImage decNoText = decodePng(noText);
+        QVERIFY(decNoText.colorSpace().isValid());
+        QCOMPARE(decNoText.colorSpace().primaries(), QColorSpace::Primaries::DciP3D65);
+        QVERIFY(decNoText.textKeys().isEmpty());
+
+        // stripColorProfile takes FastPng and emits only IHDR/IDAT/IEND.
+        const QByteArray stripped = fastpng::encode(p3, {.stripColorProfile = true, .stripTextMetadata = true});
+        QVERIFY(!stripped.isEmpty());
+        QVERIFY(!stripped.contains("iCCP"));
+        QVERIFY(!stripped.contains("CANARY-P3"));
+        QVERIFY(!inspectSanitizedPng(stripped));
+    }
+
+    void preservesHighBitDepthFormats() {
+        QImage rgba64(11, 9, QImage::Format_RGBA64);
+        for (int y = 0; y < 9; ++y) {
+            auto* row = reinterpret_cast<QRgba64*>(rgba64.scanLine(y));
+            for (int x = 0; x < 11; ++x) {
+                row[x] = qRgba64(quint16(0x1234 + x * 131), quint16(0x5678 + y * 257),
+                                 quint16(0x9abc - x * 73), quint16(x == 0 && y == 0 ? 0xdef0 : 0xffff));
+            }
+        }
+        const QByteArray png64 = fastpng::encode(rgba64);
+        QVERIFY(!png64.isEmpty());
+        const QImage dec64 = decodePng(png64);
+        QCOMPARE(dec64.format(), QImage::Format_RGBA64);
+        QCOMPARE(dec64.size(), rgba64.size());
+        for (int y = 0; y < 9; ++y) {
+            QCOMPARE(std::memcmp(dec64.constScanLine(y), rgba64.constScanLine(y), size_t(11) * sizeof(QRgba64)), 0);
+        }
+
+        QImage gray16(7, 5, QImage::Format_Grayscale16);
+        for (int y = 0; y < 5; ++y) {
+            auto* row = reinterpret_cast<quint16*>(gray16.scanLine(y));
+            for (int x = 0; x < 7; ++x) row[x] = quint16(0x1234 + x * 419 + y * 1021);
+        }
+        const QByteArray png16 = fastpng::encode(gray16);
+        QVERIFY(!png16.isEmpty());
+        const QImage dec16 = decodePng(png16);
+        QCOMPARE(dec16.format(), QImage::Format_Grayscale16);
+        for (int y = 0; y < 5; ++y) {
+            QCOMPARE(std::memcmp(dec16.constScanLine(y), gray16.constScanLine(y), size_t(7) * sizeof(quint16)), 0);
+        }
+    }
+
+    void highDetailPreviewPreserves1280pxResolution() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         ArtifactStore store(dir.filePath("spool"));
-        // Create a 1600x900 high-frequency checkerboard-like UI pattern whose native PNG
-        // compresses cleanly (~120-200 KB) but smooth-scaling to 1280x720 creates dense
-        // anti-aliased gradients that would bloat a naive lossless detail PNG.
+        // High-frequency 1600x900 PNG: High detail preview must keep 1280x720 resolution.
         QImage src(1600, 900, QImage::Format_RGB32);
         for (int y = 0; y < 900; ++y) {
             auto* row = reinterpret_cast<QRgb*>(src.scanLine(y));
@@ -313,18 +381,13 @@ private slots:
         a.path = dir.filePath("compact-original");
         a.category = "images";
         QVERIFY(src.save(a.path, "PNG"));
-        const qint64 originalBytes = QFileInfo(a.path).size();
-        QVERIFY(originalBytes > 64 * 1024);
 
         const QString thumb = store.preview(a, 16 * 1024 * 1024, 1600 * 900, true);
         QVERIFY(!thumb.isEmpty());
-        QVERIFY(QFileInfo::exists(thumb));
+        QCOMPARE(QImage(thumb).size(), QSize(256, 144));
         const QString detail = dir.filePath("previews/detail/" + a.id + ".png");
-        if (QFileInfo::exists(detail)) {
-            QVERIFY2(QFileInfo(detail).size() <= originalBytes,
-                     qPrintable(QString("detail %1 > original %2").arg(QFileInfo(detail).size()).arg(originalBytes)));
-            QVERIFY(!QImage(detail).isNull());
-        }
+        QVERIFY(QFileInfo::exists(detail));
+        QCOMPARE(QImage(detail).size(), QSize(1280, 720));
     }
 
     void magicFormatHintsAndFallbacks() {

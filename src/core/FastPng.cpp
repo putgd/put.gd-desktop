@@ -1,11 +1,16 @@
 #include "FastPng.h"
+#include "ImageFormat.h"
 #include <QBuffer>
+#include <QColorSpace>
+#include <QImageWriter>
+#include <QPixelFormat>
 #include <QtEndian>
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <vector>
 #include <zlib.h>
 
@@ -36,7 +41,68 @@ struct SourceSpec {
     int bpp = 3;
 };
 
-bool prepareSource(const QImage& image, SourceSpec& spec) {
+bool isHighBitDepth(const QImage& image) {
+    const QPixelFormat pf = image.pixelFormat();
+    const int maxChannel = std::max({
+        int(pf.redSize()), int(pf.greenSize()), int(pf.blueSize()),
+        int(pf.cyanSize()), int(pf.magentaSize()), int(pf.yellowSize()), int(pf.blackSize()),
+        int(pf.alphaSize()), int(pf.brightnessSize()),
+    });
+    if (maxChannel > 8) return true;
+    if (pf.typeInterpretation() == QPixelFormat::FloatingPoint) return true;
+    switch (image.format()) {
+        case QImage::Format_RGB30:
+        case QImage::Format_A2RGB30_Premultiplied:
+        case QImage::Format_BGR30:
+        case QImage::Format_A2BGR30_Premultiplied:
+        case QImage::Format_RGBX64:
+        case QImage::Format_RGBA64:
+        case QImage::Format_RGBA64_Premultiplied:
+        case QImage::Format_Grayscale16:
+        case QImage::Format_RGBX16FPx4:
+        case QImage::Format_RGBA16FPx4:
+        case QImage::Format_RGBA16FPx4_Premultiplied:
+        case QImage::Format_RGBX32FPx4:
+        case QImage::Format_RGBA32FPx4:
+        case QImage::Format_RGBA32FPx4_Premultiplied:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool hasNonSrgbProfile(const QImage& image) {
+    const QColorSpace cs = image.colorSpace();
+    return cs.isValid() && cs != QColorSpace(QColorSpace::SRgb);
+}
+
+bool writeViaQtFallback(QIODevice& device, const QImage& image, Options options, bool* outOfMemory) {
+    QImage source = image;
+    if (options.scrubTransparentRgb && source.hasAlphaChannel()) {
+        source = source.convertToFormat(QImage::Format_ARGB32);
+        if (source.isNull()) {
+            if (outOfMemory) *outOfMemory = true;
+            return false;
+        }
+        for (int y = 0; y < source.height(); ++y) {
+            auto* row = reinterpret_cast<QRgb*>(source.scanLine(y));
+            for (int x = 0; x < source.width(); ++x) {
+                if (qAlpha(row[x]) == 0) row[x] = 0;
+            }
+        }
+    }
+    QImageWriter writer(&device, "png");
+    writer.setQuality(capturePngQuality);
+    if (options.stripTextMetadata || options.stripColorProfile) {
+        QImage view(source.constBits(), source.width(), source.height(), source.bytesPerLine(), source.format());
+        if (source.colorCount() > 0) view.setColorTable(source.colorTable());
+        if (!options.stripColorProfile && source.colorSpace().isValid()) view.setColorSpace(source.colorSpace());
+        return writer.write(view);
+    }
+    return writer.write(source);
+}
+
+bool prepareSource(const QImage& image, SourceSpec& spec, bool* outOfMemory) {
     if (image.isNull() || image.width() < 1 || image.height() < 1) return false;
     switch (image.format()) {
         case QImage::Format_RGB32:
@@ -63,7 +129,10 @@ bool prepareSource(const QImage& image, SourceSpec& spec) {
         default: {
             const auto target = image.hasAlphaChannel() ? QImage::Format_ARGB32 : QImage::Format_RGB32;
             spec.converted = image.convertToFormat(target);
-            if (spec.converted.isNull()) return false;
+            if (spec.converted.isNull()) {
+                if (outOfMemory) *outOfMemory = true;
+                return false;
+            }
             spec.view = &spec.converted;
             spec.format = target;
             spec.colorType = target == QImage::Format_ARGB32 ? 6 : 2;
@@ -300,18 +369,38 @@ bool writeFramedIdat(QIODevice& device, std::vector<std::uint8_t>& chunkBuf, std
 
 }  // namespace
 
-bool write(QIODevice& device, const QImage& image, Options options) {
-    if (!device.isWritable()) return false;
+bool write(QIODevice& device, const QImage& image, Options options, bool* outOfMemory) {
+    if (outOfMemory) *outOfMemory = false;
+    if (!device.isWritable() || image.isNull() || image.width() < 1 || image.height() < 1) return false;
+
+    // Preserve >8-bit channel precision and non-sRGB ICC color profiles via Qt's
+    // PNG writer unless the caller explicitly asked to sanitize to 8-bit pixels alone.
+    const bool preserveBitDepth = !options.scrubTransparentRgb && isHighBitDepth(image);
+    const bool preserveProfile = !options.stripColorProfile && hasNonSrgbProfile(image);
+    if (preserveBitDepth || preserveProfile) {
+        return writeViaQtFallback(device, image, options, outOfMemory);
+    }
+
     SourceSpec spec;
-    if (!prepareSource(image, spec)) return false;
+    if (!prepareSource(image, spec, outOfMemory)) return false;
 
     const int w = spec.view->width();
     const int h = spec.view->height();
     const std::size_t stride = std::size_t(w) * std::size_t(spec.bpp);
 
-    std::vector<std::uint8_t> prevRow(stride, 0);
-    std::vector<std::uint8_t> currRow(stride);
-    std::vector<std::uint8_t> filteredRow(stride + 1);
+    std::vector<std::uint8_t> prevRow;
+    std::vector<std::uint8_t> currRow;
+    std::vector<std::uint8_t> filteredRow;
+    std::vector<std::uint8_t> idatBuf;
+    try {
+        prevRow.assign(stride, 0);
+        currRow.resize(stride);
+        filteredRow.resize(stride + 1);
+        idatBuf.resize(idatChunkPayload + 12);
+    } catch (const std::bad_alloc&) {
+        if (outOfMemory) *outOfMemory = true;
+        return false;
+    }
 
     const EncodingPlan plan = choosePlan(spec, options.scrubTransparentRgb, currRow, prevRow);
     std::fill(prevRow.begin(), prevRow.end(), std::uint8_t{0});
@@ -334,16 +423,14 @@ bool write(QIODevice& device, const QImage& image, Options options) {
     if (!writeAll(device, reinterpret_cast<const char*>(preamble.data()), qint64(preamble.size()))) return false;
 
     z_stream zs{};
-    if (deflateInit2(&zs, plan.zlibLevel, Z_DEFLATED, 15, 8, plan.zlibStrategy) != Z_OK) return false;
+    const int initRc = deflateInit2(&zs, plan.zlibLevel, Z_DEFLATED, 15, 8, plan.zlibStrategy);
+    if (initRc != Z_OK) {
+        if (initRc == Z_MEM_ERROR && outOfMemory) *outOfMemory = true;
+        return false;
+    }
 
-    // Single reusable framed IDAT buffer: [4 len][4 "IDAT"][idatChunkPayload][4 crc].
-    std::vector<std::uint8_t> idatBuf(idatChunkPayload + 12);
     std::size_t pending = 0;
-
-    auto finishZlib = [&](bool ok) {
-        deflateEnd(&zs);
-        return ok;
-    };
+    bool streamEnded = false;
 
     for (int y = 0; y < h; ++y) {
         extractRow(spec, y, options.scrubTransparentRgb, currRow.data());
@@ -364,14 +451,23 @@ bool write(QIODevice& device, const QImage& image, Options options) {
                 zs.next_out = reinterpret_cast<Bytef*>(idatBuf.data() + 8 + pending);
                 zs.avail_out = uInt(idatChunkPayload - pending);
                 const int rc = deflate(&zs, flush);
-                if (rc != Z_OK && rc != Z_STREAM_END && rc != Z_BUF_ERROR) return finishZlib(false);
+                if (rc != Z_OK && rc != Z_STREAM_END && rc != Z_BUF_ERROR) {
+                    deflateEnd(&zs);
+                    return false;
+                }
 
                 pending = idatChunkPayload - std::size_t(zs.avail_out);
                 if (pending == idatChunkPayload) {
-                    if (!writeFramedIdat(device, idatBuf, pending)) return finishZlib(false);
+                    if (!writeFramedIdat(device, idatBuf, pending)) {
+                        deflateEnd(&zs);
+                        return false;
+                    }
                     pending = 0;
                 }
-                if (rc == Z_STREAM_END) break;
+                if (rc == Z_STREAM_END) {
+                    streamEnded = true;
+                    break;
+                }
                 if (flush == Z_NO_FLUSH && zs.avail_in == 0) break;
                 if (rc == Z_BUF_ERROR && zs.avail_in == 0 && zs.avail_out > 0) break;
             }
@@ -381,19 +477,26 @@ bool write(QIODevice& device, const QImage& image, Options options) {
         }
     }
 
-    if (!finishZlib(true)) return false;
+    const int endRc = deflateEnd(&zs);
+    if (!streamEnded || endRc != Z_OK) return false;
     if (pending > 0 && !writeFramedIdat(device, idatBuf, pending)) return false;
     return writeSmallChunk(device, "IEND", nullptr, 0);
 }
 
-QByteArray encode(const QImage& image, Options options) {
+QByteArray encode(const QImage& image, Options options, bool* outOfMemory) {
+    if (outOfMemory) *outOfMemory = false;
     if (image.isNull() || image.width() < 1 || image.height() < 1) return {};
     QByteArray out;
-    const qint64 rawBytes = qint64(image.width()) * qint64(image.height()) * (image.hasAlphaChannel() ? 4 : 3);
-    out.reserve(qsizetype(std::clamp<qint64>(rawBytes / 8 + 4096, 4096, 16 * 1024 * 1024)));
+    try {
+        const qint64 rawBytes = qint64(image.width()) * qint64(image.height()) * (image.hasAlphaChannel() ? 4 : 3);
+        out.reserve(qsizetype(std::clamp<qint64>(rawBytes / 8 + 4096, 4096, 16 * 1024 * 1024)));
+    } catch (const std::bad_alloc&) {
+        if (outOfMemory) *outOfMemory = true;
+        return {};
+    }
     QBuffer buffer(&out);
     if (!buffer.open(QIODevice::WriteOnly)) return {};
-    if (!write(buffer, image, options)) return {};
+    if (!write(buffer, image, options, outOfMemory)) return {};
     return out;
 }
 

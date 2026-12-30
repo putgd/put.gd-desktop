@@ -78,9 +78,9 @@ public:
   struct stat now{};
   if(input.handle()<0||::fstat(input.handle(),&now))return false;
 #ifdef Q_OS_DARWIN
-  return now.st_ctimespec.tv_sec==inputIdentity.st_ctimespec.tv_sec&&now.st_ctimespec.tv_nsec==inputIdentity.st_ctimespec.tv_nsec;
+  return now.st_ctimespec.tv_nsec!=0&&inputIdentity.st_ctimespec.tv_nsec!=0&&now.st_ctimespec.tv_sec==inputIdentity.st_ctimespec.tv_sec&&now.st_ctimespec.tv_nsec==inputIdentity.st_ctimespec.tv_nsec;
 #else
-  return now.st_ctim.tv_sec==inputIdentity.st_ctim.tv_sec&&now.st_ctim.tv_nsec==inputIdentity.st_ctim.tv_nsec;
+  return now.st_ctim.tv_nsec!=0&&inputIdentity.st_ctim.tv_nsec!=0&&now.st_ctim.tv_sec==inputIdentity.st_ctim.tv_sec&&now.st_ctim.tv_nsec==inputIdentity.st_ctim.tv_nsec;
 #endif
  }
  bool checkInput(){return staging::hashMatches(input,inputIdentity.st_size,inputHash);}
@@ -155,7 +155,7 @@ QString execute(const QString& task,PrivateFiles& files,qint64 maxPixels,qint64 
  }
  if(!decoded&&!decodeWith({},true,image,failCode))return failCode;
  width=image.width();height=image.height();
- if(!fastpng::write(files.output,image))return files.output.excessive?"input_excessive":"source_unsupported";
+ if(!fastpng::write(files.output,image,{.stripTextMetadata=(edge!=0)}))return files.output.excessive?"input_excessive":"source_unsupported";
  return {};
 }
 }
