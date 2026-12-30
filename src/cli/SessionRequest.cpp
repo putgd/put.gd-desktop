@@ -1,6 +1,10 @@
 #include "SessionRequest.h"
 #include <QStringDecoder>
 #include "core/StorageReceipt.h"
+#include "core/NativeUpgrade.h"
+#include "putgd/strings/core.h"
+#include <QCoreApplication>
+#include <sys/socket.h>
 #include "encrypt/EncryptCrypto.h"
 #include "client/SessionProtocol.h"
 #include <QDeadlineTimer>
@@ -18,6 +22,14 @@ int fail(const QString& id,const QString& code,const QString& message,const QJso
 int sendSessionRequest(const QString& socketPath,const QString& id,const QString& method,const QJsonObject& params) {
  const auto path=socketPath.isEmpty()?SessionProtocol::defaultSocketPath():socketPath;QLocalSocket socket;socket.connectToServer(path);
  if(!socket.waitForConnected(3000))return fail(id,"session_unavailable",putgd::strings::cli::session_request::put_gd_isnt_running_start());
+ // Don't ask an old tray process to start the graphical restart prompt
+ // on behalf of a script. Other commands can still inspect or finish work.
+ if(method=="ui.show"&&QCoreApplication::applicationDirPath()=="/usr/bin") {
+  ucred peer{};socklen_t size=sizeof(peer);
+  if(::getsockopt(int(socket.socketDescriptor()),SOL_SOCKET,SO_PEERCRED,&peer,&size)==0&&
+     size==sizeof(peer)&&nativeUpgrade::replaced(peer.pid))
+   return fail(id,"ui_incompatible",putgd::strings::core::native_upgrade::restart());
+ }
  // Once any byte reached the socket the resident may have applied the request,
  // so every later failure says outcomeUnknown, as SessionClient and UploadClient
  // do: a script must inspect before retrying, never replay a mutation (#2199).

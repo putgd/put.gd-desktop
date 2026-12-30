@@ -12,6 +12,8 @@
 #include "core/AllocatorPolicy.h"
 #include "core/BuildInfo.h"
 #include "core/HostEnvironment.h"
+#include "core/NativeUpgrade.h"
+#include <unistd.h>
 #include <QApplication>
 #include <QJsonDocument>
 #include <QTimer>
@@ -82,6 +84,11 @@ int main(int argc,char** argv){
  QObject::connect(&control,&putgd::UiControl::frame,&app,[&](const QString& type,const QString&,const QJsonObject& payload){
   if(type!="bootstrap")return;
   if(bootstrapped||payload["build"].toObject()!=build||payload["residentEpoch"].toString().isEmpty()||!payload["socketPath"].isString()){
+   // An older tray opens the newly installed helper directly. It will close
+   // this incompatible helper, so let the installed launcher handle restart.
+   if(!bootstrapped&&payload["build"].isObject()&&payload["build"].toObject()!=build&&
+      QCoreApplication::applicationDirPath()=="/usr/bin"&&putgd::nativeUpgrade::replaced(::getppid()))
+    putgd::host::startDetached("/usr/bin/putgd-launcher",{});
    control.send("incompatible");app.exit(4);return;
   }
   bootstrapped=true;epoch=payload["residentEpoch"].toString();

@@ -129,11 +129,12 @@ LocalActivation activateLocalSession(const QString& path,const QByteArray& reque
  ::close(fd);
  return result;
 }
-LocalExchange exchangeLocalSession(const QString& path,const QByteArray& request,int deadlineMs,qsizetype maximumResponse) {
+LocalExchange exchangeLocalSession(const QString& path,const QByteArray& request,int deadlineMs,qsizetype maximumResponse,const std::function<bool(const LocalPeer&)>& admit) {
  QDeadlineTimer deadline(deadlineMs);
  LocalSessionState state;
  const int fd=connectSocket(path,deadlineMs,state);
  if(fd<0)return {};
+ if(admit&&!admit(peerOf(fd))){::close(fd);return {};}
  LocalExchange result;result.connected=true;
  exchange(fd,request,deadline,maximumResponse,result.sent,result.response,result.errorCode);
  ::close(fd);
@@ -304,10 +305,11 @@ LocalActivation activateLocalSession(const QString& path,const QByteArray& reque
  bool sent=false;exchange(socket,request,deadline,maximumActivationResponse,sent,result.response,result.errorCode);
  return result;
 }
-LocalExchange exchangeLocalSession(const QString& path,const QByteArray& request,int deadlineMs,qsizetype maximumResponse) {
+LocalExchange exchangeLocalSession(const QString& path,const QByteArray& request,int deadlineMs,qsizetype maximumResponse,const std::function<bool(const LocalPeer&)>& admit) {
  QDeadlineTimer deadline(deadlineMs);
  QLocalSocket socket;socket.setReadBufferSize(maximumResponse+1);socket.connectToServer(path);
  if(!socket.waitForConnected(deadlineMs))return {};
+ if(admit&&!admit({}))return {};
  LocalExchange result;result.connected=true;
  exchange(socket,request,deadline,maximumResponse,result.sent,result.response,result.errorCode);
  return result;

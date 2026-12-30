@@ -1,5 +1,8 @@
 #include "AppImageHandover.h"
 #include "core/AppImageInstall.h"
+#include "core/NativeUpgrade.h"
+#include "client/SessionProtocol.h"
+#include <QUuid>
 #include "LocalIpc.h"
 #include "LoginStartup.h"
 #include "core/Update.h"
@@ -87,6 +90,13 @@ FileIdentity fileIdentity(const QString& path) {
 Eligibility evaluateEligibility(const RunningAppImage& running,
                                 const CandidateAppImage& candidate,
                                 const CandidateInspector& custom) {
+ if (!running.isAppImage && running.imagePath == nativeUpgrade::executable &&
+     candidate.imagePath == running.imagePath && running.startupIdentity.valid) {
+  const auto current = custom.identity ? custom.identity(candidate.imagePath) : fileIdentity(candidate.imagePath);
+  if (current.valid && (running.startupIdentity.device != current.device ||
+                        running.startupIdentity.inode != current.inode))
+   return {true, QStringLiteral("file_replaced"), candidate.imagePath};
+ }
  if (!running.isAppImage || running.imagePath.isEmpty())
   return {false, QStringLiteral("not_appimage"), {}};
  if (candidate.imagePath.isEmpty() || !QDir::isAbsolutePath(candidate.imagePath) ||
@@ -136,6 +146,54 @@ Eligibility evaluateEligibility(const RunningAppImage& running,
  if (order && *order > 0)
   return {true, QStringLiteral("newer_version"), canonical};
  return {false, QStringLiteral("not_newer"), canonical};
+}
+
+Restart requestLegacyRestart(const std::function<QJsonObject(const QString&)>& request) {
+ const auto snapshot = request(QStringLiteral("ui.snapshot"));
+ const auto diagnostics = snapshot["diagnostics"].toObject();
+ const auto uploads = diagnostics["uploadSlots"].toObject();
+ if (uploads["active"].toInt() > 0 || uploads["waiting"].toInt() > 0 ||
+     uploads["operations"].toInt() > 0) return Restart::Upload;
+ // In 26.1221.9027 activeOperations counts editors, recordings and queued
+ // uploads from acceptance to completion. Recent rows can name a blocker,
+ // but are capped by a preference and must never be used to infer idleness.
+ if (diagnostics["activeOperations"].toInt() > 0) {
+  const auto recent = request(QStringLiteral("operation.recent"))["operations"].toArray();
+  for (const auto& item : recent) {
+   const auto state = item.toObject()["state"].toString();
+   if (state == "editing") return Restart::Editor;
+   if (state == "recording") return Restart::Recording;
+  }
+  return Restart::Busy;
+ }
+ if (snapshot["operationsReady"] != true || diagnostics["activeOperations"] != 0 ||
+     diagnostics["unsavedHistoryResults"] != 0 || diagnostics["text"].toObject()["active"] != false ||
+     uploads["active"] != 0 || uploads["waiting"] != 0 || uploads["operations"] != 0)
+  return Restart::Busy;
+ // The old UI can't report unsaved settings or album drafts.
+ const auto ui = diagnostics["ui"].toObject();
+ if (ui["state"] == "ready") return Restart::Window;
+ if (ui["state"] != "stopped" || ui["pid"] != 0) return Restart::Busy;
+ // Legacy sessions have no atomic idle-and-quit. Keep these calls adjacent:
+ // work begun between the snapshot and ui.quit cannot be detected here.
+ return request(QStringLiteral("ui.quit"))["quitting"] == true ? Restart::Quitting : Restart::QuitFailed;
+}
+
+Restart restartNativeResident(qint64 pid, quint64 start) {
+ const auto path = SessionProtocol::defaultSocketPath();
+ const auto sameResident = [=](const LocalPeer& peer) {
+  return start && peer.pid == pid && peer.start == start && nativeUpgrade::replaced(pid);
+ };
+ return requestLegacyRestart([&](const QString& method) -> QJsonObject {
+  const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+  const auto reply = exchangeLocalSession(path, SessionProtocol::encodeRequest(id, path, method, {}),
+                                          3000, SessionProtocol::maximumResponse, sameResident);
+  Error error;
+  QJsonObject result;
+  if (!reply.errorCode.isEmpty() || !SessionProtocol::decodeReply(reply.response, id, error, result) || error)
+   return {};
+  return result;
+ });
 }
 
 BusyState checkBusy(const BusyProbes& probes) {

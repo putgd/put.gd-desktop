@@ -3999,3 +3999,44 @@ context = "Handover busy reason when a file chooser or modal dialog is open in p
 text = "Another task may be in progress."
 context = "Fail-closed handover busy reason when a busy check probe was not wired."
 
+
+[resident.handover.updated]
+text = "put.gd was updated"
+context = "Title of the confirmation shown when an older running app needs to restart after a system package update."
+
+[resident.handover.restart]
+text = "Restart put.gd"
+context = "Check for work in progress and restart with the installed package if idle."
+
+[resident.handover.later]
+text = "Not now"
+context = "Dismiss the restart confirmation and keep the old app running."
+
+[resident.handover.finish_work]
+text = "Finish your recording, edit or upload before restarting."
+context = "An older version of put.gd is busy or could not confirm that it is idle."
+
+[resident.handover.finish_edit]
+text = "Finish your edit before restarting."
+context = "The running version has an open image editor."
+
+[resident.handover.finish_recording]
+text = "Finish your recording before restarting."
+context = "The running version has a recording in progress."
+
+[resident.handover.finish_upload]
+text = "Finish your upload before restarting."
+context = "The running version has an unfinished upload."
+
+[resident.handover.close_window]
+text = "Save your changes and close the old put.gd window before restarting."
+context = "The old window may contain unsaved settings or an album draft."
+
+[resident.handover.logout]
+text = "Log out and back in to finish the update."
+context = "The running version did not quit after a package update."
+
+[resident.handover.package_busy]
+text = "%{reason} Open put.gd again when you're done."
+params = {reason = "string"}
+context = "Explanation when a running system package deferred an update because work is in progress."
