@@ -103,9 +103,10 @@ QString itemStateUnsafeShareUrlPredicate() {
 }
 QString historySearchTextExpr(const QString& p=QString()) {
  const QString url=QStringLiteral("COALESCE(json_extract(%1data,'$.originalUrl'),'')").arg(p);
- // #2436: never store a URL's #fragment (which carries #v1.<key> for shortened encrypted links)
- // in history_search. Searches containing '#' fall back to exact LIKE against history.
- const QString safeUrl=QStringLiteral("CASE WHEN instr(%1,'#')>0 THEN substr(%1,1,instr(%1,'#')-1) ELSE %1 END").arg(url);
+ // #2436: never store an encrypted link's #v1.<key> fragment (see encrypt::probeFragment)
+ // in history_search, while preserving ordinary URL anchors (e.g. #installation).
+ // Searches containing '#' fall back to exact LIKE against history.
+ const QString safeUrl=QStringLiteral("CASE WHEN instr(lower(%1),'#v1.')>0 THEN substr(%1,1,instr(lower(%1),'#v1.')-1) ELSE %1 END").arg(url);
  return QStringLiteral(
   "%1name"
   "||CASE WHEN %1mime='application/vnd.putgd.page' AND %1name LIKE 'Page · %'"
@@ -506,7 +507,7 @@ Error HistoryStore::ensureScalingSchema() {
     &&exec("DELETE FROM history_search")
     &&exec("INSERT INTO history_search(id,created,upload_status,category,search_text) SELECT id,created,upload_status,category,lower("+historySearchTextExpr()+") FROM history")
     &&exec("CREATE TRIGGER IF NOT EXISTS history_search_ai AFTER INSERT ON history BEGIN "+upsertSearch+"; END")
-    &&exec("CREATE TRIGGER IF NOT EXISTS history_search_au AFTER UPDATE OF upload_status,name,mime,category,data ON history WHEN OLD.upload_status<>NEW.upload_status OR OLD.name<>NEW.name OR OLD.mime<>NEW.mime OR OLD.category<>NEW.category OR (NEW.mime='application/vnd.putgd.page' AND COALESCE(json_extract(OLD.data,'$.page.manifest.title'),'')<>COALESCE(json_extract(NEW.data,'$.page.manifest.title'),'')) OR (NEW.category='links' AND (COALESCE(json_extract(OLD.data,'$.originalUrl'),'')<>COALESCE(json_extract(NEW.data,'$.originalUrl'),'') OR COALESCE(json_extract(OLD.data,'$.shortening.label'),'')<>COALESCE(json_extract(NEW.data,'$.shortening.label'),''))) BEGIN "+upsertSearch+"; END")
+    &&exec("CREATE TRIGGER IF NOT EXISTS history_search_au AFTER UPDATE OF created,upload_status,name,mime,category,data ON history WHEN OLD.created<>NEW.created OR OLD.upload_status<>NEW.upload_status OR OLD.name<>NEW.name OR OLD.mime<>NEW.mime OR OLD.category<>NEW.category OR (NEW.mime='application/vnd.putgd.page' AND COALESCE(json_extract(OLD.data,'$.page.manifest.title'),'')<>COALESCE(json_extract(NEW.data,'$.page.manifest.title'),'')) OR (NEW.category='links' AND (COALESCE(json_extract(OLD.data,'$.originalUrl'),'')<>COALESCE(json_extract(NEW.data,'$.originalUrl'),'') OR COALESCE(json_extract(OLD.data,'$.shortening.label'),'')<>COALESCE(json_extract(NEW.data,'$.shortening.label'),''))) BEGIN "+upsertSearch+"; END")
     &&exec("CREATE TRIGGER IF NOT EXISTS history_search_ad AFTER DELETE ON history BEGIN DELETE FROM history_search WHERE id=OLD.id; END");
   }
 
@@ -1062,10 +1063,21 @@ HistoryPage HistoryStore::list(const HistoryQuery& query) const {
    r.total=q.value(0).toLongLong();
    q.finish();
    if(r.total==0||query.offset>=r.total)return r;
-   QString where;QVariantList values;historyWhere(query,where,values);
-   q.prepare("SELECT data FROM history"+where+" ORDER BY created DESC,id LIMIT ? OFFSET ?");
-   for(const auto& v:std::as_const(values))q.addBindValue(v);
+   // Select the exact page of IDs from history_search so total and returned rows always agree
+   // (including when >200 rows match and a shortened encrypted link has a stripped #v1. key).
+   q.prepare("SELECT id FROM history_search"+sWhere+" ORDER BY created DESC,id LIMIT ? OFFSET ?");
+   for(const auto& v:std::as_const(sValues))q.addBindValue(v);
    q.addBindValue(query.limit);q.addBindValue(query.offset);
+   if(!q.exec()){r.error=sqlError();return r;}
+   QStringList pageIds;
+   while(q.next())pageIds.append(q.value(0).toString());
+   if(q.lastError().isValid()){r.error=sqlError();return r;}
+   q.finish();
+   if(pageIds.isEmpty())return r;
+   QStringList marks;marks.reserve(pageIds.size());
+   for(qsizetype i=0;i<pageIds.size();++i)marks.append(QStringLiteral("?"));
+   q.prepare("SELECT data FROM history WHERE id IN ("+marks.join(QLatin1Char(','))+") ORDER BY created DESC,id");
+   for(const auto& id:std::as_const(pageIds))q.addBindValue(id);
    if(!q.exec()){r.error=sqlError();return r;}
    while(q.next())r.records.append(relocate(publicRecord(decode(q.value(0)))));
    return r;

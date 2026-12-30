@@ -893,6 +893,33 @@ private slots:
    q.addBindValue("del-old-running");
    q.addBindValue(QJsonDocument(QJsonObject{{"id", "del-old-running"}, {"state", "running"}, {"items", QJsonArray{QJsonObject{{"historyId", "item-enc-safe"}, {"status", "deleting"}}}}}).toJson(QJsonDocument::Compact));
    QVERIFY(q.exec());
+
+   // 4) Raw SQL INSERT, UPDATE, and DELETE on history (simulating a downgraded binary):
+   // triggers must keep history_search row set and count identical to history.
+   QJsonObject tempHist{
+    {"id", "item-raw-temp"}, {"operationId", "op-raw-temp"}, {"itemId", "item-raw-temp"},
+    {"created", "2026-12-23T00:00:00.000Z"}, {"name", "RawBeforeRename.png"}, {"mime", "image/png"},
+    {"category", "images"}, {"uploadStatus", "uploaded"}, {"remoteStatus", "present"}
+   };
+   q.prepare("INSERT INTO history(id,operation_id,item_id,created,name,mime,category,profile_id,upload_status,local_status,remote_status,data,publication_identity) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
+   for (const auto& v : QVariantList{QString("item-raw-temp"), QString("op-raw-temp"), QString("item-raw-temp"), QString("2026-12-23T00:00:00.000Z"), QString("RawBeforeRename.png"), QString("image/png"), QString("images"), QString("prof-1"), QString("uploaded"), QString("disabled"), QString("present"), QJsonDocument(tempHist).toJson(QJsonDocument::Compact), QString("")})
+    q.addBindValue(v);
+   QVERIFY(q.exec());
+   QVERIFY(q.exec("UPDATE history SET name='RawAfterRename.png' WHERE id='item-raw-temp'"));
+   QVERIFY(q.exec("SELECT search_text FROM history_search WHERE id='item-raw-temp'") && q.next());
+   QVERIFY(q.value(0).toString().contains("rawafterrename.png"));
+   QVERIFY(!q.value(0).toString().contains("rawbeforerename"));
+   q.finish();
+   QVERIFY(q.exec("DELETE FROM history WHERE id='item-raw-temp'"));
+
+   QStringList historyIds, searchIds;
+   QVERIFY(q.exec("SELECT id FROM history ORDER BY id"));
+   while (q.next()) historyIds.append(q.value(0).toString());
+   q.finish();
+   QVERIFY(q.exec("SELECT id FROM history_search ORDER BY id"));
+   while (q.next()) searchIds.append(q.value(0).toString());
+   q.finish();
+   QCOMPARE(searchIds, historyIds);
    db.close();
   }
   QSqlDatabase::removeDatabase(conn);
@@ -980,12 +1007,13 @@ private slots:
   QCOMPARE(ro.saveOperation(wop).code, QString("history_io"));
  }
 
- // #2436 / #4221: URL #fragments (encrypted-link keys) never enter history_search, and
- // PRAGMA secure_delete=ON scrubs forgotten searchable text from both history_search and the DB file.
+ // #2436 / #4221: encrypted-link #v1.<key> fragments never enter history_search, normal URL
+ // anchors (e.g. #installation) remain searchable with exact total/row parity even above 200 hits,
+ // and PRAGMA secure_delete=ON scrubs forgotten searchable text from both history_search and the DB file.
  void searchIndexNeverStoresUrlFragmentsAndSecureDeletesForgottenText() {
   QTemporaryDir d;
   const auto path = d.filePath("history.sqlite");
-  const QByteArray secretFragment = "v1.SYNTHETICSEARCHSECRETKEY9876543210ABCDEF";
+  const QByteArray secretFragment = "v1.SecretKeyToken123Installation";
   const QByteArray searchableToken = "EphemeralQuarterlyBudgetDoc";
   const QByteArray labelToken = "ShortenerLabelEphemeral";
 
@@ -997,19 +1025,37 @@ private slots:
     {"created", "2026-12-20T00:00:00.000Z"},
     {"kind", "shortenedLink"},
     {"name", "https://sho.rt/enc1"},
-    {"originalUrl", QStringLiteral("https://cdn.example.invalid/") + QString::fromLatin1(searchableToken) + QStringLiteral("#") + QString::fromLatin1(secretFragment)},
+    {"originalUrl", QStringLiteral("https://example.com/p/") + QString::fromLatin1(searchableToken) + QStringLiteral("#") + QString::fromLatin1(secretFragment)},
     {"shortening", QJsonObject{{"service", "shlink"}, {"label", QString::fromLatin1(labelToken)}, {"url", "https://sho.rt/enc1"}}},
     {"remoteStatus", "present"},
    };
    QVERIFY(!store.saveShortenedLink(linkRec));
 
-   // Search works for normal URL prefix (history_search) AND for #fragment (LIKE fallback).
+   // Normal anchored shortened link: searching for the word after '#' MUST find it.
+   const QJsonObject anchorRec{
+    {"id", "link-normal-anchor"},
+    {"created", "2026-12-21T00:00:00.000Z"},
+    {"kind", "shortenedLink"},
+    {"name", "https://sho.rt/docs1"},
+    {"originalUrl", "https://docs.example/guide#installation"},
+    {"shortening", QJsonObject{{"service", "shlink"}, {"label", "Docs"}, {"url", "https://sho.rt/docs1"}}},
+    {"remoteStatus", "present"},
+   };
+   QVERIFY(!store.saveShortenedLink(anchorRec));
+
+   // Search works for normal URL prefix (history_search), normal URL anchor word ("installation"),
+   // and explicit #fragment (LIKE fallback), while NOT matching the encrypted #v1. key without '#'.
    HistoryQuery qPrefix; qPrefix.search = QString::fromLatin1(searchableToken);
    QCOMPARE(store.list(qPrefix).total, qint64(1));
-   HistoryQuery qFrag; qFrag.search = QStringLiteral("#v1.SYNTHETICSEARCHSECRET");
+   HistoryQuery qAnchor; qAnchor.search = QStringLiteral("installation");
+   const auto anchorPage = store.list(qAnchor);
+   QCOMPARE(anchorPage.total, qint64(1));
+   QCOMPARE(anchorPage.records.size(), 1);
+   QCOMPARE(anchorPage.records[0].toObject()["id"].toString(), QString("link-normal-anchor"));
+   HistoryQuery qFrag; qFrag.search = QStringLiteral("#v1.SecretKeyToken123");
    QCOMPARE(store.list(qFrag).total, qint64(1));
 
-   // Inspect history_search directly: #fragment must NEVER enter history_search.
+   // Inspect history_search directly: #v1. key must NEVER enter history_search, while #installation MUST.
    const QString conn = QStringLiteral("search-inspect-before");
    {
     auto db = QSqlDatabase::addDatabase("QSQLITE", conn);
@@ -1020,17 +1066,56 @@ private slots:
     const QByteArray indexed = q.value(0).toByteArray();
     QVERIFY(indexed.contains("ephemeralquarterlybudgetdoc"));
     QVERIFY(!indexed.contains(secretFragment.toLower()));
-    QVERIFY(!indexed.contains("syntheticsearchsecret"));
+    QVERIFY(!indexed.contains("secretkeytoken123"));
     QVERIFY(!indexed.contains("v1."));
+    q.finish();
+    QVERIFY(q.exec("SELECT search_text FROM history_search WHERE id='link-normal-anchor'") && q.next());
+    QVERIFY(q.value(0).toByteArray().contains("https://docs.example/guide#installation"));
     db.close();
    }
    QSqlDatabase::removeDatabase(conn);
 
-   // Forget the link row: both the #fragment and deleted searchable text must be scrubbed.
+   // >200 matching rows: total, counts(), and all paged rows must agree exactly (and must not
+   // count or return link-enc-frag whose stripped #v1. fragment happens to contain "installation").
+   QStringList bulkAnchorIds;
+   for (int i = 0; i < 205; ++i) {
+    const QString id = QString("link-bulk-anchor-%1").arg(i, 3, 10, QChar('0'));
+    bulkAnchorIds.append(id);
+    const QJsonObject rec{
+     {"id", id},
+     {"created", QString("2026-12-22T00:%1:%2.000Z").arg(i / 60, 2, 10, QChar('0')).arg(i % 60, 2, 10, QChar('0'))},
+     {"kind", "shortenedLink"},
+     {"name", QString("https://sho.rt/b%1").arg(i)},
+     {"originalUrl", QString("https://docs.example/guide-%1#installation").arg(i)},
+     {"shortening", QJsonObject{{"service", "shlink"}, {"label", "Docs"}, {"url", QString("https://sho.rt/b%1").arg(i)}}},
+     {"remoteStatus", "present"},
+    };
+    QVERIFY(!store.saveShortenedLink(rec));
+   }
+   Error err;
+   QCOMPARE(store.counts(qAnchor, {}, &err)["total"].toInt(), 206);
+   QVERIFY(!err);
+   QStringList collectedIds;
+   for (int offset = 0; offset < 300; offset += 100) {
+    HistoryQuery pq = qAnchor; pq.limit = 100; pq.offset = offset;
+    const auto p = store.list(pq);
+    QVERIFY(!p.error);
+    QCOMPARE(p.total, qint64(206));
+    for (const auto& rec : p.records) collectedIds.append(rec.toObject()["id"].toString());
+    if (p.records.size() < 100) break;
+   }
+   QCOMPARE(collectedIds.size(), 206);
+   QVERIFY(collectedIds.contains(QString("link-normal-anchor")));
+   QVERIFY(!collectedIds.contains(QString("link-enc-frag")));
+
+   // Forget all link rows: both the #v1. fragment and deleted searchable text must be scrubbed.
+   QStringList allToForget = bulkAnchorIds;
+   allToForget << QString("link-enc-frag") << QString("link-normal-anchor");
    int removed = 0;
-   QVERIFY(!store.forget({"link-enc-frag"}, {}, &removed));
-   QCOMPARE(removed, 1);
+   QVERIFY(!store.forget(allToForget, {}, &removed));
+   QCOMPARE(removed, allToForget.size());
    QCOMPARE(store.list(qPrefix).total, qint64(0));
+   QCOMPARE(store.list(qAnchor).total, qint64(0));
    QCOMPARE(store.list(qFrag).total, qint64(0));
   }
 
@@ -1051,7 +1136,7 @@ private slots:
   QVERIFY(rawFile.open(QIODevice::ReadOnly));
   const QByteArray raw = rawFile.readAll();
   QVERIFY(!raw.contains(secretFragment));
-  QVERIFY(!raw.contains("SYNTHETICSEARCHSECRET"));
+  QVERIFY(!raw.contains("SecretKeyToken123"));
   QVERIFY(!raw.contains(searchableToken));
   QVERIFY(!raw.contains("ephemeralquarterly"));
   QVERIFY(!raw.contains(labelToken));
