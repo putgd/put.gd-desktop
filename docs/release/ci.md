@@ -192,6 +192,9 @@ scripts, so edits to those scripts alone skip `linux`.
 for four groups:
 
 - `release`: `tests/ci`, `tests/releases` and the Python suites in `tests/unit`.
+  `tests/ci/test_layers.py` runs `tools/ci/check_layers.py` to flag unapproved
+  includes between modules under `src/`, cycles in the allowed dependencies,
+  and rules or file-specific exceptions that no file uses.
 - `proton`: the helper source and redistribution suites in `tools/proton`.
 - `lab`: the desktop and maintenance Python suites except the
   `surface` group below. QEMU disk utilities are installed so overlay tests run.
