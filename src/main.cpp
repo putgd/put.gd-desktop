@@ -7,6 +7,7 @@
 #include "core/NativeUpgrade.h"
 #include "putgd/strings/core.h"
 #include <QMessageBox>
+#include <QLockFile>
 #include "core/Log.h"
 #include "core/NotificationServer.h"
 #include "core/RunMarker.h"
@@ -166,6 +167,9 @@ int confirmPackageRestart(int argc,char** argv) {
  const auto view=QString::fromLatin1(argv[4]);
  if(!start||!putgd::nativeUpgrade::replaced(pid)||putgd::processStartTime(pid)!=start)return 1;
  QApplication app(argc,argv);
+ QLockFile dialog(putgd::LocalServer::defaultSocketPath()+QStringLiteral(".restart-%1").arg(pid));
+ dialog.setStaleLockTime(0);
+ if(!dialog.tryLock())return 0;
  app.setDesktopFileName("putgd");
  app.setWindowIcon(putgd::Ui::icon("brand"));
  putgd::Ui::apply(app);
@@ -182,7 +186,7 @@ int confirmPackageRestart(int argc,char** argv) {
   case Restart::Busy:body=words::finish_work();break;
   case Restart::Quitting:
   case Restart::QuitFailed:
-   if(putgd::handover::waitForProcessExit(pid,start,15000)) {
+   if(putgd::handover::waitForProcessExit(pid,start,result==Restart::Quitting?15000:0)) {
     const auto args=view=="history"||view=="activity"?QStringList{"--"+view}:QStringList{};
     if(putgd::host::startDetached("/usr/bin/putgd-launcher",args))return 0;
    }
@@ -337,7 +341,11 @@ int activateResident(const QString& view,bool background,QJsonObject& replaced,Q
    }
   }
  }
- return packageUpdate?1:showExisting();
+ if(packageUpdate) {
+  notifyLauncherNotice(putgd::strings::resident::handover::updated(),putgd::strings::core::native_upgrade::restart(),false);
+  return 1;
+ }
+ return showExisting();
 }
 // fsync of a file or folder; false when it can't be opened or synced.
 bool syncToDisk(const QString& path,bool folder) {

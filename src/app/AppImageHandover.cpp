@@ -167,6 +167,7 @@ Restart requestLegacyRestart(const std::function<QJsonObject(const QString&)>& r
   return Restart::Busy;
  }
  if (snapshot["operationsReady"] != true || diagnostics["activeOperations"] != 0 ||
+     diagnostics["artifactCleanup"].toObject()["running"] == true ||
      diagnostics["unsavedHistoryResults"] != 0 || diagnostics["text"].toObject()["active"] != false ||
      uploads["active"] != 0 || uploads["waiting"] != 0 || uploads["operations"] != 0)
   return Restart::Busy;

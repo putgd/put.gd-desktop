@@ -3999,7 +3999,6 @@ context = "Handover busy reason when a file chooser or modal dialog is open in p
 text = "Another task may be in progress."
 context = "Fail-closed handover busy reason when a busy check probe was not wired."
 
-
 [resident.handover.updated]
 text = "put.gd was updated"
 context = "Title of the confirmation shown when an older running app needs to restart after a system package update."
