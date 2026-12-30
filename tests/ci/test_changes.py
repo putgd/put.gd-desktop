@@ -251,6 +251,18 @@ class Selection(unittest.TestCase):
         self.assertSelects(['tools/maintenance/harness.py', 'tests/desktop/test_surface_harness.py'],
                            False, False)
 
+    def test_only_the_maps_rows_and_pin_render_the_catalog(self):
+        for path in changes.CATALOG_FILES:
+            with self.subTest(path=path):
+                self.assertTrue((ROOT / path).is_file())
+                self.assertTrue(changes.select_pr([path], 'nightly')['catalog'])
+                self.assertEqual(self.selected([path]), set())
+        for path in ('src/ui/EditorWindow.cpp', 'tools/lab/surface_map/map.js', '.github/workflows/ci.yml', 'docs/x.md'):
+            with self.subTest(path=path):
+                self.assertFalse(changes.select_pr([path], 'nightly')['catalog'])
+        # A push, a manual run and a release leave it to the nightly's own job.
+        self.assertNotIn('catalog', changes.select(None))
+
     def test_mixed_change_takes_the_union(self):
         self.assertSelects(['docs/ci.md', 'src/main.cpp'], True, False)
         self.assertSelects(['docs/ci.md', 'packaging/appimage/AppRun'], True, True)
