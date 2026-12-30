@@ -146,7 +146,7 @@ struct Connection {
     QString cachedFolderInput, cachedCanonicalFolder;
     QStringList knownLines;
     Error knownError;
-    bool alive() { return ssh && client && !client->broken() && ssh->running(); }
+    bool alive() { return ssh && client && ssh->running() && client->probeAlive(); }
     void clearFolderCache() {
         cachedFolderInput.clear();
         cachedCanonicalFolder.clear();
@@ -260,7 +260,7 @@ private:
             connection_.client->setCancellation(cancel_);
             connectSucceeded_ = true;
             interactiveAuth_ = connection_.interactiveAuth;
-            io.emitLine({{"id", double(id_)}, {"event", "connected"}, {"interactiveAuth", interactiveAuth_}});
+            io.emitLine({{"id", double(id_)}, {"event", "connected"}, {"interactiveAuth", interactiveAuth_}, {"reused", true}});
             return true;
         }
         connection_.close();
@@ -312,6 +312,8 @@ private:
         QString why;
         if (!askpass.start(env, askpassProgram(), &why)) { error = {"ssh_failed", putgd::strings::storage::sftp_worker_main::askpass_failed(why), {}}; return false; }
         connectAttempted_ = true;
+        QElapsedTimer connectClock;
+        connectClock.start();
         auto ssh = std::make_unique<SshProcess>();
         if (!ssh->start(program, connectionArguments(settings_, knownHosts, !pinned.isEmpty()), env, &why)) {
             error = {"ssh_failed", putgd::strings::storage::sftp_worker_main::ssh_start_failed(why), {}};
@@ -323,6 +325,7 @@ private:
         QByteArray home;
         Client::Status homeStatus;
         const auto failed = client->handshake(noise, &home, &homeStatus);
+        const qint64 connectMs = connectClock.elapsed();
         // Signing in is over either way: nothing more is answered, and both secrets are forgotten
         // (an upload's at its end).
         askpass.stop();
@@ -371,7 +374,7 @@ private:
         connection_.home = connection_.homeValid ? textOf(home) : QString();
         connectSucceeded_ = true;
         interactiveAuth_ = interactive;
-        io.emitLine({{"id", double(id_)}, {"event", "connected"}, {"interactiveAuth", interactiveAuth_}});
+        io.emitLine({{"id", double(id_)}, {"event", "connected"}, {"interactiveAuth", interactiveAuth_}, {"reused", false}, {"connectMs", double(connectMs)}});
         return true;
     }
     void forgetSecrets() {

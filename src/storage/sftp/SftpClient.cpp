@@ -23,6 +23,11 @@ Error Client::lost() {
     // ssh's own words stay out of the error: they can name hosts, users and paths.
     return {"sftp_connection_lost", putgd::strings::storage::sftp_client::the_connection_to_the_server(), {}};
 }
+bool Client::probeAlive() {
+    if (broken_ || eof_ || ssh_.output() < 0) return false;
+    if (pump(0)) return false;
+    return !broken_ && !eof_;
+}
 Error Client::pump(int milliseconds) {
     if (broken_) return lost();
     if (eof_) return {};

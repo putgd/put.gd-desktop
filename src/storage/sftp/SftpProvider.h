@@ -3,6 +3,7 @@
 #include "core/StorageProvider.h"
 #include "secrets/CredentialStore.h"
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <memory>
@@ -16,10 +17,13 @@ class HelperProcess;
 // user's own ssh and speaks SFTP v3 over it; the resident links no SSH or network code.
 // Each worker serves one request at a time and keeps its connection for up to 50 s of reuse
 // (ending itself after a minute idle). The first sign-in for an unseen destination key is
-// serialized so interactive auth (e.g. FIDO security-key touch or confirmation) caps that
-// key at one warm worker; non-interactive destinations pool up to 4 concurrent workers,
-// falling back to 1 warm worker if a server refuses extra concurrent SSH sessions. Calls
-// block the calling worker thread.
+// serialized so askpass-detected interactive auth (e.g. FIDO touch prompts) or a slow first
+// connect (likely an agent-held touch/confirm key) caps that key at one warm worker;
+// non-interactive destinations pool up to 4 concurrent workers, falling back to 1 warm
+// worker if a server refuses extra concurrent SSH sessions or an extra worker hits an
+// auth/key refusal (e.g. ssh-agent FIDO or `ssh-add -c` confirm keys) while a sibling is
+// already active or warm. Lowered caps expire after a bounded cooldown. Calls block the
+// calling worker thread.
 class SftpProvider final : public StorageProvider {
 public:
     // knownHostsFile: put.gd's own known_hosts, which Trust writes and every connection reads
@@ -62,7 +66,11 @@ private:
         bool probed = false;
         bool interactive = false;
         int maxConcurrent = 4;
+        std::chrono::steady_clock::time_point limitUntil{};
+        std::chrono::steady_clock::time_point lastUsed{};
     };
+    static void refreshKeyLimitLocked(KeyState& ks, std::chrono::steady_clock::time_point now);
+    void pruneKeysLocked(std::chrono::steady_clock::time_point now);
     QJsonObject call(const QString& method, const Destination&, QJsonObject params, Error&, bool* uncertain = nullptr,
                      std::shared_ptr<std::atomic_bool> cancellation = {}, std::function<void(const UploadProgress&)> progress = {},
                      DurableCheckpoint checkpoint = {}, std::shared_ptr<std::atomic_bool> kill = {}, std::function<void(const QString&)> notice = {},

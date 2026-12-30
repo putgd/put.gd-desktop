@@ -17,6 +17,24 @@ constexpr qint64 reuseWithinMs = 50000;
 // Bounded idle pool per destination (matching maximumConcurrentRequests) and overall.
 constexpr size_t maxIdlePerDestination = 4;
 constexpr size_t maxTotalIdle = 16;
+// Lowered concurrency limits (from transient capacity failures, interactive auth, or slow
+// first connects) expire after this long so a temporary hiccup does not pin SFTP to 1 worker
+// until restart.
+constexpr auto limitCooldown = std::chrono::minutes(5);
+// Bounded key-state map: idle entries with no active/idle workers expire after keyStateIdleTtl,
+// and least-recently-used inactive entries are pruned whenever keys_ exceeds maxKeyStates.
+constexpr size_t maxKeyStates = 64;
+constexpr auto keyStateIdleTtl = std::chrono::minutes(10);
+// A fresh SSH+SFTP connect slower than this suggests a human touch/confirm wait (such as an
+// ssh-agent FIDO or `ssh-add -c` key invisible to SSH_ASKPASS), while staying clear of a
+// ~1.0–1.4 s non-interactive handshake over a 200 ms RTT link.
+constexpr qint64 interactiveConnectThresholdMs = 3000;
+void wipeCredentials(Credentials& credential) {
+    for (auto it = credential.values.begin(); it != credential.values.end(); ++it) {
+        it.value().fill(QChar(0));
+        it.value().clear();
+    }
+}
 // The worker reports at least every 250 ms while a file moves and has a 120 s SFTP deadline.
 constexpr qint64 silenceLimitMs = 200000;
 // How long a cancelled request may take to finish before the helper is stopped: the worker's
@@ -60,8 +78,40 @@ SftpProvider::SftpProvider(CredentialStore& credentials, QString knownHostsFile)
                 if (bucket.empty()) it = idle_.erase(it);
                 else ++it;
             }
+            if (!stopping_.load()) pruneKeysLocked(std::chrono::steady_clock::now());
         }
     });
+}
+void SftpProvider::refreshKeyLimitLocked(KeyState& ks, std::chrono::steady_clock::time_point now) {
+    if (ks.limitUntil != std::chrono::steady_clock::time_point{} && now >= ks.limitUntil) {
+        ks.limitUntil = {};
+        ks.interactive = false;
+        ks.maxConcurrent = 4;
+        if (ks.active == 0 && !ks.probing) ks.probed = false;
+    }
+}
+void SftpProvider::pruneKeysLocked(std::chrono::steady_clock::time_point now) {
+    for (auto it = keys_.begin(); it != keys_.end();) {
+        refreshKeyLimitLocked(it->second, now);
+        const bool hasIdle = idle_.find(it->first) != idle_.end();
+        const bool busy = it->second.active > 0 || it->second.probing || hasIdle;
+        const bool hasActiveLimit = it->second.limitUntil != std::chrono::steady_clock::time_point{};
+        if (!busy && !hasActiveLimit && it->second.lastUsed != std::chrono::steady_clock::time_point{} && (now - it->second.lastUsed) >= keyStateIdleTtl) {
+            it = keys_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    while (keys_.size() > maxKeyStates) {
+        auto victim = keys_.end();
+        for (auto it = keys_.begin(); it != keys_.end(); ++it) {
+            const bool hasIdle = idle_.find(it->first) != idle_.end();
+            if (it->second.active > 0 || it->second.probing || hasIdle) continue;
+            if (victim == keys_.end() || it->second.lastUsed < victim->second.lastUsed) victim = it;
+        }
+        if (victim == keys_.end()) break;
+        keys_.erase(victim);
+    }
 }
 void SftpProvider::shutdown() {
     std::lock_guard lock(mutex_);
@@ -150,9 +200,11 @@ QString SftpProvider::serializationKey(const Destination& destination, const QJs
 }
 Error SftpProvider::validateSettings(const QJsonObject& settings) const { return sftp::validate(settings, false); }
 QString SftpProvider::sessionKey(const Destination& destination) const {
-    const auto credential = credentials_.cached(destination.profileId, destination.credentialReference);
+    auto credential = credentials_.cached(destination.profileId, destination.credentialReference);
+    const auto gen = credential ? QString::number(credential->generation) : QString();
+    if (credential) wipeCredentials(*credential);
     const auto material = QJsonDocument(QJsonObject{{"profile", destination.profileId}, {"settings", destination.settings}, {"credentials", destination.credentialReference},
-                                                    {"generation", credential ? double(credential->generation) : -1.0}}).toJson(QJsonDocument::Compact);
+                                                    {"generation", gen}}).toJson(QJsonDocument::Compact);
     return QString::fromLatin1(QCryptographicHash::hash(material, QCryptographicHash::Sha256).toHex());
 }
 std::unique_ptr<SftpProvider::Session> SftpProvider::take(const QString& key) {
@@ -178,8 +230,13 @@ void SftpProvider::park(const QString& key, std::unique_ptr<Session> session) {
         std::lock_guard lock(mutex_);
         if (!stopping_.load()) {
             const auto k = key.toStdString();
+            const auto now = std::chrono::steady_clock::now();
             size_t cap = maxIdlePerDestination;
-            if (const auto kit = keys_.find(k); kit != keys_.end()) cap = size_t(std::clamp(kit->second.maxConcurrent, 1, int(maxIdlePerDestination)));
+            if (const auto kit = keys_.find(k); kit != keys_.end()) {
+                refreshKeyLimitLocked(kit->second, now);
+                kit->second.lastUsed = now;
+                cap = size_t(std::clamp(kit->second.maxConcurrent, 1, int(maxIdlePerDestination)));
+            }
             auto& bucket = idle_[k];
             bucket.push_back(std::move(session));
             while (bucket.size() > cap) {
@@ -247,18 +304,17 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
     if (uncertain) *uncertain = false;
     if (stopping_.load()) { error = {"operation_cancelled", putgd::strings::storage::common::put_gd_is_closing_so(), {}}; return {}; }
     if (auto e = sftp::validate(destination.settings, false)) { error = e; return {}; }
-    // A keychain destination whose secrets aren't loaded still signs in with the agent and key files.
-    const auto credential = overrideCredentials ? std::optional<Credentials>(*overrideCredentials) : credentials_.cached(destination.profileId, destination.credentialReference);
     params["schemaVersion"] = 1;
     params["method"] = method;
     params["destination"] = destination.toJson();
     params["knownHostsFile"] = knownHosts_;
-    // Secrets go only with a request that signs in; Settings' address check learns only whether a password is set.
-    if (signsIn(method))
-        params["credentials"] = QJsonObject{{sftp::passwordKey(), credential ? credential->values.value(sftp::passwordKey()) : QString()},
-                                            {sftp::passphraseKey(), credential ? credential->values.value(sftp::passphraseKey()) : QString()}};
-    else if (method == QLatin1String("inspect")) params["passwordSet"] = credential && !credential->values.value(sftp::passwordKey()).isEmpty();
-    struct WipeParams { QJsonObject& p; ~WipeParams() { p = {}; } } wipeParams{params};
+    // Settings' address check learns only whether a password is set; signing-in secrets are
+    // loaded right when serializing each attempt and cleared immediately afterwards.
+    if (method == QLatin1String("inspect")) {
+        auto credential = overrideCredentials ? std::optional<Credentials>(*overrideCredentials) : credentials_.cached(destination.profileId, destination.credentialReference);
+        params["passwordSet"] = credential && !credential->values.value(sftp::passwordKey()).isEmpty();
+        if (credential) wipeCredentials(*credential);
+    }
     ++active_;
     struct Release { std::atomic_int& count; ~Release() { --count; } } release{active_};
     const bool pooled = !overrideCredentials && signsIn(method);
@@ -279,6 +335,7 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
                 if (const auto it = keys_.find(k); it != keys_.end()) {
                     if (isProber) it->second.probing = false;
                     if (it->second.active > 0) --it->second.active;
+                    it->second.lastUsed = std::chrono::steady_clock::now();
                 }
             }
             holdsSlot = false;
@@ -305,7 +362,11 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
                     error = {"cancelled", putgd::strings::storage::sftp::cancelled(), {}};
                     return {};
                 }
+                const auto now = std::chrono::steady_clock::now();
+                if (keys_.size() >= maxKeyStates && keys_.find(k) == keys_.end()) pruneKeysLocked(now);
                 auto& ks = keys_[k];
+                refreshKeyLimitLocked(ks, now);
+                ks.lastUsed = now;
                 if (!ks.probed) {
                     if (!ks.probing && ks.active == 0) {
                         ks.probing = true;
@@ -324,7 +385,6 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
         }
 
         const auto id = ++nextId_;
-        params["id"] = double(id);
         auto session = overrideCredentials ? std::unique_ptr<Session>{} : take(key);
         const bool reusedWarm = session != nullptr;
         if (!session) {
@@ -334,18 +394,35 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
                 return {};
             }
         }
-        auto bytes = QJsonDocument(params).toJson(QJsonDocument::Compact);
+        QByteArray bytes;
+        {
+            QJsonObject wire = params;
+            wire["id"] = double(id);
+            // A keychain destination whose secrets aren't loaded still signs in with the agent and key files.
+            if (signsIn(method)) {
+                auto credential = overrideCredentials ? std::optional<Credentials>(*overrideCredentials)
+                                                      : credentials_.cached(destination.profileId, destination.credentialReference);
+                QJsonObject creds{{sftp::passwordKey(), credential ? credential->values.value(sftp::passwordKey()) : QString()},
+                                  {sftp::passphraseKey(), credential ? credential->values.value(sftp::passphraseKey()) : QString()}};
+                wire["credentials"] = creds;
+                creds = {};
+                if (credential) wipeCredentials(*credential);
+            }
+            bytes = QJsonDocument(wire).toJson(QJsonDocument::Compact);
+            wire = {};
+        }
         bytes.append('\n');
         const auto written = session->process.write(bytes, 10000);
         bytes.fill('\0');
         if (written != bytes.size()) {
             retire(std::move(session));
+            if (reusedWarm && attempt == 0 && !stopping_.load() && !(cancellation && cancellation->load()) && !(kill && kill->load())) continue;
             error = {"sftp_worker_start", putgd::strings::storage::sftp_provider::the_sftp_helper_didnt_accept(), {}};
             return {};
         }
         QByteArray pending;
         QJsonObject final;
-        bool got = false, cancelSent = false, broken = false;
+        bool got = false, cancelSent = false, broken = false, seenAnyEvent = false;
         QElapsedTimer silence, cancelClock, quitClock;
         silence.start();
         QString journaled;  // the path the worker's last checkpoint named: an unknown outcome reports it
@@ -387,6 +464,7 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
                 const auto value = QJsonDocument::fromJson(line).object();
                 if (qint64(value["id"].toDouble()) != id) continue;
                 if (value["event"] == "progress") {
+                    seenAnyEvent = true;
                     auto fields = value;
                     fields.remove("event");
                     fields.remove("id");
@@ -394,25 +472,34 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
                     continue;
                 }
                 if (value["event"] == "notice") {
+                    seenAnyEvent = true;
                     if (pooled && value["notice"].toString() == QLatin1String("touch")) {
                         std::lock_guard lock(mutex_);
+                        const auto now = std::chrono::steady_clock::now();
                         auto& ks = keys_[k];
                         ks.interactive = true;
                         ks.maxConcurrent = 1;
+                        ks.limitUntil = now + limitCooldown;
+                        ks.lastUsed = now;
                     }
                     if (notice) notice(value["message"].toString().left(200));
                     continue;
                 }
                 if (value["event"] == "connected") {
+                    seenAnyEvent = true;
                     if (pooled) {
                         {
                             std::lock_guard lock(mutex_);
+                            const auto now = std::chrono::steady_clock::now();
                             auto& ks = keys_[k];
                             ks.probed = true;
+                            ks.lastUsed = now;
                             if (isProber) { ks.probing = false; isProber = false; }
-                            if (value["interactiveAuth"].toBool()) {
+                            const bool slowConnect = !value["reused"].toBool() && value["connectMs"].toDouble() >= double(interactiveConnectThresholdMs);
+                            if (value["interactiveAuth"].toBool() || slowConnect) {
                                 ks.interactive = true;
                                 ks.maxConcurrent = 1;
+                                ks.limitUntil = now + limitCooldown;
                             }
                         }
                         poolCv_.notify_all();
@@ -420,6 +507,7 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
                     continue;
                 }
                 if (value["event"] == "checkpoint") {
+                    seenAnyEvent = true;
                     if (const auto at = value["journal"].toObject()["path"].toString(); !at.isEmpty()) journaled = at;
                     Error saved;
                     if (checkpoint) {
@@ -441,6 +529,10 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
         }
         if (!got) {
             retire(std::move(session));
+            if (reusedWarm && attempt == 0 && !seenAnyEvent && !cancelSent && journaled.isEmpty() &&
+                !stopping_.load() && !(cancellation && cancellation->load()) && !(kill && kill->load())) {
+                continue;
+            }
             error = withPath({"sftp_transport_unknown", putgd::strings::storage::sftp_provider::the_sftp_helper_exited_without(), {}});
             if (uncertain) *uncertain = mutation;
             return {};
@@ -449,34 +541,47 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
         const bool connectFailed = !ok && final["connectFailed"].toBool();
         if (ok && pooled) {
             std::lock_guard lock(mutex_);
+            const auto now = std::chrono::steady_clock::now();
             auto& ks = keys_[k];
             ks.probed = true;
+            ks.lastUsed = now;
             if (isProber) { ks.probing = false; isProber = false; }
             if (final["interactiveAuth"].toBool()) {
                 ks.interactive = true;
                 ks.maxConcurrent = 1;
+                ks.limitUntil = now + limitCooldown;
             }
         }
         if (!ok) {
             error = parseError(final["error"].toObject());
             const bool finalUncertain = final["uncertain"].toBool();
             // If an extra (>1) concurrent worker failed during SSH connect while another worker
-            // for this destination is already active or warm, cap concurrency at 1 and fall back
-            // to reusing the existing warm worker instead of failing the upload.
+            // for this destination is already active or warm, cap concurrency at 1 (with a bounded
+            // cooldown) and fall back to reusing the existing warm worker instead of failing the
+            // request. This handles both server session caps (MaxStartups/MaxSessions) and
+            // ssh-agent FIDO / `ssh-add -c` confirm keys that refuse extra concurrent sign-ins.
+            const bool authFallbackCode = error.code == QLatin1String("ssh_auth_failed") ||
+                                          error.code == QLatin1String("ssh_needs_one_time_code");
             const bool capacityCode = error.code == QLatin1String("ssh_connection_refused") ||
                                       error.code == QLatin1String("ssh_connection_timeout") ||
                                       error.code == QLatin1String("ssh_failed") ||
                                       error.code == QLatin1String("ssh_no_sftp") ||
                                       error.code == QLatin1String("sftp_connection_lost");
             bool fallback = false;
-            if (pooled && attempt == 0 && !reusedWarm && connectFailed && capacityCode && !cancelSent && journaled.isEmpty() && !finalUncertain) {
+            if (pooled && attempt == 0 && !reusedWarm && connectFailed && (capacityCode || authFallbackCode) && !cancelSent && journaled.isEmpty() && !finalUncertain) {
                 std::lock_guard lock(mutex_);
                 const auto kit = keys_.find(k);
                 const bool otherActive = kit != keys_.end() && kit->second.active > 1;
                 const auto iit = idle_.find(k);
                 const bool warmIdle = iit != idle_.end() && !iit->second.empty();
                 if (otherActive || warmIdle) {
-                    if (kit != keys_.end()) kit->second.maxConcurrent = 1;
+                    if (kit != keys_.end()) {
+                        const auto now = std::chrono::steady_clock::now();
+                        kit->second.maxConcurrent = 1;
+                        if (authFallbackCode) kit->second.interactive = true;
+                        kit->second.limitUntil = now + limitCooldown;
+                        kit->second.lastUsed = now;
+                    }
                     fallback = true;
                 }
             }

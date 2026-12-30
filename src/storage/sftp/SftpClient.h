@@ -43,6 +43,8 @@ public:
     std::optional<wire::FileSystem> statvfs(const QByteArray& path);
     // The connection is gone, or the server broke the protocol: nothing more can be asked.
     bool broken() const { return broken_; }
+    // Non-blocking check that the underlying ssh stream has not reached EOF or broken while idle.
+    bool probeAlive();
 private:
     quint32 nextId() { return ++id_; }
     // Sends one request and records its id as outstanding.
