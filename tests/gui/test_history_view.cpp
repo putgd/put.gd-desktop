@@ -491,6 +491,45 @@ private slots:
   // The QR code opens in its own window, so nothing else replaces the message.
   select(First);press(qr);QCOMPARE(status->text(),one);QVERIFY(client.release());PUTGD_TRY_COMPARE(codes,2);PUTGD_TRY_COMPARE(status->text(),QString());
  }
+ // #4302: Copy links renews the expired links it copies. History shows each renewed one, also when another
+ // could not be renewed, with the same rows selected and scrolled to the same place.
+ void copyingSeveralLinksShowsTheRenewedOnesInPlace(){
+  QTemporaryDir d;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();registry.add("opaque",provider);
+  // The first and a much older file have expired links. The server renews the older one only when asked again.
+  constexpr int Rows=40,Newest=0,Older=35;std::atomic_bool refuseOlder{true};
+  provider->renewLink=[&](StorageReceipt receipt){if(!refuseOlder||receipt.publicationId!=QString("synthetic-%1").arg(Older))receipt.objectReference["linkExpiresAt"]="2100-01-02T00:00:00.000Z";return receipt;};
+  SettingsService settings(d.filePath("config.json"),[&](auto id,auto doc){return registry.validate(id,doc);});QVERIFY(settings.save(configuration(d.path()),{}));
+  Source source;OperationService operations(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(operations.ready());
+  const QDateTime newest(QDate(2020,1,1),QTime(12,0),Qt::UTC);
+  {
+   HistoryStore ledger(operations.databasePath());
+   for(int row=0;row<Rows;++row){
+    const auto id=QString::number(row);const bool expired=row==Newest||row==Older;
+    Operation op;op.id="capture-"+id;op.created=newest.addSecs(-60*row).toString(Qt::ISODateWithMs);op.restore(OperationState::Completed);op.settings=settings.snapshot();
+    OperationItem item;item.artifact.id="image-"+id;item.artifact.name=id+".png";item.artifact.mime="image/png";item.artifact.category="images";item.uploadStatus="uploaded";item.remoteStatus="present";
+    item.receipt.destination={"opaque","synthetic","revision",{{"workspace","one"}},{{"mode","keychain"},{"reference","synthetic-reference"}}};item.receipt.publicationId="synthetic-"+id;
+    item.receipt.objectReference={{"fileId",id},{"linkExpiresAt",expired?"2000-01-02T00:00:00.000Z":"2100-01-02T00:00:00.000Z"}};item.receipt.directUrl="https://example.invalid/"+id+".png";
+    op.destination=item.receipt.destination;op.items={item};QVERIFY(!ledger.saveOperation(op));
+   }
+  }
+  HistoryService history(operations);UiSessionFixture fixture(settings,operations,history);HistoryWindow view(fixture.session);view.resize(1280,800);view.show();
+  auto* list=view.findChild<QListView*>("historyList");auto* copies=view.findChild<QPushButton*>("historyCopyLinks");QVERIFY(list&&copies);
+  PUTGD_TRY_COMPARE(list->model()->rowCount(),Rows);
+  // What the row menu, a drag and the next Copy links read.
+  const auto works=[&](int row){const auto index=list->model()->index(row,0);const auto record=index.data(HistoryModel::RecordRole).toJsonObject();return record["linkAvailable"].toBool()&&!record["linkRefreshable"].toBool()&&index.flags().testFlag(Qt::ItemIsDragEnabled);};
+  const auto selected=[&]{QList<int> rows;for(const auto& index:list->selectionModel()->selectedRows())rows.append(index.row());std::sort(rows.begin(),rows.end());return rows;};
+  QVERIFY(!works(Newest)&&!works(Older)&&works(1));
+  selectRow(list,Older);list->selectionModel()->select(list->model()->index(Newest,0),QItemSelectionModel::Select|QItemSelectionModel::Rows);
+  PUTGD_TRY_VERIFY(copies->isEnabled());
+  auto* bar=list->verticalScrollBar();bar->setValue(bar->maximum()/2);const int place=bar->value();PUTGD_COMPARE_STEADY(bar->value(),place,100);
+  QVERIFY(!list->viewport()->rect().intersects(list->visualRect(list->model()->index(Newest,0))));
+  copies->click();
+  PUTGD_TRY_VERIFY(works(Newest));QVERIFY(!works(Older));QCOMPARE(source.copies,0);
+  PUTGD_COMPARE_STEADY(bar->value(),place,100);QCOMPARE(selected(),(QList<int>{Newest,Older}));
+  refuseOlder=false;copies->click();
+  PUTGD_TRY_COMPARE(source.copies,1);QCOMPARE(source.copied.text,QString("https://example.invalid/%1.png\nhttps://example.invalid/%2.png").arg(Newest).arg(Older));
+  PUTGD_TRY_VERIFY(works(Older));PUTGD_COMPARE_STEADY(bar->value(),place,100);QCOMPARE(selected(),(QList<int>{Newest,Older}));
+ }
  // #3174: the same for a deletion the credentials stopped; unlocking one destination leaves a notice about another.
  void aDeletionsLockedNoticeGoesOnlyWithItsOwnCredentials(){
   QTemporaryDir d;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();registry.add("opaque",provider);

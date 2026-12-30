@@ -683,7 +683,8 @@ void HistoryModel::rebuild(){
  // moving anything a row is laid out from. Update such rows where they are: a
  // reset repaints every visible tile and drops a press, for one row's facts.
  QList<int> changed;bool keep=rows.size()==rows_.size();
- for(int row=0;keep&&row<rows.size();++row)if(rows[row]!=rows_[row]){const auto key=[](const QJsonObject& r){return r["id"].toString();};keep=key(rows[row])==key(rows_[row])&&rows[row]["name"]==rows_[row]["name"]&&createdAt[row]==createdAt_[row]&&facts[row]==facts_[row];changed.append(row);}
+ // Whether a row can be dragged moves nothing either: a renewed link makes it draggable again (#4302).
+ for(int row=0;keep&&row<rows.size();++row)if(rows[row]!=rows_[row]){auto was=facts_[row];was.draggable=facts[row].draggable;const auto key=[](const QJsonObject& r){return r["id"].toString();};keep=key(rows[row])==key(rows_[row])&&rows[row]["name"]==rows_[row]["name"]&&createdAt[row]==createdAt_[row]&&facts[row]==was;changed.append(row);}
  if(keep)for(int row:changed){const auto before=data(index(row),SubtitleRole);rows_[row]=rows[row];keep=keep&&before==data(index(row),SubtitleRole);}
  const bool destinations=keep?scanDestinations():false;
  const qint64 minute=QDateTime::currentSecsSinceEpoch()/60;const bool timesMoved=std::exchange(timesMinute_,minute)!=minute;
