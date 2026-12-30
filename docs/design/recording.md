@@ -85,10 +85,12 @@ the resident checks again with the exact file before anything is admitted.
   `destinationrules::encryptedProblem`), with an estimate still only warning. Without a size
   (GIF and WebP before a saved copy, and the resident's check before the export, which passes
   `-1`) only the page's type is checked; the exported file is checked after. A destination whose links can't serve
-  a page with a data file isn't offered for a clip over the inline limit, and `destination`
-  naming one answers `encrypt_split_unavailable` ("Encrypted, this recording uploads as a page
+  a page with a data file refuses a clip over the inline limit with `encrypt_split_unavailable`,
+  like any other rule: an estimate only warns, and the exact size, from the resident's check after
+  the export, turns off Upload to it (#4297). It isn't offered for such a clip, and `destination`
+  naming it answers the same code. The window says "Encrypted, this recording uploads as a page
   with a data file beside it, which Backup's links can't serve. Turn off Encrypt or choose
-  another destination.").
+  another destination."
 - **Settings snapshot.** The alternatives are offered, checked and bound from the operation's own
   settings snapshot (`op.settings`), not the current Settings. Changing a destination in
   Settings while the review is open doesn't silently send this upload somewhere else.
