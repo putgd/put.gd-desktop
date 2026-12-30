@@ -130,9 +130,9 @@ int open(const QStringList& args) {
  QCommandLineParser parser;parser.addOption({{"o","output"},putgd::strings::cli::encrypt_commands::where_to_write_the_opened(),"path"});parser.addOption({"passphrase-file",putgd::strings::cli::encrypt_commands::a_file_holding_the_links(),"file"});
  parser.addPositionalArgument("url",putgd::strings::cli::encrypt_commands::the_link_including_everything_after(),"open URL|-");
  const auto help=parser.addHelpOption();
- const bool parsed=parser.parse(args);
- if(parsed&&(parser.isSet(help)||parser.isSet("help-all")))parser.showHelp(0);
- if(!parsed||parser.positionalArguments().size()!=1)return finish({"invalid_request",putgd::strings::cli::encrypt_commands::usage_putgd_cli_open_url(),{}});
+ const bool optionsOk=parser.parse(args);
+ if(optionsOk&&(parser.isSet(help)||parser.isSet("help-all")))parser.showHelp(0);
+ if(!optionsOk||parser.positionalArguments().size()!=1)return finish({"invalid_request",putgd::strings::cli::encrypt_commands::usage_putgd_cli_open_url(),{}});
  // "-" reads the link from standard input, so its key stays out of the command line and shell history.
  QString text=parser.positionalArguments()[0];
  if(text=="-"){QFile in;if(!in.open(stdin,QIODevice::ReadOnly))return finish({"invalid_request",putgd::strings::cli::encrypt_commands::couldnt_read_the_link(),{}});text=QString::fromUtf8(in.readLine(16384)).trimmed();}
@@ -222,9 +222,9 @@ int upload(const QStringList& args) {
  parser.addPositionalArgument("paths",putgd::strings::cli::encrypt_commands::files_to_upload(),"upload PATH...");
  const auto help=parser.addHelpOption();
  const auto id=QUuid::createUuid().toString(QUuid::WithoutBraces);
- const bool parsed=parser.parse(args);
- if(parsed&&(parser.isSet(help)||parser.isSet("help-all")))parser.showHelp(0);
- if(!parsed||parser.positionalArguments().isEmpty())return fail(id,"invalid_request",putgd::strings::cli::encrypt_commands::usage_putgd_cli_upload_encrypt());
+ const bool optionsOk=parser.parse(args);
+ if(optionsOk&&(parser.isSet(help)||parser.isSet("help-all")))parser.showHelp(0);
+ if(!optionsOk||parser.positionalArguments().isEmpty())return fail(id,"invalid_request",putgd::strings::cli::encrypt_commands::usage_putgd_cli_upload_encrypt());
  const auto requestId=parser.isSet("request-id")?parser.value("request-id"):id;
  if(parser.isSet("passphrase-file")&&!parser.isSet("encrypt"))return fail(requestId,"invalid_request",putgd::strings::cli::options::passphrase_requires_encrypt());
  QJsonArray paths;for(const auto& path:parser.positionalArguments())paths.append(QDir::cleanPath(QDir::current().absoluteFilePath(path)));
