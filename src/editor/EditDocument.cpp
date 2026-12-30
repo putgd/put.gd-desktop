@@ -519,7 +519,7 @@ void EditDocument::paintMark(QPainter& painter,const Shape& shape,const TextGrap
  if(shape.kind!=Shape::Kind::Image){paintAnnotation(painter,shape,frozenText);return;}
  // Redact covers inserted pixels as well as the capture, in either order.
  if(!shape.image||shape.rect.isEmpty())return;
- QRegion visible(shape.rect.intersected(crop()));
+ QRegion visible(shape.rect.intersected(imageRect())),hidden;
  QImage pixels=*shape.image;
  // Clipping destination writes alone lets bilinear sampling pick up hidden
  // neighbours. Cover every source pixel touched, rounding out on both axes.
@@ -534,9 +534,19 @@ void EditDocument::paintMark(QPainter& painter,const Shape& shape,const TextGrap
   const auto local=overlap.translated(-shape.rect.topLeft());
   const auto [x,endX]=range(local.x(),local.width(),pixels.width(),shape.rect.width());
   const auto [y,endY]=range(local.y(),local.height(),pixels.height(),shape.rect.height());
-  QPainter mask(&pixels);
-  if(!mask.isActive())return;
-  mask.fillRect(QRect(x,y,endX-x,endY-y),Qt::black);
+  hidden+=QRect(x,y,endX-x,endY-y);
+ }
+ if(!hidden.isEmpty()){
+  // The canvas, snapping and the filter tiles often need the same masked
+  // picture. Reuse it only for identical source pixels and exact coverage.
+  if(maskedSource_.lock()==shape.image&&maskedArea_==hidden)pixels=maskedPixels_;
+  else{
+   QPainter mask(&pixels);
+   if(!mask.isActive())return;
+   for(const auto& rect:hidden)mask.fillRect(rect,Qt::black);
+   mask.end();
+   maskedSource_=shape.image;maskedArea_=hidden;maskedPixels_=pixels;
+  }
  }
  painter.save();
  painter.setClipRegion(visible,Qt::IntersectClip);
@@ -830,16 +840,17 @@ QImage EditDocument::highlightPreview(const Shape& shape,double scale) const {
  // that holds the reach of every blur crossing its edge, so the blur sees the
  // same neighbours it sees in the export. Other highlights are not laid: the
  // export tints each from the pre-highlight pixels too, and the later one wins.
- const auto plan=[&]{
-  if(!hasImageIn(area))return highlight::plan(base_,area,redactionRects(),shape.color);
-  const auto pixels=sourcePixels(area);
-  return highlight::plan(pixels,pixels.rect(),{},shape.color);
- }();
  const auto window=highlightWindow(shape);
+ const bool layered=hasImageIn(window);
+ auto pixels=layered?sourcePixels(window):QImage{};
+ if(layered&&pixels.isNull())return {};
+ const auto plan=layered?highlight::plan(pixels,area.translated(-window.topLeft()),{},shape.color)
+                        :highlight::plan(base_,area,redactionRects(),shape.color);
  constexpr double previewPixels=1.5e6;
  scale=std::min({1.0,scale,std::sqrt(previewPixels/(double(window.width())*window.height()))});
  const QSize target(std::max(1,int(std::lround(window.width()*scale))),std::max(1,int(std::lround(window.height()*scale))));
- auto preview=previewSource(window,target);
+ auto preview=layered?pixels.scaled(target,Qt::IgnoreAspectRatio,Qt::SmoothTransformation):previewSource(window,target);
+ pixels=QImage{};
  const double sx=double(target.width())/window.width(),sy=double(target.height())/window.height();
  auto mapped=[&](const QRect& rect){return QRectF((rect.left()-window.left())*sx,(rect.top()-window.top())*sy,rect.width()*sx,rect.height()*sy).toAlignedRect();};
  {

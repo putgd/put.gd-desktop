@@ -254,6 +254,7 @@ int EditorCanvas::arrowHandleAt(const Shape& shape,const QPointF& p) const {
 // shapes and text by their area. Topmost shapes win.
 quint64 EditorCanvas::grabAt(const QPointF& p) const {
  const auto& shapes=doc_.shapes();const double tolerance=6/scale_;
+ quint64 picture=0;
  for(auto it=shapes.crbegin();it!=shapes.crend();++it){
   // Apply an effect directly to a picture. Select still moves the layer.
   if(it->kind==Shape::Kind::Image&&(tool_==Tool::Blur||tool_==Tool::Redact||tool_==Tool::Highlight))continue;
@@ -261,13 +262,14 @@ quint64 EditorCanvas::grabAt(const QPointF& p) const {
   if(it->kind==Shape::Kind::Pen){if(distanceToStroke(p,it->points)<=std::max(tolerance,double(it->width)))return it->id;continue;}
   const QRectF box(it->rect);
   if(!box.adjusted(-tolerance,-tolerance,tolerance,tolerance).contains(p))continue;
+  if(it->kind==Shape::Kind::Image){if(!picture)picture=it->id;continue;}
   if(it->kind==Shape::Kind::Rectangle){const double edge=tolerance+it->width/2.0;if(box.adjusted(edge,edge,-edge,-edge).contains(p))continue;}
   // An ellipse is grabbed by its outline too, so its inside stays drawable.
   if(it->kind==Shape::Kind::Ellipse){const auto inset=QRectF(box).adjusted(it->width/2.0,it->width/2.0,-it->width/2.0,-it->width/2.0);if(distanceToEllipse(p,inset)>tolerance+it->width/2.0)continue;}
   if(it->kind==Shape::Kind::Step&&QLineF(p,box.center()).length()>box.width()/2+tolerance)continue;
   return it->id;
  }
- return 0;
+ return picture;
 }
 void EditorCanvas::updateHoverCursor(const QPointF& position,Qt::KeyboardModifiers modifiers){
  if(drag_!=Drag::None)return;
@@ -381,21 +383,28 @@ bool imageHasTransparency(const QImage& image){
 const EditorCanvas::Tile& EditorCanvas::blurTile(const Shape& shape){
  QString key=QString("%1%2/").arg(shape.pixelate?"P":"B").arg(shape.strength);
  for(const auto& other:doc_.shapes())if(other.kind==Shape::Kind::Redact&&other.rect.intersects(shape.rect))key+=QString(";%1,%2,%3,%4").arg(other.rect.x()).arg(other.rect.y()).arg(other.rect.width()).arg(other.rect.height());
- return cachedTile(shape,key,&EditDocument::blurPreview);
+ return cachedTile(shape,key,doc_.hasImageIn(shape.rect),&EditDocument::blurPreview);
 }
 const EditorCanvas::Tile& EditorCanvas::highlightTile(const Shape& shape){
  // Redactions and blurs in the preview's window (the box plus the reach of
  // blurs crossing its edge) change its pixels, so they key the tile.
  QString key=QString("H%1/").arg(shape.color.name());const auto window=doc_.highlightWindow(shape);
- for(const auto& other:doc_.shapes())if((other.kind==Shape::Kind::Redact||other.kind==Shape::Kind::Blur)&&other.rect.intersects(window))key+=QString(";%1,%2,%3,%4,%5").arg(other.rect.x()).arg(other.rect.y()).arg(other.rect.width()).arg(other.rect.height()).arg(other.kind==Shape::Kind::Blur?(other.pixelate?-other.strength:other.strength):0);
- return cachedTile(shape,key,&EditDocument::highlightPreview);
+ bool trackSource=doc_.hasImageIn(window);
+ for(const auto& other:doc_.shapes())if((other.kind==Shape::Kind::Redact||other.kind==Shape::Kind::Blur)&&other.rect.intersects(window)){
+  key+=QString(";%1,%2,%3,%4,%5").arg(other.rect.x()).arg(other.rect.y()).arg(other.rect.width()).arg(other.rect.height()).arg(other.kind==Shape::Kind::Blur?(other.pixelate?-other.strength:other.strength):0);
+  // A pixelation block can read a picture or redaction outside the window.
+  if(other.kind==Shape::Kind::Blur&&other.pixelate)trackSource=true;
+ }
+ return cachedTile(shape,key,trackSource,&EditDocument::highlightPreview);
 }
-const EditorCanvas::Tile& EditorCanvas::cachedTile(const Shape& shape,const QString& prefix,QImage (EditDocument::*render)(const Shape&,double) const){
+const EditorCanvas::Tile& EditorCanvas::cachedTile(const Shape& shape,const QString& prefix,bool trackSource,QImage (EditDocument::*render)(const Shape&,double) const){
  const double bucket=std::pow(2.0,std::round(std::log2(std::max(scale_,1e-3))*2)/2);
  const QString key=prefix+QString("%1,%2,%3,%4/%5/%6,%7,%8,%9").arg(shape.rect.x()).arg(shape.rect.y()).arg(shape.rect.width()).arg(shape.rect.height()).arg(bucket)
   .arg(doc_.crop().x()).arg(doc_.crop().y()).arg(doc_.crop().width()).arg(doc_.crop().height());
  auto& tile=tiles_[shape.id];tile.used=++tick_;
- const auto source=TextLayer::inputSignature(doc_);
+ // A redaction just outside a tile can still mask a shared source pixel
+ // of a resized picture.
+ const auto source=trackSource?TextLayer::inputSignature(doc_):QByteArray{};
  if(tile.key==key&&tile.source==source)return tile;
  tile.source=source;
  cacheBytes_-=tile.image.sizeInBytes();tile.image=(doc_.*render)(shape,bucket);tile.hasTransparency=imageHasTransparency(tile.image);tile.key=key;cacheBytes_+=tile.image.sizeInBytes();

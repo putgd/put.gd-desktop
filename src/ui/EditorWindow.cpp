@@ -838,7 +838,11 @@ void EditorWindow::syncStyle(bool applyToSelection){
 
 void EditorWindow::refresh(){
  // Every edit passes here: changing a picture, Redact mark or crop invalidates recognition.
- text_->documentChanged();text_->setActive(canvas_->tool()==Tool::CopyText);
+ const bool reading=canvas_->tool()==Tool::CopyText;
+ // Leaving Copy text and inserting a picture can happen in the same refresh.
+ if(!reading)text_->setActive(false);
+ text_->documentChanged();
+ if(reading)text_->setActive(true);
  const auto tool=canvas_->tool();const auto* shape=doc_.find(canvas_->selected());
  auto kind=[&](editor::Shape::Kind k){return shape&&shape->kind==k;};
  using Kind=editor::Shape::Kind;
@@ -1674,7 +1678,7 @@ void EditorWindow::quickRedact(const QStringList& categories,TextDone done,QStri
     auto pendingEmails=spellingEmails;
     QList<QRect> recoveredMarks;
     const auto bounds=g->doc_.imageRect();
-    const auto pixels=g->doc_.analysisSource();
+    const auto pixels=ordered.isEmpty()?QImage{}:g->doc_.analysisSource();
     const auto priority=[&](const QString& category){
      static const QStringList kinds{"key","email","card","ip","phone","name","list"};
      return (first.contains(category)?0:kinds.size())+kinds.indexOf(category);

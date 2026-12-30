@@ -1127,7 +1127,7 @@ text = "Quick redact stopped before checking every line. Check the whole picture
 context = "Quick redact result line, under what it found or that it found nothing."
 
 [editor.editor_window.reads_the_original_image_marks]
-text = "Reads the original image. Marks you added are not included, and Blur does not hide text from it."
+text = "Reads the capture and inserted pictures. Redact hides text from this tool. Blur does not."
 context = "Text shown to users in the image editor."
 
 [editor.editor_window.reads_the_text_in_the]

@@ -9,6 +9,7 @@
 #include <QList>
 #include <QPoint>
 #include <QRect>
+#include <QRegion>
 #include <QString>
 #include <functional>
 #include <memory>
@@ -205,6 +206,10 @@ private:
  // A pixelation at display scale: block colours from the redacted base, drawn
  // into `target` (mapping `window` onto it) wherever the shape covers it.
  void pixelatePreview(QImage& target,const QRect& window,const Shape&) const;
+ // One reusable source mask per document, never in an undo state.
+ mutable std::weak_ptr<const QImage> maskedSource_;
+ mutable QRegion maskedArea_;
+ mutable QImage maskedPixels_;
  QImage base_;
  CaptureStyle initialStyle_;qint64 styleLimit_=maximumStyledPixels;
  State state_,gestureStart_;

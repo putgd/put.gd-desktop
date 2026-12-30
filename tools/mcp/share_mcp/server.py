@@ -836,13 +836,13 @@ def create_server(adapter: CliAdapter) -> MCPServer:
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
     async def recognize_editor_text(id: str) -> Json:
-        """Start text recognition for the open editor's current revision, as choosing its Copy text tool does. It reads the original image inside the crop with every Redact mark applied as opaque black; other marks are not included and Blur does not hide text from it. Follow with get_editor: its text member has state, the result identity, words, codes and selection."""
+        """Start text recognition for the open editor's current revision, as choosing its Copy text tool does. It reads the capture and inserted pictures inside the crop with every Redact mark applied as opaque black. Drawn annotations are excluded. Blur does not hide text from it. Follow with get_editor: its text member has state, the result identity, words, codes and selection."""
         return await adapter.call('editor.recognize', {'id': id}) if identifier(id) else invalid('id')
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
     async def select_editor_text(id: str, result: int, from_word: int | None = None, to_word: int | None = None,
                                  all: bool = False, none: bool = False) -> Json:
-        """Select recognized words in the open editor: from_word and to_word (word indexes in reading order, inclusive), or all, or none. result is the recognition result identity from get_editor; one that is no longer current (a Redact mark or the crop changed) is refused with edit_stale."""
+        """Select recognized words in the open editor: from_word and to_word (word indexes in reading order, inclusive), or all, or none. result is the recognition result identity from get_editor; one that is no longer current (a picture, Redact mark or the crop changed) is refused with edit_stale."""
         chosen = [from_word is not None or to_word is not None, all is True, none is True]
         if not identifier(id):
             return invalid('id')

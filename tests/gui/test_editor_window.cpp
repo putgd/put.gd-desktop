@@ -83,7 +83,8 @@ private slots:
    QImage layer(mark.rect.size(),QImage::Format_RGB32);layer.fill(Qt::white);
    {QPainter p(&layer);p.fillRect(56,0,5,80,Qt::black);p.fillRect(cover.rect.translated(-mark.rect.topLeft()),first?Qt::red:Qt::blue);}
    if(first)doc.add(cover);
-   const auto id=doc.insertImage(layer);
+   const auto id=doc.insertImage(layer.scaled(layer.size()*2));
+   auto resized=*doc.find(id);resized.rect=mark.rect;QVERIFY(doc.replace(resized));
    if(!first)doc.add(cover);
    const auto plain=doc.render();doc.add(mark);
    const auto output=doc.snapshotForExport().render();
@@ -98,6 +99,20 @@ private slots:
    QVERIFY(shown()!=tile);
    QVERIFY(doc.undo());QCOMPARE(shown(),tile);
   }
+ }
+ void insertedPictureUnderMarks(){
+  EditDocument doc(canvasImage());
+  Shape blur;blur.kind=Shape::Kind::Blur;blur.rect={180,110,40,40};
+  const auto mark=doc.add(blur);
+  QImage layer(200,120,QImage::Format_RGB32);layer.fill(Qt::green);
+  QVERIFY(doc.insertImage(layer));
+  QVERIFY(doc.setCrop({150,80,140,100}));
+  // Highlight looks beyond the crop to identify the background at its edge.
+  QCOMPARE(doc.analysisSource().pixelColor(149,130),QColor(Qt::green));
+  QVERIFY(doc.setCrop(doc.imageRect()));
+  EditorCanvas canvas(doc);canvas.resize(400,260);canvas.actualSize();canvas.setTool(Tool::Arrow);
+  QTest::mouseClick(&canvas,Qt::LeftButton,{},QPoint(200,130));
+  QCOMPARE(canvas.selected(),mark);
  }
  void insertedPictureChangesRecognition(){
   EditDocument doc(canvasImage());EditorWindow window(doc);auto& text=window.text();
@@ -135,8 +150,12 @@ private slots:
   QImage sticker(20,10,QImage::Format_ARGB32);sticker.fill(Qt::green);sticker.setText("Camera","Synthetic");
   QTemporaryDir root;const auto path=root.filePath("sticker.png");
   QVERIFY(sticker.save(path));
+  window.text().setRunner([](const QImage&,const textjob::Options&,Error&,TextJob::Cancel){return TextResult{};});
+  window.selectTool(Tool::CopyText);
+  QVERIFY(putgd::test::waitFor([&]{return window.text().state()=="completed";}));
   window.insertImage({{"op","insertImage"},{"source","file"},{"path",path}});
   QVERIFY(putgd::test::waitFor([&]{return !window.insertingImage();},5000));
+  QCOMPARE(window.text().state(),QString("idle"));
   QCOMPARE(doc.shapes().size(),1);
   const auto layer=doc.shapes().first();
   QCOMPARE(window.canvas().selected(),layer.id);
