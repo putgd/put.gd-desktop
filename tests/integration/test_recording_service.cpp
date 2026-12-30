@@ -512,6 +512,30 @@ private slots:
   QCOMPARE(op.destination.profileId,QString("test"));QVERIFY(op.items.value(0).encrypted());
   QCOMPARE(h.provider->uploads.load(),1);QCOMPARE(host->uploads.load(),0);
  }
+ // #4297: encrypted over the inline limit, a clip goes out as a page with a data file beside it. A destination whose
+ // links can't serve the two refuses it once the exported size is known, before anything is admitted: the review comes
+ // back with the reason and the destination that can, and an Upload there sends the kept export.
+ void encryptedClipItsDestinationCantServeKeepsTheReview(){
+  Harness h(false);uploadRecordings(h,QJsonObject{{"mode","on"}});encryptable(h);h.operations->setEncryptLimitsForTesting(1024,1LL<<30);PUTGD_TRY_VERIFY(h.operations->ready());
+  auto roomy=std::make_shared<OpaqueProvider>();roomy->encryptable=true;roomy->encryptSplit=true;h.registry.add("roomyhost",roomy);
+  auto doc=h.settings.snapshot().document;auto profiles=doc["profiles"].toArray();
+  auto other=profiles[0].toObject();other["id"]="roomy";other["label"]="Roomy";other["provider"]="roomyhost";profiles.append(other);doc["profiles"]=profiles;
+  QVERIFY(h.settings.save(doc,h.settings.revision()));
+  const auto id=reviewing(h);QVERIFY(!id.isEmpty());QVERIFY(h.backend->exportBytes.size()>1024);
+  windowUpload(h,id);
+  PUTGD_TRY_COMPARE(h.rec("inspect",{{"id",id}}).result["lastExport"].toObject()["status"].toString(),QString("failed"));
+  QCOMPARE(h.state(id),QString("reviewing"));PUTGD_TRY_VERIFY(h.backend->log.contains("raise"));
+  const auto raised=h.backend->lastControlParams;
+  QCOMPARE(raised["code"].toString(),QString("encrypt_split_unavailable"));QVERIFY(!raised["retry"].toBool(true));
+  QVERIFY2(raised["error"].toString().endsWith("You can upload it to Roomy instead."),qPrintable(raised["error"].toString()));
+  QCOMPARE(raised["export"].toObject()["bytes"].toInt(),int(h.backend->exportBytes.size()));
+  QCOMPARE(h.provider->uploads.load(),0);
+  // The destination chosen in the review gets the same export, encrypted.
+  h.backend->sink({{"id",id},{"event","uploadRequested"},{"revision",1},{"profileId","roomy"}});
+  Operation op;QVERIFY(settled(h,id,op));QCOMPARE(op.stateName(),QString("completed"));
+  QCOMPARE(op.destination.profileId,QString("roomy"));QVERIFY(op.items.value(0).encrypted());
+  QCOMPARE(h.backend->exports,1);QCOMPARE(roomy->uploads.load(),2);QCOMPARE(h.provider->uploads.load(),0);
+ }
  // #3607: a slow first capability probe gets its own longer deadline, reports
  // an honest timeout/failure message instead of "not available on this
  // installation", skips redundant microphone probing on probe failure, and

@@ -1722,6 +1722,63 @@ private slots:
         QVERIFY(format->accessibleDescription().startsWith(format->accessibleName() + "\n"));
         QVERIFY(!format->accessibleDescription().contains(format->currentText()));
     }
+    // #4297: encrypted over the inline limit, a clip goes out as a page with a data file beside it. Where the
+    // destination's links can't serve the two, the reopened review says so, keeps Upload to it off and offers the
+    // destinations that can; turning Encrypt off uploads the clip as it is.
+    void encryptedClipItsDestinationCantServeOffersAnother() {
+        constexpr double mib = 1024 * 1024;
+        auto o = options();
+        o.destination = "Expiring";
+        o.uploadSummary = "Upload to Expiring · Shared link";
+        o.encrypt = QJsonObject{{"available", true}, {"on", true}};
+        o.workingBytes = qint64(10 * mib);
+        const auto other = [](const QString& id, const QString& label, bool split) {
+            return QJsonObject{{"profileId", id}, {"label", label}, {"fileRules", QJsonObject{{"encryptSplit", split}}}, {"summary", "Upload to " + label + " · Shared link"}, {"sharingMode", "share"}, {"links", true}, {"encrypt", true}};
+        };
+        o.upload = QJsonObject{{"profileId", "expiring"}, {"label", "Expiring"}, {"fileRules", QJsonObject{{"encryptSplit", false}}},
+            {"encryptedForms", QJsonObject{{"inlineFrame", 1000}, {"splitFrame", 1000}, {"inlineLimit", 64 * mib}}},
+            {"alternatives", QJsonArray{other("alsoexpiring", "Also expiring", false), other("public", "Public", true)}}};
+        ReviewWindow window(o, config());
+        QSignalSpy uploads(&window, &ReviewWindow::uploadRequested);
+        window.show();
+        QVERIFY(putgd::test::waitForWindowExposed(&window));
+        RecordingEdit edit;
+        edit.revision = 1;
+        window.setEdit(edit);
+        auto state = window.inspect()["upload"].toObject();
+        QVERIFY(state["warning"].isNull());
+        QVERIFY(state["uploadEnabled"].toBool());
+        window.reopen("Refused by the resident", false, QJsonObject{{"bytes", 70 * mib}, {"revision", 1}, {"config", config().toJson()}, {"encrypt", true}}, "encrypt_split_unavailable");
+        state = window.inspect()["upload"].toObject();
+        QCOMPARE(state["code"].toString(), QString("encrypt_split_unavailable"));
+        QVERIFY2(state["warning"].toString().contains("which Expiring's links can't serve"), qPrintable(state["warning"].toString()));
+        QVERIFY(state["blocked"].toBool());
+        QVERIFY(!state["uploadEnabled"].toBool());
+        QVERIFY(state["switcherShown"].toBool());
+        QCOMPARE(state["action"].toString(), QString("Upload to Public instead"));
+        auto* choice = window.findChild<QComboBox*>("uploadDestinationChoice");
+        QVERIFY(choice);
+        QCOMPARE(choice->findData("alsoexpiring"), -1);
+        QVERIFY(choice->findData("public") >= 0);
+        // Encrypt off: the clip itself goes out, which the destination takes.
+        auto* encrypt = window.findChild<QPushButton*>("reviewEncrypt");
+        QVERIFY(encrypt);
+        encrypt->setChecked(false);
+        state = window.inspect()["upload"].toObject();
+        QVERIFY(state["warning"].isNull());
+        QVERIFY(state["uploadEnabled"].toBool());
+        encrypt->setChecked(true);
+        QVERIFY(!window.inspect()["upload"].toObject()["uploadEnabled"].toBool());
+        // The other destination takes it.
+        choice->setCurrentIndex(choice->findData("public"));
+        emit choice->activated(choice->currentIndex());
+        state = window.inspect()["upload"].toObject();
+        QCOMPARE(state["profileId"].toString(), QString("public"));
+        QVERIFY(state["uploadEnabled"].toBool());
+        window.findChild<QPushButton*>("upload")->click();
+        QCOMPARE(uploads.size(), 1);
+        QCOMPARE(uploads[0][2].toString(), QString("public"));
+    }
     void localReviewKeepsTheClipInTheArchive() {
         auto o = options();
         o.destination = "local";
