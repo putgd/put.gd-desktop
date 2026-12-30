@@ -19,6 +19,7 @@ namespace putgd {
 class ShortcutEditor;class CustomUploaderPanel;class DavDestinationPanel;class SftpPanel;
 class GcsPanel;class GDrivePanel;class DropboxPanel;class CatboxPanel;class UguuPanel;class ImgurPanel;class OtherUploadsCard;class ErrorLogPage;namespace Ui{class Banner;class ActivityStrip;}
 class AnnotationPreferences;
+struct OAuthSignInController;
 class SettingsWindow final:public RetainedWindow {
  Q_OBJECT
 public:
@@ -279,6 +280,11 @@ private:
  // Remove destination for Nextcloud: sign out (revoke) first, say whether the server confirmed it,
  // then remove.
  void revokeBeforeRemoving(const QString& profileId);
+ void pollSignOut(const QString& id, std::function<void(bool, const QJsonObject&)> finished);
+ void revokeOAuthBeforeRemoving(const QString& profileId, QString& removing, const QString& feedback, const QString& unconfirmed);
+ friend struct OAuthSignInController;
+ OAuthSignInController dropboxController();
+ OAuthSignInController gdriveController();
  // For the services that sign out before a removal. `job` is the finished sign-out, empty when it gave no answer.
  bool selectedLoginInKeychain()const;
  // A locked keychain kept the login. The destination stays, since only it can try again (#3080).
