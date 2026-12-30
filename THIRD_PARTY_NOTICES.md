@@ -98,7 +98,7 @@ the lookup of a frame inside the image already built and the growth at both ends
 `ScrollRedraw.cpp`, `ScrollAlignment.cpp`, `ScrollLists.cpp`, `ScrollRepeats.cpp`,
 `ScrollRecovery.cpp`, `ScrollWarnings.cpp`, `ScrollColourCheck.cpp`,
 `ScrollWait.cpp`, `ScrollVideoEdge.cpp`, `ScrollDynamic.cpp`,
-`ScrollLatePictures.cpp` and `ScrollStore.h` under `src/core/`.
+`ScrollLatePictures.cpp`, `ScrollVeil.cpp` and `ScrollStore.h` under `src/core/`.
 `ScrollTracker.h` carries both copyright lines and the full MIT permission notice.
 `putgd-record` links the tracker,
 so every package carries the same lines and notice in `scroll-tracker-LICENSE` (the AppImage's
