@@ -10,7 +10,7 @@ namespace putgd::editor::Commands {
 namespace {
 const QHash<QString,Shape::Kind>& kinds(){
  static const QHash<QString,Shape::Kind> values{{"redact",Shape::Kind::Redact},{"blur",Shape::Kind::Blur},{"arrow",Shape::Kind::Arrow},
-  {"rectangle",Shape::Kind::Rectangle},{"text",Shape::Kind::Text},{"bubble",Shape::Kind::Bubble},{"highlight",Shape::Kind::Highlight},
+  {"rectangle",Shape::Kind::Rectangle},{"text",Shape::Kind::Text},{"bubble",Shape::Kind::Bubble},{"magnifier",Shape::Kind::Magnifier},{"highlight",Shape::Kind::Highlight},
   {"step",Shape::Kind::Step},{"pen",Shape::Kind::Pen},{"ellipse",Shape::Kind::Ellipse},{"line",Shape::Kind::Line},{"image",Shape::Kind::Image}};
  return values;
 }
@@ -38,7 +38,7 @@ struct Failure{QString code,message;};
 bool shapeFrom(const QJsonObject& object,Shape& shape,const EditDocument& doc,bool creating,Failure& failure){
  const auto image=doc.imageRect();
  auto bad=[&](const QString& message){failure={"edit_command_invalid",message};return false;};
- if(!only(object,{"kind","rect","from","to","at","tail","color","width","strength","style","fontPixels","font","text","snap","number","size","points"}))return bad(putgd::strings::editor::editor_commands::shape_has_unsupported_fields());
+ if(!only(object,{"kind","rect","from","to","at","tail","color","width","strength","style","zoom","fontPixels","font","text","snap","number","size","points"}))return bad(putgd::strings::editor::editor_commands::shape_has_unsupported_fields());
  if(creating){
   if(!kinds().contains(object["kind"].toString()))return bad(putgd::strings::editor::editor_commands::shape_kind_must_be_redact());
   shape.kind=kinds().value(object["kind"].toString());
@@ -48,6 +48,15 @@ bool shapeFrom(const QJsonObject& object,Shape& shape,const EditDocument& doc,bo
   if(shape.kind==Shape::Kind::Step){shape.number=doc.nextStepNumber();shape.rect=QRect(0,0,defaultStepPixels,defaultStepPixels);}
  }else if(object.contains("kind")&&kinds().value(object["kind"].toString(),Shape::Kind(-1))!=shape.kind)return bad(putgd::strings::editor::editor_commands::an_existing_shape_cannot_change());
  using Kind=Shape::Kind;
+ if(shape.kind==Kind::Magnifier){
+  if(!only(object,{"kind","rect","zoom","style"}))return bad(strings::editor::editor_commands::shape_has_unsupported_fields());
+  if(object.contains("zoom")&&!integer(object["zoom"],Lens::minimumZoom,Lens::maximumZoom,shape.lens.zoom))
+   return bad(strings::editor::lens::invalid_zoom());
+  if(object.contains("style")){
+   if(object["style"]!="round"&&object["style"]!="rectangle")return bad(strings::editor::lens::invalid_style());
+   shape.lens.round=object["style"]=="round";
+  }
+ }else if(object.contains("zoom"))return bad(strings::editor::lens::invalid_zoom());
  if(shape.kind==Kind::Image&&!only(object,{"kind","rect"}))return bad(strings::editor::editor_commands::shape_has_unsupported_fields());
  const bool twoPoint=shape.twoPoint(),text=shape.hasText(),step=shape.kind==Kind::Step,pen=shape.kind==Kind::Pen;
  if(object.contains("tail")&&shape.kind!=Kind::Bubble)return bad(strings::editor::bubble::tail());
@@ -59,7 +68,7 @@ bool shapeFrom(const QJsonObject& object,Shape& shape,const EditDocument& doc,bo
  }
  if(object.contains("width")&&!integer(object["width"],1,64,shape.width))return bad(putgd::strings::editor::editor_commands::width_must_be_an_integer());
  if(object.contains("strength")&&!integer(object["strength"],EditDocument::minimumBlur,EditDocument::maximumBlur,shape.strength))return bad(putgd::strings::editor::editor_commands::blur_strength_must_be_an());
- if(object.contains("style")){
+ if(shape.kind!=Kind::Magnifier&&object.contains("style")){
   if(shape.kind!=Kind::Blur||!object["style"].isString()||!QStringList{"blur","pixelate"}.contains(object["style"].toString()))return bad(putgd::strings::editor::editor_commands::style_applies_to_blurs_must());
   shape.pixelate=object["style"]=="pixelate";
  }
@@ -132,6 +141,10 @@ bool shapeFrom(const QJsonObject& object,Shape& shape,const EditDocument& doc,bo
    shape.rect=found;
   }else if(snap=="text")shape.rect=doc.snapHighlight(shape.rect);
  }
+ if(shape.kind==Kind::Magnifier){
+  if(!image.contains(shape.rect))return bad(strings::editor::lens::outside());
+  shape.fitLens();
+ }
  const auto bounds=twoPoint||pen?shape.box().adjusted(0,0,1,1):shape.rect;
  if(!bounds.intersects(image))return bad(putgd::strings::editor::editor_commands::shape_lies_outside_the_image());
  // Redaction is clamped so its stored geometry equals the exported coverage.
@@ -179,12 +192,13 @@ QJsonObject shapeJson(const Shape& shape){
  if(shape.twoPoint()){result["from"]=pointJson(shape.from);result["to"]=pointJson(shape.to);}
  else if(shape.kind==Kind::Pen){QJsonArray points;for(const auto& p:shape.points)points.append(pointJson(p));result["points"]=points;result["rect"]=rectJson(shape.box());}
  else result["rect"]=rectJson(shape.rect);
- if(shape.kind!=Kind::Redact&&shape.kind!=Kind::Blur&&shape.kind!=Kind::Image)result["color"]=shape.color.name();
+ if(shape.kind!=Kind::Redact&&shape.kind!=Kind::Blur&&shape.kind!=Kind::Image&&shape.kind!=Kind::Magnifier)result["color"]=shape.color.name();
  if(shape.twoPoint()||shape.kind==Kind::Rectangle||shape.kind==Kind::Ellipse||shape.kind==Kind::Pen)result["width"]=shape.width;
  if(shape.kind==Kind::Blur){result["strength"]=shape.strength;result["style"]=shape.pixelate?"pixelate":"blur";}
  if(shape.kind==Kind::Step){result["number"]=shape.number;result["size"]=shape.rect.width();result["at"]=pointJson(stepCentre(shape.rect));}
  // Quick redact marks say which category suggested them; hand-drawn marks have no field (#1618).
  if(!shape.suggested.isEmpty())result["suggested"]=shape.suggested;
+ if(shape.kind==Kind::Magnifier){result["zoom"]=shape.lens.zoom;result["style"]=shape.lens.round?"round":"rectangle";}
  if(shape.kind==Kind::Bubble)result["tail"]=pointJson(shape.to);
  if(shape.hasText()){result["text"]=shape.text;result["fontPixels"]=shape.fontPixels;result["font"]=shape.fontFamily;result["at"]=pointJson(shape.rect.topLeft());}
  return result;

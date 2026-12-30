@@ -115,7 +115,7 @@ private:
 QLabel* fieldLabel(const QString& text,QWidget* parent){auto* label=new QLabel(text,parent);Ui::role(label,"caption");return label;}
 QWidget* column(QWidget* parent,QVBoxLayout*& layout){auto* widget=new QWidget(parent);layout=new QVBoxLayout(widget);layout->setContentsMargins(0,0,0,0);layout->setSpacing(Ui::space(Space::s));return widget;}
 // Tool names in editor.view, in Tool order.
-const QStringList toolNames{"select","redact","blur","crop","arrow","rectangle","highlight","text","step","pen","ellipse","line","copyText","style","bubble"};
+const QStringList toolNames{"select","redact","blur","crop","arrow","rectangle","highlight","text","step","pen","ellipse","line","copyText","style","bubble","magnifier"};
 QJsonValue rectValue(const std::optional<QRect>& r){if(!r)return QJsonValue();return QJsonArray{r->x(),r->y(),r->width(),r->height()};}
 bool integerIn(const QJsonValue& value,double minimum,double maximum,int& out){
  if(!value.isDouble())return false;const double number=value.toDouble();
@@ -150,6 +150,7 @@ EditorWindow::EditorWindow(editor::EditDocument& doc,QWidget* parent):QWidget(pa
   {Tool::Style,"capture-style",putgd::strings::editor::editor_window::style(),"S",putgd::strings::editor::editor_window::padding_a_backdrop_rounded_corners()},
   {Tool::Arrow,"annotate-arrow",putgd::strings::editor::editor_window::arrow(),"A",""},{Tool::Line,"line",putgd::strings::editor::editor_window::line(),"L",""},{Tool::Rectangle,"rectangle",putgd::strings::editor::editor_window::rectangle(),"R",""},{Tool::Ellipse,"ellipse",putgd::strings::editor::editor_window::ellipse(),"E",""},
   {Tool::Pen,"pen",putgd::strings::editor::editor_window::pen(),"P",""},{Tool::Highlight,"highlight",putgd::strings::editor::editor_window::highlight(),"H",""},{Tool::Text,"text",putgd::strings::editor::editor_window::text_label(),"T",""},{Tool::Bubble,"bubble",strings::editor::bubble::name(),"Q",""},{Tool::Step,"step",putgd::strings::editor::editor_window::step_number(),"N",""},
+  {Tool::Magnifier,"zoom",strings::editor::lens::name(),"M",""},
   {Tool::Redact,"redact",putgd::strings::editor::editor_window::redact(),"X",putgd::strings::editor::editor_window::covers_with_an_opaque_redaction()},{Tool::Blur,"blur",putgd::strings::editor::editor_window::blur(),"B",putgd::strings::editor::editor_window::a_visual_effect_only()},
   // #1428: Copy text, after Blur behind its own separator.
   {Tool::CopyText,"copy-text",putgd::strings::editor::editor_window::copy_text(),"G",putgd::strings::editor::editor_window::reads_the_text_in_the()}};
@@ -271,6 +272,17 @@ EditorWindow::EditorWindow(editor::EditDocument& doc,QWidget* parent):QWidget(pa
  stepNumber_=Ui::wheelSafe<QSpinBox>(stepRow_);stepNumber_->setObjectName("stepNumber");stepNumber_->setRange(1,editor::maximumStepNumber);stepNumber_->setKeyboardTracking(false);stepNumber_->setAccessibleName(putgd::strings::editor::editor_window::next_step_number());stepLabel_->setBuddy(stepNumber_);
  {auto* row=new QHBoxLayout;row->setContentsMargins(0,0,0,0);row->addWidget(stepNumber_);row->addStretch(1);layout->addLayout(row);}
  properties->addWidget(stepRow_);
+
+ lensRow_=column(panel,layout);
+ auto* shapeLabel=fieldLabel(strings::editor::lens::shape(),lensRow_);layout->addWidget(shapeLabel);
+ lensShape_=Ui::choiceBox(lensRow_);lensShape_->setObjectName("lensShape");
+ lensShape_->addItem(strings::editor::lens::round());lensShape_->addItem(strings::editor::editor_window::rectangle());
+ lensShape_->setAccessibleName(shapeLabel->text());shapeLabel->setBuddy(lensShape_);layout->addWidget(lensShape_);
+ auto* zoomLabel=fieldLabel(strings::editor::lens::zoom(),lensRow_);layout->addWidget(zoomLabel);
+ lensZoom_=Ui::wheelSafe<QSpinBox>(lensRow_);lensZoom_->setObjectName("lensZoom");
+ lensZoom_->setRange(editor::Lens::minimumZoom,editor::Lens::maximumZoom);lensZoom_->setKeyboardTracking(false);
+ lensZoom_->setSuffix(strings::editor::lens::times());lensZoom_->setAccessibleName(zoomLabel->text());
+ zoomLabel->setBuddy(lensZoom_);layout->addWidget(lensZoom_);properties->addWidget(lensRow_);
  connect(stepNumber_,&QSpinBox::valueChanged,this,[this](int value){
   if(syncingStep_||busy_)return;
   if(const auto* shape=doc_.find(canvas_->selected());shape&&shape->kind==editor::Shape::Kind::Step){auto next=*shape;next.number=value;if(doc_.replace(next)){canvas_->documentChanged();refresh();}return;}
@@ -463,7 +475,7 @@ EditorWindow::EditorWindow(editor::EditDocument& doc,QWidget* parent):QWidget(pa
  connect(canvas_,&editor::EditorCanvas::viewChanged,this,&EditorWindow::refresh);
  connect(canvas_,&editor::EditorCanvas::selectionChanged,this,[this]{
   // A selected annotation shows, and is edited by, its own style controls.
-  if(const auto* shape=doc_.find(canvas_->selected());shape&&shape->kind!=editor::Shape::Kind::Image){
+  if(const auto* shape=doc_.find(canvas_->selected());shape&&shape->kind!=editor::Shape::Kind::Image&&shape->kind!=editor::Shape::Kind::Magnifier){
    if(shape->kind==editor::Shape::Kind::Highlight)highlightColor_=shape->color;else if(shape->kind!=editor::Shape::Kind::Redact&&shape->kind!=editor::Shape::Kind::Blur)annotationColor_=shape->color;
    width_->blockSignals(true);textSize_->blockSignals(true);font_->blockSignals(true);strength_->blockSignals(true);
    showWidth(shape->width);textSize_->setValue(shape->fontPixels);strength_->setValue(shape->strength);strengthValue_->setValue(shape->strength);
@@ -476,6 +488,8 @@ EditorWindow::EditorWindow(editor::EditDocument& doc,QWidget* parent):QWidget(pa
   restoreDrawingStyle();syncStyle(false);
  });
  // Only a change to a style control edits the selected shape.
+ connect(lensShape_,&QComboBox::currentIndexChanged,this,[this]{syncStyle(true);});
+ connect(lensZoom_,&QSpinBox::valueChanged,this,[this]{syncStyle(true);});
  connect(width_,&QComboBox::currentIndexChanged,this,[this]{syncStyle(true);});
  connect(textSize_,&QSpinBox::valueChanged,this,[this]{syncStyle(true);});
  connect(font_,&QFontComboBox::currentFontChanged,this,[this]{syncStyle(true);});
@@ -814,6 +828,12 @@ void EditorWindow::syncStyle(bool applyToSelection){
  const auto* shape=doc_.find(canvas_->selected());
  const bool highlight=shape?shape->kind==editor::Shape::Kind::Highlight:canvas_->tool()==Tool::Highlight;
  style.color=highlight?highlightColor_:annotationColor_;style.width=width_->currentData().toInt();style.fontPixels=textSize_->value();style.fontFamily=font_->currentFont().family();style.strength=strength_->value();style.pixelate=pixelateStyle_->isChecked();style.stepPixels=stepPixels_;
+ const bool selectedLens=shape&&shape->kind==editor::Shape::Kind::Magnifier;
+ style.lens=selectedLens?shape->lens:defaultStyle_.lens;
+ if(applyToSelection&&(selectedLens||(!shape&&canvas_->tool()==Tool::Magnifier))){
+  style.lens={lensZoom_->value(),lensShape_->currentIndex()==0};
+  if(canvas_->tool()==Tool::Magnifier)defaultStyle_.lens=style.lens;
+ }
  if(shape&&shape->kind==editor::Shape::Kind::Redact)style.color=Qt::black;
  const bool ownTool=!shape||editor::Commands::kindName(shape->kind)==toolNames.value(int(canvas_->tool()));
  if(applyToSelection&&ownTool){
@@ -848,7 +868,14 @@ void EditorWindow::refresh(){
  using Kind=editor::Shape::Kind;
  const bool annotation=(shape&&shape->kind!=Kind::Redact&&shape->kind!=Kind::Blur)
   ||tool==Tool::Arrow||tool==Tool::Rectangle||textTool(tool)||tool==Tool::Highlight||tool==Tool::Line||tool==Tool::Ellipse||tool==Tool::Pen||tool==Tool::Step;
- colorRow_->setVisible(annotation&&!kind(Kind::Image)&&tool!=Tool::Crop);
+ const bool lens=tool!=Tool::Crop&&(shape?kind(Kind::Magnifier):tool==Tool::Magnifier);
+ lensRow_->setVisible(lens);
+ if(lens){
+  const QSignalBlocker shapeBlock(lensShape_),zoomBlock(lensZoom_);
+  const auto settings=shape?shape->lens:defaultStyle_.lens;
+  lensShape_->setCurrentIndex(settings.round?0:1);lensZoom_->setValue(settings.zoom);
+ }
+ colorRow_->setVisible(annotation&&!kind(Kind::Image)&&!lens&&tool!=Tool::Crop);
  const bool stroked=tool==Tool::Arrow||tool==Tool::Rectangle||tool==Tool::Line||tool==Tool::Ellipse||tool==Tool::Pen||kind(Kind::Arrow)||kind(Kind::Rectangle)||kind(Kind::Line)||kind(Kind::Ellipse)||kind(Kind::Pen);
  widthRow_->setVisible(tool!=Tool::Crop&&stroked);
  const bool blur=tool!=Tool::Crop&&(tool==Tool::Blur||kind(Kind::Blur));const bool pixelate=pixelateStyle_->isChecked();
@@ -877,15 +904,15 @@ void EditorWindow::refresh(){
  if(suggested_&&quickRedactRemove_){const bool suggestedMark=shape&&tool!=Tool::Crop&&!shape->suggested.isEmpty();suggested_->setText(suggestedMark?putgd::strings::editor::editor_window::suggested_category(quickRedactLabel(shape->suggested)):QString{});suggested_->setVisible(suggestedMark);quickRedactRemove_->setEnabled(!busy_&&std::any_of(doc_.shapes().cbegin(),doc_.shapes().cend(),[](const editor::Shape& mark){return !mark.suggested.isEmpty();}));}
  {
   // The panel names the tool (or the selected mark) and how to use it.
-  static const QStringList titles{putgd::strings::editor::editor_window::select(),putgd::strings::editor::editor_window::redact(),putgd::strings::editor::editor_window::blur(),putgd::strings::editor::editor_window::crop(),putgd::strings::editor::editor_window::arrow(),putgd::strings::editor::editor_window::rectangle(),putgd::strings::editor::editor_window::highlight(),putgd::strings::editor::editor_window::text_label(),putgd::strings::editor::editor_window::step_number(),putgd::strings::editor::editor_window::pen(),putgd::strings::editor::editor_window::ellipse(),putgd::strings::editor::editor_window::line(),putgd::strings::editor::editor_window::copy_text(),putgd::strings::editor::editor_window::style(),strings::editor::bubble::name()};
+  static const QStringList titles{putgd::strings::editor::editor_window::select(),putgd::strings::editor::editor_window::redact(),putgd::strings::editor::editor_window::blur(),putgd::strings::editor::editor_window::crop(),putgd::strings::editor::editor_window::arrow(),putgd::strings::editor::editor_window::rectangle(),putgd::strings::editor::editor_window::highlight(),putgd::strings::editor::editor_window::text_label(),putgd::strings::editor::editor_window::step_number(),putgd::strings::editor::editor_window::pen(),putgd::strings::editor::editor_window::ellipse(),putgd::strings::editor::editor_window::line(),putgd::strings::editor::editor_window::copy_text(),putgd::strings::editor::editor_window::style(),strings::editor::bubble::name(),strings::editor::lens::name()};
   static const QStringList help{putgd::strings::editor::editor_window::click_a_mark_to_select(),putgd::strings::editor::editor_window::drag_over_information_to_cover(),putgd::strings::editor::editor_window::drag_over_an_area_to(),putgd::strings::editor::editor_window::drag_to_choose_the_area(),putgd::strings::editor::editor_window::drag_from_the_tail_to(),putgd::strings::editor::editor_window::drag_to_frame_a_with(),putgd::strings::editor::editor_window::drag_across_text_to_highlight(),putgd::strings::editor::editor_window::click_the_image_to_place(),
    putgd::strings::editor::editor_window::click_to_drop_the_next(),putgd::strings::editor::editor_window::drag_to_draw_freehand(),putgd::strings::editor::editor_window::drag_to_circle_a_with(),putgd::strings::editor::editor_window::drag_to_draw_a_straight(),
    putgd::strings::editor::editor_window::drag_across_words_to_select(),
-   putgd::strings::editor::editor_window::puts_the_image_on_a(),strings::editor::bubble::help()};
+   putgd::strings::editor::editor_window::puts_the_image_on_a(),strings::editor::bubble::help(),strings::editor::lens::help()};
   int index=int(tool);QString title=titles.value(index);
   if(tool==Tool::Blur&&pixelate)title=putgd::strings::editor::editor_window::pixelate();
   // A selected mark names itself, whichever tool picked it up.
-  if(shape&&tool!=Tool::Crop){const QHash<int,QString> kinds{{int(Kind::Bubble),strings::editor::bubble::name()},{int(Kind::Image),strings::editor::layer::name()},{int(editor::Shape::Kind::Redact),putgd::strings::editor::editor_window::redaction()},{int(editor::Shape::Kind::Blur),putgd::strings::editor::editor_window::blur()},{int(editor::Shape::Kind::Arrow),putgd::strings::editor::editor_window::arrow()},{int(editor::Shape::Kind::Rectangle),putgd::strings::editor::editor_window::rectangle()},{int(editor::Shape::Kind::Highlight),putgd::strings::editor::editor_window::highlight()},{int(editor::Shape::Kind::Text),putgd::strings::editor::editor_window::text_label()},
+  if(shape&&tool!=Tool::Crop){const QHash<int,QString> kinds{{int(Kind::Magnifier),strings::editor::lens::name()},{int(Kind::Bubble),strings::editor::bubble::name()},{int(Kind::Image),strings::editor::layer::name()},{int(editor::Shape::Kind::Redact),putgd::strings::editor::editor_window::redaction()},{int(editor::Shape::Kind::Blur),putgd::strings::editor::editor_window::blur()},{int(editor::Shape::Kind::Arrow),putgd::strings::editor::editor_window::arrow()},{int(editor::Shape::Kind::Rectangle),putgd::strings::editor::editor_window::rectangle()},{int(editor::Shape::Kind::Highlight),putgd::strings::editor::editor_window::highlight()},{int(editor::Shape::Kind::Text),putgd::strings::editor::editor_window::text_label()},
    {int(Kind::Step),putgd::strings::editor::editor_window::step()},{int(Kind::Pen),putgd::strings::editor::editor_window::pen_stroke()},{int(Kind::Ellipse),putgd::strings::editor::editor_window::ellipse()},{int(Kind::Line),putgd::strings::editor::editor_window::line()}};title=kinds.value(int(shape->kind),putgd::strings::editor::editor_window::mark());if(shape->kind==Kind::Blur&&shape->pixelate)title=putgd::strings::editor::editor_window::pixelation();}
   toolTitle_->setText(title);toolTitle_->setAccessibleName(shape&&tool!=Tool::Crop?putgd::strings::editor::editor_window::mark_selected_name(title):putgd::strings::editor::editor_window::tool_name(title));toolHelp_->setText(kind(Kind::Bubble)&&tool!=Tool::Crop?strings::editor::bubble::selected():shape&&tool!=Tool::Crop?putgd::strings::editor::editor_window::drag_to_move_it():tool==Tool::Blur&&pixelate?putgd::strings::editor::editor_window::pixelate_hint():help.value(index));
   const auto bounds=doc_.crop();const auto exported=doc_.exportSize();
@@ -897,13 +924,13 @@ void EditorWindow::refresh(){
  {
   const QHash<int,QPair<QString,const char*>> placing{{int(Tool::Redact),{putgd::strings::editor::editor_window::place_redaction(),"redact"}},{int(Tool::Blur),{putgd::strings::editor::editor_window::place_blur(),"blur"}},{int(Tool::Arrow),{putgd::strings::editor::editor_window::place_arrow(),"annotate-arrow"}},
    {int(Tool::Rectangle),{putgd::strings::editor::editor_window::place_rectangle(),"rectangle"}},{int(Tool::Highlight),{putgd::strings::editor::editor_window::place_highlight(),"highlight"}},{int(Tool::Text),{putgd::strings::editor::editor_window::place_text_label(),"text"}},
-   {int(Tool::Bubble),{strings::editor::bubble::place(),"bubble"}},{int(Tool::Step),{putgd::strings::editor::editor_window::place_step(),"step"}},{int(Tool::Pen),{putgd::strings::editor::editor_window::place_pen_stroke(),"pen"}},{int(Tool::Ellipse),{putgd::strings::editor::editor_window::place_ellipse(),"ellipse"}},{int(Tool::Line),{putgd::strings::editor::editor_window::place_line(),"line"}}};
+   {int(Tool::Magnifier),{strings::editor::lens::place(),"zoom"}},{int(Tool::Bubble),{strings::editor::bubble::place(),"bubble"}},{int(Tool::Step),{putgd::strings::editor::editor_window::place_step(),"step"}},{int(Tool::Pen),{putgd::strings::editor::editor_window::place_pen_stroke(),"pen"}},{int(Tool::Ellipse),{putgd::strings::editor::editor_window::place_ellipse(),"ellipse"}},{int(Tool::Line),{putgd::strings::editor::editor_window::place_line(),"line"}}};
   auto entry=placing.value(int(tool));placeRow_->setVisible(!entry.first.isEmpty());
   if(!entry.first.isEmpty()&&tool==Tool::Blur&&pixelate)entry={putgd::strings::editor::editor_window::place_pixelation(),"blur"};
   if(!entry.first.isEmpty()){place_->setText(entry.first);place_->setIcon(Ui::icon(entry.second));place_->setToolTip(putgd::strings::editor::editor_window::entry_in_the_center_of(entry.first));}
  }
  syncGeometry();syncSaved();remove_->setVisible(shape&&tool!=Tool::Crop);
- bool options=false;for(auto* row:{colorRow_,widthRow_,blurRow_,textRow_,cropRow_,geometryRow_,stepRow_,copyTextRow_,quickRedactRow_,styleRow_})options=options||!row->isHidden();
+ bool options=false;for(auto* row:{colorRow_,widthRow_,blurRow_,textRow_,cropRow_,geometryRow_,lensRow_,stepRow_,copyTextRow_,quickRedactRow_,styleRow_})options=options||!row->isHidden();
  optionsRule_->setVisible(options);
  undo_->setEnabled(!busy_&&doc_.canUndo());redo_->setEnabled(!busy_&&doc_.canRedo());
  // Cancel asks about discarding edits once there are any; it says so.
@@ -922,7 +949,7 @@ void EditorWindow::syncGeometry(){
  const auto geometry=canvas_->selectionGeometry();geometryRow_->setVisible(geometry.has_value());
  if(!geometry)return;
  const auto* shape=canvas_->cropPending()?nullptr:doc_.find(canvas_->selected());
- const bool arrow=shape&&shape->twoPoint(),line=shape&&shape->kind==editor::Shape::Kind::Line,text=shape&&shape->kind==editor::Shape::Kind::Text,step=shape&&shape->kind==editor::Shape::Kind::Step;
+ const bool arrow=shape&&shape->twoPoint(),line=shape&&shape->kind==editor::Shape::Kind::Line,text=shape&&shape->kind==editor::Shape::Kind::Text,step=shape&&(shape->kind==editor::Shape::Kind::Step||shape->roundLens());
  geometryTitle_->setVisible(canvas_->cropPending());geometryDisclosure_->setVisible(!canvas_->cropPending());
  geometryFields_->setVisible(canvas_->cropPending()||geometryDisclosure_->isChecked());
  static const QStringList boxLabels{putgd::strings::editor::editor_window::x(),putgd::strings::editor::editor_window::y(),putgd::strings::editor::editor_window::width(),putgd::strings::editor::editor_window::height()},arrowLabels{putgd::strings::editor::editor_window::tail_x(),putgd::strings::editor::editor_window::tail_y(),putgd::strings::editor::editor_window::head_x(),putgd::strings::editor::editor_window::head_y()};
@@ -953,7 +980,7 @@ void EditorWindow::syncGeometry(){
 void EditorWindow::applyGeometry(){
  if(syncingGeometry_||busy_)return;
  const auto* shape=canvas_->cropPending()?nullptr:doc_.find(canvas_->selected());
- const bool arrow=shape&&shape->twoPoint();const bool step=shape&&shape->kind==editor::Shape::Kind::Step;
+ const bool arrow=shape&&shape->twoPoint();const bool step=shape&&(shape->kind==editor::Shape::Kind::Step||shape->roundLens());
  const int x=geometry_[0]->value(),y=geometry_[1]->value(),a=geometry_[2]->value(),b=step?a:geometry_[3]->value();
  if(shape&&shape->kind==editor::Shape::Kind::Bubble&&shape->to!=QPoint(a,b)){
   auto next=*shape;next.to={a,b};
@@ -1337,7 +1364,7 @@ QJsonObject EditorWindow::viewState() const {
   {"geometry",rectValue(canvas_->selectionGeometry())},{"cropPending",canvas_->cropPending()},{"selection",canvas_->selectionSummary()},
   {"zoomPercent",std::round(canvas_->zoom()*1000)/10},{"fitted",canvas_->fitted()},{"visibleRect",rectValue(canvas_->visibleImageRect())},
   {"propertiesWidth",side_->width()},{"canvasSize",QJsonArray{canvas_->width(),canvas_->height()}},{"editingText",canvas_->editingText()},{"textOutsideImage",canvas_->textOutsideImage()},{"busy",busy_},{"insertingImage",inserting_},{"savingCopy",savingCopy_},
-  {"style",QJsonObject{{"color",style.color.name()},{"width",style.width},{"strength",style.strength},{"blurStyle",style.pixelate?"pixelate":"blur"},{"fontPixels",style.fontPixels},{"font",style.fontFamily},{"stepSize",style.stepPixels}}},
+  {"style",QJsonObject{{"color",style.color.name()},{"width",style.width},{"strength",style.strength},{"blurStyle",style.pixelate?"pixelate":"blur"},{"fontPixels",style.fontPixels},{"font",style.fontFamily},{"stepSize",style.stepPixels},{"lensZoom",lensZoom_->value()},{"lensShape",lensShape_->currentIndex()==0?"round":"rectangle"}}},
   {"nextStepNumber",canvas_->nextStepNumber()},{"copying",copying_},{"lastCopy",lastCopy_.isEmpty()?QJsonValue():QJsonValue(lastCopy_)},
   {"message",message.isEmpty()?QJsonValue():QJsonValue(message)},{"lastSave",save.isEmpty()?QJsonValue():QJsonValue(save)},
   {"saveFeedbackVisible",saveFeedbackVisible_&&!busy_&&!savingCopy_},{"saveDetailsOpen",saveError_->fullTextPopup()&&saveError_->fullTextPopup()->isVisible()},
@@ -1357,7 +1384,7 @@ QJsonObject EditorWindow::viewCommand(const QJsonObject& params,QString& code,QS
  if(busy_)return fail("editor_finalizing",putgd::strings::editor::editor_window::the_edit_was_already_submitted());
  // A drag in progress owns the document's current undo step: a change made now would join it, and abandoning the drag
  // would roll it back after the agent was told it worked. Every action that edits the document or changes what is selected waits for the drag.
- if(QStringList{"removeMark","removeSuggestions","place","geometry","applyCrop","blurStyle","stepNumber","select","selectNext","selectPrevious","selectAffectedText"}.contains(action)&&doc_.inGesture())return fail("editor_busy",putgd::strings::editor::editor_window::a_mark_is_being_dragged());
+ if(QStringList{"removeMark","removeSuggestions","place","geometry","applyCrop","blurStyle","stepNumber","magnifier","select","selectNext","selectPrevious","selectAffectedText"}.contains(action)&&doc_.inGesture())return fail("editor_busy",putgd::strings::editor::editor_window::a_mark_is_being_dragged());
  // Keep editing answers the discard question, else dismisses a preparation
  // failure: both buttons carry that label.
  if(action=="keepEditing"||action=="confirmDiscard"){
@@ -1406,6 +1433,21 @@ QJsonObject EditorWindow::viewCommand(const QJsonObject& params,QString& code,QS
   // The Blur / Pixelate choice, as its buttons set it (and restyle a selected blur).
   if(!only({"style"})||!QStringList{"blur","pixelate"}.contains(params["style"].toString()))return fail("invalid_request",putgd::strings::editor::editor_window::blurstyle_needs_style_blur_pixelate());
   (params["style"]=="pixelate"?pixelateStyle_:blurStyle_)->click();
+ }else if(action=="magnifier"){
+  if(lensRow_->isHidden())return fail("invalid_request",strings::editor::lens::choose());
+  int zoom=lensZoom_->value();
+  if(!only({"zoom","style"})||(!params.contains("zoom")&&!params.contains("style")))
+   return fail("invalid_request",strings::editor::lens::fields());
+  if(params.contains("zoom")&&!integerIn(params["zoom"],editor::Lens::minimumZoom,editor::Lens::maximumZoom,zoom))
+   return fail("invalid_request",strings::editor::lens::invalid_zoom());
+  const auto style=params.value("style").toString();
+  if(params.contains("style")&&style!="round"&&style!="rectangle")return fail("invalid_request",strings::editor::lens::invalid_style());
+  {
+   const QSignalBlocker shapeBlock(lensShape_),zoomBlock(lensZoom_);
+   if(!style.isEmpty())lensShape_->setCurrentIndex(style=="round"?0:1);
+   lensZoom_->setValue(zoom);
+  }
+  syncStyle(true);
  }else if(action=="stepNumber"){
   // The Next number field (or a selected step's Number), as typed there.
   int number=0;if(!only({"number"})||!integerIn(params["number"],1,editor::maximumStepNumber,number))return fail("invalid_request",putgd::strings::editor::editor_window::step_number_range());

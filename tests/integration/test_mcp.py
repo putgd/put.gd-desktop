@@ -46,6 +46,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         entry = {'id': 'sample'}
         bubble_tool = entry | {'action': 'tool', 'tool': 'bubble'}
         bubble = entry | {'commands': [{'op': 'add', 'shape': {'kind': 'bubble', 'text': 'Here', 'at': [40, 25], 'tail': [20, 90]}}]}
+        lens = entry | {'action': 'magnifier', 'zoom': 4, 'style': 'rectangle'}
         document = {'document': {'schemaVersion': 1}}
         for method, tool, arguments, params in [
             ('ui.show', 'show_window', {'view': 'settings'}, {'view': 'settings'}),
@@ -55,6 +56,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             ('operation.recent', 'recent_operations', {}, {}),
             ('editor.view', 'drive_editor', bubble_tool, bubble_tool),
             ('editor.apply', 'edit_image', bubble, bubble),
+            ('editor.view', 'drive_editor', lens, lens),
             ('scroll.capabilities', 'scroll_capabilities', {}, {}),
             ('settings.validate', 'validate_configuration', document, document),
             ('shortcuts.check', 'check_shortcuts', {}, {}),
@@ -99,6 +101,8 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             ('show_window', {'view': 'wrong'}), ('show_window', {'view': 'settings', 'encrypt': False}),
             ('show_window', {'view': 'otherUploads'}), ('show_window', {'view': 'errors', 'profile_id': 'test'}),
             ('clear_shortcut', {'action': 'wrong', 'confirm': True}),
+            ('drive_editor', {'id': 'sample', 'action': 'magnifier', 'zoom': 9}),
+            ('drive_editor', {'id': 'sample', 'action': 'magnifier', 'style': 'blur'}),
             ('validate_configuration', {'document': {'nested': {'password': 'synthetic'}}}),
             ('sign_out_destination', destination | {'erase_all': True}),
             ('create_destination_folder', destination | {'path': '/test', 'parent_id': 'root'}),

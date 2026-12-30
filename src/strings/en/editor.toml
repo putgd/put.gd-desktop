@@ -255,7 +255,7 @@ text = "Shape has unsupported fields"
 context = "Command feedback for users and agents in editing commands sent to the image editor."
 
 [editor.editor_commands.shape_kind_must_be_redact]
-text = "Shape kind must be redact, blur, arrow, line, rectangle, ellipse, pen, step, text, bubble or highlight"
+text = "Shape kind must be redact, blur, arrow, line, rectangle, ellipse, pen, step, text, bubble, magnifier or highlight"
 context = "Command feedback for users and agents in editing commands sent to the image editor."
 
 [editor.editor_commands.shape_lies_outside_the_image]
@@ -475,7 +475,7 @@ text = "Choose another location…"
 context = "Button label in the image editor."
 
 [editor.editor_window.choose_redact_blur_arrow_line]
-text = "Choose redact, blur, arrow, line, rectangle, ellipse, pen, highlight or step first. Add text and speech bubbles with editor.apply"
+text = "Choose redact, blur, arrow, line, rectangle, ellipse, pen, highlight, magnifier or step first. Add text and speech bubbles with editor.apply"
 context = "Command feedback for users and agents in image editor view controls."
 
 [editor.editor_window.clear_quick_redact_suggestions_keeping]
@@ -2185,7 +2185,7 @@ params = {action = "code"}
 context = "Agent error: an editor action given parameters it does not take. action is the action's API name."
 
 [editor.editor_window.tool_must_be]
-text = "tool must be select, redact, blur, crop, arrow, line, rectangle, ellipse, pen, highlight, text, bubble, step, copyText or style"
+text = "tool must be select, redact, blur, crop, arrow, line, rectangle, ellipse, pen, highlight, text, bubble, magnifier, step, copyText or style"
 context = "Agent error: editor tool action with an unknown tool. The words are API names."
 
 [editor.editor_window.choose_the_step_tool_first]
@@ -2197,7 +2197,7 @@ text = "Choose the Crop tool first"
 context = "Agent error: applyCrop or cancelCrop without a pending crop."
 
 [editor.editor_window.action_must_be]
-text = "action must be inspect, tool, select, removeMark, removeSuggestions, selectNext, selectPrevious, selectAffectedText, place, geometry, applyCrop, cancelCrop, zoom, fit, actualSize, pan, propertiesWidth, blurStyle, stepNumber, keyboardHelp, geometryDetails, showSavedCopy, copySavedPath, saveDetails, dismissSavedCopy, discard, keepEditing or confirmDiscard"
+text = "action must be inspect, tool, select, removeMark, removeSuggestions, selectNext, selectPrevious, selectAffectedText, place, geometry, applyCrop, cancelCrop, zoom, fit, actualSize, pan, propertiesWidth, blurStyle, stepNumber, magnifier, keyboardHelp, geometryDetails, showSavedCopy, copySavedPath, saveDetails, dismissSavedCopy, discard, keepEditing or confirmDiscard"
 context = "Agent error: an unknown editor action. The words are API names."
 
 [editor.editor_window.code_kind_binary]
@@ -2422,3 +2422,55 @@ context = "How to aim and edit a selected speech bubble."
 [editor.bubble.tail]
 text = "Only a speech bubble takes a tail. Use [x, y] inside the image."
 context = "The tail field in an editor command is invalid."
+
+[editor.lens.name]
+text = "Magnifier"
+context = "Editor tool and selected mark."
+
+[editor.lens.place]
+text = "Place magnifier"
+context = "Button to add a magnifier in the middle of the picture."
+
+[editor.lens.insert]
+text = "Press Insert to add a magnifier."
+context = "Keyboard help on the canvas."
+
+[editor.lens.help]
+text = "Drag over a detail to enlarge it."
+context = "How to add a magnifier."
+
+[editor.lens.shape]
+text = "Lens shape"
+context = "Choice of round or rectangular magnifier."
+
+[editor.lens.round]
+text = "Round"
+context = "Circular magnifier."
+
+[editor.lens.zoom]
+text = "Magnification"
+context = "Zoom inside the lens, independent of the canvas zoom."
+
+[editor.lens.times]
+text = "×"
+context = "Suffix after the magnification factor."
+
+[editor.lens.invalid_zoom]
+text = "Only a magnifier takes zoom. Use a whole number from 2 to 8."
+context = "Invalid zoom field in an editor command."
+
+[editor.lens.invalid_style]
+text = "Use round or rectangle for the magnifier style."
+context = "Invalid lens shape in an editor command."
+
+[editor.lens.fields]
+text = "The magnifier action takes zoom, style or both."
+context = "An agent supplied no magnifier setting or an unexpected field."
+
+[editor.lens.outside]
+text = "Keep the magnifier inside the image."
+context = "The lens rectangle crosses the image boundary."
+
+[editor.lens.choose]
+text = "Choose the Magnifier tool or select a magnifier first."
+context = "The magnification controls are unavailable."

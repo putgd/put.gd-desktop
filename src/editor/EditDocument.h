@@ -18,10 +18,17 @@ namespace putgd::editor {
 inline QList<QColor> annotationPalette() {
  return {QColor(220,38,38),QColor(245,158,11),QColor(250,204,21),QColor(34,197,94),QColor(59,130,246),QColor(255,255,255),QColor(17,19,23)};
 }
+struct Lens {
+ static constexpr int minimumZoom=2,maximumZoom=8;
+ int zoom=2;
+ bool round=true;
+ bool operator==(const Lens&) const=default;
+};
+
 // One editable mark. All geometry is in source-image pixels, independent of
 // zoom, so redaction maps exactly through crop and display scaling.
 struct Shape {
- enum class Kind {Redact,Blur,Arrow,Rectangle,Text,Highlight,Step,Pen,Ellipse,Line,Image,Bubble};
+ enum class Kind {Redact,Blur,Arrow,Rectangle,Text,Highlight,Step,Pen,Ellipse,Line,Image,Bubble,Magnifier};
  Kind kind=Kind::Rectangle;
  quint64 id=0;
  // Quick redact (#1618): the category that suggested this mark (name, list,
@@ -43,6 +50,9 @@ struct Shape {
  QList<QPoint> points; // Pen stroke, in drawing order
  // Shared with geometry snapshots, never reloaded from the original file.
  std::shared_ptr<const QImage> image;
+ Lens lens;
+ bool roundLens() const {return kind==Kind::Magnifier&&lens.round;}
+ void fitLens();
  bool hasText() const {return kind==Kind::Text||kind==Kind::Bubble;}
  QSize labelSize() const;
  QPoint defaultTail(const QRect& crop) const;
@@ -207,6 +217,7 @@ private:
  static qint64 bytesOf(const State&);
  void push(State before);
  void applyRedactions(QImage&,const QRect& within) const;
+ void paintLens(QPainter&,const Shape&) const;
  // A pixelation at display scale: block colours from the redacted base, drawn
  // into `target` (mapping `window` onto it) wherever the shape covers it.
  void pixelatePreview(QImage& target,const QRect& window,const Shape&) const;

@@ -333,6 +333,9 @@ private:
  QToolButton* status_=nullptr;
  QToolButton *undo_=nullptr,*redo_=nullptr;
  QToolButton* savedMore_=nullptr;
+ QWidget* lensRow_=nullptr;
+ QComboBox* lensShape_=nullptr;
+ QSpinBox* lensZoom_=nullptr;
  QWidget *colorRow_=nullptr,*widthRow_=nullptr,*blurRow_=nullptr,*textRow_=nullptr,*cropRow_=nullptr,*blurStyleRow_=nullptr,*stepRow_=nullptr;
  QToolButton *blurStyle_=nullptr,*pixelateStyle_=nullptr;
  QLabel* stepLabel_=nullptr;QSpinBox* stepNumber_=nullptr;QPointer<QThread> copyThread_;bool syncingStep_=false;int stepPixels_=editor::defaultStepPixels;quint64 copyFeedback_=0;
