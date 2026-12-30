@@ -294,6 +294,12 @@ bool validUploadUri(const QString& uri, const QJsonObject& settings) {
 }
 
 std::optional<OAuthSession> parseOAuthSessionJson(const QString& jsonText) {
+    auto session = parseSessionForRevocation(jsonText);
+    if (!session || session->refreshToken.isEmpty() || session->accountId.isEmpty()) return std::nullopt;
+    return session;
+}
+
+std::optional<OAuthSession> parseSessionForRevocation(const QString& jsonText) {
     if (jsonText.trimmed().isEmpty()) return std::nullopt;
     QJsonParseError parse;
     const auto doc = QJsonDocument::fromJson(jsonText.toUtf8(), &parse);
@@ -310,8 +316,8 @@ std::optional<OAuthSession> parseOAuthSessionJson(const QString& jsonText) {
     out.accountEmail = obj["accountEmail"].toString();
     out.accountName = obj["accountName"].toString();
     out.apiOrigin = obj["apiOrigin"].toString();
-    if (out.refreshToken.isEmpty() || out.clientId.isEmpty() || out.tokenUri.isEmpty() ||
-        out.accountId.isEmpty() || out.apiOrigin.isEmpty()) {
+    if ((out.refreshToken.isEmpty() && out.accessToken.isEmpty()) || out.clientId.isEmpty() ||
+        out.tokenUri.isEmpty() || out.apiOrigin.isEmpty()) {
         return std::nullopt;
     }
     return out;

@@ -839,23 +839,11 @@ int main(int argc,char* argv[]) {
     const auto s=p["settings"].toObject();
     return p["provider"]==d.providerId&&s["apiUrl"]==d.settings["apiUrl"]&&p["credentials"].toObject()==d.credentialReference;
    };
-   const putgd::GDriveProvider::SharedGrantCheck sharesGrant=[&settings,&credentials](const QString& profileId,const QString& accountId,const QString& clientId){
-    if(accountId.isEmpty())return false;
+   const putgd::GDriveProvider::SharedGrantCheck sharesGrant=[&settings,gdrive,origin=putgd::gdrive::canonicalApiUrl(destination.settings)](const QString& profileId,const QString& accountId,const QString& clientId){
     const auto profiles=settings.snapshot().profiles;
     for(auto it=profiles.cbegin();it!=profiles.cend();++it){
      if(it.key()==profileId||it.value()["provider"]!=putgd::gdrive::providerId)continue;
-     const QString savedAccount=it.value()["settings"].toObject()["accountId"].toString();
-     const auto otherCred=credentials.cached(it.key(),it.value()["credentials"].toObject());
-     if(otherCred){
-      const auto otherSession=putgd::gdrive::parseOAuthSessionJson(otherCred->values.value(putgd::gdrive::oauthSessionKey()));
-      if(otherSession){
-       if(otherSession->accountId==accountId&&(clientId.isEmpty()||otherSession->clientId==clientId))return true;
-       continue;
-      }
-      if(savedAccount==accountId)return true;
-      continue;
-     }
-     if(savedAccount==accountId)return true; // Conservatively preserve grant if other destination's credentials aren't loaded.
+     if(gdrive->mayShareGrant(it.key(),it.value(),origin,accountId,clientId))return true;
     }
     return false;
    };

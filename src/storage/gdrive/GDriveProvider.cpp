@@ -9,6 +9,7 @@
 #include <QJsonDocument>
 #include <QMetaObject>
 #include <QPointer>
+#include <QScopeGuard>
 #include <QThread>
 #include <QTimer>
 #include <QUuid>
@@ -126,6 +127,26 @@ QString GDriveProvider::sessionScope(const Destination& destination) {
 
 std::shared_ptr<void> GDriveProvider::openSession(const Destination& destination) {
     return pool_.openSession(sessionScope(destination));
+}
+
+bool GDriveProvider::mayShareGrant(const QString& profileId, const QJsonObject& profile, const QString& origin,
+                                   const QString& accountId, const QString& clientId) const {
+    const auto settings = profile["settings"].toObject();
+    const auto reference = profile["credentials"].toObject();
+    const auto cached = credentials_.cached(profileId, reference);
+    if (cached) {
+        const auto json = cached->values.value(gdrive::oauthSessionKey());
+        if (const auto session = gdrive::parseOAuthSessionJson(json)) {
+            if (accountId.isEmpty()) return session->clientId == clientId && session->apiOrigin == origin;
+            return session->accountId == accountId && (clientId.isEmpty() || session->clientId == clientId);
+        }
+        if (accountId.isEmpty() && json.isEmpty()) return false; // Client only, signed out.
+    }
+    const QString savedAccount = settings["accountId"].toString();
+    if (!accountId.isEmpty()) return savedAccount == accountId;
+    // A locked entry cannot rule out a shared grant, even before account metadata was saved.
+    return gdrive::canonicalApiUrl(settings) == origin &&
+           (!savedAccount.isEmpty() || !credentials_.notLoaded(profileId, reference).isEmpty());
 }
 
 Error GDriveProvider::detachProfileInDocument(QJsonObject& document, const QString& profileId,
@@ -303,19 +324,16 @@ bool GDriveProvider::acquireRefreshSlot(const QString& key, Error& error) {
 void GDriveProvider::releaseRefreshSlot(const QString& key) {
     {
         std::lock_guard lock(coord_->mutex);
-        auto it = coord_->map.find(key);
-        if (it != coord_->map.end()) {
-            it->refreshInFlight = false;
-            if (it->signOutCount <= 0) coord_->map.erase(it);
-        }
+        // The enclosing call owns the entry until after this slot is released.
+        coord_->map[key].refreshInFlight = false;
     }
     coord_->cv.notify_all();
 }
 
-bool GDriveProvider::hasRefreshInFlight(const QString& key) const {
+bool GDriveProvider::hasCallsInFlight(const QString& key) const {
     std::lock_guard lock(coord_->mutex);
     const auto it = coord_->map.constFind(key);
-    return it != coord_->map.cend() && it->refreshInFlight;
+    return it != coord_->map.cend() && it->admittedCalls > 0;
 }
 
 bool GDriveProvider::isSigningOut(const QString& key) const {
@@ -338,17 +356,17 @@ std::shared_ptr<void> GDriveProvider::enterSignOut(const QString& key) {
             auto it = table->map.find(key);
             if (it != table->map.end()) {
                 --it->signOutCount;
-                if (it->signOutCount <= 0 && !it->refreshInFlight) table->map.erase(it);
+                if (it->signOutCount <= 0 && it->admittedCalls == 0) table->map.erase(it);
             }
         }
         table->cv.notify_all();
     });
 }
 
-bool GDriveProvider::waitForRefreshToSettle(const QString& key, int timeoutMs) {
+bool GDriveProvider::waitForCallsToSettle(const QString& key, int timeoutMs) {
     const auto isClear = [this, &key]() {
         const auto it = coord_->map.constFind(key);
-        return it == coord_->map.cend() || !it->refreshInFlight;
+        return it == coord_->map.cend() || it->admittedCalls == 0;
     };
     const auto wakeCondition = [this, &isClear]() { return stopping_.load() || isClear(); };
     std::unique_lock lock(coord_->mutex);
@@ -685,6 +703,27 @@ QJsonObject GDriveProvider::call(const QString& method, const Destination& desti
         return true;
     };
 
+    // Admit before reading credentials. Sign-out must either precede that read
+    // or wait for the whole call, including any refresh and retry, to finish.
+    const QString key = credentialKey(credDest);
+    {
+        std::lock_guard lock(coord_->mutex);
+        auto& entry = coord_->map[key];
+        if (entry.signOutCount > 0) {
+            error = signInRequiredError();
+            return {};
+        }
+        ++entry.admittedCalls;
+    }
+    const auto admitted = qScopeGuard([this, &key] {
+        {
+            std::lock_guard lock(coord_->mutex);
+            auto it = coord_->map.find(key);
+            if (--it->admittedCalls == 0 && it->signOutCount == 0) coord_->map.erase(it);
+        }
+        coord_->cv.notify_all();
+    });
+
     const auto cached = credentials_.cached(credDest.profileId, credDest.credentialReference);
     if (!cached) { error = signInRequiredError(credentials_.notLoaded(credDest.profileId, credDest.credentialReference)); return {}; }
     QString activeClientJson = cached->values.value(gdrive::oauthClientKey());
@@ -711,7 +750,6 @@ QJsonObject GDriveProvider::call(const QString& method, const Destination& desti
 
     if (!validateOAuthClientForSession(activeClientJson, *baseSession, expectedOrigin, error)) return {};
 
-    const QString key = credentialKey(credDest);
     quint64 currentGen = cached->generation;
     gdrive::OAuthSession activeSession = *baseSession;
     {
@@ -1119,21 +1157,23 @@ void GDriveProvider::setup(const QString& kind, const Destination& destination, 
             }, [this, store, key, destination, oauthClientJson, previousSession, reply, cancelled, current, sharesGrant, revokeRemote, unlockFailed](Error error, QJsonObject result) mutable {
                 const auto sessionObj = result.take(QStringLiteral("session")).toObject();
                 const auto newSession = sessionFromJson(sessionObj);
-                const auto refuse = [reply, revokeRemote, oauthClientJson, previousSession, newSession, destination, sharesGrant](Error e) {
-                    if (!newSession) { reply(e, {}); return; }
-                    // Google revocation revokes the entire account+client grant; skip remote revoke if
-                    // this profile's existing saved session or another saved destination uses the same grant.
+                const auto partial = gdrive::parseSessionForRevocation(result.take(QStringLiteral("partialSession")).toString());
+                const auto refuse = [reply, revokeRemote, oauthClientJson, previousSession, candidate = newSession ? newSession : partial,
+                                     destination, sharesGrant, unlockFailed](Error e) {
+                    if (!candidate) { reply(e, {}); return; }
+                    // Before account lookup, the grant could belong to any user of this client.
                     const bool matchesSaved = previousSession &&
-                                              previousSession->accountId == newSession->accountId &&
-                                              previousSession->clientId == newSession->clientId &&
-                                              previousSession->apiOrigin == newSession->apiOrigin;
-                    if (matchesSaved || (sharesGrant && sharesGrant(destination.profileId, newSession->accountId, newSession->clientId))) {
+                                              previousSession->clientId == candidate->clientId &&
+                                              previousSession->apiOrigin == candidate->apiOrigin &&
+                                              (candidate->accountId.isEmpty() || previousSession->accountId == candidate->accountId);
+                    if (*unlockFailed || matchesSaved ||
+                        (sharesGrant && sharesGrant(destination.profileId, candidate->accountId, candidate->clientId))) {
                         e.details["grantRevoked"] = false;
                         e.details["sharedGrantPreserved"] = true;
                         reply(e, {});
                         return;
                     }
-                    revokeRemote(oauthClientJson, *newSession, [reply, e](bool revoked, Error) mutable {
+                    revokeRemote(oauthClientJson, *candidate, [reply, e](bool revoked, Error) mutable {
                         e.details["grantRevoked"] = revoked;
                         if (!revoked)
                             e.message = putgd::strings::storage::common::two_sentences(e.message, putgd::strings::storage::gdrive_provider::revoke_new_failed());
@@ -1141,13 +1181,9 @@ void GDriveProvider::setup(const QString& kind, const Destination& destination, 
                     });
                 };
 
-                if (error) {
-                    if (newSession) { refuse(error); return; }
-                    reply(error, {});
-                    return;
-                }
+                if (error) { refuse(error); return; }
                 if (!newSession) {
-                    reply({QStringLiteral("gdrive_protocol"), putgd::strings::storage::gdrive_provider::google_drive_sign_in_returned(), {}}, {});
+                    refuse({QStringLiteral("gdrive_protocol"), putgd::strings::storage::gdrive_provider::google_drive_sign_in_returned(), {}});
                     return;
                 }
                 if ((cancelled && cancelled->load()) || (current && !current(destination))) {
@@ -1214,13 +1250,13 @@ void GDriveProvider::setup(const QString& kind, const Destination& destination, 
             const bool initialSharedRef = destination.credentialReference["mode"].toString() == QLatin1String("keychain") &&
                                           sharesReference && sharesReference(destination.profileId, destination.credentialReference);
 
-            // Non-shared sign-out blocks new refreshes immediately and settles any in-flight token
-            // rotation off CredentialStore's thread before reloading the session to revoke.
+            // Non-shared sign-out blocks new calls immediately and waits for admitted calls
+            // to finish off CredentialStore's thread before reloading the session to revoke.
             // Shared-reference sign-out detaches only this profile and preserves the peer's live entry.
             std::shared_ptr<void> signOutScope = initialSharedRef ? std::shared_ptr<void>{} : enterSignOut(key);
 
             const auto continueAfterSettle = [this, store, key, destination, localOnly, eraseAll, current, sharesGrant, sharesReference, detachReference, revokeRemote, reply, signOutScope, initialSharedRef](bool settled) {
-                if (!settled || (!initialSharedRef && hasRefreshInFlight(key))) {
+                if (!settled || (!initialSharedRef && hasCallsInFlight(key))) {
                     reply(stopping_.load()
                               ? Error{QStringLiteral("operation_cancelled"),
                                       putgd::strings::storage::common::sign_out_interrupted(), {}}
@@ -1344,10 +1380,10 @@ void GDriveProvider::setup(const QString& kind, const Destination& destination, 
                 });
             };
 
-            if (!initialSharedRef && hasRefreshInFlight(key)) {
+            if (!initialSharedRef && hasCallsInFlight(key)) {
                 const int settleTimeoutMs = qBound(1000, destination.settings["requestTimeoutMs"].toInt(20000), 30000);
                 background([this, key, settleTimeoutMs](Error&) {
-                    return QJsonObject{{"settled", waitForRefreshToSettle(key, settleTimeoutMs)}};
+                    return QJsonObject{{"settled", waitForCallsToSettle(key, settleTimeoutMs)}};
                 }, [continueAfterSettle](Error, QJsonObject res) {
                     continueAfterSettle(res["settled"].toBool(false));
                 });

@@ -155,6 +155,129 @@ private:
 
 private slots:
 
+    void signOutWaitsForAdmittedUpload() {
+        MockGDriveServer server;
+        QVERIFY(server.start());
+        CredentialStore store;
+        GDriveProvider provider(store, UploadPolicy{1, chunkGranularityBytes});
+        const auto dest = makeDest(server.url(), rootFolderId, QStringLiteral("acct-perm-001"));
+        seedCredentials(store, server, dest);
+
+        // A resumable upload cannot proceed until its checkpoint is acknowledged.
+        // Queue the sign-out work here so no threads or timing assumptions are needed.
+        std::function<void()> settle;
+        const GDriveProvider::Background queue = [&](auto work, auto done) {
+            settle = [work, done] {
+                Error error;
+                auto result = work(error);
+                done(error, result);
+            };
+        };
+        bool finished = false;
+        Error signOutError;
+        QTemporaryDir tmp;
+        UploadRequest req;
+        req.destination = dest;
+        req.candidate = QStringLiteral("admitted.bin");
+        req.artifact = writeTempArtifact(tmp, req.candidate, "admitted");
+        req.publicationId = QStringLiteral("pub-admitted");
+        req.condition = QStringLiteral("absent");
+        req.checkpoint = [&](const QJsonObject&, std::function<void(Error)> ack) {
+            provider.setup(QStringLiteral("signOut"), dest, {{"localOnly", true}}, queue,
+                           [&](Error e, QJsonObject) { signOutError = e; finished = true; }, {}, {});
+            ack({});
+        };
+        UploadResult result;
+        provider.upload(req, [&](UploadResult r) { result = r; });
+        QCOMPARE(result.status, QStringLiteral("uploaded"));
+        QVERIFY(!finished);
+        QVERIFY(settle);
+        NameCheck blocked;
+        provider.checkName(dest, QStringLiteral("later.bin"), [&](NameCheck n) { blocked = n; });
+        QCOMPARE(blocked.error.code, QStringLiteral("credential_setup_required"));
+        settle();
+        QVERIFY(finished);
+        QVERIFY(!signOutError);
+        const auto kept = store.cached(dest.profileId, dest.credentialReference);
+        QVERIFY(kept && !kept->values.contains(oauthSessionKey()));
+    }
+
+    void failedConnect_data() {
+        QTest::addColumn<QString>("failure");
+        QTest::addColumn<bool>("saved");
+        QTest::addColumn<bool>("peer");
+        QTest::addColumn<bool>("revoke");
+        QTest::newRow("reconnect") << QStringLiteral("scope") << true << false << false;
+        QTest::newRow("another destination") << QStringLiteral("offline") << false << true << false;
+        QTest::newRow("unshared access only") << QStringLiteral("offline") << false << false << true;
+        QTest::newRow("account lookup failed") << QStringLiteral("about") << false << false << true;
+    }
+
+    void failedConnect() {
+        QFETCH(QString, failure);
+        QFETCH(bool, saved);
+        QFETCH(bool, peer);
+        QFETCH(bool, revoke);
+        MockGDriveServer server;
+        QVERIFY(server.start());
+        CredentialStore store;
+        GDriveProvider provider(store);
+        const auto dest = makeDest(server.url());
+        if (saved) {
+            seedCredentials(store, server, dest);
+        } else {
+            Credentials client;
+            client.values.insert(oauthClientKey(), server.clientJson());
+            store.setSession(dest.profileId, client);
+        }
+        auto other = makeDest(server.url(), rootFolderId, QStringLiteral("acct-perm-001"));
+        other.profileId = QStringLiteral("other");
+        if (peer) seedCredentials(store, server, other);
+        const auto before = store.cached(dest.profileId, dest.credentialReference);
+        QVERIFY(before);
+        QVERIFY(server.adminPost(QStringLiteral("/__admin/config"),
+                                 {{"exchangeFailure", failure}, {"failNextAuthOnce", failure == "about"}}));
+        const GDriveProvider::Background sync = [](auto work, auto done) {
+            Error e;
+            auto result = work(e);
+            done(e, result);
+        };
+        Error error;
+        QJsonObject output;
+        auto cancelled = std::make_shared<std::atomic_bool>(false);
+        provider.setup(QStringLiteral("connectAccount"), dest, {}, sync,
+                       [&](Error e, QJsonObject r) { error = e; output = r; },
+                       [&](QJsonObject event) {
+            const QString url = event["url"].toString();
+            if (!url.startsWith(server.url() + "/")) { cancelled->store(true); return; }
+            const auto response = server.adminGet(url.mid(server.url().size()));
+            const QUrl callback(response["callbackUrl"].toString());
+            if (!isLoopbackUrl(callback.toString())) { cancelled->store(true); return; }
+            QNetworkAccessManager browser;
+            QEventLoop loop;
+            auto* reply = browser.get(QNetworkRequest(callback));
+            connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+            loop.exec();
+            if (reply->error() != QNetworkReply::NoError) cancelled->store(true);
+        }, cancelled, {}, [&](const QString&, const QString& account, const QString& client) {
+            return peer && provider.mayShareGrant(other.profileId, other.toJson(), server.url(), account, client);
+        });
+        QVERIFY(!cancelled->load());
+        QVERIFY(error);
+        if (failure == "scope") QCOMPARE(error.code, QStringLiteral("gdrive_scope_missing"));
+        if (failure == "offline") QCOMPARE(error.code, QStringLiteral("gdrive_missing_refresh_token"));
+        QVERIFY(output.isEmpty());
+        QCOMPARE(server.adminGet(QStringLiteral("/__admin/state"))["revokedTokens"].toArray().size(), revoke ? 1 : 0);
+        QCOMPARE(error.details["grantRevoked"].toBool(!revoke), revoke);
+        QCOMPARE(error.details["sharedGrantPreserved"].toBool(), !revoke);
+        const auto after = store.cached(dest.profileId, dest.credentialReference);
+        QVERIFY(after && after->generation == before->generation);
+        if (peer) {
+            QVERIFY(!provider.mayShareGrant(other.profileId, other.toJson(), server.url(), {}, QStringLiteral("other-client")));
+            QVERIFY(!provider.mayShareGrant(other.profileId, other.toJson(), defaultApiUrl, {}, QStringLiteral("test-client-id.apps.googleusercontent.com")));
+        }
+    }
+
     void tokenRefreshAndRotationPersistence() {
         MockGDriveServer server;
         QVERIFY(server.start());

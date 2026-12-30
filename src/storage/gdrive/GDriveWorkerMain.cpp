@@ -1083,36 +1083,6 @@ QJsonObject handleSignIn(const QJsonObject& request, Error& error, bool& uncerta
     const QString grantedScope = tokResp.json["scope"].toString();
     const qint64 expiresIn = qMax<qint64>(60, parseInt64Field(tokResp.json["expires_in"]).value_or(3600));
 
-    if (accessToken.isEmpty()) {
-        error = {QStringLiteral("gdrive_protocol"), putgd::strings::storage::gdrive_worker_main::google_returned_no_access_token(), {}};
-        return {};
-    }
-    if (!grantedScope.trimmed().isEmpty() && !scopeContainsDriveFile(grantedScope)) {
-        // Best-effort revoke if wrong scope was granted.
-        CancelShield shield;
-        QByteArray rev = formEncode({{QStringLiteral("token"), refreshToken.isEmpty() ? accessToken : refreshToken}});
-        OneShot revDev(rev);
-        revDev.open(QIODevice::ReadOnly);
-        performHttp(dc.nam, "POST", QUrl(client.revokeUri, QUrl::StrictMode),
-                    {{"Content-Type", "application/x-www-form-urlencoded"}}, &revDev, rev.size(), 10000);
-        cleanse(rev);
-        error = {QStringLiteral("gdrive_scope_missing"),
-                 putgd::strings::storage::gdrive_worker_main::google_sign_in_didnt_grant(), {}};
-        return {};
-    }
-    if (refreshToken.isEmpty()) {
-        CancelShield shield;
-        QByteArray rev = formEncode({{QStringLiteral("token"), accessToken}});
-        OneShot revDev(rev);
-        revDev.open(QIODevice::ReadOnly);
-        performHttp(dc.nam, "POST", QUrl(client.revokeUri, QUrl::StrictMode),
-                    {{"Content-Type", "application/x-www-form-urlencoded"}}, &revDev, rev.size(), 10000);
-        cleanse(rev);
-        error = {QStringLiteral("gdrive_missing_refresh_token"),
-                 putgd::strings::storage::gdrive_worker_main::google_didnt_an_offline_refresh(), {}};
-        return {};
-    }
-
     dc.session.accessToken = accessToken;
     dc.session.refreshToken = refreshToken;
     dc.session.expiresAt = QDateTime::currentSecsSinceEpoch() + expiresIn;
@@ -1122,8 +1092,27 @@ QJsonObject handleSignIn(const QJsonObject& request, Error& error, bool& uncerta
     dc.session.apiOrigin = canonicalApiUrl(destination.settings);
     struct SessionWipe { OAuthSession& s; ~SessionWipe() { cleanseSession(s); } } wipeSession{dc.session};
 
+    // Only the resident knows whether revocation would also disconnect a saved destination.
+    const auto partial = [&] {
+        return QJsonObject{{"partialSession", serializeOAuthSession(dc.session)}};
+    };
+    if (accessToken.isEmpty()) {
+        error = {QStringLiteral("gdrive_protocol"), putgd::strings::storage::gdrive_worker_main::google_returned_no_access_token(), {}};
+        return partial();
+    }
+    if (!grantedScope.trimmed().isEmpty() && !scopeContainsDriveFile(grantedScope)) {
+        error = {QStringLiteral("gdrive_scope_missing"),
+                 putgd::strings::storage::gdrive_worker_main::google_sign_in_didnt_grant(), {}};
+        return partial();
+    }
+    if (refreshToken.isEmpty()) {
+        error = {QStringLiteral("gdrive_missing_refresh_token"),
+                 putgd::strings::storage::gdrive_worker_main::google_didnt_an_offline_refresh(), {}};
+        return partial();
+    }
+
     const auto about = fetchAbout(dc, error);
-    if (!about) return {{"session", sessionJsonForProvider(dc.session)}};
+    if (!about) return partial();
 
     dc.session.accountId = about->accountId;
     dc.session.accountEmail = about->accountEmail;
@@ -1165,7 +1154,7 @@ QJsonObject handleRefreshToken(const QJsonObject& request, Error& error) {
 
 QJsonObject handleSignOut(const QJsonObject& request, Error& error) {
     const auto destination = Destination::fromJson(request["destination"].toObject());
-    auto sessionOpt = parseOAuthSessionJson(request["credentials"].toObject()[oauthSessionKey()].toString());
+    auto sessionOpt = parseSessionForRevocation(request["credentials"].toObject()[oauthSessionKey()].toString());
     if (!sessionOpt) return {{"revoked", false}};
     OAuthSession session = std::move(*sessionOpt);
     struct Wipe { OAuthSession& s; ~Wipe() { cleanseSession(s); } } wipe{session};
@@ -1175,7 +1164,8 @@ QJsonObject handleSignOut(const QJsonObject& request, Error& error) {
     if (!url.isValid()) return {{"revoked", false}};
 
     QNetworkAccessManager nam;
-    QByteArray form = formEncode({{QStringLiteral("token"), session.refreshToken}});
+    QByteArray form = formEncode({{QStringLiteral("token"), session.refreshToken.isEmpty()
+                                                           ? session.accessToken : session.refreshToken}});
     OneShot dev(form);
     dev.open(QIODevice::ReadOnly);
     const Response r = performHttp(nam, "POST", url, {{"Content-Type", "application/x-www-form-urlencoded"}},

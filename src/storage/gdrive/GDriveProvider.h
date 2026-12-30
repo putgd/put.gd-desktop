@@ -46,6 +46,9 @@ public:
     // Checks whether another saved Google Drive destination shares the same Google account & OAuth client
     // (Google's OAuth revoke endpoint revokes the grant project-wide for that user+client).
     using SharedGrantCheck = std::function<bool(const QString& profileId, const QString& accountId, const QString& clientId)>;
+    // On failed sign-in, accountId may still be unknown. Match the client and Drive service then.
+    bool mayShareGrant(const QString& profileId, const QJsonObject& profile, const QString& origin,
+                       const QString& accountId, const QString& clientId) const;
     // Checks whether another saved destination shares the exact same keychain credential reference.
     using SharedReferenceCheck = std::function<bool(const QString& profileId, const QJsonObject& credentialReference)>;
     // Detaches a signing-out destination from a shared keychain reference by verifying the profile
@@ -93,6 +96,7 @@ private:
     };
     struct CredentialCoord {
         bool refreshInFlight = false;
+        int admittedCalls = 0;
         int signOutCount = 0;
     };
     struct CoordTable {
@@ -108,10 +112,10 @@ private:
     bool hasPendingRotation(const QString& key, const gdrive::OAuthSession& cachedSession) const;
     bool acquireRefreshSlot(const QString& key, Error& error);
     void releaseRefreshSlot(const QString& key);
-    bool hasRefreshInFlight(const QString& key) const;
+    bool hasCallsInFlight(const QString& key) const;
     bool isSigningOut(const QString& key) const;
     std::shared_ptr<void> enterSignOut(const QString& key);
-    bool waitForRefreshToSettle(const QString& key, int timeoutMs);
+    bool waitForCallsToSettle(const QString& key, int timeoutMs);
     bool applyUpdatedSession(const QString& key, const Destination& destination, quint64& generationInOut,
                              QString& oauthClientJsonInOut, const gdrive::OAuthSession& previous,
                              const gdrive::OAuthSession& updated, Error& error);
