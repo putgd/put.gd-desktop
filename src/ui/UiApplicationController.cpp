@@ -482,7 +482,7 @@ bool UiApplicationController::eventFilter(QObject* object,QEvent* event){
  auto* close=static_cast<QCloseEvent*>(event);
  if(window==main_.get()&&!actionDispatching_&&!pendingAction_.isEmpty())clearPendingAction(true);
  if(closing_){close->ignore();return true;}
- if(window==main_.get()&&main_->existingSettings()&&!main_->existingSettings()->flushAutosave()){close->ignore();QTimer::singleShot(40,this,[guard=QPointer<QWidget>(window)]{if(guard)guard->close();});return true;}
+ if(window==main_.get()&&main_->existingSettings()&&!main_->existingSettings()->flushForClose()){close->ignore();QTimer::singleShot(40,this,[guard=QPointer<QWidget>(window)]{if(guard)guard->close();});return true;}
  // Native dialogs and transient children must finish before their owning view.
  if(QApplication::activeModalWidget()||QGuiApplication::modalWindow()){close->ignore();return true;}
  for(auto* child:window->findChildren<QWidget*>())if(child->isWindow()&&child->isVisible()){close->ignore();return true;}
@@ -558,7 +558,7 @@ void UiApplicationController::invokeAction(){
 void UiApplicationController::requestQuit(){
  if(quitting_||exiting_)return;
  if(!actionDispatching_)clearPendingAction(true);
- if(main_&&main_->existingSettings()&&!main_->existingSettings()->flushAutosave()){quitDelay_.start();return;}
+ if(main_&&main_->existingSettings()&&!main_->existingSettings()->flushForClose()){quitDelay_.start();return;}
  quitting_=true;
  session_.request("ui.quit",{},this,[this](Error error,QJsonObject){if(error){quitting_=false;notify(error);}});
 }

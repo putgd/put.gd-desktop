@@ -20,6 +20,7 @@
 #include <QAccessible>
 #include <QClipboard>
 #include <QDialog>
+#include <QElapsedTimer>
 #include <QKeyEvent>
 #include <QRadioButton>
 #include <QRegularExpression>
@@ -248,6 +249,82 @@ private slots:
   PUTGD_TRY_COMPARE(checks,3);
   PUTGD_TRY_COMPARE(label->text(),totals("0"));
   QCOMPARE(other,1);
+ }
+ void recordingNamesAndResourceLimitsInOlderFiles(){
+  QElapsedTimer elapsed;elapsed.start();
+  QTemporaryDir dir;
+  SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  auto doc=Settings::developmentTemplate();
+  auto naming=doc["naming"].toObject();naming.remove("recordingTemplate");doc["naming"]=naming;
+  auto limits=doc["limits"].toObject();limits.remove("recordingAnimationSeconds");limits.remove("recordingAnimationEdge");doc["limits"]=limits;
+  QVERIFY(service.save(doc,{}));
+  CredentialStore secrets;UiSessionFixture fixture(service,secrets);
+  MainWindow window(fixture.session);window.navigate("settings");window.show();
+  auto* pattern=window.findChild<QLineEdit*>("recordingTemplate");
+  auto* duration=window.findChild<QLineEdit*>("recordingAnimationSeconds");
+  auto* edge=window.findChild<QLineEdit*>("recordingAnimationEdge");
+  auto* days=window.findChild<QLineEdit*>("logDays");
+  auto* size=window.findChild<QLineEdit*>("logBytes");
+  QVERIFY(pattern&&duration&&edge&&days&&size);
+  QCOMPARE(pattern->text(),Settings{}.recordingTemplate);
+  QCOMPARE(duration->text(),QString("60"));QCOMPARE(edge->text(),QString("1280"));
+  QCOMPARE(days->text(),QString("14"));QCOMPARE(size->text(),QString("50"));
+  auto* notifications=window.findChild<QCheckBox*>("notifications");QVERIFY(notifications);
+  notifications->click();
+  PUTGD_TRY_VERIFY(!service.snapshot().notifications&&window.settings()->flushAutosave());
+  QVERIFY(!service.document()["naming"].toObject().contains("recordingTemplate"));
+  QVERIFY(!service.document()["limits"].toObject().contains("recordingAnimationSeconds"));
+  QVERIFY(!service.document()["limits"].toObject().contains("recordingAnimationEdge"));
+  QVERIFY(!service.document()["retention"].toObject().contains("logDays"));
+  QVERIFY(!service.document()["retention"].toObject().contains("logBytes"));
+  pattern->setText("Demo-{yyyy}.{ext}");
+  duration->setText("45");edge->setText("960");days->setText("21");size->setText("80.5");
+  PUTGD_TRY_VERIFY(window.settings()->flushAutosave()&&service.snapshot().logBytes==84410368);
+  const auto saved=service.snapshot();
+  QCOMPARE(saved.recordingTemplate,QString("Demo-{yyyy}.{ext}"));
+  QCOMPARE(saved.limits.recordingAnimationSeconds,45);
+  QCOMPARE(saved.limits.recordingAnimationEdge,960);
+  QCOMPARE(saved.logDays,21);
+  auto* limitsToggle=window.findChild<QToolButton*>("resourceLimitsToggle");QVERIFY(limitsToggle);
+  limitsToggle->setChecked(false);
+  days->setText("366");
+  PUTGD_TRY_VERIFY(window.settings()->flushAutosave()&&days->property("invalid").toBool());
+  QVERIFY(limitsToggle->isChecked());
+  QCOMPARE(service.snapshot().logDays,21);
+  QPushButton* reset=nullptr;
+  const auto resetName=putgd::strings::settings::settings_window::reset_to_default(days->accessibleName());
+  for(auto* button:window.findChildren<QPushButton*>())if(button->accessibleName()==resetName)reset=button;
+  QVERIFY(reset);reset->click();
+  PUTGD_TRY_VERIFY(window.settings()->flushAutosave()&&service.snapshot().logDays==Settings{}.logDays);
+  QVERIFY(!days->property("invalid").toBool());
+  QCOMPARE(service.snapshot().logBytes,saved.logBytes);
+  // Flush the same pending edits as the typing timer without waiting for it.
+  // Saving just the first digit could immediately prune logs and reports.
+  QVERIFY(window.settings()->showPage("Advanced"));window.activateWindow();
+  limitsToggle->setChecked(true);days->setFocus();PUTGD_TRY_VERIFY(days->hasFocus());
+  days->selectAll();QTest::keyClicks(days,"3");QCOMPARE(days->text(),QString("3"));
+  PUTGD_TRY_VERIFY(window.settings()->flushAutosave());
+  QCOMPARE(service.snapshot().logDays,14);
+  const auto checkpoint=window.settings()->saveViewState();
+  QCOMPARE(checkpoint["numbers"].toObject()["logDays"].toString(),QString("14"));
+  QCOMPARE(checkpoint["draft"].toObject()["retention"].toObject().value("logDays"),
+           service.document()["retention"].toObject().value("logDays"));
+  QTest::keyClicks(days,"0");QTest::keyClick(days,Qt::Key_Return);
+  PUTGD_TRY_COMPARE(service.snapshot().logDays,30);
+  size->setFocus();PUTGD_TRY_VERIFY(size->hasFocus());
+  size->selectAll();QTest::keyClicks(size,"9");QCOMPARE(size->text(),QString("9"));
+  PUTGD_TRY_VERIFY(window.settings()->flushAutosave());
+  QCOMPARE(service.snapshot().logBytes,saved.logBytes);
+  QTest::keyClicks(size,"0");days->setFocus();
+  PUTGD_TRY_COMPARE(service.snapshot().logBytes,90*1024*1024);
+  // Alt+F4 must finish the edit before the close handshake disables the window.
+  PUTGD_TRY_VERIFY(days->hasFocus());
+  days->selectAll();QTest::keyClicks(days,"28");
+  PUTGD_TRY_VERIFY(window.settings()->flushForClose());
+  QCOMPARE(service.snapshot().logDays,28);
+  window.setEnabled(false);
+  QVERIFY(!window.settings()->saveViewState().contains("stateError"));
+  qInfo("settings_limits_ms=%lld",elapsed.elapsed());
  }
  void managePreviewStorage(){
   QTemporaryDir dir;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});

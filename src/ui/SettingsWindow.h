@@ -33,6 +33,7 @@ public:
  QJsonObject saveViewState()const;
  bool restoreViewState(const QJsonObject&);
  bool flushAutosave();
+ bool flushForClose();
  Error actionSaveError()const;bool hasCredentialInputs()const;
  QString autosaveText()const;
  // A conflict or a refused save: edits wait in this window, not in the file.
