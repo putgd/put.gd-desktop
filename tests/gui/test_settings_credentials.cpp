@@ -477,6 +477,35 @@ private slots:
   storage->setCurrentIndex(storage->findData("keychain"));PUTGD_TRY_COMPARE(credentials(),keychain);
   QVERIFY(checks.publicJson()["kept"].toObject()["savedLogin"].toBool());
  }
+ // #4318: after a restart the window no longer knows which keychain entry the destination named before This session only.
+ void backToTheKeychainAfterARestartNamesTheSavedEntry_data(){
+  QTest::addColumn<QString>("provider");QTest::addColumn<QString>("entry");
+  QTest::newRow("WebDAV")<<QString(dav::webdavId)<<"putgd/webdav/kept";
+  QTest::newRow("Cloudflare R2 moved from S3")<<r2::providerId<<"putgd/kept";
+ }
+ void backToTheKeychainAfterARestartNamesTheSavedEntry(){
+  QFETCH(QString,provider);QFETCH(QString,entry);
+  QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  auto settings=provider==r2::providerId?r2::defaults():dav::defaults(provider);
+  if(provider==r2::providerId){settings["accountId"]=QString(32,'a');settings["bucket"]="synthetic-bucket";}else settings["address"]="https://dav.example.test/files/";
+  auto doc=Settings::defaults();const QJsonObject keychain{{"mode","keychain"},{"reference",entry}};
+  const auto use=[&](const QJsonObject& credentials){
+   doc["profiles"]=QJsonArray{QJsonObject{{"id","kept"},{"label","Kept"},{"provider",provider},{"settings",settings},{"credentials",credentials}}};
+   return service.save(doc,service.revision());
+  };
+  QVERIFY(use(keychain));
+  {DestinationStatus before(dir.filePath("destination-status.json"),service);before.keychainWritten(entry);}
+  QVERIFY(use({{"mode","session"},{"reference",QJsonValue::Null}}));
+  DestinationStatus checks(dir.filePath("destination-status.json"),service);checks.load();
+  UiSessionFixture fixture(service,secrets);checks.follow(fixture.operations());
+  fixture.server.setDestinationStatus(&checks);fixture.setup.setDestinationStatus(&checks);
+  bool told=false;fixture.session.refreshSnapshot([&](Error error){told=!error;});PUTGD_TRY_VERIFY(told);
+  MainWindow window(fixture.session);window.navigate("destinations");window.show();
+  auto* storage=window.findChild<QComboBox*>("credentialMode");QVERIFY(storage);
+  storage->setCurrentIndex(storage->findData("keychain"));
+  PUTGD_TRY_COMPARE(service.document()["profiles"].toArray().first().toObject()["credentials"].toObject(),keychain);
+  QVERIFY(checks.publicJson()["kept"].toObject()["savedLogin"].toBool());
+ }
  // #4299: "Add credentials…" goes to the control that this destination's credential is entered in, for every
  // type in Add destination. A new type fails here until it's listed.
  void addCredentialsGoesToEachDestinationsOwnField(){
