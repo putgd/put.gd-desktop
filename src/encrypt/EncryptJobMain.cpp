@@ -2,18 +2,20 @@
 #include "EncryptCrypto.h"
 #include "EncryptPage.h"
 #include "PageBundle.h"
-#include <QCryptographicHash>
 #include <QFile>
 #include <QScopeGuard>
 #include <QIODevice>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <memory>
 #include <sys/stat.h>
 #include <openssl/crypto.h>
+#include <openssl/evp.h>
 #include <unistd.h>
 #include "putgd/strings/encrypt.h"
 namespace putgd::encrypt {
@@ -33,18 +35,85 @@ bool create(QFile& file,const QString& path) {
  if(::fstat(fd,&info)!=0||!S_ISREG(info.st_mode)||info.st_size!=0||info.st_uid!=::geteuid()||(info.st_mode&077)!=0){::close(fd);return false;}
  return file.open(fd,QIODevice::WriteOnly,QFileDevice::AutoCloseHandle);
 }
-// Writes to a file and hashes what it wrote.
-struct Output {
- QFile file;QCryptographicHash hash{QCryptographicHash::Sha256};qint64 bytes=0;bool ok=true;
- bool write(const char* data,qint64 size){if(!ok)return false;ok=file.write(data,size)==size;hash.addData(QByteArrayView(data,size));bytes+=size;return ok;}
- QJsonObject result(){return {{"bytes",double(bytes)},{"sha256",QString::fromLatin1(hash.result().toHex())}};}
+// Streaming OpenSSL EVP_sha256 (AVX2 / SHA-NI accelerated inside putgd-cli).
+class EvpSha256 {
+public:
+ EvpSha256() {reset();}
+ bool reset() {
+  if(!ctx_)ctx_.reset(EVP_MD_CTX_new());
+  ok_=ctx_&&EVP_DigestInit_ex(ctx_.get(),EVP_sha256(),nullptr)==1;
+  return ok_;
+ }
+ bool update(const char* data,qint64 size) {
+  if(!ok_||size<=0)return ok_;
+  ok_=EVP_DigestUpdate(ctx_.get(),data,size_t(size))==1;
+  return ok_;
+ }
+ QString finishHex() {
+  if(!ok_)return {};
+  unsigned char digest[EVP_MAX_MD_SIZE];unsigned int length=0;
+  if(EVP_DigestFinal_ex(ctx_.get(),digest,&length)!=1||length!=32){ok_=false;return {};}
+  static constexpr char kHex[]="0123456789abcdef";
+  char hex[64];
+  for(int i=0;i<32;++i){hex[i*2]=kHex[digest[i]>>4];hex[i*2+1]=kHex[digest[i]&0x0Fu];}
+  return QString::fromLatin1(hex,64);
+ }
+ bool ok() const {return ok_;}
+private:
+ std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> ctx_{nullptr,EVP_MD_CTX_free};
+ bool ok_=false;
 };
-// Base64 of a byte stream in 3-byte groups.
+// Writes to a file and hashes what it wrote in a single streaming pass.
+struct Output {
+ QFile file;EvpSha256 hash;qint64 bytes=0;bool ok=true;
+ Output():ok(hash.ok()) {}
+ bool write(const char* data,qint64 size){
+  if(!ok)return false;
+  if(size==0)return true;
+  ok=file.write(data,size)==size&&hash.update(data,size);
+  if(ok)bytes+=size;
+  return ok;
+ }
+ bool result(QJsonObject& out){
+  const auto hex=hash.finishHex();
+  if(!ok||hex.isEmpty())return false;
+  out={{"bytes",double(bytes)},{"sha256",hex}};
+  return true;
+ }
+};
+// Base64 of a byte stream in 3-byte groups using OpenSSL EVP_EncodeBlock and a reusable buffer.
 struct Base64Sink {
- Output& out;QByteArray pending;
- bool write(const char* data,qint64 size){pending.append(data,size);const auto whole=pending.size()-pending.size()%3;
-  if(whole<=0)return true;const auto text=pending.left(whole).toBase64();pending.remove(0,whole);return out.write(text.constData(),text.size());}
- bool finish(){const auto text=pending.toBase64();pending.clear();return out.write(text.constData(),text.size());}
+ Output& out;unsigned char carry[3]{};int carryLen=0;QByteArray encoded;
+ bool write(const char* data,qint64 size){
+  if(size<=0)return out.ok;
+  const auto* src=reinterpret_cast<const unsigned char*>(data);qint64 rem=size;
+  if(carryLen>0) {
+   const int need=3-carryLen;
+   if(rem<need){std::memcpy(carry+carryLen,src,size_t(rem));carryLen+=int(rem);return out.ok;}
+   std::memcpy(carry+carryLen,src,size_t(need));
+   unsigned char block[5];
+   const int wrote=EVP_EncodeBlock(block,carry,3);carryLen=0;
+   if(wrote!=4||!out.write(reinterpret_cast<const char*>(block),4))return false;
+   src+=need;rem-=need;
+  }
+  constexpr qint64 maxStep=3*1024*1024;
+  while(rem>=3) {
+   const qint64 whole=std::min<qint64>(maxStep,rem-(rem%3));
+   const qsizetype outLen=qsizetype((whole/3)*4);
+   if(encoded.size()<outLen+1)encoded.resize(outLen+1);
+   const int wrote=EVP_EncodeBlock(reinterpret_cast<unsigned char*>(encoded.data()),src,int(whole));
+   if(wrote!=outLen||!out.write(encoded.constData(),outLen))return false;
+   src+=whole;rem-=whole;
+  }
+  if(rem>0){std::memcpy(carry,src,size_t(rem));carryLen=int(rem);}
+  return out.ok;
+ }
+ bool finish(){
+  if(carryLen==0)return out.ok;
+  unsigned char block[5];
+  const int wrote=EVP_EncodeBlock(block,carry,carryLen);carryLen=0;
+  return wrote==4&&out.write(reinterpret_cast<const char*>(block),4);
+ }
 };
 Error invalid() {return {"encrypt_failed",putgd::strings::encrypt::encrypt_job_main::the_encryption_request_is_invalid(),{}};}
 // One item of a page as the resident described it.
@@ -77,7 +146,8 @@ protected:
    if(remaining_>0) {
     const auto got=file_.read(data+done,qMin(maximum-done,remaining_));
     if(got<=0){changed();return -1;}
-    hash_.addData(QByteArrayView(data+done,got));if(!tee(data+done,got))return -1;
+    if(!hash_.update(data+done,got)){changed();return -1;}
+    if(!tee(data+done,got))return -1;
     remaining_-=got;done+=got;
    }
    if(remaining_==0&&!end())return -1;
@@ -87,7 +157,7 @@ protected:
  qint64 writeData(const char*,qint64) override {return -1;}
 private:
  QByteArray head_;QList<PageInput> inputs_;Output& bundle_;
- qsizetype headAt_=0,index_=0;qint64 remaining_=0;QFile file_;QCryptographicHash hash_{QCryptographicHash::Sha256};
+ qsizetype headAt_=0,index_=0;qint64 remaining_=0;QFile file_;EvpSha256 hash_;
  void changed() {
   const auto& input=inputs_[index_];
   error={"page_item_changed",putgd::strings::encrypt::encrypt_job_main::item_index_name_changed_after(index_+1, input.name),
@@ -99,14 +169,14 @@ private:
   error={"encrypt_failed",putgd::strings::encrypt::encrypt_job_main::couldnt_write_the_pages_bundle(),{}};return false;
  }
  bool start() {
-  file_.setFileName(inputs_[index_].path);hash_.reset();
-  if(!file_.open(QIODevice::ReadOnly)||file_.size()!=inputs_[index_].bytes){changed();return false;}
+  file_.setFileName(inputs_[index_].path);
+  if(!hash_.reset()||!file_.open(QIODevice::ReadOnly)||file_.size()!=inputs_[index_].bytes){changed();return false;}
   remaining_=inputs_[index_].bytes;return true;
  }
  bool end() {
   // The file grew while it was read, or its bytes aren't the ones recorded.
   char extra;
-  if(file_.read(&extra,1)!=0||QString::fromLatin1(hash_.result().toHex())!=inputs_[index_].sha256){changed();return false;}
+  if(file_.read(&extra,1)!=0||hash_.finishHex()!=inputs_[index_].sha256){changed();return false;}
   file_.close();++index_;return true;
  }
 };
@@ -146,26 +216,31 @@ int runPageJob(const QJsonObject& request,const QString& passphrase) {
  const auto prefix=pagePrefix(form),suffix=pageSuffix(),open=dataOpen(form);
  page.write(prefix.constData(),prefix.size());page.write(open.constData(),open.size());
  BundleSource source(pageBundleHead(manifestBytes),inputs,bundle);source.open(QIODevice::ReadOnly|QIODevice::Unbuffered);
- Base64Sink text{page,{}};
+ Base64Sink text{page,{},0,{}};
  if(encrypting) {
   const auto e=encrypt(source,meta,key,passphrase,[&text](const char* d,qint64 n){return text.write(d,n);});
   if(source.error)return refuse(source.error);
   if(e)return refuse(e);
  }else {
-  const auto head=encodeMeta(meta);text.write(head.constData(),head.size());
+  const auto head=encodeMeta(meta);
+  if(!text.write(head.constData(),head.size()))return refuse({"encrypt_failed",putgd::strings::encrypt::encrypt_job_main::couldnt_write_the_page(),{}});
   QByteArray buffer(1048576,'\0');qint64 read=0;
   while(read<total) {
    const auto got=source.read(buffer.data(),qMin<qint64>(buffer.size(),total-read));
    if(got<=0)return refuse(source.error?source.error:Error{"encrypt_failed",putgd::strings::encrypt::encrypt_job_main::couldnt_read_the_pages_items(),{}});
-   text.write(buffer.constData(),got);read+=got;
+   if(!text.write(buffer.constData(),got))return refuse({"encrypt_failed",putgd::strings::encrypt::encrypt_job_main::couldnt_write_the_page(),{}});
+   read+=got;
   }
  }
  if(!source.complete())return refuse(source.error?source.error:invalid());
  text.finish();
  const auto close=dataClose();page.write(close.constData(),close.size());page.write(suffix.constData(),suffix.size());
- if(!bundle.ok||bundle.bytes!=total||!bundle.file.flush()||::fsync(bundle.file.handle())!=0)return refuse({"encrypt_failed",putgd::strings::encrypt::encrypt_job_main::couldnt_write_the_pages_bundle(),{}});
- if(!page.ok||!page.file.flush()||::fsync(page.file.handle())!=0)return refuse({"encrypt_failed",putgd::strings::encrypt::encrypt_job_main::couldnt_write_the_page(),{}});
- QJsonObject result{{"ok",true},{"bundle",bundle.result()},{"page",page.result()}};
+ QJsonObject bundleOut,pageOut;
+ if(!bundle.ok||bundle.bytes!=total||!bundle.file.flush()||::fsync(bundle.file.handle())!=0||!bundle.result(bundleOut))
+  return refuse({"encrypt_failed",putgd::strings::encrypt::encrypt_job_main::couldnt_write_the_pages_bundle(),{}});
+ if(!page.ok||!page.file.flush()||::fsync(page.file.handle())!=0||!page.result(pageOut))
+  return refuse({"encrypt_failed",putgd::strings::encrypt::encrypt_job_main::couldnt_write_the_page(),{}});
+ QJsonObject result{{"ok",true},{"bundle",bundleOut},{"page",pageOut}};
  if(encrypting)result["key"]=fragment(key);
  return reply(result);
 }
@@ -206,16 +281,18 @@ int runEncryptJob() {
  if(split) {
   Output data;if(!create(data.file,request["data"].toString()))return refuse({"encrypt_failed",putgd::strings::encrypt::encrypt_job_main::encrypted_data_open_failed(),{}});
   if(auto e=encrypt(source,meta,key,passphrase,[&data](const char* d,qint64 n){return data.write(d,n);}))return refuse(e);
-  if(!data.ok||!data.file.flush()||::fsync(data.file.handle())!=0)return refuse({"encrypt_failed",putgd::strings::encrypt::encrypt_job_main::couldnt_write_the_encrypted_data(),{}});
-  result["data"]=data.result();
+  QJsonObject dataOut;
+  if(!data.ok||!data.file.flush()||::fsync(data.file.handle())!=0||!data.result(dataOut))return refuse({"encrypt_failed",putgd::strings::encrypt::encrypt_job_main::couldnt_write_the_encrypted_data(),{}});
+  result["data"]=dataOut;
  }else {
-  Base64Sink text{page,{}};
+  Base64Sink text{page,{},0,{}};
   if(auto e=encrypt(source,meta,key,passphrase,[&text](const char* d,qint64 n){return text.write(d,n);}))return refuse(e);
   text.finish();
  }
  const auto close=dataClose();page.write(close.constData(),close.size());page.write(suffix.constData(),suffix.size());
- if(!page.ok||!page.file.flush()||::fsync(page.file.handle())!=0)return refuse({"encrypt_failed",putgd::strings::encrypt::encrypt_job_main::couldnt_write_the_encrypted_page(),{}});
- result["page"]=page.result();result["key"]=fragment(key);
+ QJsonObject pageOut;
+ if(!page.ok||!page.file.flush()||::fsync(page.file.handle())!=0||!page.result(pageOut))return refuse({"encrypt_failed",putgd::strings::encrypt::encrypt_job_main::couldnt_write_the_encrypted_page(),{}});
+ result["page"]=pageOut;result["key"]=fragment(key);
  return reply(result);
 }
 }
