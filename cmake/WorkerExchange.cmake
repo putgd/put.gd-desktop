@@ -15,3 +15,13 @@ if(BUILD_TESTING)
   target_link_libraries(test_oauth_loopback PRIVATE putgd_oauth_loopback putgd_core Qt6::Network Qt6::Test)
   add_test(NAME oauth_loopback COMMAND test_oauth_loopback)
 endif()
+
+# Only the network workers link this archive.
+add_library(putgd_worker_http STATIC src/storage/worker/WorkerHttpClient.cpp)
+target_link_libraries(putgd_worker_http PRIVATE putgd_core putgd_build_identity Qt6::Network)
+
+if(BUILD_TESTING)
+  add_executable(test_worker_http tests/unit/test_worker_http.cpp)
+  target_link_libraries(test_worker_http PRIVATE putgd_worker_http putgd_core Qt6::Network Qt6::Test)
+  add_test(NAME worker_http COMMAND test_worker_http)
+endif()

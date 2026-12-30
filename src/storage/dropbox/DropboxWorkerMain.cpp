@@ -9,26 +9,22 @@
 #include "core/CaBundle.h"
 #include "core/StorageProvider.h"
 #include "storage/worker/OAuthLoopback.h"
+#include "storage/worker/WorkerHttpClient.h"
 #include "storage/worker/WorkerStdio.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
-#include <QEventLoop>
 #include <QFile>
 #include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
-#include <QNetworkCookieJar>
-#include <QNetworkReply>
 #include <QTcpServer>
-#include <QTimer>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QUuid>
 #include <algorithm>
 #include <atomic>
-#include <cstring>
 #include <limits>
 #include <optional>
 #include "putgd/strings/storage.h"
@@ -40,7 +36,6 @@
 namespace putgd::dropbox {
 namespace {
 constexpr qint64 maximumLine = 256 * 1024;
-constexpr qint64 maximumResponseBytes = 8 * 1024 * 1024;
 constexpr int maxListPages = 20;
 constexpr int maxFoldersReturned = 500;
 
@@ -48,12 +43,6 @@ worker::Stdio stdio{maximumLine, QStringLiteral("dropbox")};
 auto& cancelled = stdio.cancelled;
 bool cancelShielded = false;
 bool isCancelled() { return !cancelShielded && cancelled.load(); }
-
-struct CancelShield {
-    bool previous;
-    CancelShield() : previous(cancelShielded) { cancelShielded = true; }
-    ~CancelShield() { cancelShielded = previous; }
-};
 
 using worker::oauth::cleanse;
 using worker::oauth::formEncode;
@@ -72,51 +61,9 @@ Error stoppedError() {
             putgd::strings::storage::dropbox_worker_main::cancelled_requests_already_sent_to(), {}};
 }
 
-// One-shot sequential QIODevice so Qt Network never silently replays a mutation on disconnect.
-class OneShot final : public QIODevice {
-public:
-    explicit OneShot(QByteArray bytes) : bytes_(std::move(bytes)), length_(bytes_.size()) {}
-    OneShot(const QString& path, qint64 offset, qint64 length)
-        : file_(path), offset_(offset), length_(length), fromFile_(true) {}
-    bool open(OpenMode mode) override {
-        if (fromFile_ && length_ > 0 && (!file_.open(QIODevice::ReadOnly) || !file_.seek(offset_))) return false;
-        return QIODevice::open(mode);
-    }
-    void close() override { if (fromFile_ && file_.isOpen()) file_.close(); QIODevice::close(); }
-    bool isSequential() const override { return true; }
-    qint64 bytesAvailable() const override { return (length_ - read_) + QIODevice::bytesAvailable(); }
-    bool atEnd() const override { return read_ >= length_ && QIODevice::bytesAvailable() == 0; }
-    bool reset() override { return false; }
-    qint64 size() const override { return length_; }
-    qint64 consumed() const { return consumed_.load(); }
-protected:
-    qint64 readData(char* data, qint64 maximum) override {
-        const auto want = qMin(maximum, length_ - read_);
-        if (want <= 0) return read_ >= length_ ? -1 : 0;
-        qint64 n = 0;
-        if (fromFile_) n = file_.read(data, want);
-        else { std::memcpy(data, bytes_.constData() + read_, size_t(want)); n = want; }
-        if (n > 0) { read_ += n; consumed_ = read_; }
-        return n;
-    }
-    qint64 writeData(const char*, qint64) override { return -1; }
-private:
-    QByteArray bytes_;
-    QFile file_;
-    qint64 offset_ = 0, length_ = 0, read_ = 0;
-    std::atomic<qint64> consumed_{0};
-    bool fromFile_ = false;
-};
+using worker::OneShotBody;
 
-struct Response {
-    int status = 0;
-    QByteArray body;
-    QJsonObject json;
-    QUrl finalUrl;
-    bool transport = false;
-    bool aborted = false;
-    QString detail;
-    bool ok() const { return status >= 200 && status < 300; }
+struct Response : worker::JsonReply {
     QString errorSummary() const { return json["error_summary"].toString(); }
     QString errorTag() const {
         if (json["error"].isObject()) return json["error"].toObject()[".tag"].toString();
@@ -276,97 +223,8 @@ Response performHttp(QNetworkAccessManager& nam, const QByteArray& verb, const Q
                      qint64 contentLength, int timeoutMs,
                      std::function<void(qint64, qint64)> uploadProgress = {},
                      bool allowSafeRedirects = false) {
-    Response out;
-    if (isCancelled()) { out.aborted = true; return out; }
-
-    QNetworkRequest req(url);
-    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
-                     allowSafeRedirects ? QNetworkRequest::NoLessSafeRedirectPolicy : QNetworkRequest::ManualRedirectPolicy);
-    req.setAttribute(QNetworkRequest::Http2AllowedAttribute, true);
-    req.setHeader(QNetworkRequest::UserAgentHeader, QByteArray("put.gd/") + QByteArray(putgd::buildVersion()));
-    for (const auto& [k, v] : headers) req.setRawHeader(k, v);
-    if (contentLength >= 0) {
-        req.setHeader(QNetworkRequest::ContentLengthHeader, contentLength);
-        if (bodyDevice && bodyDevice->isSequential()) {
-            req.setAttribute(QNetworkRequest::DoNotBufferUploadDataAttribute, true);
-        }
-    }
-
-    QNetworkReply* reply = nullptr;
-    if (verb == "GET") reply = nam.get(req);
-    else if (verb == "POST") reply = bodyDevice ? nam.post(req, bodyDevice) : nam.post(req, QByteArray());
-    else if (verb == "PUT") reply = bodyDevice ? nam.put(req, bodyDevice) : nam.put(req, QByteArray());
-    else if (verb == "DELETE") reply = nam.deleteResource(req);
-    else reply = nam.sendCustomRequest(req, verb, bodyDevice);
-
-    QEventLoop loop;
-    QTimer deadline;
-    deadline.setSingleShot(true);
-    QTimer poll;
-    poll.setInterval(50);
-
-    bool timedOut = false;
-    bool overflow = false;
-    QByteArray responseBody;
-
-    QObject::connect(reply, &QNetworkReply::readyRead, &loop, [&] {
-        const QByteArray chunk = reply->readAll();
-        if (responseBody.size() + chunk.size() > maximumResponseBytes) {
-            overflow = true;
-            reply->abort();
-            return;
-        }
-        responseBody.append(chunk);
-    });
-    if (uploadProgress) {
-        QObject::connect(reply, &QNetworkReply::uploadProgress, &loop, [&](qint64 sent, qint64 total) {
-            deadline.start(qMax(15000, timeoutMs));
-            uploadProgress(sent, total);
-        });
-    }
-    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-    QObject::connect(&deadline, &QTimer::timeout, &loop, [&] {
-        timedOut = true;
-        reply->abort();
-    });
-    QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
-        if (isCancelled()) {
-            out.aborted = true;
-            reply->abort();
-        }
-    });
-
-    deadline.start(qMax(5000, timeoutMs));
-    poll.start();
-    if (!reply->isFinished()) loop.exec();
-    poll.stop();
-    deadline.stop();
-
-    if (!overflow) responseBody.append(reply->readAll());
-    out.status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    out.finalUrl = reply->url();
-    out.body = responseBody;
-
-    if (overflow) {
-        out.transport = true;
-        out.detail = putgd::strings::storage::common::response_exceeded_size_limit();
-    } else if (out.aborted) {
-        out.detail = putgd::strings::storage::common::cancelled();
-    } else if (timedOut) {
-        out.transport = true;
-        out.detail = putgd::strings::storage::common::request_timed_out();
-    } else if (out.status == 0) {
-        out.transport = true;
-        out.detail = reply->errorString();
-    }
-
-    if (!out.body.isEmpty() && out.body.trimmed().startsWith('{')) {
-        QJsonParseError pe;
-        const auto doc = QJsonDocument::fromJson(out.body, &pe);
-        if (pe.error == QJsonParseError::NoError && doc.isObject()) out.json = doc.object();
-    }
-    reply->deleteLater();
-    return out;
+    return {worker::sendJsonRequest(nam, verb, url, headers, bodyDevice, contentLength, timeoutMs,
+                                    isCancelled, uploadProgress, allowSafeRedirects)};
 }
 
 Error mapApiError(const Response& r, const QString& fallbackCode, const QString& fallbackMessage) {
@@ -429,7 +287,7 @@ bool refreshAccessToken(QNetworkAccessManager& nam, const QString& appKey, OAuth
         {QStringLiteral("client_id"), appKey},
         {QStringLiteral("refresh_token"), session.refreshToken},
         {QStringLiteral("grant_type"), QStringLiteral("refresh_token")}});
-    OneShot body(form);
+    OneShotBody body(form);
     body.open(QIODevice::ReadOnly);
     const Response r = performHttp(nam, "POST", QUrl(session.tokenUri, QUrl::StrictMode),
                                    {{"Content-Type", "application/x-www-form-urlencoded"}},
@@ -477,11 +335,6 @@ bool refreshAccessToken(QNetworkAccessManager& nam, const QString& appKey, OAuth
     return true;
 }
 
-class NoCookies final : public QNetworkCookieJar {
-public:
-    bool setCookiesFromUrl(const QList<QNetworkCookie>&, const QUrl&) override { return false; }
-};
-
 struct DropboxClient {
     explicit DropboxClient(QNetworkAccessManager& manager) : nam(manager) {}
     QNetworkAccessManager& nam;
@@ -506,7 +359,7 @@ struct DropboxClient {
         if (arg) {
             const QByteArray payload = QJsonDocument(*arg).toJson(QJsonDocument::Compact);
             h.emplaceBack("Content-Type", "application/json");
-            OneShot dev(payload);
+            OneShotBody dev(payload);
             dev.open(QIODevice::ReadOnly);
             r = performHttp(nam, "POST", url, h, &dev, payload.size(), timeout);
         } else {
@@ -867,8 +720,7 @@ QJsonObject handleSignIn(const QJsonObject& request, Error& error, bool& uncerta
     if (error) return {};
 
     // Exchange authorization code + PKCE code_verifier for OAuth tokens (public client, NO client_secret).
-    QNetworkAccessManager signInNam;
-    signInNam.setCookieJar(new NoCookies);
+    putgd::worker::CookieFreeManager signInNam;
     DropboxClient dc(signInNam);
     dc.settings = destination.settings;
     dc.appKey = appKey;
@@ -886,7 +738,7 @@ QJsonObject handleSignIn(const QJsonObject& request, Error& error, bool& uncerta
         {QStringLiteral("code_verifier"), codeVerifier}});
     cleanse(authCode);
 
-    OneShot tokenBody(form);
+    OneShotBody tokenBody(form);
     tokenBody.open(QIODevice::ReadOnly);
     const Response tokResp = performHttp(dc.nam, "POST", QUrl(tokenUri, QUrl::StrictMode),
                                          {{"Content-Type", "application/x-www-form-urlencoded"}},
@@ -979,7 +831,7 @@ QJsonObject handleRefreshToken(const QJsonObject& request, Error& error) {
         return {};
     }
 
-    QNetworkAccessManager nam;
+    putgd::worker::CookieFreeManager nam;
     const int timeoutMs = qMax(15000, destination.settings["connectTimeoutMs"].toInt(10000));
     if (!refreshAccessToken(nam, appKey, session, timeoutMs, error)) return {};
     return {{"updatedSession", sessionJsonForProvider(session)}};
@@ -1000,7 +852,7 @@ QJsonObject handleSignOut(const QJsonObject& request, Error& error) {
     const QUrl url(revokeUri, QUrl::StrictMode);
     if (!url.isValid()) return {{"revoked", false}};
 
-    QNetworkAccessManager nam;
+    putgd::worker::CookieFreeManager nam;
     const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
     auto callRevoke = [&](const QString& accessToken) -> Response {
         return performHttp(nam, "POST", url,
@@ -1200,7 +1052,7 @@ QJsonObject uploadSingleShot(DropboxClient& dc, const Destination& destination, 
         {"strict_conflict", true},
         {"mute", false}};
 
-    OneShot body(filePath, 0, hashes.bytes);
+    OneShotBody body(filePath, 0, hashes.bytes);
     if (!body.open(QIODevice::ReadOnly)) {
         error = {QStringLiteral("artifact_invalid"), putgd::strings::storage::common::couldnt_read_the_upload_file(), {}};
         return attachUpdatedSession(dc, {{"status", QStringLiteral("failed")}});
@@ -1214,7 +1066,7 @@ QJsonObject uploadSingleShot(DropboxClient& dc, const Destination& destination, 
             stdio.progress(dataSent >= hashes.bytes ? QStringLiteral("finalizing") : QStringLiteral("uploading"),
                            dataSent, hashes.bytes);
         });
-    const bool sentAny = body.consumed() > 0 || hashes.bytes == 0;
+    const bool sentAny = body.bytesConsumed() > 0 || hashes.bytes == 0;
 
     if (r.status == 401 && !isCancelled()) {
         dc.authExpired = true;
@@ -1286,7 +1138,7 @@ QJsonObject uploadResumable(DropboxClient& dc, const Destination& destination, c
     // If resuming from a durable checkpoint, probe the session with a 0-byte append_v2 to verify
     // or recover the server's exact offset cleanly.
     if (!sessionId.isEmpty()) {
-        OneShot emptyBody(QByteArray{});
+        OneShotBody emptyBody(QByteArray{});
         emptyBody.open(QIODevice::ReadOnly);
         const Response probe = dc.contentPost(
             QStringLiteral("/2/files/upload_session/append_v2"),
@@ -1331,7 +1183,7 @@ QJsonObject uploadResumable(DropboxClient& dc, const Destination& destination, c
 
     if (sessionId.isEmpty()) {
         const qint64 firstLen = qMin(chunkBytes, hashes.bytes);
-        OneShot firstBody(filePath, 0, firstLen);
+        OneShotBody firstBody(filePath, 0, firstLen);
         if (!firstBody.open(QIODevice::ReadOnly)) {
             error = {QStringLiteral("artifact_invalid"), putgd::strings::storage::common::couldnt_read_the_upload_file(), {}};
             return attachUpdatedSession(dc, {{"status", QStringLiteral("failed")}});
@@ -1378,7 +1230,7 @@ QJsonObject uploadResumable(DropboxClient& dc, const Destination& destination, c
                 return attachUpdatedSession(dc, {{"status", QStringLiteral("failed")}});
             }
             const qint64 len = qMin(chunkBytes, hashes.bytes - offset);
-            OneShot chunkDev(filePath, offset, len);
+            OneShotBody chunkDev(filePath, offset, len);
             if (!chunkDev.open(QIODevice::ReadOnly)) {
                 error = {QStringLiteral("artifact_invalid"), putgd::strings::storage::common::couldnt_read_the_upload_file(), {}};
                 return attachUpdatedSession(dc, {{"status", QStringLiteral("failed")}});
@@ -1439,7 +1291,7 @@ QJsonObject uploadResumable(DropboxClient& dc, const Destination& destination, c
             }
             if (r.transport || r.status == 429 || r.status >= 500) {
                 if (++noProgressAttempts <= 3 && !isCancelled()) {
-                    OneShot emptyBody(QByteArray{});
+                    OneShotBody emptyBody(QByteArray{});
                     emptyBody.open(QIODevice::ReadOnly);
                     const Response probe = dc.contentPost(
                         QStringLiteral("/2/files/upload_session/append_v2"),
@@ -1471,7 +1323,7 @@ QJsonObject uploadResumable(DropboxClient& dc, const Destination& destination, c
 
         // All bytes appended: commit atomically with upload_session/finish.
         stdio.progress(QStringLiteral("finalizing"), hashes.bytes, hashes.bytes);
-        OneShot emptyBody(QByteArray{});
+        OneShotBody emptyBody(QByteArray{});
         emptyBody.open(QIODevice::ReadOnly);
         const Response fin = dc.contentPost(
             QStringLiteral("/2/files/upload_session/finish"),
@@ -1809,7 +1661,7 @@ QJsonObject handleShare(DropboxClient& dc, const QJsonObject& request, Error& er
             if (!publicLink && !shareUrl.isEmpty()) {
                 // Unexpected visibility (e.g. team policy overrode public): revoke and verify absence
                 // before claiming private; otherwise report unknown so the active link isn't hidden.
-                CancelShield shield;
+                worker::CancelShield shield(cancelShielded);
                 const Response rev = dc.rpc(QStringLiteral("/2/sharing/revoke_shared_link"),
                                             QJsonObject{{"url", shareUrl}}, 15000);
                 bool confirmedClean = false;
@@ -2123,7 +1975,7 @@ QJsonObject handleTestDestination(DropboxClient& dc, const Destination& destinat
         return attachUpdatedSession(dc, {});
     }
 
-    OneShot uploadDev(testBytes);
+    OneShotBody uploadDev(testBytes);
     uploadDev.open(QIODevice::ReadOnly);
     const Response up = dc.contentPost(
         QStringLiteral("/2/files/upload"),
@@ -2199,7 +2051,7 @@ QJsonObject handleTestDestination(DropboxClient& dc, const Destination& destinat
             const QString badUrl = shResp.json["url"].toString().trimmed();
             if (createIdentity == ShareLinkVerification::Matched && !badUrl.isEmpty()) {
                 // Only revoke a non-public link after positive identity verification against our test file.
-                CancelShield shield;
+                worker::CancelShield shield(cancelShielded);
                 const Response rev = dc.rpc(QStringLiteral("/2/sharing/revoke_shared_link"), QJsonObject{{"url", badUrl}}, 15000);
                 if (!rev.ok() && !isSharedLinkNotFound(rev)) shareCleanupUnconfirmed = true;
             } else {
@@ -2228,7 +2080,7 @@ QJsonObject handleTestDestination(DropboxClient& dc, const Destination& destinat
                 }
             }
             if (shareVerified) {
-                QNetworkAccessManager anon;
+                putgd::worker::CookieFreeManager anon;
                 const Response getLink = performHttp(anon, "GET", QUrl(createdShareUrl, QUrl::StrictMode), {}, nullptr, -1, 15000, {}, true);
                 const QString finalPath = getLink.finalUrl.path();
                 const bool redirectedToLogin = finalPath.startsWith(QLatin1String("/login")) ||
@@ -2240,7 +2092,7 @@ QJsonObject handleTestDestination(DropboxClient& dc, const Destination& destinat
                                 putgd::strings::storage::dropbox_worker_main::the_dropbox_share_link_wasnt(),
                                 {{"httpStatus", getLink.status}}};
                 }
-                CancelShield shield;
+                worker::CancelShield shield(cancelShielded);
                 if (auto cpErr = checkpoint({{"schemaVersion", 1},
                                              {"phase", QStringLiteral("synthetic_share_revoke_intent")},
                                              {"fileId", receipt->objectReference["fileId"].toString()}})) {
@@ -2270,7 +2122,7 @@ QJsonObject handleTestDestination(DropboxClient& dc, const Destination& destinat
     QString cleanupStatus = QStringLiteral("unconfirmed");
     Error cleanupErr;
     {
-        CancelShield shield;
+        worker::CancelShield shield(cancelShielded);
         if (auto cpErr = checkpoint({{"schemaVersion", 1},
                                      {"phase", QStringLiteral("synthetic_cleanup_intent")},
                                      {"target", receipt->toJson()}})) {
@@ -2350,8 +2202,7 @@ QJsonObject dispatch(QNetworkAccessManager& nam, QJsonObject& request, Error& er
 int main(int argc, char** argv) {
     return putgd::dropbox::stdio.runSession(argc, argv, "putgd-dropbox-worker", putgd::buildManifestJson(),
                                             putgd::useHostCaBundle, [](const putgd::worker::Stdio::Serve& serve) {
-                                                QNetworkAccessManager nam;
-                                                nam.setCookieJar(new putgd::dropbox::NoCookies);
+                                                putgd::worker::CookieFreeManager nam;
                                                 serve([&](QJsonObject& request, putgd::Error& error, bool& uncertain) {
                                                     return putgd::dropbox::dispatch(nam, request, error, uncertain);
                                                 });

@@ -9,7 +9,7 @@ target_link_libraries(putgd_dav_rules PUBLIC putgd_build_options putgd_strings p
 add_library(putgd_dav STATIC src/storage/dav/DavProvider.cpp)
 target_link_libraries(putgd_dav PRIVATE putgd_provider_exchange PUBLIC putgd_dav_rules putgd_core putgd_credentials PRIVATE Qt6::Core)
 add_executable(putgd-webdav-worker src/storage/dav/DavWorkerMain.cpp)
-target_link_libraries(putgd-webdav-worker PRIVATE putgd_worker_stdio putgd_dav_rules putgd_core putgd_build_identity Qt6::Network Threads::Threads)
+target_link_libraries(putgd-webdav-worker PRIVATE putgd_worker_http putgd_worker_stdio putgd_dav_rules putgd_core putgd_build_identity Qt6::Network Threads::Threads)
 target_compile_definitions(putgd_dav PRIVATE
   PUTGD_DAV_BUILD_APP_DIR="${CMAKE_CURRENT_BINARY_DIR}"
   PUTGD_DAV_WORKER_PATH="$<TARGET_FILE:putgd-webdav-worker>")
