@@ -15,6 +15,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QDir>
@@ -501,17 +502,34 @@ private slots:
   };
   // 1) Explicit Qt fallback path (always runs regardless of whether libgcrypt is mapped).
   runSuite(helperfiles::DigestBackend::Qt,"qt");
-  // 2) Auto path before loading libgcrypt: test_encrypt does not link libsecret, so RTLD_NOLOAD must NOT load it.
+  // 2) Auto path while libgcrypt.so.20 is unmapped: RTLD_NOLOAD must not load it.
   if(!helperfiles::libgcryptDigestReady()) {
    runSuite(helperfiles::DigestBackend::Auto,"auto_unmapped");
    QVERIFY(!helperfiles::libgcryptDigestReady());
   }
 #ifdef Q_OS_UNIX
-  // 3) Explicitly map libgcrypt.so.20 in this test process and verify Auto picks it up via RTLD_NOLOAD.
+  // 3) Map libgcrypt.so.20 without initializing it: Auto must stay on Qt and must NOT initialize libgcrypt.
   if(void* gcry=::dlopen("libgcrypt.so.20",RTLD_LAZY|RTLD_LOCAL)) {
+   const auto closeGcry=qScopeGuard([&]{::dlclose(gcry);});
+   using ControlFn=unsigned int(*)(int,...);
+   using CheckVerFn=const char*(*)(const char*);
+   constexpr int kGcryCtlInitFinished=38;
+   constexpr int kGcryCtlInitFinishedP=39;
+   const auto control=reinterpret_cast<ControlFn>(::dlsym(gcry,"gcry_control"));
+   const auto checkVer=reinterpret_cast<CheckVerFn>(::dlsym(gcry,"gcry_check_version"));
+   QVERIFY(control&&checkVer);
+   if(control(kGcryCtlInitFinishedP)==0) {
+    QVERIFY(!helperfiles::libgcryptDigestReady());
+    runSuite(helperfiles::DigestBackend::Auto,"auto_uninit");
+    QVERIFY(!helperfiles::libgcryptDigestReady());
+    QCOMPARE(control(kGcryCtlInitFinishedP),0u);
+    // 4) Once another owner finishes libgcrypt initialization, Auto picks it up via RTLD_NOLOAD.
+    QVERIFY(checkVer(nullptr)!=nullptr);
+    QCOMPARE(control(kGcryCtlInitFinished,0),0u);
+    QVERIFY(control(kGcryCtlInitFinishedP)!=0u);
+   }
    QVERIFY(helperfiles::libgcryptDigestReady());
    runSuite(helperfiles::DigestBackend::Auto,"auto_gcrypt");
-   ::dlclose(gcry);
   }
 #endif
  }

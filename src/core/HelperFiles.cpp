@@ -27,17 +27,20 @@ QString hexDigest(const unsigned char* bytes, size_t len) {
 struct gcry_md_handle;
 using GcryMdHd = gcry_md_handle*;
 
-// Uses SHA-256 from libgcrypt.so.20 ONLY when it is already mapped in this process (RTLD_NOLOAD);
-// never loads an unmapped shared library. When libgcrypt.so.20 is absent (for example on distros
-// where libsecret uses GnuTLS and nothing maps libgcrypt, or in minimal binaries), helperfiles::digest
-// falls back directly to QCryptographicHash::Sha256 without loading anything new.
+// Uses SHA-256 from libgcrypt.so.20 ONLY when it is already mapped in this process (RTLD_NOLOAD)
+// AND already initialized by another owner such as libsecret-1 (GCRYCTL_INITIALIZATION_FINISHED_P != 0).
+// Never loads an unmapped shared library and never starts libgcrypt initialization itself: when
+// libgcrypt.so.20 is absent (e.g. Fedora/Nix where libsecret uses GnuTLS) or not yet initialized
+// (e.g. a session that has not touched the keychain), helperfiles::digest falls back to
+// QCryptographicHash::Sha256 and re-checks on later calls.
 //
-// Threading note: libgcrypt >= 1.6 uses pthreads automatically and per-handle message digests
-// (gcry_md_open/write/read/close) are thread-safe once initialized. initMu serializes this
-// module's one-time probe/gcry_check_version call, and we intentionally do not call
-// GCRYCTL_DISABLE_SECMEM or GCRYCTL_INITIALIZATION_FINISHED so libsecret-1's own libgcrypt
-// initialization remains unaffected.
+// Threading note: libgcrypt >= 1.6 is thread-safe for per-handle message digests
+// (gcry_md_open/write/read/close) once GCRYCTL_INITIALIZATION_FINISHED has run. Requiring
+// GCRYCTL_INITIALIZATION_FINISHED_P != 0 before calling gcry_check_version avoids racing another
+// thread's first-time libgcrypt initialization, and initMu serializes this module's one-time
+// symbol lookup and self-check.
 struct GcryptSha256 {
+    using ControlFn = unsigned int (*)(int, ...);
     using CheckVersionFn = const char* (*)(const char*);
     using MapNameFn = int (*)(const char*);
     using AlgoDlenFn = unsigned int (*)(int);
@@ -56,12 +59,19 @@ struct GcryptSha256 {
     bool ready() const noexcept { return algo > 0 && mdOpen && mdWrite && mdRead && mdClose; }
 };
 
-bool probeGcryptSha256(GcryptSha256& out, bool& mapped) {
-    mapped = false;
+enum class ProbeResult { NotReadyYet, Ready, PermanentDisable };
+
+ProbeResult probeGcryptSha256(GcryptSha256& out) {
     void* handle = ::dlopen("libgcrypt.so.20", RTLD_LAZY | RTLD_LOCAL | RTLD_NOLOAD);
-    if (!handle) return false;
-    mapped = true;
-    auto closeOnFailure = qScopeGuard([&] { ::dlclose(handle); });
+    if (!handle) return ProbeResult::NotReadyYet;
+    auto closeOnExit = qScopeGuard([&] { ::dlclose(handle); });
+
+    // ABI-stable enum gcry_ctl_cmds value from <gcrypt.h>: GCRYCTL_INITIALIZATION_FINISHED_P = 39.
+    // Query this BEFORE calling gcry_check_version so we never trigger libgcrypt initialization.
+    constexpr int kGcryCtlInitializationFinishedP = 39;
+    const auto control = reinterpret_cast<GcryptSha256::ControlFn>(::dlsym(handle, "gcry_control"));
+    if (!control) return ProbeResult::PermanentDisable;
+    if (control(kGcryCtlInitializationFinishedP) == 0) return ProbeResult::NotReadyYet;
 
     const auto checkVersion = reinterpret_cast<GcryptSha256::CheckVersionFn>(::dlsym(handle, "gcry_check_version"));
     const auto mapName = reinterpret_cast<GcryptSha256::MapNameFn>(::dlsym(handle, "gcry_md_map_name"));
@@ -70,15 +80,16 @@ bool probeGcryptSha256(GcryptSha256& out, bool& mapped) {
     const auto mdWrite = reinterpret_cast<GcryptSha256::MdWriteFn>(::dlsym(handle, "gcry_md_write"));
     const auto mdRead = reinterpret_cast<GcryptSha256::MdReadFn>(::dlsym(handle, "gcry_md_read"));
     const auto mdClose = reinterpret_cast<GcryptSha256::MdCloseFn>(::dlsym(handle, "gcry_md_close"));
-    if (!checkVersion || !mapName || !algoDlen || !mdOpen || !mdWrite || !mdRead || !mdClose) return false;
+    if (!checkVersion || !mapName || !algoDlen || !mdOpen || !mdWrite || !mdRead || !mdClose)
+        return ProbeResult::PermanentDisable;
 
-    if (!checkVersion("1.6.0")) return false;
+    if (!checkVersion("1.6.0")) return ProbeResult::PermanentDisable;
     const int algo = mapName("SHA256");
-    if (algo <= 0 || algoDlen(algo) != 32) return false;
+    if (algo <= 0 || algoDlen(algo) != 32) return ProbeResult::PermanentDisable;
 
     // One-time FIPS 180-4 self-check on "abc".
     GcryMdHd hd = nullptr;
-    if (mdOpen(&hd, algo, 0) != 0 || !hd) return false;
+    if (mdOpen(&hd, algo, 0) != 0 || !hd) return ProbeResult::PermanentDisable;
     const auto closeHd = qScopeGuard([&] { mdClose(hd); });
     mdWrite(hd, "abc", 3);
     const unsigned char* dig = mdRead(hd, algo);
@@ -86,20 +97,21 @@ bool probeGcryptSha256(GcryptSha256& out, bool& mapped) {
         0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
         0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
     };
-    if (!dig || std::memcmp(dig, kAbcSha256.data(), kAbcSha256.size()) != 0) return false;
+    if (!dig || std::memcmp(dig, kAbcSha256.data(), kAbcSha256.size()) != 0)
+        return ProbeResult::PermanentDisable;
 
-    closeOnFailure.dismiss();
+    closeOnExit.dismiss();
     out.handle = handle;
     out.mdOpen = mdOpen;
     out.mdWrite = mdWrite;
     out.mdRead = mdRead;
     out.mdClose = mdClose;
     out.algo = algo;
-    return true;
+    return ProbeResult::Ready;
 }
 
 const GcryptSha256* gcryptSha256() {
-    static std::atomic<int> state{0}; // 0 = not yet found, 1 = ready, 2 = mapped but unusable
+    static std::atomic<int> state{0}; // 0 = not yet ready, 1 = ready, 2 = permanently disabled
     static GcryptSha256 api;
     static std::mutex initMu;
 
@@ -112,12 +124,12 @@ const GcryptSha256* gcryptSha256() {
     if (again == 1) return &api;
     if (again == 2) return nullptr;
 
-    bool mapped = false;
-    if (probeGcryptSha256(api, mapped)) {
+    const ProbeResult res = probeGcryptSha256(api);
+    if (res == ProbeResult::Ready) {
         state.store(1, std::memory_order_release);
         return &api;
     }
-    if (mapped) state.store(2, std::memory_order_release);
+    if (res == ProbeResult::PermanentDisable) state.store(2, std::memory_order_release);
     return nullptr;
 }
 

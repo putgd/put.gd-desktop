@@ -804,6 +804,10 @@ private slots:
         std::atomic<int> digestOk{0};
         std::atomic<int> digestBad{0};
         std::vector<std::thread> workers;
+        const auto stopWorkers = qScopeGuard([&] {
+            keepRunning.store(false, std::memory_order_relaxed);
+            for (auto& w : workers) if (w.joinable()) w.join();
+        });
         for (int t = 0; t < 4; ++t) {
             workers.emplace_back([&] {
                 QFile f(filePath);
@@ -839,7 +843,7 @@ private slots:
         }
 
         keepRunning.store(false, std::memory_order_relaxed);
-        for (auto& w : workers) w.join();
+        for (auto& w : workers) if (w.joinable()) w.join();
         QCOMPARE(digestBad.load(), 0);
         QVERIFY(digestOk.load() > 0);
     }
