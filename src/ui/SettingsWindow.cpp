@@ -2690,7 +2690,13 @@ void SettingsWindow::refreshMetadata(){if(configPath_)static_cast<Ui::ElidedLabe
   const auto accepted=settings_.revision(),observed=settings_.metadata()["observedRevision"].toString();const bool differs=accepted!=observed;
   for(const auto& key:QStringList{"accepted","observed"}){auto* value=static_cast<MetadataLabel*>(capabilities_->findChild<QLabel*>(key+"Revision"));value->setExact(key=="accepted"?accepted:observed);value->setVisible(differs);capabilities_->findChild<QLabel*>(key+"RevisionLabel")->setVisible(differs);}
 }
-void SettingsWindow::dirty(){if(loading_)return;dirty_=true;emit viewStateChanged();}
+// What was edited is queued right after this, so Save waits for that before it is turned on or off. Turned off for that moment
+// by the click that left the field, it would hand its focus to the next button, and the page would scroll there (#4359).
+void SettingsWindow::dirty(){
+ if(loading_)return;
+ dirty_=true;{const QScopedValueRollback<bool> queueing(queueingEdit_,true);emit viewStateChanged();}
+ QTimer::singleShot(0,this,&SettingsWindow::updateStoreButtons);
+}
 // #1675: Region feedback comes only from the shown destination's current Endpoint and Region,
 // checked as the provider checks them, here and nowhere else: no save answer writes or restores
 // it. It sets or clears the message under Region, in the footer and in the destination status.
@@ -6147,6 +6153,7 @@ bool SettingsWindow::waitForOwnWork(QPushButton* button){
  waitingButton_=button;waitingProfile_=profileId_->text();updateSetupButton();emit viewStateChanged();return true;
 }
 void SettingsWindow::updateStoreButtons(){
+ if(queueingEdit_)return;
  if(waitingButton_&&!setupAccepting_&&setupJobs_.isEmpty()&&loginForgetting_.isEmpty()&&(!saveUnderWay()||conflict_||autosaveBlocked_)){
   auto* button=std::exchange(waitingButton_,nullptr);
   QTimer::singleShot(0,button,[this,button,id=waitingProfile_]{updateSetupButton();if(profileId_->text()==id)button->click();});

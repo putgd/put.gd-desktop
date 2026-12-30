@@ -341,7 +341,7 @@ private:
  bool lookupOnly_=false;QPushButton* waitingButton_=nullptr;QString waitingProfile_;bool saveUnderWay()const;bool ownWorkInTheWay()const;bool waitForOwnWork(QPushButton* button);
  QString baseRevision_;
  QString metadataText_; // Canonical metadata; display-only wrap characters never enter diagnostics copies.
- QJsonObject draft_;QString observed_;bool loading_=false,appearancePreviewed_=false,dirty_=false,conflict_=false,initialProfile_=false;int profileIndex_=-1;
+ QJsonObject draft_;QString observed_;bool loading_=false,appearancePreviewed_=false,dirty_=false,queueingEdit_=false,conflict_=false,initialProfile_=false;int profileIndex_=-1;
  // Cloudflare R2's Account ID and Jurisdiction (#1678), and the line saying Account ID, Jurisdiction
  // and Bucket aren't saved.
  QLineEdit* r2AccountId_=nullptr;QComboBox* r2Jurisdiction_=nullptr;QLabel* r2UnitStatus_=nullptr;
