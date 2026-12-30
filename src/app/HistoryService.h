@@ -1,7 +1,18 @@
 #pragma once
-#include "OperationService.h"
+#include "JsonReply.h"
+#include <QHash>
+#include <QSet>
+#include <atomic>
+#include <memory>
+#include <mutex>
 #include <QTimer>
 namespace putgd {
+class OperationService;
+class HistoryStore;
+class ProviderRegistry;
+struct HistoryQuery;
+struct Operation;
+struct StorageReceipt;
 class HistoryService final:public QObject {
  Q_OBJECT
 public:

@@ -1,4 +1,5 @@
 #include "TrayController.h"
+#include "app/OperationService.h"
 #include "core/StringsList.h"
 #include "app/FileUploads.h"
 #include "core/SensitiveText.h"

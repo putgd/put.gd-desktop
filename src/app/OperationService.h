@@ -3,6 +3,8 @@
 #include "core/HistoryStore.h"
 #include "core/SourceAdapter.h"
 #include "core/EditorJob.h"
+#include "AwaitProvider.h"
+#include "JsonReply.h"
 #include "RecordingService.h"
 #include "ScrollCaptureService.h"
 #include "TextService.h"
@@ -19,11 +21,9 @@
 #include <QLockFile>
 #include <atomic>
 #include <mutex>
-#include <future>
 #include <optional>
 #include "putgd/strings/resident.h"
 namespace putgd {
-using JsonReply=std::function<void(Error,QJsonObject)>;
 class CredentialStore;
 class FalseAlarmReports;
 class UnavailableSource final:public SourceAdapter {
@@ -792,12 +792,6 @@ private:
  void recoverJournal();
  int recoveryRetryMs_=2000,recoveryAttempts_=0;
 };
-// Callback adapters complete once, including ambiguous outcomes. Waiting occurs
-// exclusively on a worker, so the user session remains responsive.
-template<class T,class Start> T awaitProvider(Start start) {
- auto promise=std::make_shared<std::promise<T>>();auto future=promise->get_future();
- start([promise](T value) {promise->set_value(std::move(value));});return future.get();
-}
 template<class T,class Start> T OperationService::storageRequest(Start start) {
  StorageActivity activity(*this);
  return awaitProvider<T>(std::move(start));

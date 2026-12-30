@@ -1,4 +1,5 @@
 #include "HistoryService.h"
+#include "OperationService.h"
 #include "core/LinkFormat.h"
 #include "core/SaveFile.h"
 #include "core/PreviewSize.h"

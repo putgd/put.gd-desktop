@@ -26,6 +26,7 @@
 #include "storage/proton/ProtonProvider.h"
 #include "app/VersionCountService.h"
 #include "app/LocalServer.h"
+#include "app/OperationService.h"
 #include "app/DiagnosticsBundle.h"
 #include "app/LogService.h"
 #include "app/FalseAlarmReports.h"

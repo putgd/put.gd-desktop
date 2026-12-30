@@ -1,5 +1,6 @@
 #pragma once
 #include "app/HistoryService.h"
+#include "app/OperationService.h"
 #include <QCryptographicHash>
 #include <QJsonDocument>
 #include <QMutex>

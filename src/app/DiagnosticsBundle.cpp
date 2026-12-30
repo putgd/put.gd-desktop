@@ -1,4 +1,5 @@
 #include "DiagnosticsBundle.h"
+#include "OperationService.h"
 #include "core/BuildInfo.h"
 #include "core/SaveFile.h"
 #include "core/HostEnvironment.h"

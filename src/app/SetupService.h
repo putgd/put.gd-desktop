@@ -1,5 +1,5 @@
 #pragma once
-#include "OperationService.h"
+#include "JsonReply.h"
 #include "secrets/CredentialStore.h"
 #include "DestinationStatus.h"
 #include <QQueue>

@@ -1,5 +1,5 @@
 #pragma once
-#include "app/OperationService.h"
+#include "app/JsonReply.h"
 #include "app/ErrorLog.h"
 #include "PanelTone.h"
 #include "TrayCalendar.h"
@@ -21,6 +21,7 @@ class QMenu;
 class QSystemTrayIcon;
 
 namespace putgd {
+class OperationService;
 #ifdef Q_OS_LINUX
 class NativeTray;
 struct NotificationAction;

@@ -1,9 +1,12 @@
 #pragma once
-#include "OperationService.h"
+#include "JsonReply.h"
+#include <QHash>
 #include <QObject>
 #include <QSet>
 #include <memory>
 namespace putgd {
+class OperationService;
+struct Settings;
 // Share as one page (#2179), called an album wherever people see it (council 2026-12-02): the draft (the unfinished
 // album), page.share, page.inspect and page.addToDraft.
 //

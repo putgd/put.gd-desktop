@@ -1,11 +1,15 @@
 #pragma once
-#include "OperationService.h"
+#include "JsonReply.h"
+#include <QHash>
+#include <QObject>
 #include <QDateTime>
 #include <optional>
 #include <QDir>
 #include <QSet>
 #include <QRegularExpression>
 namespace putgd {
+class OperationService;
+struct Settings;
 // What `diagnostics.bundle` asked for (#74 §3).
 struct BundleRequest {
  QString operationId;

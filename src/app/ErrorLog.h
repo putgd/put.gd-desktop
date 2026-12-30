@@ -1,11 +1,14 @@
 #pragma once
-#include "OperationService.h"
+#include "JsonReply.h"
 #include <QDateTime>
 #include <QHash>
 #include <QObject>
 #include <QSet>
 #include <deque>
 namespace putgd {
+class OperationService;
+class HistoryStore;
+struct ErrorLogQuery;
 // The error log (#1753): every user-facing error put.gd reports, kept so it can be
 // reviewed later in Settings → Error log, through errors.* and the MCP helper. It
 // lives in the history database's error_log table (HistoryStore), next to the items

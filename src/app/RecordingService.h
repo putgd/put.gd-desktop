@@ -1,4 +1,5 @@
 #pragma once
+#include "JsonReply.h"
 #include "RecordingBackend.h"
 #include "core/RecordingClicks.h"
 #include "core/Operation.h"
@@ -13,7 +14,6 @@
 #include <optional>
 
 namespace putgd {
-using JsonReply = std::function<void(Error, QJsonObject)>;
 // Owns the one active recording session: its durable intent (an operation in
 // state `recording`), the authoritative state machine, the edit model and the
 // private export staging. Media work lives behind RecordingBackend. Only the

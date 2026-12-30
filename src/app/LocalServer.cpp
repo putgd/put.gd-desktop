@@ -4,6 +4,7 @@
 #include "core/LinkFormat.h"
 #include "core/StorageReceipt.h"
 #include "LocalServer.h"
+#include "OperationService.h"
 #include "RecordingBackend.h"
 #include "ScrollBackend.h"
 #include "FalseAlarmReports.h"
