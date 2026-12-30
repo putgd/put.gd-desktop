@@ -20,6 +20,7 @@
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <optional>
 #include <thread>
 #include <vector>
 using namespace putgd;
@@ -65,7 +66,6 @@ const QStringList kQueryIndexNames{
  QStringLiteral("operations_last_upload"),
  QStringLiteral("operations_created_id"),
  QStringLiteral("operations_itemless_finished"),
- QStringLiteral("item_state_pending_share"),
  QStringLiteral("deletion_targets_active_history"),
  QStringLiteral("history_cat_created"),
  QStringLiteral("history_profile_created"),
@@ -77,6 +77,27 @@ const QStringList kQueryIndexNames{
  QStringLiteral("history_mime_pages"),
  QStringLiteral("history_shortening_url"),
  QStringLiteral("history_preview_media"),
+};
+struct ScopedFileSizeLimit {
+ rlimit before{};
+ void (*prevSig)(int)=SIG_DFL;
+ bool active=false;
+ bool engage(rlim_t limit) {
+  if(getrlimit(RLIMIT_FSIZE,&before)!=0)return false;
+  auto capped=before;
+  capped.rlim_cur=limit;
+  prevSig=std::signal(SIGXFSZ,SIG_IGN);
+  if(setrlimit(RLIMIT_FSIZE,&capped)!=0){std::signal(SIGXFSZ,prevSig);return false;}
+  active=true;
+  return true;
+ }
+ void release() {
+  if(!active)return;
+  setrlimit(RLIMIT_FSIZE,&before);
+  std::signal(SIGXFSZ,prevSig);
+  active=false;
+ }
+ ~ScopedFileSizeLimit() {release();}
 };
 bool dropAllQueryIndexes(const QString& path,const QString& connName) {
  bool ok=true;
@@ -101,14 +122,12 @@ int countQueryIndexes(const QString& path,const QString& connName) {
   db.setDatabaseName(path);
   if(db.open()) {
    QSqlQuery q(db);
-   if(q.exec("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ("
-             "'operations_last_upload','operations_created_id','operations_itemless_finished',"
-             "'item_state_pending_share','deletion_targets_active_history',"
-             "'history_cat_created','history_profile_created','history_remote_available',"
-             "'history_remote_deleted','history_remote_attention','history_failed_unknown',"
-             "'history_text_other','history_mime_pages','history_shortening_url','history_preview_media')")&&q.next()) {
-    count=q.value(0).toInt();
-   }
+   QStringList marks;
+   marks.reserve(kQueryIndexNames.size());
+   for(qsizetype i=0;i<kQueryIndexNames.size();++i)marks.append(QStringLiteral("?"));
+   q.prepare(QStringLiteral("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN (")+marks.join(QLatin1Char(','))+QStringLiteral(")"));
+   for(const auto& name:kQueryIndexNames)q.addBindValue(name);
+   if(q.exec()&&q.next())count=q.value(0).toInt();
    db.close();
   }
  }
@@ -1668,7 +1687,7 @@ private slots:
   }
  }
 
- // #4221: verify all 15 additive query indexes exist in sqlite_master after a writable open,
+ // #4221: verify all 14 additive query indexes exist in sqlite_master after a writable open,
  // schema stays at user_version=7 with zero new tables/triggers and DELETE journal mode,
  // and EXPLAIN QUERY PLAN uses the intended index with no bare table SCAN.
  void queryIndexesExistAndAreUsedByQueryPlans() {
@@ -1764,12 +1783,12 @@ private slots:
     {"operations_itemless_finished"});
    assertPlanUses("forget.checkShare",
     "SELECT 1 FROM item_state WHERE id='it-1' AND json_extract(data,'$.shareStatus') IN ('pending','unknown')",
-    {"item_state_pending_share"});
+    {"sqlite_autoindex_item_state_1"});
    assertPlanUses("forget.findRow",
     "SELECT 1 FROM history WHERE id='it-1' "
     "AND NOT EXISTS (SELECT 1 FROM deletion_targets WHERE history_id=history.id AND active=1) "
     "AND NOT EXISTS (SELECT 1 FROM item_state WHERE item_state.id=history.id AND json_extract(item_state.data,'$.shareStatus') IN ('pending','unknown'))",
-    {"deletion_targets_active_history", "item_state_pending_share"});
+    {"deletion_targets_active_history", "sqlite_autoindex_item_state_1"});
    assertPlanUses("list.category",
     "SELECT data FROM history WHERE 1=1 AND category='images' AND upload_status<>'cancelled' ORDER BY created DESC,id LIMIT 50 OFFSET 0",
     {"history_cat_created"});
@@ -1803,6 +1822,9 @@ private slots:
     {"history_failed_unknown"});
    assertPlanUses("list.textOther",
     "SELECT data FROM history WHERE 1=1 AND (category IN ('text','other')) IS TRUE AND upload_status<>'cancelled' ORDER BY created DESC,id LIMIT 50 OFFSET 0",
+    {"history_text_other"});
+   assertPlanUses("counts.textOther",
+    "SELECT count(*) FROM history WHERE 1=1 AND (category IN ('text','other')) IS TRUE AND upload_status<>'cancelled'",
     {"history_text_other"});
    assertPlanUses("list.mimePages",
     "SELECT data FROM history WHERE 1=1 AND (mime='application/vnd.putgd.page') IS TRUE ORDER BY created DESC,id LIMIT 200 OFFSET 0",
@@ -1843,8 +1865,8 @@ private slots:
 
  // #4221: verify exact parity of all rewritten queries (filters, remoteStatus, keyset tie-breaking,
  // albums/pagesHolding, counts across UTC + local timezones, alreadyShortened, previewIds, lastUpload,
- // recent, operationsSince, batched operations(), forget, expireBefore, clear) BOTH with the 15 query
- // indexes AND with all 15 stripped (unindexed legacy v7 fallback).
+ // recent, operationsSince, batched operations(), forget, expireBefore, clear) BOTH with the 14 query
+ // indexes AND with all 14 stripped (unindexed legacy v7 fallback).
  void queryIndexesMatchBaselineBehaviorAcrossFiltersAlbumsForgetCountsAndBatching() {
   auto runScenario = [&](bool stripIndexes) {
    QTemporaryDir d;
@@ -1946,32 +1968,24 @@ private slots:
     QSqlDatabase::removeDatabase(conn);
    }
 
-   rlimit beforeLimit{};
-   auto* prevSig = SIG_DFL;
-   bool limitActive = false;
-   auto restoreLimit = qScopeGuard([&] {
-    if (limitActive) {
-     setrlimit(RLIMIT_FSIZE, &beforeLimit);
-     std::signal(SIGXFSZ, prevSig);
-    }
-   });
+   std::optional<HistoryStore> storeHolder;
    if (stripIndexes) {
     QVERIFY(dropAllQueryIndexes(path, QStringLiteral("parity-strip")));
-    QCOMPARE(getrlimit(RLIMIT_FSIZE, &beforeLimit), 0);
-    auto capped = beforeLimit;
-    capped.rlim_cur = static_cast<rlim_t>(QFileInfo(path).size());
-    prevSig = std::signal(SIGXFSZ, SIG_IGN);
-    QCOMPARE(setrlimit(RLIMIT_FSIZE, &capped), 0);
-    limitActive = true;
+    ScopedFileSizeLimit limit;
+    QVERIFY(limit.engage(static_cast<rlim_t>(QFileInfo(path).size())));
+    storeHolder.emplace(path);
+    limit.release();
+   } else {
+    storeHolder.emplace(path);
    }
 
    {
-    HistoryStore store(path);
+    HistoryStore& store = *storeHolder;
     QVERIFY2(!store.error(), qPrintable(store.error().code + ": " + store.error().message));
     if (stripIndexes) {
      QCOMPARE(countQueryIndexes(path, QStringLiteral("parity-chk-0")), 0);
     } else {
-     QCOMPARE(countQueryIndexes(path, QStringLiteral("parity-chk-15")), kQueryIndexNames.size());
+     QCOMPARE(countQueryIndexes(path, QStringLiteral("parity-chk-all")), kQueryIndexNames.size());
     }
 
     auto idsOf = [&](const HistoryQuery& q) {
@@ -2131,12 +2145,7 @@ private slots:
     QCOMPARE(availCnt["total"].toInt(), 5);
     QCOMPARE(availCnt["days"].toArray(), QJsonArray({1.0, 0.0, 1.0, 1.0, 2.0}));
    }
-
-   if (limitActive) {
-    setrlimit(RLIMIT_FSIZE, &beforeLimit);
-    std::signal(SIGXFSZ, prevSig);
-    limitActive = false;
-   }
+   storeHolder.reset();
 
    // Test write operations (forget, expireBefore, clear) and >200-op batched operations() on the indexed run.
    if (!stripIndexes) {
@@ -2268,32 +2277,27 @@ private slots:
    QVERIFY(!err);
   }
 
-  // Strip all 15 query indexes so the DB looks like an un-upgraded legacy schema-7 DB.
+  // Strip all 14 query indexes so the DB looks like an un-upgraded legacy schema-7 DB.
   QVERIFY(dropAllQueryIndexes(path, QStringLiteral("dg-strip")));
   QCOMPARE(countQueryIndexes(path, QStringLiteral("dg-strip-chk")), 0);
 
   // 2) Full-disk (ENOSPC / RLIMIT_FSIZE) rollback during ensureQueryIndexes().
   {
-   rlimit before{};
-   QCOMPARE(getrlimit(RLIMIT_FSIZE, &before), 0);
-   auto capped = before;
-   capped.rlim_cur = static_cast<rlim_t>(QFileInfo(path).size());
-   auto* prevSig = std::signal(SIGXFSZ, SIG_IGN);
-   QCOMPARE(setrlimit(RLIMIT_FSIZE, &capped), 0);
-   auto restore = qScopeGuard([&] {
-    setrlimit(RLIMIT_FSIZE, &before);
-    std::signal(SIGXFSZ, prevSig);
-   });
-
-   HistoryStore fullStore(path);
-   QVERIFY2(!fullStore.error(), qPrintable(fullStore.error().code + ": " + fullStore.error().message));
+   const auto cappedSize = static_cast<rlim_t>(QFileInfo(path).size());
+   std::optional<HistoryStore> fullStore;
+   {
+    ScopedFileSizeLimit limit;
+    QVERIFY(limit.engage(cappedSize));
+    fullStore.emplace(path);
+   }
+   QVERIFY2(!fullStore->error(), qPrintable(fullStore->error().code + ": " + fullStore->error().message));
    Error err;
-   const auto page = fullStore.list({});
+   const auto page = fullStore->list({});
    QVERIFY(!page.error);
    QCOMPARE(page.total, qint64(41));
-   QCOMPARE(fullStore.counts({}, {}, &err)["total"].toInt(), 41); QVERIFY(!err);
-   QVERIFY(fullStore.lastUpload("prof-raw", &err).has_value()); QVERIFY(!err);
-   QVERIFY(fullStore.pagesHolding({"dg-it-raw"}, &err).isEmpty()); QVERIFY(!err);
+   QCOMPARE(fullStore->counts({}, {}, &err)["total"].toInt(), 41); QVERIFY(!err);
+   QVERIFY(fullStore->lastUpload("prof-raw", &err).has_value()); QVERIFY(!err);
+   QVERIFY(fullStore->pagesHolding({"dg-it-raw"}, &err).isEmpty()); QVERIFY(!err);
 
    // Oversized write still fails cleanly with history_io.
    Operation bigOp; bigOp.id = "enospc-big"; bigOp.created = "2026-12-29T00:00:00.000Z";
@@ -2302,13 +2306,21 @@ private slots:
    bigItem.artifact.name = QString(64000, 'x') + ".png";
    bigItem.artifact.mime = "image/png"; bigItem.artifact.category = "images"; bigItem.uploadStatus = "uploaded";
    bigOp.items = {bigItem};
-   QCOMPARE(fullStore.saveOperation(bigOp).code, QString("history_io"));
-
-   restore.dismiss();
-   setrlimit(RLIMIT_FSIZE, &before);
-   std::signal(SIGXFSZ, prevSig);
+   Error saveErr;
+   {
+    ScopedFileSizeLimit limit;
+    QVERIFY(limit.engage(cappedSize));
+    saveErr = fullStore->saveOperation(bigOp);
+   }
+   QCOMPARE(saveErr.code, QString("history_io"));
   }
   QCOMPARE(countQueryIndexes(path, QStringLiteral("enospc-idx-chk")), 0);
+  // Subsequent opens on the same path do not retry the suppressed failed indexes.
+  {
+   HistoryStore afterFull(path);
+   QVERIFY2(!afterFull.error(), qPrintable(afterFull.error().code + ": " + afterFull.error().message));
+  }
+  QCOMPARE(countQueryIndexes(path, QStringLiteral("enospc-no-retry-chk")), 0);
   {
    const QString chk = QStringLiteral("enospc-integrity");
    {
@@ -2325,26 +2337,149 @@ private slots:
 
   // 3) Read-only filesystem legacy v7 fallback (skipped when running as root).
   if (geteuid() != 0) {
-   QVERIFY(QFile::setPermissions(path, QFile::ReadOwner));
-   QVERIFY(QFile::setPermissions(roDir, QFile::ReadOwner | QFile::ExeOwner));
-   auto restorePerms = qScopeGuard([&] {
-    QFile::setPermissions(roDir, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
-    QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner);
-   });
+   HistoryStore::clearFailedQueryIndexesForTesting(path);
    {
-    HistoryStore ro(path);
-    QVERIFY2(!ro.error(), qPrintable(ro.error().code + ": " + ro.error().message));
-    Error err;
-    QCOMPARE(ro.list({}).total, qint64(41));
-    QCOMPARE(ro.counts({}, {}, &err)["total"].toInt(), 41); QVERIFY(!err);
-    QVERIFY(ro.lastUpload("prof-raw", &err).has_value()); QVERIFY(!err);
-    QCOMPARE(ro.operations({"dg-op-raw"}, &err, false).size(), 1); QVERIFY(!err);
-    QVERIFY(ro.pagesHolding({"dg-it-raw"}, &err).isEmpty()); QVERIFY(!err);
-    Operation wop; wop.id = "ro-write"; wop.restore(OperationState::Completed); wop.settings = settings;
-    QCOMPARE(ro.saveOperation(wop).code, QString("history_io"));
+    QVERIFY(QFile::setPermissions(path, QFile::ReadOwner));
+    QVERIFY(QFile::setPermissions(roDir, QFile::ReadOwner | QFile::ExeOwner));
+    auto restorePerms = qScopeGuard([&] {
+     QFile::setPermissions(roDir, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+     QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner);
+    });
+    {
+     HistoryStore ro(path);
+     QVERIFY2(!ro.error(), qPrintable(ro.error().code + ": " + ro.error().message));
+     Error err;
+     QCOMPARE(ro.list({}).total, qint64(41));
+     QCOMPARE(ro.counts({}, {}, &err)["total"].toInt(), 41); QVERIFY(!err);
+     QVERIFY(ro.lastUpload("prof-raw", &err).has_value()); QVERIFY(!err);
+     QCOMPARE(ro.operations({"dg-op-raw"}, &err, false).size(), 1); QVERIFY(!err);
+     QVERIFY(ro.pagesHolding({"dg-it-raw"}, &err).isEmpty()); QVERIFY(!err);
+     Operation wop; wop.id = "ro-write"; wop.restore(OperationState::Completed); wop.settings = settings;
+     QCOMPARE(ro.saveOperation(wop).code, QString("history_io"));
+    }
+    QCOMPARE(countQueryIndexes(path, QStringLiteral("ro-idx-chk")), 0);
    }
-   QCOMPARE(countQueryIndexes(path, QStringLiteral("ro-idx-chk")), 0);
+   // Read-only failure also suppresses retries on subsequent opens for the same path.
+   {
+    HistoryStore afterRo(path);
+    QVERIFY2(!afterRo.error(), qPrintable(afterRo.error().code + ": " + afterRo.error().message));
+   }
+   QCOMPARE(countQueryIndexes(path, QStringLiteral("ro-no-retry-chk")), 0);
   }
+ }
+
+ // #4221: A persistent failure on one optional query index (e.g., malformed JSON in history.data
+ // breaking history_shortening_url) must still create and keep all other independent indexes and
+ // must not retry the failed index on subsequent HistoryStore opens for the same path.
+ void failedQueryIndexDoesNotDiscardSiblingsOrRetryOnReopen() {
+  QTemporaryDir d;
+  const auto path = d.filePath("malformed-json.sqlite");
+  const auto settings = Settings::fromValidated(Settings::defaults());
+  {
+   HistoryStore init(path);
+   QVERIFY(!init.error());
+   Operation op; op.id = "good-op"; op.created = "2026-12-20T00:00:00.000Z";
+   op.restore(OperationState::Completed); op.settings = settings; op.destination.profileId = "prof-1";
+   OperationItem item; item.artifact.id = "good-it"; item.artifact.name = "good.png";
+   item.artifact.mime = "image/png"; item.artifact.category = "images"; item.uploadStatus = "uploaded";
+   op.items = {item};
+   QVERIFY(!init.saveOperation(op));
+  }
+  QVERIFY(dropAllQueryIndexes(path, QStringLiteral("b1-strip")));
+  QCOMPARE(countQueryIndexes(path, QStringLiteral("b1-strip-chk")), 0);
+
+  // Inject one row with malformed JSON in history.data so only history_shortening_url fails.
+  {
+   const QString conn = QStringLiteral("b1-inject");
+   {
+    auto db = QSqlDatabase::addDatabase("QSQLITE", conn);
+    db.setDatabaseName(path);
+    QVERIFY(db.open());
+    QSqlQuery q(db);
+    q.prepare("INSERT INTO history(id,operation_id,item_id,created,name,mime,category,profile_id,upload_status,local_status,remote_status,data,publication_identity) "
+              "VALUES('bad-json','op-bad','bad-json','2026-12-20T01:00:00.000Z','bad.png','image/png','images','prof-1','uploaded','disabled','present',?,'')");
+    q.addBindValue(QStringLiteral("{malformed json"));
+    QVERIFY(q.exec());
+    db.close();
+   }
+   QSqlDatabase::removeDatabase(conn);
+  }
+
+  // (a) Opening HistoryStore builds and commits all 13 independent sibling indexes (both before
+  // and after history_shortening_url) while rolling back only the failing index.
+  {
+   HistoryStore first(path);
+   QVERIFY2(!first.error(), qPrintable(first.error().code + ": " + first.error().message));
+  }
+  QCOMPARE(countQueryIndexes(path, QStringLiteral("b1-after-first")), kQueryIndexNames.size() - 1);
+  {
+   const QString conn = QStringLiteral("b1-inspect");
+   {
+    auto db = QSqlDatabase::addDatabase("QSQLITE", conn);
+    db.setDatabaseName(path);
+    QVERIFY(db.open());
+    QSqlQuery q(db);
+    QVERIFY(q.exec("SELECT 1 FROM sqlite_master WHERE type='index' AND name='history_shortening_url'"));
+    QVERIFY(!q.next());
+    q.finish();
+    QVERIFY(q.exec("SELECT 1 FROM sqlite_master WHERE type='index' AND name='history_preview_media'"));
+    QVERIFY(q.next());
+    db.close();
+   }
+   QSqlDatabase::removeDatabase(conn);
+  }
+
+  // (b1) Subsequent opens do not retry history_shortening_url or block on the write lock.
+  {
+   auto restoreBusy = qScopeGuard([] { HistoryStore::setBusyHandlingForTesting(-1, -1); });
+   HistoryStore::setBusyHandlingForTesting(50, 200);
+   const QString lockConn = QStringLiteral("b1-writer-lock");
+   {
+    auto db = QSqlDatabase::addDatabase("QSQLITE", lockConn);
+    db.setDatabaseName(path);
+    QVERIFY(db.open());
+    QSqlQuery q(db);
+    QVERIFY(q.exec("BEGIN IMMEDIATE"));
+    HistoryStore second(path);
+    QVERIFY2(!second.error(), qPrintable(second.error().code + ": " + second.error().message));
+    Error err;
+    QCOMPARE(second.counts({}, {}, &err)["total"].toInt(), 2);
+    QVERIFY(!err);
+    QVERIFY(q.exec("ROLLBACK"));
+    db.close();
+   }
+   QSqlDatabase::removeDatabase(lockConn);
+  }
+
+  // (b2) Even after repairing the bad row externally, the failed index remains suppressed for
+  // this process+path until reset, proving subsequent opens do not re-attempt it.
+  {
+   const QString conn = QStringLiteral("b1-repair");
+   {
+    auto db = QSqlDatabase::addDatabase("QSQLITE", conn);
+    db.setDatabaseName(path);
+    QVERIFY(db.open());
+    QSqlQuery q(db);
+    q.prepare("UPDATE history SET data=? WHERE id='bad-json'");
+    q.addBindValue(QByteArray("{\"id\":\"bad-json\",\"operationId\":\"op-bad\",\"itemId\":\"bad-json\"}"));
+    QVERIFY(q.exec());
+    db.close();
+   }
+   QSqlDatabase::removeDatabase(conn);
+  }
+  {
+   HistoryStore third(path);
+   QVERIFY2(!third.error(), qPrintable(third.error().code + ": " + third.error().message));
+  }
+  QCOMPARE(countQueryIndexes(path, QStringLiteral("b1-still-suppressed")), kQueryIndexNames.size() - 1);
+
+  // Clearing the test suppression allows a fresh open to build the remaining index.
+  HistoryStore::clearFailedQueryIndexesForTesting(path);
+  {
+   HistoryStore fourth(path);
+   QVERIFY2(!fourth.error(), qPrintable(fourth.error().code + ": " + fourth.error().message));
+  }
+  QCOMPARE(countQueryIndexes(path, QStringLiteral("b1-after-reset")), kQueryIndexNames.size());
  }
 
  // #4221: A single damaged SQLite B-tree leaf page must fail the read that touches it

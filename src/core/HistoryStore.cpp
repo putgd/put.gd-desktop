@@ -16,6 +16,7 @@
 #include <QCryptographicHash>
 #include <atomic>
 #include <chrono>
+#include <iterator>
 #include "putgd/strings/core.h"
 namespace putgd {
 namespace {
@@ -24,6 +25,53 @@ constexpr int defaultWriteRetryWindowMs=25000;
 constexpr int maxWriteAttemptTimeoutMs=5000;
 std::atomic<int> configuredBusyTimeoutMs{defaultBusyTimeoutMs};
 std::atomic<int> configuredWriteRetryWindowMs{defaultWriteRetryWindowMs};
+QString canonicalDatabasePath(const QString& path) {
+ const QFileInfo info(path);
+ const auto canonical=info.canonicalFilePath();
+ return canonical.isEmpty()?QDir::cleanPath(info.absoluteFilePath()):canonical;
+}
+struct QueryIndexSpec {
+ const char* name;
+ const char* ddl;
+};
+constexpr QueryIndexSpec kQueryIndexes[]={
+ {"operations_last_upload",
+  "CREATE INDEX IF NOT EXISTS operations_last_upload ON operations(json_extract(data,'$.destination.profileId'),json_extract(data,'$.created') DESC,id) WHERE json_extract(data,'$.state') IN ('completed','partial','failed')"},
+ {"operations_created_id",
+  "CREATE INDEX IF NOT EXISTS operations_created_id ON operations(json_extract(data,'$.created') DESC,id)"},
+ {"operations_itemless_finished",
+  "CREATE INDEX IF NOT EXISTS operations_itemless_finished ON operations(id) WHERE COALESCE(json_array_length(data,'$.items'),0)=0 AND json_extract(data,'$.state') NOT IN ('accepted','acquiring','editing','recording','recognizing','stored','running')"},
+ {"deletion_targets_active_history",
+  "CREATE INDEX IF NOT EXISTS deletion_targets_active_history ON deletion_targets(history_id) WHERE active=1"},
+ {"history_cat_created",
+  "CREATE INDEX IF NOT EXISTS history_cat_created ON history(category,created DESC,id,upload_status)"},
+ {"history_profile_created",
+  "CREATE INDEX IF NOT EXISTS history_profile_created ON history(profile_id,created DESC,id,upload_status)"},
+ {"history_remote_available",
+  "CREATE INDEX IF NOT EXISTS history_remote_available ON history(created DESC,id,upload_status) WHERE ((upload_status='uploaded' OR category='links') AND remote_status IN ('present','not_requested')) IS TRUE"},
+ {"history_remote_deleted",
+  "CREATE INDEX IF NOT EXISTS history_remote_deleted ON history(created DESC,id,upload_status) WHERE (remote_status IN ('removed','already_missing')) IS TRUE"},
+ {"history_remote_attention",
+  "CREATE INDEX IF NOT EXISTS history_remote_attention ON history(created DESC,id,upload_status) WHERE (remote_status NOT IN ('present','not_requested','removed','already_missing')) IS TRUE"},
+ {"history_failed_unknown",
+  "CREATE INDEX IF NOT EXISTS history_failed_unknown ON history(created DESC,id,upload_status) WHERE (upload_status IN ('failed','unknown')) IS TRUE"},
+ {"history_text_other",
+  "CREATE INDEX IF NOT EXISTS history_text_other ON history(created DESC,id,upload_status,category) WHERE (category IN ('text','other')) IS TRUE"},
+ {"history_mime_pages",
+  "CREATE INDEX IF NOT EXISTS history_mime_pages ON history(created DESC,id,upload_status) WHERE (mime='application/vnd.putgd.page') IS TRUE"},
+ {"history_shortening_url",
+  "CREATE INDEX IF NOT EXISTS history_shortening_url ON history(json_extract(data,'$.shortening.url')) WHERE json_extract(data,'$.shortening.url') IS NOT NULL"},
+ {"history_preview_media",
+  "CREATE INDEX IF NOT EXISTS history_preview_media ON history(id,category) WHERE (category IN ('images','videos')) IS TRUE"},
+};
+std::mutex& failedQueryIndexesMutex() {
+ static std::mutex mutex;
+ return mutex;
+}
+QHash<QString,QSet<QString>>& failedQueryIndexes() {
+ static QHash<QString,QSet<QString>> cache;
+ return cache;
+}
 // Serializes in-process writes per canonical database path so concurrent uploads
 // queue cleanly instead of racing SQLite's busy_timeout against one another (#3259).
 std::shared_ptr<std::timed_mutex> writeMutexFor(const QString& path) {
@@ -224,10 +272,19 @@ QJsonObject HistoryPage::toJson() const {return {{"records",records},{"total",do
 bool HistoryStore::Database::open() {return noted(QSqlDatabase::open(),*this);}
 // As queries: QSqlDatabase's own calls run the same statements but leave out SQLite's error code.
 bool HistoryStore::Database::transaction() {return Query(*this).exec("BEGIN");}
-bool HistoryStore::Database::commit() {return Query(*this).exec("COMMIT");}
+bool HistoryStore::Database::commit() {
+ if(Query(*this).exec("COMMIT"))return true;
+ if(!reason.isValid()&&lastError().isValid())reason=lastError();
+ return false;
+}
 void HistoryStore::setBusyHandlingForTesting(int busyTimeoutMs,int writeRetryWindowMs) {
  configuredBusyTimeoutMs.store(busyTimeoutMs<0?defaultBusyTimeoutMs:busyTimeoutMs);
  configuredWriteRetryWindowMs.store(writeRetryWindowMs<0?defaultWriteRetryWindowMs:writeRetryWindowMs);
+}
+void HistoryStore::clearFailedQueryIndexesForTesting(const QString& path) {
+ std::lock_guard guard(failedQueryIndexesMutex());
+ if(path.isEmpty())failedQueryIndexes().clear();
+ else failedQueryIndexes().remove(canonicalDatabasePath(path));
 }
 int HistoryStore::writeRetryWindowMs() {return configuredWriteRetryWindowMs.load();}
 template<class Fn> Error HistoryStore::runWrite(Fn&& fn) {
@@ -355,62 +412,85 @@ Error HistoryStore::ensureQueryIndexes() {
  // Keep PRAGMA user_version=7 and all existing tables/columns untouched so older
  // releases can still open and write to this database cleanly after a downgrade.
  // All objects here are optional additive indexes on existing tables (zero new
- // tables, zero triggers): if disk-full, read-only, or I/O errors prevent
- // creating them, roll back cleanly and continue using the same queries.
- static const QStringList requiredIndexes{
-  QStringLiteral("operations_last_upload"),
-  QStringLiteral("operations_created_id"),
-  QStringLiteral("operations_itemless_finished"),
-  QStringLiteral("item_state_pending_share"),
-  QStringLiteral("deletion_targets_active_history"),
-  QStringLiteral("history_cat_created"),
-  QStringLiteral("history_profile_created"),
-  QStringLiteral("history_remote_available"),
-  QStringLiteral("history_remote_deleted"),
-  QStringLiteral("history_remote_attention"),
-  QStringLiteral("history_failed_unknown"),
-  QStringLiteral("history_text_other"),
-  QStringLiteral("history_mime_pages"),
-  QStringLiteral("history_shortening_url"),
-  QStringLiteral("history_preview_media"),
- };
+ // tables, zero triggers): build each missing index in its own transaction so a
+ // failure on one (e.g. malformed JSON or disk full mid-way) never discards the
+ // others, and remember failed index names per database path in this process so
+ // subsequent opens do not retry them in a loop.
+ const QString dbKey=canonicalDatabasePath(db_.databaseName());
+ QSet<QString> suppressed;
+ {
+  std::lock_guard guard(failedQueryIndexesMutex());
+  suppressed=failedQueryIndexes().value(dbKey);
+ }
+ if(suppressed.size()>=static_cast<qsizetype>(std::size(kQueryIndexes))){
+  bool allSuppressed=true;
+  for(const auto& spec:kQueryIndexes)if(!suppressed.contains(QString::fromLatin1(spec.name))){allSuppressed=false;break;}
+  if(allSuppressed)return {};
+ }
  Query q(db_);
- if(!q.exec("SELECT name FROM sqlite_master WHERE type='index' AND name IN ('operations_last_upload','operations_created_id','operations_itemless_finished','item_state_pending_share','deletion_targets_active_history','history_cat_created','history_profile_created','history_remote_available','history_remote_deleted','history_remote_attention','history_failed_unknown','history_text_other','history_mime_pages','history_shortening_url','history_preview_media')"))return sqlError();
+ if(!q.exec("SELECT name FROM sqlite_master WHERE type='index'"))return sqlError();
  QSet<QString> existing;
  while(q.next())existing.insert(q.value(0).toString());
  if(q.lastError().isValid())return sqlError();
  q.finish();
- bool allPresent=true;
- for(const auto& name:requiredIndexes)if(!existing.contains(name)){allPresent=false;break;}
- if(allPresent)return {};
- const auto err=runWrite([&]() -> Error {
-  if(!beginWrite())return isReadOnlyReason()?Error{}:sqlError();
-  Query w(db_);
-  auto exec=[&](const QString& sql){return w.exec(sql);};
-  bool ok=true;
-  if(ok)ok=exec("CREATE INDEX IF NOT EXISTS operations_last_upload ON operations(json_extract(data,'$.destination.profileId'),json_extract(data,'$.created') DESC,id) WHERE json_extract(data,'$.state') IN ('completed','partial','failed')");
-  if(ok)ok=exec("CREATE INDEX IF NOT EXISTS operations_created_id ON operations(json_extract(data,'$.created') DESC,id)");
-  if(ok)ok=exec("CREATE INDEX IF NOT EXISTS operations_itemless_finished ON operations(id) WHERE COALESCE(json_array_length(data,'$.items'),0)=0 AND json_extract(data,'$.state') NOT IN ('accepted','acquiring','editing','recording','recognizing','stored','running')");
-  if(ok)ok=exec("CREATE UNIQUE INDEX IF NOT EXISTS item_state_pending_share ON item_state(id) WHERE json_extract(data,'$.shareStatus') IN ('pending','unknown')");
-  if(ok)ok=exec("CREATE INDEX IF NOT EXISTS deletion_targets_active_history ON deletion_targets(history_id) WHERE active=1");
-  if(ok)ok=exec("CREATE INDEX IF NOT EXISTS history_cat_created ON history(category,created DESC,id,upload_status)");
-  if(ok)ok=exec("CREATE INDEX IF NOT EXISTS history_profile_created ON history(profile_id,created DESC,id,upload_status)");
-  if(ok)ok=exec("CREATE INDEX IF NOT EXISTS history_remote_available ON history(created DESC,id,upload_status) WHERE ((upload_status='uploaded' OR category='links') AND remote_status IN ('present','not_requested')) IS TRUE");
-  if(ok)ok=exec("CREATE INDEX IF NOT EXISTS history_remote_deleted ON history(created DESC,id,upload_status) WHERE (remote_status IN ('removed','already_missing')) IS TRUE");
-  if(ok)ok=exec("CREATE INDEX IF NOT EXISTS history_remote_attention ON history(created DESC,id,upload_status) WHERE (remote_status NOT IN ('present','not_requested','removed','already_missing')) IS TRUE");
-  if(ok)ok=exec("CREATE INDEX IF NOT EXISTS history_failed_unknown ON history(created DESC,id) WHERE (upload_status IN ('failed','unknown')) IS TRUE");
-  if(ok)ok=exec("CREATE INDEX IF NOT EXISTS history_text_other ON history(created DESC,id,upload_status) WHERE (category IN ('text','other')) IS TRUE");
-  if(ok)ok=exec("CREATE INDEX IF NOT EXISTS history_mime_pages ON history(created DESC,id,upload_status) WHERE (mime='application/vnd.putgd.page') IS TRUE");
-  if(ok)ok=exec("CREATE INDEX IF NOT EXISTS history_shortening_url ON history(json_extract(data,'$.shortening.url')) WHERE json_extract(data,'$.shortening.url') IS NOT NULL");
-  if(ok)ok=exec("CREATE INDEX IF NOT EXISTS history_preview_media ON history(id,category) WHERE (category IN ('images','videos')) IS TRUE");
-  if(!ok||!db_.commit()){const bool ro=isReadOnlyReason();db_.rollback();return ro?Error{}:sqlError();}
-  return {};
- });
- if(err){
-  if(!isReadOnlyReason()){
-   logging::warning(logHistory(),"Optional History query indexes could not be prepared; continuing with fallback scans",{{"code",err.code},{"sqliteCode",reason.nativeErrorCode()},{"sqliteError",reason.databaseText()}});
+ QList<const QueryIndexSpec*> missing;
+ for(const auto& spec:kQueryIndexes){
+  const auto name=QString::fromLatin1(spec.name);
+  if(!existing.contains(name)&&!suppressed.contains(name))missing.append(&spec);
+ }
+ if(missing.isEmpty())return {};
+ auto recordFailure=[&](const QString& name){
+  std::lock_guard guard(failedQueryIndexesMutex());
+  failedQueryIndexes()[dbKey].insert(name);
+ };
+ for(qsizetype i=0;i<missing.size();++i){
+  const auto& spec=*missing[i];
+  const auto name=QString::fromLatin1(spec.name);
+  bool readOnly=false;
+  bool diskFull=false;
+  bool statementFailed=false;
+  QSqlError failureReason;
+  const auto err=runWrite([&]() -> Error {
+   readOnly=false;diskFull=false;statementFailed=false;failureReason={};
+   if(!beginWrite()){
+    if(isReadOnlyReason()){readOnly=true;return {};}
+    diskFull=((reason.nativeErrorCode().toInt()&0xff)==13); // SQLITE_FULL
+    statementFailed=true;failureReason=reason;
+    return {"history_io",{},{}};
+   }
+   Query w(db_);
+   if(!w.exec(QString::fromLatin1(spec.ddl))||!db_.commit()){
+    const bool ro=isReadOnlyReason();
+    const int code=reason.nativeErrorCode().toInt()&0xff;
+    failureReason=reason;
+    db_.rollback();
+    if(ro){readOnly=true;return {};}
+    diskFull=(code==13); // SQLITE_FULL
+    statementFailed=true;
+    return {"history_io",{},{}};
+   }
+   return {};
+  });
+  if(readOnly){
+   std::lock_guard guard(failedQueryIndexesMutex());
+   auto& cached=failedQueryIndexes()[dbKey];
+   for(qsizetype j=i;j<missing.size();++j)cached.insert(QString::fromLatin1(missing[j]->name));
+   reason={};
+   break;
   }
-  reason={};
+  if(err){
+   recordFailure(name);
+   if(statementFailed){
+    logging::warning(logHistory(),"Optional History query index could not be created; continuing with fallback scans",{{"index",name},{"sqliteCode",failureReason.nativeErrorCode()},{"sqliteError",failureReason.databaseText()}});
+   }
+   reason={};
+   if(diskFull){
+    std::lock_guard guard(failedQueryIndexesMutex());
+    auto& cached=failedQueryIndexes()[dbKey];
+    for(qsizetype j=i+1;j<missing.size();++j)cached.insert(QString::fromLatin1(missing[j]->name));
+    break;
+   }
+  }
  }
  return {};
 }
@@ -1014,9 +1094,10 @@ Error HistoryStore::attachPreview(const QString& id,const QString& path){
 QStringList HistoryStore::previewIds(const QString& after,Error& error,bool imagesOnly) const {
  if(error_){error=error_;return {};}
  Query q(db_);
- // Keep category a filter on the ordered id range matching history_preview_media(id,category).
- // Keeping (category='images') IS TRUE prevents SQLite from picking history_category and
- // sorting all remaining matches again for every 128-row page.
+ // Repeat (category IN ('images','videos')) IS TRUE in imagesOnly so SQLite's partial-index
+ // matcher still selects history_preview_media(id,category) on the ordered id range;
+ // (category='images') IS TRUE then filters inside that covering index instead of letting
+ // the planner pick history_category and re-sort every 128-row page.
  q.prepare(imagesOnly?"SELECT id FROM history WHERE id>? AND (category IN ('images','videos')) IS TRUE AND (category='images') IS TRUE ORDER BY id LIMIT 128":
                       "SELECT id FROM history WHERE id>? AND (category IN ('images','videos')) IS TRUE ORDER BY id LIMIT 128");
  q.addBindValue(after.isNull()?QStringLiteral(""):after);

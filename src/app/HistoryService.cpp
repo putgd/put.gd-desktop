@@ -425,7 +425,13 @@ bool sftpCleanupUnconfirmed(const QJsonObject& record,const Operation* op) {
  return !error.value("details").toObject().value("path").toString().isEmpty()
   &&error.value("message").toString().contains(QStringLiteral("confirm whether the partial file"),Qt::CaseInsensitive);
 }
-void appendLivePages(const QJsonArray& records,OperationCache& operations,const ProviderRegistry& providers,const QJsonArray& profiles,QJsonArray& pages) {
+// The live pages in History holding any of `historyIds`, newest first: a page whose bytes may still be
+// at its destination (uploaded, unknown, or an SFTP failure whose cleanup the server didn't confirm, and
+// not removed or already missing).
+QJsonArray livePagesHolding(const HistoryStore& store,const QStringList& historyIds,OperationCache& operations,const ProviderRegistry& providers,const QJsonArray& profiles,Error& e) {
+ QJsonArray pages;
+ const auto records=store.pagesHolding(historyIds,&e);
+ if(e)return {};
  for(const auto& value:records) {
   const auto record=value.toObject();const auto status=record.value("uploadStatus").toString();
   if(!record.contains("page"))continue;
@@ -469,12 +475,6 @@ void appendLivePages(const QJsonArray& records,OperationCache& operations,const 
   if(page.value("secondCopy").toBool())live["note"]=QStringLiteral("secondCopy");
   pages.append(live);
  }
-}
-QJsonArray livePagesHolding(const HistoryStore& store,const QStringList& historyIds,OperationCache& operations,const ProviderRegistry& providers,const QJsonArray& profiles,Error& e) {
- QJsonArray pages;
- const auto records=store.pagesHolding(historyIds,&e);
- if(e)return {};
- appendLivePages(records,operations,providers,profiles,pages);
  return pages;
 }
 }
@@ -493,18 +493,6 @@ QJsonObject HistoryService::pageAddable(const QJsonObject& record,const Operatio
  if(presentAt(retained,bytes))return {{"ok",true}};
  if(local.status=="saved"){if(presentAt(local.path,bytes))return {{"ok",true}};return no(putgd::strings::resident::history_service::the_local_copy_moved_changed());}
  return no(putgd::strings::resident::history_service::put_gds_copy_was_cleaned());
-}
-QJsonArray HistoryService::livePages(const HistoryStore& store,const ProviderRegistry& providers,const QJsonArray& profiles,Error& e) {
- QJsonArray pages;OperationCache operations(store);
- HistoryQuery query;query.mime=QString::fromLatin1(OperationService::pageMime);query.limit=200;
- for(;;) {
-  const auto found=store.list(query);if(found.error){e=found.error;return {};}
-  appendLivePages(found.records,operations,providers,profiles,pages);
-  // Paged by keyset, not OFFSET: a record another request removes meanwhile never shifts a later page out of the scan.
-  if(found.records.size()<query.limit)break;
-  const auto last=found.records.last().toObject();query.afterCreated=last.value("created").toString();query.afterId=last.value("id").toString();
- }
- return pages;
 }
 QJsonArray HistoryService::onPages(const QJsonArray& livePages,const QString& historyId) {
  QJsonArray holding;

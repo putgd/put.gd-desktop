@@ -29,6 +29,8 @@ public:
  HistoryStore(const HistoryStore&)=delete;
  // Test hook for deterministic busy-timeout and write-retry coverage; negative restores defaults.
  static void setBusyHandlingForTesting(int busyTimeoutMs,int writeRetryWindowMs);
+ // Test hook to reset per-path suppression of optional query index builds that failed in this process.
+ static void clearFailedQueryIndexesForTesting(const QString& path={});
  // How long a write keeps trying while another connection holds the lock.
  static int writeRetryWindowMs();
  Error error() const {return error_;}
