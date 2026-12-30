@@ -189,6 +189,12 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         server = create_server(adapter)
         for name, args, field, reason in [
             ('perform_action', {'action': 123}, 'action', 'invalid_type'),
+            ('perform_action', {'action': 'region', 'delay_seconds': '3'}, 'delay_seconds', 'invalid_type'),
+            ('manage_pins', {'action': 'move', 'x': 10}, 'action', 'invalid_value'),
+            ('manage_pins', {'action': 'list', 'x': 10}, 'x', 'unexpected_field'),
+            ('create_diagnostics_bundle', {'copy_link': True}, 'copy_link', 'invalid_value'),
+            ('drive_recording_review', {'action': 'placeMask', 'id': 'sample'}, None, 'missing'),
+            ('drive_recording_review', {'action': 'timelineHeight', 'id': 'sample'}, None, 'missing'),
             ('perform_action', {'action': 'ruler', 'delay_seconds': 3}, 'delay_seconds', 'invalid_value'),
             ('copy_history_image', {}, 'id', 'missing'),
             ('copy_history_image', {'id': 'test', 'private-key': 'private-value'}, None, 'unexpected_field'),
@@ -207,10 +213,16 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('error', envelope, name)
             self.assertEqual(envelope['error']['details'], expected, name)
             self.assertNotIn('private-', str(reply))
+        for provider in ('gdrive', 'dropbox'):
+            for field in ('connectTimeoutSeconds', 'requestTimeoutSeconds'):
+                reply = await server.call_tool(f'drive_{provider}_destination', {'action': 'set', 'field': field, 'value': '12'})
+                self.assertEqual(reply.structured_content['error']['details']['field'], 'field')
         adapter.call.assert_not_awaited()
         for key in ('includeCanceled', 'includeCancelled'):
-            await server.call_tool('drive_history', {'action': 'setFilter', 'key': key, 'value': 'true'})
-            adapter.call.assert_awaited_with('ui.history', {'action': 'setFilter', 'key': 'includeCanceled', 'value': 'true'})
+            for params in ({'action': 'setFilter', 'value': 'true'}, {'action': 'removeFilter'}):
+                adapter.call.reset_mock()
+                await server.call_tool('drive_history', params | {'key': key})
+                adapter.call.assert_awaited_once_with('ui.history', params | {'key': 'includeCanceled'})
         for provider in ('r2', 'gcs'):
             for field in ('connectTimeout', 'requestTimeout'):
                 for suffix in ('Ms', 'Seconds'):

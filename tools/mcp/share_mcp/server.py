@@ -367,7 +367,11 @@ class StrictMCPServer(MCPServer):
                     schema = tool.input_schema
                     field = next(iter(error.absolute_path), None)
                     if field in schema.get('properties', {}):
-                        reply = invalid(field, 'invalid_type' if error.validator == 'type' else 'invalid_value')
+                        # Nullable and union arguments have one type error per alternative.
+                        wrong_type = error.validator == 'type' or (
+                            error.validator == 'anyOf' and error.context
+                            and all(branch.validator == 'type' for branch in error.context))
+                        reply = invalid(field, 'invalid_type' if wrong_type else 'invalid_value')
                     elif error.validator == 'required':
                         missing = next((key for key in schema['required'] if key not in arguments), '')
                         reply = invalid(missing, 'missing')
@@ -657,6 +661,8 @@ def create_server(adapter: CliAdapter) -> MCPServer:
     async def manage_pins(action: str, id: str | None = None, x: int | None = None, y: int | None = None,
                           zoom: int | None = None, opacity: int | None = None) -> Json:
         """Pin an image from history or editor by its entry or operation id. Use list for open pins, closeAll for all. With a pin id use copy for the original image, close, or set with logical screen x and y, zoom (10 to 800 percent) or opacity (10 to 100 percent)."""
+        if action not in {'history', 'editor', 'list', 'closeAll', 'copy', 'close', 'set'}:
+            return invalid('action')
         params = {k: v for k, v in {'x': x, 'y': y, 'zoom': zoom, 'opacity': opacity}.items() if v is not None}
         if action == 'set':
             if not params:
@@ -671,9 +677,7 @@ def create_server(adapter: CliAdapter) -> MCPServer:
             if not 10 <= params.get('opacity', 100) <= 100:
                 return invalid('opacity')
         elif params:
-            return invalid(min(params))
-        elif action not in {'history', 'editor', 'list', 'closeAll', 'copy', 'close'}:
-            return invalid('action')
+            return invalid(min(params), 'unexpected_field')
         if action in {'list', 'closeAll'}:
             return await adapter.call('pin.' + action, {}) if id is None else invalid('id')
         if not identifier(id):
@@ -1204,12 +1208,12 @@ def create_server(adapter: CliAdapter) -> MCPServer:
                 argument = {'time': 'time_us', 'start': 'start_us', 'end': 'end_us', 'cutId': 'cut_id',
                             'editId': 'edit_id', 'open': 'panel_open', 'profileId': 'profile_id'}
                 return invalid(argument.get(name, name), 'missing')
-        if action == 'timelineHeight' and ('height' in params) == ('lanes' in params):
-            return invalid('height')
+        if action == 'timelineHeight' and 'height' not in params and 'lanes' not in params:
+            return invalid(reason='missing')
         if action == 'selectEdit' and params['kind'] != 'trim' and 'editId' not in params:
-            return invalid('edit_id')
+            return invalid('edit_id', 'missing')
         if action == 'placeMask' and 'rect' not in params and 'at' not in params:
-            return invalid('rect')
+            return invalid(reason='missing')
         return await adapter.call('recording.review', params)
 
     @server.tool(annotations=read, structured_output=False)
@@ -1693,7 +1697,9 @@ def create_server(adapter: CliAdapter) -> MCPServer:
             return invalid('include_names')
         if output is not None and (not identifier(output, 4096) or not output.startswith('/')):
             return invalid('output')
-        if type(preview) is not bool or type(notify) is not bool or (preview and notify):
+        if type(preview) is not bool:
+            return invalid('preview')
+        if type(notify) is not bool or (preview and notify):
             return invalid('notify')
         if type(upload) is not bool:
             return invalid('upload')
@@ -1708,7 +1714,11 @@ def create_server(adapter: CliAdapter) -> MCPServer:
         elif type(include_false_alarm_reports) is not bool:
             return invalid('include_false_alarm_reports')
         # A preview writes and uploads nothing.
-        if (profile_id is not None or copy_link) and not upload or (preview and upload):
+        if not upload and profile_id is not None:
+            return invalid('profile_id')
+        if not upload and copy_link:
+            return invalid('copy_link')
+        if preview and upload:
             return invalid('upload')
         params: Json = {}
         if operation_id is not None:
