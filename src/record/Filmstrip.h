@@ -79,24 +79,39 @@ private:
 // back to the keyframe, decode forward, as previewFrame does) with the covers
 // active at that time applied, long edge scaled to at most maxEdge. A later
 // time in the same GOP is decoded forward from the last frame without a seek,
-// and a time the last frame already answers (a new edit at the same playhead)
-// is rendered again without decoding. A frame is scaled straight to the
-// preview size and its covers painted at that size. Measured on m74 (seek and
-// decode, before direct scaling): 217 ms median, 328 ms p95 at 4K.
+// and already-scaled preview frames (without covers) for the active GOP are
+// kept in a trailing-window cache bounded by a firm byte cap (default 64 MiB),
+// so backward stepping and same-frame re-renders avoid repeated GOP re-decodes
+// without unbounded memory growth on long-GOP 4K clips. A frame is scaled
+// straight to the preview size and its covers painted at that size. Measured on
+// m74 (seek and decode, before direct scaling): 217 ms median, 328 ms p95 at 4K.
 struct FrameOverlays;
 class FrameSkimmer final : public QObject {
     Q_OBJECT
 public:
+    static constexpr qint64 defaultGopCacheBytes = 64 * 1024 * 1024;
+    struct Stats {
+        int framesDecoded = 0;
+        int framesScaled = 0;
+        int cacheHits = 0;
+        int seeks = 0;
+        int cachedFrames = 0;
+        qint64 cacheBytes = 0;
+        qint64 peakCacheBytes = 0;
+    };
     explicit FrameSkimmer(QObject* parent = nullptr);
     ~FrameSkimmer() override;
     // Opens (or opens again, after a failure) the clip on the worker.
     void open(const QString& clip, const QSize& canvas);
     void request(qint64 timeUs, const FrameOverlays& edit, int maxEdge);
     void cancel();
+    // Sets the byte ceiling for the per-GOP preview cache (0 disables caching).
+    void setGopCacheMaxBytes(qint64 maxBytes);
     // The last open() failed; requests are then answered by frameFailed at once.
     bool failedToOpen() const;
     // Active decoder diagnostic label (e.g. "h264/vaapi", "h264/software"), or empty before open.
     QString decoder() const;
+    Stats stats() const;
     void setDecodeHooksForTest(const HwDecodeHooks& hooks);
 signals:
     // requestedUs is the request's time; frameUs the decoded frame's own time;

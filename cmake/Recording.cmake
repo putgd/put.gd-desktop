@@ -113,6 +113,11 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
       target_link_libraries(test_frame_colorspace PRIVATE putgd_record_export Qt6::Test)
       add_test(NAME frame_colorspace_contract COMMAND test_frame_colorspace)
       set_tests_properties(frame_colorspace_contract PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+      # Bounded GOP frame cache parity, linear backward decode count, 4K60 memory ceiling, and edge cases.
+      add_executable(test_filmstrip tests/unit/test_filmstrip.cpp src/record/Filmstrip.cpp)
+      target_link_libraries(test_filmstrip PRIVATE putgd_record_export Qt6::Test)
+      add_test(NAME filmstrip_contract COMMAND test_filmstrip)
+      set_tests_properties(filmstrip_contract PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
       # #283: discarding a recording only after its confirmation, upload waiting for edits, and cover masks.
       # The catalog and offscreen review use the same overlays without layer shell.
       add_library(test_review_window_support OBJECT src/record/Overlays.cpp src/record/record.qrc)

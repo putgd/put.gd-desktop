@@ -76,9 +76,11 @@ foreach(test b2_integration gcs_integration gdrive_integration dropbox_integrati
     set_tests_properties(${test} PROPERTIES RESOURCE_GROUPS "cpu:1")
   endif()
 endforeach()
-if(TEST export_av_sync_contract)
-  set_tests_properties(export_av_sync_contract PROPERTIES RESOURCE_GROUPS "cpu:2")
-endif()
+foreach(test export_av_sync_contract filmstrip_contract)
+  if(TEST ${test})
+    set_tests_properties(${test} PROPERTIES RESOURCE_GROUPS "cpu:2")
+  endif()
+endforeach()
 # Alone it keeps 3.1 of four cores busy (2026-12-22), and the helper gets 16 s to read its 4K page. Beside other tests
 # the helper stopped early (#1718), so nothing runs next to it, also without a resource spec or when CTest puts it first.
 # The sensitive text check's 4K capture has the same limit.
