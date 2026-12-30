@@ -47,7 +47,8 @@ WindowButtonLayout WindowButtons::fromKWin(const QString& path) {
                   characters(settings.value(QStringLiteral("ButtonsOnRight"), "IAX").toString()), true);
 }
 WindowButtons& WindowButtons::instance() {
-    static auto* source = new WindowButtons(qEnvironmentVariable("XDG_CURRENT_DESKTOP"), QStandardPaths::writableLocation(QStandardPaths::ConfigLocation), QCoreApplication::instance());
+    // The image editor clears XDG_CURRENT_DESKTOP for Qt's generic theme; the host's value still names the desktop (#4306).
+    static auto* source = new WindowButtons(host::environment().value(QStringLiteral("XDG_CURRENT_DESKTOP")), QStandardPaths::writableLocation(QStandardPaths::ConfigLocation), QCoreApplication::instance());
     return *source;
 }
 WindowButtons::WindowButtons(const QString& desktop, const QString& configDirectory, QObject* parent) : QObject(parent) {
