@@ -165,9 +165,9 @@ private slots:
 
         // A resumable upload cannot proceed until its checkpoint is acknowledged.
         // Queue the sign-out work here so no threads or timing assumptions are needed.
-        std::function<void()> settle;
+        std::function<void()> runQueuedSignOut;
         const GDriveProvider::Background queue = [&](auto work, auto done) {
-            settle = [work, done] {
+            runQueuedSignOut = [work, done] {
                 Error error;
                 auto result = work(error);
                 done(error, result);
@@ -191,11 +191,11 @@ private slots:
         provider.upload(req, [&](UploadResult r) { result = r; });
         QCOMPARE(result.status, QStringLiteral("uploaded"));
         QVERIFY(!finished);
-        QVERIFY(settle);
+        QVERIFY(runQueuedSignOut);
         NameCheck blocked;
         provider.checkName(dest, QStringLiteral("later.bin"), [&](NameCheck n) { blocked = n; });
         QCOMPARE(blocked.error.code, QStringLiteral("credential_setup_required"));
-        settle();
+        runQueuedSignOut();
         QVERIFY(finished);
         QVERIFY(!signOutError);
         const auto kept = store.cached(dest.profileId, dest.credentialReference);
@@ -275,6 +275,9 @@ private slots:
         if (peer) {
             QVERIFY(!provider.mayShareGrant(other.profileId, other.toJson(), server.url(), {}, QStringLiteral("other-client")));
             QVERIFY(!provider.mayShareGrant(other.profileId, other.toJson(), defaultApiUrl, {}, QStringLiteral("test-client-id.apps.googleusercontent.com")));
+            other.credentialReference = {{"mode", "keychain"}, {"reference", "putgd/test-locked-peer"}};
+            other.settings["accountId"] = QString();
+            QVERIFY(provider.mayShareGrant(other.profileId, other.toJson(), server.url(), {}, QStringLiteral("test-client-id.apps.googleusercontent.com")));
         }
     }
 
