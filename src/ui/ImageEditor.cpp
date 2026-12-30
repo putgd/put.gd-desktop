@@ -10,6 +10,7 @@
 #include "StagingDirectory.h"
 #include "ipc/UiControl.h"
 #include "core/BuildInfo.h"
+#include "core/FastPng.h"
 #include "editor/EditDocument.h"
 #include "editor/EditorCommands.h"
 #include "core/AnnotationDefaults.h"
@@ -20,9 +21,7 @@
 #include <cmath>
 #include <QSaveFile>
 #include <QHash>
-#include <QBuffer>
 #include <QDir>
-#include <QImageWriter>
 #include <QLocale>
 #include <QApplication>
 #include <QGuiApplication>
@@ -71,7 +70,9 @@ public:
   inputHash=in["sha256"].toString();
   if(!hashText(inputHash)||!staging_.openFile(input,in,"input.img",0400,inputIdentity)||inputIdentity.st_size<1||inputIdentity.st_size>inputMaximum)return false;
   if(out["sha256"]!=""||!staging_.openFile(output,out,"output.png",0600,outputIdentity)||outputIdentity.st_size!=0)return false;
-  return intact()&&checkInput();
+  // Pin the staging directory and files here; activate verifies the full
+  // input SHA-256 once immediately before reading input.img.
+  return intact();
  }
  // The input is never written after staging, so its size and modification time
  // must not change either; the output is this helper's to write once.
@@ -331,7 +332,7 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
   falseAlarmWorker=QThread::create([prepared,image,input,directory,delayMs,cancel]{
    if(delayMs)QThread::msleep(ulong(delayMs));
    if(cancel->load()){::close(directory);return;}
-   QByteArray coveredPng;{QBuffer buffer(&coveredPng);buffer.open(QIODevice::WriteOnly);QImageWriter writer(&buffer,"png");if(!writer.write(image))coveredPng.clear();}
+   const QByteArray coveredPng=fastpng::encode(image,{.scrubTransparentRgb=true,.stripColorProfile=true,.stripTextMetadata=true});
    if(cancel->load()){::close(directory);return;}
    if(coveredPng.isEmpty()){prepared->failure=putgd::strings::editor::image_editor::the_covered_image_couldnt_be();::close(directory);return;}
    const auto json=QJsonDocument(editor::falseAlarm::build(input)).toJson(QJsonDocument::Compact);
@@ -522,7 +523,8 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
    // The preview is drawn from the same sanitized render as Upload.
    auto image=document->render();if(image.isNull())return denied("edit_export_failed",putgd::strings::editor::image_editor::preview_render_failed());
    const QSize source=image.size();if(image.width()>edge||image.height()>edge)image=image.scaled(edge,edge,Qt::KeepAspectRatio,Qt::SmoothTransformation);
-   QByteArray png;{QBuffer buffer(&png);buffer.open(QIODevice::WriteOnly);QImageWriter writer(&buffer,"png");if(!writer.write(image))return denied("edit_export_failed",putgd::strings::editor::image_editor::the_preview_could_not_be());}
+   const QByteArray png=fastpng::encode(image,{.scrubTransparentRgb=true,.stripColorProfile=true,.stripTextMetadata=true});
+   if(png.isEmpty())return denied("edit_export_failed",putgd::strings::editor::image_editor::the_preview_could_not_be());
    if(png.size()>6*1024*1024)return denied("preview_too_large",putgd::strings::editor::image_editor::request_a_smaller_maxedge());
    return {{"mime","image/png"},{"png",QString::fromLatin1(png.toBase64())},{"width",image.width()},{"height",image.height()},{"sourceWidth",source.width()},{"sourceHeight",source.height()}};
   }

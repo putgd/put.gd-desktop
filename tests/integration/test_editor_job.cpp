@@ -1,26 +1,38 @@
+#include "core/BuildInfo.h"
 #include "core/EditorJob.h"
+#include "core/HelperFiles.h"
 #include "core/SanitizedPng.h"
+#include "ipc/UiControl.h"
+#include <QColorSpace>
+#include <QCoreApplication>
 #include <QDir>
 #include <QCryptographicHash>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QImage>
 #include <QImageWriter>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QRandomGenerator>
 #include <QSemaphore>
 #include <QTemporaryDir>
 #include <QScopeGuard>
 #include <QTest>
 #include <QtEndian>
+#include <QUuid>
 #include "fixtures/Waits.h"
 #include <thread>
 #include <mutex>
 #include <atomic>
 #include <csignal>
+#include <cstdlib>
+#include <fcntl.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 using namespace putgd;
 
@@ -416,6 +428,181 @@ private slots:
   const auto result=EditorJob(staging,PUTGD_PRODUCT_UI_PATH).runFile(path,256*1024*1024,"Upload",64*1024*1024,session);
   QCOMPARE(result.error.code,QString("source_unsupported"));
   QCOMPARE(filesUnder(staging),0);
+ }
+ // Verifies that removing the duplicate input.img SHA-256 hash in StagedFiles::open()
+ // still rejects both pre-existing corruption and in-place tampering between ready and activate
+ // (even when size, mode, inode, and mtime are all preserved).
+ void corruptedOrTamperedInputImgIsRejectedByRealHelper_data(){
+  QTest::addColumn<bool>("tamperAfterReady");
+  QTest::newRow("wrong-sha256-at-bootstrap")<<false;
+  QTest::newRow("tampered-between-ready-and-activate-preserving-mtime")<<true;
+ }
+ void corruptedOrTamperedInputImgIsRejectedByRealHelper(){
+  QFETCH(bool,tamperAfterReady);
+  QTemporaryDir root;QVERIFY(root.isValid());
+  QCOMPARE(::chmod(QFile::encodeName(root.path()).constData(),0700),0);
+  const QString stagePath=root.filePath("pge-Ab12Cd");QVERIFY(QDir().mkdir(stagePath));
+  QCOMPARE(::chmod(QFile::encodeName(stagePath).constData(),0700),0);
+  const QString inputPath=stagePath+"/input.img";
+  const QString outputPath=stagePath+"/output.png";
+  const QByteArray png=makeSolidPng(32,24,8,2,QByteArray("\x30\x60\x90",3));
+  {
+   QFile in(inputPath);QVERIFY(in.open(QIODevice::WriteOnly));
+   QCOMPARE(in.write(png),qint64(png.size()));
+   QVERIFY(in.flush());
+  }
+  QCOMPARE(::chmod(QFile::encodeName(inputPath).constData(),0400),0);
+  {
+   QFile out(outputPath);QVERIFY(out.open(QIODevice::WriteOnly));
+  }
+  QCOMPARE(::chmod(QFile::encodeName(outputPath).constData(),0600),0);
+  struct stat inStat{},outStat{};
+  QCOMPARE(::lstat(QFile::encodeName(inputPath).constData(),&inStat),0);
+  QCOMPARE(::lstat(QFile::encodeName(outputPath).constData(),&outStat),0);
+  QString announcedHash=QString::fromLatin1(QCryptographicHash::hash(png,QCryptographicHash::Sha256).toHex());
+  if(!tamperAfterReady){
+   announcedHash[0]=(announcedHash[0]=='0')?QChar('1'):QChar('0');
+  }
+  const QString nonce=QUuid::createUuid().toString(QUuid::WithoutBraces);
+  const QJsonObject build=QJsonDocument::fromJson(buildManifestJson()).object();
+  QJsonObject bootstrap{
+   {"role","image-edit"},{"nonce",nonce},{"generation","1"},{"build",build},
+   {"input",helperfiles::descriptor(inputPath,inStat,announcedHash)},
+   {"output",helperfiles::descriptor(outputPath,outStat,{})},
+   {"limits",QJsonObject{{"imagePixels","24000000"},{"outputBytes","67108864"}}},
+   {"destination","Upload"},{"recentColors",QJsonArray{}},
+   {"appearance","dark"},{"textLanguages",QJsonArray{}},
+  };
+  QProcess process;
+  process.setProcessChannelMode(QProcess::SeparateChannels);
+  process.setReadChannel(QProcess::StandardOutput);
+  UiControl control(process);
+  auto cleanup=qScopeGuard([&]{
+   control.stop();
+   if(process.state()!=QProcess::NotRunning){process.kill();process.waitForFinished(2000);}
+  });
+  bool gotReady=false,gotEditing=false,gotCheckpoint=false,protocolFailed=false;
+  QJsonObject checkpointPayload;
+  QObject::connect(&control,&UiControl::failed,&process,[&](Error){protocolFailed=true;});
+  QObject::connect(&control,&UiControl::frame,&process,[&](const QString& type,const QString&,const QJsonObject& payload){
+   if(type=="ready"){
+    gotReady=true;
+    if(tamperAfterReady){
+     // Mutate one byte in place while keeping identical inode, size, mode 0400, and mtime.
+     QCOMPARE(::chmod(QFile::encodeName(inputPath).constData(),0600),0);
+     QFile mutate(inputPath);QVERIFY(mutate.open(QIODevice::ReadWrite));
+     QVERIFY(mutate.seek(png.size()-16));
+     char byte=0;QCOMPARE(mutate.read(&byte,1),qint64(1));
+     byte=char(byte^0x01);
+     QVERIFY(mutate.seek(png.size()-16));
+     QCOMPARE(mutate.write(&byte,1),qint64(1));
+     QVERIFY(mutate.flush());
+     mutate.close();
+     struct timespec times[2]={inStat.st_atim,inStat.st_mtim};
+     QCOMPARE(::utimensat(AT_FDCWD,QFile::encodeName(inputPath).constData(),times,0),0);
+     QCOMPARE(::chmod(QFile::encodeName(inputPath).constData(),0400),0);
+     struct stat afterStat{};
+     QCOMPARE(::lstat(QFile::encodeName(inputPath).constData(),&afterStat),0);
+     QCOMPARE(afterStat.st_ino,inStat.st_ino);
+     QCOMPARE(afterStat.st_size,inStat.st_size);
+     QCOMPARE(afterStat.st_mtim.tv_sec,inStat.st_mtim.tv_sec);
+     QCOMPARE(afterStat.st_mtim.tv_nsec,inStat.st_mtim.tv_nsec);
+    }
+    QVERIFY(!control.send("activate",{{"role","image-edit"},{"nonce",nonce},{"generation","1"}}).isEmpty());
+   }else if(type=="editing"){
+    gotEditing=true;
+   }else if(type=="checkpoint"){
+    gotCheckpoint=true;checkpointPayload=payload;
+    QVERIFY(!control.send("checkpointAccepted",{{"role","image-edit"},{"nonce",nonce},{"generation","1"}}).isEmpty());
+   }
+  });
+  auto env=QProcessEnvironment::systemEnvironment();
+  env.insert("QT_QPA_PLATFORM","offscreen");
+  process.setProcessEnvironment(env);
+  process.start(PUTGD_PRODUCT_UI_PATH,{"--edit-image"});
+  QVERIFY(process.waitForStarted(5000));
+  QVERIFY(!control.send("bootstrap",bootstrap).isEmpty());
+  QElapsedTimer timer;timer.start();
+  while(timer.elapsed()<15000&&!protocolFailed&&!QTest::currentTestFailed()&&process.state()!=QProcess::NotRunning){
+   process.waitForReadyRead(50);
+   QCoreApplication::processEvents();
+  }
+  QVERIFY2(!protocolFailed,"unexpected protocol failure");
+  QVERIFY(gotReady);
+  QVERIFY2(!gotEditing,"tampered input.img must never enter editing phase");
+  QVERIFY2(gotCheckpoint,"expected checkpoint refusal for tampered input.img");
+  QCOMPARE(checkpointPayload["ok"].toBool(),false);
+  QCOMPARE(checkpointPayload["code"].toString(),QString("image_job_io"));
+  QVERIFY(process.state()==QProcess::NotRunning||process.waitForFinished(5000));
+  QCOMPARE(process.state(),QProcess::NotRunning);
+  QCOMPARE(process.exitStatus(),QProcess::NormalExit);
+  QCOMPARE(process.exitCode(),0);
+ }
+ void displayP3StagingAndBadConditionsInEditorJob(){
+  QTemporaryDir root;const auto staging=root.filePath("editing");
+  // 1. Invalid/empty image fails cleanly with source_unsupported.
+  {
+   auto session=std::make_shared<EditorSession>();
+   QImage empty;
+   const auto res=EditorJob(staging,PUTGD_PRODUCT_UI_PATH).run(empty,"Upload",64*1024*1024,session);
+   QCOMPARE(res.error.code,QString("source_unsupported"));
+   QCOMPARE(filesUnder(staging),0);
+  }
+  // 2. Zero outputBytes limit fails closed with edit_input_too_large.
+  {
+   auto session=std::make_shared<EditorSession>();
+   auto img=noise({32,32},77);
+   const auto res=EditorJob(staging,PUTGD_PRODUCT_UI_PATH).run(img,"Upload",0,session);
+   QCOMPARE(res.error.code,QString("edit_input_too_large"));
+   QCOMPARE(filesUnder(staging),0);
+  }
+  // 3. Display P3 QImage staged via EditorJob::run preserves its ICC profile in input.img
+  //    until EditDocument converts it to sRGB, producing a sanitized sRGB PNG on submit.
+  {
+   QImage p3(64,48,QImage::Format_RGB32);
+   p3.fill(qRgb(220,40,40));
+   p3.setColorSpace(QColorSpace(QColorSpace::DisplayP3));
+   QImage expected=p3;
+   expected.convertToColorSpace(QColorSpace::SRgb);
+   expected=expected.convertToFormat(QImage::Format_RGB32);
+   QVERIFY(expected.pixel(0,0)!=qRgb(220,40,40));
+   auto session=std::make_shared<EditorSession>();EditorResult result;
+   std::thread worker([&]{auto image=p3;result=EditorJob(staging,PUTGD_PRODUCT_UI_PATH).run(image,"Upload",64*1024*1024,session);});
+   auto joined=qScopeGuard([&]{session->cancel();if(worker.joinable())worker.join();});
+   QVERIFY(waitPhase(*session,"editing"));
+   // Prove EditorJob::run preserved the Display P3 iCCP chunk in staged input.img.
+   QString stagedInputPath;
+   {
+    QDirIterator it(staging,{"input.img"},QDir::Files,QDirIterator::Subdirectories);
+    if(it.hasNext())stagedInputPath=it.next();
+   }
+   QVERIFY2(!stagedInputPath.isEmpty(),"staged input.img not found");
+   {
+    QFile stagedFile(stagedInputPath);
+    QVERIFY(stagedFile.open(QIODevice::ReadOnly));
+    QVERIFY2(stagedFile.readAll().contains("iCCP"),"staged input.img dropped Display P3 iCCP chunk");
+   }
+   QVERIFY(!ask(*session,"submit").error);
+   if(worker.joinable())worker.join();
+   QVERIFY2(!result.error,qPrintable(result.error.code+": "+result.error.message));
+   QVERIFY(!inspectSanitizedPng(result.png));
+   QVERIFY(!result.png.contains("iCCP"));
+   const QImage decoded=QImage::fromData(result.png,"PNG").convertToFormat(QImage::Format_RGB32);
+   QCOMPARE(decoded.size(),expected.size());
+   QVERIFY(decoded.pixel(0,0)!=qRgb(220,40,40));
+   for(int y=0;y<expected.height();++y){
+    const auto* da=reinterpret_cast<const QRgb*>(decoded.constScanLine(y));
+    const auto* eb=reinterpret_cast<const QRgb*>(expected.constScanLine(y));
+    for(int x=0;x<expected.width();++x){
+     QVERIFY2(std::abs(qRed(da[x])-qRed(eb[x]))<=1
+              &&std::abs(qGreen(da[x])-qGreen(eb[x]))<=1
+              &&std::abs(qBlue(da[x])-qBlue(eb[x]))<=1,
+              qPrintable(QString("P3->sRGB mismatch at (%1,%2): got rgb(%3,%4,%5) expected rgb(%6,%7,%8)")
+               .arg(x).arg(y).arg(qRed(da[x])).arg(qGreen(da[x])).arg(qBlue(da[x]))
+               .arg(qRed(eb[x])).arg(qGreen(eb[x])).arg(qBlue(eb[x]))));
+    }
+   }
+  }
  }
 };
 QTEST_GUILESS_MAIN(EditorJobTest)

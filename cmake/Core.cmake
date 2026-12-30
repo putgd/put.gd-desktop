@@ -31,11 +31,17 @@ add_library(putgd_host_environment STATIC src/core/HostEnvironment.cpp)
 set_target_properties(putgd_host_environment PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(putgd_host_environment PUBLIC src)
 target_link_libraries(putgd_host_environment PUBLIC Qt6::Core putgd_build_options)
+# Fast lossless PNG encoder shared by putgd_core and putgd_editor_model.
+find_package(ZLIB REQUIRED)
+add_library(putgd_fast_png STATIC src/core/FastPng.cpp)
+set_target_properties(putgd_fast_png PROPERTIES POSITION_INDEPENDENT_CODE ON AUTOMOC OFF)
+target_include_directories(putgd_fast_png PUBLIC src)
+target_link_libraries(putgd_fast_png PUBLIC Qt6::Gui putgd_build_options PRIVATE ZLIB::ZLIB)
 add_library(putgd_core STATIC src/core/Settings.cpp src/core/SensitiveText.cpp src/core/DestinationCheck.cpp src/core/CommandText.cpp src/core/SettingsService.cpp src/core/ImagePages.cpp
   src/platform/Geometry.cpp
   src/core/ClipboardPayload.cpp src/core/ArtifactStore.cpp src/core/ImageJob.cpp src/core/PosterJob.cpp src/core/TextJob.cpp src/core/SpellingLine.cpp src/core/PaddleModel.cpp src/core/LocalArchive.cpp src/core/EncryptJob.cpp
   src/core/UploadNaming.cpp src/core/StorageReceipt.cpp src/core/StorageProvider.cpp src/core/DestinationRules.cpp src/core/SourceAdapter.cpp src/core/ScreenReading.cpp src/core/LinkFormat.cpp
-  src/core/Shorteners.cpp src/core/Operation.cpp src/core/HistoryStore.cpp src/core/SanitizedPng.cpp src/core/FastPng.cpp src/core/EditorJob.cpp src/core/HelperFiles.cpp src/core/RecordingModel.cpp src/core/KeptSpans.cpp
+  src/core/Shorteners.cpp src/core/Operation.cpp src/core/HistoryStore.cpp src/core/SanitizedPng.cpp src/core/EditorJob.cpp src/core/HelperFiles.cpp src/core/RecordingModel.cpp src/core/KeptSpans.cpp
   src/core/ReleaseLink.cpp src/core/Update.cpp src/core/VersionCount.cpp src/core/SystemUpdates.cpp src/core/Distribution.cpp src/core/ZipWriter.cpp src/core/FolderZip.cpp
   src/core/QrImage.cpp src/core/qrcodegen/qrcodegen.cpp)
 set_target_properties(putgd_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -80,9 +86,8 @@ set_source_files_properties(src/core/PaddleModel.cpp PROPERTIES COMPILE_DEFINITI
 set_source_files_properties(src/core/Distribution.cpp PROPERTIES COMPILE_DEFINITIONS
   "PUTGD_PACKAGE_TARGET_NAME=\"${PUTGD_PACKAGE_TARGET}\";PUTGD_UPDATE_CHECK_BUILT=${putgd_update_check_built};PUTGD_VERSION_COUNT_BUILT=${putgd_version_count_built};PUTGD_PACKAGE_REPOSITORY=\"${PUTGD_PACKAGE_REPOSITORY_URL}\"")
 target_include_directories(putgd_core PUBLIC src)
-target_link_libraries(putgd_core PUBLIC putgd_build_options putgd_build_identity putgd_log putgd_strings putgd_text_protocol putgd_capture_style putgd_host_environment Qt6::Core Qt6::Gui Qt6::Sql PRIVATE putgd_ui_control)
+target_link_libraries(putgd_core PUBLIC putgd_build_options putgd_build_identity putgd_log putgd_strings putgd_text_protocol putgd_capture_style putgd_host_environment putgd_fast_png Qt6::Core Qt6::Gui Qt6::Sql PRIVATE putgd_ui_control)
 # The streaming folder zip writer (#1105) deflates through zlib directly.
-find_package(ZLIB REQUIRED)
 target_link_libraries(putgd_core PRIVATE ZLIB::ZLIB)
 
 # Only the resident and CLI read and replace AppImages.
