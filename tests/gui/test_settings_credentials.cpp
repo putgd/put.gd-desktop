@@ -8,6 +8,8 @@
 #include "storage/http/HttpImport.h"
 #include "storage/catbox/CatboxCommon.h"
 #include "storage/dav/DavCommon.h"
+#include "storage/dropbox/DropboxCommon.h"
+#include "storage/gdrive/GDriveCommon.h"
 #include "ui/ViewState.h"
 #include "ui/EncryptedLinksPanel.h"
 #include "app/DestinationStatus.h"
@@ -474,6 +476,77 @@ private slots:
   storage->setCurrentIndex(storage->findData("session"));PUTGD_COMPARE_STEADY(credentials()["mode"].toString(),QString("session"),300);
   storage->setCurrentIndex(storage->findData("keychain"));PUTGD_TRY_COMPARE(credentials(),keychain);
   QVERIFY(checks.publicJson()["kept"].toObject()["savedLogin"].toBool());
+ }
+ // #4299: "Add credentials…" goes to the control that this destination's credential is entered in, for every
+ // type in Add destination. A new type fails here until it's listed.
+ void addCredentialsGoesToEachDestinationsOwnField(){
+  const auto with=[](QJsonObject settings,const QJsonObject& changes){for(auto it=changes.begin();it!=changes.end();++it)settings[it.key()]=it.value();return settings;};
+  const auto s3Settings=Settings::developmentTemplate()["profiles"].toArray().first().toObject()["settings"].toObject();
+  const QJsonObject bucket{{"bucket","synthetic-bucket"}};
+  const QJsonObject driveAccount{{"accountId","synthetic-account"},{"accountName","designer@example.invalid"},{"folderId","root"}};
+  const QJsonObject dropboxAccount{{"accountId","synthetic-account"},{"accountName","designer@example.invalid"}};
+  struct Case{QString provider;QJsonObject settings;QString field;QMap<QString,QString> stored={};};
+  const QList<Case> cases{
+   {"s3",with(s3Settings,bucket),"credentialAccessKey"},
+   {"backblaze-b2",with(b2::defaults(),bucket),"credentialAccessKey"},
+   {r2::providerId,with(r2::defaults(),bucket),"credentialAccessKey"},
+   {gcs::providerId,with(gcs::defaults(),bucket),"gcsServiceAccountJson"},
+   {catbox::catboxId,with(catbox::defaults(catbox::catboxId),{{"useUserhash",true}}),"catboxUserhash"},
+   {dav::webdavId,with(dav::defaults(dav::webdavId),{{"address","https://files.example.invalid/dav/"}}),"credentialAccessKey"},
+   {dav::nextcloudId,with(dav::defaults(dav::nextcloudId),{{"server","https://cloud.example.invalid"},{"accountName","designer"}}),"nextcloudSignIn"},
+   // Signing in needs an OAuth client: the build's own, or the one stored here.
+   {gdrive::providerId,with(gdrive::defaults(),driveAccount),gdrive::hasBuiltInOAuthClient()?"gdriveSignIn":"gdriveClientJson"},
+   {gdrive::providerId,with(gdrive::defaults(),driveAccount),"gdriveSignIn",{{gdrive::oauthClientKey(),"synthetic-client"}}},
+   {dropbox::providerId,with(dropbox::defaults(),dropboxAccount),dropbox::hasBuiltInOAuthClient()?"dropboxSignIn":"dropboxAppKey"},
+   {dropbox::providerId,with(dropbox::defaults(),dropboxAccount),"dropboxSignIn",{{dropbox::appKeyKey(),"synthetic-key"}}},
+   {http::providerId,with(http::defaults(),{{"requestUrl","https://upload.example.invalid/"},{"headers",QJsonArray{QJsonObject{{"name","X-Key"},{"secret",true}}}}}),"uploaderHeaderValue0"},
+  };
+  // These never show "Needs credentials": they have none, or keep them optional or in an account of their own.
+  QSet<QString> listed{"sftp","proton-drive","uguu","litterbox","imgur"};
+  for(const auto& c:cases)listed.insert(c.provider);
+  for(const auto& type:SettingsWindow::destinationTypes())QVERIFY2(listed.contains(type.id),qPrintable(type.id+": say where its Add credentials link goes"));
+
+  QTemporaryDir dir;CredentialStore secrets;
+  SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  auto doc=Settings::defaults();QJsonArray profiles;
+  for(const auto& c:cases){
+   const auto id="synthetic-"+QString::number(profiles.size());
+   if(!c.stored.isEmpty()){Credentials value;value.values=c.stored;secrets.setSession(id,value);}
+   profiles.append(QJsonObject{{"id",id},{"label",id},{"provider",c.provider},{"settings",c.settings},{"credentials",QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}}}});
+  }
+  doc["profiles"]=profiles;const auto saved=service.save(doc,{});QVERIFY2(saved,qPrintable(saved.error.message));
+  UiSessionFixture fixture(service,secrets);
+  fixture.setup.setNamedCredentials([](const QJsonObject& profile,const QMap<QString,QString>& values,QStringList* names)->Error{
+   const auto provider=profile["provider"].toString();
+   if(provider==gdrive::providerId)return gdrive::namedCredentials(profile,values,names);
+   if(provider==dropbox::providerId)return dropbox::namedCredentials(profile,values,names);
+   if(provider==gcs::providerId)return gcs::namedCredentials(profile,values,names);
+   if(provider==catbox::catboxId)return catbox::namedCredentials(profile,values,names);
+   if(provider==http::providerId)return http::namedCredentials(profile,values,names);
+   return {};
+  });
+  MainWindow window(fixture.session);window.resize(1060,680);window.navigate("destinations");window.show();window.activateWindow();
+  auto* list=window.findChild<QListWidget*>("destinationList");auto* link=window.findChild<QPushButton*>("addDestinationCredentials");
+  QVERIFY(list&&link);QCOMPARE(list->count(),int(cases.size()));
+  // Every miss is reported, not only the first.
+  QStringList missed;
+  const auto follow=[&](const QString& name,const QString& field){
+   list->setFocus();
+   if(!waitFor([&]{return link->isVisible();})){missed.append(name+": no Add credentials link");return;}
+   link->click();
+   const auto reached=[&]{auto* focus=window.focusWidget();return focus&&focus->objectName()==field&&focus->isVisible()&&focus->visibleRegion().contains(focus->rect().center());};
+   if(!waitFor(reached,2000)){auto* focus=window.focusWidget();missed.append(name+": "+field+" not reached, focus is on "+(focus?focus->objectName()+(focus->isVisible()?"":" (hidden)"):QString("nothing")));}
+  };
+  for(int row=0;row<cases.size();++row){
+   const auto& c=cases[row];const auto name=c.provider+(c.stored.isEmpty()?"":" with its client");
+   list->setCurrentRow(row);
+   // Once the resident has said what's stored, the page stops changing.
+   if(!waitFor([&]{return !window.findChild<QLabel*>("storedCredentialHint")->text().isEmpty();}))missed.append(name+": no stored credential state");
+   follow(name,c.field);
+   // Nextcloud asks for a login and an app password instead once that is chosen.
+   if(c.provider==dav::nextcloudId){window.findChild<QPushButton*>("nextcloudUseAppPassword")->click();follow(name+" app password","credentialAccessKey");}
+  }
+  QVERIFY2(missed.isEmpty(),qPrintable(missed.join("\n")));
  }
 };
 QTEST_MAIN(SettingsGui)
