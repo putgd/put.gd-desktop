@@ -482,6 +482,18 @@ push-CI run's packages and sources once and uploads them once.
 Only when it builds them itself does `collect` hand `release-assets` and
 `release-source-assets` to `publish`.
 
+`publish` uploads the source files and the installers to two drafts at the same time. The sources
+go public first, and the installers only after them. Most of the time goes into one file, the
+1.5 GB archive with the AppImage's sources. GitHub takes it as a single upload, which now and then
+runs at 2 MB/s instead of 20 (#4339). `tools/releases/asset_upload.py` measures the speed for ten
+seconds, after a warm-up of five, and keeps doing so. When the rest would take more than two
+minutes, it drops the upload and sends the file again. After eight tries, `gh release upload`
+sends it without a limit. The job's log names each dropped try and its speed.
+
+If the job dies, rerun it: it continues both drafts and deletes only files that GitHub never
+received in full. Without a rerun, the next published nightly removes both drafts
+(`tools/releases/prune_nightlies.py`).
+
 These changes need a new hosted run to establish their actual elapsed-time
 improvement. Cache warm-up, source changes and mirror availability affect it.
 They do not replace stable-release desktop or memory acceptance.
