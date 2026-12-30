@@ -488,11 +488,11 @@ go public first, and the installers only after them. Most of the time goes into 
 runs at 2 MB/s instead of 20 (#4339). `tools/releases/asset_upload.py` measures the speed for ten
 seconds, after a warm-up of five, and keeps doing so. When the rest would take more than two
 minutes, it drops the upload and sends the file again. After eight tries, `gh release upload`
-sends it without a limit. The job's log names each dropped try and its speed.
+sends it at any speed, with 30 minutes to finish. The job's log names each dropped try and its speed.
 
 If the job dies, rerun it: it continues both drafts and deletes only files that GitHub never
-received in full. Without a rerun, the next published nightly removes the drafts, as long as the workflow made them
-(`tools/releases/prune_nightlies.py`).
+received in full. Without a rerun, the next published nightly removes the drafts, as long as the
+workflow made them (`tools/releases/prune_nightlies.py`).
 
 These changes need a new hosted run to establish their actual elapsed-time
 improvement. Cache warm-up, source changes and mirror availability affect it.
