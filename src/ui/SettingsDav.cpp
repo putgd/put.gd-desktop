@@ -154,7 +154,8 @@ bool SettingsWindow::davSetupFinished(const QJsonObject& job, const QJsonObject&
     if (kind == "createFolder") {
         if (error) { status(error); return true; }
         if (shown) dav_->setFolderMissing(false);
-        setupFeedback(result["created"].toBool() ? putgd::strings::settings::settings_dav::folder_created_test_again_to() : putgd::strings::settings::settings_dav::the_folder_already_exists(), true);
+        if (result["created"].toBool()) askForTest(putgd::strings::settings::settings_dav::folder_created_test_again_to(), shown);
+        else setupFeedback(putgd::strings::settings::settings_dav::the_folder_already_exists(), true);
         return true;
     }
     if (kind == "storeCredentials" && !error && provider == dav::nextcloudId && shown) {

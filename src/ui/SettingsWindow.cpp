@@ -232,6 +232,26 @@ private:
  int position(const QPointF& point)const{auto document=makeDocument(width());document->size();return qBound(0,document->documentLayout()->hitTest(point,Qt::FuzzyHit),int(text().size()));}
  std::unique_ptr<QTextDocument> makeDocument(int width)const{auto document=std::make_unique<QTextDocument>();document->setDocumentMargin(0);document->setDefaultFont(font());QTextOption option;option.setWrapMode(QTextOption::WrapAnywhere);option.setAlignment(alignment());document->setDefaultTextOption(option);document->setPlainText(text());document->setTextWidth(qMax(1,width));return document;}
 };
+// The message beside Test upload. A host key's fingerprint is one word that can be wider than the row: it breaks
+// there instead of pushing the button out of a narrow window.
+class TestNotice final:public QLabel {
+public:
+ TestNotice(){setObjectName("destinationTestNotice");setTextFormat(Qt::PlainText);setWordWrap(true);setProperty("uiStatus",true);Ui::role(this,"secondary");}
+ int heightForWidth(int width)const override{return qCeil(lay(width));}
+ QSize minimumSizeHint()const override{return {0,fontMetrics().height()};}
+ // The row centres its text and gives it no more than this height, so it follows the width.
+ QSize sizeHint()const override{auto size=QLabel::sizeHint();size.setHeight(heightForWidth(width()));return size;}
+protected:
+ void resizeEvent(QResizeEvent* event)override{QLabel::resizeEvent(event);if(event->oldSize().width()!=width())updateGeometry();}
+ void paintEvent(QPaintEvent*)override{QPainter painter(this);painter.setPen(palette().color(QPalette::WindowText));lay(width(),&painter);}
+private:
+ qreal lay(int width,QPainter* painter=nullptr)const{
+  QTextLayout layout(text(),font());QTextOption option;option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);layout.setTextOption(option);
+  qreal height=0;layout.beginLayout();
+  for(auto line=layout.createLine();line.isValid();line=layout.createLine()){line.setLineWidth(qMax(1,width));line.setPosition({0,height});height+=line.height();}
+  layout.endLayout();if(painter)layout.draw(painter,{});return height;
+ }
+};
 // Captions request their painted height after the row assigns the wrap width. The text is measured
 // directly: QLabel::heightForWidth never answers less than the label's own minimum height, so a
 // height set while the row was narrow, or for a longer text, would never shrink again (#2403).
@@ -2215,6 +2235,9 @@ connect(combo,&QComboBox::activated,this,[this,combo,edit,showForever](int index
    return made;});
  pageLayout->insertWidget(pageLayout->indexOf(PreferenceRows::sectionFor(credentialForm)),sftpPanel_);
  connect(sftpPanel_,&SftpPanel::edited,this,[this]{if(loading_)return;dirty();queueEdit(sftpPanel_,"/profiles/{profile}/settings");if(updateProviderVisibility_)updateProviderVisibility_();});
+ // "Test again" is about the form as it was. It goes with the typing, never as a field is left: a press on Test upload leaves
+ // one, and the button would move away under the pointer.
+ for(QWidget* panel:{static_cast<QWidget*>(sftpPanel_),static_cast<QWidget*>(dav_)})for(auto* edit:panel->findChildren<QLineEdit*>())connect(edit,&QLineEdit::textChanged,this,[this]{if(!loading_)showTestNotice({});});
  // #2145: the Encrypted links card comes and goes with the Link address as it is typed, before the edit is sent.
  if(auto* link=sftpPanel_->findChild<QLineEdit*>("sftpPublicUrlBase"))connect(link,&QLineEdit::textChanged,this,[this]{if(!loading_&&providerType_->currentData()==SftpPanel::provider())loadEncryptPanel(true);});
  connect(sftpPanel_,&SftpPanel::secretsEdited,this,[this]{if(!loading_){updateStoreButtons();emit viewStateChanged();}});
@@ -2512,7 +2535,9 @@ connect(combo,&QComboBox::activated,this,[this,combo,edit,showForever](int index
  for(int i=0;i<2;++i){auto* banner=new Ui::Banner(Ui::Banner::Tone::Warning,conflictMessage());banner->setObjectName(i?"destinationConflictBanner":"settingsConflictBanner");banner->setAction(putgd::strings::settings::settings_window::reload_from_file());auto* reload=banner->actionButton();reload->setObjectName(i?"reloadDestinationConflict":"reloadConflict");reload->setAccessibleName(putgd::strings::settings::settings_window::reload_settings_from_file());reload->setToolTip(putgd::strings::settings::settings_window::reload_settings_from_file_asking());reload->hide();banner->hide();reloadConflict_.insert(i,reload);conflictBanners_.insert(i,banner);feedbackRows[i]->addBanner(banner);connect(reload,&QPushButton::clicked,this,&SettingsWindow::reloadFromFile);}
  for(int i=0;i<2;++i){auto* retry=new QPushButton(putgd::strings::settings::settings_window::retry_saving());retry->setObjectName(i?"retryDestinationAutosave":"retryAutosave");retry->hide();retryAutosave_.append(retry);statusRows[i]->addWidget(retry,0,Qt::AlignTop);connect(retry,&QPushButton::clicked,this,&SettingsWindow::retrySaving);}
  for(int i=0;i<2;++i)new VisibleWithParts(feedbackRows[i],{i?destinationStatus_:status_,conflictBanners_[i],retryAutosave_[i],i?destinationFileError_:fileError_});
- auto* testSection=new FormRow;testSection->setObjectName("destinationTestSection");auto* testBox=new QVBoxLayout(testSection);testBox->setContentsMargins(space(Space::l),space(Space::s),space(Space::l),space(Space::s));testBox->setSpacing(space(Space::s));auto* testLine=new QHBoxLayout;testLine->setSpacing(space(Space::l));auto* testText=new QVBoxLayout;testText->setSpacing(space(Space::xs));testText->setAlignment(Qt::AlignVCenter);testText->addWidget(Ui::label(putgd::strings::settings::settings_window::connection_test(),"body"));testText->addWidget(testScope);testLine->addLayout(testText,1);testLine->addWidget(test,0,Qt::AlignRight|Qt::AlignVCenter);testBox->addLayout(testLine);new ConnectionTestSizer(testSection,testLine,testScope,test);credentialForm->addRow(testSection);testSection->setProperty("preferenceRow",true);testSection->setProperty("preferenceRowInset",true);testSection->setProperty("preferenceNaturalHeight",true);
+ auto* testSection=new FormRow;testSection->setObjectName("destinationTestSection");auto* testBox=new QVBoxLayout(testSection);testBox->setContentsMargins(space(Space::l),space(Space::s),space(Space::l),space(Space::s));testBox->setSpacing(space(Space::s));auto* testLine=new QHBoxLayout;testLine->setSpacing(space(Space::l));auto* testText=new QVBoxLayout;testText->setSpacing(space(Space::xs));testText->setAlignment(Qt::AlignVCenter);testText->addWidget(Ui::label(putgd::strings::settings::settings_window::connection_test(),"body"));testText->addWidget(testScope);
+ testNotice_=new TestNotice;testNotice_->hide();testText->addWidget(testNotice_);
+ testLine->addLayout(testText,1);testLine->addWidget(test,0,Qt::AlignRight|Qt::AlignVCenter);testBox->addLayout(testLine);new ConnectionTestSizer(testSection,testLine,testScope,test);credentialForm->addRow(testSection);testSection->setProperty("preferenceRow",true);testSection->setProperty("preferenceRowInset",true);testSection->setProperty("preferenceNaturalHeight",true);
  connect(scrollHeight_,&QSpinBox::valueChanged,this,[this]{queueEdit(scrollHeight_);});
  connect(randomLength_,&QSpinBox::valueChanged,this,[this]{queueEdit(randomLength_);});
  // #1704: typed text is queued once typing pauses or the field is left; a choice, a toggle, a
@@ -2767,6 +2792,7 @@ void SettingsWindow::status(const Error& error){
   Ui::feedback(status_,e.message,bool(e));
   Ui::feedback(settingsReceipt_,{});
   Ui::feedback(destinationReceipt_,{});
+  showTestNotice({});
  }else Ui::feedback(status_,e?e.message:putgd::strings::settings::settings_window::done(),bool(e));
  placeConflictBanners();
 }
@@ -3287,7 +3313,7 @@ void SettingsWindow::loadProfile(){
  if(destinationReceipt_)Ui::feedback(destinationReceipt_,{});
  credentialStorageNotice_->hide();if(destinationStatus_&&!conflict_&&!autosaveBlocked_)Ui::feedback(plain(destinationStatus_),{});bool previous=loading_;loading_=true;profileIndex_=profile_->currentIndex();auto profiles=draft_["profiles"].toArray();auto p=profileIndex_>=0&&profileIndex_<profiles.size()?profiles[profileIndex_].toObject():QJsonObject{};profileId_->setText(p["id"].toString());profileLabel_->setText(p["label"].toString());const auto s=p["settings"].toObject();bool s3=p["provider"]=="s3";const bool b2=p["provider"]=="backblaze-b2";const bool r2=p["provider"]==r2::providerId;const bool gcsDest=p["provider"]==gcs::providerId;const bool gdriveDest=p["provider"]==gdrive::providerId;const bool dropboxDest=p["provider"]==dropbox::providerId;const bool uguuDest=UguuPanel::handles(p["provider"].toString());const bool imgurDest=ImgurPanel::handles(p["provider"].toString());const bool catboxDest=CatboxPanel::handles(p["provider"].toString());const bool storage=s3||b2||r2||gcsDest;const bool http=p["provider"]==CustomUploaderPanel::provider();const bool dav=dav::isDav(p["provider"].toString());
  // #1872: another destination's sign-in, notice and Create folder offer do not follow it.
- if(shownProfile!=p["id"].toString()){dav_->setSignIn(DavDestinationPanel::SignIn::Idle);dav_->setFolderMissing(false);dav_->setNotice({});dav_->setAppPasswordShown(false);dav_->showProblem({},{});davSignInSetup_.clear();}
+ if(shownProfile!=p["id"].toString()){showTestNotice({});dav_->setSignIn(DavDestinationPanel::SignIn::Idle);dav_->setFolderMissing(false);dav_->setNotice({});dav_->setAppPasswordShown(false);dav_->showProblem({},{});davSignInSetup_.clear();}
  if(dav){dav_->setProvider(p["provider"].toString());dav_->setSettings(s);}const bool sftpDest=p["provider"]==SftpPanel::provider();
  // The form shows this destination's request; another destination's notice does not follow it.
  uploader_->setSettings(http?s:CustomUploaderPanel::defaultSettings());sftpPanel_->setSettings(sftpDest?s:SftpPanel::defaultSettings());gcsPanel_->setAllowLoopbackTokenUri(gcsDest&&gcs::isLoopbackUrl(s["apiUrl"].toString()));if(shownProfile!=p["id"].toString()){gdrivePanel_->setSignIn(GDrivePanel::SignIn::Idle);gdrivePanel_->setNotice({});gdrivePanel_->setCustomClientShown(false);gdrivePanel_->setFolders({});gdrivePanel_->clientChooser().cancel();gdriveSignInSetup_.clear();gdriveCancelPending_=false;dropboxPanel_->setSignIn(DropboxPanel::SignIn::Idle);dropboxPanel_->setNotice({});dropboxPanel_->setCustomClientShown(false);dropboxPanel_->setFolders({});dropboxSignInSetup_.clear();dropboxCancelPending_=false;}gdrivePanel_->setSettings(gdriveDest?s:GDrivePanel::defaultSettings());dropboxPanel_->setSettings(dropboxDest?s:DropboxPanel::defaultSettings());uguuPanel_->setSettings(uguuDest?s:UguuPanel::defaultSettings());if(shownProfile!=p["id"].toString())imgurPanel_->forget();imgurPanel_->setSettings(imgurDest?s:ImgurPanel::defaultSettings());if(catboxDest){if(shownProfile!=p["id"].toString())catboxPanel_->clearTypedSecrets();catboxPanel_->setProvider(p["provider"].toString());catboxPanel_->setSettings(s);}if(shownProfile!=p["id"].toString()){sftpClearPending_=false;sftpPanel_->keyChooser().cancel();sftpPanel_->clearOffers();sftpPanel_->setResolved({});sftpInspected_.clear();gcsPanel_->keyChooser().cancel();}if(shownProfile!=p["id"].toString()){uploader_->setNotice({});s3OtherService_={};}
@@ -5562,9 +5588,10 @@ void SettingsWindow::activateDestinations(bool forceRefresh){refreshUploadedCoun
 }
 // All destination editors expose the same feedback shown in the work area.
 // Prefer an active error or progress line over an earlier successful test.
-static QString destinationFeedback(const QLabel* status,const QLabel* receipt){
- if(status&&!status->text().isEmpty())return status->text();
- return receipt&&!receipt->isHidden()?receipt->text():QString{};
+QString SettingsWindow::destinationFeedback()const{
+ if(destinationStatus_&&!destinationStatus_->text().isEmpty())return destinationStatus_->text();
+ for(const auto* shown:{destinationReceipt_,testNotice_})if(shown&&!shown->isHidden())return shown->text();
+ return {};
 }
 bool SettingsWindow::selectedLoginInKeychain()const{
  for(const auto& value:acceptedDocument()["profiles"].toArray())if(value.toObject()["id"]==profileId_->text())return value.toObject()["credentials"].toObject()["mode"]=="keychain";
@@ -5640,7 +5667,17 @@ void SettingsWindow::sayOnceRemoved(const QString& profileId,const QString& mess
  };
  if(savePending())saveWaiters_.append(say);else say({});
 }
+// #4342: "Test again" is said beside the button it asks for, where the floating receipt would cover it.
+void SettingsWindow::showTestNotice(const QString& message){
+ if(!testNotice_)return;
+ Ui::success(testNotice_,message);Ui::announceShown(testNotice_,message);
+ if(message.isEmpty())return;
+ // Trust key and Create folder are further up the page, so the row can be out of sight.
+ QTimer::singleShot(0,testNotice_,[this]{if(testNotice_->isHidden())return;destinationScroll_->widget()->layout()->activate();destinationScroll_->ensureWidgetVisible(findControl<QWidget*>("destinationTestSection"),0,space(Space::xl));});
+}
+void SettingsWindow::askForTest(const QString& message,bool shown){setupFeedback(shown?QString{}:message,true);if(shown)showTestNotice(message);}
 void SettingsWindow::setupFeedback(const QString& message,bool success){
+ showTestNotice({});
  for(auto* label:{status_,destinationStatus_}){
   plain(label);
   if(settingsReceipt_){
@@ -5745,7 +5782,7 @@ void SettingsWindow::uploaderCommand(const QJsonObject& params,std::function<voi
  const auto answer=[this,reply](Error error){
   auto state=uploader_->state();state["profileId"]=profileId_->text();state["label"]=profileLabel_->text();
   state["storeEnabled"]=findControl<QPushButton*>("storeCredentials")->isEnabled();state["storeBlocked"]=setupBlockedReason();
-  state["saved"]=!selectedDestinationChanged()&&!savePending();state["status"]=destinationFeedback(destinationStatus_,destinationReceipt_);
+  state["saved"]=!selectedDestinationChanged()&&!savePending();state["status"]=destinationFeedback();
   state["storedHint"]=credentialHint_->text();
   reply(error,state);
  };
@@ -5809,7 +5846,7 @@ void SettingsWindow::uguuCommand(const QJsonObject& params,std::function<void(Er
  state["credentialsShown"]=shown(credentialForm_?credentialForm_->parentWidget():nullptr);
  state["testShown"]=usable(findControl<QPushButton*>("testDestination"));
  state["saved"]=!selectedDestinationChanged()&&!savePending();state["setupRunning"]=setupAccepting_>0||!setupJobs_.isEmpty();
- state["status"]=destinationFeedback(destinationStatus_,destinationReceipt_);
+ state["status"]=destinationFeedback();
  reply({},state);
 }
 void SettingsWindow::sftpCommand(const QJsonObject& params,std::function<void(Error,QJsonObject)> reply){
@@ -5856,7 +5893,7 @@ void SettingsWindow::sftpCommand(const QJsonObject& params,std::function<void(Er
  auto state=sftpPanel_->state();
  state["profileId"]=profileId_->text();state["label"]=profileLabel_->text();state["provider"]=providerType_->currentData().toString();
  state["saved"]=!selectedDestinationChanged()&&!savePending();state["setupRunning"]=setupAccepting_>0||!setupJobs_.isEmpty();
- state["status"]=destinationFeedback(destinationStatus_,destinationReceipt_);
+ state["status"]=destinationFeedback();
  reply({},state);
 }
 // ui.gcsDestination (#2339): the Google Cloud Storage form as a person uses it.
@@ -5908,7 +5945,7 @@ void SettingsWindow::gcsCommand(const QJsonObject& params,std::function<void(Err
  state["advancedOpen"]=findControl<QToolButton*>("advancedSettings")->isChecked();
  state["exampleLink"]=linkExample_?linkExample_->text():QString();
  state["saved"]=!selectedDestinationChanged()&&!savePending();state["setupRunning"]=setupAccepting_>0||!setupJobs_.isEmpty();
- state["status"]=destinationFeedback(destinationStatus_,destinationReceipt_);
+ state["status"]=destinationFeedback();
  reply({},state);
 }
 // ui.catboxDestination: the Catbox and Litterbox form as a person uses it. Settings values and
@@ -5955,7 +5992,7 @@ void SettingsWindow::catboxCommand(const QJsonObject& params,std::function<void(
  state["profileId"]=profileId_->text();state["label"]=profileLabel_->text();
  state["credentialsShown"]=shown(credentialForm_?credentialForm_->parentWidget():nullptr);
  state["saved"]=!selectedDestinationChanged()&&!savePending();state["setupRunning"]=setupAccepting_>0||!setupJobs_.isEmpty();
- state["status"]=destinationFeedback(destinationStatus_,destinationReceipt_);
+ state["status"]=destinationFeedback();
  reply({},state);
 }
 // ui.protonDestination (#2149): the Proton page as shown. Reading it changes nothing on screen.
@@ -5966,7 +6003,7 @@ void SettingsWindow::protonCommand(const QJsonObject& params,std::function<void(
  QJsonObject loading=protonLoading_->state();loading["kind"]=protonLoadingKind_.isEmpty()?QJsonValue(QJsonValue::Null):QJsonValue(protonLoadingKind_);
  reply({},{{"profileId",profileId_->text()},{"label",profileLabel_->text()},{"provider",providerType_->currentData().toString()},{"shown",proton&&protonPanel_->isVisible()},
   {"connected",proton&&!protonAccountUid_.isEmpty()},{"account",proton?protonAccount_->text():QString()},{"folder",proton?protonFolder_->currentText():QString()},
-  {"loading",loading},{"setupRunning",setupAccepting_>0||!setupJobs_.isEmpty()},{"status",destinationFeedback(destinationStatus_,destinationReceipt_)}});
+  {"loading",loading},{"setupRunning",setupAccepting_>0||!setupJobs_.isEmpty()},{"status",destinationFeedback()}});
 }
 void SettingsWindow::r2Command(const QJsonObject& params,std::function<void(Error,QJsonObject)> reply){
  const auto action=params["action"].toString();
@@ -6183,8 +6220,8 @@ void SettingsWindow::pollSetup(){
      const bool shown=data["profileId"]==profileId_->text()&&providerType_->currentData()==SftpPanel::provider();
      if(kind=="inspectAccount"){if(shown)sftpPanel_->setResolved(result["line"].toString());emit viewStateChanged();return;}
      // The resident recorded the key in the destination; the reloaded form shows it.
-     if(kind=="trustHostKey"){if(shown)sftpPanel_->clearOffers();setupFeedback(putgd::strings::settings::settings_window::host_key_trusted(result["fingerprint"].toString()),true);emit viewStateChanged();return;}
-     if(kind=="createFolder"){if(shown)sftpPanel_->clearOffers();setupFeedback(putgd::strings::settings::settings_window::sftp_folder_created(result["path"].toString()),true);emit viewStateChanged();return;}
+     if(kind=="trustHostKey"){if(shown)sftpPanel_->clearOffers();askForTest(putgd::strings::settings::settings_window::host_key_trusted(result["fingerprint"].toString()),shown);emit viewStateChanged();return;}
+     if(kind=="createFolder"){if(shown)sftpPanel_->clearOffers();askForTest(putgd::strings::settings::settings_window::sftp_folder_created(result["path"].toString()),shown);emit viewStateChanged();return;}
      const auto withEphemeralNote=[&](const QString& text){
       return currentTest&&result["ephemeralCredentials"].toBool()&&credentialStoreButton_
        ?putgd::strings::settings::settings_window::test_credentials_not_saved(text,credentialStoreButton_->text())

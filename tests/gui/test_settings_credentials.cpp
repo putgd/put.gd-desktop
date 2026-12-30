@@ -1,4 +1,5 @@
 #include "SettingsGuiFixture.h"
+#include "Announcements.h"
 #include "storage/b2/B2Common.h"
 #include "storage/s3/R2Settings.h"
 #include "storage/s3/S3Provider.h"
@@ -19,6 +20,8 @@
 #include <QHBoxLayout>
 #include <QPointer>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QToolTip>
 // Secrets typed, stored or revealed in Settings never reach the configuration,
 // saved view state, a credential hint reply or another destination.
@@ -195,6 +198,77 @@ private slots:
   answer("Connects as emma");PUTGD_TRY_COMPARE(int(tests.size()),1);
   QVERIFY(!password->isEnabled()&&!key->isEnabled()&&!passphrase->isEnabled());
   tests.takeFirst()({},{{"summary","Connected"}});PUTGD_TRY_VERIFY(password->isEnabled()&&test->isEnabled());
+ }
+ // #4342: after Trust key, and after Create folder for SFTP and WebDAV, put.gd asks for another test. It says so beside Test upload,
+ // brings that row into view and covers nothing of the button.
+ void testAgainIsSaidBesideTheButton(){
+  QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  auto doc=Settings::defaults();doc["profiles"]=QJsonArray{QJsonObject{{"id","sftp-again"},{"label","SFTP here"},{"provider","sftp"},
+   {"settings",QJsonObject{{"server","127.0.0.1:2222"},{"user","anna"},{"folder","/upload/captures"},{"publicUrlBase",QJsonValue::Null},{"hostKeyFingerprint",QJsonValue::Null}}},
+   {"credentials",QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}}}},
+   QJsonObject{{"id","dav-again"},{"label","WebDAV here"},{"provider","webdav"},{"settings",QJsonObject{{"address","http://127.0.0.1:8080/dav/shots/"},{"linkBase",QJsonValue::Null},{"allowInsecureHttp",true}}},
+   {"credentials",QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}}}}};QVERIFY(service.save(doc,{}));secrets.setSession("dav-again",{"synthetic-user","synthetic-password",{}});
+  UiSessionFixture fixture(service,secrets);fixture.setup.setNamedCredentials(sftp::namedCredentials);
+  QStringList steps;QList<JsonReply> replies;
+  fixture.setup.setProviderSetup([&](const QString& kind,const Destination&,const QJsonObject&,JsonReply reply,auto){
+   if(kind=="inspectAccount"){reply({},{{"line","Connects as anna"}});return;}
+   steps.append(kind);replies.append(reply);});
+  MainWindow window(fixture.session);window.resize(1120,640);window.navigate("destinations");window.show();window.activateWindow();QVERIFY(putgd::test::waitForWindowActive(&window));
+  auto* test=window.findChild<QPushButton*>("testDestination");auto* scroll=window.findChild<QScrollArea*>("destinationScroll");
+  const auto uncovered=[&]{const auto r=test->rect().adjusted(4,4,-4,-4);for(const auto& at:{r.topLeft(),r.topRight(),r.center(),r.bottomLeft(),r.bottomRight()})if(window.childAt(test->mapTo(&window,at))!=test)return false;return true;};
+  // SFTP's own status, answered at once; empty while another kind of destination shows.
+  const auto status=[&]{QString text;window.settings()->sftpCommand({{"action","inspect"}},[&text](Error,QJsonObject state){text=state["status"].toString();});return text;};
+  // Nothing is being saved or looked up: put.gd takes a click on Trust key or Create folder only then.
+  const auto idle=[&]{const auto state=window.settings()->saveViewState();return !state.contains("stateError")&&state["setupJobs"].toArray().isEmpty();};
+  // Presses Test upload as a person does, with time between press and release in which nothing may move. It
+  // fails with this error; then comes the button that offers the way out. Answers the step that went wrong.
+  bool outOfSight=false;
+  const auto failsWith=[&](const Error& error,const char* offer)->QString{
+   const auto now=[&](const char* step){const auto place=test->mapTo(&window,QPoint());return QString("%1: Test upload at %2,%3 enabled %4 down %5, steps [%6], says \"%7\"").arg(step).arg(place.x()).arg(place.y()).arg(test->isEnabled()).arg(test->isDown()).arg(steps.join(' '),status());};
+   // A person presses a button that has come to rest, not one the page is still laying out.
+   QPoint place;QElapsedTimer still;still.start();
+   if(!waitFor([&]{const auto at=test->mapTo(&window,QPoint());if(at==place&&test->isEnabled()&&uncovered()&&idle())return still.elapsed()>=250;place=at;still.restart();scroll->ensureWidgetVisible(test);return false;}))return now("Test upload isn't ready");
+   steps.clear();const auto at=test->mapTo(&window,test->rect().center());auto* native=window.windowHandle();
+   QTest::mousePress(native,Qt::LeftButton,{},at);const auto pressed=now("pressed");putgd::test::settle(100);const auto held=now("held");QTest::mouseRelease(native,Qt::LeftButton,{},at);
+   if(!waitFor([&]{return steps==QStringList{"testDestination"};}))return now("the press is lost")+"\n"+pressed+"\n"+held;
+   replies.takeFirst()(error,{});auto* button=window.findChild<QPushButton*>(offer);
+   if(!waitFor([&]{return button->isVisible()&&button->isEnabled()&&idle();}))return now("the way out isn't offered");
+   scroll->verticalScrollBar()->setValue(0);scroll->ensureWidgetVisible(button);outOfSight=!uncovered();
+   steps.clear();QTest::mouseClick(button,Qt::LeftButton);return waitFor([&]{return steps.size()==1;})?QString{}:now("the way out doesn't start");};
+  Announcements heard;const int narrowest=scroll->widget()->minimumSizeHint().width();
+  const QString fingerprint="ED25519 SHA256:lKD1cde7y8vs6nPz/4s3tCa5I1qSUf7Et8Vb93KG/90";
+  QCOMPARE(failsWith({"ssh_host_unknown_key","Unknown host key",{{"fingerprint",fingerprint}}},"sftpTrustKey"),QString());QVERIFY(outOfSight);QCOMPARE(steps,QStringList{"trustHostKey"});
+  replies.takeFirst()({},{{"fingerprint",fingerprint}});
+  PUTGD_TRY_VERIFY(status().contains("Test again"));PUTGD_TRY_VERIFY(uncovered());
+  auto* notice=window.findChild<QLabel*>("destinationTestNotice");QVERIFY(notice&&notice->isVisible());
+  QVERIFY(notice->text().contains(fingerprint));QCOMPARE(status(),notice->text());
+  // The fingerprint is one long word. It doesn't make the page wider, which would push the button out of a narrow window.
+  PUTGD_TRY_COMPARE(scroll->widget()->minimumSizeHint().width(),narrowest);
+  if(Announcements::supported)PUTGD_TRY_COMPARE(Announcements::said().count(notice->text()),1);
+
+  // Every line of it shows in a narrow window as well.
+  const auto wide=window.size();
+  for(const int width:{800,660}){window.resize(width,640);PUTGD_TRY_VERIFY(window.width()==width&&notice->height()>=notice->heightForWidth(notice->width()));}
+  window.resize(wide);PUTGD_TRY_COMPARE(window.size(),wide);scroll->ensureWidgetVisible(test);PUTGD_TRY_VERIFY(uncovered());
+
+  // The press starts the test, though it takes the keyboard from a field, and the message is gone. A folder the server lacks is the other way to it.
+  window.findChild<QLineEdit*>("sftpServer")->setFocus();
+  QCOMPARE(failsWith({"sftp_folder_missing","No such folder",{{"path","/upload/captures"}}},"sftpCreateFolder"),QString());QCOMPARE(steps,QStringList{"createFolder"});
+  QVERIFY(notice->isHidden());
+  replies.takeFirst()({},{{"path","/upload/captures"}});
+  PUTGD_TRY_VERIFY(notice->isVisible()&&notice->text().contains("/upload/captures"));PUTGD_TRY_VERIFY(uncovered());QCOMPARE(status(),notice->text());
+  if(Announcements::supported)PUTGD_TRY_COMPARE(Announcements::said().count(notice->text()),1);
+
+  // Another folder is another question: the message doesn't stay beside it.
+  auto* folder=window.findChild<QLineEdit*>("sftpFolder");folder->setFocus();folder->selectAll();QTest::keyClicks(folder,"/upload/other");
+  QVERIFY(notice->isHidden());test->setFocus();
+
+  // WebDAV asks for the same press after Create folder. Its message doesn't follow to another destination.
+  auto* list=window.findChild<QListWidget*>("destinationList");list->setCurrentRow(1);
+  QCOMPARE(failsWith({"webdav_folder_missing","No such folder",{{"createFolder",true}}},"webdavCreateFolder"),QString());QCOMPARE(steps,QStringList{"createFolder"});
+  replies.takeFirst()({},{{"created",true}});
+  PUTGD_TRY_COMPARE(notice->text(),QString("Folder created. Test again to check it."));QVERIFY(notice->isVisible());PUTGD_TRY_VERIFY(uncovered());
+  list->setCurrentRow(0);PUTGD_TRY_VERIFY(notice->isHidden());
  }
  // #2103: ui.encryptedLinks answers a mode change only once the file has it, so an agent's next
  // call (setup.storeEncryptPassphrase reads the saved mode) never races the save. Two Capture

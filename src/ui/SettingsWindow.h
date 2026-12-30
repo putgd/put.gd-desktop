@@ -260,6 +260,10 @@ private:
  // A control's own (provider) enabled state; setup in progress disables it on top.
  void allowControl(QWidget*,bool allowed);bool setupBusy_=false;
  void setupFeedback(const QString&,bool success=false);
+ void showTestNotice(const QString& message);
+ // A finished step that asks for another test. SHOWN: its destination is the one on screen.
+ void askForTest(const QString& message,bool shown);
+ QString destinationFeedback()const;
  void populate();QJsonObject profileEditorState()const;void applyProfileEditor(const QJsonObject&);QJsonObject editedProfile()const;
  void endAppearancePreview();
  void refresh(bool preserveDrafts=false);void refreshMetadata();void dirty();void addS3Profile(const QString& defaultLabel,const QString& name,const QString& provider);void resetDraft(bool reloadFile);QJsonObject candidate() const;bool selectedDestinationChanged()const;void loadProfile();void storeProfile();void rebuildProfiles(int selected,const QString& defaultProfile={},bool keepEditor=false);void status(const Error&);
@@ -346,7 +350,7 @@ private:
  QHash<QString,QString> r2BucketFrom_;
  // Another S3-compatible service's region and endpoint, kept while Amazon S3 is picked (#1699).
  QPair<QString,QString> s3OtherService_;
- QLabel *settingsReceipt_=nullptr,*destinationReceipt_=nullptr;
+ QLabel *settingsReceipt_=nullptr,*destinationReceipt_=nullptr,*testNotice_=nullptr;
  QLabel *status_=nullptr,*metadata_=nullptr;QWidget* capabilities_=nullptr;QFormLayout* preferencesForm_=nullptr;QLabel* trayNotice_=nullptr;
  ShortcutEditor* shortcuts_;QHash<QString,QComboBox*> actionProfiles_;QHash<QString,QLineEdit*> folders_,s3_,numbers_,templates_;
  QComboBox *providerType_=nullptr,*protonFolder_=nullptr;QSpinBox* protonExpiration_=nullptr;QDoubleSpinBox* protonTimeout_=nullptr;
