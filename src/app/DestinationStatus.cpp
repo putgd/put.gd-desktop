@@ -214,9 +214,14 @@ QJsonObject DestinationStatus::publicJson() const {
  for(auto it=profiles.cbegin();it!=profiles.cend();++it) {
   const auto login=(*it)["credentials"].toObject();const bool savedLogin=login["mode"]=="keychain"&&keychainSaved(login["reference"].toString());
   const auto record=records_.constFind(it.key());
-  if(record==records_.cend()||record->credentialRevision!=credentialRevision(it.key())||record->fingerprint!=destinationcheck::fingerprint(*it)){out.insert(it.key(),QJsonObject{{"state","untested"},{"savedLogin",savedLogin},{"encrypt",encryptCheck(it.key())}});continue;}
-  QJsonObject value{{"state",record->state},{"source",record->source},{"fingerprint",record->fingerprint},{"savedLogin",savedLogin},{"encrypt",encryptCheck(it.key())}};
-  if(!record->errorCode.isEmpty())value["errorCode"]=record->errorCode;
+  QJsonObject value{{"state","untested"},{"savedLogin",savedLogin},{"encrypt",encryptCheck(it.key())}};
+  // A session destination names no entry. Where put.gd saved its login before, so that Settings names it again;
+  // Settings itself falls back to putgd/<id>.
+  if(login["mode"]=="session"&&!keychainSaved("putgd/"+it.key()))for(const auto& entry:ownedBy(it.key(),*it))if(keychainSaved(entry))value["savedEntry"]=entry;
+  if(record!=records_.cend()&&record->credentialRevision==credentialRevision(it.key())&&record->fingerprint==destinationcheck::fingerprint(*it)) {
+   value["state"]=record->state;value["source"]=record->source;value["fingerprint"]=record->fingerprint;
+   if(!record->errorCode.isEmpty())value["errorCode"]=record->errorCode;
+  }
   out.insert(it.key(),value);
  }
  return out;
