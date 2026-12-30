@@ -31,6 +31,7 @@ class State:
             "displayName": "Alex Synthetic",
             "emailAddress": "alex@example.test",
         }
+        self.exchange_failure = ""
         self.auth_codes = {}  # code -> {redirect_uri, code_challenge, scope}
         self.refresh_tokens = {}  # refresh_token -> {account_id, active}
         self.access_tokens = {}  # access_token -> {refresh_token, valid}
@@ -395,6 +396,8 @@ def make_handler(state: State):
                         fid = cfg["trashFile"]
                         if fid in state.files:
                             state.files[fid]["trashed"] = True
+                    if "exchangeFailure" in cfg:
+                        state.exchange_failure = cfg["exchangeFailure"]
                     if "seedSession" in cfg:
                         rt = cfg["seedSession"]["refreshToken"]
                         at = cfg["seedSession"]["accessToken"]
@@ -445,9 +448,9 @@ def make_handler(state: State):
                         200,
                         {
                             "access_token": at,
-                            "refresh_token": rt,
+                            "refresh_token": "" if state.exchange_failure == "offline" else rt,
                             "expires_in": 3600,
-                            "scope": info["scope"],
+                            "scope": "openid" if state.exchange_failure == "scope" else info["scope"],
                             "token_type": "Bearer",
                         },
                     )

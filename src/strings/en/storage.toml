@@ -964,7 +964,7 @@ text = "The OAuth client JSON must contain an \"installed\" Desktop app client o
 context = "Authentication feedback for users and agents from Google Drive settings and request validation."
 
 [storage.gdrive_provider.a_google_drive_token_refresh]
-text = "A Google Drive token refresh is still in progress. Wait a moment and select Sign out again."
+text = "A Google Drive request is still in progress. Wait a moment and select Sign out again."
 context = "Authentication feedback for users and agents from Google Drive destination actions."
 
 [storage.gdrive_provider.couldnt_detach_google_drive_destination]
