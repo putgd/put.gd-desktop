@@ -134,9 +134,8 @@ outline or both, `Ui::roundedClip` to clip a picture to a box, and
 A status dot is `Ui::Dot`. Never use `QPainter::drawRoundedRect`,
 `QPainter::drawRoundRect`, `QPainterPath::addRoundedRect` or a stylesheet
 `border-radius` (including the per-corner `border-top-left-radius` and the like)
-for app chrome. `tests/ci/test_rounded_corners.py` scans the `.cpp`, `.h` and `.hpp`
-files under `src/` and fails on any of them, except on a line that carries a
-`rounded-box:` comment saying why.
+for app chrome. For an intentional exception outside app chrome, explain why
+in a `rounded-box:` comment on the same line.
 
 The helper exists because QPainter draws a pen of 1 device pixel or less with
 its cosmetic line stroker. That stroker gives each step of a curve one pixel of
@@ -232,17 +231,8 @@ November (#2117), when new code built its dropdowns straight from Qt.
   or the recording timeline, keeps the wheel. Its `wheelEvent` declaration says
   why in a `wheel-input:` comment.
 
-`tests/ci/test_wheel_input.py` reads `src/` and fails on four things:
-
-- a Qt control of these kinds constructed directly;
-- `Ui::wheelSafe<QComboBox>()`, where `Ui::choiceBox()` belongs;
-- a class derived from one of these controls that doesn't guard itself;
-- a `wheelEvent` override.
-
-A `wheel-input:` comment on the same line marks a deliberate exception to any of
-them. The test reads source text, so it can't catch every way to build a
-control, and review still matters. Two widget tests send wheel events through
-Qt's normal event delivery:
+Mark any deliberate exception with a `wheel-input:` comment on the same line.
+Two widget tests send wheel events through Qt's normal event delivery.
 
 - **Settings:** the values don't change over the guarded controls, and the page
   scrolls over **Encrypted links**.
@@ -513,12 +503,12 @@ The message dialogs (`Ui::confirm`, `Ui::notice` and `Ui::showHelp`) share one l
 A short question's action is the default and stays disabled while the text is blank.
 
 File choosers belong to `FileDialog`. Viewer windows (History's preview and QR code, and
-a deletion's technical details) keep the desktop frame. `tests/ci/test_themed_dialogs.py`
-guards the source:
-- it fails on a stock `QMessageBox`, `QInputDialog`, `QColorDialog`, `QErrorMessage`,
-  `QProgressDialog` or `QFontDialog` outside the component;
-- it fails on a `QDialog` built by hand, in a source and header pair, that is neither
-  framed with `Ui::frameDialog` nor marked with a `dialog-frame:` comment saying why.
+a deletion's technical details) keep the desktop frame.
+
+Keep stock `QMessageBox`, `QInputDialog`, `QColorDialog`, `QErrorMessage`,
+`QProgressDialog` and `QFontDialog` calls inside the dialog component.
+When building a `QDialog` by hand, use `Ui::frameDialog` or explain the exception
+in a `dialog-frame:` comment.
 
 ## Words and actions
 

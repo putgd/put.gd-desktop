@@ -181,12 +181,6 @@ scripts, so edits to those scripts alone skip `linux`.
 for four groups:
 
 - `release`: `tests/ci`, `tests/releases` and the Python suites in `tests/unit`.
-  `tests/ci/test_layers.py` fails on a cross-module include under `src/` that is
-  neither an allowed edge nor a pinned exception, and on a stale entry or a cycle
-  in that table (`tools/ci/check_layers.py`). The separate `tools/ci/check_docs.py` check flags a
-  broken documentation link or anchor, a document that neither its folder README
-  nor its topic's entry page links, or a file under `docs/evidence` outside the
-  two kept directories.
 - `proton`: the helper source and redistribution suites in `tools/proton`.
 - `lab`: the desktop and maintenance Python suites except the
   `surface` group below. QEMU disk utilities are installed so overlay tests run.
