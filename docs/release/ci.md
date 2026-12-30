@@ -25,7 +25,7 @@ dropped on 2026-10-31; CI no longer compiles or provisions Windows.
 | `nightly.yml` | 10:23 UTC daily and manual | skip unchanged source, or tag the commit and publish the packages push CI built for it (testing and packaging here when it can't), then notify put.gd-site; run every test under clang ASan/UBSan; re-scan the latest stable release's SBOMs |
 | `nightly-publish.yml` | called by `nightly.yml` | hold the `nightly-publication` lock while it tags, publishes and prunes, one nightly at a time |
 | `sanitizer-build.yml` | pushes to `nightly` | compile all targets with Clang, ASan and UBSan, save the compiler cache and report failures in a tracking issue |
-| `ui-catalog.yml` | called by `nightly.yml`, and by a manual `ci.yml` run with the `package_only` input | render the [UI catalog](../design/ui-catalog.md) |
+| `ui-catalog.yml` | called by `nightly.yml`, by `ci.yml` for a pull request that changes the test map's rows or pin, and by a manual `ci.yml` run with the `package_only` input | render the [UI catalog](../design/ui-catalog.md) |
 | `map-redraw.yml` | manual, or started by `tools/lab/surface_map/evidence_results.py publish` | draw [map.put.gd](https://map.put.gd) again for the newest published nightly, with the automated test results recorded in put.gd-evidence since; it does nothing while a nightly is running, and `-f dry_run=true` uploads nothing. Like the nightly, it writes the front page as `index.html` and the detailed map as `details.html`. If the front page can't be drawn or its numbers don't match the data, the run warns and the detailed map is published as both |
 | `release.yml` | pushes to `main` and manual | tag the stable merge commit, test, package and stage a draft |
 | `renovate.yml` | 04:17 UTC Mondays and manual; pull requests that change it | open dependency-update pull requests against `nightly`; on pull requests, a read-only lookup ([dependency updates](#dependency-updates)) |
@@ -248,7 +248,10 @@ and a failed integration test is retried once and reported (see
 offscreen contracts do not establish compositor support or physical memory
 acceptance. The Release-preset compile happens in the package builders, not here.
 
-Pull requests and pushes to `nightly` skip [UI catalog](../design/ui-catalog.md) rendering. The nightly
+Pushes to `nightly` and most pull requests skip [UI catalog](../design/ui-catalog.md) rendering. A pull
+request into `nightly` that changes the test map's rows (`tools/lab/surface_map/model.json`) or the test
+harness pin (`tools/maintenance/harness.py`) renders it in the **map-catalog** job and checks the map
+against it, because a row that names a control in no picture stops the next nightly's map. The nightly
 workflow renders its own dark catalog for desktop acceptance. Release CI
 renders it on Ubuntu 26.04 and checks the surface map and secret controls
 before uploading the `ui-catalog` artifact.
