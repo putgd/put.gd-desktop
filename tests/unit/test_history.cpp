@@ -40,6 +40,27 @@ bool corruptLastLeaf(const QString& path,const QString& table) {
  if(depth==0)return false;                             // one page only: the scan would not read any row first
  file.seek((page-1)*pageSize);return file.write(QByteArray(1,'\0'))==1&&file.flush();
 }
+// Corrupts the single table B-tree leaf page (page type 0x0d) holding both markers
+// and none of the forbidden markers, simulating a single unreadable database page.
+bool corruptTableLeafContaining(const QString& path,const QByteArray& markerA,const QByteArray& markerB,const QList<QByteArray>& forbidden={}) {
+ QFile file(path);if(!file.open(QIODevice::ReadWrite))return false;
+ file.seek(16);const auto sizeBytes=file.read(2);if(sizeBytes.size()!=2)return false;
+ qint64 pageSize=(uchar(sizeBytes[0])<<8)|uchar(sizeBytes[1]);if(pageSize==1)pageSize=65536;
+ if(pageSize<512||file.size()<pageSize*2)return false;
+ const qint64 totalPages=file.size()/pageSize;
+ qint64 matchedPage=-1;int matches=0;
+ for(qint64 page=1;page<totalPages;++page) {
+  if(!file.seek(page*pageSize))return false;
+  const auto bytes=file.read(pageSize);if(bytes.size()!=pageSize)return false;
+  if(uchar(bytes[0])!=0x0d)continue;
+  if(!bytes.contains(markerA)||!bytes.contains(markerB))continue;
+  for(const auto& bad:forbidden)if(bytes.contains(bad))return false;
+  matchedPage=page;++matches;
+ }
+ if(matches!=1||matchedPage<1)return false;
+ if(!file.seek(matchedPage*pageSize))return false;
+ return file.write(QByteArray(1,'\0'))==1&&file.flush();
+}
 }
 class HistoryTest:public QObject {
  Q_OBJECT
@@ -1416,6 +1437,181 @@ private slots:
    db.close();
   }
   QSqlDatabase::removeDatabase(chk);
+ }
+
+ // #4221: A single damaged SQLite B-tree leaf page must fail the read that touches it
+ // cleanly with history_io instead of quietly returning a truncated short list.
+ void damagedLeafPageReportsErrorInsteadOfQuietTruncation() {
+  QTemporaryDir d;
+  const auto settings = Settings::fromValidated(Settings::defaults());
+  const auto seedPath = d.filePath("seed.sqlite");
+  {
+   HistoryStore init(seedPath);
+   QVERIFY(!init.error());
+   for (int i = 0; i < 120; ++i) {
+    Operation op;
+    op.id = QString("op-dmg-%1").arg(i, 4, 10, QChar('0'));
+    op.created = QString("2026-12-%1T%2:00:00.000Z").arg(1 + i / 24, 2, 10, QChar('0')).arg(i % 24, 2, 10, QChar('0'));
+    op.restore(OperationState::Completed);
+    op.settings = settings;
+    op.destination.profileId = "prof-1";
+    OperationItem item;
+    item.artifact.id = QString("it-dmg-%1").arg(i, 4, 10, QChar('0'));
+    item.artifact.name = QString("shot-%1.png").arg(i, 4, 10, QChar('0'));
+    item.artifact.mime = "image/png";
+    item.artifact.category = "images";
+    item.uploadStatus = "uploaded";
+    // ~1.8 KiB unindexed payload keeps each history row inline on its own 4 KiB leaf page.
+    item.candidate = QString("cand-%1-").arg(i, 4, 10, QChar('0')) + QString(1800, 'p');
+    op.items = {item};
+    QVERIFY(!init.saveOperation(op));
+   }
+  }
+
+  // (a) Damaged finished operations leaf page inside the recent(100) window:
+  // startup, list, counts, and saving a new capture keep working, while recent()
+  // and operationsSince() fail cleanly with history_io instead of truncating.
+  const auto opsDamaged = d.filePath("ops-damaged.sqlite");
+  QVERIFY(QFile::copy(seedPath, opsDamaged));
+  QVERIFY(corruptTableLeafContaining(opsDamaged, "op-dmg-0100", "\"clipboardRevision\"", {"op-dmg-0119"}));
+  {
+   HistoryStore store(opsDamaged);
+   QVERIFY2(!store.error(), qPrintable(store.error().code + ": " + store.error().message));
+   QVERIFY(!store.forgetUnsafeKeys());
+   Error err;
+   QVERIFY(store.recover(&err).isEmpty());
+   QVERIFY2(!err, qPrintable(err.code + ": " + err.message));
+   QVERIFY(store.journaledOperations(&err).isEmpty());
+   QVERIFY2(!err, qPrintable(err.code + ": " + err.message));
+
+   err = {};
+   const auto recentOps = store.recent(100, &err);
+   QCOMPARE(err.code, QString("history_io"));
+   QVERIFY(recentOps.isEmpty());
+
+   err = {};
+   const auto sinceOps = store.operationsSince("2026-12-01T00:00:00.000Z", {"completed"}, 100, &err);
+   QCOMPARE(err.code, QString("history_io"));
+   QVERIFY(sinceOps.isEmpty());
+
+   err = {};
+   const auto counts = store.counts({}, {}, &err);
+   QVERIFY2(!err, qPrintable(err.code + ": " + err.message));
+   QCOMPARE(counts["total"].toInteger(), qint64(120));
+   HistoryQuery allQ;
+   allQ.limit = 200;
+   const auto allPage = store.list(allQ);
+   QVERIFY2(!allPage.error, qPrintable(allPage.error.code + ": " + allPage.error.message));
+   QCOMPARE(allPage.total, qint64(120));
+   QCOMPARE(allPage.records.size(), qsizetype(120));
+
+   // Saving a brand-new capture/operation still succeeds while recent() still reports history_io.
+   Operation newOp;
+   newOp.id = "op-dmg-new";
+   newOp.created = "2026-12-30T00:00:00.000Z";
+   newOp.restore(OperationState::Completed);
+   newOp.settings = settings;
+   newOp.destination.profileId = "prof-1";
+   OperationItem newItem;
+   newItem.artifact.id = "it-dmg-new";
+   newItem.artifact.name = "fresh.png";
+   newItem.artifact.mime = "image/png";
+   newItem.artifact.category = "images";
+   newItem.uploadStatus = "uploaded";
+   newOp.items = {newItem};
+   QVERIFY2(!store.saveOperation(newOp), "Saving a new operation should still succeed");
+
+   err = {};
+   QCOMPARE(store.counts({}, {}, &err)["total"].toInteger(), qint64(121));
+   QVERIFY(!err);
+   HistoryQuery topQ;
+   topQ.limit = 1;
+   const auto topPage = store.list(topQ);
+   QVERIFY(!topPage.error);
+   QCOMPARE(topPage.records.size(), qsizetype(1));
+   QCOMPARE(topPage.records[0].toObject()["id"].toString(), QString("it-dmg-new"));
+
+   err = {};
+   QVERIFY(store.recent(100, &err).isEmpty());
+   QCOMPARE(err.code, QString("history_io"));
+  }
+
+  // (b) Damaged history leaf page (row it-dmg-0055 on page 3):
+  // only the page touching that leaf fails with history_io; earlier/other pages and counts() still work.
+  const auto histDamaged = d.filePath("hist-damaged.sqlite");
+  QVERIFY(QFile::copy(seedPath, histDamaged));
+  QVERIFY(corruptTableLeafContaining(histDamaged, "\"itemId\":\"it-dmg-0055\"", "cand-0055-",
+                                     {"it-dmg-0119", "it-dmg-0070", "it-dmg-0044"}));
+  {
+   HistoryStore store(histDamaged);
+   QVERIFY2(!store.error(), qPrintable(store.error().code + ": " + store.error().message));
+   Error err;
+   const auto counts = store.counts({}, {}, &err);
+   QVERIFY2(!err, qPrintable(err.code + ": " + err.message));
+   QCOMPARE(counts["total"].toInteger(), qint64(120));
+
+   HistoryQuery q1; q1.limit = 25; q1.offset = 0;
+   const auto page1 = store.list(q1);
+   QVERIFY2(!page1.error, qPrintable(page1.error.code + ": " + page1.error.message));
+   QCOMPARE(page1.records.size(), qsizetype(25));
+
+   HistoryQuery q1NoCancel = q1; q1NoCancel.includeCancelled = false;
+   const auto page1NoCancel = store.list(q1NoCancel);
+   QVERIFY2(!page1NoCancel.error, qPrintable(page1NoCancel.error.code + ": " + page1NoCancel.error.message));
+   QCOMPARE(page1NoCancel.records.size(), qsizetype(25));
+
+   HistoryQuery q3; q3.limit = 25; q3.offset = 50;
+   const auto page3 = store.list(q3);
+   QCOMPARE(page3.error.code, QString("history_io"));
+   QVERIFY(page3.records.isEmpty());
+
+   HistoryQuery q3NoCancel = q3; q3NoCancel.includeCancelled = false;
+   const auto page3NoCancel = store.list(q3NoCancel);
+   QCOMPARE(page3NoCancel.error.code, QString("history_io"));
+   QVERIFY(page3NoCancel.records.isEmpty());
+
+   HistoryQuery q4; q4.limit = 25; q4.offset = 75;
+   const auto page4 = store.list(q4);
+   QVERIFY2(!page4.error, qPrintable(page4.error.code + ": " + page4.error.message));
+   QCOMPARE(page4.records.size(), qsizetype(25));
+  }
+
+  // (c) Damaged operations leaf page on the second journaled operation:
+  // journaledOperations() reports history_io instead of quietly returning only the first op.
+  const auto journalDamaged = d.filePath("journal-damaged.sqlite");
+  {
+   HistoryStore init(journalDamaged);
+   QVERIFY(!init.error());
+   auto makeOp = [&](const QString& id, const QString& uploadId) {
+    Operation op;
+    op.id = id;
+    op.created = "2026-12-20T00:00:00.000Z";
+    op.restore(OperationState::Completed);
+    op.settings = settings;
+    op.destination.profileId = "prof-1";
+    OperationItem item;
+    item.artifact.id = "it-" + id;
+    item.artifact.name = id + ".png";
+    item.artifact.mime = "image/png";
+    item.artifact.category = "images";
+    item.uploadStatus = uploadId.isEmpty() ? "uploaded" : "failed";
+    if (!uploadId.isEmpty()) item.uploadJournal = QJsonObject{{"uploadId", uploadId}};
+    op.items = {item};
+    QVERIFY(!init.saveOperation(op));
+   };
+   makeOp("op-j-000", "mpu-0");
+   for (int i = 0; i < 25; ++i) makeOp(QString("op-fill-%1").arg(i, 2, 10, QChar('0')), {});
+   makeOp("op-j-001", "mpu-1");
+  }
+  QVERIFY(corruptTableLeafContaining(journalDamaged, "op-j-001", "\"clipboardRevision\"", {"op-j-000"}));
+  {
+   HistoryStore store(journalDamaged);
+   QVERIFY2(!store.error(), qPrintable(store.error().code + ": " + store.error().message));
+   Error err;
+   const auto ids = store.journaledOperations(&err);
+   QCOMPARE(err.code, QString("history_io"));
+   QVERIFY(ids.isEmpty());
+  }
  }
 };
 QTEST_GUILESS_MAIN(HistoryTest)
