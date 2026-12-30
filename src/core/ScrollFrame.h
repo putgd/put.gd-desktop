@@ -37,6 +37,19 @@ struct ScrollTracker::Signature {
 
 inline unsigned absDiff(unsigned a, unsigned b) { return a > b ? a - b : b - a; }
 
+// Two pixels are one colour within this much per channel. Colour, not
+// brightness: in a dark window a pane, a box in it and the desktop behind the
+// window are as bright as the page and of other hues.
+inline constexpr int kStaticSame = 2;
+
+inline bool nearRgb(uint32_t a, uint32_t b, int lim) {
+  for (int s = 0; s < 24; s += 8)
+    if (std::abs(int((a >> s) & 255u) - int((b >> s) & 255u)) > lim) return false;
+  return true;
+}
+
+inline bool sameColour(uint32_t a, uint32_t b) { return nearRgb(a, b, kStaticSame); }
+
 inline constexpr int kPlainColourTol = 12;
 inline bool plainSameColour(uint32_t a, uint32_t b) {
   if (a == b) return true;
