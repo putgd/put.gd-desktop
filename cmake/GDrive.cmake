@@ -21,8 +21,6 @@ if(_putgd_gdrive_cached_err)
 endif()
 unset(_putgd_gdrive_cached_err)
 
-find_package(OpenSSL 1.1.1 REQUIRED COMPONENTS Crypto)
-
 set(_putgd_gdrive_oauth_dir "${CMAKE_CURRENT_BINARY_DIR}/generated/gdrive-oauth")
 set(_putgd_gdrive_oauth_header "${_putgd_gdrive_oauth_dir}/GDriveBuiltInOAuth.h")
 file(MAKE_DIRECTORY "${_putgd_gdrive_oauth_dir}")
@@ -117,7 +115,7 @@ target_link_libraries(putgd_gdrive PRIVATE putgd_provider_exchange PUBLIC putgd_
 
 add_executable(putgd-gdrive-worker src/storage/gdrive/GDriveWorkerMain.cpp)
 target_include_directories(putgd-gdrive-worker PRIVATE "${_putgd_gdrive_oauth_dir}")
-target_link_libraries(putgd-gdrive-worker PRIVATE putgd_gdrive_rules putgd_worker_stdio putgd_core putgd_build_identity Qt6::Network OpenSSL::Crypto Threads::Threads)
+target_link_libraries(putgd-gdrive-worker PRIVATE putgd_gdrive_rules putgd_worker_stdio putgd_oauth_loopback putgd_core putgd_build_identity Qt6::Network Threads::Threads)
 if(PUTGD_GDRIVE_HAS_BUILTIN_OAUTH)
   # Never store credential-bearing worker object files in a shared compiler cache (e.g. CI ccache).
   set_target_properties(putgd-gdrive-worker PROPERTIES CXX_COMPILER_LAUNCHER "")

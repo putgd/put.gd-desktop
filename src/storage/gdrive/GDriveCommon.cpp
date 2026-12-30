@@ -1,9 +1,9 @@
 #include "GDriveCommon.h"
+#include "storage/worker/OAuthAuthorization.h"
 #include <QCryptographicHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
-#include <QUrlQuery>
 #include "putgd/strings/storage.h"
 
 namespace putgd::gdrive {
@@ -261,18 +261,8 @@ bool authUrlAllowed(const QUrl& url, const QJsonObject& settings) {
     if (!allowedGoogleEndpoint(base.toString(QUrl::FullyEncoded), officialAuthUris, allowLoopback)) return false;
 
     const QUrlQuery query(url);
-    const QUrl redirect(query.queryItemValue(QStringLiteral("redirect_uri"), QUrl::FullyDecoded), QUrl::StrictMode);
-    if (!redirect.isValid() || redirect.scheme() != QLatin1String("http") ||
-        redirect.host() != QLatin1String("127.0.0.1") || redirect.port() <= 0 ||
-        redirect.path() != QLatin1String("/callback") || !redirect.userInfo().isEmpty() ||
-        redirect.hasQuery() || redirect.hasFragment()) {
-        return false;
-    }
-    if (query.queryItemValue(QStringLiteral("response_type"), QUrl::FullyDecoded) != QLatin1String("code")) return false;
-    if (query.queryItemValue(QStringLiteral("scope"), QUrl::FullyDecoded) != driveFileScope) return false;
-    if (query.queryItemValue(QStringLiteral("code_challenge_method"), QUrl::FullyDecoded) != QLatin1String("S256")) return false;
-    return !query.queryItemValue(QStringLiteral("state"), QUrl::FullyDecoded).isEmpty() &&
-           !query.queryItemValue(QStringLiteral("code_challenge"), QUrl::FullyDecoded).isEmpty();
+    return worker::oauth::validAuthorizationQuery(query, driveFileScope, 1, 65535) &&
+           query.allQueryItemValues(QStringLiteral("client_id")).size() <= 1;
 }
 
 bool validUploadUri(const QString& uri, const QJsonObject& settings) {

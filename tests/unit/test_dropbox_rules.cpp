@@ -145,8 +145,9 @@ private slots:
             "&redirect_uri=http%3A%2F%2F127.0.0.1%3A45821%2Fcallback"
             "&response_type=code&token_access_type=offline"
             "&scope=account_info.read%20files.metadata.read%20files.content.write%20sharing.read%20sharing.write"
-            "&code_challenge=abc123&code_challenge_method=S256&state=xyz789"));
+            "&code_challenge=abc123&code_challenge_method=S256&state=xyz789&extra=one&extra=two"));
         QVERIFY(authUrlAllowed(good, prod));
+        QVERIFY(!authUrlAllowed(QUrl(good.toString() + QStringLiteral("&state=duplicate")), prod));
 
         // Port 45824 (top of pool) passes; 45820 and 45825 are rejected.
         QUrl portMax(good.toString().replace(QStringLiteral("45821"), QStringLiteral("45824")));

@@ -151,8 +151,9 @@ private slots:
         const QUrl goodAuth(QStringLiteral(
             "https://accounts.google.com/o/oauth2/v2/auth?client_id=cid&redirect_uri=http%3A%2F%2F127.0.0.1%3A45123%2Fcallback"
             "&response_type=code&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.file"
-            "&code_challenge=abc&code_challenge_method=S256&state=xyz"));
+            "&code_challenge=abc&code_challenge_method=S256&state=xyz&extra=one&extra=two"));
         QVERIFY(authUrlAllowed(goodAuth, prod));
+        QVERIFY(!authUrlAllowed(QUrl(goodAuth.toString() + QStringLiteral("&state=duplicate")), prod));
 
         // Wrong scope refused.
         const QUrl broadScope(QStringLiteral(
