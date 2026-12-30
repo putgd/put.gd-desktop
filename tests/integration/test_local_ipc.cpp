@@ -295,6 +295,48 @@ private slots:
   QVERIFY(inspect("pd",false)["ok"].toBool());
   QCOMPARE(inputs,(QList<QJsonObject>{{{"passive",true}},{{"passive",false}}}));
  }
+ void rejectedFieldsAndWindowAliases() {
+  QTemporaryDir dir;
+  ProviderRegistry providers;
+  SettingsService settings(dir.filePath("config.json"));
+  Source source;
+  OperationService operations(dir.filePath("data"),settings,providers,source);
+  HistoryService history(operations);
+  LocalServer server(settings,operations,history);
+  server.setUiCommand([](const QString&,const QJsonObject& params,JsonReply reply){reply({},params);});
+  const auto call=[&](const QString& method,const QJsonObject& params){
+   QJsonObject response;
+   server.dispatch({{"schemaVersion",1},{"requestId","fixture"},{"session",server.socketPath()},
+                    {"method",method},{"params",params}},[&](Error error,QJsonObject result){
+    response=LocalServer::response("fixture",error,result);
+   });
+   return response;
+  };
+  const auto rejected=[&](const QString& method,const QJsonObject& params,const QString& field,const QString& reason){
+   const auto error=call(method,params)["error"].toObject();
+   QCOMPARE(error["code"].toString(),QString("invalid_request"));
+   QCOMPARE(error["details"].toObject(),(QJsonObject{{"field",field},{"reason",reason}}));
+  };
+  rejected("ui.show",{{"view","settings"},{"encrypt",true}},"encrypt","invalid_value");
+  rejected("ui.show",{{"view","settings"},{"untrusted-name","untrusted-value"}},"params","unexpected_field");
+  rejected("settings.patch",{{"patch",QJsonObject{}}},"expectedRevision","missing");
+  rejected("settings.patch",{{"patch",QJsonObject{}},{"expectedRevision",3}},"expectedRevision","invalid_value");
+  rejected("ui.history",{{"action","setFilter"},{"key","untrusted-value"},{"value","true"}},"key","invalid_value");
+  rejected("ui.gcsDestination",{{"action","set"},{"field","bucket"},{"value",42}},"value","invalid_value");
+  for(const auto* method:{"ui.r2Destination","ui.gcsDestination"}){
+   for(const QString prefix:{"connectTimeout","requestTimeout"}){
+    QJsonObject params{{"action","set"},{"field",prefix+"Seconds"},{"value","5"}};
+    const auto result=call(method,params)["result"].toObject();
+    params["field"]=prefix+"Ms";
+    QCOMPARE(result,params);
+    QCOMPARE(call(method,params)["result"].toObject(),params);
+   }
+  }
+  for(const auto* key:{"includeCancelled","includeCanceled"}){
+   const auto result=call("ui.history",{{"action","removeFilter"},{"key",key}})["result"].toObject();
+   QCOMPARE(result["key"].toString(),QString("includeCanceled"));
+  }
+ }
 #endif
 };
 QTEST_GUILESS_MAIN(LocalIpcContract)
