@@ -1144,10 +1144,133 @@ print('PASS helper PID rejection and unauthorized caller refusal');
         deferMode = false;
     }
 
+    // 10f. Hover fetch failure (null pixbuf or rejection) does not spin-retry, and
+    //      sweeping back inside the cached tile clears any pending obsolete fetch.
+    {
+        const {selector, tool} = await makeSelectorAndTool(100, 100, dualLayout, 1.5);
+        const origComposite = Shell.Screenshot.composite_to_stream;
+
+        // Null pixbuf on hover: exactly 1 attempt, no retry loop.
+        let attempts = 0;
+        Shell.Screenshot.composite_to_stream = () => {attempts++; return Promise.resolve(null);};
+        tool.input({type: () => Clutter.EventType.MOTION, get_coords: () => [2400, 300]});
+        await flush();
+        await flush();
+        assert.equal(attempts, 1);
+        assert.equal(tool.reading, null);
+
+        // Rejected promise on hover: exactly 1 attempt, no retry loop.
+        attempts = 0;
+        Shell.Screenshot.composite_to_stream = () => {attempts++; return Promise.reject(new Error('transient hover error'));};
+        tool.input({type: () => Clutter.EventType.MOTION, get_coords: () => [2600, 350]});
+        await flush();
+        await flush();
+        assert.equal(attempts, 1);
+        assert.equal(tool.reading, null);
+
+        // Sweep out -> queue obsolete point -> sweep back inside cached tile -> clears _wanted:
+        // when the first in-flight fetch returns, the obsolete point (2900, 500) is never fetched
+        // (instead _onReady refreshes for current pointer (100, 100), whose tile was displaced).
+        Shell.Screenshot.composite_to_stream = origComposite;
+        calls.length = 0;
+        deferreds.length = 0;
+        deferMode = true;
+        tool.input({type: () => Clutter.EventType.MOTION, get_coords: () => [2400, 300]});
+        tool.input({type: () => Clutter.EventType.MOTION, get_coords: () => [2900, 500]});
+        tool.input({type: () => Clutter.EventType.MOTION, get_coords: () => [100, 100]});
+        assert.equal(calls.length, 1);
+        assert.equal(deferreds.length, 1);
+        assert.equal(tool.sampler._wanted, null);
+        deferreds.shift()();
+        await flush();
+        // Next fetch is for the current pointer (100, 100) -> [118, 118, 64, 64], never obsolete (2900, 500).
+        assert.deepEqual(calls, [[3568, 418, 64, 64], [118, 118, 64, 64]]);
+        assert.equal(deferreds.length, 1);
+        deferreds.shift()();
+        await flush();
+        assert.equal(calls.length, 2);
+        deferMode = false;
+        selector.cancel();
+    }
+
+    // 10g. Commit fetch failure (null pixbuf or rejection) rejects RegionSelector.selectAsync()
+    //      with capture_failed (not a silent user cancel) and cleans up modal + texture.
+    {
+        const origComposite = Shell.Screenshot.composite_to_stream;
+        for (const mode of ['null', 'reject']) {
+            const popped = [];
+            const grab = {id: `picker-fail-${mode}`, is_revoked: () => false};
+            const savedPush = context.Main.pushModal;
+            const savedPop = context.Main.popModal;
+            context.Main.pushModal = () => grab;
+            context.Main.popModal = g => popped.push(g);
+            context.global.get_pointer = () => [100, 100];
+            Shell.Screenshot.composite_to_stream = origComposite;
+            const sampler = new globalThis.FrozenPixelSampler(fakeTex);
+            assert.equal(await sampler.load(150, 150), true);
+            const hint = Object.assign(new Widget(), {opacity: 255, hide() {}, ease() {}, remove_all_transitions() {}});
+            const size = Object.assign(new Widget(), {
+                style: '', get_style() {return this.style;}, set_style(s) {this.style = s;}, show() {},
+            });
+            const selector = Object.assign(Object.create(globalThis.RegionSelector.prototype), {
+                _hint: hint, _size: size, _closed: false, _grab: null, _finish: null, _reject: null, _hintTimer: 0,
+                _children: [],
+                add_child(c) {this._children.push(c);},
+                get_accessible: () => ({set_description() {}}),
+                show() {}, hide() {}, destroy() {},
+            });
+            const tool = new globalThis.ScreenTool(selector, 'hex', 1.5, sampler, dualLayout);
+            selector._tool = tool;
+            const pending = selector.selectAsync();
+            Shell.Screenshot.composite_to_stream = mode === 'null'
+                ? () => Promise.resolve(null)
+                : () => Promise.reject(new Error('commit composite failed'));
+            if (mode === 'null') {
+                tool.input({type: () => Clutter.EventType.BUTTON_RELEASE, get_button: () => Clutter.BUTTON_PRIMARY, get_coords: () => [2800, 500]});
+            } else {
+                tool.input({type: () => Clutter.EventType.MOTION, get_coords: () => [2800, 500]});
+                tool.input({type: () => Clutter.EventType.KEY_PRESS, get_key_symbol: () => Clutter.KEY_Return});
+            }
+            await assert.rejects(pending, error => error?.bridgeCode === 'capture_failed');
+            assert.equal(selector._closed, true);
+            assert.deepEqual(popped, [grab]);
+            assert.equal(sampler._texture, null);
+            context.Main.pushModal = savedPush;
+            context.Main.popModal = savedPop;
+        }
+        Shell.Screenshot.composite_to_stream = origComposite;
+    }
+
+    // 10h. Double-click and Enter while committing are ignored and resolve with the first click's coordinate.
+    calls.length = 0;
+    deferreds.length = 0;
+    {
+        const {selector, tool} = await makeSelectorAndTool(100, 100, dualLayout, 1.5);
+        deferMode = true;
+        tool.input({type: () => Clutter.EventType.BUTTON_RELEASE, get_button: () => Clutter.BUTTON_PRIMARY, get_coords: () => [3100, 700]});
+        assert.equal(calls.length, 2);
+        assert.equal(deferreds.length, 1);
+        // Second click at a different coordinate and Enter while committing must be no-ops.
+        tool.input({type: () => Clutter.EventType.BUTTON_RELEASE, get_button: () => Clutter.BUTTON_PRIMARY, get_coords: () => [2000, 100]});
+        tool.input({type: () => Clutter.EventType.KEY_PRESS, get_key_symbol: () => Clutter.KEY_Return});
+        assert.equal(calls.length, 2);
+        assert.equal(deferreds.length, 1);
+        deferreds.shift()();
+        await flush();
+        const clickPx = Math.floor(3100 * 1.5), clickPy = Math.floor(700 * 1.5);
+        const [r, g, b] = pixelAt(clickPx, clickPy);
+        assert.deepEqual(selector.settled(), {
+            rgb: r * 65536 + g * 256 + b,
+            pixels: [clickPx - Math.floor(1920 * 1.5), clickPy],
+            logical: [3100, 700],
+        });
+        deferMode = false;
+    }
+
     Shell.Screenshot.composite_to_stream = savedComposite;
     context.global.get_pointer = savedGetPointer;
     context.St.ThemeContext = savedTheme;
     context.St.DrawingArea = savedDrawingArea;
     Gio.MemoryOutputStream = savedMemStream;
-    print('PASS Color Picker on-demand crop tiles coalesce sweeps, clamp edges, freeze click coords, and cancel cleanly');
+    print('PASS Color Picker on-demand crop tiles coalesce sweeps, clamp edges, freeze click coords, propagate commit errors, and cancel cleanly');
 }

@@ -583,7 +583,7 @@ class FrozenPixelSampler {
     async _fetch(px, py) {
         const texture = this._texture;
         if (this._disposed || !texture)
-            return;
+            return false;
         const [x, y, width, height] = this.tileRect(px, py);
         const stream = Gio.MemoryOutputStream.new_resizable();
         let pixbuf;
@@ -594,16 +594,21 @@ class FrozenPixelSampler {
             stream.close(null);
         }
         if (this._disposed || !pixbuf)
-            return;
+            return false;
         this._tile = {
             x, y, width: pixbuf.width, height: pixbuf.height,
             rowstride: pixbuf.rowstride, nChannels: pixbuf.n_channels,
             pixbuf, bytes: pixbuf.get_pixels(),
         };
+        return true;
     }
     request(px, py, onReady) {
-        if (this._disposed || this.coversLoupe(px, py))
+        if (this._disposed)
             return;
+        if (this.coversLoupe(px, py)) {
+            this._wanted = null;
+            return;
+        }
         this._wanted = [px, py];
         this._onReady = onReady;
         if (!this._inflight)
@@ -617,15 +622,16 @@ class FrozenPixelSampler {
                 continue;
             const task = this._fetch(px, py);
             this._inflight = task;
+            let loaded = false;
             try {
-                await task;
+                loaded = await task;
             } catch {
                 // Ignore transient hover errors; click/Enter awaits load() explicitly.
             } finally {
                 if (this._inflight === task)
                     this._inflight = null;
             }
-            if (!this._disposed)
+            if (!this._disposed && loaded)
                 this._onReady?.();
         }
     }
@@ -771,13 +777,13 @@ class ScreenTool {
                 return;
             const picked = loaded ? this.rgb(px, py) : null;
             if (!picked) {
-                this.selector.cancel();
+                this.selector._fail(failure('capture_failed', str('gnome.bridge.cannot_freeze_desktop')));
                 return;
             }
             this.selector._settle(this._colorReading(px, py, lx, ly, output, picked));
         }, () => {
             if (!this.selector._closed)
-                this.selector.cancel();
+                this.selector._fail(failure('capture_failed', str('gnome.bridge.cannot_freeze_desktop')));
         });
     }
     move(x, y, finish = false) {
@@ -806,8 +812,7 @@ class ScreenTool {
                 this.reading = null;
                 displayReading = {pixels: [this.px - Math.floor(ox * s), this.py - Math.floor(oy * s)]};
             }
-            if (!this.sampler.coversLoupe(this.px, this.py))
-                this.sampler.request(this.px, this.py, () => this._refresh());
+            this.sampler.request(this.px, this.py, () => this._refresh());
             this.grid.queue_repaint();
         }
         x = Math.floor(x);
@@ -934,6 +939,7 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
         this._region = null;
         this._start = null;
         this._finish = null;
+        this._reject = null;
         this._grab = null;
         this._closed = false;
         this.connect('captured-event', (_actor, event) => this._input(event));
@@ -1113,6 +1119,7 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
     selectAsync() {
         return new Promise((resolve, reject) => {
             this._finish = resolve;
+            this._reject = reject;
             try {
                 this.show();
                 this._grab = Main.pushModal(this);
@@ -1127,6 +1134,7 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
                 });
             } catch (error) {
                 this._finish = null;
+                this._reject = null;
                 this._cleanup();
                 reject(error);
             }
@@ -1152,8 +1160,16 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
     _settle(value) {
         const finish = this._finish;
         this._finish = null;
+        this._reject = null;
         this._cleanup();
         finish?.(value);
+    }
+    _fail(error) {
+        const reject = this._reject;
+        this._finish = null;
+        this._reject = null;
+        this._cleanup();
+        reject?.(error);
     }
     cancel() {
         this._settle(null);
@@ -2104,9 +2120,14 @@ export default class PutgdExtension extends Extension {
                     if (limits.tool)
                         selector._tool = new ScreenTool(selector, limits.tool, frozen.scale, sampler, request.layout);
                     request.stage = 'region-select';
-                    selected = await selector.selectAsync();
-                    request.selector = null;
-                    this._selector = null;
+                    try {
+                        selected = await selector.selectAsync();
+                    } finally {
+                        if (request.selector === selector)
+                            request.selector = null;
+                        if (this._selector === selector)
+                            this._selector = null;
+                    }
                     this._alive(request);
                 }
                 check(selected, 'cancelled', str('gnome.bridge.gnome_region_selection_cancelled'));
