@@ -17,7 +17,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_libraries(putgd_text_child PUBLIC putgd_text_protocol putgd_ui_control putgd_build_identity)
 endif()
 # Capture style data and geometry (#1893): Qt Core only, shared by the resident
-# (validation) and putgd-ui's editor and image job (drawing, in putgd_editor).
+# (validation) and putgd-ui's editor and image job (drawing, in putgd_editor_model).
 add_library(putgd_capture_style STATIC src/core/CaptureStyle.cpp)
 set_target_properties(putgd_capture_style PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(putgd_capture_style PUBLIC src)

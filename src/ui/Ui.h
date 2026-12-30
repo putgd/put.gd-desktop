@@ -28,9 +28,6 @@ class QHeaderView;class QComboBox;class QAbstractItemView;
 // input, focus, text editing, accessibility and OS integration. Colours are
 // the Theme tokens, read when painting, so a scheme switch is a repaint.
 namespace putgd::Ui {
-// Places the system color emoji family behind the font's primary family so
-// emoji do not fall through to Fontconfig symbol fonts.
-QFont withColorEmoji(QFont);
 // Escaped HTML segments (including colour spans); wrap only between segments.
 QString separatedLines(QStringList segments, const QFont&, int width);
 // Orthogonal to colour roles; restored on every polish.
@@ -483,6 +480,6 @@ QWidget* settingRow(const QString& title,const QString& description,QWidget* con
 // Applies the bundled font and the scheme palette to a window and its
 // descendants, with an optional window stylesheet template (same %token%
 // placeholders, both schemes, see schemeScoped); a scheme switch re-applies
-// the palette. Defined in putgd_ui (UiWindow.cpp): it needs the bundled fonts.
+// the palette. UiWindow.cpp in putgd_ui_window uses the bundled fonts.
 void styleWindow(QWidget& root, const QString& extraTemplate = {});
 }

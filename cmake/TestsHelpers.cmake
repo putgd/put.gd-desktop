@@ -42,7 +42,7 @@
   set_tests_properties(spelling_line_contract PROPERTIES TIMEOUT 30)
   # Quick redact (#1428): one table over the matching function.
   add_executable(test_quick_redact tests/unit/test_quick_redact.cpp)
-  target_link_libraries(test_quick_redact PRIVATE putgd_editor Qt6::Test)
+  target_link_libraries(test_quick_redact PRIVATE putgd_editor_model Qt6::Test)
   add_test(NAME quick_redact_contract COMMAND test_quick_redact)
   set_tests_properties(quick_redact_contract PROPERTIES TIMEOUT 30)
   # Its runner (#1618): matching off the interface thread within stated bounds.
@@ -60,7 +60,7 @@
   add_test(NAME qr_code_contract COMMAND test_qr_code)
   set_tests_properties(qr_code_contract PROPERTIES TIMEOUT 30)
   add_executable(test_editor tests/unit/test_editor.cpp)
-  target_link_libraries(test_editor PRIVATE putgd_editor putgd_core Qt6::Test)
+  target_link_libraries(test_editor PRIVATE putgd_editor_model putgd_core Qt6::Test)
   target_compile_definitions(test_editor PRIVATE PUTGD_TEST_FIXTURES="${PROJECT_SOURCE_DIR}/tests/fixtures")
   add_executable(test_quick_backend tests/unit/test_quick_backend.cpp)
   target_link_libraries(test_quick_backend PRIVATE putgd_quick_backend Qt6::Test ${CMAKE_DL_LIBS})

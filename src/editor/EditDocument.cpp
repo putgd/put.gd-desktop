@@ -1,7 +1,7 @@
 #include "EditDocument.h"
 #include "core/CaptureStyleRender.h"
 #include "HighlightFilter.h"
-#include "ui/Ui.h"
+#include "core/ColorEmojiFont.h"
 #include <QBuffer>
 #include <QColorSpace>
 #include <QFont>
@@ -320,7 +320,7 @@ QRect EditDocument::clampRect(const QRect& rect,const QRect& bounds){return rect
 QFont textFont(const QString& family,int pixels){
  QFont font;if(!family.isEmpty())font.setFamily(family);
  font.setPixelSize(std::max(4,pixels));font.setBold(true);
- return Ui::withColorEmoji(font);
+ return withColorEmoji(font);
 }
 QRectF textOutputBounds(const Shape& shape){
  if(shape.text.isEmpty())return {};

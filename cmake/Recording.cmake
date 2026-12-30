@@ -12,7 +12,7 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_library(putgd_record_export STATIC
       src/record/Annotation.cpp src/record/ClipExporter.cpp src/record/FrameScaler.cpp src/record/HwDecode.cpp
       src/record/Poster.cpp src/record/DebugLog.cpp src/record/AvSync.cpp)
-    target_link_libraries(putgd_record_export PUBLIC putgd_editor putgd_core PkgConfig::PUTGD_AV)
+    target_link_libraries(putgd_record_export PUBLIC putgd_editor_model putgd_core PkgConfig::PUTGD_AV)
 
     # Overlays.cpp depends on layer shell in the helper. Keep it out of the
     # review widgets shared with the offscreen review and UI catalog.
