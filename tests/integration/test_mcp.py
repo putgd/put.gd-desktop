@@ -450,11 +450,297 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         from unittest.mock import AsyncMock, patch
         process = AsyncMock()
         process.communicate.return_value = (b'{}', b'')
-        with patch('asyncio.create_subprocess_exec', return_value=process) as start:
+        with patch.dict(os.environ, {'XDG_RUNTIME_DIR': ''}), \
+                patch('asyncio.create_subprocess_exec', return_value=process) as start:
             await CliAdapter().call('share.inspect', {'link': 'synthetic-secret-opaque'})
         self.assertIn('--params-stdin', start.call_args.args)
         self.assertNotIn('synthetic-secret-opaque', repr(start.call_args.args))
         self.assertIn(b'synthetic-secret-opaque', process.communicate.call_args.args[0])
+
+    async def test_direct_unix_socket_happy_path_and_xdg_discovery(self):
+        from unittest.mock import patch
+        received: list[dict] = []
+
+        async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+            line = await reader.readline()
+            req = json.loads(line)
+            received.append(req)
+            reply = {
+                'schemaVersion': 1,
+                'requestId': req['requestId'],
+                'ok': True,
+                'result': {'echoMethod': req['method'], 'echoParams': req['params']},
+                'error': {'code': '', 'message': '', 'details': {}},
+            }
+            writer.write(json.dumps(reply, separators=(',', ':')).encode('utf-8') + b'\n')
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        with tempfile.TemporaryDirectory(prefix='pgmcp-') as tmp:
+            runtime = Path(tmp) / 'rt'
+            runtime.mkdir(mode=0o700)
+            sock_dir = runtime / 'putgd'
+            sock_dir.mkdir(mode=0o700)
+            sock_path = str(sock_dir / 'session.sock')
+            server = await asyncio.start_unix_server(handle, path=sock_path)
+            try:
+                with patch('asyncio.create_subprocess_exec', side_effect=AssertionError('CLI should not run')):
+                    explicit = CliAdapter('/usr/bin/putgd-cli', sock_path)
+                    reply = await explicit.call('settings.get', {'key': 'synthetic'})
+                    self.assertTrue(reply['ok'], reply)
+                    self.assertEqual(reply['result'], {'echoMethod': 'settings.get', 'echoParams': {'key': 'synthetic'}})
+                    self.assertEqual(received[-1]['schemaVersion'], 1)
+                    self.assertEqual(received[-1]['session'], sock_path)
+
+                    with patch.dict(os.environ, {'XDG_RUNTIME_DIR': str(runtime)}):
+                        discovered = CliAdapter('putgd-cli')
+                        reply2 = await discovered.call('capabilities', {})
+                        self.assertTrue(reply2['ok'], reply2)
+                        self.assertEqual(received[-1]['session'], sock_path)
+                        self.assertEqual(received[-1]['method'], 'capabilities')
+            finally:
+                server.close()
+                await server.wait_closed()
+
+    async def test_direct_unix_socket_errors_and_recovery(self):
+        from unittest.mock import patch
+        import socket as std_socket
+
+        with tempfile.TemporaryDirectory(prefix='pgmcp-') as tmp:
+            missing_sock = str(Path(tmp) / 'missing.sock')
+            adapter = CliAdapter('putgd-cli', missing_sock, timeout=1.0)
+            with patch('asyncio.create_subprocess_exec', side_effect=AssertionError('CLI should not run')):
+                # Resident not running (missing socket path).
+                missing = await adapter.call('settings.get', {})
+                self.assertFalse(missing['ok'])
+                self.assertEqual(missing['error']['code'], 'session_unavailable')
+                self.assertEqual(missing['error']['details'], {})
+
+                # Path longer than Linux 107-byte AF_UNIX limit.
+                too_long = await CliAdapter('putgd-cli', '/' + 'a' * 120).call('settings.get', {})
+                self.assertEqual(too_long['error']['code'], 'session_unavailable')
+                self.assertEqual(too_long['error']['details'], {})
+
+                # Request exceeding 1 MiB refused before connect.
+                huge = await adapter.call('settings.validate', {'blob': 'x' * (1024 * 1024)})
+                self.assertEqual(huge['error']['code'], 'request_too_large')
+                self.assertEqual(huge['error']['details'], {})
+
+                # Stale socket (ECONNREFUSED).
+                stale_sock = str(Path(tmp) / 'stale.sock')
+                s = std_socket.socket(std_socket.AF_UNIX, std_socket.SOCK_STREAM)
+                s.bind(stale_sock)
+                s.close()
+                refused = await CliAdapter('putgd-cli', stale_sock).call('settings.get', {})
+                self.assertEqual(refused['error']['code'], 'session_unavailable')
+                self.assertEqual(refused['error']['details'], {})
+
+                # Mode-switching mock Unix server for mid-reply drop, invalid JSON, wrong ID,
+                # trailing bytes, oversized response, timeout, and recovery after restart.
+                mode = {'kind': 'drop'}
+                sock_path = str(Path(tmp) / 'live.sock')
+
+                async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+                    line = await reader.readline()
+                    req = json.loads(line)
+                    kind = mode['kind']
+                    try:
+                        if kind == 'drop':
+                            writer.write(b'{"schemaVersion":1,"ok":true')
+                            await writer.drain()
+                        elif kind == 'invalid_json':
+                            writer.write(b'not-json\n')
+                            await writer.drain()
+                        elif kind == 'wrong_id':
+                            bad = {'schemaVersion': 1, 'requestId': 'other-id', 'ok': True, 'result': {},
+                                   'error': {'code': '', 'message': '', 'details': {}}}
+                            writer.write(json.dumps(bad).encode('utf-8') + b'\n')
+                            await writer.drain()
+                        elif kind == 'trailing':
+                            good = {'schemaVersion': 1, 'requestId': req['requestId'], 'ok': True, 'result': {},
+                                    'error': {'code': '', 'message': '', 'details': {}}}
+                            writer.write(json.dumps(good).encode('utf-8') + b'\nextra')
+                            await writer.drain()
+                        elif kind == 'oversized':
+                            chunk = b'a' * 65536
+                            for _ in range(257):
+                                writer.write(chunk)
+                                await writer.drain()
+                        elif kind == 'hang':
+                            await asyncio.sleep(5)
+                        elif kind == 'ok':
+                            good = {'schemaVersion': 1, 'requestId': req['requestId'], 'ok': True,
+                                    'result': {'recovered': True},
+                                    'error': {'code': '', 'message': '', 'details': {}}}
+                            writer.write(json.dumps(good).encode('utf-8') + b'\n')
+                            await writer.drain()
+                    except (OSError, asyncio.CancelledError):
+                        pass
+                    finally:
+                        writer.close()
+
+                srv = await asyncio.start_unix_server(handle, path=sock_path)
+                live = CliAdapter('putgd-cli', sock_path, timeout=0.25)
+                try:
+                    for kind, expected_code in [
+                        ('drop', 'transport_failed'),
+                        ('invalid_json', 'invalid_response'),
+                        ('wrong_id', 'invalid_response'),
+                        ('trailing', 'invalid_response'),
+                        ('oversized', 'response_too_large'),
+                    ]:
+                        mode['kind'] = kind
+                        res = await live.call('settings.get', {})
+                        self.assertFalse(res['ok'], (kind, res))
+                        self.assertEqual(res['error']['code'], expected_code, (kind, res))
+                        self.assertTrue(res['error']['details'].get('outcomeUnknown'), (kind, res))
+
+                    mode['kind'] = 'hang'
+                    timed_out = await live.call('settings.get', {})
+                    self.assertEqual(timed_out['error']['code'], 'cli_timeout', timed_out)
+                finally:
+                    srv.close()
+                    await srv.wait_closed()
+
+                # Server gone -> clean session_unavailable.
+                Path(sock_path).unlink(missing_ok=True)
+                gone = await live.call('settings.get', {})
+                self.assertEqual(gone['error']['code'], 'session_unavailable')
+
+                # Server restarts at same path -> immediate recovery on next call.
+                mode['kind'] = 'ok'
+                srv2 = await asyncio.start_unix_server(handle, path=sock_path)
+                try:
+                    ok = await live.call('settings.get', {})
+                    self.assertTrue(ok['ok'], ok)
+                    self.assertEqual(ok['result'], {'recovered': True})
+                finally:
+                    srv2.close()
+                    await srv2.wait_closed()
+
+    async def test_cli_fallback_for_cli_only_flags_and_custom_cli(self):
+        from unittest.mock import AsyncMock, patch
+
+        async def noop(_r, writer):
+            writer.close()
+
+        with tempfile.TemporaryDirectory(prefix='pgmcp-') as tmp:
+            sock_path = str(Path(tmp) / 'session.sock')
+            srv = await asyncio.start_unix_server(noop, path=sock_path)
+            try:
+                def make_proc():
+                    proc = AsyncMock()
+                    proc.returncode = 0
+                    proc.communicate.return_value = (b'{}', b'')
+                    return proc
+
+                # Custom non-putgd-cli binary always runs subprocess even when socket exists.
+                with patch('asyncio.create_subprocess_exec', side_effect=lambda *a, **k: make_proc()) as start:
+                    await CliAdapter('/tmp/fake-cli', sock_path).call('settings.get', {})
+                    self.assertEqual(start.call_count, 1)
+
+                # direct_socket=False forces CLI subprocess.
+                with patch('asyncio.create_subprocess_exec', side_effect=lambda *a, **k: make_proc()) as start:
+                    await CliAdapter('putgd-cli', sock_path, direct_socket=False).call('settings.get', {})
+                    self.assertEqual(start.call_count, 1)
+
+                # CLI-only flags (--key-file, --credentials-file) and local-only methods fall back to CLI.
+                for method, params, expected_flag in [
+                    ('setup.storeShortenerKey', {'profileId': 's', 'expectedRevision': 'r', 'keyFile': '/tmp/k'}, '--key-file'),
+                    ('setup.testShortener', {'profileId': 's', 'expectedRevision': 'r', 'keyFile': '/tmp/k'}, '--key-file'),
+                    ('setup.testDestination', {'profileId': 'p', 'expectedRevision': 'r', 'credentialsFile': '/tmp/c'}, '--credentials-file'),
+                    ('errors.record', {'code': 'x'}, '--params-stdin'),
+                    ('setup.storeCredentials', {'profileId': 'p'}, '--params-stdin'),
+                ]:
+                    with patch('asyncio.create_subprocess_exec', side_effect=lambda *a, **k: make_proc()) as start:
+                        await CliAdapter('putgd-cli', sock_path).call(method, params)
+                        self.assertEqual(start.call_count, 1, method)
+                        self.assertIn(expected_flag, start.call_args.args, method)
+            finally:
+                srv.close()
+                await srv.wait_closed()
+
+    async def test_cached_validators_avoid_repeated_list_tools_and_enforce_strict_schema(self):
+        from unittest.mock import AsyncMock, patch
+        from mcp.server import MCPServer
+
+        adapter = CliAdapter('/does/not/exist')
+        adapter.call = AsyncMock(return_value={'schemaVersion': 1, 'requestId': 'r1', 'ok': True, 'result': {}, 'error': {'code': '', 'message': '', 'details': {}}})
+        server = create_server(adapter)
+
+        original_list_tools = MCPServer.list_tools
+        calls = 0
+
+        async def counting_list_tools(self_server):
+            nonlocal calls
+            calls += 1
+            return await original_list_tools(self_server)
+
+        with patch.object(MCPServer, 'list_tools', counting_list_tools):
+            for _ in range(5):
+                res = await server.call_tool('get_desktop_setup', {})
+                self.assertTrue(res.structured_content['ok'])
+            # Strict validation still rejects unknown properties, wrong types, and missing required fields.
+            extra = await server.call_tool('get_desktop_setup', {'unexpected': True})
+            self.assertEqual(extra.structured_content['error']['code'], 'invalid_request')
+            self.assertEqual(extra.structured_content['error']['details'], {'reason': 'unexpected_field'})
+            bad_type = await server.call_tool('get_text_status', {'verify': 'yes'})
+            self.assertEqual(bad_type.structured_content['error']['code'], 'invalid_request')
+            self.assertEqual(bad_type.structured_content['error']['details'], {'reason': 'invalid_type', 'field': 'verify'})
+            missing = await server.call_tool('get_error', {})
+            self.assertEqual(missing.structured_content['error']['code'], 'invalid_request')
+            self.assertEqual(missing.structured_content['error']['details'], {'reason': 'missing', 'field': 'id'})
+
+        self.assertEqual(calls, 1)
+        self.assertEqual(adapter.call.await_count, 5)
+
+    async def test_inspect_reuses_embedded_capabilities_and_falls_back_when_absent(self):
+        from unittest.mock import AsyncMock
+
+        def ok_env(req_id: str, result: dict) -> dict:
+            return {'schemaVersion': 1, 'requestId': req_id, 'ok': True, 'result': result,
+                    'error': {'code': '', 'message': '', 'details': {}}}
+
+        adapter = CliAdapter('/does/not/exist')
+        calls: list[str] = []
+
+        async def fake_call(method: str, params: dict, timeout=None):
+            calls.append(method)
+            if method == 'diagnostics':
+                return ok_env('diag-1', {'schemaVersion': 1, 'capabilities': {'routes': {'region': True}}})
+            if method == 'settings.get':
+                return ok_env('cfg-1', {'document': {}, 'metadata': {'observedRevision': 'r1'}})
+            raise AssertionError(f'Unexpected method: {method}')
+
+        adapter.call = AsyncMock(side_effect=fake_call)
+        server = create_server(adapter)
+        res = (await server.call_tool('inspect', {})).structured_content
+        self.assertTrue(res['ok'], res)
+        self.assertEqual(res['requestId'], 'cfg-1')
+        self.assertEqual(set(calls), {'diagnostics', 'settings.get'})
+        self.assertEqual(res['result']['capabilities']['result'], {'routes': {'region': True}})
+        self.assertEqual(res['result']['diagnostics']['requestId'], 'diag-1')
+        self.assertEqual(res['result']['configuration']['requestId'], 'cfg-1')
+
+        # Fallback when diagnostics lacks embedded capabilities.
+        calls.clear()
+
+        async def fake_call_no_caps(method: str, params: dict, timeout=None):
+            calls.append(method)
+            if method == 'diagnostics':
+                return ok_env('diag-2', {'schemaVersion': 1})
+            if method == 'settings.get':
+                return ok_env('cfg-2', {'document': {}})
+            if method == 'capabilities':
+                return ok_env('cap-2', {'routes': {'window': True}})
+            raise AssertionError(f'Unexpected method: {method}')
+
+        adapter.call = AsyncMock(side_effect=fake_call_no_caps)
+        res2 = (await server.call_tool('inspect', {})).structured_content
+        self.assertTrue(res2['ok'], res2)
+        self.assertEqual(calls[-1], 'capabilities')
+        self.assertEqual(res2['result']['capabilities']['result'], {'routes': {'window': True}})
 
 
 class CustomUploaderResidentTests(unittest.IsolatedAsyncioTestCase):
