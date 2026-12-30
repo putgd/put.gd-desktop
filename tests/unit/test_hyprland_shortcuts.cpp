@@ -3,6 +3,7 @@
 // eval hl.bind once, a few times, or permanently after configreloaded>>.
 #include "platform/hyprland/HyprlandIpc.h"
 #include "platform/hyprland/HyprlandShortcuts.h"
+#include "platform/hyprland/HyprlandSourceAdapter.h"
 #include "fixtures/Waits.h"
 #include "hyprland-global-shortcuts-v1-server-protocol.h"
 
@@ -502,6 +503,38 @@ private slots:
         PUTGD_TRY_COMPARE_WITH_TIMEOUT(h.hyprland->ownCount(), 2, 6000);
         QCOMPARE(h.hyprland->ownCountFor("region"), 1);
         QCOMPARE(h.hyprland->ownCountFor("window"), 1);
+    }
+
+    // #4331: what the tray's Capture window offers, front to back.
+    void windowsToChooseAreTheOnesInFront() {
+        const auto window = [](const QString& id, QRect at, const QString& workspace, QJsonObject more = {}) {
+            more.insert("stableId", id);
+            more.insert("at", QJsonArray{at.x(), at.y()});
+            more.insert("size", QJsonArray{at.width(), at.height()});
+            more.insert("workspace", QJsonObject{{"name", workspace}});
+            return more;
+        };
+        const auto seen = [](const QJsonArray& clients) {
+            const QJsonArray monitors{QJsonObject{{"activeWorkspace", QJsonObject{{"name", "1"}}}, {"specialWorkspace", QJsonObject{{"name", ""}}}},
+                                      QJsonObject{{"activeWorkspace", QJsonObject{{"name", "4"}}}, {"specialWorkspace", QJsonObject{{"name", "special:notes"}}}}};
+            QStringList ids;
+            for (const auto& w : HyprlandSourceAdapter::windowsInFront(clients, monitors, QRegion(0, 0, 1000, 500) + QRegion(1000, 0, 1000, 500),
+                                                                      [](const QJsonObject& w) { return w["own"].toBool(); }))
+                ids << w["stableId"].toString("-");
+            return ids.join(' ');
+        };
+        const QJsonObject floats{{"floating", true}};
+        const auto left = window("left", {0, 0, 500, 500}, "1"), right = window("right", {500, 0, 500, 500}, "1");
+        const auto low = window("low", {100, 100, 300, 300}, "1", floats), high = window("high", {200, 200, 300, 200}, "1", floats);
+        // Floating above tiled, the last raised first, whatever Hyprland's list mixes in between.
+        QCOMPARE(seen({low, left, high, right}), QString("high low right left"));
+        // Another workspace, a tab behind its group, and a window behind a maximized one.
+        QCOMPARE(seen({left, window("away", {0, 0, 500, 500}, "2"), window("tab", {500, 0, 500, 500}, "1", {{"hidden", true}}),
+                       window("behind", {500, 0, 500, 500}, "1", {{"visible", false}})}), QString("left"));
+        // The second monitor shows its special workspace over its own.
+        QCOMPARE(seen({window("note", {1100, 100, 500, 300}, "special:notes"), window("wide", {1000, 0, 1000, 500}, "4", floats)}), QString("note wide"));
+        // put.gd's own window covers what is behind it and isn't offered itself.
+        QCOMPARE(seen({left, right, window("settings", {450, 0, 550, 500}, "1", {{"floating", true}, {"own", true}})}), QString("- left"));
     }
 };
 

@@ -65,7 +65,7 @@ QJsonObject WaylandRegionProcess::diagnostics() const {
  return {{"active",busy()},{"processId",processId()},{"lastExit",lastExit_},{"cleanupRequired",cleanupRequired_},{"build",build()}};
 }
 void WaylandRegionProcess::closeFrozen() { if(frozenFd_>=0) ::close(frozenFd_); frozenFd_=-1; }
-void WaylandRegionProcess::start(const QList<CaptureFrame>& frames,std::function<void(QRectF,Error)> callback,QString outcome,const QList<CaptureFrame>& pixels,QJsonObject appearance,QString tool,std::shared_ptr<QJsonObject> reading) {
+void WaylandRegionProcess::start(const QList<CaptureFrame>& frames,std::function<void(QRectF,Error)> callback,QString outcome,const QList<CaptureFrame>& pixels,QJsonObject appearance,QString tool,std::shared_ptr<QJsonObject> reading,QJsonArray windows) {
  if(closing_) { callback({},unavailable("cancelled")); return; }
  if(busy()) { callback({},unavailable("busy_selecting")); return; }
  if(cleanupRequired_) { callback({},{"capture_cleanup_pending",putgd::strings::platform::failure::overlay_removal_unknown(),{}}); return; }
@@ -73,7 +73,7 @@ void WaylandRegionProcess::start(const QList<CaptureFrame>& frames,std::function
  if(error) { callback({},std::move(error)); return; }
  WaylandFrozenFrames frozen;
  if(!pixels.isEmpty()) { frozen=waylandFrozenFrames(frames,pixels,error); if(error) { callback({},std::move(error)); return; } }
- tool_=tool;reading_=std::move(reading);
+ tool_=tool;windows_=windows;reading_=std::move(reading);
  closeFrozen(); frozenFd_=frozen.fd;
  // Screenshot first intentionally keeps the menu in the frozen frame so a
  // person can select from that frame after closing the real menu.
@@ -120,6 +120,7 @@ void WaylandRegionProcess::start(const QList<CaptureFrame>& frames,std::function
   if(launchStartTicks_.isEmpty()) { fail(unavailable("capture_start_failed")); return; }
   QJsonObject bootstrap{{"appearance",appearance},{"build",build()},{"nonce",nonce_},{"generation",QString::number(generation_)},{"layout",layout},{"outcome",outcome}};
   if(!tool_.isEmpty())bootstrap["tool"]=tool_;
+  if(!windows_.isEmpty())bootstrap["windows"]=windows_;
   if(frozen.fd>=0) bootstrap["frozen"]=QJsonObject{{"fd",frozen.fd},{"frames",frozen.frames}};
   if(deferKeyboard_) bootstrap["deferKeyboard"]=true;
   if(checkingInputFocus_) bootstrap["checkInputFocus"]=true;
@@ -264,7 +265,7 @@ void WaylandRegionProcess::receive(const QString& type,const QJsonObject& payloa
   }
   if(!tool_.isEmpty()){
    const auto value=payload["reading"].toObject();
-   if(!reading_||!screen::valid(value,tool_)){fail(unavailable("capture_protocol"));return;}
+   if(!reading_||!screen::valid(value,tool_)||(tool_=="window"&&!windows_.at(value["window"].toInt())[4].toBool())){fail(unavailable("capture_protocol"));return;}
    *reading_=value;
   }else{
    if(!payload["rectangle"].isObject()){fail(unavailable("capture_protocol"));return;}

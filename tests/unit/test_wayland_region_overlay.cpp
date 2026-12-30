@@ -80,6 +80,30 @@ private slots:
   QCOMPARE(screen::details(tool.reading(),"ruler")["value"].toString(),QString("0 × 13 px"));
  }
 
+ // #4331: Capture window in the tray on Hyprland.
+ void aClickTakesTheFrontWindowUnderThePointer(){
+  QImage a(300,300,QImage::Format_RGB32),b(200,200,QImage::Format_RGB32);a.fill(Qt::gray);b.fill(Qt::gray);
+  const QList<CaptureFrame> frames{{"one",QRectF(0,0,200,200),a.rect(),1.5,0,a},{"two",QRectF(200,0,200,200),b.rect(),1,0,b}};
+  // A floating window across both monitors, put.gd's own window, and two tiled ones behind them.
+  const QJsonArray windows{QJsonArray{150,50,100,100,true},QJsonArray{0,0,60,60,false},QJsonArray{0,0,200,200,true},QJsonArray{200,0,100,200,true}};
+  ScreenTool tool(frames);tool.start("window",{160,60},windows);
+  const auto under=[&tool](QPointF p){tool.move(p);return tool.reading()["window"].toInt(-1);};
+  QCOMPARE(under({160,60}),0);QCOMPARE(under({249,60}),0);QCOMPARE(under({250,60}),3);QCOMPARE(under({100,100}),2);
+  // Neither put.gd's window nor an empty part of the screen can be clicked.
+  for(const QPointF p:{QPointF(10,10),QPointF(350,100)}){
+   QCOMPARE(under(p),-1);tool.press(p);QVERIFY(!tool.release(p));
+   QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);QCOMPARE(tool.key(enter),RegionKeyAction::Ignore);
+  }
+  QCOMPARE(under({249,60}),0);QVERIFY(screen::valid(tool.reading(),"window"));QVERIFY(!screen::valid({{"window",-1}},"window"));
+  // The outline is on both monitors, the hint only where the pointer is.
+  const QFontMetrics metrics{QFont()};const QRect screen(0,0,200,200);
+  const auto left=tool.draw(0,screen,metrics),right=tool.draw(1,screen,metrics);
+  QCOMPARE(left,QRegion(150,50,50,100)-QRect(156,56,44,88));
+  QVERIFY(right.contains(QPoint(49,149)));QVERIFY(!right.contains(QPoint(20,60)));QVERIFY(right.boundingRect().right()>50);
+  tool.press({249,60});QVERIFY(tool.release({249,60}));
+  QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);QCOMPARE(tool.key(escape),RegionKeyAction::Cancel);
+ }
+
  // The offscreen platform has a pointer of its own on the first monitor and would report it there.
  void init(){QCursor::setPos(9000,9000);}
  // #2860: a compositor says where the pointer is only once the surfaces are up.

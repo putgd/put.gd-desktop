@@ -10,12 +10,16 @@ namespace putgd {
 class ScreenTool {
 public:
     explicit ScreenTool(const QList<CaptureFrame>& frames) : frames_(frames) {}
-    void start(const QString& mode, QPointF pointer) {
+    // windows, for mode "window" only, front to back: [x, y, width, height, offered] on the desktop.
+    // One that isn't offered still covers those behind it.
+    void start(const QString& mode, QPointF pointer, const QJsonArray& windows = {}) {
         mode_ = mode;
+        windows_ = windows;
         if (active() && !move(pointer) && !frames_.isEmpty()) move(frames_.first().logicalRect.center());
     }
     bool active() const { return !mode_.isEmpty(); }
     bool ruler() const { return mode_ == "ruler"; }
+    bool window() const { return mode_ == "window"; }
     bool move(QPointF p, bool fromKey = false) {
         if (held_) return false;
         // A click at the stationary pointer accepts keyboard nudges, even
@@ -48,7 +52,7 @@ public:
         }
     }
     bool release(QPointF p) {
-        if (!ruler()) return move(p);
+        if (!ruler()) return move(p) && !reading_.isEmpty();
         // A grab can end in the gap between displays. Hold the last
         // visible endpoint until a new drag starts on an actual display.
         move(p);
@@ -61,7 +65,7 @@ public:
         if (output_ < 0) return RegionKeyAction::Ignore;
         if (e.key() == Qt::Key_Return || e.key() == Qt::Key_Enter || e.matches(QKeySequence::Copy))
             return reading_.isEmpty() ? RegionKeyAction::Ignore : RegionKeyAction::Accept;
-        if (ruler()) return RegionKeyAction::Ignore;
+        if (ruler() || window()) return RegionKeyAction::Ignore;
         QPoint step;
         switch (e.key()) {
         case Qt::Key_Left: step = {-1, 0}; break;
@@ -109,24 +113,34 @@ public:
                 painter->restore();
             }
         }
+        if (window() && !reading_.isEmpty()) {
+            const QRect box = windowRect(reading_["window"].toInt()).translated(-offset.toPoint());
+            area += QRegion(box) - box.adjusted(6,6,-6,-6);
+            if (painter) {
+                for (int width : {6, 4}) {
+                    painter->setPen(QPen(width == 6 ? Qt::black : Theme::current().accent, width, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
+                    painter->drawRect(box.adjusted(3,3,-3,-3));
+                }
+            }
+        }
         if (index != output_) return area.intersected(bounds);
         constexpr int pad = 12, gap = 20, cell = 12, side = cell * 9;
-        int width = side + 80;
+        int width = window() ? 0 : side + 80;
         for (const auto& line : lines_) width = qMax(width, metrics.horizontalAdvance(line));
         width += 2 * pad;
-        const int height = 2 * pad + lines_.size() * metrics.height() + (ruler() ? 0 : side + pad);
+        const int height = 2 * pad + lines_.size() * metrics.height() + (picker() ? side + pad : 0);
         const auto place = [gap](int pos, int size, int extent) {
             return qBound(0, pos + gap + size <= extent ? pos + gap : pos - gap - size, qMax(0, extent-size));
         };
         const QRect panel(place(point.x(),width,bounds.width()),place(point.y(),height,bounds.height()),width,height);
         area += panel.adjusted(-1,-1,1,1);
-        if (!ruler()) area += QRect(point-QPoint(5,5),QSize(11,11));
+        if (picker()) area += QRect(point-QPoint(5,5),QSize(11,11));
         if (painter) {
             auto& p = *painter;
             const auto& colors = Theme::current();
             Ui::paintRoundedBox(&p,panel,colors.surfaceRaised);
             int y = panel.top()+pad;
-            if (!ruler()) {
+            if (picker()) {
                 const auto& image = frames_[output_].pixels;
                 const QRect grid(panel.center().x()-side/2,y,side,side);
                 p.setRenderHint(QPainter::SmoothPixmapTransform,false);
@@ -149,9 +163,15 @@ public:
         return area.intersected(bounds);
     }
 private:
+    // The magnifier and its swatch belong to the color picker.
+    bool picker() const { return !ruler() && !window(); }
+    QRect windowRect(int i) const {
+        const auto w = windows_.at(i).toArray();
+        return {w[0].toInt(), w[1].toInt(), w[2].toInt(), w[3].toInt()};
+    }
     QPoint logical() const { return {qFloor(pointer_.x()), qFloor(pointer_.y())}; }
     QPointF center() const {
-        if (ruler()) return logical();
+        if (!picker()) return logical();
         const auto& f = frames_[output_];
         return f.logicalRect.topLeft() + QPointF((pixel_.x()+0.5)*f.logicalRect.width()/f.pixels.width(),
                                                   (pixel_.y()+0.5)*f.logicalRect.height()/f.pixels.height());
@@ -162,7 +182,13 @@ private:
         const bool scaled = r.size() != QSizeF(f.pixels.size());
         reading_ = {};
         lines_.clear();
-        if (!ruler()) {
+        if (window()) {
+            for (int i = 0; i < windows_.size(); ++i)
+                if (windowRect(i).contains(logical())) {
+                    if (windows_.at(i)[4].toBool()) reading_["window"] = i;
+                    break;
+                }
+        } else if (!ruler()) {
             reading_["rgb"] = int(f.pixels.pixelColor(pixel_).rgb() & 0xffffff);
             reading_["pixels"] = QJsonArray{pixel_.x(),pixel_.y()};
             if (scaled || frames_.size()>1) reading_["logical"] = QJsonArray{qFloor(center().x()),qFloor(center().y())};
@@ -186,11 +212,12 @@ private:
             if (!single || scaled || frames_.size()>1)
                 reading_["logical"] = QJsonArray{origin_.x(),origin_.y(),end.x(),end.y()};
         }
-        if (!reading_.isEmpty()) screen::details(reading_,mode_,&lines_);
-        lines_ << screen::hint(ruler(), held_);
+        if (!reading_.isEmpty() && !window()) screen::details(reading_,mode_,&lines_);
+        lines_ << screen::hint(mode_, held_);
     }
     const QList<CaptureFrame>& frames_;
     QString mode_;
+    QJsonArray windows_;
     int first_ = -1, output_ = -1;
     bool held_ = false;
     QPointF pointer_;

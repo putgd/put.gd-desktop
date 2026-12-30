@@ -881,6 +881,10 @@ context = "User feedback and command results for communication with Hyprland for
 text = "The active window changed while it was being confirmed"
 context = "User feedback and command results for communication with Hyprland for capture."
 
+[platform.hyprland_source_adapter.window_closed_or_moved]
+text = "The window closed or moved before it was captured. Capture it again."
+context = "Failure after Capture window in the tray on Hyprland: the clicked window is gone or elsewhere. Nothing was saved."
+
 [platform.hyprland_source_adapter.the_pointer_is_not_over]
 text = "The pointer is not over a monitor"
 context = "User feedback and command results for communication with Hyprland for capture."

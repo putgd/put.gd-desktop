@@ -8,7 +8,7 @@
 
 namespace putgd::screen {
 inline bool validMode(const QString& mode) {
-    return mode == "hex" || mode == "rgb" || mode == "hsl" || mode == "ruler";
+    return mode == "hex" || mode == "rgb" || mode == "hsl" || mode == "ruler" || mode == "window";
 }
 inline QString colorText(QColor color, const QString& mode) {
     if (mode == "rgb")
@@ -29,6 +29,7 @@ inline QString colorText(QColor color, const QString& mode) {
 // Only numbers cross the helper boundary. Never accept arbitrary clipboard text.
 // One or two coordinate pairs in output pixels and/or logical desktop pixels.
 inline bool valid(const QJsonObject& reading, const QString& mode) {
+    if (mode == "window") return reading.size() == 1 && reading["window"].toInt(-1) >= 0;
     const bool ruler = mode == "ruler";
     if (!validMode(mode) || (!reading.contains("pixels") && !reading.contains("logical"))) return false;
     if (!ruler && (reading["rgb"].toInt(-1) < 0 || reading["rgb"].toInt() > 0xffffff)) return false;
@@ -50,5 +51,5 @@ inline PayloadResult payload(const QJsonObject& reading) {
 }
 QJsonObject details(const QJsonObject& reading, const QString& mode, QStringList* lines = nullptr);
 // What the open tool says to do next. held: the ruler's first point is down.
-QString hint(bool ruler, bool held);
+QString hint(const QString& mode, bool held);
 }

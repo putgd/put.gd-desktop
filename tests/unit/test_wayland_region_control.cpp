@@ -85,6 +85,11 @@ int fixture(const QString& mode) {
   const auto frame=QJsonDocument::fromJson(QByteArray::fromStdString(line)).object();
   if(frame["type"]!="takeover"||frame["payload"]["key"].toInt()!=int(Qt::Key_Left)||frame["payload"]["modifiers"].toInt()!=int(Qt::ShiftModifier)) return 9;
  }
+ if(mode.startsWith("window-")) {
+  if(first["tool"]!="window"||first["windows"].toArray()!=QJsonArray{QJsonArray{0,0,60,60,false},QJsonArray{0,0,200,200,true}}) return 9;
+  auto chosen=envelope();chosen["reading"]=QJsonObject{{"window",mode.section('-',1).toInt()}};send("result",chosen);
+  std::getline(std::cin,line);return 0;
+ }
  auto result=envelope(); result["rectangle"]=waylandRegionRectangle(mode=="outside"?QRectF(900,0,20,20):QRectF(-20,20,60,40));
  send("result",result);
  if(mode=="duplicate") send("result",result);
@@ -129,6 +134,20 @@ private slots:
   process.start(layout,[&](QRectF,Error error){failure=error;done=true;},{},pixels);
   PUTGD_TRY_VERIFY(done);
   QVERIFY2(!failure,qPrintable(failure.code));
+ }
+ // #4331: the helper may only answer with a window it was offered.
+ void onlyAnOfferedWindowIsTaken() {
+  const auto cleanup=qScopeGuard([]{qunsetenv("PUTGD_TEST_KDE_REGION_HELPER");});
+  const QJsonArray windows{QJsonArray{0,0,60,60,false},QJsonArray{0,0,200,200,true}};
+  for(int index:{0,1,2}){
+   qputenv("PUTGD_TEST_KDE_REGION_HELPER","window-"+QByteArray::number(index));
+   WaylandRegionProcess process(QCoreApplication::applicationFilePath());
+   bool done=false;Error failure;auto reading=std::make_shared<QJsonObject>();
+   process.start(frames(),[&](QRectF,Error error){failure=error;done=true;},{},{},{},"window",reading,windows);
+   PUTGD_TRY_VERIFY(done);
+   QCOMPARE(failure.code,index==1?QString():QStringLiteral("capture_protocol"));
+   QCOMPARE((*reading)["window"].toInt(-1),index==1?1:-1);
+  }
  }
  void appearanceReachesColdAndPrestartedHelpers() {
   qputenv("PUTGD_TEST_KDE_REGION_HELPER","appearance-light");

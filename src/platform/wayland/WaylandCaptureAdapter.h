@@ -75,7 +75,7 @@ protected:
  // After a delayed live selection: a locked screen captures nothing.
  void lockGate(int delay,std::function<void(Error)>);
  void captureScreens(QList<CaptureFrame>,quint64,QRectF,ResourceLimits,std::function<void(PayloadResult)>);
- void selectFrozen(QList<CaptureFrame>,quint64,ResourceLimits,std::function<void(PayloadResult)>,const QString& outcome,bool remember=true,QString tool={});
+ void selectFrozen(QList<CaptureFrame>,quint64,ResourceLimits,std::function<void(PayloadResult)>,const QString& outcome,bool remember=true,QString tool={},QJsonArray windows={});
  void compose(QList<CaptureFrame>,QList<CaptureFrame>,quint64,QRectF,const ResourceLimits&,std::function<void(PayloadResult)>);
  std::optional<RegionMemory> lastRegion_;
  CountdownProcess countdown_{QStringLiteral("putgd-region")};

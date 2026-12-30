@@ -2570,6 +2570,10 @@ text = "Click or press Enter to copy · Arrows to move · Esc to cancel"
 used_by = ["cpp", "gnome"]
 context = "Frozen screen overlay and clipboard. Positions are output pixels or logical desktop coordinates as labeled."
 
+[core.screen_tools.window_hint]
+text = "Click a window to capture it · Esc to cancel"
+context = "Pill beside the pointer after Capture window in the tray on Hyprland, while the window under the pointer is outlined."
+
 [core.screen_tools.drag_hint]
 text = "Drag to measure · Esc to cancel"
 used_by = ["cpp", "gnome"]

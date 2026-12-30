@@ -569,6 +569,8 @@ void OperationService::invokeCapture(const QString& requestedAction,JsonReply re
  const auto styleValue=stripped.take("captureStyle");
  // #2079: encrypt true or false overrides the destination's Encrypted links setting for this upload.
  const auto encryptValue=stripped.take("encrypt");
+ // #4331: the tray's Capture window. Only the tray passes it, session requests cannot.
+ const bool choose=stripped.take("choose").toBool();
  const QJsonObject options=stripped; // const: operator[] must not insert
  const int delay=delayValue.toInt();
  if(!delayValue.isUndefined()&&(!Settings::delayableAction(requestedAction)||!delayValue.isDouble()||delayValue.toDouble()!=delay||!Settings::captureDelayChoices().contains(delay))){reply({"invalid_request",putgd::strings::resident::operation_service::capture_delay_rules(),{}},{});return;}
@@ -652,7 +654,7 @@ void OperationService::invokeCapture(const QString& requestedAction,JsonReply re
   const auto output=uploadReviewOptions(op,providers_);
   source_.setCaptureOutcome(action=="edit"?putgd::strings::resident::operation_service::opens_the_image_editor():upload?putgd::strings::resident::operation_service::uploads_right_away_to(output["destination"].toString(),output["sharingMode"]=="private"?strings::core::command_text::private_upload():output["links"].toBool(true)?strings::core::command_text::shared_link():strings::core::command_text::upload_only()):putgd::strings::resident::operation_service::saves_locally());
   const bool screenshotFirst=snapshot.regionSelectionMode=="screenshot_first";
-  source_.setRegionScreenshotFirst(screenshotFirst);
+  source_.setRegionScreenshotFirst(screenshotFirst);source_.setChooseWindow(choose);
   if(const auto refused=SourceAdapter::knownPermissionRefusal(source_.capabilities(),source);refused) {
    // The compositor is known to refuse: fail with its error now, as the
    // capture would after a selection, and show no selector or countdown.
@@ -665,16 +667,16 @@ void OperationService::invokeCapture(const QString& requestedAction,JsonReply re
    // or read until Accepted is durable and the countdown has ended.
    const auto outcome=source_.captureOutcome();
    releaseUnused=released;
-   acquisition=[owner,source,delay,screenshotFirst,outcome,flag,earlyTerminal=std::function<void(Error)>(std::move(earlyTerminal)),released=std::function<void()>(std::move(released))](const ResourceLimits& limits,std::function<void(PayloadResult)> deliver) mutable {
+   acquisition=[owner,source,delay,choose,screenshotFirst,outcome,flag,earlyTerminal=std::function<void(Error)>(std::move(earlyTerminal)),released=std::function<void()>(std::move(released))](const ResourceLimits& limits,std::function<void(PayloadResult)> deliver) mutable {
     if(!owner){deliver({{},{"source_unavailable",putgd::strings::resident::failure::capture_shutdown(),{}}});return;}
-    owner->source_.delayed(delay,[owner,source,screenshotFirst,outcome,limits,flag,earlyTerminal=std::move(earlyTerminal),released=std::move(released),deliver=std::move(deliver)](Error error) mutable {
+    owner->source_.delayed(delay,[owner,source,choose,screenshotFirst,outcome,limits,flag,earlyTerminal=std::move(earlyTerminal),released=std::move(released),deliver=std::move(deliver)](Error error) mutable {
      // A cancel that arrives after the countdown, while the lock is being asked
      // about, finds nothing to stop: it must still keep every pixel unread.
      if(!owner||owner->stopping_||flag->load()){if(released)released();deliver({{},{"cancelled",putgd::strings::resident::failure::capture_cancelled(),{}}});return;}
      if(error){if(released)released();deliver({{},std::move(error)});return;}
-     owner->afterOwnBanners(source,[owner,source,screenshotFirst,outcome,limits,flag,earlyTerminal=std::move(earlyTerminal),released=std::move(released),deliver=std::move(deliver)]() mutable {
+     owner->afterOwnBanners(source,[owner,source,choose,screenshotFirst,outcome,limits,flag,earlyTerminal=std::move(earlyTerminal),released=std::move(released),deliver=std::move(deliver)]() mutable {
       if(!owner||owner->stopping_||flag->load()){if(released)released();deliver({{},{"cancelled",putgd::strings::resident::failure::capture_cancelled(),{}}});return;}
-      owner->source_.setCaptureOutcome(outcome);owner->source_.setRegionScreenshotFirst(screenshotFirst);owner->source_.setCaptureDelay(0);
+      owner->source_.setChooseWindow(choose);owner->source_.setCaptureOutcome(outcome);owner->source_.setRegionScreenshotFirst(screenshotFirst);owner->source_.setCaptureDelay(0);
       owner->source_.prepareAcquisition(source,limits,std::move(earlyTerminal),std::move(released))(limits,std::move(deliver));
      });
     });
