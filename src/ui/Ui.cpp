@@ -1925,10 +1925,21 @@ void paintImageShadow(QPainter& painter, const QRectF& image) {
         paintDirect(painter, box);
         return;
     }
+    const QRectF outer = box.adjusted(-pad, -pad, pad, pad);
+    const QRectF devOuter = dt.mapRect(outer);
+    const bool exactGrid =
+        std::abs(devOuter.left() - std::round(devOuter.left())) < 1e-4 &&
+        std::abs(devOuter.top() - std::round(devOuter.top())) < 1e-4 &&
+        std::abs(devOuter.right() - std::round(devOuter.right())) < 1e-4 &&
+        std::abs(devOuter.bottom() - std::round(devOuter.bottom())) < 1e-4;
+    if (!exactGrid) {
+        paintDirect(painter, box);
+        return;
+    }
     const qreal exactDpr = qreal(dprQuarter) / 4.0;
     const int tilePx = (side * dprQuarter) / 4;
-    // Tiny bounded 9-slice cache keyed by exact quarter-DPR (1.0, 1.25, 1.5, 1.75, 2.0, ...):
-    // corners stay exact while straight edges stretch the uniform middle strip.
+    // GUI-thread-only bounded 9-slice cache keyed by exact quarter-DPR (1.0, 1.25, 1.5, 1.75, 2.0, ...):
+    // used only when the outer shadow box lands on exact device pixels so corners and rings stay 1:1.
     static QHash<int, QImage> shadowTiles;
     auto it = shadowTiles.constFind(dprQuarter);
     if (it == shadowTiles.cend()) {
@@ -1947,7 +1958,6 @@ void paintImageShadow(QPainter& painter, const QRectF& image) {
         it = shadowTiles.insert(dprQuarter, std::move(tile));
     }
     const QImage& tile = it.value();
-    const QRectF outer = box.adjusted(-pad, -pad, pad, pad);
     const qreal xTo[4] = {outer.left(), outer.left() + corner, outer.right() - corner, outer.right()};
     const qreal yTo[4] = {outer.top(), outer.top() + corner, outer.bottom() - corner, outer.bottom()};
     const qreal cornerPx = qreal((corner * dprQuarter) / 4);
@@ -1959,14 +1969,8 @@ void paintImageShadow(QPainter& painter, const QRectF& image) {
     const qreal xFrom1[3] = {cornerPx, midEndPx, sidePx};
     const qreal yFrom0[3] = {0, midStartPx, rightStartPx};
     const qreal yFrom1[3] = {cornerPx, midEndPx, sidePx};
-    const QRectF devOuter = dt.mapRect(outer);
-    const bool exactGrid =
-        std::abs(devOuter.left() - std::round(devOuter.left())) < 1e-4 &&
-        std::abs(devOuter.top() - std::round(devOuter.top())) < 1e-4 &&
-        std::abs(devOuter.right() - std::round(devOuter.right())) < 1e-4 &&
-        std::abs(devOuter.bottom() - std::round(devOuter.bottom())) < 1e-4;
     painter.save();
-    painter.setRenderHint(QPainter::SmoothPixmapTransform, !exactGrid);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
     for (int row = 0; row < 3; ++row) {
         for (int col = 0; col < 3; ++col) {
             if (row == 1 && col == 1) continue;

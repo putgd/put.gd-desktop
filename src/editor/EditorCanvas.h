@@ -70,8 +70,9 @@ public:
  // number set here. Undo, redo and agent edits recount from the highest step.
  int nextStepNumber() const {return nextStep_;}
  void setNextStepNumber(int);
- // Number of times the fitted/zoomed-out base cache was rebuilt (used by tests).
+ // Number of times the fitted/zoomed-out base cache or text sprites were rebuilt (used by tests).
  quint64 scaledBaseRebuilds() const {return scaledBase_.rebuilds;}
+ quint64 textSpriteRebuilds() const {return textSpriteRebuilds_;}
  // Diagnostic/test toggle to compare cached vs direct canvas rendering; enabled by default.
  void setRenderCachesEnabled(bool enabled);
  bool renderCachesEnabled() const {return renderCachesEnabled_;}
@@ -140,18 +141,26 @@ private:
   int dprMilli=0;
   int fracXKey=0;
   int fracYKey=0;
-  QPointF lastOffset;
   quint64 rebuilds=0;
   QImage image;
  };
+ struct PaintedView {
+  bool valid=false;
+  QRect bounds;
+  double scale=0.0;
+  QPointF offset;
+  QSize widgetSize;
+  int dprMilli=0;
+ };
  static constexpr qint64 maxTextSpriteBytes=16*1024*1024;
- static constexpr qint64 maxSingleTextSpritePixels=2*1024*1024;
+ static constexpr qint64 maxSingleTextSpritePixels=512*1024;
+ static constexpr double maxTextSpriteDeviceScale=4.0;
  static constexpr qint64 maxScaledBasePixels=4*1024*1024;
  const Tile& blurTile(const Shape&);
  const Tile& highlightTile(const Shape&);
  const Tile& cachedTile(const Shape&,const QString& key,bool trackSource,QImage (EditDocument::*render)(const Shape&,double) const);
- bool paintCachedText(QPainter&,const Shape&);
- const QImage* ensureScaledBase(const QPainter&,const QRect& bounds,const QRectF& target);
+ bool paintCachedText(QPainter&,const Shape&,bool activeViewChange);
+ const QImage* ensureScaledBase(const QPainter&,const QRect& bounds,const QRectF& target,bool activeViewChange);
  Shape::Kind kindFor(Tool) const;
  bool drawingTool() const;
  bool selecting() const {return tool_==Tool::Select||tool_==Tool::Style;}
@@ -166,8 +175,9 @@ private:
  QRect cropDraft_,cropOriginal_;
  quint64 selected_=0;
  QHash<quint64,Tile> tiles_;qint64 cacheBytes_=0;quint64 tick_=0;
- QHash<quint64,TextSprite> textSprites_;qint64 textSpriteBytes_=0;
+ QHash<quint64,TextSprite> textSprites_;qint64 textSpriteBytes_=0;quint64 textSpriteRebuilds_=0;
  ScaledBase scaledBase_;
+ PaintedView lastPaintedView_;
  bool renderCachesEnabled_=true;
  QWidget* textWarning_=nullptr;
  QPointer<QLineEdit> textEditor_;QFont textEditorFont_;QPointF textAnchor_;quint64 textShape_=0;

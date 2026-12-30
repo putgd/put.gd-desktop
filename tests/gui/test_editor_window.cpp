@@ -15,6 +15,7 @@
 #include "platform/HostOpen.h"
 #include <QApplication>
 #include <QPainter>
+#include <QResizeEvent>
 #include <QAccessible>
 #ifdef Q_OS_LINUX
 #include <QDBusConnection>
@@ -1621,8 +1622,8 @@ private slots:
    return s;
   };
 
-  // 1. Ui::paintImageShadow 9-slice matches the 13-path reference on Dark across DPR 1.0, 1.25, 1.5, 2.0
-  //    (both integer and fractional rects) and is a no-op on Light.
+  // 1. Ui::paintImageShadow matches the 13-path reference on Dark across DPR 1.0, 1.25, 1.5, 2.0
+  //    for exact-grid (cached 9-slice), off-grid integer, and fractional rects, and is a no-op on Light.
   auto refShadow=[](QImage& img,const QRectF& target){
    QPainter p(&img);
    p.setRenderHint(QPainter::Antialiasing);
@@ -1636,17 +1637,27 @@ private slots:
   Theme::setScheme(Theme::Scheme::Dark);
   for(const qreal dpr:{1.0,1.25,1.5,2.0}){
    const QSize px(int(std::lround(220*dpr)),int(std::lround(170*dpr)));
-   // Integer rect on white background: exact match within <= 2 LSB.
+   // Exact-grid rect (outer corners land on whole device pixels at 1.0, 1.25, 1.5, 2.0 -> cached 9-slice).
    {
-    const QRectF frame(24,24,140,90);
+    const QRectF frame(24,22,140,92);
     QImage got(px,QImage::Format_ARGB32_Premultiplied);got.setDevicePixelRatio(dpr);got.fill(Qt::white);
     QImage ref(px,QImage::Format_ARGB32_Premultiplied);ref.setDevicePixelRatio(dpr);ref.fill(Qt::white);
     {QPainter p(&got);Ui::paintImageShadow(p,frame);}
     refShadow(ref,frame);
     const auto d=imageDiffStats(got,ref);
-    QVERIFY2(d.maxDiff<=2&&d.gt8==0,qPrintable(QString("shadow integer dpr=%1 maxDiff=%2 gt8=%3").arg(dpr).arg(d.maxDiff).arg(d.gt8)));
+    QVERIFY2(d.maxDiff<=2&&d.gt8==0,qPrintable(QString("shadow exactGrid dpr=%1 maxDiff=%2 gt8=%3").arg(dpr).arg(d.maxDiff).arg(d.gt8)));
    }
-   // Fractional rect on Dark canvas well background (real Dark theme backdrop).
+   // Off-grid integer rect at 1.25x and 1.5x (falls back to direct path, zero subpixel shift).
+   {
+    const QRectF frame(25,24,140,90);
+    QImage got(px,QImage::Format_ARGB32_Premultiplied);got.setDevicePixelRatio(dpr);got.fill(Qt::white);
+    QImage ref(px,QImage::Format_ARGB32_Premultiplied);ref.setDevicePixelRatio(dpr);ref.fill(Qt::white);
+    {QPainter p(&got);Ui::paintImageShadow(p,frame);}
+    refShadow(ref,frame);
+    const auto d=imageDiffStats(got,ref);
+    QVERIFY2(d.maxDiff<=2&&d.gt8==0,qPrintable(QString("shadow offGridInt dpr=%1 maxDiff=%2 gt8=%3").arg(dpr).arg(d.maxDiff).arg(d.gt8)));
+   }
+   // Fractional rect on Dark canvas well background (direct path on every DPR).
    {
     const QRectF frame(24.0,24.21875,140.0,90.5625);
     const QColor well=Theme::current().well;
@@ -1655,7 +1666,7 @@ private slots:
     {QPainter p(&got);Ui::paintImageShadow(p,frame);}
     refShadow(ref,frame);
     const auto d=imageDiffStats(got,ref);
-    QVERIFY2(d.maxDiff<=3&&d.gt8==0,qPrintable(QString("shadow fractional dpr=%1 maxDiff=%2 gt8=%3").arg(dpr).arg(d.maxDiff).arg(d.gt8)));
+    QVERIFY2(d.maxDiff<=2&&d.gt8==0,qPrintable(QString("shadow fractional dpr=%1 maxDiff=%2 gt8=%3").arg(dpr).arg(d.maxDiff).arg(d.gt8)));
    }
   }
   Theme::setScheme(Theme::Scheme::Light);
@@ -1666,7 +1677,7 @@ private slots:
   }
 
   // 2. High-contrast synthetic base + text labels + redaction mask: verify cached rendering
-  //    matches uncached direct rendering across DPR 1.0, 1.25, 1.5, fitted & panned, Light & Dark.
+  //    matches uncached direct rendering across DPR 1.0, 1.25, 1.5, 2.0, fitted & panned, Light & Dark.
   QImage base(1600,900,QImage::Format_RGB32);
   base.fill(QColor(0xf4,0xf6,0xf8));
   {
@@ -1712,7 +1723,7 @@ private slots:
   for(const auto scheme:{Theme::Scheme::Dark,Theme::Scheme::Light}){
    Theme::setScheme(scheme);
    const QString themeTag=scheme==Theme::Scheme::Dark?QStringLiteral("dark"):QStringLiteral("light");
-   for(const qreal dpr:{1.0,1.25,1.5}){
+   for(const qreal dpr:{1.0,1.25,1.5,2.0}){
     canvas.fit();
     QVERIFY(canvas.zoom()<0.85);
     assertMatchesDirect(canvas,dpr,themeTag+QStringLiteral("_fitted"));
@@ -1722,24 +1733,29 @@ private slots:
     canvas.setZoom(panZoom);
     assertMatchesDirect(canvas,dpr,themeTag+QStringLiteral("_zoomed"));
     const quint64 rebuildsBeforePan=canvas.scaledBaseRebuilds();
+    const quint64 textRebuildsBeforePan=canvas.textSpriteRebuilds();
     QVERIFY(rebuildsBeforePan>=1);
+    QVERIFY(textRebuildsBeforePan>=1);
 
-    // Integer pan delta keeps exact phase on DPR 1.0 (0 rebuilds, cache hit).
-    canvas.panBy(QPointF(-40.0,-30.0));
+    // Whole device-pixel pan delta keeps phase across 1.0, 1.25, 1.5, 2.0 (0 rebuilds, cache hit).
+    canvas.panBy(QPointF(-40.0,-32.0));
     const QImage pannedInt=grab(canvas,dpr);
     QCOMPARE(canvas.scaledBaseRebuilds(),rebuildsBeforePan);
+    QCOMPARE(canvas.textSpriteRebuilds(),textRebuildsBeforePan);
     canvas.setRenderCachesEnabled(false);
     const QImage pannedIntDirect=grab(canvas,dpr);
     canvas.setRenderCachesEnabled(true);
     const auto dInt=imageDiffStats(pannedInt,pannedIntDirect);
     QVERIFY2(dInt.maxDiff<=3&&dInt.gt8==0,qPrintable(QString("%1 pan_int dpr=%2 maxDiff=%3 gt8=%4").arg(themeTag).arg(dpr).arg(dInt.maxDiff).arg(dInt.gt8)));
 
-    // Prime cache again before testing fractional pan bypass (0 rebuilds, exact direct pixels).
+    // Prime cache again before testing fractional pan bypass (0 base & text rebuilds, direct pixels).
     grab(canvas,dpr);
     const quint64 rebuildsBeforeFrac=canvas.scaledBaseRebuilds();
-    canvas.panBy(QPointF(-25.5,-10.25));
+    const quint64 textRebuildsBeforeFrac=canvas.textSpriteRebuilds();
+    canvas.panBy(QPointF(-25.25,-10.25));
     const QImage pannedFrac=grab(canvas,dpr);
     QCOMPARE(canvas.scaledBaseRebuilds(),rebuildsBeforeFrac);
+    QCOMPARE(canvas.textSpriteRebuilds(),textRebuildsBeforeFrac);
     canvas.setRenderCachesEnabled(false);
     const QImage pannedFracDirect=grab(canvas,dpr);
     canvas.setRenderCachesEnabled(true);
@@ -1775,13 +1791,16 @@ private slots:
    const double panZoom=std::min(0.6,0.75/dpr);
    canvasA.setZoom(panZoom);canvasB.setZoom(panZoom);
    grab(canvasA,dpr);grab(canvasB,dpr);
-   canvasA.panBy(QPointF(-25.5,-10.25));canvasB.panBy(QPointF(-25.5,-10.25));
+   grab(canvasA,dpr);grab(canvasB,dpr);
+   canvasA.panBy(QPointF(-25.25,-10.25));canvasB.panBy(QPointF(-25.25,-10.25));
+   QCOMPARE(grab(canvasA,dpr),grab(canvasB,dpr));
    QCOMPARE(grab(canvasA,dpr),grab(canvasB,dpr));
   }
 
   // 5. Cache invalidation on theme, DPR, text edit, undo/redo, zoom, and full-res vector export.
   Theme::setScheme(Theme::Scheme::Dark);
   canvas.fit();
+  grab(canvas,1.0);
   const QImage dark1x=grab(canvas,1.0);
   const QImage dark2x=grab(canvas,2.0);
   QCOMPARE(dark2x.size(),QSize(canvas.width()*2,canvas.height()*2));
@@ -1804,7 +1823,83 @@ private slots:
   const QImage at100=grab(canvas,1.0);
   QVERIFY(at100!=afterEdit);
   canvas.fit();
+  const QImage refitDirect=grab(canvas,1.0);
+  const auto dRefit=imageDiffStats(refitDirect,afterEdit);
+  QVERIFY2(dRefit.maxDiff<=3&&dRefit.gt8==0,qPrintable(QString("refit direct maxDiff=%1 gt8=%2").arg(dRefit.maxDiff).arg(dRefit.gt8)));
   QCOMPARE(grab(canvas,1.0),afterEdit);
+
+  // 6. Active zoom/resize skip scaledBase rebuilds until settled; high-zoom 800% avoids text
+  //    sprite thrashing; offscreen labels are skipped while partially visible labels stay painted.
+  const quint64 rebuildsBeforeZoom=canvas.scaledBaseRebuilds();
+  canvas.setZoom(0.42);
+  grab(canvas,1.0);
+  QCOMPARE(canvas.scaledBaseRebuilds(),rebuildsBeforeZoom);
+  canvas.setZoom(0.48);
+  const QImage activeZoomImg=grab(canvas,1.0);
+  QCOMPARE(canvas.scaledBaseRebuilds(),rebuildsBeforeZoom);
+  const QImage settledZoomImg=grab(canvas,1.0);
+  QCOMPARE(canvas.scaledBaseRebuilds(),rebuildsBeforeZoom+1);
+  const auto dZoom=imageDiffStats(settledZoomImg,activeZoomImg);
+  QVERIFY2(dZoom.maxDiff<=3&&dZoom.gt8==0,qPrintable(QString("settled zoom maxDiff=%1 gt8=%2").arg(dZoom.maxDiff).arg(dZoom.gt8)));
+  grab(canvas,1.0);
+  QCOMPARE(canvas.scaledBaseRebuilds(),rebuildsBeforeZoom+1);
+
+  canvas.fit();
+  grab(canvas,1.0);
+  grab(canvas,1.0);
+  auto resizeCanvas=[&](QSize next){
+   const QSize prev=canvas.size();
+   canvas.resize(next);
+   QResizeEvent ev(next,prev);
+   QCoreApplication::sendEvent(&canvas,&ev);
+  };
+  const quint64 rebuildsBeforeResize=canvas.scaledBaseRebuilds();
+  resizeCanvas(QSize(581,391));
+  grab(canvas,1.0);
+  QCOMPARE(canvas.scaledBaseRebuilds(),rebuildsBeforeResize);
+  resizeCanvas(QSize(641,431));
+  grab(canvas,1.0);
+  QCOMPARE(canvas.scaledBaseRebuilds(),rebuildsBeforeResize);
+  grab(canvas,1.0);
+  QCOMPARE(canvas.scaledBaseRebuilds(),rebuildsBeforeResize+1);
+  grab(canvas,1.0);
+  QCOMPARE(canvas.scaledBaseRebuilds(),rebuildsBeforeResize+1);
+  resizeCanvas(QSize(521,361));
+  grab(canvas,1.0);
+
+  // High-zoom (800%) with 8 labels falls back to direct drawing with zero sprite rebuilds.
+  QList<quint64> extraTextIds;
+  for(int i=0;i<5;++i){
+   Shape extra;extra.kind=Shape::Kind::Text;extra.text=QStringLiteral("Zoom label %1").arg(i);
+   extra.fontPixels=32;extra.color=QColor(255,255,255);extra.rect=QRect(120+i*155,160+i*68,220,40);
+   extraTextIds.append(doc.add(extra));
+  }
+  canvas.documentChanged();
+  canvas.setZoom(8.0);
+  grab(canvas,1.0);
+  const quint64 textRebuildsAt800=canvas.textSpriteRebuilds();
+  const QImage zoom800Cached=grab(canvas,1.0);
+  QCOMPARE(canvas.textSpriteRebuilds(),textRebuildsAt800);
+  canvas.setRenderCachesEnabled(false);
+  const QImage zoom800Direct=grab(canvas,1.0);
+  canvas.setRenderCachesEnabled(true);
+  const auto d800=imageDiffStats(zoom800Cached,zoom800Direct);
+  QVERIFY2(d800.maxDiff<=3&&d800.gt8==0,qPrintable(QString("zoom800 maxDiff=%1 gt8=%2").arg(d800.maxDiff).arg(d800.gt8)));
+
+  // Partially visible label across viewport edge still matches direct rendering; offscreen labels skip caching.
+  canvas.actualSize();
+  canvas.panBy(QPointF(500.0,300.0)); // top-left of image in view, lower/right labels offscreen
+  assertMatchesDirect(canvas,1.0,QStringLiteral("partial_clip_edge"));
+  canvas.panBy(QPointF(-1200.0,-700.0)); // pan to bottom-right empty corner where no labels intersect
+  canvas.setRenderCachesEnabled(false);
+  grab(canvas,1.0);
+  canvas.setRenderCachesEnabled(true);
+  const quint64 textRebuildsOffscreen=canvas.textSpriteRebuilds();
+  grab(canvas,1.0);
+  grab(canvas,1.0);
+  QCOMPARE(canvas.textSpriteRebuilds(),textRebuildsOffscreen);
+  for(const quint64 id:extraTextIds)doc.remove(id);
+  canvas.documentChanged();
 
   // Full-resolution export render() remains crisp full-res vector text.
   const QImage exported=doc.render();

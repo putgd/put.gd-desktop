@@ -563,23 +563,43 @@ void EditorCanvas::documentChanged(){
  if(fitted_)fit();else{clampOffset();placeTextEditor();update();}
 }
 
-bool EditorCanvas::paintCachedText(QPainter& painter,const Shape& shape){
+bool EditorCanvas::paintCachedText(QPainter& painter,const Shape& shape,bool activeViewChange){
  if(shape.kind!=Shape::Kind::Text||shape.text.isEmpty())return false;
  const QTransform dev=painter.deviceTransform();
  if(dev.type()>QTransform::TxScale||dev.m11()<=0||dev.m22()<=0)return false;
+ painter.save();
+ painter.resetTransform();
+ const QTransform baseDev=painter.deviceTransform();
+ painter.restore();
+ if(baseDev.type()>QTransform::TxScale||baseDev.m11()<=0||baseDev.m22()<=0)return false;
+ QRectF visibleDev=baseDev.mapRect(QRectF(rect()));
+ if(painter.hasClipping())visibleDev=visibleDev.intersected(dev.mapRect(painter.clipBoundingRect()));
+ if(visibleDev.isEmpty())return true;
+ auto offscreenByBounds=[&](){
+  const QRectF outBounds=textOutputBounds(shape);
+  if(outBounds.isEmpty())return false;
+  const double pad=std::max(4.0,shape.fontPixels*0.5);
+  const QRectF estDev=dev.mapRect(outBounds.adjusted(-pad,-pad,pad,pad)).adjusted(-2.0,-2.0,2.0,2.0);
+  return !visibleDev.intersects(estDev);
+ };
  const double scaleX=dev.m11();
  const double scaleY=dev.m22();
+ if(std::max(scaleX,scaleY)>maxTextSpriteDeviceScale){
+  if(offscreenByBounds())return true;
+  return false;
+ }
+ constexpr int phaseSteps=65536;
  const QPointF devOrigin=dev.map(QPointF(shape.rect.topLeft()));
  int anchorDevX=int(std::floor(devOrigin.x()));
  int anchorDevY=int(std::floor(devOrigin.y()));
  double fracX=devOrigin.x()-anchorDevX;
  double fracY=devOrigin.y()-anchorDevY;
- int fracXKey=int(std::llround(fracX*256.0));
- int fracYKey=int(std::llround(fracY*256.0));
- if(fracXKey>=256){fracXKey=0;++anchorDevX;}
- if(fracYKey>=256){fracYKey=0;++anchorDevY;}
- const double qFracX=fracXKey/256.0;
- const double qFracY=fracYKey/256.0;
+ int fracXKey=int(std::llround(fracX*phaseSteps));
+ int fracYKey=int(std::llround(fracY*phaseSteps));
+ if(fracXKey>=phaseSteps){fracXKey=0;++anchorDevX;}
+ if(fracYKey>=phaseSteps){fracYKey=0;++anchorDevY;}
+ const double qFracX=double(fracXKey)/phaseSteps;
+ const double qFracY=double(fracYKey)/phaseSteps;
  const qint64 scaleXKey=qint64(std::llround(scaleX*1000000.0));
  const qint64 scaleYKey=qint64(std::llround(scaleY*1000000.0));
  const QString key=shape.text+QChar(0)+shape.fontFamily+QChar(0)+QString::number(shape.fontPixels)+QChar(0)+
@@ -588,8 +608,9 @@ bool EditorCanvas::paintCachedText(QPainter& painter,const Shape& shape){
                    QString::number(fracXKey)+QChar(0)+QString::number(fracYKey);
  auto it=textSprites_.find(shape.id);
  if(it==textSprites_.end()||it->key!=key){
-  // Avoid allocating throwaway sprites while dragging a text label across fractional positions.
-  if(drag_==Drag::Move&&selected_==shape.id)return false;
+  if(offscreenByBounds())return true;
+  // Avoid allocating throwaway sprites while panning/zooming/resizing or dragging a label.
+  if(activeViewChange||(drag_==Drag::Move&&selected_==shape.id))return false;
   Shape local=shape;local.rect.moveTopLeft(QPoint(0,0));
   const auto graphic=textGraphic(local);
   if(graphic.isEmpty())return true;
@@ -611,7 +632,9 @@ bool EditorCanvas::paintCachedText(QPainter& painter,const Shape& shape){
   const int relY1=int(std::ceil(qFracY+bounds.bottom()*scaleY));
   const int pxW=relX1-relX0;
   const int pxH=relY1-relY0;
-  if(pxW<=0||pxH<=0||qint64(pxW)*pxH>maxSingleTextSpritePixels){
+  if(pxW<=0||pxH<=0)return true;
+  if(!visibleDev.intersects(QRectF(anchorDevX+relX0,anchorDevY+relY0,pxW,pxH)))return true;
+  if(qint64(pxW)*pxH>maxSingleTextSpritePixels){
    if(it!=textSprites_.end()){textSpriteBytes_-=it->image.sizeInBytes();textSprites_.erase(it);}
    return false;
   }
@@ -630,6 +653,7 @@ bool EditorCanvas::paintCachedText(QPainter& painter,const Shape& shape){
   sprite.relOrigin=QPoint(relX0,relY0);
   sprite.used=++tick_;
   textSpriteBytes_+=sprite.image.sizeInBytes();
+  ++textSpriteRebuilds_;
   while(textSpriteBytes_>maxTextSpriteBytes&&textSprites_.size()>1){
    auto oldest=textSprites_.end();
    for(auto o=textSprites_.begin();o!=textSprites_.end();++o)if(o.key()!=shape.id&&(oldest==textSprites_.end()||o->used<oldest->used))oldest=o;
@@ -638,18 +662,16 @@ bool EditorCanvas::paintCachedText(QPainter& painter,const Shape& shape){
   }
   it=textSprites_.find(shape.id);
  }else{
+  const QRectF spriteDev(anchorDevX+it->relOrigin.x(),anchorDevY+it->relOrigin.y(),
+                         it->image.width(),it->image.height());
+  if(!visibleDev.intersects(spriteDev))return true;
   it->used=++tick_;
  }
- // Blit 1:1 at the exact integer device pixel so glyph sub-pixel phase matches direct rendering.
+ // Blit 1:1 at integer device pixels using the quantized (1/65536 px) sub-pixel phase.
  const int devX=anchorDevX+it->relOrigin.x();
  const int devY=anchorDevY+it->relOrigin.y();
  painter.save();
  painter.resetTransform();
- const QTransform baseDev=painter.deviceTransform();
- if(baseDev.type()>QTransform::TxScale||baseDev.m11()<=0||baseDev.m22()<=0){
-  painter.restore();
-  return false;
- }
  painter.setWorldTransform(QTransform(1.0/baseDev.m11(),0,0,1.0/baseDev.m22(),
                                       (devX-baseDev.dx())/baseDev.m11(),
                                       (devY-baseDev.dy())/baseDev.m22()),false);
@@ -659,7 +681,7 @@ bool EditorCanvas::paintCachedText(QPainter& painter,const Shape& shape){
  return true;
 }
 
-const QImage* EditorCanvas::ensureScaledBase(const QPainter& painter,const QRect& bounds,const QRectF& target){
+const QImage* EditorCanvas::ensureScaledBase(const QPainter& painter,const QRect& bounds,const QRectF& target,bool activeViewChange){
  if(bounds.isEmpty()||target.isEmpty()){
   scaledBase_.image={};
   return nullptr;
@@ -696,13 +718,11 @@ const QImage* EditorCanvas::ensureScaledBase(const QPainter& painter,const QRect
                             scaledBase_.dprMilli==dprMilli;
  if(geometryMatches&&scaledBase_.deviceSize==devSize&&
     scaledBase_.fracXKey==fracXKey&&scaledBase_.fracYKey==fracYKey){
-  scaledBase_.lastOffset=offset_;
   return &scaledBase_.image;
  }
- // Active pan shifted sub-pixel phase: bypass cache without thrashing it so
- // direct viewport-clipped sampling stays exact at zero rebuild cost.
- if(geometryMatches&&offset_!=scaledBase_.lastOffset){
-  scaledBase_.lastOffset=offset_;
+ // Active pan, zoom, or resize: bypass cache rebuild until the view settles so
+ // direct viewport-clipped sampling stays fast at zero allocation cost.
+ if(activeViewChange){
   return nullptr;
  }
  const auto& base=doc_.base();
@@ -730,7 +750,6 @@ const QImage* EditorCanvas::ensureScaledBase(const QPainter& painter,const QRect
  scaledBase_.dprMilli=dprMilli;
  scaledBase_.fracXKey=fracXKey;
  scaledBase_.fracYKey=fracYKey;
- scaledBase_.lastOffset=offset_;
  scaledBase_.image=std::move(scaled);
  ++scaledBase_.rebuilds;
  return &scaledBase_.image;
@@ -740,6 +759,15 @@ void EditorCanvas::paintEvent(QPaintEvent*){
  placeTextWarning();
  QPainter painter(this);painter.fillRect(rect(),canvasBackground());
  const auto bounds=visibleBounds();const auto target=toWidget(bounds);
+ const QTransform paintDt=painter.deviceTransform();
+ const int dprMilli=int(std::lround(paintDt.m11()*1000.0));
+ const bool hadView=lastPaintedView_.valid;
+ const bool sameBounds=hadView&&lastPaintedView_.bounds==bounds;
+ const bool sameDpr=hadView&&lastPaintedView_.dprMilli==dprMilli;
+ const bool activeResize=hadView&&lastPaintedView_.widgetSize!=size();
+ const bool activeZoom=hadView&&sameBounds&&sameDpr&&std::abs(lastPaintedView_.scale-scale_)>1e-9;
+ const bool activePan=drag_==Drag::Pan||(hadView&&sameBounds&&sameDpr&&!activeZoom&&!activeResize&&lastPaintedView_.offset!=offset_);
+ const bool activeViewChange=activePan||activeZoom||activeResize;
  // #1893: the capture style's backdrop and shadow, behind the image, exactly as export draws them.
  const auto styleGeometry=styleMargin()>0?doc_.styleGeometry():CaptureStyle::Geometry{};
  const auto paintFrame=[&](QPainter& p){
@@ -757,7 +785,7 @@ void EditorCanvas::paintEvent(QPaintEvent*){
  // Paint only the visible source rectangle; never allocate a scaled full frame.
  const QRectF visible=target.intersected(QRectF(rect()));
  if(!visible.isEmpty()){
-  const QImage* scaledBase=(renderCachesEnabled_&&painter.worldTransform().isIdentity())?ensureScaledBase(painter,bounds,target):nullptr;
+  const QImage* scaledBase=(renderCachesEnabled_&&painter.worldTransform().isIdentity())?ensureScaledBase(painter,bounds,target,activeViewChange):nullptr;
   painter.setRenderHint(QPainter::SmoothPixmapTransform,scale_<1.0);
   painter.save();painter.setClipRect(visible,Qt::IntersectClip);if(!outline.isEmpty())painter.setClipPath(outline,Qt::IntersectClip);
   doc_.paintPreviewSource(painter,target,QRectF(bounds),restoreBackdrop,bounds,scaledBase);painter.restore();
@@ -785,7 +813,7 @@ void EditorCanvas::paintEvent(QPaintEvent*){
  for(const auto& shape:doc_.shapes())if(shape.kind==Shape::Kind::Blur)paintEffect(blurTile(shape),shape.rect.intersected(doc_.crop()));
  for(const auto& shape:doc_.shapes())if(shape.kind==Shape::Kind::Highlight)paintEffect(highlightTile(shape),shape.rect.intersected(doc_.crop()));
  for(const auto& shape:doc_.shapes())if(shape.kind!=Shape::Kind::Image&&shape.kind!=Shape::Kind::Redact&&shape.kind!=Shape::Kind::Blur&&shape.kind!=Shape::Kind::Highlight&&!(textEditor_&&shape.id==textShape_)){
-  if(!renderCachesEnabled_||!paintCachedText(painter,shape))doc_.paintMark(painter,shape);
+  if(!renderCachesEnabled_||!paintCachedText(painter,shape,activeViewChange))doc_.paintMark(painter,shape);
  }
  // The open field shows the text being typed; painting it here as well showed it twice.
  // Copy text: the selected words are tinted with the selection colour.
@@ -825,6 +853,7 @@ void EditorCanvas::paintEvent(QPaintEvent*){
  }
  // The pane ring marks keyboard focus only, like every other control.
  if(hasFocus()&&window()->testAttribute(Qt::WA_KeyboardFocusChange)){painter.setPen(QPen(accent(),2));painter.setBrush(Qt::NoBrush);painter.drawRect(QRectF(rect()).adjusted(1,1,-1,-1));}
+ if(!rect().isEmpty())lastPaintedView_={true,bounds,scale_,offset_,size(),dprMilli};
 }
 
 void EditorCanvas::mousePressEvent(QMouseEvent* event){
