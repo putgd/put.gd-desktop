@@ -199,6 +199,63 @@ private slots:
   QVERIFY(!password->isEnabled()&&!key->isEnabled()&&!passphrase->isEnabled());
   tests.takeFirst()({},{{"summary","Connected"}});PUTGD_TRY_VERIFY(password->isEnabled()&&test->isEnabled());
  }
+ // #4359: a press on Save takes the keyboard from the field just changed, which saves that field. Save stays on meanwhile and
+ // stores the login once the field is saved. When the field can't be saved, no login is stored: put.gd says why beside the
+ // button, and what was typed is still there.
+ void saveRightAfterAnEditIsCarriedOut_data(){
+  QTest::addColumn<QString>("kind");QTest::addColumn<QString>("field");QTest::addColumn<QString>("setting");QTest::addColumn<QString>("value");QTest::addColumn<QString>("trouble");
+  QTest::newRow("SFTP, Folder on server")<<"sftp"<<"sftpFolder"<<"folder"<<"captures2"<<"";
+  QTest::newRow("SFTP, Save to keychain")<<"sftp"<<"sftpFolder"<<"folder"<<"captures2"<<"keychain";
+  QTest::newRow("WebDAV, Address")<<"webdav"<<"webdavAddress"<<"address"<<"https://dav.example.com/shots2/"<<"";
+  QTest::newRow("S3, Bucket")<<"s3"<<"s3Bucket"<<"bucket"<<"synthetic-bucket2"<<"";
+  QTest::newRow("the folder isn't valid")<<"sftp"<<"sftpFolder"<<"folder"<<"~berta/captures"<<"invalid";
+  QTest::newRow("the folder is refused")<<"sftp"<<"sftpFolder"<<"folder"<<"captures2"<<"sftp_settings_invalid";
+  QTest::newRow("the file can't be written")<<"sftp"<<"sftpFolder"<<"folder"<<"captures2"<<"config_unwritable";
+  QTest::newRow("the file was changed elsewhere")<<"sftp"<<"sftpFolder"<<"folder"<<"captures2"<<"config_conflict";
+ }
+ void saveRightAfterAnEditIsCarriedOut(){
+  QFETCH(QString,kind);QFETCH(QString,field);QFETCH(QString,setting);QFETCH(QString,value);QFETCH(QString,trouble);const bool keychain=trouble=="keychain",saves=trouble.isEmpty()||keychain;
+  QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  const QJsonObject credentials{{"mode",keychain?"keychain":"session"},{"reference",keychain?QJsonValue("putgd/synthetic-saved"):QJsonValue(QJsonValue::Null)}};
+  auto profile=Settings::developmentTemplate()["profiles"].toArray().first().toObject();
+  if(kind!="s3")profile=QJsonObject{{"id",""},{"label","Synthetic"},{"provider",kind},{"settings",kind=="sftp"
+   ?QJsonObject{{"server","127.0.0.1:2222"},{"user","anna"},{"folder","captures"},{"publicUrlBase",QJsonValue::Null},{"hostKeyFingerprint",QJsonValue::Null}}
+   :QJsonObject{{"address","https://dav.example.com/shots/"},{"linkBase",QJsonValue::Null},{"allowInsecureHttp",false}}}};
+  profile["id"]="synthetic-saved";profile["credentials"]=credentials;auto doc=Settings::defaults();doc["profiles"]=QJsonArray{profile};QVERIFY(service.save(doc,{}));
+  UiSessionFixture fixture(service,secrets);fixture.setup.setNamedCredentials(sftp::namedCredentials);
+  fixture.setup.setProviderSetup([](const QString&,const Destination&,const QJsonObject&,JsonReply reply,auto){reply({},{{"line","Connects as anna"}});});
+  int asked=0;fixture.client.beforeDispatch=[&asked](const QString& method,const QJsonObject&){if(method=="setup.storeCredentials")++asked;};
+  // The keychain of the computer the test runs on is left alone.
+  if(keychain)fixture.client.failOnce.insert("setup.storeCredentials",{"synthetic_refusal","Synthetic refusal.",{}});
+  MainWindow window(fixture.session);window.resize(1120,900);window.navigate("destinations");window.show();window.activateWindow();QVERIFY(putgd::test::waitForWindowActive(&window));
+  const auto edit=[&](const char* name){return window.findChild<QLineEdit*>(name);};auto* save=window.findChild<QPushButton*>("storeCredentials");auto* scroll=window.findChild<QScrollArea*>("destinationScroll");
+  const auto idle=[&]{const auto state=window.settings()->saveViewState();return !state.contains("stateError")&&state["setupJobs"].toArray().isEmpty();};
+  if(kind=="sftp")PUTGD_TRY_COMPARE(window.findChild<QLabel*>("sftpResolved")->text(),QString("Connects as anna"));
+  // The page is at rest: what it looks up when it opens has been shown, so only the edit can move Save.
+  PUTGD_TRY_VERIFY(idle()&&save->isVisible()&&save->isEnabled());putgd::test::settle(600);
+  const auto typed=kind=="sftp"?QList<QLineEdit*>{edit("sftpPassword")}:QList<QLineEdit*>{edit("credentialAccessKey"),edit("credentialSecretKey")};
+  for(auto* secret:typed)secret->setText("synthetic-login");
+  // The cursor is still in the field. Its save is answered only after the click, as it can be on a slow disk.
+  auto* changed=edit(field.toLatin1());changed->setFocus();changed->selectAll();QTest::keyClicks(changed,value);QVERIFY(changed->hasFocus());
+  scroll->ensureWidgetVisible(save);const auto at=save->mapTo(&window,save->rect().center());QVERIFY(window.childAt(at)==save);
+  const int scrolled=scroll->verticalScrollBar()->value();
+  fixture.client.hold=[](const QString& method,const QJsonObject&){return method=="settings.save";};if(trouble.contains('_'))fixture.client.failOnce.insert("settings.save",{trouble,"Synthetic trouble.",{{"field","folder"}}});
+  QTest::mousePress(window.windowHandle(),Qt::LeftButton,{},at);putgd::test::settle(50);QTest::mouseRelease(window.windowHandle(),Qt::LeftButton,{},at);
+  // One click is enough: Save is off until this one is done.
+  QCOMPARE(asked,0);
+  QVERIFY2(!save->isEnabled(),qPrintable(QString("The click was lost: Save moved by %1, the page scrolled by %2").arg(save->mapTo(&window,save->rect().center()).y()-at.y()).arg(scroll->verticalScrollBar()->value()-scrolled)));
+  fixture.client.hold={};if(trouble!="invalid")QVERIFY(fixture.client.release());
+  const auto folder=[&]{return service.document()["profiles"].toArray().first().toObject()["settings"].toObject()[setting].toString();};
+  if(!saves){
+   auto* why=window.findChild<QLabel*>("credentialStoreReason");PUTGD_TRY_VERIFY(why->isVisible()&&!why->text().isEmpty()&&!why->text().startsWith("Wait for"));
+   PUTGD_VERIFY_STEADY(asked==0&&!save->isEnabled(),300);QVERIFY(!secrets.cached("synthetic-saved",credentials));
+   for(auto* secret:typed)QCOMPARE(secret->text(),QString("synthetic-login"));
+   QCOMPARE(changed->text(),value);QCOMPARE(folder(),QString("captures"));return;}
+  PUTGD_TRY_COMPARE(asked,1);QCOMPARE(folder(),value);if(keychain)return;
+  PUTGD_TRY_VERIFY(secrets.cached("synthetic-saved",credentials).has_value());PUTGD_TRY_VERIFY(idle()&&save->isEnabled());
+  for(auto* secret:typed)QVERIFY(secret->text().isEmpty());
+  QCOMPARE(asked,1);
+ }
  // #4342: after Trust key, and after Create folder for SFTP and WebDAV, put.gd asks for another test. It says so beside Test upload,
  // brings that row into view and covers nothing of the button.
  void testAgainIsSaidBesideTheButton(){
