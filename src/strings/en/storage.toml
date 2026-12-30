@@ -964,8 +964,8 @@ text = "The OAuth client JSON must contain an \"installed\" Desktop app client o
 context = "Authentication feedback for users and agents from Google Drive settings and request validation."
 
 [storage.gdrive_provider.a_google_drive_token_refresh]
-text = "A Google Drive request is still in progress. Wait a moment and select Sign out again."
-context = "Authentication feedback for users and agents from Google Drive destination actions."
+text = "A Google Drive upload or another request is still running. Select Sign out again when it finishes."
+context = "Sign-out timed out while waiting for an upload or another Google Drive request."
 
 [storage.gdrive_provider.couldnt_detach_google_drive_destination]
 text = "Couldn't detach this Google Drive destination from its shared keychain reference."
