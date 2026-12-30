@@ -4,6 +4,7 @@
 #include "secrets/CredentialStore.h"
 #include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -13,9 +14,12 @@ namespace putgd {
 class HelperProcess;
 // SFTP to the user's own server (#1871). Requests run in putgd-sftp-worker, which runs the
 // user's own ssh and speaks SFTP v3 over it; the resident links no SSH or network code.
-// One worker serves one destination at a time and keeps its connection: a worker that
-// answered within the last 50 seconds takes the next request to the same destination,
-// and ends itself after a minute with none. Calls block the calling worker thread.
+// Each worker serves one request at a time and keeps its connection for up to 50 s of reuse
+// (ending itself after a minute idle). The first sign-in for an unseen destination key is
+// serialized so interactive auth (e.g. FIDO security-key touch or confirmation) caps that
+// key at one warm worker; non-interactive destinations pool up to 4 concurrent workers,
+// falling back to 1 warm worker if a server refuses extra concurrent SSH sessions. Calls
+// block the calling worker thread.
 class SftpProvider final : public StorageProvider {
 public:
     // knownHostsFile: put.gd's own known_hosts, which Trust writes and every connection reads
@@ -23,6 +27,7 @@ public:
     SftpProvider(CredentialStore&, QString knownHostsFile);
     ~SftpProvider() override;
     bool reportsUploadProgress() const override { return true; }
+    int maximumConcurrentRequests(const Destination&) const override { return 4; }
     std::shared_ptr<void> anticipate(const Destination&) override;
     QJsonObject diagnostics() const override;
     ProviderCapabilities capabilities(const Destination&) const override;
@@ -51,6 +56,13 @@ public:
     QString knownHostsFile() const { return knownHosts_; }
 private:
     struct Session;
+    struct KeyState {
+        int active = 0;
+        bool probing = false;
+        bool probed = false;
+        bool interactive = false;
+        int maxConcurrent = 4;
+    };
     QJsonObject call(const QString& method, const Destination&, QJsonObject params, Error&, bool* uncertain = nullptr,
                      std::shared_ptr<std::atomic_bool> cancellation = {}, std::function<void(const UploadProgress&)> progress = {},
                      DurableCheckpoint checkpoint = {}, std::shared_ptr<std::atomic_bool> kill = {}, std::function<void(const QString&)> notice = {},
@@ -66,9 +78,11 @@ private:
     std::atomic<qint64> nextId_{0};
     mutable std::mutex mutex_;
     std::condition_variable wake_;
+    std::condition_variable poolCv_;
     struct Anticipation { std::thread thread; std::shared_ptr<std::atomic_bool> done; };
     std::vector<Anticipation> anticipations_;
     std::thread reaper_;
-    std::unordered_map<std::string, std::unique_ptr<Session>> idle_;
+    std::unordered_map<std::string, std::deque<std::unique_ptr<Session>>> idle_;
+    std::unordered_map<std::string, KeyState> keys_;
 };
 }

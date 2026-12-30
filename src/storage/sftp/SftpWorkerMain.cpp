@@ -142,14 +142,22 @@ struct Connection {
     Resolved resolved;
     QString home;
     bool homeValid = false;  // the login folder's path came back as UTF-8
+    bool interactiveAuth = false;  // true if sign-in triggered a user-presence/confirm prompt
+    QString cachedFolderInput, cachedCanonicalFolder;
     QStringList knownLines;
     Error knownError;
     bool alive() { return ssh && client && !client->broken() && ssh->running(); }
+    void clearFolderCache() {
+        cachedFolderInput.clear();
+        cachedCanonicalFolder.clear();
+    }
     void close() {
         client.reset();
         if (ssh) ssh->finish(2000);
         ssh.reset();
         pinFolder.reset();
+        interactiveAuth = false;
+        clearFolderCache();
     }
     // Ends ssh at once: what it still holds for the server (a cancelled upload's writes) is dropped.
     void kill() {
@@ -157,6 +165,8 @@ struct Connection {
         if (ssh) ssh->kill();
         ssh.reset();
         pinFolder.reset();
+        interactiveAuth = false;
+        clearFolderCache();
     }
     // The fingerprint shown for the server: computed from the recorded line, for display only.
     QString fingerprint() const {
@@ -174,6 +184,9 @@ public:
     QJsonObject run(const QJsonObject& request, QJsonObject& secrets, Error& error, bool& uncertain) {
         request_ = request;
         id_ = qint64(request["id"].toDouble());
+        interactiveAuth_ = false;
+        connectAttempted_ = false;
+        connectSucceeded_ = false;
         destination_ = Destination::fromJson(request["destination"].toObject());
         settings_ = destination_.settings;
         knownHosts_ = request["knownHostsFile"].toString();
@@ -187,7 +200,16 @@ public:
         hadPassphrase_ = !passphrase_.isEmpty();
         // Computed once: a second connection in this request must not see the wiped secrets.
         requestKey_ = connectionKey();
-        struct Forget { Worker& w; ~Forget() { w.password_.fill(QChar(0)); w.password_.clear(); w.passphrase_.fill(QChar(0)); w.passphrase_.clear(); } } forget{*this};
+        struct Forget {
+            Worker& w;
+            ~Forget() {
+                w.password_.fill(QChar(0));
+                w.password_.clear();
+                w.passphrase_.fill(QChar(0));
+                w.passphrase_.clear();
+                if (w.connection_.client && w.connection_.client->broken()) w.connection_.close();
+            }
+        } forget{*this};
         const auto method = request["method"].toString();
         if (method == QLatin1String("inspect")) return inspect(error);
         if (method == QLatin1String("trust")) return trust(error);
@@ -205,6 +227,8 @@ public:
         return {};
     }
     void closeConnection() { connection_.close(); }
+    bool interactiveAuth() const { return interactiveAuth_; }
+    bool connectFailed() const { return connectAttempted_ && !connectSucceeded_; }
 
 private:
     QJsonObject request_, settings_;
@@ -212,6 +236,7 @@ private:
     QString knownHosts_, password_, passphrase_;
     QByteArray requestKey_;
     bool hadPassword_ = false, hadPassphrase_ = false, keepSecrets_ = false;
+    bool interactiveAuth_ = false, connectAttempted_ = false, connectSucceeded_ = false;
     // What stops this request's SFTP calls: the cancel, except while a cancelled upload cleans up.
     const std::atomic_bool* cancel_ = &io.cancelled;
     qint64 id_ = 0;
@@ -233,6 +258,9 @@ private:
         if (!pinned.isEmpty()) key += QCryptographicHash::hash(pinned.join('\n').toUtf8(), QCryptographicHash::Sha256);
         if (connection_.key == key && connection_.alive()) {
             connection_.client->setCancellation(cancel_);
+            connectSucceeded_ = true;
+            interactiveAuth_ = connection_.interactiveAuth;
+            io.emitLine({{"id", double(id_)}, {"event", "connected"}, {"interactiveAuth", interactiveAuth_}});
             return true;
         }
         connection_.close();
@@ -283,6 +311,7 @@ private:
         askpass.onTouch = [id = id_] { io.emitLine({{"id", double(id)}, {"event", "notice"}, {"notice", "touch"}, {"message", putgd::strings::storage::sftp_worker_main::touch_your_security_key()}}); };
         QString why;
         if (!askpass.start(env, askpassProgram(), &why)) { error = {"ssh_failed", putgd::strings::storage::sftp_worker_main::askpass_failed(why), {}}; return false; }
+        connectAttempted_ = true;
         auto ssh = std::make_unique<SshProcess>();
         if (!ssh->start(program, connectionArguments(settings_, knownHosts, !pinned.isEmpty()), env, &why)) {
             error = {"ssh_failed", putgd::strings::storage::sftp_worker_main::ssh_start_failed(why), {}};
@@ -291,18 +320,22 @@ private:
         askpass.setSshPid(ssh->pid());
         auto client = std::make_unique<Client>(*ssh, cancel_);
         bool noise = false;
-        const auto failed = client->handshake(noise);
+        QByteArray home;
+        Client::Status homeStatus;
+        const auto failed = client->handshake(noise, &home, &homeStatus);
         // Signing in is over either way: nothing more is answered, and both secrets are forgotten
         // (an upload's at its end).
         askpass.stop();
+        const auto asked = askpass.asked();
+        const bool interactive = asked.contains(QLatin1String("touch")) || asked.contains(QLatin1String("notice")) || asked.contains(QLatin1String("other"));
         if (!keepSecrets_) forgetSecrets();
         if (failed) {
             if (failed.code == QLatin1String("cancelled")) { error = failed; return false; }
             ssh->finish(3000);
-            FailureContext context{resolved, hadPassword_, hadPassphrase_, askpass.asked(), askpass.passphraseKey(), user.file, !pinned.isEmpty(), noise, ssh->exitCode()};
+            FailureContext context{resolved, hadPassword_, hadPassphrase_, asked, askpass.passphraseKey(), user.file, !pinned.isEmpty(), noise, ssh->exitCode()};
             error = classify(ssh->errorText(), context);
             if (error.code == QLatin1String("ssh_failed") && failed.code == QLatin1String("sftp_protocol")) error.message = failed.message;
-            if (askpass.asked().contains(QLatin1String("touch"))) error.details["touched"] = true;
+            if (asked.contains(QLatin1String("touch"))) error.details["touched"] = true;
             if (probe && (error.code == QLatin1String("ssh_host_unknown_key") || error.code == QLatin1String("ssh_trusted_key_changed"))) {
                 Error probeError;
                 const auto line = probeHostKey(program, settings_, probeError);
@@ -332,11 +365,13 @@ private:
         connection_.ssh = std::move(ssh);
         connection_.client = std::move(client);
         connection_.resolved = resolved;
-        QByteArray home;
-        Client::Status status;
-        if (auto e = connection_.client->realpath(".", home, status)) { error = e; connection_.close(); return false; }
-        connection_.homeValid = status.code == wire::Ok && !home.isEmpty() && utf8RoundTrip(home);
+        connection_.interactiveAuth = interactive;
+        connection_.clearFolderCache();
+        connection_.homeValid = homeStatus.code == wire::Ok && !home.isEmpty() && utf8RoundTrip(home);
         connection_.home = connection_.homeValid ? textOf(home) : QString();
+        connectSucceeded_ = true;
+        interactiveAuth_ = interactive;
+        io.emitLine({{"id", double(id_)}, {"event", "connected"}, {"interactiveAuth", interactiveAuth_}});
         return true;
     }
     void forgetSecrets() {
@@ -402,9 +437,17 @@ private:
         return {"sftp_failed", refused(action, path, statusName(status.code)), {{"path", path}, {"status", double(status.code)}}};
     }
     // The destination folder, as the server resolves it (realpath): the canonical path every
-    // name check, upload, receipt and deletion uses.
-    bool folderReady(Error& error, QString& canonical) {
+    // name check, upload, receipt and deletion uses. Cached per connection and invalidated on
+    // any folder-missing/open error so a mid-session folder deletion is detected cleanly.
+    bool folderReady(Error& error, QString& canonical, bool allowCache = true, bool* usedCache = nullptr) {
+        if (usedCache) *usedCache = false;
         const auto folder = namedFolder();
+        if (allowCache && !connection_.cachedCanonicalFolder.isEmpty() && connection_.cachedFolderInput == folder) {
+            canonical = connection_.cachedCanonicalFolder;
+            if (usedCache) *usedCache = true;
+            return true;
+        }
+        connection_.clearFolderCache();
         QByteArray resolved;
         Client::Status status;
         if (auto e = client().realpath(bytesOf(folder), resolved, status)) { error = e; return false; }
@@ -429,6 +472,8 @@ private:
             return false;
         }
         canonical = textOf(resolved);
+        connection_.cachedFolderInput = folder;
+        connection_.cachedCanonicalFolder = canonical;
         return true;
     }
     QJsonObject inspect(Error& error) {
@@ -567,17 +612,18 @@ private:
         if (!source.open(QIODevice::ReadOnly) || source.size() != artifact.bytes) { error = {"artifact_invalid", putgd::strings::storage::sftp_worker_main::the_temporary_upload_file_is(), {}}; return {}; }
         io.emitLine({{"id", double(id_)}, {"event", "progress"}, {"phase", "preparing"}, {"bytesTransferred", 0}, {"bytesTotal", double(artifact.bytes)}});
         QString folder;
-        if (!connect(error, false) || !folderReady(error, folder)) return {};
+        bool folderWasCached = false;
+        if (!connect(error, false) || !folderReady(error, folder, true, &folderWasCached)) return {};
         // An upload is recorded with the known_hosts lines that verified its server; without them, nothing is sent.
         if (connection_.knownError) { error = connection_.knownError; return {}; }
-        const auto path = join(folder, candidate);
-        // The path is journaled before the open, so a lost reply leaves its name on record.
-        if (auto e = io.checkpoint(id_, {{"schemaVersion", 1}, {"phase", "opening"}, {"path", path}, {"server", connection_.server()}})) { error = e; return {}; }
+        QString path = join(folder, candidate);
         QByteArray handle;
         Client::Status status;
         wire::Attributes opened;
         bool openedKnown = false;
-        {
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            // The path is journaled before the open, so a lost reply leaves its name on record.
+            if (auto e = io.checkpoint(id_, {{"schemaVersion", 1}, {"phase", "opening"}, {"path", path}, {"server", connection_.server()}})) { error = e; return {}; }
             // The final name, created only if nothing has it: never a temporary name renamed over it,
             // which several servers would let replace another file. Once OPEN is sent its reply is
             // awaited whatever a cancel says, so a handle is never lost: for up to 20 seconds, then the
@@ -603,12 +649,23 @@ private:
                 uncertain = true;
                 return {};
             }
-        }
-        if (status.code != wire::Ok) {
+            if (status.code == wire::Ok) break;
             wire::Attributes there;
             Client::Status seen;
             // Somebody else's file: a collision, never reconciled into ownership.
             if (!client().lstat(bytesOf(path), there, seen) && seen.code == wire::Ok) return {{"status", "collision"}};
+            if (folderWasCached) {
+                folderWasCached = false;
+                connection_.clearFolderCache();
+                QString freshFolder;
+                Error folderError;
+                if (!folderReady(folderError, freshFolder, false)) { error = folderError; return {}; }
+                if (freshFolder != folder) {
+                    folder = freshFolder;
+                    path = join(folder, candidate);
+                    continue;
+                }
+            }
             error = refusal(status, path, Action::Create, artifact.bytes);
             return {};
         }
@@ -822,6 +879,7 @@ private:
     }
     QJsonObject createFolder(Error& error) {
         if (!connect(error, false)) return {};
+        connection_.clearFolderCache();
         // A folder named relative to the login folder needs that folder's path: no "." stands in.
         if (!remoteFolder(settings_["folder"].toString()).startsWith('/') && !connection_.homeValid) {
             error = {"sftp_path_unsupported", putgd::strings::storage::sftp_worker_main::the_servers_login_folder_path(), {}};
@@ -896,7 +954,7 @@ private:
         step("hostKey", "passed", connection_.fingerprint().isEmpty() ? putgd::strings::storage::sftp_worker_main::the_host_key_matches_a() : putgd::strings::storage::sftp_worker_main::step_host_key(connection_.fingerprint()));
         step("signIn", "passed", putgd::strings::storage::sftp_worker_main::step_signed_in_as(r.user));
         QString folder;
-        if (!folderReady(error, folder)) {
+        if (!folderReady(error, folder, false)) {
             step("folder", "failed", error.message);
             if (error.code == QLatin1String("sftp_folder_missing")) out["createFolder"] = namedFolder();
             return out;
@@ -1055,8 +1113,10 @@ int main(int argc, char** argv) {
         secrets = {};
         request = {};
         if (error)
-            io.emitLine({{"id", double(id)}, {"ok", false}, {"error", QJsonObject{{"code", error.code}, {"message", error.message}, {"details", error.details}}}, {"uncertain", uncertain}, {"result", result}});
-        else io.emitLine({{"id", double(id)}, {"ok", true}, {"result", result}});
+            io.emitLine({{"id", double(id)}, {"ok", false}, {"error", QJsonObject{{"code", error.code}, {"message", error.message}, {"details", error.details}}},
+                         {"uncertain", uncertain}, {"connectFailed", worker.connectFailed()}, {"result", result}});
+        else
+            io.emitLine({{"id", double(id)}, {"ok", true}, {"interactiveAuth", worker.interactiveAuth()}, {"result", result}});
         io.current = 0;
     }
     worker.closeConnection();

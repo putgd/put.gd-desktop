@@ -6,6 +6,7 @@
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <algorithm>
 #include <future>
 #include <thread>
 #include "putgd/strings/storage.h"
@@ -13,6 +14,9 @@ namespace putgd {
 namespace {
 // A worker that answered within this long still has its minute left; its own idle exit is 60 s.
 constexpr qint64 reuseWithinMs = 50000;
+// Bounded idle pool per destination (matching maximumConcurrentRequests) and overall.
+constexpr size_t maxIdlePerDestination = 4;
+constexpr size_t maxTotalIdle = 16;
 // The worker reports at least every 250 ms while a file moves and has a 120 s SFTP deadline.
 constexpr qint64 silenceLimitMs = 200000;
 // How long a cancelled request may take to finish before the helper is stopped: the worker's
@@ -46,10 +50,15 @@ SftpProvider::SftpProvider(CredentialStore& credentials, QString knownHostsFile)
         while (!stopping_.load()) {
             wake_.wait_for(lock, std::chrono::seconds(10));
             for (auto it = idle_.begin(); it != idle_.end();) {
-                if (stopping_.load() || it->second->idle.elapsed() >= reuseWithinMs || !it->second->process.running()) {
-                    it->second->process.closeInput();
-                    it = idle_.erase(it);
-                } else ++it;
+                auto& bucket = it->second;
+                for (auto sit = bucket.begin(); sit != bucket.end();) {
+                    if (stopping_.load() || (*sit)->idle.elapsed() >= reuseWithinMs || !(*sit)->process.running()) {
+                        (*sit)->process.closeInput();
+                        sit = bucket.erase(sit);
+                    } else ++sit;
+                }
+                if (bucket.empty()) it = idle_.erase(it);
+                else ++it;
             }
         }
     });
@@ -58,12 +67,14 @@ void SftpProvider::shutdown() {
     std::lock_guard lock(mutex_);
     stopping_ = true;
     wake_.notify_all();
+    poolCv_.notify_all();
 }
 SftpProvider::~SftpProvider() {
     {
         std::lock_guard lock(mutex_);
         stopping_ = true;
         wake_.notify_all();
+        poolCv_.notify_all();
     }
     // Every thread this provider started ends before its state goes: anticipations see
     // stopping_ and stop their worker at once.
@@ -75,7 +86,8 @@ SftpProvider::~SftpProvider() {
     }
     for (auto& entry : threads) if (entry.thread.joinable()) entry.thread.join();
     std::lock_guard lock(mutex_);
-    for (auto& [key, session] : idle_) session->process.closeInput();
+    for (auto& [key, bucket] : idle_)
+        for (auto& session : bucket) session->process.closeInput();
     idle_.clear();
 }
 QString SftpProvider::workerPath() {
@@ -87,7 +99,9 @@ QString SftpProvider::workerPath() {
 }
 QJsonObject SftpProvider::diagnostics() const {
     std::lock_guard lock(mutex_);
-    return {{"activeRequests", active_.load()}, {"idleSessions", int(idle_.size())}, {"protocolVersion", 1}};
+    int idleCount = 0;
+    for (const auto& [key, bucket] : idle_) idleCount += int(bucket.size());
+    return {{"activeRequests", active_.load()}, {"idleSessions", idleCount}, {"protocolVersion", 1}};
 }
 ProviderCapabilities SftpProvider::receiptCapabilities(const StorageReceipt& receipt) const {
     auto caps = capabilities(receipt.destination);
@@ -142,30 +156,58 @@ QString SftpProvider::sessionKey(const Destination& destination) const {
     return QString::fromLatin1(QCryptographicHash::hash(material, QCryptographicHash::Sha256).toHex());
 }
 std::unique_ptr<SftpProvider::Session> SftpProvider::take(const QString& key) {
-    std::unique_ptr<Session> found;
-    {
-        std::lock_guard lock(mutex_);
-        const auto it = idle_.find(key.toStdString());
-        if (it == idle_.end()) return {};
-        found = std::move(it->second);
-        idle_.erase(it);
+    const auto k = key.toStdString();
+    while (true) {
+        std::unique_ptr<Session> found;
+        {
+            std::lock_guard lock(mutex_);
+            const auto it = idle_.find(k);
+            if (it == idle_.end() || it->second.empty()) return {};
+            found = std::move(it->second.back());
+            it->second.pop_back();
+            if (it->second.empty()) idle_.erase(it);
+        }
+        if (found->idle.elapsed() < reuseWithinMs && found->process.running()) return found;
+        retire(std::move(found));
     }
-    if (found->idle.elapsed() < reuseWithinMs && found->process.running()) return found;
-    retire(std::move(found));
-    return {};
 }
 void SftpProvider::park(const QString& key, std::unique_ptr<Session> session) {
     session->idle.restart();
-    std::unique_ptr<Session> replaced;
+    std::vector<std::unique_ptr<Session>> toRetire;
     {
         std::lock_guard lock(mutex_);
         if (!stopping_.load()) {
-            auto& slot = idle_[key.toStdString()];
-            replaced = std::move(slot);
-            slot = std::move(session);
-        } else replaced = std::move(session);
+            const auto k = key.toStdString();
+            size_t cap = maxIdlePerDestination;
+            if (const auto kit = keys_.find(k); kit != keys_.end()) cap = size_t(std::clamp(kit->second.maxConcurrent, 1, int(maxIdlePerDestination)));
+            auto& bucket = idle_[k];
+            bucket.push_back(std::move(session));
+            while (bucket.size() > cap) {
+                toRetire.push_back(std::move(bucket.front()));
+                bucket.pop_front();
+            }
+            size_t total = 0;
+            for (const auto& [bk, b] : idle_) total += b.size();
+            while (total > maxTotalIdle) {
+                auto oldest = idle_.end();
+                qint64 oldestElapsed = -1;
+                for (auto it = idle_.begin(); it != idle_.end(); ++it) {
+                    if (it->second.empty()) continue;
+                    const auto elapsed = it->second.front()->idle.elapsed();
+                    if (oldest == idle_.end() || elapsed > oldestElapsed) {
+                        oldest = it;
+                        oldestElapsed = elapsed;
+                    }
+                }
+                if (oldest == idle_.end()) break;
+                toRetire.push_back(std::move(oldest->second.front()));
+                oldest->second.pop_front();
+                if (oldest->second.empty()) idle_.erase(oldest);
+                --total;
+            }
+        } else toRetire.push_back(std::move(session));
     }
-    retire(std::move(replaced));
+    for (auto& old : toRetire) retire(std::move(old));
 }
 void SftpProvider::retire(std::unique_ptr<Session> session) {
     // Its stdin closes; the worker ends its ssh connection and exits on its own.
@@ -176,7 +218,12 @@ std::shared_ptr<void> SftpProvider::anticipate(const Destination& destination) {
     std::vector<Anticipation> finished;
     {
         std::lock_guard lock(mutex_);
-        if (stopping_.load() || idle_.count(sessionKey(destination).toStdString())) return {};
+        const auto k = sessionKey(destination).toStdString();
+        const auto it = idle_.find(k);
+        const auto kit = keys_.find(k);
+        if (stopping_.load() || (it != idle_.end() && !it->second.empty()) ||
+            (kit != keys_.end() && (kit->second.active > 0 || kit->second.probing)))
+            return {};
         // Threads that are done are joined here, so none is ever left behind.
         for (auto it = anticipations_.begin(); it != anticipations_.end();)
             if (it->done->load()) { finished.push_back(std::move(*it)); it = anticipations_.erase(it); } else ++it;
@@ -202,9 +249,7 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
     if (auto e = sftp::validate(destination.settings, false)) { error = e; return {}; }
     // A keychain destination whose secrets aren't loaded still signs in with the agent and key files.
     const auto credential = overrideCredentials ? std::optional<Credentials>(*overrideCredentials) : credentials_.cached(destination.profileId, destination.credentialReference);
-    const auto id = ++nextId_;
     params["schemaVersion"] = 1;
-    params["id"] = double(id);
     params["method"] = method;
     params["destination"] = destination.toJson();
     params["knownHostsFile"] = knownHosts_;
@@ -213,117 +258,242 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
         params["credentials"] = QJsonObject{{sftp::passwordKey(), credential ? credential->values.value(sftp::passwordKey()) : QString()},
                                             {sftp::passphraseKey(), credential ? credential->values.value(sftp::passphraseKey()) : QString()}};
     else if (method == QLatin1String("inspect")) params["passwordSet"] = credential && !credential->values.value(sftp::passwordKey()).isEmpty();
+    struct WipeParams { QJsonObject& p; ~WipeParams() { p = {}; } } wipeParams{params};
     ++active_;
     struct Release { std::atomic_int& count; ~Release() { --count; } } release{active_};
+    const bool pooled = !overrideCredentials && signsIn(method);
     const auto key = overrideCredentials ? QString() : sessionKey(destination);
-    auto session = overrideCredentials ? std::unique_ptr<Session>{} : take(key);
-    if (!session) {
-        session = std::make_unique<Session>();
-        if (!session->process.start(workerPath(), {"--session"}, QProcessEnvironment::systemEnvironment())) {
-            error = {"sftp_worker_start", putgd::strings::storage::sftp_provider::couldnt_start_the_sftp_helper(), {}};
-            return {};
-        }
-    }
-    auto bytes = QJsonDocument(params).toJson(QJsonDocument::Compact);
-    params = {};
-    bytes.append('\n');
+    const auto k = key.toStdString();
     const bool mutation = method == QLatin1String("upload") || method == QLatin1String("remove") || method == QLatin1String("testDestination") ||
                           method == QLatin1String("createFolder");
-    const auto written = session->process.write(bytes, 10000);
-    bytes.fill('\0');
-    if (written != bytes.size()) {
-        error = {"sftp_worker_start", putgd::strings::storage::sftp_provider::the_sftp_helper_didnt_accept(), {}};
-        return {};
-    }
-    QByteArray pending;
-    QJsonObject final;
-    bool got = false, cancelSent = false, broken = false;
-    QElapsedTimer silence, cancelClock, quitClock;
-    silence.start();
-    QString journaled;  // the path the worker's last checkpoint named: an unknown outcome reports it
-    const auto withPath = [&journaled](Error e) { if (!journaled.isEmpty()) e.details["path"] = journaled; return e; };
-    while (!got) {
-        // The provider is going away: the helper is stopped at once, not asked.
-        if (stopping_.load() && method == QLatin1String("connect")) {
-            session->process.kill();
-            error = {"operation_cancelled", putgd::strings::storage::common::put_gd_is_closing_so(), {}};
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        error = {};
+        if (uncertain) *uncertain = false;
+        bool holdsSlot = false;
+        bool isProber = false;
+        auto releaseSlot = [&] {
+            if (!holdsSlot) return;
+            {
+                std::lock_guard lock(mutex_);
+                if (const auto it = keys_.find(k); it != keys_.end()) {
+                    if (isProber) it->second.probing = false;
+                    if (it->second.active > 0) --it->second.active;
+                }
+            }
+            holdsSlot = false;
+            isProber = false;
+            poolCv_.notify_all();
+        };
+        struct SlotGuard {
+            decltype(releaseSlot)& fn;
+            ~SlotGuard() { fn(); }
+        } slotGuard{releaseSlot};
+
+        if (pooled) {
+            std::unique_lock lock(mutex_);
+            while (true) {
+                if (stopping_.load()) {
+                    error = {"operation_cancelled", putgd::strings::storage::common::put_gd_is_closing_so(), {}};
+                    return {};
+                }
+                if (kill && kill->load()) {
+                    error = {"sftp_transport_unknown", putgd::strings::storage::sftp_provider::put_gd_quit_the_sftp(), {{"reason", "quit"}}};
+                    return {};
+                }
+                if (cancellation && cancellation->load()) {
+                    error = {"cancelled", putgd::strings::storage::sftp::cancelled(), {}};
+                    return {};
+                }
+                auto& ks = keys_[k];
+                if (!ks.probed) {
+                    if (!ks.probing && ks.active == 0) {
+                        ks.probing = true;
+                        ks.active = 1;
+                        holdsSlot = true;
+                        isProber = true;
+                        break;
+                    }
+                } else if (ks.active < ks.maxConcurrent) {
+                    ++ks.active;
+                    holdsSlot = true;
+                    break;
+                }
+                poolCv_.wait_for(lock, std::chrono::milliseconds(50));
+            }
+        }
+
+        const auto id = ++nextId_;
+        params["id"] = double(id);
+        auto session = overrideCredentials ? std::unique_ptr<Session>{} : take(key);
+        const bool reusedWarm = session != nullptr;
+        if (!session) {
+            session = std::make_unique<Session>();
+            if (!session->process.start(workerPath(), {"--session"}, QProcessEnvironment::systemEnvironment())) {
+                error = {"sftp_worker_start", putgd::strings::storage::sftp_provider::couldnt_start_the_sftp_helper(), {}};
+                return {};
+            }
+        }
+        auto bytes = QJsonDocument(params).toJson(QJsonDocument::Compact);
+        bytes.append('\n');
+        const auto written = session->process.write(bytes, 10000);
+        bytes.fill('\0');
+        if (written != bytes.size()) {
+            retire(std::move(session));
+            error = {"sftp_worker_start", putgd::strings::storage::sftp_provider::the_sftp_helper_didnt_accept(), {}};
             return {};
         }
-        if (stopping_.load() && !quitClock.isValid()) quitClock.start();
-        if ((kill && kill->load()) || (quitClock.isValid() && quitClock.elapsed() > quitGraceMs)) {
-            session->process.kill();
-            error = withPath({"sftp_transport_unknown", putgd::strings::storage::sftp_provider::put_gd_quit_the_sftp(), {{"reason", "quit"}}});
+        QByteArray pending;
+        QJsonObject final;
+        bool got = false, cancelSent = false, broken = false;
+        QElapsedTimer silence, cancelClock, quitClock;
+        silence.start();
+        QString journaled;  // the path the worker's last checkpoint named: an unknown outcome reports it
+        const auto withPath = [&journaled](Error e) { if (!journaled.isEmpty()) e.details["path"] = journaled; return e; };
+        while (!got) {
+            // The provider is going away: the helper is stopped at once, not asked.
+            if (stopping_.load() && method == QLatin1String("connect")) {
+                session->process.kill();
+                error = {"operation_cancelled", putgd::strings::storage::common::put_gd_is_closing_so(), {}};
+                return {};
+            }
+            if (stopping_.load() && !quitClock.isValid()) quitClock.start();
+            if ((kill && kill->load()) || (quitClock.isValid() && quitClock.elapsed() > quitGraceMs)) {
+                session->process.kill();
+                error = withPath({"sftp_transport_unknown", putgd::strings::storage::sftp_provider::put_gd_quit_the_sftp(), {{"reason", "quit"}}});
+                if (uncertain) *uncertain = mutation;
+                return {};
+            }
+            if (!cancelSent && (stopping_.load() || (cancellation && cancellation->load()))) {
+                session->process.write("{\"cancel\":" + QByteArray::number(id) + "}\n", 2000);
+                cancelSent = true;
+                cancelClock.start();
+            }
+            if ((cancelSent && cancelClock.elapsed() > cancelGraceMs) || silence.elapsed() > silenceLimitMs) {
+                session->process.kill();
+                error = withPath({"sftp_transport_unknown", putgd::strings::storage::sftp_provider::the_sftp_helper_stopped_responding(), {{"reason", cancelSent ? "cancelled" : "deadline"}}});
+                if (uncertain) *uncertain = mutation;
+                return {};
+            }
+            if (!session->process.waitForReadable(100) && !session->process.outputOpen()) { broken = true; break; }
+            const auto chunk = session->process.read(1024 * 1024);
+            if (!chunk.isEmpty()) silence.restart();
+            else if (!session->process.outputOpen()) { broken = true; break; }
+            pending += chunk;
+            if (pending.size() > 8 * 1024 * 1024) { broken = true; break; }
+            while (pending.contains('\n') && !got) {
+                const auto line = pending.left(pending.indexOf('\n'));
+                pending.remove(0, line.size() + 1);
+                const auto value = QJsonDocument::fromJson(line).object();
+                if (qint64(value["id"].toDouble()) != id) continue;
+                if (value["event"] == "progress") {
+                    auto fields = value;
+                    fields.remove("event");
+                    fields.remove("id");
+                    if (const auto report = UploadProgress::fromJson(fields); report && progress) progress(*report);
+                    continue;
+                }
+                if (value["event"] == "notice") {
+                    if (pooled && value["notice"].toString() == QLatin1String("touch")) {
+                        std::lock_guard lock(mutex_);
+                        auto& ks = keys_[k];
+                        ks.interactive = true;
+                        ks.maxConcurrent = 1;
+                    }
+                    if (notice) notice(value["message"].toString().left(200));
+                    continue;
+                }
+                if (value["event"] == "connected") {
+                    if (pooled) {
+                        {
+                            std::lock_guard lock(mutex_);
+                            auto& ks = keys_[k];
+                            ks.probed = true;
+                            if (isProber) { ks.probing = false; isProber = false; }
+                            if (value["interactiveAuth"].toBool()) {
+                                ks.interactive = true;
+                                ks.maxConcurrent = 1;
+                            }
+                        }
+                        poolCv_.notify_all();
+                    }
+                    continue;
+                }
+                if (value["event"] == "checkpoint") {
+                    if (const auto at = value["journal"].toObject()["path"].toString(); !at.isEmpty()) journaled = at;
+                    Error saved;
+                    if (checkpoint) {
+                        auto promise = std::make_shared<std::promise<Error>>();
+                        auto future = promise->get_future();
+                        checkpoint(value["journal"].toObject(), [promise](Error e) { promise->set_value(e); });
+                        saved = future.get();
+                    } else saved = {"checkpoint_failed", putgd::strings::storage::sftp_provider::request_keeps_no_journal(), {}};
+                    QJsonObject ack{{"ack", !saved}, {"id", double(id)}};
+                    if (saved) ack["error"] = QJsonObject{{"code", saved.code}, {"message", saved.message}};
+                    session->process.write(QJsonDocument(ack).toJson(QJsonDocument::Compact) + '\n', 5000);
+                    continue;
+                }
+                if (!value["ok"].isBool()) { broken = true; break; }
+                final = value;
+                got = true;
+            }
+            if (broken) break;
+        }
+        if (!got) {
+            retire(std::move(session));
+            error = withPath({"sftp_transport_unknown", putgd::strings::storage::sftp_provider::the_sftp_helper_exited_without(), {}});
             if (uncertain) *uncertain = mutation;
             return {};
         }
-        if (!cancelSent && (stopping_.load() || (cancellation && cancellation->load()))) {
-            session->process.write("{\"cancel\":" + QByteArray::number(id) + "}\n", 2000);
-            cancelSent = true;
-            cancelClock.start();
+        const bool ok = final["ok"].toBool();
+        const bool connectFailed = !ok && final["connectFailed"].toBool();
+        if (ok && pooled) {
+            std::lock_guard lock(mutex_);
+            auto& ks = keys_[k];
+            ks.probed = true;
+            if (isProber) { ks.probing = false; isProber = false; }
+            if (final["interactiveAuth"].toBool()) {
+                ks.interactive = true;
+                ks.maxConcurrent = 1;
+            }
         }
-        if ((cancelSent && cancelClock.elapsed() > cancelGraceMs) || silence.elapsed() > silenceLimitMs) {
-            session->process.kill();
-            error = withPath({"sftp_transport_unknown", putgd::strings::storage::sftp_provider::the_sftp_helper_stopped_responding(), {{"reason", cancelSent ? "cancelled" : "deadline"}}});
-            if (uncertain) *uncertain = mutation;
-            return {};
-        }
-        if (!session->process.waitForReadable(100) && !session->process.outputOpen()) { broken = true; break; }
-        const auto chunk = session->process.read(1024 * 1024);
-        if (!chunk.isEmpty()) silence.restart();
-        else if (!session->process.outputOpen()) { broken = true; break; }
-        pending += chunk;
-        if (pending.size() > 8 * 1024 * 1024) { broken = true; break; }
-        while (pending.contains('\n') && !got) {
-            const auto line = pending.left(pending.indexOf('\n'));
-            pending.remove(0, line.size() + 1);
-            const auto value = QJsonDocument::fromJson(line).object();
-            if (qint64(value["id"].toDouble()) != id) continue;
-            if (value["event"] == "progress") {
-                auto fields = value;
-                fields.remove("event");
-                fields.remove("id");
-                if (const auto report = UploadProgress::fromJson(fields); report && progress) progress(*report);
+        if (!ok) {
+            error = parseError(final["error"].toObject());
+            const bool finalUncertain = final["uncertain"].toBool();
+            // If an extra (>1) concurrent worker failed during SSH connect while another worker
+            // for this destination is already active or warm, cap concurrency at 1 and fall back
+            // to reusing the existing warm worker instead of failing the upload.
+            const bool capacityCode = error.code == QLatin1String("ssh_connection_refused") ||
+                                      error.code == QLatin1String("ssh_connection_timeout") ||
+                                      error.code == QLatin1String("ssh_failed") ||
+                                      error.code == QLatin1String("ssh_no_sftp") ||
+                                      error.code == QLatin1String("sftp_connection_lost");
+            bool fallback = false;
+            if (pooled && attempt == 0 && !reusedWarm && connectFailed && capacityCode && !cancelSent && journaled.isEmpty() && !finalUncertain) {
+                std::lock_guard lock(mutex_);
+                const auto kit = keys_.find(k);
+                const bool otherActive = kit != keys_.end() && kit->second.active > 1;
+                const auto iit = idle_.find(k);
+                const bool warmIdle = iit != idle_.end() && !iit->second.empty();
+                if (otherActive || warmIdle) {
+                    if (kit != keys_.end()) kit->second.maxConcurrent = 1;
+                    fallback = true;
+                }
+            }
+            if (fallback) {
+                retire(std::move(session));
                 continue;
             }
-            if (value["event"] == "notice") {
-                if (notice) notice(value["message"].toString().left(200));
-                continue;
-            }
-            if (value["event"] == "checkpoint") {
-                if (const auto at = value["journal"].toObject()["path"].toString(); !at.isEmpty()) journaled = at;
-                Error saved;
-                if (checkpoint) {
-                    auto promise = std::make_shared<std::promise<Error>>();
-                    auto future = promise->get_future();
-                    checkpoint(value["journal"].toObject(), [promise](Error e) { promise->set_value(e); });
-                    saved = future.get();
-                } else saved = {"checkpoint_failed", putgd::strings::storage::sftp_provider::request_keeps_no_journal(), {}};
-                QJsonObject ack{{"ack", !saved}, {"id", double(id)}};
-                if (saved) ack["error"] = QJsonObject{{"code", saved.code}, {"message", saved.message}};
-                session->process.write(QJsonDocument(ack).toJson(QJsonDocument::Compact) + '\n', 5000);
-                continue;
-            }
-            if (!value["ok"].isBool()) { broken = true; break; }
-            final = value;
-            got = true;
+            // The worker knows whether its failure came after it created the file (a refused write
+            // whose partial file it couldn't remove): its word stands, whatever the code.
+            if (uncertain) *uncertain = finalUncertain;
         }
-        if (broken) break;
+        // Park before releasing the concurrency slot so a waiting thread always finds the warm worker.
+        if (!overrideCredentials && session->process.running() && !cancelSent && !connectFailed) park(key, std::move(session));
+        else retire(std::move(session));
+        return final["result"].toObject();
     }
-    if (!got) {
-        error = withPath({"sftp_transport_unknown", putgd::strings::storage::sftp_provider::the_sftp_helper_exited_without(), {}});
-        if (uncertain) *uncertain = mutation;
-        return {};
-    }
-    // The worker keeps its connection for the next request to this destination, except for ephemeral test credentials.
-    if (!overrideCredentials && session->process.running() && !cancelSent) park(key, std::move(session));
-    else retire(std::move(session));
-    if (!final["ok"].toBool()) {
-        error = parseError(final["error"].toObject());
-        // The worker knows whether its failure came after it created the file (a refused write
-        // whose partial file it couldn't remove): its word stands, whatever the code.
-        if (uncertain) *uncertain = final["uncertain"].toBool();
-    }
-    return final["result"].toObject();
+    return {};
 }
 void SftpProvider::checkName(const Destination& destination, const QString& candidate, std::function<void(NameCheck)> reply, std::shared_ptr<std::atomic_bool> cancellation) {
     if (auto e = sftp::validate(destination.settings, true)) { reply({"inconclusive", {}, {}, e}); return; }
