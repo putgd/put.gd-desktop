@@ -624,6 +624,7 @@ null already saved is kept as null); a key file
 ssh can't use yet still saves, with its problem shown beside the field. The check fingerprint below covers every field,
 so trusting a key, like any other change, makes an earlier test stale. A new SFTP destination
 has credentials `{"mode":"session","reference":null}`; switching it to the keychain in Destinations fills an empty Reference field with
+the destination's `savedEntry` ([destination checks](#destination-checks)) or, without one,
 `putgd/<profile id>`, and if Reference is still empty when it is saved in keychain mode, Settings
 uses `putgd/sftp/<profile id>`. A keychain-mode destination without a reference is refused (`config_invalid`). Validation performs no network, process or secret-store IO. See
 [SFTP](../user/sftp.md).
@@ -835,7 +836,12 @@ a timeout, is therefore shown after a restart as untested.
 `result.configuration.result.destinationStatus`) carry `destinationStatus`, keyed by
 profile ID, with an entry for every configured destination against its saved settings
 and current credential revision. An untested entry is `{state: "untested"}`. A passed
-entry adds `source` and `fingerprint`; a failed one adds `errorCode` too. The
+entry adds `source` and `fingerprint`; a failed one adds `errorCode` too. For a
+destination set to **This session only**, any entry adds `savedEntry`: the name of the
+keychain entry where put.gd saved its login before, if that is a name put.gd itself gives
+this destination, such as `putgd/webdav/<profile id>`. An entry under a name someone typed
+isn't remembered, and `savedEntry` is left out while put.gd has a login saved under
+`putgd/<profile id>` (#4318). The
 Destinations tab shows it: **Connected** (Proton: **Account and folder checked**), **Test
 failed** (Proton: **Check failed**), **Needs testing** after an upload failure
 (Proton: **Needs checking**), and **Ready to test** (Proton: **Configured**)
