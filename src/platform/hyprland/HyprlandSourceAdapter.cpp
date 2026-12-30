@@ -225,7 +225,7 @@ void HyprlandSourceAdapter::chooseWindow(const ResourceLimits& limits,quint64 ge
     ipc_.json("j/clients",[this,stopped,limits,generation,complete,chosen](QJsonDocument clients,Error error){
      if(stopped(error))return;
      const auto listed=clients.array();
-     for(const auto& value:listed)if(const auto now=value.toObject();now["stableId"]==chosen["stableId"]&&now["at"]==chosen["at"]&&now["size"]==chosen["size"]){confirmWindow(chosen,readWindow(limits,generation,complete));return;}
+     for(const auto& value:listed)if(const auto now=value.toObject();now["stableId"]==chosen["stableId"]&&now["at"]==chosen["at"]&&now["size"]==chosen["size"]&&now["workspace"]==chosen["workspace"]){confirmWindow(chosen,readWindow(limits,generation,complete));return;}
      complete({},{"capture_target",putgd::strings::platform::hyprland_source_adapter::window_closed_or_moved(),{}});
     });
    },captureOutcome_,false,"window",areas);
