@@ -1399,7 +1399,8 @@ private slots:
     // Skipping format=rgb24 on non-masked exports must preserve #4290's limited-range
     // BT.601 matrix + BT.709 primaries/transfer tags and exact RGB colors across MP4,
     // WebM, WebP, and GIF (uncovered, solid+blur covered, maxEdge downscale, two-pass
-    // BGRA drawing, BT.601 passthrough, untagged >=720p/<720p, and NV12->YUV420P repack).
+    // BGRA drawing, BT.601 passthrough, untagged >=720p/<720p, full-range yuvj420p/pc,
+    // and NV12->YUV420P repack).
     void nonMaskedYuvPathAndPrivacyCoversStayExact() {
         constexpr int w = 640, h = 360, fps = 30, totalFrames = 15;
         auto fillRgbPatches = [](AVFrame* rgb, int cw, int ch, bool withStripes) {
@@ -1456,7 +1457,8 @@ private slots:
             SwsContext* sws = sws_getContext(cw, ch, AV_PIX_FMT_RGB24, cw, ch, pixFmt, SWS_BICUBIC, nullptr, nullptr, nullptr);
             if (!sws) return false;
             const auto freeSws = qScopeGuard([&] { sws_freeContext(sws); });
-            sws_setColorspaceDetails(sws, sws_getCoefficients(SWS_CS_DEFAULT), 1, sws_getCoefficients(encodeSwsCs), 0, 0, 1 << 16, 1 << 16);
+            const int dstRange = (tagRange == AVCOL_RANGE_JPEG || pixFmt == AV_PIX_FMT_YUVJ420P) ? 1 : 0;
+            sws_setColorspaceDetails(sws, sws_getCoefficients(SWS_CS_DEFAULT), 1, sws_getCoefficients(encodeSwsCs), dstRange, 0, 1 << 16, 1 << 16);
             yuv->format = pixFmt; yuv->width = cw; yuv->height = ch;
             yuv->colorspace = tagSpace; yuv->color_range = tagRange;
             if (av_frame_get_buffer(yuv, 32) < 0) return false;
@@ -1691,14 +1693,17 @@ private slots:
         }
         QVERIFY2(tested >= 3, qPrintable(QStringLiteral("only %1 export formats tested").arg(tested)));
 
-        // 2. Additional input-matrix & repack paths on MP4 (uncovered + covered):
+        // 2. Additional input-matrix, full-range & repack paths on MP4 (uncovered + covered):
         //    - BT.601 limited-range (zero-scale pure YUV passthrough when uncovered)
         //    - Untagged >=720p (BT.709 pixels, no stream tags -> converted to BT.601)
         //    - Untagged <720p (BT.601 pixels, no stream tags)
+        //    - Full-range BT.709 yuvj420p / AVCOL_RANGE_JPEG (exercises inFullRange & in_range=pc)
+        //    - Full-range BT.601 yuv420p / AVCOL_RANGE_JPEG (exercises in_range=pc on BT.601)
         //    - NV12 BT.709 -> YUV420P repack (mirrors VA-API yuv420p -> nv12)
         if (avcodec_find_encoder(AV_CODEC_ID_RAWVIDEO)) {
             struct InputCase {
                 const char* name;
+                AVCodecID codecId;
                 AVPixelFormat pixFmt;
                 int cw;
                 int ch;
@@ -1707,15 +1712,22 @@ private slots:
                 int encodeSwsCs;
             };
             const InputCase cases[] = {
-                {"bt601-passthrough", AV_PIX_FMT_YUV420P,  640, 360, AVCOL_SPC_SMPTE170M,   AVCOL_RANGE_MPEG,        SWS_CS_ITU601},
-                {"untagged-hd",       AV_PIX_FMT_YUV420P, 1280, 720, AVCOL_SPC_UNSPECIFIED, AVCOL_RANGE_UNSPECIFIED, SWS_CS_ITU709},
-                {"untagged-sd",       AV_PIX_FMT_YUV420P,  640, 360, AVCOL_SPC_UNSPECIFIED, AVCOL_RANGE_UNSPECIFIED, SWS_CS_ITU601},
-                {"nv12-bt709-repack", AV_PIX_FMT_NV12,     640, 360, AVCOL_SPC_BT709,       AVCOL_RANGE_MPEG,        SWS_CS_ITU709},
+                {"bt601-passthrough",  AV_CODEC_ID_RAWVIDEO, AV_PIX_FMT_YUV420P,   640, 360, AVCOL_SPC_SMPTE170M,   AVCOL_RANGE_MPEG,        SWS_CS_ITU601},
+                {"untagged-hd",        AV_CODEC_ID_RAWVIDEO, AV_PIX_FMT_YUV420P,  1280, 720, AVCOL_SPC_UNSPECIFIED, AVCOL_RANGE_UNSPECIFIED, SWS_CS_ITU709},
+                {"untagged-sd",        AV_CODEC_ID_RAWVIDEO, AV_PIX_FMT_YUV420P,   640, 360, AVCOL_SPC_UNSPECIFIED, AVCOL_RANGE_UNSPECIFIED, SWS_CS_ITU601},
+                {"full-range-bt709",   AV_CODEC_ID_H264,     AV_PIX_FMT_YUVJ420P,  640, 360, AVCOL_SPC_BT709,       AVCOL_RANGE_JPEG,        SWS_CS_ITU709},
+                {"full-range-bt601",   AV_CODEC_ID_H264,     AV_PIX_FMT_YUV420P,   640, 360, AVCOL_SPC_SMPTE170M,   AVCOL_RANGE_JPEG,        SWS_CS_ITU601},
+                {"nv12-bt709-repack",  AV_CODEC_ID_RAWVIDEO, AV_PIX_FMT_NV12,      640, 360, AVCOL_SPC_BT709,       AVCOL_RANGE_MPEG,        SWS_CS_ITU709},
             };
             for (const auto& ic : cases) {
                 const QString clip = dir_.filePath(QStringLiteral("input-%1.mkv").arg(ic.name));
-                QVERIFY(writeColorClip(clip, AV_CODEC_ID_RAWVIDEO, ic.pixFmt, ic.cw, ic.ch, 6,
+                QVERIFY(writeColorClip(clip, ic.codecId, ic.pixFmt, ic.cw, ic.ch, 6,
                                        ic.tagSpace, ic.tagRange, ic.encodeSwsCs, false));
+                if (ic.tagRange == AVCOL_RANGE_JPEG) {
+                    DecodedColors inChk;
+                    QVERIFY(decodeColorFrame(clip, false, inChk));
+                    QCOMPARE(int(inChk.range), int(AVCOL_RANGE_JPEG));
+                }
                 DecodedColors decUncov, decCov;
                 for (bool cov : {false, true}) {
                     ExportRequest req;

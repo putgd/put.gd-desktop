@@ -408,6 +408,20 @@ bool isRgbFormat(AVPixelFormat fmt) {
     const AVPixFmtDescriptor* d = av_pix_fmt_desc_get(fmt);
     return d && (d->flags & AV_PIX_FMT_FLAG_RGB) != 0;
 }
+bool isFullRangeInput(const AVCodecContext& video) {
+    return video.color_range == AVCOL_RANGE_JPEG
+        || video.pix_fmt == AV_PIX_FMT_YUVJ420P
+        || video.pix_fmt == AV_PIX_FMT_YUVJ422P
+        || video.pix_fmt == AV_PIX_FMT_YUVJ444P;
+}
+void appendInputColorArgs(QStringList& args, const AVCodecContext& video, AVColorSpace untagged) {
+    if (isRgbFormat(video.pix_fmt)) return;
+    const AVColorSpace inSpace = video.colorspace != AVCOL_SPC_UNSPECIFIED ? video.colorspace : untagged;
+    if (inSpace == AVCOL_SPC_BT709) args << QStringLiteral("in_color_matrix=bt709");
+    else if (inSpace == AVCOL_SPC_SMPTE170M || inSpace == AVCOL_SPC_BT470BG) args << QStringLiteral("in_color_matrix=bt601");
+    if (isFullRangeInput(video)) args << QStringLiteral("in_range=pc");
+    else if (video.color_range == AVCOL_RANGE_MPEG) args << QStringLiteral("in_range=tv");
+}
 // Rate → optional RGB privacy masks → scale. Frames reach the graph already
 // selected and stamped in output ticks (driveVideo), so the same chain feeds
 // every format and both GIF passes. The rate filter comes first so that every
@@ -1104,13 +1118,10 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
     const auto labels = drawing && request.labels.isEmpty() ? freezeLabels(request.edit.masks) : request.labels;
     const bool tagged = tagsColor(request.config);
     const bool isGif = request.config.format == "gif";
-    const bool isWebp = request.config.format == "webp";
-    const char* scalers = (tagged || isWebp) ? taggedScalers : nullptr;
+    const char* scalers = tagged ? taggedScalers : nullptr;
     // An untagged HD clip used to reach the file with its YUV values unchanged,
     // and browsers read them as BT.709. Read it the same way, so it looks as it did.
-    const auto untagged = (tagged || isWebp || isGif) && (input.video->height >= 720 || input.video->width >= 1280)
-        ? AVCOL_SPC_BT709
-        : AVCOL_SPC_UNSPECIFIED;
+    const auto untagged = tagged && input.video->height >= 720 ? AVCOL_SPC_BT709 : AVCOL_SPC_UNSPECIFIED;
     bool hasCovers = false;
     const auto scrubbed = baseVideoGraph(request, grid, presentUnitUs, hasCovers);
     const bool resize = outputSize != request.canvas;
@@ -1125,22 +1136,12 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
             QStringList args{QStringLiteral("w=%1").arg(outputSize.width()),
                              QStringLiteral("h=%1").arg(outputSize.height()),
                              QStringLiteral("flags=lanczos")};
-            if (!isRgbFormat(input.video->pix_fmt)) {
-                const AVColorSpace inSpace = input.video->colorspace != AVCOL_SPC_UNSPECIFIED ? input.video->colorspace : untagged;
-                if (inSpace == AVCOL_SPC_BT709) args << QStringLiteral("in_color_matrix=bt709");
-                else if (inSpace == AVCOL_SPC_SMPTE170M || inSpace == AVCOL_SPC_BT470BG) args << QStringLiteral("in_color_matrix=bt601");
-                const bool inFullRange = input.video->color_range == AVCOL_RANGE_JPEG
-                                      || input.video->pix_fmt == AV_PIX_FMT_YUVJ420P
-                                      || input.video->pix_fmt == AV_PIX_FMT_YUVJ422P
-                                      || input.video->pix_fmt == AV_PIX_FMT_YUVJ444P;
-                if (inFullRange) args << QStringLiteral("in_range=pc");
-                else if (input.video->color_range == AVCOL_RANGE_MPEG) args << QStringLiteral("in_range=tv");
-            }
+            appendInputColorArgs(args, *input.video, untagged);
             base += QStringLiteral(",scale=") + args.join(QLatin1Char(':'));
         }
     } else {
         // Without active privacy covers, stay in native YUV instead of round-tripping
-        // through rgb24. Keep #4290's limited-range BT.601 output contract (for MP4,
+        // through rgb24. Keep #4291's limited-range BT.601 output contract (for MP4,
         // WebM and WebP): skip scale altogether only when the input is already
         // limited-range BT.601 in the encoder's pixel format at the output size;
         // otherwise run one explicit scale carrying the input matrix/range and
@@ -1151,11 +1152,7 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
         const bool inIsRgb = isRgbFormat(input.video->pix_fmt);
         const bool inTaggedBt601 = input.video->colorspace == AVCOL_SPC_SMPTE170M
                                 || input.video->colorspace == AVCOL_SPC_BT470BG;
-        const bool inFullRange = input.video->color_range == AVCOL_RANGE_JPEG
-                              || input.video->pix_fmt == AV_PIX_FMT_YUVJ420P
-                              || input.video->pix_fmt == AV_PIX_FMT_YUVJ422P
-                              || input.video->pix_fmt == AV_PIX_FMT_YUVJ444P;
-        const bool inLimited = input.video->color_range == AVCOL_RANGE_MPEG && !inFullRange;
+        const bool inLimited = input.video->color_range == AVCOL_RANGE_MPEG && !isFullRangeInput(*input.video);
         const bool needColorConvert = inIsRgb || !inTaggedBt601 || !inLimited;
         if (needColorConvert || resize || pixFmtChange) {
             QStringList args;
@@ -1164,13 +1161,7 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
                      << QStringLiteral("h=%1").arg(outputSize.height())
                      << QStringLiteral("flags=lanczos");
             }
-            if (!inIsRgb) {
-                const AVColorSpace inSpace = input.video->colorspace != AVCOL_SPC_UNSPECIFIED ? input.video->colorspace : untagged;
-                if (inSpace == AVCOL_SPC_BT709) args << QStringLiteral("in_color_matrix=bt709");
-                else if (inSpace == AVCOL_SPC_SMPTE170M || inSpace == AVCOL_SPC_BT470BG) args << QStringLiteral("in_color_matrix=bt601");
-                if (inFullRange) args << QStringLiteral("in_range=pc");
-                else if (inLimited) args << QStringLiteral("in_range=tv");
-            }
+            appendInputColorArgs(args, *input.video, untagged);
             args << QStringLiteral("out_color_matrix=bt601") << QStringLiteral("out_range=tv");
             base += QStringLiteral(",scale=") + args.join(QLatin1Char(':'));
         }
@@ -1218,7 +1209,9 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
     };
     FramePtr paletteFrame;
     if (isGif) {
-        // Pass one builds the palette from the exact frames pass two encodes.
+        // Pass one builds the palette from the same trimmed/scaled frames pass two
+        // encodes (without covers or drawings, each pass converts YUV->RGB on its
+        // own, so ±1 rounding is possible).
         Graph paletteGraph;
         if (auto e = paletteGraph.build(base + ",format=rgb24[out]", source, {1, fps}, false)) return e;
         PaletteStats stats;
