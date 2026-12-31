@@ -10362,6 +10362,157 @@ struct LitList {
   int under(double pos) const { return int((pos + 420) / pitch); }  // the row the pointer is on
 };
 
+// Dolphin's list of files at 125% to 175% (#2708): the icon, the name, the size and the
+// date of a file are put on whole rows each on its own, so in one step some of them move
+// a row further than others on the same line.
+struct FileList {
+  struct Item {
+    int from, to;     // columns
+    double down;      // from the top of its line
+    uint32_t letters;  // which, 0 for a picture
+  };
+  static constexpr int w = 1000, h = 640, tall = 14, files = 170;
+  std::vector<Item> items = {{60, 84, 4.0, 0}, {87, 386, 4.4, 5}, {600, 680, 4.7, 7}, {760, 900, 4.7, 11}};
+  double pitch = 27.5;
+  int pane = 0;  // columns at the right that scroll by themselves
+  int head = 0;  // rows at the top that stay
+  int bar = 0;   // columns of a status bar that floats over the bottom left corner
+  int line = 0;  // where a line between two columns is
+  int top(int i, const Item& item, double pos) const { return int(std::floor(i * pitch + item.down - pos + 0.5)); }
+  void draw(Buf& f, int i, const Item& item, int y, int to) const {
+    const auto dot = [&](int x, int row, uint8_t v) {
+      if (row >= 0 && row < f.h) std::memset(&f.px[(size_t(row) * size_t(w) + size_t(x)) * 4], v, 3);
+    };
+    uint32_t v = (uint32_t(i + 1) * 2654435761u ^ uint32_t(item.from)) * item.letters;
+    if (!item.letters) {  // one of three pictures with the same upright edge
+      for (int k = 0; k < tall; ++k)
+        for (int x = item.from + 2 + k / 2; x < to; ++x) dot(x, y + k, uint8_t(60 + i % 3 * 40 + 7 * k));
+      for (int k = 0; k < tall; ++k) dot(item.from, y + k, 90);
+      return;
+    }
+    // The letters are of different widths, so no column of pixels is empty in all lines.
+    for (int x = item.from + int(v >> 30); x + 9 < to; x += 6 + int(v >> 30)) {
+      v = v * 1664525u + 1013904223u;
+      for (int k = 0; k < tall; ++k)
+        for (int n = 0; n < 5; ++n)
+          if ((v ^ uint32_t(k)) * 2246822519u >> (27 + n) & 1) dot(x + n, y + k, 40);
+    }
+  }
+  // Names are of any length, and one is far longer than the others.
+  int end(int i, const Item& item) const {
+    return item.from == 87 && i != 40 ? 186 + int(uint32_t(i + 1) * 2654435761u >> 25) : item.to;
+  }
+  Buf at(double pos, int rows = h, int panePos = 0) const {
+    Buf f{w, rows, std::vector<uint8_t>(size_t(w) * size_t(rows) * 4, 255)};
+    for (int i = 0; i < files; ++i)
+      for (const Item& item : items) draw(f, i, item, top(i, item, pos), end(i, item));
+    for (int i = 0; i < files && pane; ++i) draw(f, i, {w - pane + 20, w - 60, 0, 3}, i * 19 - panePos, w - 60);
+    for (int y = 0; y < rows && line; ++y) std::memset(&f.px[(size_t(y) * size_t(w) + size_t(line)) * 4], 200, 4);
+    if (head) {
+      std::memset(f.px.data(), 225, size_t(head) * size_t(w) * 4);
+      for (const Item& item : items) draw(f, 99, {item.from, item.to, 0, 13}, 5, std::min(item.to, item.from + 70));
+    }
+    for (int y = rows - 36; y < rows && bar; ++y) {
+      std::memset(&f.px[size_t(y) * size_t(w) * 4], y == rows - 36 ? 200 : 240, size_t(bar) * 4);
+      std::memset(&f.px[(size_t(y) * size_t(w) + size_t(bar)) * 4], 200, 4);
+    }
+    return f;
+  }
+};
+
+// Whether `n` pixels look the same.
+bool samePixels(const uint8_t* a, const uint8_t* b, int n) {
+  for (int i = 0; i < n * 4; ++i)
+    if (i % 4 != 3 && a[i] != b[i]) return false;
+  return true;
+}
+
+// Down the list, or up it with a negative step. From the ninth step on they can be others.
+void checkFileList(const char* name, const FileList& list, double step, int steps, double later = 0) {
+  MemoryCanvas canvas(FileList::w);
+  ScrollTracker tracker(canvas);
+  int refused = 0;
+  long long last = 0;
+  const auto way = [&](int i) { return later && i > 8 ? 8 * step + (i - 8) * later : i * step; };
+  const double from = std::max(0.0, -way(steps));
+  for (int i = 0; i <= steps; ++i) {
+    const TrackResult r = tracker.addFrame(list.at(from + way(i)).view(), {}, i * 50);
+    refused += r.status == TrackStatus::Skipped;
+    last = r.position;
+  }
+  const TrackTotals totals = tracker.finish();
+  const long long end = std::lround(way(steps)), rows = std::llabs(end) + FileList::h;
+  check((std::string(name) + ": every step is followed").c_str(), refused == 0);
+  check((std::string(name) + ": the place doesn't drift").c_str(), std::llabs(last - end) <= 1);
+  check((std::string(name) + ": nothing is reported as doubtful").c_str(), totals.mismatched == 0);
+  const Buf got{FileList::w, int(rows), canvas.image(std::min(end, 0LL), rows)};
+  if (list.line) {
+    int lacks = 0;
+    for (size_t y = size_t(list.head); y < size_t(rows); ++y) lacks += got.px[(y * size_t(FileList::w) + size_t(list.line)) * 4] != 200;
+    check((std::string(name) + ": the line between the columns is whole").c_str(), lacks == 0);
+  }
+  if (list.bar) {
+    // The last rows above the bar were never seen without it before the last step.
+    int edge = 0;
+    for (size_t y = size_t(FileList::h); y < size_t(rows) - 60; ++y) edge += got.px[(y * size_t(FileList::w) + size_t(list.bar)) * 4] == 200;
+    check((std::string(name) + ": nothing of the bar is left in the names").c_str(), edge == 0);
+    return;
+  }
+  int items = 0, whole = 0;
+  for (int i = 0; std::lround((i + 1) * list.pitch) < rows; ++i)
+    for (const FileList::Item& item : list.items) {
+      const int y = list.top(i, item, 0), tall = FileList::tall + 2;
+      if (list.head && y < list.head + 3) continue;
+      Buf want{FileList::w, tall, std::vector<uint8_t>(size_t(FileList::w) * size_t(tall) * 4, 255)};
+      list.draw(want, i, item, 1, list.end(i, item));
+      bool found = false;
+      for (int by = -2; by <= 2 && !found; ++by) {
+        found = y + by >= 1 && y + by + tall <= got.h;
+        for (int k = 0; k < tall && found; ++k)
+          found = samePixels(&got.px[(size_t(y + by - 1 + k) * size_t(FileList::w) + size_t(item.from)) * 4],
+                             &want.px[(size_t(k) * size_t(FileList::w) + size_t(item.from)) * 4], item.to - item.from);
+      }
+      ++items;
+      whole += found;
+    }
+  // The first steps can cost a few: that the columns round is only known after them. So
+  // can the last, after steps of whole lines, which don't tell.
+  const bool most = whole * 100 >= items * (later ? 95 : 98);
+  check((std::string(name) + ": the names, sizes and dates are whole").c_str(), most);
+  if (refused || !most)
+    std::fprintf(stderr, "  %d of %d steps refused, %d of %d items whole\n", refused, steps, whole, items);
+}
+
+// A pane that scrolls a row further than the page beside it isn't rounded: the page is
+// saved as it is.
+void checkPaneBesidePage(const char* name, int further) {
+  FileList page;
+  page.items = {{60, 330, 4, 5}, {420, 560, 4, 7}};
+  page.pitch = 27;
+  page.pane = 380;
+  MemoryCanvas canvas(FileList::w);
+  ScrollTracker tracker(canvas);
+  int pos = 0, pane = 30;
+  bool right = true;
+  const int steps[] = {40, 61, 38, 52, 45, 70};
+  for (int i = 0; i <= 6; ++i) {
+    if (i) {
+      pos += steps[i - 1];
+      pane += steps[i - 1] + (i == 3 ? further : 0);
+    }
+    const TrackResult r = tracker.addFrame(page.at(pos, FileList::h, pane).view(), {}, i * 50);
+    right &= r.status == TrackStatus::Skipped || r.position == pos;
+  }
+  const TrackTotals totals = tracker.finish();
+  const std::vector<uint8_t> got = canvas.image(0, totals.bottom);
+  const Buf want = page.at(0, int(totals.bottom));
+  int off = 0;
+  for (size_t y = 0; y < size_t(totals.bottom); ++y)
+    off += !samePixels(&got[y * size_t(FileList::w) * 4], &want.px[y * size_t(FileList::w) * 4], FileList::w - page.pane);
+  check((std::string(name) + ": the page is placed where it is").c_str(), right && totals.bottom > FileList::h);
+  check((std::string(name) + ": every row of the page is right").c_str(), off == 0);
+}
+
 // A row that really changes its text when the highlight reaches it is not taken for an
 // unchanged one: the image shows it as it was or as it is, and no mixture without a warning.
 void testChangingRow(const char* name, bool whole) {
@@ -10755,6 +10906,25 @@ void testUnevenLines() {
   checkUnevenText("lines of 22.5 rows under put.gd's bar", bar, steps(3, 60));
   checkUnevenText("lines of 18.75 rows", quarter, steps(3, 60));
   checkUnevenText("lines of 22 rows", even, steps(3, 60));
+  FileList files, files150, files175;
+  files150.pitch = 33;
+  files175.pitch = 38.5;
+  checkFileList("a list of files at 125%", files, 33.4, 90);
+  checkFileList("a list of files at 125%, a page at a time", files, 211.7, 15);
+  checkFileList("a list of files at 150%", files150, 41.3, 90);
+  checkFileList("a list of files at 175%", files175, 58.6, 80);
+  files.head = files150.head = files175.head = 30;
+  checkFileList("a list of files at 125% under a header, upwards", files, -33.4, 60);
+  checkFileList("a list of files at 150% under a header", files150, 41.3, 60);
+  checkFileList("a list of files at 175% under a header, upwards", files175, -58.625, 50);
+  files.line = 450;
+  checkFileList("a list of files at 125% with a line between two columns", files, 33.4, 60);
+  files.head = files.line = 0;
+  checkFileList("a list of files at 125%, then two lines at a time", files, 33.4, 60, 55);
+  files.bar = 150;
+  checkFileList("a list of files at 125% under a floating status bar", files, 9.3, 90);
+  checkPaneBesidePage("a pane a row ahead of the page", 1);
+  checkPaneBesidePage("a pane a row behind the page", -1);
 
   // Dolphin icon view (#3447): identical icons fill most of every row while unique
   // filenames occupy less than kClear of the shown rows. During smooth scroll,

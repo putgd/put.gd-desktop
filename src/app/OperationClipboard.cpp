@@ -191,14 +191,7 @@ void OperationService::beginUploadCopies(const Operation& op,bool importing) {
  state->operation=op;state->epoch=uploadCopyEpoch_;state->revision=op.clipboardRevision;
  state->cancellation=active_.value(op.id);
  uploadCopies_.insert(op.id,state);
- if(op.settings.uploadClipboardBehavior=="list") {
-  if(!collectingUploadGroup_||collectingUploadGroup_->pending==0||collectingUploadGroup_->epoch!=state->epoch||collectingUploadGroup_->revision!=state->revision) {
-   collectingUploadGroup_=std::make_shared<UploadCopyGroup>();
-   collectingUploadGroup_->epoch=state->epoch;collectingUploadGroup_->revision=state->revision;
-  }
-  state->group=collectingUploadGroup_;state->waitingForGroup=true;
-  ++state->group->pending;state->group->members.insert(op.invocation,state);
- }
+ if(op.settings.uploadClipboardBehavior=="list")joinUploadList(state);
  if(importing) {
   clipboardImports_.insert(op.id);
   // An unsent native result may already be awaiting acknowledgement. Pause it
@@ -206,6 +199,30 @@ void OperationService::beginUploadCopies(const Operation& op,bool importing) {
   interruptUploadCopy();
  }
  if(currentCopy_&&!currentCopy_->upload){if(currentCopy_->preparationState)currentCopy_->preparationState->cancelled->store(true);source_.invalidateCopyEligibility();}
+}
+// #4464: a copy made in the window that also uploads (the image editor, the recording review) belongs to that upload: its link still
+// follows it. Call right after invalidateCopyEligibility(). Nothing changes until that copy is on the clipboard, so when it fails or
+// put.gd copies something else after it, the upload still keeps off what is there. The answer comes before the next queued copy starts.
+std::function<void(Error)> OperationService::ownWindowCopy(const QString& id,std::function<void(Error)> done) {
+ return [this,id,epoch=uploadCopyEpoch_,done=std::move(done)](Error error){
+  const auto revision=error?std::nullopt:source_.lastCopyRevision();
+  if(const auto state=uploadCopies_.value(id);revision&&state&&!state->recorded&&epoch==uploadCopyEpoch_){
+   state->epoch=epoch;state->revision=*revision;
+   if(const auto group=state->group;group&&!state->finished){
+    // One list with other uploads: those keep to the copy they expected, this one goes on without them.
+    group->members.remove(state->operation.invocation);--group->pending;settleUploadGroup(group);joinUploadList(state);
+   }else if(group&&group->members.size()==1){group->epoch=epoch;group->revision=*revision;}
+  }
+  done(error);
+ };
+}
+void OperationService::joinUploadList(const std::shared_ptr<UploadCopy>& state) {
+ if(!collectingUploadGroup_||collectingUploadGroup_->pending==0||collectingUploadGroup_->epoch!=state->epoch||collectingUploadGroup_->revision!=state->revision) {
+  collectingUploadGroup_=std::make_shared<UploadCopyGroup>();
+  collectingUploadGroup_->epoch=state->epoch;collectingUploadGroup_->revision=state->revision;
+ }
+ state->group=collectingUploadGroup_;state->waitingForGroup=true;
+ ++state->group->pending;state->group->members.insert(state->operation.invocation,state);
 }
 void OperationService::joinUploadCopies(const Operation& op,const QString& with) {
  // Build note 4 (Sol A4): a split's second part joins the first part's copy as it is, whatever moved since.

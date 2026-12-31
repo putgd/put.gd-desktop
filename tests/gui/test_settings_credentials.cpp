@@ -382,6 +382,30 @@ private slots:
   answer();PUTGD_TRY_VERIFY(says("Password stored"));PUTGD_VERIFY_STEADY(places()==start,300);
   again();PUTGD_VERIFY_STEADY(says("Password stored")&&places()==start,300);
  }
+ // #4470: with Qt 6.4.0 to 6.4.2 the rows a destination leaves out were still counted, and one shown row was drawn over the next:
+ // Password under Credential storage. Every card keeps its rows apart, also after another destination and back.
+ void cardRowsNeverOverlap_data(){
+  QTest::addColumn<QString>("kind");
+  for(const char* kind:{"s3","cloudflare-r2","webdav","nextcloud","gcs","sftp"})QTest::newRow(kind)<<kind;
+ }
+ void cardRowsNeverOverlap(){
+  QFETCH(QString,kind);QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  const auto profile=[](const QString& provider,const QString& id){
+   auto made=Settings::developmentTemplate()["profiles"].toArray().first().toObject();auto settings=made["settings"].toObject();
+   if(provider==gcs::providerId){settings=gcs::defaults();settings["bucket"]="synthetic-bucket";}
+   else if(provider==r2::providerId){settings=r2::defaults();settings["accountId"]=QString(32,'a');settings["bucket"]="synthetic-bucket";}
+   else if(provider=="sftp"){settings=sftp::defaults();settings["server"]="files.example.test";}
+   else if(dav::isDav(provider)){settings=dav::defaults(provider);settings[provider==dav::nextcloudId?"server":"address"]="https://files.example.test/";}
+   made["id"]=id;made["label"]="Synthetic "+id;made["provider"]=provider;made["settings"]=settings;made["credentials"]=QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}};return made;};
+  auto doc=Settings::defaults();doc["profiles"]=QJsonArray{profile(kind,"first"),profile(kind=="s3"?"webdav":"s3","second")};QVERIFY(service.save(doc,{}));
+  UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.resize(1120,900);window.show();window.navigate("destinations");
+  auto* list=window.findChild<QListWidget*>("destinationList");QVERIFY(list);PUTGD_TRY_COMPARE(list->count(),2);
+  auto* advanced=window.findChild<QToolButton*>("advancedSettings");QVERIFY(advanced);
+  for(const bool open:{false,true})for(const int row:{0,1,0}){
+   advanced->setChecked(open);list->setCurrentRow(row);PUTGD_TRY_COMPARE(overlappingRows(window),QString());PUTGD_COMPARE_STEADY(overlappingRows(window),QString(),200);
+   QVERIFY(window.findChild<QComboBox*>("credentialMode")->isVisible());
+  }
+ }
  // #4370: while the desktop asks for a keyring's password, the typed login stays in the form, masked and locked. It goes once it
  // is stored, and is still there after Cancel or an error. A late answer never touches what is typed for another destination.
  void typedLoginStaysUntilItIsStored_data(){QTest::addColumn<QString>("kind");for(const char* kind:{"s3","webdav","sftp"})QTest::newRow(kind)<<kind;}

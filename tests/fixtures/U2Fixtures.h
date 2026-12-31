@@ -22,7 +22,9 @@ public:
  QJsonObject capabilities() const override {QJsonObject c{{"region",true},{"clipboardImport",QJsonArray{"files","image","text"}},{"clipboardResult",QJsonArray{"files","image","text"}}};if(!shortcuts.isEmpty())c["shortcuts"]=shortcuts;return c;}
  void acquire(const QString&,const ResourceLimits&,std::function<void(PayloadResult)> cb) override {++reads;if(defer)acquisitions.append(cb);else cb({payload,{}});}
  void cancelAcquisition() override {if(!acquisitions.isEmpty()) {auto cb=acquisitions.takeFirst();cb({{}, {"source_cancelled","Selection cancelled",{}}});}}
- void copy(const CopyPayload& p,std::function<void(Error)> cb) override {++copies;copied=p;copiedTexts.append(p.text);++revision;copiedRevision=revision;cb({});}
+ // What the next copies are refused with, if anything.
+ Error copyError;
+ void copy(const CopyPayload& p,std::function<void(Error)> cb) override {if(copyError){cb(copyError);return;}++copies;copied=p;copiedTexts.append(p.text);++revision;copiedRevision=revision;cb({});}
 };
 class OpaqueProvider final:public StorageProvider {
 public:

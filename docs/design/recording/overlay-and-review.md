@@ -1011,6 +1011,10 @@ The window never owns the edit. Its wire contract, between the helper and the re
   resident handles the request, whatever revision the window sent. A changed output (for an
   upload) or an animation over budget is also refused, and the window shows the resident's
   current edit again.
+- **`copyPathRequested`** (no fields) is Copy path in the review. The resident copies the path
+  of the last saved copy, so the link of this recording's Upload can still follow it (#4464).
+  Only where the resident can't write the clipboard at all does it send `copyPath` back, and
+  the window copies the path itself.
 
 Discard… and the window's Close button open the same confirmation; confirming, or Escape
 during selection, ends the operation as `cancelled`. Upload sends its request once the
@@ -1068,4 +1072,5 @@ round of [removed tests](https://github.com/putgd/test-harness/blob/trunk/docs/t
 | `configChanged {config, microphoneRequested?, seq?}` | format/codec/audio changed on the bar (ready) or in review (where `seq` numbers the change; the resident echoes the last one it applied and the window ignores older config); `microphoneRequested` is the Microphone toggle as the user left it, which the resident remembers |
 | `edit {revision, commands, proposal}` | a review-window proposal at the revision it displayed, numbered by `proposal` |
 | `uploadRequested {revision, config}`, `saveCopyRequested {path, revision}`, `retryExportRequested` | the review's Upload (with the output it shows) / Save copy / Try again |
+| `copyPathRequested` | Copy path in the review |
 | `failed {error}` | the pipeline or helper failed; the operation ends `failed` without an upload |

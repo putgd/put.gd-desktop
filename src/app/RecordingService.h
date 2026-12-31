@@ -40,6 +40,8 @@ public:
         std::function<void(const QJsonObject& preferences)> remember;
         // #2079: the review's Encrypt toggle changed for this operation; optional.
         std::function<void(const QString& operationId, bool on)> encrypt;
+        // #4464: Copy path in the review, so the link of its upload can still follow it.
+        std::function<void(const QString& operationId, const QString& path, std::function<void(Error)>)> copyPath;
         // #2079: why this operation can't be encrypted now (encrypt_unavailable, encrypt_check_required, or
         // encrypt_passphrase_locked), or no error when it can; an upload request that asks for
         // encryption is refused with it before anything is exported. Optional.
@@ -122,6 +124,7 @@ private:
         // The latest saveCopy/upload export: {command, status, revision, path?, bytes?, durationUs?, error?}.
         QJsonObject lastExport;
         QJsonObject lastExportRequest;
+        QString savedCopyPath;  // the last copy saved from the review, which its Copy path copies
         // An upload's export its destination refused after the export (too large, a type it doesn't take):
         // {path, revision, config, bytes, durationUs}. Upload again at the same revision and output (to
         // another destination) sends this file instead of exporting again; anything else discards it.
