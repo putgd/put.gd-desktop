@@ -21,6 +21,7 @@
 #include <memory>
 extern "C" {
 #include <libavcodec/avcodec.h>
+#include <libavcodec/bsf.h>
 #include <libavfilter/avfilter.h>
 #include <libavfilter/buffersink.h>
 #include <libavfilter/buffersrc.h>
@@ -1035,22 +1036,656 @@ struct KeptAudio {
         return {};
     }
 };
+// Aborts blocking I/O on cancel and reports MP4 +faststart trailer rewrites as bytes_written grows.
+struct IoProgress {
+    const std::atomic_bool& cancelled;
+    AVFormatContext* output = nullptr;
+    bool finalizing = false;
+    qint64 preTrailerBytes = 0, lastWritten = 0;
+    std::function<void(double)> report;
+    static int callback(void* opaque) {
+        auto* self = static_cast<IoProgress*>(opaque);
+        if (self->cancelled.load()) return 1;
+        if (self->finalizing && self->output && self->output->pb) {
+            const qint64 written = self->output->pb->bytes_written;
+            if (written > self->lastWritten) {
+                self->lastWritten = written;
+                const double share = self->preTrailerBytes > 0 ? std::min(1.0, double(written - self->preTrailerBytes) / double(self->preTrailerBytes)) : 0.5;
+                self->report(0.98 + 0.019 * share);
+            }
+        }
+        return 0;
+    }
+};
+
+struct BsfDeleter { void operator()(AVBSFContext* b) const { av_bsf_free(&b); } };
+using BsfPtr = std::unique_ptr<AVBSFContext, BsfDeleter>;
+
+// Initializes FFmpeg's h264_metadata bitstream filter to stamp #4290/#4291's
+// exact H.264 SPS VUI (video_full_range_flag=0, colour_primaries=1,
+// transfer_characteristics=1, matrix_coefficients=6) onto both avcC extradata
+// (par_out) and any in-band SPS NALUs offline during MP4 stream-copy, keeping
+// live recording bitstream handling untouched. Fail-closed on any error.
+bool initH264VuiBsf(const AVCodecParameters* vpar, AVRational timeBase, BsfPtr& out) {
+    out.reset();
+    if (!vpar || vpar->codec_id != AV_CODEC_ID_H264 || vpar->extradata_size <= 0) return false;
+    const AVBitStreamFilter* filter = av_bsf_get_by_name("h264_metadata");
+    if (!filter) return false;
+    AVBSFContext* raw = nullptr;
+    if (av_bsf_alloc(filter, &raw) < 0 || !raw) return false;
+    BsfPtr bsf(raw);
+    if (avcodec_parameters_copy(bsf->par_in, vpar) < 0) return false;
+    bsf->time_base_in = timeBase;
+    if (av_opt_set_int(bsf->priv_data, "video_full_range_flag", 0, 0) < 0
+        || av_opt_set_int(bsf->priv_data, "colour_primaries", 1, 0) < 0
+        || av_opt_set_int(bsf->priv_data, "transfer_characteristics", 1, 0) < 0
+        || av_opt_set_int(bsf->priv_data, "matrix_coefficients", 6, 0) < 0
+        || av_bsf_init(bsf.get()) < 0) {
+        return false;
+    }
+    if (!bsf->par_out || bsf->par_out->extradata_size <= 0) return false;
+    out = std::move(bsf);
+    return true;
+}
+
+// Encodes a single steady-state silent AAC-LC packet matching `apar` (exact
+// AudioSpecificConfig, sample rate, channel layout, 1024 samples/frame) so
+// late-starting PipeWire audio (#86) can be padded with silence from t=0
+// without relying on positive empty-dwell MP4 edit lists.
+bool makeSilentAacPacket(const AVCodecParameters* apar, QByteArray& silentFrame, int& frameSamples) {
+    if (!apar || apar->codec_id != AV_CODEC_ID_AAC || apar->extradata_size < 2
+        || apar->sample_rate <= 0 || apar->ch_layout.nb_channels <= 0) {
+        return false;
+    }
+    if (((apar->extradata[0] >> 3) & 0x1f) != 2) return false; // AAC-LC only
+    const AVCodec* enc = avcodec_find_encoder_by_name("aac");
+    if (!enc) enc = avcodec_find_encoder(AV_CODEC_ID_AAC);
+    if (!enc) return false;
+    AVCodecContext* rawCtx = avcodec_alloc_context3(enc);
+    if (!rawCtx) return false;
+    std::unique_ptr<AVCodecContext, void (*)(AVCodecContext*)> ctx(rawCtx, [](AVCodecContext* c) { avcodec_free_context(&c); });
+    ctx->sample_rate = apar->sample_rate;
+    if (av_channel_layout_copy(&ctx->ch_layout, &apar->ch_layout) < 0) return false;
+    ctx->sample_fmt = AV_SAMPLE_FMT_FLTP;
+    ctx->bit_rate = 128000;
+    ctx->time_base = {1, apar->sample_rate};
+    ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    if (avcodec_open2(ctx.get(), enc, nullptr) < 0) return false;
+    if (ctx->frame_size != 1024 || ctx->extradata_size != apar->extradata_size
+        || std::memcmp(ctx->extradata, apar->extradata, size_t(apar->extradata_size)) != 0) {
+        return false;
+    }
+    FramePtr frame(av_frame_alloc());
+    PacketPtr pkt(av_packet_alloc());
+    if (!frame || !pkt) return false;
+    frame->format = ctx->sample_fmt;
+    frame->sample_rate = ctx->sample_rate;
+    frame->nb_samples = ctx->frame_size;
+    if (av_channel_layout_copy(&frame->ch_layout, &ctx->ch_layout) < 0) return false;
+    if (av_frame_get_buffer(frame.get(), 0) < 0) return false;
+    av_samples_set_silence(frame->extended_data, 0, frame->nb_samples, frame->ch_layout.nb_channels, AVSampleFormat(frame->format));
+    QByteArray lastPacket;
+    auto drain = [&]() -> bool {
+        for (;;) {
+            const int rc = avcodec_receive_packet(ctx.get(), pkt.get());
+            if (rc == AVERROR(EAGAIN) || rc == AVERROR_EOF) return true;
+            if (rc < 0) return false;
+            if (pkt->size > 0) lastPacket = QByteArray(reinterpret_cast<const char*>(pkt->data), pkt->size);
+            av_packet_unref(pkt.get());
+        }
+    };
+    // Send two silent frames so the second packet is post-priming steady-state silence.
+    for (int i = 0; i < 2; ++i) {
+        frame->pts = qint64(i) * ctx->frame_size;
+        if (avcodec_send_frame(ctx.get(), frame.get()) < 0 || !drain()) return false;
+    }
+    if (lastPacket.isEmpty() && (avcodec_send_frame(ctx.get(), nullptr) < 0 || !drain())) return false;
+    if (lastPacket.isEmpty()) return false;
+    silentFrame = lastPacket;
+    frameSamples = ctx->frame_size;
+    return true;
+}
+
+// Stream-copy fast path for completely unedited MP4 H.264 exports: remuxes
+// packets directly into a +faststart MP4 without decoding or re-encoding,
+// stamping H.264 SPS VUI (1/1/6/0) offline via h264_metadata so both avcC and
+// in-band SPS match #4291's color contract. Runs ONLY when nothing was edited
+// or hidden (no trim, no cuts, no privacy masks, no annotations/overlays, no
+// resolution/FPS scaling, no audio mute or format conversion, exact #4291
+// container/stream colorimetry, and within sane bitrate bounds so a CBR-bloated
+// working clip is re-encoded instead). Fail-closed: returns true when handled
+// (either succeeded or failed with a hard I/O/cancel error in `error`), or
+// false to fall through cleanly to the full decode/filter/encode pipeline.
+bool tryRemuxMp4(const ExportRequest& request, const QSize& outputSize, int fps, bool wantAudio,
+                 const std::atomic_bool& cancelled, const std::function<void(double)>& progress,
+                 ExportResult& result, Error& error) {
+    // Strict guard: never remux if ANY edit, cover, annotation, scaling, codec/container
+    // change, or explicit encoder override is active.
+    if (request.edit.trimStart != 0) return false;
+    if (request.edit.trimEnd.has_value() && *request.edit.trimEnd < request.durationUs) return false;
+    if (!request.edit.cuts.isEmpty() || !request.edit.masks.isEmpty() || !request.labels.isEmpty()) return false;
+    if (request.config.format != QLatin1String("mp4") || request.config.codec != QLatin1String("h264")) return false;
+    if (!qEnvironmentVariable("PUTGD_RECORD_EXPORT_ENCODERS").isEmpty()) return false;
+    if (outputSize != request.canvas || outputSize.width() < 2 || outputSize.height() < 2) return false;
+
+    AVFormatContext* inFmt = nullptr;
+    if (avformat_open_input(&inFmt, QFile::encodeName(request.input).constData(), nullptr, nullptr) < 0) return false;
+    std::unique_ptr<AVFormatContext, void (*)(AVFormatContext*)> inGuard(inFmt, [](AVFormatContext* f) { avformat_close_input(&f); });
+    if (avformat_find_stream_info(inFmt, nullptr) < 0) return false;
+
+    const int videoIdx = av_find_best_stream(inFmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+    if (videoIdx < 0) return false;
+    const AVStream* inVideo = inFmt->streams[videoIdx];
+    const AVCodecParameters* vpar = inVideo->codecpar;
+    if (vpar->codec_id != AV_CODEC_ID_H264 || vpar->width != outputSize.width() || vpar->height != outputSize.height()) return false;
+    if (vpar->format != AV_PIX_FMT_YUV420P || vpar->extradata_size <= 0) return false;
+    if (inVideo->start_time == AV_NOPTS_VALUE) return false;
+    // #4290/#4291: stream-copy ONLY when the recorded stream carries the exact
+    // export colorimetry (limited-range BT.601 matrix with BT.709 primaries and
+    // transfer — from Matroska container tags on AMD vah264enc and container +
+    // SPS VUI on x264enc). Legacy BT.709, untagged, 6/6/6, 1/13/1, Intel
+    // vah264lpenc, and openh264enc clips fall back cleanly to normal export.
+    if (vpar->color_range != AVCOL_RANGE_MPEG || vpar->color_space != AVCOL_SPC_SMPTE170M
+        || vpar->color_primaries != AVCOL_PRI_BT709 || vpar->color_trc != AVCOL_TRC_BT709) {
+        return false;
+    }
+    // Fail closed early if FFmpeg's h264_metadata BSF is unavailable.
+    if (!av_bsf_get_by_name("h264_metadata")) return false;
+
+    // Bypass remux when the requested FPS differs from the recorded stream's rate.
+    const double rFps = (inVideo->r_frame_rate.num > 0 && inVideo->r_frame_rate.den > 0) ? av_q2d(inVideo->r_frame_rate) : 0.0;
+    const double avgFps = (inVideo->avg_frame_rate.num > 0 && inVideo->avg_frame_rate.den > 0) ? av_q2d(inVideo->avg_frame_rate) : 0.0;
+    const double nominalFps = (rFps > 0.0 && rFps <= 240.0) ? rFps : (avgFps > 0.0 && avgFps <= 240.0) ? avgFps : 0.0;
+    if (nominalFps <= 0.0 || std::abs(nominalFps - double(fps)) > 1.0) return false;
+    if (avgFps > 0.0 && avgFps <= 240.0 && avgFps > double(fps) + 1.5) return false;
+
+    // Audio compatibility: any audio mute, codec mismatch, missing AudioSpecificConfig,
+    // or excessive A/V start offset (>150 ms) bypasses remux so aresample handles it.
+    // Late PipeWire audio starts in (0, 150 ms] (#86: monitor opens 10-110 ms after
+    // video) are padded from t=0 with silent AAC-LC frames so audio starts at t=0
+    // without relying on positive empty-dwell MP4 edit lists.
+    constexpr qint64 maxAudioLateStartUs = 150'000;
+    const int audioIdx = av_find_best_stream(inFmt, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+    const AVStream* inAudio = nullptr;
+    const qint64 vOrigin = inVideo->start_time;
+    const qint64 vOriginUs = av_rescale_q(vOrigin, inVideo->time_base, microseconds);
+    if (audioIdx >= 0) {
+        if (!wantAudio) return false;
+        inAudio = inFmt->streams[audioIdx];
+        const AVCodecParameters* apar = inAudio->codecpar;
+        if (apar->codec_id != AV_CODEC_ID_AAC || apar->extradata_size <= 0
+            || apar->sample_rate <= 0 || apar->ch_layout.nb_channels <= 0
+            || inAudio->start_time == AV_NOPTS_VALUE) return false;
+        const qint64 aStartUs = av_rescale_q(inAudio->start_time, inAudio->time_base, microseconds);
+        if (aStartUs < vOriginUs - 30'000 || aStartUs - vOriginUs > maxAudioLateStartUs) return false;
+    }
+
+    // Bitrate guard: allow working clips up to the recorder's VBR ceiling
+    // (~0.10 bpp video + AAC audio + Matroska framing, e.g. ~6.45 Mbps on dense
+    // 1080p30 scrolling text where h264_vaapi re-encode actually inflates the
+    // file 2.4-3.6x), while bypassing runaway unbounded clips (>18-23 Mbps).
+    const qint64 inputBytes = QFileInfo(request.input).size();
+    const double durSec = request.durationUs > 0 ? double(request.durationUs) / 1e6
+                        : (inFmt->duration > 0 ? double(inFmt->duration) / double(AV_TIME_BASE) : 0.0);
+    if (durSec >= 2.0 && inputBytes > 0) {
+        const double avgBps = (double(inputBytes) * 8.0) / durSec;
+        const double maxRemuxBps = std::clamp(double(outputSize.width()) * outputSize.height() * fps * 0.11 + 250'000.0, 1'500'000.0, 18'000'000.0);
+        if (avgBps > maxRemuxBps) {
+            debugLog(QStringLiteral("remux skipped: bitrate %1 kbps exceeds guard %2 kbps").arg(avgBps / 1000.0, 0, 'f', 0).arg(maxRemuxBps / 1000.0, 0, 'f', 0));
+            return false;
+        }
+    }
+
+    // Read-only pre-scan over the input packets BEFORE opening the output file
+    // or reporting progress: any mid-stream fallback (missing keyframe, B-frames,
+    // non-monotonic DTS, or audio pause gap > 3 ms) returns false cleanly with
+    // zero partial writes and zero backward progress jumps.
+    // Pausing drops a ~10 ms pulsesrc audio buffer, leaving 10-40 ms holes that
+    // full export fills with silence via aresample (#130). Keep the remux gap
+    // tolerance at 3 ms (just above Matroska's 1 ms timestamp rounding) so any
+    // real pause gap falls back cleanly to aresample.
+    constexpr qint64 maxAudioGapUs = 3'000;
+    const qint64 aOrigin = inAudio ? av_rescale_q(vOriginUs, microseconds, inAudio->time_base) : 0;
+    PacketPtr pkt(av_packet_alloc()), pendingVideo(av_packet_alloc()), filteredVideo(av_packet_alloc());
+    if (!pkt || !pendingVideo || !filteredVideo) return false;
+    QByteArray silentAacFrame;
+    int silentAacSamples = 0;
+    {
+        int scanVideoFrames = 0;
+        qint64 scanLastVideoDts = 0, scanLastAudioDts = 0, scanLastAudioPtsUs = 0, scanLastAudioDurUs = 0;
+        qint64 scanFirstAudioPtsUs = 0, scanFirstAudioDurUs = 0;
+        bool scanHaveVideoDts = false, scanHaveAudio = false;
+        while (true) {
+            if (cancelled.load()) {
+                error = {"cancelled", putgd::strings::record::failure::export_cancelled(), {}};
+                return true;
+            }
+            const int scanRc = av_read_frame(inFmt, pkt.get());
+            if (scanRc == AVERROR_EOF) break;
+            if (scanRc < 0) return false;
+
+            if (pkt->stream_index == videoIdx) {
+                if (pkt->pts == AV_NOPTS_VALUE) { av_packet_unref(pkt.get()); return false; }
+                const qint64 vPts = pkt->pts - vOrigin;
+                const qint64 vDts = (pkt->dts != AV_NOPTS_VALUE ? pkt->dts : pkt->pts) - vOrigin;
+                if (scanVideoFrames == 0) {
+                    if (!(pkt->flags & AV_PKT_FLAG_KEY) || std::abs(av_rescale_q(vPts, inVideo->time_base, microseconds)) > 1000) {
+                        av_packet_unref(pkt.get()); return false;
+                    }
+                }
+                // Reject negative timestamps, B-frame reordering (vPts != vDts), or non-monotonic DTS.
+                if (vPts < 0 || vDts < 0 || vPts != vDts || (scanHaveVideoDts && vDts <= scanLastVideoDts)) {
+                    av_packet_unref(pkt.get()); return false;
+                }
+                const qint64 ptsUs = av_rescale_q(vPts, inVideo->time_base, microseconds);
+                if ((request.edit.trimEnd.has_value() && ptsUs >= *request.edit.trimEnd)
+                    || (request.durationUs > 0 && ptsUs >= request.durationUs + 50'000)) {
+                    av_packet_unref(pkt.get()); return false;
+                }
+                scanLastVideoDts = vDts;
+                scanHaveVideoDts = true;
+                ++scanVideoFrames;
+            } else if (inAudio && pkt->stream_index == audioIdx) {
+                if (pkt->pts == AV_NOPTS_VALUE) { av_packet_unref(pkt.get()); return false; }
+                const qint64 aPts = pkt->pts - aOrigin;
+                const qint64 aDts = (pkt->dts != AV_NOPTS_VALUE ? pkt->dts : pkt->pts) - aOrigin;
+                const qint64 ptsUs = av_rescale_q(aPts, inAudio->time_base, microseconds);
+                if (request.durationUs > 0 && ptsUs >= request.durationUs) {
+                    av_packet_unref(pkt.get());
+                    continue;
+                }
+                if (ptsUs < -30'000 || aPts < aDts || (scanHaveAudio && aDts <= scanLastAudioDts)) {
+                    av_packet_unref(pkt.get()); return false;
+                }
+                const qint64 durUs = pkt->duration > 0
+                    ? av_rescale_q(pkt->duration, inAudio->time_base, microseconds)
+                    : (inAudio->codecpar->frame_size > 0 && inAudio->codecpar->sample_rate > 0
+                        ? av_rescale(inAudio->codecpar->frame_size, 1'000'000, inAudio->codecpar->sample_rate) : 21333);
+                if (durUs <= 0 || (scanHaveAudio && std::abs(ptsUs - (scanLastAudioPtsUs + scanLastAudioDurUs)) > maxAudioGapUs)) {
+                    av_packet_unref(pkt.get()); return false;
+                }
+                if (!scanHaveAudio) {
+                    if (ptsUs > maxAudioLateStartUs) { av_packet_unref(pkt.get()); return false; }
+                    scanFirstAudioPtsUs = ptsUs;
+                    scanFirstAudioDurUs = durUs;
+                }
+                scanLastAudioDts = aDts;
+                scanLastAudioPtsUs = ptsUs;
+                scanLastAudioDurUs = durUs;
+                scanHaveAudio = true;
+            }
+            av_packet_unref(pkt.get());
+        }
+        if (scanVideoFrames < 1) return false;
+        if (inAudio && scanHaveAudio && scanFirstAudioPtsUs > 0) {
+            const qint64 expectedFrameUs = av_rescale(1024, 1'000'000, inAudio->codecpar->sample_rate);
+            if (std::abs(scanFirstAudioDurUs - expectedFrameUs) > 3'000) return false;
+            if (!makeSilentAacPacket(inAudio->codecpar, silentAacFrame, silentAacSamples)) return false;
+        }
+    }
+
+    // Reopen input cleanly from byte 0 (already hot in OS page cache) so no
+    // demuxer seek edge case can skip negative-PTS AAC priming packets.
+    inGuard.reset();
+    inFmt = nullptr;
+    if (avformat_open_input(&inFmt, QFile::encodeName(request.input).constData(), nullptr, nullptr) < 0) return false;
+    inGuard.reset(inFmt);
+    if (avformat_find_stream_info(inFmt, nullptr) < 0) return false;
+    if (videoIdx >= int(inFmt->nb_streams) || (inAudio && audioIdx >= int(inFmt->nb_streams))) return false;
+    inVideo = inFmt->streams[videoIdx];
+    vpar = inVideo->codecpar;
+    inAudio = inAudio ? inFmt->streams[audioIdx] : nullptr;
+
+    // Initialize offline h264_metadata VUI stamper BEFORE opening the output
+    // file so any missing filter, option error, or avcC parse failure falls
+    // back cleanly to normal export with zero partial writes.
+    BsfPtr vuiBsf;
+    if (!initH264VuiBsf(vpar, inVideo->time_base, vuiBsf)) return false;
+
+    AVFormatContext* outFmt = nullptr;
+    int rc = avformat_alloc_output_context2(&outFmt, nullptr, "mp4", QFile::encodeName(request.output).constData());
+    if (rc < 0 || !outFmt) return false;
+    double reported = -1.0;
+    auto report = [&](double fraction) {
+        if (!progress || !std::isfinite(fraction)) return;
+        const double clamped = std::clamp(fraction, 0.0, 1.0);
+        if (clamped <= reported) return;
+        reported = clamped;
+        progress(clamped);
+    };
+    IoProgress ioProgress{cancelled, outFmt, false, 0, 0, report};
+    outFmt->interrupt_callback = {&IoProgress::callback, &ioProgress};
+    std::unique_ptr<AVFormatContext, void (*)(AVFormatContext*)> outGuard(outFmt, [](AVFormatContext* f) {
+        if (f && !(f->oformat->flags & AVFMT_NOFILE) && f->pb) avio_closep(&f->pb);
+        avformat_free_context(f);
+    });
+    bool outputOpened = false;
+    auto cleanupOutput = [&] {
+        outGuard.reset();
+        if (outputOpened) QFile::remove(request.output);
+    };
+    auto cancelOr = [&](const Error& e) -> Error {
+        return cancelled.load() ? Error{"cancelled", putgd::strings::record::failure::export_cancelled(), {}} : e;
+    };
+
+    AVStream* outVideo = avformat_new_stream(outFmt, nullptr);
+    if (!outVideo || avcodec_parameters_copy(outVideo->codecpar, vuiBsf->par_out) < 0) return false;
+    outVideo->codecpar->codec_tag = 0;
+    outVideo->codecpar->color_range = AVCOL_RANGE_MPEG;
+    outVideo->codecpar->color_space = AVCOL_SPC_SMPTE170M;
+    outVideo->codecpar->color_primaries = AVCOL_PRI_BT709;
+    outVideo->codecpar->color_trc = AVCOL_TRC_BT709;
+    outVideo->time_base = inVideo->time_base;
+    outVideo->avg_frame_rate = inVideo->avg_frame_rate;
+    outVideo->r_frame_rate = inVideo->r_frame_rate;
+    outVideo->sample_aspect_ratio = inVideo->sample_aspect_ratio;
+
+    AVStream* outAudio = nullptr;
+    if (inAudio) {
+        outAudio = avformat_new_stream(outFmt, nullptr);
+        if (!outAudio || avcodec_parameters_copy(outAudio->codecpar, inAudio->codecpar) < 0) return false;
+        outAudio->codecpar->codec_tag = 0;
+        outAudio->time_base = inAudio->time_base;
+    }
+
+    AVDictionary* muxOptions = nullptr;
+    av_dict_set(&muxOptions, "movflags", "+faststart", 0);
+    if (!(outFmt->oformat->flags & AVFMT_NOFILE)
+        && (rc = avio_open2(&outFmt->pb, QFile::encodeName(request.output).constData(), AVIO_FLAG_WRITE, &outFmt->interrupt_callback, nullptr)) < 0) {
+        av_dict_free(&muxOptions);
+        cleanupOutput();
+        error = cancelOr(fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_write_the_output_file(), rc));
+        return true;
+    }
+    outputOpened = true;
+    rc = avformat_write_header(outFmt, &muxOptions);
+    av_dict_free(&muxOptions);
+    if (rc < 0) {
+        cleanupOutput();
+        if (cancelled.load()) { error = {"cancelled", putgd::strings::record::failure::export_cancelled(), {}}; return true; }
+        return false;
+    }
+
+    const qint64 estDurationUs = std::max<qint64>(1, request.durationUs > 0 ? request.durationUs : (inFmt->duration > 0 ? av_rescale_q(inFmt->duration, AV_TIME_BASE_Q, microseconds) : 1));
+    int seenVideoFrames = 0, videoFrames = 0, audioPackets = 0;
+    qint64 lastInVideoDts = 0, lastOutVideoDts = 0, lastEmittedVideoDts = 0;
+    bool haveInVideoDts = false, haveEmittedVideoDts = false, hasPendingVideo = false;
+    qint64 pendingVideoPtsUs = 0, pendingVideoDurUs = 0;
+    qint64 lastOutAudioDts = 0, lastAudioPtsUs = 0, lastAudioDurUs = 0;
+    bool haveAudio = false;
+    qint64 maxVideoEndUs = 0;
+
+    auto flushPendingVideo = [&](bool stretchFinal) -> int {
+        if (!hasPendingVideo) return 0;
+        if (stretchFinal && request.durationUs > pendingVideoPtsUs + pendingVideoDurUs) {
+            const qint64 stretched = av_rescale_q(request.durationUs - pendingVideoPtsUs, microseconds, outVideo->time_base);
+            if (stretched > pendingVideo->duration)
+                pendingVideo->duration = stretched;
+        }
+        if (stretchFinal)
+            maxVideoEndUs = std::max(maxVideoEndUs, pendingVideoPtsUs + av_rescale_q(pendingVideo->duration, outVideo->time_base, microseconds));
+        const int writeRc = av_interleaved_write_frame(outFmt, pendingVideo.get());
+        av_packet_unref(pendingVideo.get());
+        hasPendingVideo = false;
+        return writeRc;
+    };
+
+    // Drains stamped video packets from h264_metadata.
+    // Returns 1 on success, 0 to fall back cleanly to re-encode, -1 on hard I/O/cancel error.
+    auto drainVideoBsf = [&]() -> int {
+        for (;;) {
+            const int bsfRc = av_bsf_receive_packet(vuiBsf.get(), filteredVideo.get());
+            if (bsfRc == AVERROR(EAGAIN) || bsfRc == AVERROR_EOF) return 1;
+            if (bsfRc < 0) {
+                av_packet_unref(filteredVideo.get());
+                cleanupOutput();
+                return 0;
+            }
+            filteredVideo->pos = -1;
+            filteredVideo->stream_index = outVideo->index;
+            if (filteredVideo->pts == AV_NOPTS_VALUE || filteredVideo->dts == AV_NOPTS_VALUE
+                || filteredVideo->pts < filteredVideo->dts
+                || (haveEmittedVideoDts && filteredVideo->dts <= lastEmittedVideoDts)) {
+                av_packet_unref(filteredVideo.get());
+                cleanupOutput();
+                return 0;
+            }
+            const qint64 outPtsUs = av_rescale_q(filteredVideo->pts, outVideo->time_base, microseconds);
+            const qint64 outDurUs = filteredVideo->duration > 0
+                ? av_rescale_q(filteredVideo->duration, outVideo->time_base, microseconds)
+                : (1'000'000 / fps);
+            lastEmittedVideoDts = filteredVideo->dts;
+            haveEmittedVideoDts = true;
+            maxVideoEndUs = std::max(maxVideoEndUs, outPtsUs + outDurUs);
+            ++videoFrames;
+            report(0.98 * std::clamp(double(outPtsUs) / double(estDurationUs), 0.0, 1.0));
+            // Hold back the latest video packet so at EOF we can stretch its
+            // duration to cover any trailing still-screen keepalive gap up to
+            // request.durationUs (on Wayland a still screen only resends once/s).
+            const int writeRc = flushPendingVideo(false);
+            if (writeRc < 0) {
+                av_packet_unref(filteredVideo.get());
+                cleanupOutput();
+                error = cancelOr(fail("recording_export_failed", putgd::strings::record::clip_exporter::writing_the_output_failed(), writeRc));
+                return -1;
+            }
+            av_packet_move_ref(pendingVideo.get(), filteredVideo.get());
+            hasPendingVideo = true;
+            pendingVideoPtsUs = outPtsUs;
+            pendingVideoDurUs = outDurUs;
+        }
+    };
+
+    while (true) {
+        if (cancelled.load()) {
+            cleanupOutput();
+            error = {"cancelled", putgd::strings::record::failure::export_cancelled(), {}};
+            return true;
+        }
+        rc = av_read_frame(inFmt, pkt.get());
+        if (rc == AVERROR_EOF) break;
+        if (rc < 0) { cleanupOutput(); return false; }
+
+        if (pkt->stream_index == videoIdx) {
+            if (pkt->pts == AV_NOPTS_VALUE) { av_packet_unref(pkt.get()); cleanupOutput(); return false; }
+            const qint64 vPts = pkt->pts - vOrigin;
+            const qint64 vDts = (pkt->dts != AV_NOPTS_VALUE ? pkt->dts : pkt->pts) - vOrigin;
+            if (seenVideoFrames == 0) {
+                if (!(pkt->flags & AV_PKT_FLAG_KEY) || std::abs(av_rescale_q(vPts, inVideo->time_base, microseconds)) > 1000) {
+                    av_packet_unref(pkt.get()); cleanupOutput(); return false;
+                }
+            }
+            if (vPts < 0 || vDts < 0 || vPts != vDts || (haveInVideoDts && vDts <= lastInVideoDts)) {
+                av_packet_unref(pkt.get()); cleanupOutput(); return false;
+            }
+            const qint64 ptsUs = av_rescale_q(vPts, inVideo->time_base, microseconds);
+            if ((request.edit.trimEnd.has_value() && ptsUs >= *request.edit.trimEnd)
+                || (request.durationUs > 0 && ptsUs >= request.durationUs + 50'000)) {
+                av_packet_unref(pkt.get()); cleanupOutput(); return false;
+            }
+            const qint64 outPts = av_rescale_q_rnd(vPts, inVideo->time_base, outVideo->time_base, AVRounding(AV_ROUND_NEAR_INF | AV_ROUND_PASS_MINMAX));
+            const qint64 outDts = av_rescale_q_rnd(vDts, inVideo->time_base, outVideo->time_base, AVRounding(AV_ROUND_NEAR_INF | AV_ROUND_PASS_MINMAX));
+            if (outPts < outDts || (haveInVideoDts && outDts <= lastOutVideoDts)) {
+                av_packet_unref(pkt.get()); cleanupOutput(); return false;
+            }
+            pkt->pts = outPts;
+            pkt->dts = outDts;
+            pkt->duration = pkt->duration > 0
+                ? av_rescale_q(pkt->duration, inVideo->time_base, outVideo->time_base)
+                : av_rescale_q(1, {1, fps}, outVideo->time_base);
+            pkt->pos = -1;
+            pkt->stream_index = outVideo->index;
+            lastInVideoDts = vDts;
+            lastOutVideoDts = outDts;
+            haveInVideoDts = true;
+            ++seenVideoFrames;
+            if (av_bsf_send_packet(vuiBsf.get(), pkt.get()) < 0) {
+                av_packet_unref(pkt.get());
+                cleanupOutput();
+                return false;
+            }
+            const int drainState = drainVideoBsf();
+            if (drainState == 0) return false;
+            if (drainState < 0) return true;
+            continue;
+        } else if (outAudio && pkt->stream_index == audioIdx) {
+            if (pkt->pts == AV_NOPTS_VALUE) { av_packet_unref(pkt.get()); cleanupOutput(); return false; }
+            const qint64 aPts = pkt->pts - aOrigin;
+            const qint64 aDts = (pkt->dts != AV_NOPTS_VALUE ? pkt->dts : pkt->pts) - aOrigin;
+            const qint64 ptsUs = av_rescale_q(aPts, inAudio->time_base, microseconds);
+            // Trim trailing copied audio at request.durationUs so audio does not
+            // outlast result.durationUs = maxVideoEndUs.
+            if (request.durationUs > 0 && ptsUs >= request.durationUs) {
+                av_packet_unref(pkt.get());
+                continue;
+            }
+            if (ptsUs < -30'000 || aPts < aDts) { av_packet_unref(pkt.get()); cleanupOutput(); return false; }
+            const qint64 durUs = pkt->duration > 0
+                ? av_rescale_q(pkt->duration, inAudio->time_base, microseconds)
+                : (inAudio->codecpar->frame_size > 0 && inAudio->codecpar->sample_rate > 0
+                    ? av_rescale(inAudio->codecpar->frame_size, 1'000'000, inAudio->codecpar->sample_rate) : 21333);
+            // Any pause gap (>3 ms, just above Matroska's 1 ms rounding) falls back to aresample (#130).
+            if (haveAudio && std::abs(ptsUs - (lastAudioPtsUs + lastAudioDurUs)) > maxAudioGapUs) {
+                av_packet_unref(pkt.get()); cleanupOutput(); return false;
+            }
+            const qint64 outPts = av_rescale_q_rnd(aPts, inAudio->time_base, outAudio->time_base, AVRounding(AV_ROUND_NEAR_INF | AV_ROUND_PASS_MINMAX));
+            const qint64 outDts = av_rescale_q_rnd(aDts, inAudio->time_base, outAudio->time_base, AVRounding(AV_ROUND_NEAR_INF | AV_ROUND_PASS_MINMAX));
+            // #86: when live PipeWire audio starts after t=0 (up to 150 ms),
+            // prepend ceil(outPts / frameTicks) silent AAC-LC frames so audio
+            // starts at t=0 via standard AAC priming (zero empty-dwell elst)
+            // while every real packet keeps its exact clip-timeline timestamp.
+            if (!haveAudio && outPts > 0) {
+                if (silentAacFrame.isEmpty() || silentAacSamples <= 0) {
+                    av_packet_unref(pkt.get()); cleanupOutput(); return false;
+                }
+                const qint64 frameTicks = av_rescale_q(silentAacSamples, {1, inAudio->codecpar->sample_rate}, outAudio->time_base);
+                const qint64 padCount = frameTicks > 0 ? (outPts + frameTicks - 1) / frameTicks : 0;
+                if (frameTicks <= 0 || padCount < 1 || padCount > 10) {
+                    av_packet_unref(pkt.get()); cleanupOutput(); return false;
+                }
+                PacketPtr padPkt(av_packet_alloc());
+                if (!padPkt) { av_packet_unref(pkt.get()); cleanupOutput(); return false; }
+                for (qint64 i = 0; i < padCount; ++i) {
+                    if (cancelled.load()) {
+                        av_packet_unref(pkt.get()); cleanupOutput();
+                        error = {"cancelled", putgd::strings::record::failure::export_cancelled(), {}};
+                        return true;
+                    }
+                    if (av_new_packet(padPkt.get(), silentAacFrame.size()) < 0) {
+                        av_packet_unref(pkt.get()); cleanupOutput(); return false;
+                    }
+                    std::memcpy(padPkt->data, silentAacFrame.constData(), size_t(silentAacFrame.size()));
+                    const qint64 padPts = outPts - (padCount - i) * frameTicks;
+                    padPkt->pts = padPts;
+                    padPkt->dts = padPts;
+                    padPkt->duration = frameTicks;
+                    padPkt->pos = -1;
+                    padPkt->stream_index = outAudio->index;
+                    padPkt->flags = AV_PKT_FLAG_KEY;
+                    rc = av_interleaved_write_frame(outFmt, padPkt.get());
+                    av_packet_unref(padPkt.get());
+                    if (rc < 0) {
+                        av_packet_unref(pkt.get()); cleanupOutput();
+                        error = cancelOr(fail("recording_export_failed", putgd::strings::record::clip_exporter::writing_the_output_failed(), rc));
+                        return true;
+                    }
+                    lastOutAudioDts = padPts;
+                    ++audioPackets;
+                }
+            }
+            if (outPts < outDts || ((haveAudio || audioPackets > 0) && outDts <= lastOutAudioDts)) {
+                av_packet_unref(pkt.get()); cleanupOutput(); return false;
+            }
+            pkt->pts = outPts;
+            pkt->dts = outDts;
+            if (pkt->duration > 0) pkt->duration = av_rescale_q(pkt->duration, inAudio->time_base, outAudio->time_base);
+            pkt->pos = -1;
+            pkt->stream_index = outAudio->index;
+            lastOutAudioDts = outDts;
+            lastAudioPtsUs = ptsUs;
+            lastAudioDurUs = durUs;
+            haveAudio = true;
+            ++audioPackets;
+        } else {
+            av_packet_unref(pkt.get());
+            continue;
+        }
+
+        rc = av_interleaved_write_frame(outFmt, pkt.get());
+        av_packet_unref(pkt.get());
+        if (rc < 0) {
+            cleanupOutput();
+            error = cancelOr(fail("recording_export_failed", putgd::strings::record::clip_exporter::writing_the_output_failed(), rc));
+            return true;
+        }
+    }
+
+    if (av_bsf_send_packet(vuiBsf.get(), nullptr) < 0) {
+        cleanupOutput();
+        return false;
+    }
+    const int eofDrain = drainVideoBsf();
+    if (eofDrain == 0) return false;
+    if (eofDrain < 0) return true;
+
+    if (videoFrames < 1 || videoFrames != seenVideoFrames || !hasPendingVideo) { cleanupOutput(); return false; }
+
+    rc = flushPendingVideo(true);
+    if (rc < 0) {
+        cleanupOutput();
+        error = cancelOr(fail("recording_export_failed", putgd::strings::record::clip_exporter::writing_the_output_failed(), rc));
+        return true;
+    }
+
+    if (outFmt->pb) {
+        ioProgress.preTrailerBytes = std::max<qint64>(1, outFmt->pb->bytes_written);
+        ioProgress.lastWritten = outFmt->pb->bytes_written;
+        ioProgress.finalizing = true;
+    }
+    rc = av_write_trailer(outFmt);
+    ioProgress.finalizing = false;
+    if (rc < 0) {
+        cleanupOutput();
+        error = cancelOr(fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_finish_the_output_file(), rc));
+        return true;
+    }
+    outGuard.reset();
+    result.bytes = QFileInfo(request.output).size();
+    if (result.bytes < 1) {
+        QFile::remove(request.output);
+        error = {"recording_export_failed", putgd::strings::record::clip_exporter::the_produced_no_file(), {{"namesStep", true}}};
+        return true;
+    }
+    result.frames = videoFrames;
+    result.durationUs = maxVideoEndUs;
+    result.videoEncoder = QStringLiteral("copy");
+    result.audioEncoder = (outAudio && audioPackets > 0) ? QStringLiteral("copy") : QString();
+    result.size = outputSize;
+    debugLog(QStringLiteral("export remuxed %1 frames (%2 audio packets) -> %3 bytes").arg(videoFrames).arg(audioPackets).arg(result.bytes));
+    report(1.0);
+    return true;
+}
 }
 
 Error exportClip(const ExportRequest& request, ExportResult& result, const std::atomic_bool& cancelled, const std::function<void(double)>& progress) {
     const bool wantAudio = request.config.audio.any() && !request.config.silent();
-    Input input;
-    if (auto e = input.open(request.input, wantAudio)) return e;
-    debugLog(QStringLiteral("export %1 wantAudio=%2 audioIndex=%3 streams=%4").arg(request.config.format).arg(wantAudio).arg(input.audioIndex).arg(input.format->nb_streams));
     const auto outputSize = recording::outputSize(request.canvas, request.config.maxEdge);
     // #1613: the output is the kept spans laid end to end, on the clip's frame grid.
     const recording::KeptSpans kept(request.edit, request.durationUs);
     if (kept.outputDuration() <= 0) return {"invalid_request", putgd::strings::record::clip_exporter::the_trimmed_clip_has_no(), {}};
+    const bool animation = request.config.animation();
+    const int fps = std::max(1, animation ? std::min(request.config.fps, 15) : request.config.fps);
+
+    // Fast path: stream-copy completely unedited MP4 H.264 recordings directly.
+    Error remuxError;
+    if (tryRemuxMp4(request, outputSize, fps, wantAudio, cancelled, progress, result, remuxError)) return remuxError;
+
+    Input input;
+    if (auto e = input.open(request.input, wantAudio)) return e;
+    debugLog(QStringLiteral("export %1 wantAudio=%2 audioIndex=%3 streams=%4").arg(request.config.format).arg(wantAudio).arg(input.audioIndex).arg(input.format->nb_streams));
     FrameGrid grid;
     if (auto e = snapToFrames(request.input, kept, request.edit.masks, cancelled, grid)) return e;
     if (grid.map.empty()) return {"recording_export_failed", putgd::strings::record::clip_exporter::the_trimmed_clip_produced_no(), {}};
-    const bool animation = request.config.animation();
-    const int fps = std::max(1, animation ? std::min(request.config.fps, 15) : request.config.fps);
     // GIF/WebP: the length limit was checked on the edit's kept time, so the
     // output keeps no more whole frames than fit in it (and at least one).
     grid.layOut(fps, kept, animation);
@@ -1069,30 +1704,19 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
         reported = clamped;
         progress(clamped);
     };
-    // Declared before outputGuard so it outlives avio_closep. Aborts blocking I/O
-    // on cancel and reports MP4 +faststart trailer rewrites as bytes_written grows.
-    struct IoProgress {
-        const std::atomic_bool& cancelled;
-        AVFormatContext* output = nullptr;
-        bool finalizing = false;
-        qint64 preTrailerBytes = 0, lastWritten = 0;
-        std::function<void(double)> report;
-        static int callback(void* opaque) {
-            auto* self = static_cast<IoProgress*>(opaque);
-            if (self->cancelled.load()) return 1;
-            if (self->finalizing && self->output && self->output->pb) {
-                const qint64 written = self->output->pb->bytes_written;
-                if (written > self->lastWritten) {
-                    self->lastWritten = written;
-                    const double share = self->preTrailerBytes > 0 ? std::min(1.0, double(written - self->preTrailerBytes) / double(self->preTrailerBytes)) : 0.5;
-                    self->report(0.98 + 0.019 * share);
-                }
-            }
-            return 0;
-        }
-    } ioProgress{cancelled, output, false, 0, 0, report};
+    // Declared before outputGuard so it outlives avio_closep.
+    IoProgress ioProgress{cancelled, output, false, 0, 0, report};
     output->interrupt_callback = {&IoProgress::callback, &ioProgress};
+    bool outputOpened = false, outputCommitted = false;
     std::unique_ptr<AVFormatContext, void (*)(AVFormatContext*)> outputGuard(output, [](AVFormatContext* f) { if (f && !(f->oformat->flags & AVFMT_NOFILE) && f->pb) avio_closep(&f->pb); avformat_free_context(f); });
+    const auto removeUncommitted = [&] {
+        outputGuard.reset();
+        if (outputOpened && !outputCommitted) QFile::remove(request.output);
+    };
+    struct OutputCleanup {
+        std::function<void()> fn;
+        ~OutputCleanup() { fn(); }
+    } outputCleanup{removeUncommitted};
     auto cancelOr = [&](const Error& e) -> Error { return cancelled.load() ? Error{"cancelled", putgd::strings::record::failure::export_cancelled(), {}} : e; };
     Encoder video, audio;
     if (auto e = openVideoEncoder(output, request.config, outputSize, fps, encodeFormat, {1, fps}, video)) return e;
@@ -1106,6 +1730,7 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
     // the delay that ends the file on the last tick's rounded time.
     if (request.config.format == "gif") av_dict_set_int(&muxOptions, "final_delay", av_rescale(grid.totalTicks, 100, fps) - av_rescale(grid.totalTicks - 1, 100, fps), 0);
     if (!(output->oformat->flags & AVFMT_NOFILE) && (rc = avio_open2(&output->pb, QFile::encodeName(request.output).constData(), AVIO_FLAG_WRITE, &output->interrupt_callback, nullptr)) < 0) { av_dict_free(&muxOptions); return cancelOr(fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_write_the_output_file(), rc)); }
+    outputOpened = true;
     rc = avformat_write_header(output, &muxOptions);
     av_dict_free(&muxOptions);
     if (rc < 0) return cancelOr(fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_write_the_output_header(), rc));
@@ -1368,6 +1993,7 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
     result.size = outputSize;
     // namesStep: the message already says the export failed, so the review shows it as it is (ReviewWindow::refreshStatus).
     if (result.bytes < 1) return {"recording_export_failed", putgd::strings::record::clip_exporter::the_produced_no_file(), {{"namesStep", true}}};
+    outputCommitted = true;
     report(1.0);
     return {};
 }
