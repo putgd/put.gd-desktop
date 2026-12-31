@@ -1,6 +1,7 @@
 // The editor window never uploads without an explicit action, and uploads what the user cropped to.
 #include "Announcements.h"
 #include "ui/EditorWindow.h"
+#include "putgd/strings/editor.h"
 #include "ui/SensitivePrompt.h"
 #include "ui/TooLargePrompt.h"
 #include "core/PaddleModel.h"
@@ -1126,6 +1127,51 @@ private slots:
   QVERIFY(promptState["uploadLabel"].isNull());
   QCOMPARE(promptState["choices"].toArray(),QJsonArray({"saveCopy","cancel"}));
   prompt.close();
+ }
+ static QToolButton* toolbarButton(const EditorWindow& window,const QString& name){for(auto* button:window.findChildren<QToolButton*>())if(button->accessibleName()==name)return button;return nullptr;}
+ // #4462: after an undo or a redo the panel shows the style the selected mark has, and its next change starts from that style.
+ void undoShowsTheStyleOfTheSelectedMark_data(){
+  using Kind=Shape::Kind;QTest::addColumn<int>("kind");QTest::addColumn<QStringList>("changes");
+  const auto row=[](const char* name,Kind kind,const QStringList& changes){QTest::newRow(name)<<int(kind)<<changes;};
+  row("Blur",Kind::Blur,{"blurStylePixelate","blurStrengthValue"});row("Text",Kind::Text,{"textSize","colorSwatchGreen"});row("Speech bubble",Kind::Bubble,{"textSize","colorSwatchGreen"});
+  row("Arrow",Kind::Arrow,{"lineWidth","colorSwatchGreen"});row("Line",Kind::Line,{"lineWidth","colorSwatchGreen"});row("Rectangle",Kind::Rectangle,{"lineWidth","colorSwatchGreen"});row("Ellipse",Kind::Ellipse,{"lineWidth","colorSwatchGreen"});
+  row("Highlight",Kind::Highlight,{"colorSwatchGreen"});row("Step",Kind::Step,{"colorSwatchGreen"});row("Magnifier",Kind::Magnifier,{"lensZoom","lensShape"});
+ }
+ void undoShowsTheStyleOfTheSelectedMark(){
+  QFETCH(int,kind);QFETCH(QStringList,changes);
+  EditDocument doc(canvasImage());EditorWindow window(doc);window.resize(1100,700);window.show();QVERIFY(putgd::test::waitForWindowExposed(&window));
+  Shape mark;mark.kind=Shape::Kind(kind);mark.rect={20,20,60,60};mark.from={20,20};mark.to={90,70};if(mark.hasText())mark.text="Made up";
+  const auto id=doc.add(mark);window.documentEdited();window.canvas().select(id);
+  const auto panel=[&]{
+   QStringList shown{QString::fromUtf8(QJsonDocument(window.viewState()["style"].toObject()).toJson(QJsonDocument::Compact)),window.findChild<QLabel*>("editorToolTitle")->text(),window.findChild<QLabel*>("editorToolWarning")->text()};
+   for(const char* name:{"blurStrengthValue","textSize","lensZoom"}){auto* box=window.findChild<QSpinBox*>(name);shown<<box->text()<<box->accessibleName();}
+   shown<<window.findChild<QComboBox*>("lineWidth")->currentText()<<window.findChild<QComboBox*>("lensShape")->currentText();
+   for(auto* button:window.findChildren<QToolButton*>())if(button->isChecked()&&(button->objectName().startsWith("colorSwatch")||button->objectName().startsWith("blurStyle")))shown<<button->objectName();
+   return shown;};
+  QList<QStringList> steps{panel()};
+  for(const auto& change:std::as_const(changes)){
+   auto* control=window.findChild<QWidget*>(change);QVERIFY2(control,qPrintable(change));const auto before=doc.generation();
+   if(auto* button=qobject_cast<QToolButton*>(control))button->click();
+   else if(auto* box=qobject_cast<QSpinBox*>(control))box->setValue(box->value()+(change=="lensZoom"?1:12));
+   else {auto* choice=qobject_cast<QComboBox*>(control);choice->setCurrentIndex(choice->count()-1);}
+   QVERIFY2(doc.generation()!=before,qPrintable(change));steps<<panel();QVERIFY(steps.last()!=steps.at(steps.size()-2));
+  }
+  auto* undo=toolbarButton(window,putgd::strings::editor::editor_window::undo_ctrl_z());auto* redo=toolbarButton(window,putgd::strings::editor::editor_window::redo_ctrl_shift_z());QVERIFY(undo&&redo);
+  for(int step=steps.size()-2;step>=0;--step){undo->click();QCOMPARE(window.canvas().selected(),id);QCOMPARE(panel(),steps.at(step));}
+  // Showing it was no edit of its own: every step can still be redone.
+  for(int step=1;step<steps.size();++step){QVERIFY(redo->isEnabled());redo->click();QCOMPARE(panel(),steps.at(step));}
+  QVERIFY(!doc.canRedo());
+ }
+ void sizeAfterUndoKeepsTheBlurABlur(){
+  EditDocument doc(canvasImage());EditorWindow window(doc);window.selectTool(Tool::Blur);
+  const auto id=window.canvas().placeMark();QVERIFY(id);auto* size=window.findChild<QSpinBox*>("blurStrengthValue");
+  auto* undo=toolbarButton(window,putgd::strings::editor::editor_window::undo_ctrl_z());QVERIFY(undo);
+  window.findChild<QToolButton*>("blurStylePixelate")->click();QVERIFY(doc.find(id)->pixelate);
+  undo->click();QVERIFY(!doc.find(id)->pixelate);
+  // The style chosen last stays the one for new marks, as before.
+  QVERIFY(window.canvas().placeMark());QVERIFY(doc.shapes().last().pixelate);
+  window.canvas().select(id);window.findChild<QToolButton*>("blurStylePixelate")->click();undo->click();
+  size->setValue(20);QCOMPARE(doc.find(id)->strength,20);QVERIFY(!doc.find(id)->pixelate);
  }
  // #4100: on default settings, clicking or moving an existing mark never hijacks the active tool's style,
  // editing a mark of another kind edits only that mark, editing a mark of the current tool updates that tool

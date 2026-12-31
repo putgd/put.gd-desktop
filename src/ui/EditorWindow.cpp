@@ -472,20 +472,7 @@ EditorWindow::EditorWindow(editor::EditDocument& doc,QWidget* parent):QWidget(pa
  connect(canvas_,&editor::EditorCanvas::toolRequested,this,[this](Tool tool){if(auto* button=toolButtons_.value(int(tool)))button->setChecked(true);refresh();});
  connect(canvas_,&editor::EditorCanvas::changed,this,&EditorWindow::refresh);
  connect(canvas_,&editor::EditorCanvas::viewChanged,this,&EditorWindow::refresh);
- connect(canvas_,&editor::EditorCanvas::selectionChanged,this,[this]{
-  // A selected annotation shows, and is edited by, its own style controls.
-  if(const auto* shape=doc_.find(canvas_->selected());shape&&shape->kind!=editor::Shape::Kind::Image&&shape->kind!=editor::Shape::Kind::Magnifier){
-   if(shape->kind==editor::Shape::Kind::Highlight)highlightColor_=shape->color;else if(shape->kind!=editor::Shape::Kind::Redact&&shape->kind!=editor::Shape::Kind::Blur)annotationColor_=shape->color;
-   width_->blockSignals(true);textSize_->blockSignals(true);font_->blockSignals(true);strength_->blockSignals(true);
-   showWidth(shape->width);textSize_->setValue(shape->fontPixels);strength_->setValue(shape->strength);strengthValue_->setValue(shape->strength);
-   if(shape->kind==editor::Shape::Kind::Blur)(shape->pixelate?pixelateStyle_:blurStyle_)->setChecked(true);
-   if(shape->kind==editor::Shape::Kind::Step)stepPixels_=shape->rect.width();
-   if(shape->hasText())font_->setCurrentFont(shape->fontFamily.isEmpty()?QFont():QFont(shape->fontFamily));
-   width_->blockSignals(false);textSize_->blockSignals(false);font_->blockSignals(false);strength_->blockSignals(false);
-   syncStyle(false);return;
-  }
-  restoreDrawingStyle();syncStyle(false);
- });
+ connect(canvas_,&editor::EditorCanvas::selectionChanged,this,&EditorWindow::showSelectedStyle);
  // Only a change to a style control edits the selected shape.
  connect(lensShape_,&QComboBox::currentIndexChanged,this,[this]{syncStyle(true);});
  connect(lensZoom_,&QSpinBox::valueChanged,this,[this]{syncStyle(true);});
@@ -507,8 +494,8 @@ EditorWindow::EditorWindow(editor::EditDocument& doc,QWidget* parent):QWidget(pa
   QString refusal;if(chooseDestination(insteadProfile_,&refusal))emit uploadRequested();});
  connect(saveInstead_,&QPushButton::clicked,this,&EditorWindow::saveCopy);
  connect(cancelCrop,&QPushButton::clicked,this,[this]{canvas_->cancelCrop();});
- auto undo=[this]{if(busy_||canvas_->editingText())return;if(doc_.undo()){canvas_->documentChanged();refresh();}};
- auto redo=[this]{if(busy_||canvas_->editingText())return;if(doc_.redo()){canvas_->documentChanged();refresh();}};
+ auto undo=[this]{if(busy_||canvas_->editingText())return;if(doc_.undo())documentEdited();};
+ auto redo=[this]{if(busy_||canvas_->editingText())return;if(doc_.redo())documentEdited();};
  connect(undo_,&QToolButton::clicked,this,undo);connect(redo_,&QToolButton::clicked,this,redo);
  // Platform bindings and explicit aliases can coincide; identical QShortcuts
  // would be ambiguous and neither would fire, so register each key once.
@@ -820,7 +807,22 @@ void EditorWindow::placeDocument(){
  }
 }
 
-void EditorWindow::documentEdited(){canvas_->documentChanged();refresh();}
+// An undo, a redo or a command can restyle the selected mark: its controls follow, or their next change would put the old style back (#4462).
+void EditorWindow::documentEdited(){canvas_->documentChanged();if(canvas_->selected())showSelectedStyle();else refresh();}
+void EditorWindow::showSelectedStyle(){
+ // A selected annotation shows, and is edited by, its own style controls.
+ if(const auto* shape=doc_.find(canvas_->selected());shape&&shape->kind!=editor::Shape::Kind::Image&&shape->kind!=editor::Shape::Kind::Magnifier){
+  if(shape->kind==editor::Shape::Kind::Highlight)highlightColor_=shape->color;else if(shape->kind!=editor::Shape::Kind::Redact&&shape->kind!=editor::Shape::Kind::Blur)annotationColor_=shape->color;
+  width_->blockSignals(true);textSize_->blockSignals(true);font_->blockSignals(true);strength_->blockSignals(true);
+  showWidth(shape->width);textSize_->setValue(shape->fontPixels);strength_->setValue(shape->strength);strengthValue_->setValue(shape->strength);
+  if(shape->kind==editor::Shape::Kind::Blur)(shape->pixelate?pixelateStyle_:blurStyle_)->setChecked(true);
+  if(shape->kind==editor::Shape::Kind::Step)stepPixels_=shape->rect.width();
+  if(shape->hasText())font_->setCurrentFont(shape->fontFamily.isEmpty()?QFont():QFont(shape->fontFamily));
+  width_->blockSignals(false);textSize_->blockSignals(false);font_->blockSignals(false);strength_->blockSignals(false);
+  syncStyle(false);return;
+ }
+ restoreDrawingStyle();syncStyle(false);
+}
 
 void EditorWindow::syncStyle(bool applyToSelection){
  editor::ToolStyle style;
