@@ -312,6 +312,16 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   hint-confirmed rule covers only auto-scroll frames with a hint whose true match meets
   the limits above. A person's own scrolling has no hint and gets only the 99% rule
   ([#2734](https://github.com/putgd/put.gd-desktop/issues/2734)).
+- Between two frames without a hint, an exact match of at least 99% also keeps its place
+  against a rival in the same columns whose whole-overlap cell agreement is higher, when it
+  agrees in at least eight times as many cells (`kBetterTimes`) over the rows both can compare
+  ([#4430](https://github.com/putgd/put.gd-desktop/issues/4430)). A chat that gets a message
+  beside the article disagrees at every offset and lowers the article's own score. An offset
+  that lays the lines of text over the blank gaps between them compares almost nothing, because
+  a gap that looks the same in both frames has no vote, and that little can agree better.
+  `other` has no say here. Known limits: the match must still move at least half of the shown
+  tiles, so a chat that shows more than the article can be followed instead of it, and a real
+  step that never reaches the list of candidates is skipped.
 - A header or side bar that sticks stops short of the page's step in the frame in which
   it reaches its place. Header and side bars run the whole height, so they can win the
   comparison above against an article with a blank stretch. A layer that moved further
