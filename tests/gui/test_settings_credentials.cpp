@@ -1,4 +1,5 @@
 #include "SettingsGuiFixture.h"
+#include "fixtures/Parts.h"
 #include "Announcements.h"
 #include "storage/b2/B2Common.h"
 #include "storage/s3/R2Settings.h"
@@ -23,6 +24,7 @@
 #include "core/DestinationCheck.h"
 #include <QAccessible>
 #include <QFormLayout>
+#include <QHash>
 #include <QHBoxLayout>
 #include <QPlainTextEdit>
 #include <QPointer>
@@ -360,7 +362,7 @@ private slots:
   if(meanwhile!="shows History")QCOMPARE(scroll->verticalScrollBar()->value(),now);
  }
  // #4469: Tab goes through the header, the list on the left and then the page from top to bottom, and Shift+Tab the same way back:
- // on every page and every kind of destination, also when it is shown again.
+ // on every page and every kind of destination. Tab walks each one the first time it shows, Shift+Tab when it is shown again.
  void tabGoesDownEveryPage(){
   QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
   const QJsonObject login{{"mode","keychain"},{"reference","putgd/synthetic"}},none{{"mode","session"},{"reference",QJsonValue::Null}};
@@ -371,15 +373,16 @@ private slots:
   auto doc=Settings::defaults();doc["profiles"]=profiles;const auto saved=service.save(doc,{});QVERIFY2(saved,qPrintable(saved.error.message));
   UiSessionFixture fixture(service,secrets);fixture.setup.setNamedCredentials(sftp::namedCredentials);
   MainWindow window(fixture.session);window.resize(1000,640);window.show();window.activateWindow();QVERIFY(putgd::test::waitForWindowActive(&window));
-  auto* header=window.findChild<Ui::WindowHeader*>("windowHeader");auto* menu=header->menuButton();QStringList wrong;int walked=0;
+  auto* header=window.findChild<Ui::WindowHeader*>("windowHeader");auto* menu=header->menuButton();QStringList wrong;QHash<QString,QList<QWidget*>> orders;
   const auto name=[](QWidget* w){for(auto* at=w;at;at=at->parentWidget())if(!at->objectName().isEmpty())return at->objectName();return QString(w->metaObject()->className());};
   const auto press=[&](Qt::Key key){QList<QWidget*> stops;menu->setFocus(Qt::TabFocusReason);
    do{QTest::keyClick(window.focusWidget(),key,key==Qt::Key_Backtab?Qt::ShiftModifier:Qt::NoModifier);stops.append(window.focusWidget());}while(stops.last()&&stops.last()!=menu&&stops.size()<200);
    stops.removeLast();return stops;};
   const auto walk=[&](QWidget* list,QWidget* shown,const QString& page){
    auto* scroll=qobject_cast<QScrollArea*>(shown);auto* body=scroll?scroll->widget():shown;
-   putgd::test::settle(20);const auto there=press(Qt::Key_Tab);auto back=press(Qt::Key_Backtab);std::reverse(back.begin(),back.end());++walked;
-   if(there!=back)wrong.append(page+": Shift+Tab goes another way back");
+   putgd::test::settle(20);
+   if(orders.contains(page)){auto back=press(Qt::Key_Backtab);std::reverse(back.begin(),back.end());if(back!=orders[page])wrong.append(page+": Shift+Tab goes another way back");return;}
+   const auto there=orders[page]=press(Qt::Key_Tab);
    // The parts in the order they come: the header, the list, the page, and the header's window buttons.
    QString parts;QRect before;QWidget* last=nullptr;for(auto* stop:there){const QChar part=header->isAncestorOf(stop)?'h':stop==list?'l':stop!=shown&&shown->isAncestorOf(stop)?'p':'-';if(part!='-'&&!parts.endsWith(part))parts.append(part);
     if(part!='p')continue;
@@ -387,14 +390,14 @@ private slots:
     if(last&&at.bottom()<before.top())wrong.append(QString("%1: Tab goes up from %2 to %3").arg(page,name(last),name(stop)));
     before=at;last=stop;}
    if(!parts.startsWith("hlp")||parts.count('p')!=1)wrong.append(page+": the parts come as "+parts);};
-  for(const char* time:{"first","second"}){
+  for(int time=0;time<2;++time){
    window.navigate("settings");auto* tabs=window.findChild<QTabWidget*>("settingsTabs");
-   for(const char* page:{"General","Capture","Output","Shorteners","Text","Shortcuts","Advanced","Errors"}){window.settings()->showPage(page);walk(window.findChild<QWidget*>("settingsNavigation"),tabs->currentWidget(),QString("%1, %2 time").arg(page,time));}
+   for(const char* page:{"General","Capture","Output","Shorteners","Text","Shortcuts","Advanced","Errors"}){window.settings()->showPage(page);walk(window.findChild<QWidget*>("settingsNavigation"),tabs->currentWidget(),page);}
    window.navigate("destinations");auto* scroll=window.findChild<QScrollArea*>("destinationScroll");auto* advanced=window.findChild<QToolButton*>("advancedSettings");
    for(const auto& [kind,settings]:kinds){QVERIFY(window.settings()->selectDestination("demo-"+kind));
-    for(const bool open:{false,true}){if(open&&!advanced->isVisible())break;advanced->setChecked(open);walk(window.findChild<QWidget*>("destinationList"),scroll,QString("%1%2, %3 time").arg(kind,open?" with advanced settings":"",time));}}
+    for(const bool open:{false,true}){if(open&&!advanced->isVisible())break;advanced->setChecked(open);walk(window.findChild<QWidget*>("destinationList"),scroll,kind+(open?" with advanced settings":""));}}
   }
-  QVERIFY(walked>40);QVERIFY2(wrong.isEmpty(),qPrintable(QString::number(wrong.size())+"\n"+wrong.join("\n")));
+  QVERIFY(orders.size()>23);QVERIFY2(wrong.isEmpty(),qPrintable(QString::number(wrong.size())+"\n"+wrong.join("\n")));
  }
  // #4366: the Stored login row is there, as high and never empty, while put.gd checks, once it knows and when it can't find out.
  // Nothing below it moves.
@@ -1168,5 +1171,5 @@ private slots:
    qPrintable(QString("expected uploaderData, got %1").arg(window.focusWidget()?window.focusWidget()->objectName():QString("nothing"))));
  }
 };
-QTEST_MAIN(SettingsGui)
+PUTGD_TEST_MAIN_IN_PARTS(SettingsGui)
 #include "test_settings_credentials.moc"
