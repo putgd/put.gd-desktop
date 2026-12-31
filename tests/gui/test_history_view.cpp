@@ -1515,6 +1515,9 @@ private slots:
   auto physicalTarget=[](const QSize& logical,qreal dpr){
    return QSize(qMax(1,int(std::lround(logical.width()*dpr))),qMax(1,int(std::lround(logical.height()*dpr))));
   };
+  auto fittedOf=[](const QLabel* label){
+   return HistoryWindow::fittedPreviewPixmapForTesting(label);
+  };
 
   HistoryService history(operations);UiSessionFixture fixture(settings,operations,history);
   // 1. At 100%, 150%, and 200%, the inspector preview scales into physical pixels with matching DPR.
@@ -1526,10 +1529,10 @@ private slots:
    QVERIFY(list&&preview);
    PUTGD_TRY_COMPARE(list->model()->rowCount(),4);
    view.command({{"action","select"},{"ids",QJsonArray{"photo-hd"}}},[](Error e,QJsonObject){QVERIFY(!e);});
-   PUTGD_TRY_VERIFY(!preview->pixmap().isNull()&&view.historyState()["previewSource"].toString()=="local");
+   PUTGD_TRY_VERIFY(!preview->pixmap().isNull()&&!fittedOf(preview).isNull()&&view.historyState()["previewSource"].toString()=="local");
    const QSize available=previewAvailable(preview);
    QVERIFY2(available.width()>50&&available.height()>50,qPrintable(QString("%1x%2").arg(available.width()).arg(available.height())));
-   const auto pm=preview->pixmap();
+   const auto pm=fittedOf(preview);
    const QSize expected=QSize(1920,1080).scaled(physicalTarget(available,dpr),Qt::KeepAspectRatio);
    QCOMPARE(pm.devicePixelRatio(),dpr);
    QCOMPARE(pm.size(),expected);
@@ -1549,33 +1552,49 @@ private slots:
   for(const Case& tc:{Case{1.0,"stripes-100",{354,200}},Case{1.5,"stripes-150",{531,300}},Case{2.0,"stripes-200",{708,400}}}){
    HistoryWindow::setPreviewScaleOverrideForTesting(tc.dpr);
    view.command({{"action","select"},{"ids",QJsonArray{QString::fromLatin1(tc.id)}}},[](Error e,QJsonObject){QVERIFY(!e);});
-   PUTGD_TRY_VERIFY(!preview->pixmap().isNull()&&view.historyState()["previewSource"].toString()=="local");
+   PUTGD_TRY_VERIFY(!preview->pixmap().isNull()&&!fittedOf(preview).isNull()&&view.historyState()["previewSource"].toString()=="local");
    const int inset=2*preview->margin();
    preview->setFixedSize(354+inset,200+inset);
    PUTGD_TRY_COMPARE(previewAvailable(preview),QSize(354,200));
-   PUTGD_TRY_COMPARE(preview->pixmap().devicePixelRatio(),tc.dpr);
-   QCOMPARE(preview->pixmap().size(),tc.px);
+   PUTGD_TRY_COMPARE(fittedOf(preview).devicePixelRatio(),tc.dpr);
+   const auto fitted=fittedOf(preview);
+   QCOMPARE(fitted.size(),tc.px);
 
+   const QPoint originLogical(preview->contentsRect().left()+preview->margin(),preview->contentsRect().top()+preview->margin());
+   const int originX=int(std::lround(originLogical.x()*tc.dpr));
    const QSize surfacePx(int(std::lround(preview->width()*tc.dpr)),int(std::lround(preview->height()*tc.dpr)));
+   auto verifyCrispStripes=[&](const QImage& surface,const char* mode){
+    const int y=surfacePx.height()/2;
+    const int x0=originX+8,x1=originX+tc.px.width()-8;
+    QVERIFY(x1-x0>100);
+    double evenDiffSum=0.0,oddDiffSum=0.0;int evenCount=0,oddCount=0;
+    for(int x=x0;x<x1-1;++x){
+     const int dL=std::abs(qGray(surface.pixel(x,y))-qGray(surface.pixel(x+1,y)));
+     QVERIFY2(dL>=200,qPrintable(QString("%1 dpr=%2 x=%3 dL=%4 (expected crisp 1px stripe, not doubled block)").arg(mode).arg(tc.dpr).arg(x).arg(dL)));
+     if(((x-originX)&1)==0){evenDiffSum+=dL;++evenCount;}
+     else{oddDiffSum+=dL;++oddCount;}
+    }
+    const double evenMean=evenDiffSum/evenCount,oddMean=oddDiffSum/oddCount;
+    const double parityRatio=std::min(evenMean,oddMean)/std::max(evenMean,oddMean);
+    QVERIFY2(parityRatio>=0.95,qPrintable(QString("%1 dpr=%2 parityRatio=%3").arg(mode).arg(tc.dpr).arg(parityRatio)));
+   };
+
    QImage surface(surfacePx,QImage::Format_ARGB32_Premultiplied);
    surface.setDevicePixelRatio(tc.dpr);
    surface.fill(Qt::gray);
-   preview->render(&surface);
-
-   const int originX=int(std::lround((preview->contentsRect().left()+preview->margin())*tc.dpr));
-   const int y=surfacePx.height()/2;
-   const int x0=originX+8,x1=originX+tc.px.width()-8;
-   QVERIFY(x1-x0>100);
-   double evenDiffSum=0.0,oddDiffSum=0.0;int evenCount=0,oddCount=0;
-   for(int x=x0;x<x1-1;++x){
-    const int dL=std::abs(qGray(surface.pixel(x,y))-qGray(surface.pixel(x+1,y)));
-    QVERIFY2(dL>=200,qPrintable(QString("dpr=%1 x=%2 dL=%3 (expected crisp 1px stripe, not doubled block)").arg(tc.dpr).arg(x).arg(dL)));
-    if(((x-originX)&1)==0){evenDiffSum+=dL;++evenCount;}
-    else{oddDiffSum+=dL;++oddCount;}
+   {
+    QPainter painter(&surface);
+    painter.drawPixmap(QPointF(originLogical),fitted);
    }
-   const double evenMean=evenDiffSum/evenCount,oddMean=oddDiffSum/oddCount;
-   const double parityRatio=std::min(evenMean,oddMean)/std::max(evenMean,oddMean);
-   QVERIFY2(parityRatio>=0.95,qPrintable(QString("dpr=%1 parityRatio=%2").arg(tc.dpr).arg(parityRatio)));
+   verifyCrispStripes(surface,"fitted");
+
+   if(std::abs(preview->devicePixelRatioF()-tc.dpr)<1e-6){
+    QImage rendered(surfacePx,QImage::Format_ARGB32_Premultiplied);
+    rendered.setDevicePixelRatio(tc.dpr);
+    rendered.fill(Qt::gray);
+    preview->render(&rendered);
+    verifyCrispStripes(rendered,"render");
+   }
   }
  }
  void previewRefitsOnDevicePixelRatioChangeResizeAndVideoBadge(){
@@ -1625,6 +1644,9 @@ private slots:
   auto physicalTarget=[](const QSize& logical,qreal dpr){
    return QSize(qMax(1,int(std::lround(logical.width()*dpr))),qMax(1,int(std::lround(logical.height()*dpr))));
   };
+  auto fittedOf=[](const QLabel* label){
+   return HistoryWindow::fittedPreviewPixmapForTesting(label);
+  };
 
   HistoryWindow::setPreviewScaleOverrideForTesting(1.0);
   HistoryService history(operations);UiSessionFixture fixture(settings,operations,history);
@@ -1635,26 +1657,26 @@ private slots:
   PUTGD_TRY_VERIFY(view.windowHandle()!=nullptr);
   PUTGD_TRY_COMPARE(list->model()->rowCount(),2);
   view.command({{"action","select"},{"ids",QJsonArray{"item-photo"}}},[](Error e,QJsonObject){QVERIFY(!e);});
-  PUTGD_TRY_VERIFY(!preview->pixmap().isNull()&&view.historyState()["previewSource"].toString()=="local");
+  PUTGD_TRY_VERIFY(!preview->pixmap().isNull()&&!fittedOf(preview).isNull()&&view.historyState()["previewSource"].toString()=="local");
 
   const QSize baseAvail=previewAvailable(preview);
-  QCOMPARE(preview->pixmap().devicePixelRatio(),1.0);
-  QCOMPARE(preview->pixmap().size(),QSize(1920,1080).scaled(baseAvail,Qt::KeepAspectRatio));
+  QCOMPARE(fittedOf(preview).devicePixelRatio(),1.0);
+  QCOMPARE(fittedOf(preview).size(),QSize(1920,1080).scaled(baseAvail,Qt::KeepAspectRatio));
 
   // 1. DevicePixelRatioChange refits synchronously on Qt >= 6.6.
 #if QT_VERSION >= QT_VERSION_CHECK(6,6,0)
   HistoryWindow::setPreviewScaleOverrideForTesting(2.0);
   QEvent dprEvent(QEvent::DevicePixelRatioChange);
   QCoreApplication::sendEvent(preview,&dprEvent);
-  QCOMPARE(preview->pixmap().devicePixelRatio(),2.0);
-  QCOMPARE(preview->pixmap().size(),QSize(1920,1080).scaled(physicalTarget(baseAvail,2.0),Qt::KeepAspectRatio));
+  QCOMPARE(fittedOf(preview).devicePixelRatio(),2.0);
+  QCOMPARE(fittedOf(preview).size(),QSize(1920,1080).scaled(physicalTarget(baseAvail,2.0),Qt::KeepAspectRatio));
 #endif
 
   // 2. QWindow::screenChanged refits synchronously on Qt 6.4.2 and newer.
   HistoryWindow::setPreviewScaleOverrideForTesting(1.5);
   emit view.windowHandle()->screenChanged(view.screen());
-  QCOMPARE(preview->pixmap().devicePixelRatio(),1.5);
-  QCOMPARE(preview->pixmap().size(),QSize(1920,1080).scaled(physicalTarget(baseAvail,1.5),Qt::KeepAspectRatio));
+  QCOMPARE(fittedOf(preview).devicePixelRatio(),1.5);
+  QCOMPARE(fittedOf(preview).size(),QSize(1920,1080).scaled(physicalTarget(baseAvail,1.5),Qt::KeepAspectRatio));
 
   // 3. Even without a DPR/screen event, painting detects the stale scale and refits.
   HistoryWindow::setPreviewScaleOverrideForTesting(2.0);
@@ -1662,16 +1684,16 @@ private slots:
    QImage paintBuf(preview->size(),QImage::Format_ARGB32_Premultiplied);
    preview->render(&paintBuf);
   }
-  PUTGD_TRY_COMPARE(preview->pixmap().devicePixelRatio(),2.0);
-  QCOMPARE(preview->pixmap().size(),QSize(1920,1080).scaled(physicalTarget(baseAvail,2.0),Qt::KeepAspectRatio));
+  PUTGD_TRY_COMPARE(fittedOf(preview).devicePixelRatio(),2.0);
+  QCOMPARE(fittedOf(preview).size(),QSize(1920,1080).scaled(physicalTarget(baseAvail,2.0),Qt::KeepAspectRatio));
 
   // 4. Resizing at 200% refits to physical pixels and never reverts to a stale 1x pixmap.
   for(const QSize& next:{QSize(260,160),QSize(420,250)}){
    preview->setFixedSize(next);
    PUTGD_TRY_COMPARE(preview->size(),next);
    const QSize avail=previewAvailable(preview);
-   QCOMPARE(preview->pixmap().devicePixelRatio(),2.0);
-   QCOMPARE(preview->pixmap().size(),QSize(1920,1080).scaled(physicalTarget(avail,2.0),Qt::KeepAspectRatio));
+   QCOMPARE(fittedOf(preview).devicePixelRatio(),2.0);
+   QCOMPARE(fittedOf(preview).size(),QSize(1920,1080).scaled(physicalTarget(avail,2.0),Qt::KeepAspectRatio));
   }
 
   // 5. Expanded preview dialog also renders at physical pixels and refits on screen change.
@@ -1680,24 +1702,24 @@ private slots:
   QPointer<QLabel> expanded;
   PUTGD_TRY_VERIFY((dialog=view.findChild<QDialog*>("historyExpandedPreview"))&&dialog->isVisible()&&dialog->windowHandle()
                    &&(expanded=dialog->findChild<QLabel*>("historyExpandedImage"))&&!expanded->pixmap().isNull()
-                   &&previewAvailable(expanded).width()>=100);
+                   &&!fittedOf(expanded).isNull()&&previewAvailable(expanded).width()>=100);
   const QSize expandedAvail=previewAvailable(expanded);
-  QCOMPARE(expanded->pixmap().devicePixelRatio(),2.0);
-  QCOMPARE(expanded->pixmap().size(),QSize(1920,1080).scaled(physicalTarget(expandedAvail,2.0),Qt::KeepAspectRatio));
+  QCOMPARE(fittedOf(expanded).devicePixelRatio(),2.0);
+  QCOMPARE(fittedOf(expanded).size(),QSize(1920,1080).scaled(physicalTarget(expandedAvail,2.0),Qt::KeepAspectRatio));
   HistoryWindow::setPreviewScaleOverrideForTesting(1.5);
   emit dialog->windowHandle()->screenChanged(dialog->screen());
-  QCOMPARE(expanded->pixmap().devicePixelRatio(),1.5);
-  QCOMPARE(expanded->pixmap().size(),QSize(1920,1080).scaled(physicalTarget(expandedAvail,1.5),Qt::KeepAspectRatio));
+  QCOMPARE(fittedOf(expanded).devicePixelRatio(),1.5);
+  QCOMPARE(fittedOf(expanded).size(),QSize(1920,1080).scaled(physicalTarget(expandedAvail,1.5),Qt::KeepAspectRatio));
   dialog->close();
   PUTGD_TRY_VERIFY(!dialog);
 
   // 6. Video badge paints in logical coordinates on a HiDPI pixmap (centered play icon & corner duration pill).
   HistoryWindow::setPreviewScaleOverrideForTesting(2.0);
   view.command({{"action","select"},{"ids",QJsonArray{"item-video"}}},[](Error e,QJsonObject){QVERIFY(!e);});
-  PUTGD_TRY_VERIFY(!preview->pixmap().isNull()&&preview->pixmap().devicePixelRatio()==2.0
-                   &&preview->pixmap().width()>=64&&preview->pixmap().height()>=64
-                   &&preview->pixmap().toImage().pixelColor(4,4)==QColor(0,255,0));
-  const QImage videoImg=preview->pixmap().toImage();
+  PUTGD_TRY_VERIFY(!preview->pixmap().isNull()&&fittedOf(preview).devicePixelRatio()==2.0
+                   &&fittedOf(preview).width()>=64&&fittedOf(preview).height()>=64
+                   &&fittedOf(preview).toImage().pixelColor(4,4)==QColor(0,255,0));
+  const QImage videoImg=fittedOf(preview).toImage();
   QCOMPARE(videoImg.pixelColor(4,4),QColor(0,255,0));
   QVERIFY2(videoImg.pixelColor(videoImg.width()/2,videoImg.height()/2)!=QColor(0,255,0),
    "Video play badge was not drawn at the center of the HiDPI pixmap");
@@ -1707,7 +1729,10 @@ private slots:
   // 7. Moving back to a 100% display refits cleanly to 1x.
   HistoryWindow::setPreviewScaleOverrideForTesting(1.0);
   emit view.windowHandle()->screenChanged(view.screen());
-  QCOMPARE(preview->pixmap().devicePixelRatio(),1.0);
+  const QSize videoAvail=previewAvailable(preview);
+  const QSize videoDecoded=QSize(640,360).scaled(900,540,Qt::KeepAspectRatio);
+  QCOMPARE(fittedOf(preview).devicePixelRatio(),1.0);
+  QCOMPARE(fittedOf(preview).size(),videoDecoded.scaled(videoAvail,Qt::KeepAspectRatio));
  }
 };QTEST_MAIN(HistoryGui)
 #include "test_history_view.moc"

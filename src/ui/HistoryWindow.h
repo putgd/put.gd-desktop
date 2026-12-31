@@ -4,6 +4,7 @@
 #include <atomic>
 #include <memory>
 #include <functional>
+#include <QPixmap>
 #include <QPointer>
 #include <QSet>
 class QTextDocument;class QGridLayout;class QCheckBox;class QDialog;class QMessageBox;class QSplitter;class QVBoxLayout;class QScrollArea;class QStackedWidget;class QResizeEvent;class QListView;class QLabel;class QPushButton;class QPlainTextEdit;class QTimer;class QAction;class QLineEdit;class QComboBox;class QProgressBar;class QToolButton;
@@ -66,8 +67,9 @@ public:HistoryWindow(UiSession&,QWidget* parent=nullptr);void refresh();QJsonObj
 // The active operations History last read (operation.recent); activityChanged follows them.
  QJsonArray activeOperations()const;
 #ifdef PUTGD_TESTING_HOOKS
- // Test-only display scale override for verifying HistoryPreview HiDPI rendering under offscreen QPA.
+ // Test-only display scale override and fitted-pixmap accessor for verifying HistoryPreview HiDPI rendering under offscreen QPA.
  static void setPreviewScaleOverrideForTesting(qreal scale=0.0);
+ static QPixmap fittedPreviewPixmapForTesting(const QLabel* preview);
 #endif
 signals:void viewChosen(const QString& mode);void detailsChosen(bool wanted);void viewStateChanged();void activityChanged();
  // Open error log on History's error notice: the entry {id}, or the newest about {historyId, kind} (#1753).

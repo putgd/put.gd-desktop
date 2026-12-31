@@ -295,6 +295,9 @@ public:
  QWidget* tabAfter=nullptr;
  void setImage(const QImage& source,bool isVideo){image=source;recording=isVideo;setFocusPolicy(expandable()?Qt::StrongFocus:Qt::NoFocus);if(expandable()&&tabAfter)QWidget::setTabOrder(tabAfter,this);if(expandable()){QPixmap cursor(28,28);cursor.fill(Qt::transparent);QPainter p(&cursor);p.setRenderHint(QPainter::Antialiasing);QPainterPath zoom;zoom.addEllipse(QRectF(3,3,15,15));zoom.moveTo(16,16);zoom.lineTo(24,24);zoom.moveTo(7,10.5);zoom.lineTo(14,10.5);zoom.moveTo(10.5,7);zoom.lineTo(10.5,14);p.setPen(QPen(Qt::white,4,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));p.drawPath(zoom);p.setPen(QPen(Qt::black,1.8,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));p.drawPath(zoom);p.end();setCursor(QCursor(cursor,10,10));}else unsetCursor();watchScreen();refit();updateExpand();}
  void clearImage(){image={};pressed_=false;resetFitCache();setFocusPolicy(Qt::NoFocus);unsetCursor();clear();updateExpand();}
+#ifdef PUTGD_TESTING_HOOKS
+ QPixmap fittedPixmap;
+#endif
 protected:
  bool event(QEvent* event)override{
   const bool result=QLabel::event(event);
@@ -334,7 +337,12 @@ private:
   screenHandle_=handle;
   screenConnection_=connect(handle,&QWindow::screenChanged,this,[this]{refit();});
  }
- void resetFitCache(){fittedImageKey_=0;fittedTarget_={};fittedDpr_=0.0;fittedRecording_=false;fittedDuration_.clear();}
+ void resetFitCache(){
+  fittedImageKey_=0;fittedTarget_={};fittedDpr_=0.0;fittedRecording_=false;fittedDuration_.clear();
+#ifdef PUTGD_TESTING_HOOKS
+  fittedPixmap={};
+#endif
+ }
  bool pressed_=false;QPoint pressPosition_;
  QPointer<QWindow> screenHandle_;QMetaObject::Connection screenConnection_;
  qint64 fittedImageKey_=0;QSize fittedTarget_;qreal fittedDpr_=0.0;bool fittedRecording_=false;QString fittedDuration_;
@@ -362,6 +370,9 @@ private:
   }
   fittedImageKey_=imageKey;fittedTarget_=physicalTarget;fittedDpr_=dpr;
   fittedRecording_=recording;fittedDuration_=duration;
+#ifdef PUTGD_TESTING_HOOKS
+  fittedPixmap=picture;
+#endif
   setPixmap(picture);
  }
 };
@@ -3470,5 +3481,9 @@ QStringList HistoryWindow::pagesLine(const QList<QJsonArray>& onPages,int items,
 }
 #ifdef PUTGD_TESTING_HOOKS
 void HistoryWindow::setPreviewScaleOverrideForTesting(qreal scale){previewScaleOverride=scale;}
+QPixmap HistoryWindow::fittedPreviewPixmapForTesting(const QLabel* preview){
+ const auto* fitted=dynamic_cast<const HistoryPreview*>(preview);
+ return fitted?fitted->fittedPixmap:QPixmap{};
+}
 #endif
 }
