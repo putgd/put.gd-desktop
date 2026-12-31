@@ -239,13 +239,15 @@ RunPoint ScrollSession::parkPoint(int position, int width, int height) {
     if (position == 2) return {width / 2, 2 * height / 3};
     return {width / 2, height / 3};
 }
-// The point just inside the edge the pointer rests beyond, level with it: the
-// way into the rectangle stays short (on Plasma a pointer that goes back and
-// forth over more than a hundred pixels several times a second is one its
-// user shakes to find, and KWin blows it up).
-RunPoint ScrollSession::entryPoint(RunPoint away, int entryInset, int width, int height) {
-    const int inset = std::min({entryInset, width / 2, height / 2});
-    return {std::clamp(away.x, inset, std::max(inset, width - 1 - inset)), std::clamp(away.y, inset, std::max(inset, height - 1 - inset))};
+// The point in the page's margin at the side edge nearest to where the pointer
+// rests, level with it: a box that scrolls by itself (a log in a forum topic)
+// often begins about 10 px from the page's side, and 48 px in it took the wheel
+// (#4526, #4555). The way into the rectangle stays short (on Plasma a pointer
+// that goes back and forth over more than a hundred pixels several times a
+// second is one its user shakes to find, and KWin blows it up).
+RunPoint ScrollSession::entryPoint(RunPoint away, int edgeInset, int entryInset, int width, int height) {
+    const int side = std::min(edgeInset, width / 2), level = std::min({entryInset, width / 2, height / 2});
+    return {2 * away.x < width ? side : std::max(side, width - 1 - side), std::clamp(away.y, level, std::max(level, height - 1 - level))};
 }
 std::vector<RunPoint> ScrollSession::wheelPoints(int width, int height) const {
     std::vector<RunPoint> points;
@@ -253,7 +255,7 @@ std::vector<RunPoint> ScrollSession::wheelPoints(int width, int height) const {
     const int rows = !opts_.excluded.empty() && opts_.excluded.y > height / 4 ? std::min(opts_.excluded.y, height) : height;
     // A rest inside the frame (the bar inside the rectangle) is no edge to come in from.
     if (away_ && (away_->x < 0 || away_->y < 0 || away_->x >= width || away_->y >= height))
-        points.push_back(entryPoint(*away_, opts_.entryInset, width, rows));
+        points.push_back(entryPoint(*away_, opts_.edgeInset, opts_.entryInset, width, rows));
     for (int position = 0; position < 3; ++position) points.push_back(parkPoint(position, width, rows));
     return points;
 }

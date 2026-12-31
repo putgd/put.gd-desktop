@@ -1075,14 +1075,14 @@ void ScrollCapture::raiseAutoSurfaces() {
     }
     if (surfaceMode() == SurfaceMode::LayerShell && job_->rest) {
         // The wheel points as the session finds them (ScrollSession::wheelPoints),
-        // in desktop logical pixels: the entry just inside the edge the pointer
-        // rests beyond, and the three park points.
+        // in desktop logical pixels: the entry at the side edge the pointer rests
+        // nearest to, and the three park points.
         const int above = insideBar_.top() - rect_.top() - insideBarMargin();
         const int rows = barInside_ && above > rect_.height() / 4 ? above : rect_.height();
         const QPoint at = *job_->rest - rect_.topLeft();
         QList<QPointF> holes;
         if (!QRect(QPoint(), rect_.size()).contains(at)) {
-            const RunPoint e = ScrollSession::entryPoint({at.x(), at.y()}, 48, rect_.width(), rows);
+            const RunPoint e = ScrollSession::entryPoint({at.x(), at.y()}, edgeInsetPx, 48, rect_.width(), rows);
             holes << QPointF(rect_.topLeft()) + QPointF(e.x, e.y);
         }
         for (int position = 0; position < 3; ++position) {
@@ -1580,6 +1580,7 @@ void ScrollCapture::work(std::shared_ptr<Job> job) {
             if (job->kwinStream) options.barLeftOut = kwinHidesRequester;
         }
         options.pointer = true;
+        options.edgeInset = std::max(edgeInsetPx, int(std::lround(edgeInsetPx * sx)));
         options.entryInset = std::max(24, int(std::lround(48 * sy)));
         // Hyprland paints the pointer into the frames whatever was asked: the
         // frames of a wheel step's visit are not the page's.

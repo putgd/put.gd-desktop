@@ -175,6 +175,10 @@ struct SessionStats {
     std::string lastError;
 };
 
+// How far inside the side edge the wheel is turned first, in desktop pixels: in the page's margin, where no box
+// that scrolls by itself takes it, and with the whole of the watch's hole (8 px across) inside the area.
+inline constexpr int edgeInsetPx = 5;
+
 struct SessionOptions {
     scroll::TrackerOptions tracker;
     // The driver at the start.
@@ -249,7 +253,7 @@ struct SessionOptions {
     // The frames show the pointer (Hyprland paints it whatever was asked):
     // frames from a wheel step's visit, and the next, do not go to the tracker.
     bool blindVisits = false;
-    int entryInset = 48, pointerSettleMs = 60, leaveDelayMs = 30;
+    int edgeInset = edgeInsetPx, entryInset = 48, pointerSettleMs = 60, leaveDelayMs = 30;
     // The user took the pointer, or auto-scroll is off on the helper's side:
     // nothing may be injected while it returns true (#1514).
     std::function<bool()> paused;
@@ -295,10 +299,11 @@ public:
     SessionEnd run(const std::atomic<bool>& stop, const std::atomic<bool>& discard);
     const SessionStats& stats() const { return stats_; }
     const scroll::ScrollTracker& tracker() const { return *tracker_; }
-    // Where the wheel is turned: just inside the edge the pointer rests
-    // beyond, else the centre a third down, near the right edge, two thirds down.
+    // Where the wheel is turned: in the page's margin at the side edge the
+    // pointer rests nearest to, else the centre a third down, near the right
+    // edge, two thirds down.
     static RunPoint parkPoint(int position, int width, int height);
-    static RunPoint entryPoint(RunPoint away, int entryInset, int width, int height);
+    static RunPoint entryPoint(RunPoint away, int edgeInset, int entryInset, int width, int height);
     // Where a visit first puts the pointer: this many pixels beside the wheel
     // point, inside the watch's hole around it (8 px across), so the move onto
     // the point is a motion the application sees (#2408).

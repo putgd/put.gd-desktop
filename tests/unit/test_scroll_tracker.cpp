@@ -3895,14 +3895,14 @@ void testKwinWatchRestAndFallbackVisits() {
   using namespace putgd::record;
   const WatchRect screen{0, 0, 1920, 1080};
   const WatchPoint padRest{104, 412};  // 16 px left of a rect at x=120..1740
-  const WatchPoint entryHole{168, 412};
+  const WatchPoint entryHole{125, 412};
   const WatchPoint park0Hole{930, 412};
   const WatchPoint park1Hole{1538, 412};
   const WatchPoint park2Hole{930, 709};
   const WatchRect barCutout{600, 1010, 420, 48};
   const WatchRect padCutout{88, 396, 32, 32};
   const std::vector<WatchRect> cutouts{
-      {164, 408, 8, 8}, {926, 408, 8, 8}, {1534, 408, 8, 8}, {926, 705, 8, 8},
+      {121, 408, 8, 8}, {926, 408, 8, 8}, {1534, 408, 8, 8}, {926, 705, 8, 8},
       barCutout, padCutout,
   };
 
@@ -4063,6 +4063,7 @@ void testKwinWatchRestAndFallbackVisits() {
     opts.autoScroll = true;
     opts.pointer = true;
     opts.away = awayStream;
+    opts.edgeInset = int(std::lround(edgeInsetPx * sim.sx));
     opts.entryInset = std::max(24, int(std::lround(48 * sim.sy)));
     opts.settleMs = 60;
     opts.restQuietMs = 0;
@@ -4082,7 +4083,7 @@ void testKwinWatchRestAndFallbackVisits() {
       // Wire the exact Plasma Wayland logical-hole -> watch-rest lookup.
       std::vector<WatchPoint> holes;
       if (mode != Mode::BarInside) {
-        const RunPoint e = ScrollSession::entryPoint({int(initRest.x - rectX), int(initRest.y - rectY)}, 48, logW, logH);
+        const RunPoint e = ScrollSession::entryPoint({int(initRest.x - rectX), int(initRest.y - rectY)}, edgeInsetPx, 48, logW, logH);
         holes.push_back({double(rectX + e.x), double(rectY + e.y)});
       }
       for (int pos = 0; pos < 3; ++pos) {
@@ -4118,10 +4119,10 @@ void testKwinWatchRestAndFallbackVisits() {
                 !sim.moves.empty() && sim.moves.back().x == park0.x && sim.moves.back().y == park0.y);
     } else if (mode == Mode::Point0Scrollable) {
       // Every scrolling step before the end-of-page centre verification stays on
-      // entryPoint (x=48) and returns to the outside rest (awayStream).
+      // entryPoint (in the margin) and returns to the outside rest (awayStream).
       bool firstTenOnEntry = sim.wheelAts.size() >= 10;
       for (size_t i = 0; firstTenOnEntry && i < 10; ++i) {
-        if (sim.wheelAts[i].x != 48) firstTenOnEntry = false;
+        if (sim.wheelAts[i].x != edgeInsetPx) firstTenOnEntry = false;
       }
       // Initial move is to awayStream, then each visit does beside -> at -> return.
       bool firstTenRestOutside = sim.moves.size() >= 1 + 10 * 3;
