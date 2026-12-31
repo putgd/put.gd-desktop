@@ -134,7 +134,9 @@ private slots:
   QVERIFY(tooltip);
   struct Another:QObject {QWidget* owner;explicit Another(QWidget* widget):owner(widget){}
    bool eventFilter(QObject* watched,QEvent* event)override{if(event->type()==QEvent::EnabledChange)QToolTip::showText(owner->mapToGlobal(QPoint()),"Shown by another control",owner);return QObject::eventFilter(watched,event);}} another(&window);
-  button->installEventFilter(&another);QTest::mouseClick(button,Qt::LeftButton);button->removeEventFilter(&another);QToolTip::hideText();
+  // This field is turned off in the same round as the button, before it.
+  auto* field=window.findChild<QLineEdit*>("credentialAccessKey");QVERIFY(field&&field->isVisible()&&field->isEnabled());
+  field->installEventFilter(&another);QTest::mouseClick(button,Qt::LeftButton);field->removeEventFilter(&another);QToolTip::hideText();
   QVERIFY2(!tooltip,"The click no longer deletes the tooltip, so this test checks nothing");
   QVERIFY(waitFor([&]{return fixture.client.held.size()==1;}));
  }
@@ -268,13 +270,14 @@ private slots:
  // #4460: Save and Test are off while they work, which takes the keyboard from the button that was pressed. The page stays where
  // it is all the same, whether the step works or fails, and the keyboard is back on the button afterwards.
  void pageStaysWhileSaveOrTestRuns_data(){
-  QTest::addColumn<QString>("kind");QTest::addColumn<bool>("advanced");QTest::addColumn<QString>("press");QTest::addColumn<bool>("fails");
-  const auto row=[](const char* name,const char* kind,bool advanced,const char* press,bool fails){QTest::newRow(name)<<kind<<advanced<<press<<fails;};
+  QTest::addColumn<QString>("kind");QTest::addColumn<bool>("advanced");QTest::addColumn<QString>("press");QTest::addColumn<bool>("fails");QTest::addColumn<bool>("top");
+  const auto row=[](const char* name,const char* kind,bool advanced,const char* press,bool fails,bool top=false){QTest::newRow(name)<<kind<<advanced<<press<<fails<<top;};
   row("S3 Save, advanced settings open","s3",true,"storeCredentials",false);row("S3 Test","s3",false,"testDestination",false);row("S3 Test fails","s3",false,"testDestination",true);
   row("SFTP Save","sftp",false,"storeCredentials",false);row("WebDAV Test fails","webdav",false,"testDestination",true);row("Custom uploader Test","custom-http",false,"testDestination",false);
+  row("WebDAV Save, page at the top","webdav",false,"storeCredentials",false,true);
  }
  void pageStaysWhileSaveOrTestRuns(){
-  QFETCH(QString,kind);QFETCH(bool,advanced);QFETCH(QString,press);QFETCH(bool,fails);
+  QFETCH(QString,kind);QFETCH(bool,advanced);QFETCH(QString,press);QFETCH(bool,fails);QFETCH(bool,top);
   QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
   auto profile=Settings::developmentTemplate()["profiles"].toArray().first().toObject();
   if(kind=="s3"){auto settings=profile["settings"].toObject();settings["endpoint"]="https://storage.example.com";profile["settings"]=settings;}
@@ -301,12 +304,13 @@ private slots:
   connect(bar,&QScrollBar::valueChanged,&window,[&](int value){moves.append(QString("%1 -> %2 (range %3), focus on %4, row at %5").arg(row).arg(value).arg(bar->maximum()).arg(name(window.focusWidget())).arg(button->mapTo(&window,QPoint()).y()));row=value;});
   connect(qApp,&QApplication::focusChanged,&window,[&](QWidget*,QWidget* now){focus.append(name(now));});
   for(const bool keyboard:{false,true}){
-   scroll->ensureWidgetVisible(button,0,60);putgd::test::settle(50);row=bar->value();const auto at=button->mapTo(&window,button->rect().center());
+   if(top)bar->setValue(0);else scroll->ensureWidgetVisible(button,0,60);
+   putgd::test::settle(50);row=bar->value();const auto at=button->mapTo(&window,button->rect().center());
    // Nothing is proven on a page that has nowhere to go.
    QVERIFY2(bar->maximum()>0,"The page fits the window, so it can't scroll");moves.clear();focus.clear();
-   if(keyboard){button->setFocus(Qt::TabFocusReason);QTest::keyClick(button,Qt::Key_Space);}else QTest::mouseClick(window.windowHandle(),Qt::LeftButton,{},at);
+   if(keyboard||top){button->setFocus(Qt::TabFocusReason);QTest::keyClick(button,Qt::Key_Space);}else QTest::mouseClick(window.windowHandle(),Qt::LeftButton,{},at);
    QVERIFY(!button->isEnabled());PUTGD_TRY_VERIFY(idle()&&button->isEnabled());putgd::test::settle(100);
-   const auto told=QString("%1: page moved [%2]\n focus went [%3], button from %4 to %5").arg(keyboard?"keyboard":"mouse",moves.join("; "),focus.join(", ")).arg(at.y()).arg(button->mapTo(&window,button->rect().center()).y());
+   const auto told=QString("%1: page moved [%2]\n focus went [%3], button from %4 to %5").arg(keyboard||top?"keyboard":"mouse",moves.join("; "),focus.join(", ")).arg(at.y()).arg(button->mapTo(&window,button->rect().center()).y());
    if(!moves.isEmpty()||window.focusWidget()!=button)wrong.append(told);
    if(press=="storeCredentials")break;   // the login is stored now and its fields are empty
   }
