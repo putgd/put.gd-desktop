@@ -346,7 +346,10 @@ private slots:
   choose(elsewhere);type(other,"synthetic-earlier");choose(kind);PUTGD_TRY_VERIFY(idle());type(here,"synthetic-third");QVERIFY(press());
   choose(elsewhere);QVERIFY(holds(other,"synthetic-earlier")&&!other.first()->isEnabled());
   secrets.answer();PUTGD_TRY_VERIFY(window.settings()->saveViewState()["setupJobs"]==QJsonArray{});QVERIFY(holds(other,"synthetic-earlier"));
-  choose(kind);PUTGD_TRY_VERIFY(idle());QVERIFY(holds(here,{}));type(here,"synthetic-fourth");
+  choose(kind);PUTGD_TRY_VERIFY(idle());QVERIFY(holds(here,{}));
+  // Imgur takes the answer of a setup step by itself. The stored login goes all the same.
+  type(here,"synthetic-fourth");QVERIFY(press());choose("imgur");secrets.answer();PUTGD_TRY_VERIFY(window.settings()->saveViewState()["setupJobs"]==QJsonArray{});
+  choose(kind);PUTGD_TRY_VERIFY(idle());QVERIFY(holds(here,{}));type(here,"synthetic-fifth");
   // Closing the page clears it as before, and a late Cancel doesn't bring it back.
   QVERIFY(press());window.settings()->close();QVERIFY(holds(here,{}));
   secrets.answer(cancelled);PUTGD_VERIFY_STEADY(holds(here,{}),300);

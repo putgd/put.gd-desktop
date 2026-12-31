@@ -6219,6 +6219,8 @@ void SettingsWindow::pollSetup(){
    setupJobs_.removeAt(index);updateSetupButton();if(setupJobs_.isEmpty())setupTimer_->stop();
    if(e)e.message=putgd::strings::settings::settings_window::setup_result_gone();
    else{const auto error=data["error"].toObject();e={error["code"].toString(),error["message"].toString(),error["details"].toObject()};}
+   // Before the services' own handlers below: one of them can take the answer when its service is shown by now.
+   if(!e&&job["kind"]=="storeCredentials"&&!sftpClearDone)clearStoredCredentialInputs(job["profileId"].toString(),job["provider"].toString());
    // A test is for the shown destination while its connection is the one tested, the rule
    // its row follows: a rename or a reorder during the test keeps it current (#1692).
    const bool currentTest=job["profileId"]==profileId_->text()&&job["fingerprint"]==destinationcheck::fingerprint(editedProfile());
@@ -6246,7 +6248,6 @@ void SettingsWindow::pollSetup(){
     // A custom uploader's test shows the start of a reply it could not read, so the Response fields can be fixed.
     if(const auto excerpt=data["result"].toObject()["replyExcerpt"].toString();!excerpt.isEmpty())e.message=strings::settings::notice::followed_by(e.message,putgd::strings::settings::settings_window::reply_began(excerpt));
     status(e);if(data["kind"]=="connectAccount"&&data["profileId"]==profileId_->text())protonAccount_->setText(putgd::strings::settings::settings_window::connection_failed(e.message));}else {
-    if(data["kind"]=="storeCredentials"&&!sftpClearDone)clearStoredCredentialInputs(job["profileId"].toString(),job["provider"].toString());
     if(data["kind"]=="storeCredentials"||data["kind"]=="unlockCredentials"||data["kind"]=="storeEncryptPassphrase"||data["kind"]=="unlockEncryptPassphrase")refreshCredentialHint();
     const auto result=data["result"].toObject();const auto kind=data["kind"].toString();
     // #1871: SFTP's own setup steps, for the destination they were asked about.
