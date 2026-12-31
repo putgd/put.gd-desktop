@@ -1452,8 +1452,9 @@ private slots:
    PUTGD_TRY_COMPARE(provider->checkCompletions.size(), 3);
    PUTGD_VERIFY_STEADY(provider->checkCompletions.size() == 3, 100);
 
-   // Drain remaining probes.
-   while (provider->checks.load() < 5 || !provider->checkCompletions.isEmpty()) {
+   // Drain the other four probes. `checks` counts a probe before its completion is
+   // queued here, so it can't tell whether one is still on its way.
+   for (int i = 0; i < 4; ++i) {
     PUTGD_TRY_VERIFY(!provider->checkCompletions.isEmpty());
     provider->checkCompletions.takeFirst()();
    }
@@ -1495,7 +1496,7 @@ private slots:
    PUTGD_TRY_VERIFY(!id.isEmpty());
    PUTGD_TRY_COMPARE(provider->checkCompletions.size(), 2);
    PUTGD_VERIFY_STEADY(provider->checkCompletions.size() == 2, 150);
-   while (provider->checks.load() < 4 || !provider->checkCompletions.isEmpty()) {
+   for (int i = 0; i < 4; ++i) {
     PUTGD_TRY_VERIFY(!provider->checkCompletions.isEmpty());
     provider->checkCompletions.takeFirst()();
    }
