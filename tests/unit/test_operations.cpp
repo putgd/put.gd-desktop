@@ -48,6 +48,43 @@ public:
   if(pending)std::exchange(pending,{})({"copy_suppressed","Synthetic unsent native commit cancelled",{}});
  }
 };
+namespace {
+// #4426: destinations that ignore the "only if free" condition, as some S3 and WebDAV servers do.
+struct IgnoringProvider final : public StorageProvider {
+ OpaqueProvider inner;
+ std::function<void()> beforeUpload, afterCheck; // on the worker's thread, for "shot.txt" only
+ IgnoringProvider() { inner.concurrency = 4; }
+ ProviderCapabilities capabilities(const Destination& d) const override { return inner.capabilities(d); }
+ int maximumConcurrentRequests(const Destination& d) const override { return inner.maximumConcurrentRequests(d); }
+ QString serializationKey(const Destination& d, const QJsonObject& o, const QString& n) const override { return inner.serializationKey(d, o, n); }
+ Error validateSettings(const QJsonObject& s) const override { return inner.validateSettings(s); }
+ void stat(const StorageReceipt& r, std::function<void(StatResult)> cb) override { inner.stat(r, std::move(cb)); }
+ // Like Backblaze B2: only this item's own copy is looked for.
+ void reconcile(const UploadRequest& r, std::function<void(StatResult)> cb) override { inner.reconcile(r, [cb](StatResult s) { if (s.status == "foreign") s.status = "missing"; cb(s); }); }
+ void remove(const DeleteRequest& r, DurableCheckpoint d, std::function<void(DeleteResult)> cb) override { inner.remove(r, std::move(d), std::move(cb)); }
+ void checkName(const Destination& d, const QString& name, std::function<void(NameCheck)> cb, std::shared_ptr<std::atomic_bool> c = {}) override {
+  NameCheck result;
+  inner.checkName(d, name, [&](NameCheck r) { result = std::move(r); }, std::move(c));
+  if (name == QLatin1String("shot.txt") && afterCheck) afterCheck();
+  cb(result);
+ }
+ void upload(const UploadRequest& r, std::function<void(UploadResult)> cb) override {
+  if (r.candidate == QLatin1String("shot.txt") && beforeUpload) beforeUpload();
+  if (r.cancellation && r.cancellation->load()) { cb({"failed", {}, {"cancelled", "Synthetic upload cancelled", {}}}); return; }
+  auto request = r;
+  request.condition.clear();
+  inner.upload(request, std::move(cb));
+ }
+};
+QJsonObject originalNames(const QString& root, const QString& policy = "rename") {
+ auto doc = configuration(root, false);
+ auto naming = doc["naming"].toObject();
+ naming["mode"] = "original";
+ naming["collisionPolicy"] = policy;
+ doc["naming"] = naming;
+ return doc;
+}
+}
 class OperationsTest:public QObject {
  Q_OBJECT
 private slots:
@@ -2112,6 +2149,110 @@ private slots:
    QCOMPARE(provider->inner.objects.size(), 5);
    restarted.shutdown();
   }
+ }
+ // The second operation, an album's worth of files, gets its "free" answer, and the first one's upload of that name
+ // ends before the second reaches its own: it never waits for the first, and still may not replace it.
+ void nameTakenBetweenCheckAndUploadIsNotReplaced_data() {
+  QTest::addColumn<QString>("policy");
+  QTest::addColumn<bool>("cancel");
+  QTest::addColumn<QString>("status");
+  QTest::newRow("rename") << "rename" << false << "uploaded";
+  QTest::newRow("skip") << "skip" << false << "skipped";
+  QTest::newRow("cancelled-while-checked-again") << "skip" << true << "cancelled";
+ }
+ void nameTakenBetweenCheckAndUploadIsNotReplaced() {
+  QFETCH(QString, policy);
+  QFETCH(bool, cancel);
+  QFETCH(QString, status);
+  QTemporaryDir d;
+  QDir().mkpath(d.filePath("second"));
+  auto provider = std::make_shared<IgnoringProvider>();
+  std::atomic_int shotChecks{0};
+  std::atomic_bool firstEnded{false}, cancelSent{!cancel};
+  const auto wait = [](auto done) { for (int i = 0; i < 1000 && !done(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10)); };
+  provider->afterCheck = [&] {
+   const int check = ++shotChecks;
+   if (check == 2) wait([&] { return firstEnded.load(); });
+   if (check == 3) wait([&] { return cancelSent.load(); });
+  };
+  provider->beforeUpload = [&] { wait([&] { return shotChecks.load() >= 2; }); };
+  ProviderRegistry registry;
+  registry.add("opaque", provider);
+  SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
+  QVERIFY(settings.save(originalNames(d.path(), policy), {}));
+  Source source;
+  source.payload.kind = "files";
+  source.payload.files = {fixture(d.path(), "shot.txt", "first")};
+  OperationService ops(d.filePath("data"), settings, registry, source);
+  PUTGD_TRY_VERIFY(ops.ready());
+  QString first, second;
+  ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); first = r["operationId"].toString(); });
+  PUTGD_TRY_COMPARE(shotChecks.load(), 1);
+  source.payload.files = {fixture(d.filePath("second"), "shot.txt", "second"), fixture(d.filePath("second"), "other.txt", "other")};
+  ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); second = r["operationId"].toString(); });
+  PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 1);
+  firstEnded = true;
+  if (cancel) {
+   PUTGD_TRY_COMPARE(shotChecks.load(), 3);
+   ops.cancel(second, [](Error e, QJsonObject) { QVERIFY(!e); });
+   cancelSent = true;
+  }
+  PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
+  HistoryStore journal(ops.databasePath());
+  const auto one = journal.operation(first), two = journal.operation(second);
+  QCOMPARE(one.stateName(), QString("completed"));
+  QCOMPARE(one.items[0].candidate, QString("shot.txt"));
+  QCOMPARE(provider->inner.objects.value(OpaqueProvider::fileId("shot.txt")).publicationId, one.items[0].publicationId);
+  QCOMPARE(two.items[0].uploadStatus, status);
+  QCOMPARE(two.items[0].candidate != QString("shot.txt"), policy == "rename");
+  if (policy != "rename") return;
+  QCOMPARE(two.stateName(), QString("completed"));
+  QCOMPARE(two.items[1].candidate, QString("other.txt"));
+  QCOMPARE(provider->inner.objects.size(), 3);
+  // One check for each of the three files, then the taken name again and the new name.
+  QCOMPARE(provider->inner.checks.load(), 5);
+  QCOMPARE(provider->inner.uploads.load(), 3);
+  ops.shutdown();
+ }
+ // Another upload may take the name between Cancel and Retry.
+ void retryAfterCancelDoesNotReplaceALaterUpload() {
+  QTemporaryDir d;
+  QDir().mkpath(d.filePath("second"));
+  auto provider = std::make_shared<IgnoringProvider>();
+  std::atomic_bool uploading{false}, cancelled{false};
+  provider->beforeUpload = [&] { uploading = true; for (int i = 0; i < 1000 && !cancelled; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10)); };
+  ProviderRegistry registry;
+  registry.add("opaque", provider);
+  SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
+  QVERIFY(settings.save(originalNames(d.path()), {}));
+  Source source;
+  source.payload.kind = "files";
+  source.payload.files = {fixture(d.path(), "shot.txt", "first")};
+  OperationService ops(d.filePath("data"), settings, registry, source);
+  PUTGD_TRY_VERIFY(ops.ready());
+  QString first, second;
+  ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); first = r["operationId"].toString(); });
+  PUTGD_TRY_VERIFY(uploading.load());
+  ops.cancel(first, [](Error e, QJsonObject) { QVERIFY(!e); });
+  cancelled = true;
+  PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
+  HistoryStore journal(ops.databasePath());
+  QCOMPARE(journal.operation(first).items[0].uploadStatus, QString("cancelled"));
+  source.payload.files = {fixture(d.filePath("second"), "shot.txt", "second")};
+  ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); second = r["operationId"].toString(); });
+  PUTGD_TRY_VERIFY(!second.isEmpty());
+  PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
+  bool retried = false;
+  ops.retry(first, [&](Error e, QJsonObject) { QVERIFY(!e); retried = true; });
+  PUTGD_TRY_VERIFY(retried);
+  PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
+  const auto one = journal.operation(first).items[0], two = journal.operation(second).items[0];
+  QCOMPARE(one.uploadStatus, QString("uploaded"));
+  QCOMPARE(two.candidate, QString("shot.txt"));
+  QVERIFY(one.candidate != two.candidate);
+  QCOMPARE(provider->inner.objects.value(OpaqueProvider::fileId("shot.txt")).publicationId, two.publicationId);
+  QCOMPARE(provider->inner.objects.size(), 2);
+  ops.shutdown();
  }
 };
 QTEST_GUILESS_MAIN(OperationsTest)
