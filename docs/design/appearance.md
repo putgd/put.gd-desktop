@@ -196,10 +196,15 @@ each at least 3:1 on typical panels of its kind:
 | Recording dot | `#F0524F` | `#C8302B` | the `live` token |
 
 The window palette has no blue, and its `success` green is too close to the idle
-glyph to read as finished at 16 px, so the tray keeps those two of its own. The
-menu glyphs use the idle tint. The resident's full diagnostics (`ui.snapshot`
-`diagnostics`, and diagnostics packages) report the choice as
-`trayTint {panel, source, color}`.
+glyph to read as finished at 16 px, so the tray keeps those two of its own.
+The resident's full diagnostics (`ui.snapshot` `diagnostics`, and diagnostics
+packages) report the choice as `trayTint {panel, source, color}`.
+
+The glyphs in the tray menu don't follow the panel. Under X11 the desktop draws
+that menu in a colour put.gd can't ask for, often light over a dark panel, so
+they have one mid grey, `#878783` (`Theme::trayMenuIcon`), at least 3:1 on light
+and on dark menus (#4452). put.gd's own menu, under Wayland and on Cinnamon, has
+no glyphs.
 
 The item publishes its glyph as `IconPixmap`. Ayatana's and Canonical's
 `indicator-application-service` (the tray of Ubuntu Budgie 26.04's default
