@@ -671,6 +671,31 @@ private slots:
   for(int i=1;i<=2;++i){record->click();QTest::keyClick(record,Qt::Key_Escape);PUTGD_COMPARE_STEADY(Announcements::said(),QStringList(i,cancelled),20);}
   record->click();editor.hide();PUTGD_COMPARE_STEADY(Announcements::said().size(),2,20);
  }
+ // #4384: clicking Check again shows a single checking status message rather than duplicating "Checking…".
+ void shortcutCheckAgainDoesNotDuplicateCheckingLabel(){
+  ShortcutEditor editor;
+  editor.setActions(Settings::defaults()["actions"].toObject());
+  const QJsonObject declined{{"holder","portal"},{"available",true},{"declined",true},{"bindings",QJsonObject{}}};
+  editor.setStatus(declined);
+  editor.show();
+  putgd::test::settle(1);
+  std::function<void(Error,QJsonObject)> finishCheck;
+  editor.setRefreshAction([&](auto reply){finishCheck=std::move(reply);});
+  auto* statusText=editor.findChild<QLabel*>("shortcutStatus");
+  auto* refreshButton=editor.findChild<QPushButton*>("refreshShortcutSupport");
+  QVERIFY(statusText&&refreshButton&&refreshButton->isVisible());
+  refreshButton->click();
+  QVERIFY(finishCheck);
+  const auto checking=editor.inspectState()["status"].toObject();
+  QVERIFY(checking["checking"].toBool());
+  QCOMPARE(statusText->text(),QStringLiteral("Checking desktop hotkeys\u2026"));
+  QVERIFY(refreshButton->isHidden());
+  QVERIFY(checking["action"].toString().isEmpty());
+  finishCheck({},declined);
+  QVERIFY(!editor.inspectState()["status"].toObject()["checking"].toBool());
+  QVERIFY(refreshButton->isVisible());
+  QCOMPARE(refreshButton->text(),putgd::strings::settings::shortcut_editor::ask_again());
+ }
  // #2977: Settings and Destinations both hold the line at the bottom; only the one that shows is said.
  void theStatusLineIsSaidOnThePageThatShows(){
   if(!Announcements::supported)QSKIP("Qt before 6.8 has no announcement event");

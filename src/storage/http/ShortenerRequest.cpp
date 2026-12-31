@@ -204,7 +204,7 @@ Result runRequest(const QJsonObject& def, const QString& token, const QString& t
     const auto link = out[field].toString();
     const QUrl url(link, QUrl::StrictMode);
     if (link.size() > 4096 || !OperationItem::safePageLink(link) || url.authority().contains('@') ||
-        url.hasFragment() || (!token.isEmpty() && (QUrl::fromPercentEncoding(link.toUtf8()).contains(token, Qt::CaseInsensitive) || !http::storedValueIn(link, {{"token", token}}).isEmpty())) ||
+        url.hasFragment() || (!token.isEmpty() && (QUrl::fromPercentEncoding(link.toUtf8()).contains(token, Qt::CaseInsensitive) || !http::storedValueIn(link, {{http::secretKey(http::extraSecretsList(), "token"), token}}).isEmpty())) ||
         (api.auth == Auth::None && url.host() != QUrl(base).host())) return uncertain(test);
     QString identity;
     // Bitly returns 200 for a reused link. TinyURL must echo our fresh
