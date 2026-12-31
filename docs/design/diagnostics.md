@@ -765,9 +765,16 @@ skipped or failed upload still answers successfully with `path`, plus
   on 2026-10-20, [evidence](https://github.com/putgd/put.gd-evidence/blob/874703b35562c732268c6fe0bc9b42614ffda928/records/2026-10-20-round10-proton/README.md)).
   On Catbox the warning says anyone with the link can download the package until it is deleted
   in History, and on Litterbox until Litterbox deletes it at the destination's expiry, which can't
-  come sooner. An anonymous Catbox destination is refused, and nothing is uploaded
-  (`diagnostics_destination_unsuitable`), because the package could never be deleted.
-  `diagnostics.uploadTarget` answers `available: false` with that reason.
+  come sooner. On Nextcloud the share link expires after 7 days (or sooner if the server enforces
+  a shorter expiry) and the warning notes revoking the link or deleting the file in History. On
+  WebDAV, SFTP (with a Link address) and custom HTTP destinations with a deletion URL, the warning
+  says anyone with the link can download the package and to delete it from History when no longer
+  needed; on a custom HTTP destination without a deletion URL, it warns that put.gd can't delete
+  the file from the destination. An anonymous Catbox destination (whose files could never be
+  deleted), a destination that doesn't accept `.zip` files (such as Imgur or a custom HTTP
+  uploader that doesn't accept files), or a destination that doesn't create links (such as SFTP
+  without a Link address) is refused upfront (`diagnostics_destination_unsuitable`), and nothing
+  is uploaded. `diagnostics.uploadTarget` answers `available: false` with that reason.
 - **History:** the upload is an ordinary history entry (operation action
   `diagnostics`). On S3 it can be deleted from the destination like any upload.
   Proton refuses remote deletion (`unsupported_capability`), as for every
@@ -777,7 +784,7 @@ skipped or failed upload still answers successfully with `path`, plus
   one whose upload failed stays in, like any failure.
 
 The reply adds `upload` (`profileId`, `label`, `provider`, `publicLink`,
-`warning`, `shareExpirationDays` for Proton, `operationId`, `historyId`, `name`,
+`warning`, `shareExpirationDays` for Proton and Nextcloud, `operationId`, `historyId`, `name`,
 `state`), and `link` (with `linkCopied` when asked), or `uploadError`:
 
 | Code | Meaning |
@@ -785,7 +792,7 @@ The reply adds `upload` (`profileId`, `label`, `provider`, `publicLink`,
 | `diagnostics_no_destination` | No action uploads anywhere; the package is local only |
 | `diagnostics_destination_failing` | The last upload to this destination failed with a credential or configuration error (`details.lastError`, `details.operationId`); fix it in Destinations first |
 | `diagnostics_destination_unavailable` | Test connection failed (`details.error`) |
-| `diagnostics_destination_unsuitable` | The destination is Catbox with anonymous uploads, whose files can't be deleted (`details.profileId`); choose another destination, or switch it to uploads with the userhash |
+| `diagnostics_destination_unsuitable` | The destination can't host a deletable, linkable `.zip` package: anonymous Catbox (can't be deleted), a destination that doesn't accept `.zip` files (such as Imgur or a non-file custom HTTP uploader), or a destination that doesn't create links (such as SFTP without a Link address) (`details.profileId`); choose another destination, switch Catbox to uploads with your userhash, or add a Link address in Destinations |
 | `diagnostics_link_unavailable` | Uploaded, but the destination gives it no link (an S3 profile without a public URL) |
 | a provider code | The upload itself failed, such as `s3_permission_denied`; `details.operationId` names the operation |
 
