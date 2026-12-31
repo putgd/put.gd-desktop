@@ -8,10 +8,12 @@
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdint>
 #include <cstring>
 #include <gst/app/gstappsink.h>
 #include <gst/app/gstappsrc.h>
@@ -960,6 +962,39 @@ private slots:
                  qPrintable(QStringLiteral("moving bg expected blue, got (%1,%2,%3)").arg(movingBg.red()).arg(movingBg.green()).arg(movingBg.blue())));
         QVERIFY2(movingBar.red() > 200 && movingBar.green() > 200 && movingBar.blue() > 200,
                  qPrintable(QStringLiteral("moving bar expected white, got (%1,%2,%3)").arg(movingBar.red()).arg(movingBar.green()).arg(movingBar.blue())));
+    }
+    // #4381: a second click arriving while earlier frames are still in flight must not
+    // make ClickOverlay::active() return false for the first click's active ring.
+    void doubleClickKeepsFirstRingActiveOnBufferedFrames() {
+        ClickOverlay clicks;
+        constexpr std::int64_t firstAt = 1'000'000'000;
+        constexpr std::int64_t bufferedFrame = 1'100'000'000;
+        constexpr std::int64_t secondAt = 1'200'000'000;
+        clicks.add(QPointF(80, 60), ClickOverlay::Left, firstAt);
+        clicks.add(QPointF(80, 60), ClickOverlay::Left, secondAt);
+
+        QVERIFY(!clicks.active(firstAt - 1));
+        QVERIFY(clicks.active(firstAt));
+        QVERIFY(clicks.active(bufferedFrame));
+        QVERIFY(clicks.active(secondAt));
+        QVERIFY(clicks.active(secondAt + ClickOverlay::lifeNs - 1));
+        QVERIFY(!clicks.active(secondAt + ClickOverlay::lifeNs));
+
+        // Verify the first click's ring draws on the buffered frame before the second click.
+        std::vector<std::uint8_t> luma(160 * 120, 16), u(80 * 60, 128), v(80 * 60, 128);
+        clicks.draw({luma.data(), 160, 160, 120, 1, 1, 1},
+                    {u.data(), 80, 80, 60, 1, 2, 2},
+                    {v.data(), 80, 80, 60, 1, 2, 2},
+                    bufferedFrame);
+        QCOMPARE(clicks.drawn(), 1);
+        QVERIFY(std::any_of(luma.cbegin(), luma.cend(), [](std::uint8_t p) { return p != 16; }));
+
+        // An out-of-order delayed click (via ageNs) must not hide a later click's active ring.
+        clicks.add(QPointF(40, 40), ClickOverlay::Right, firstAt + 50'000'000);
+        QVERIFY(clicks.active(secondAt + 350'000'000));
+
+        clicks.clear();
+        QVERIFY(!clicks.active(bufferedFrame));
     }
 };
 }

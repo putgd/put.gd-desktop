@@ -617,7 +617,7 @@ void ControlBar::refresh() {
     const QString audioText = !microphoneLost_.isEmpty() ? (withSound ? putgd::strings::record::overlays::system_audio_microphone_disconnected() : putgd::strings::record::overlays::microphone_disconnected())
         : withSound && narrated ? putgd::strings::record::overlays::system_audio_microphone() : narrated ? putgd::strings::record::overlays::with_microphone() : withSound ? putgd::strings::record::overlays::with_system_audio() : putgd::strings::record::overlays::no_audio();
     const QString formatText = format_->currentData(FormatBox::PurposeRole).toString();
-    lockedFacts_->setToolTip(options_.targetLabel + " · " + audioText + " · " + format_->currentText());
+    lockedFacts_->setToolTip(!microphoneLost_.isEmpty() ? microphoneLost_ : options_.targetLabel + " · " + audioText + " · " + format_->currentText());
     QStringList facts;
     for (const auto& fact : {options_.targetLabel, audioText, formatText}) if (!fact.isEmpty()) facts.append(fact);
     if (options_.clickHighlights) facts.append(putgd::strings::record::overlays::click_highlights());
@@ -754,7 +754,6 @@ void ControlBar::chooseAudio(std::optional<bool> system, std::optional<bool> mic
 void ControlBar::setMicrophoneLost(const QString& reason) {
     if (microphoneLost_ == reason) return;
     microphoneLost_ = reason;
-    lockedFacts_->setToolTip(reason);
     refresh();
 }
 void ControlBar::paintEvent(QPaintEvent*) {
