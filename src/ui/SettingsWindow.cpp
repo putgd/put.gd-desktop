@@ -5132,7 +5132,9 @@ void SettingsWindow::refreshCredentialHint(){
  if(!stores||credentialHintFor_!=destination)clearCredentialHint(row?putgd::strings::settings::settings_window::cred::checking():QString());
  if(!stores)return;
  settings_.request("setup.credentialHint",{{"profileId",id},{"expectedRevision",revision}},this,[g=QPointer<SettingsWindow>(this),id,revision,savedAs,destination,row](Error error,QJsonObject hint){
-  if(!g||g->profileId_->text()!=id||g->settings_.revision()!=revision||!QStringList{"s3","backblaze-b2",r2::providerId,gcs::providerId,gdrive::providerId,dropbox::providerId,catbox::catboxId,dav::nextcloudId,dav::webdavId,CustomUploaderPanel::provider(),SftpPanel::provider()}.contains(g->providerType_->currentData().toString())||savedAs(id)!=g->providerType_->currentData().toString())return;
+  // Something else was saved meanwhile, such as a preference: this answer isn't about the settings as they are now, so put.gd asks once more.
+  if(g&&g->profileId_->text()==id&&g->settings_.revision()!=revision){g->refreshCredentialHint();return;}
+  if(!g||g->profileId_->text()!=id||!QStringList{"s3","backblaze-b2",r2::providerId,gcs::providerId,gdrive::providerId,dropbox::providerId,catbox::catboxId,dav::nextcloudId,dav::webdavId,CustomUploaderPanel::provider(),SftpPanel::provider()}.contains(g->providerType_->currentData().toString())||savedAs(id)!=g->providerType_->currentData().toString())return;
   if(error){g->clearCredentialHint(row?putgd::strings::settings::settings_window::cred::not_checked():QString());return;}
   g->credentialHintFor_=destination;
   // #2079: whether this destination's Encrypted links passphrase is loaded, never the passphrase; only a current answer counts.

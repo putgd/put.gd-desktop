@@ -278,6 +278,9 @@ private slots:
   const auto answer=[&]{client.hold={};while(client.release()){}};
   const auto again=[&]{client.hold=asks;emit fixture.session.credentialsChanged();PUTGD_TRY_VERIFY(!client.held.isEmpty());};
   PUTGD_TRY_VERIFY(says("Checking…")&&!client.held.isEmpty());putgd::test::settle(300);const auto start=places();
+  // A preference saved before the answer makes that answer one about the settings as they were: put.gd asks once more.
+  const auto old=service.revision();window.findChild<QCheckBox*>("keepUploadCopies")->click();
+  PUTGD_TRY_VERIFY(service.revision()!=old&&fixture.session.revision()==service.revision());QVERIFY(says("Checking…"));
   answer();PUTGD_TRY_VERIFY(says("None stored"));PUTGD_VERIFY_STEADY(places()==start,300);
   again();PUTGD_VERIFY_STEADY(says("None stored")&&places()==start,300);
   client.failOnce.insert("setup.credentialHint",{"synthetic_trouble","Synthetic trouble.",{}});answer();
