@@ -140,7 +140,9 @@ while the helper is finalizing. The review banner and tray explain the stop;
 CLI `recording.inspect` and MCP `get_recording` expose the same details.
 
 Sampling cannot prevent an arbitrary writer from consuming all remaining space
-between checks or during finalization. An explicit GStreamer no-space error
+between checks or during finalization. A no-space error during the capture keeps the
+clip as written and opens review with `stopReason: error` and `stopDetails.reason: disk_space`
+(#4589). After a stop, an explicit GStreamer no-space error
 reports `recording_disk_full`, `reason: disk_space`, and `finalized: false`,
 with the original error under `error.details.cause` (including its existing bounded
 debug details). Other write, encoder, drain or preview errors retain their actual
