@@ -113,7 +113,8 @@ private slots:
         pipeline.storageProbe_ = [] { return healthy(); };
         QSignalSpy events(&session, &RecordSession::event);
         const auto started = start(session); QVERIFY2(!started, qPrintable(started.message));
-        PUTGD_TRY_VERIFY_WITH_TIMEOUT(pipeline.retainedUs() > 1500000 && pipeline.fileBytes() > 0, 8000);
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(pipeline.retainedUs() > 3000000 && pipeline.fileBytes() > 0, 8000);
+        const auto recorded = pipeline.retainedUs();
         GstElement* failing = gst_bin_get_by_name(GST_BIN(pipeline.pipeline_), qPrintable(element)); QVERIFY(failing);
         const auto release = qScopeGuard([&] { gst_object_unref(failing); });
         if (element == "venc") {
@@ -140,7 +141,8 @@ private slots:
         QVERIFY(session.phase_ == HelperPhase::Recorded); QVERIFY(session.review_); QVERIFY(session.review_->isVisible());
         // The whole clip plays, up to its end, and a file that could still be written to knows its length.
         const auto durationUs = qint64(stopped["durationUs"].toDouble());
-        QVERIFY2(durationUs > 800000, qPrintable(QString::number(durationUs)));
+        // The software encoder looks ahead: at 15 frames a second, more than a second is still inside it when it fails.
+        QVERIFY2(durationUs > recorded - (element == "venc" ? 2000000 : 200000), qPrintable(QStringLiteral("%1 of %2").arg(durationUs).arg(recorded)));
         qint64 written = 0; QSize size;
         QVERIFY(!probeClip(session.workingClip_, written, size));
         QCOMPARE(size, QSize(320, 240));
@@ -149,7 +151,7 @@ private slots:
         QVERIFY(!previewFrame(session.workingClip_, {}, session.config_, closed ? durationUs - 100000 : 800000, 64, session.resolved_.canvas, frame, &at));
         QVERIFY(!frame.isNull());
         QVERIFY2(at > 700000, qPrintable(QString::number(at)));
-        const auto ends = std::count_if(events.begin(), events.end(), [](const QList<QVariant>& args) { const auto kind = args[0].toJsonObject()["event"]; return kind == "stopped" || kind == "failed"; });
+        const auto ends = std::count_if(events.begin(), events.end(), [](const QList<QVariant>& args) { const auto kind = args[0].toJsonObject()["event"].toString(); return kind == "stopped" || kind == "failed"; });
         QCOMPARE(ends, 1);
     }
     // Without anything to play it stays a failure.
