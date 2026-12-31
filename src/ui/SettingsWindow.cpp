@@ -5778,7 +5778,10 @@ void SettingsWindow::refreshCredentialHint(){
    // Only the short identifying prefix, never the key.
    {QStringList parts{hint["accessKeyHint"].toString()+QStringLiteral(" · ")+(g->providerType_->currentData()==dav::nextcloudId?putgd::strings::settings::settings_window::cred::app_password_stored():g->providerType_->currentData()==dav::webdavId?putgd::strings::settings::settings_window::cred::password_stored():putgd::strings::settings::settings_window::cred::secret_key_stored())};if(hint["tokenStored"].toBool()&&!dav::isDav(g->providerType_->currentData().toString()))parts<<putgd::strings::settings::settings_window::cred::session_token_stored();parts<<(keychain?putgd::strings::settings::settings_window::in_the_system_keychain():putgd::strings::settings::settings_window::cred::for_this_session());Ui::feedback(g->credentialHint_,parts.join(QStringLiteral(" · ")));}
   }else Ui::feedback(g->credentialHint_,locked?putgd::strings::settings::settings_window::locked_in_the_system_keychain():putgd::strings::settings::settings_window::cred::none_stored());
-  g->access_->setPlaceholderText(loaded?putgd::strings::settings::settings_window::cred::type_new_key_id():QString());g->secret_->setPlaceholderText(loaded?putgd::strings::settings::settings_window::cred::type_new_secret():QString());
+  // In the words of the fields' own labels.
+  {namespace cred=putgd::strings::settings::settings_window::cred;const auto kind=g->providerType_->currentData().toString();
+   g->access_->setPlaceholderText(!loaded?QString():kind==dav::nextcloudId?cred::type_new_login_name():kind==dav::webdavId?cred::type_new_user():cred::type_new_key_id());
+   g->secret_->setPlaceholderText(!loaded?QString():kind==dav::nextcloudId?cred::type_new_app_password():kind==dav::webdavId?cred::type_new_password():kind=="backblaze-b2"?cred::type_new_application_key():cred::type_new_secret());}
   g->token_->setPlaceholderText(loaded&&hint["tokenStored"].toBool()?putgd::strings::settings::settings_window::cred::type_new_token():putgd::strings::settings::settings_window::paste_a_session_token_optional());
  });
 }
