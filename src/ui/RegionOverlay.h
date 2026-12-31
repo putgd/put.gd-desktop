@@ -2,6 +2,7 @@
 #include "ui/ScreenTool.h"
 #include "RegionSelector.h"
 #include "RegionSelection.h"
+#include <QElapsedTimer>
 #include <QObject>
 #include <QWidget>
 namespace putgd {
@@ -14,11 +15,20 @@ public:
  void setTool(const QString& mode){tool_.start(mode,QCursor::pos());}
  QJsonObject reading() const {return tool_.reading();}
  ~RegionOverlay() override;
+ // On X11 this first waits for another client, such as an open menu, to let go
+ // of the mouse: until then a drag would go to that client. Nothing is shown
+ // meanwhile, so the menu can still be used and closed. After grabWaitMs the
+ // selection ends and says what to do. A frozen selection already holds the
+ // menu's pixels and waits longer.
+ static constexpr int grabWaitMs=3000,grabRetryMs=50,frozenGrabWaitMs=60000;
  void start() override;
  void cancel();
  void cancel(Error error) override;
 private:
  class Surface;
+ void watchScreens();
+ void waitForInput();
+ void open();
  void press(QPointF);
  void move(QPointF);
  void release(QPointF);
@@ -34,5 +44,7 @@ private:
  QRectF selection_;
  QPointF anchor_;
  bool dragging_=false,finished_=false;
+ QElapsedTimer grabClock_;
+ int grabAttempts_=0;
 };
 }

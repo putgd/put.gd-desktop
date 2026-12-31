@@ -9,9 +9,11 @@
 #include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QScreen>
+#include <QTimer>
 #include <QtGui/qguiapplication_platform.h>
 #include <cstdlib>
 #include <cstring>
+#include "putgd/strings/platform.h"
 #include "putgd/strings/ui.h"
 #if QT_CONFIG(xcb)
 #include <xcb/xcb.h>
@@ -39,6 +41,31 @@ void skipCloseAnimation(QWidget* surface){
 #else
  Q_UNUSED(surface);
 #endif
+}
+struct HeldInput{bool pointer=false,keyboard=false;};
+// What another client holds now. The try runs on a connection of its own,
+// because the server gives this client's own connection its grab again, also
+// while one of put.gd's own menus is open. It lets go at once.
+HeldInput heldInput(){
+ HeldInput held;
+#if QT_CONFIG(xcb)
+ if(!qGuiApp->nativeInterface<QNativeInterface::QX11Application>())return held;
+ auto* connection=xcb_connect(nullptr,nullptr);
+ if(!xcb_connection_has_error(connection)){
+  const auto busy=[](uint8_t status){return status==XCB_GRAB_STATUS_ALREADY_GRABBED||status==XCB_GRAB_STATUS_FROZEN;};
+  const auto root=xcb_setup_roots_iterator(xcb_get_setup(connection)).data->root;
+  const auto pointerCookie=xcb_grab_pointer(connection,false,root,0,XCB_GRAB_MODE_ASYNC,XCB_GRAB_MODE_ASYNC,XCB_WINDOW_NONE,XCB_CURSOR_NONE,XCB_CURRENT_TIME);
+  const auto keyboardCookie=xcb_grab_keyboard(connection,false,root,XCB_CURRENT_TIME,XCB_GRAB_MODE_ASYNC,XCB_GRAB_MODE_ASYNC);
+  xcb_ungrab_keyboard(connection,XCB_CURRENT_TIME);xcb_ungrab_pointer(connection,XCB_CURRENT_TIME);
+  auto* pointer=xcb_grab_pointer_reply(connection,pointerCookie,nullptr);auto* keyboard=xcb_grab_keyboard_reply(connection,keyboardCookie,nullptr);
+  held={pointer&&busy(pointer->status),keyboard&&busy(keyboard->status)};
+  std::free(pointer);std::free(keyboard);
+  // The ungrabs have taken effect once this is answered.
+  std::free(xcb_get_input_focus_reply(connection,xcb_get_input_focus(connection),nullptr));
+ }
+ xcb_disconnect(connection);
+#endif
+ return held;
 }
 }
 class RegionOverlay::Surface final:public QWidget {
@@ -111,13 +138,35 @@ private:
 RegionOverlay::RegionOverlay(QList<CaptureFrame> frames,QObject* parent,QString outcome,bool frozen):RegionSelector(parent),frames_(std::move(frames)),outcome_(std::move(outcome)),frozen_(frozen){}
 void RegionOverlay::repaint(){for(auto* surface:surfaces_)surface->updateSelection();}
 RegionOverlay::~RegionOverlay(){finish();for(auto* s:surfaces_)delete s;}
+void RegionOverlay::watchScreens(){
+ connect(qGuiApp,&QGuiApplication::screenAdded,this,[this]{cancel({"display_changed",putgd::strings::ui::region_overlay::display_changed_during_region_selection(),{}});});connect(qGuiApp,&QGuiApplication::screenRemoved,this,[this]{cancel({"display_changed",putgd::strings::ui::region_overlay::display_changed_during_region_selection(),{}});});
+ for(auto* screen:QGuiApplication::screens()) {connect(screen,&QScreen::geometryChanged,this,[this]{cancel({"display_changed",putgd::strings::ui::region_overlay::display_geometry_changed_during_region(),{}});});connect(screen,&QScreen::logicalDotsPerInchChanged,this,[this]{cancel({"display_changed",putgd::strings::ui::region_overlay::display_scale_changed_during_region(),{}});});connect(screen,&QScreen::orientationChanged,this,[this]{cancel({"display_changed",putgd::strings::ui::region_overlay::display_rotation_changed_during_region(),{}});});}
+}
 void RegionOverlay::start(){
+ watchScreens();
+ grabClock_.start();waitForInput();
+}
+void RegionOverlay::waitForInput(){
+ if(finished_)return;
+ ++grabAttempts_;
+ const auto held=heldInput();
+ // Only the mouse is needed: a program that keeps the keyboard for itself, such
+ // as a remote desktop, still leaves a selection to drag. After a menu, which
+ // holds both, wait for both.
+ if(!held.pointer&&(!held.keyboard||grabAttempts_==1)){open();return;}
+ const int waited=int(grabClock_.elapsed());
+ if(waited>=(frozen_?frozenGrabWaitMs:grabWaitMs)){
+  if(!held.pointer){open();return;}
+  cancel({"capture_unavailable",putgd::strings::platform::native_region_overlay::region_selection_couldnt_start_because(),{{"stage","select"},{"check","input_grab"},{"waitedMs",waited},{"attempts",grabAttempts_},{"pointerHeld",held.pointer},{"keyboardHeld",held.keyboard}}});
+  return;
+ }
+ QTimer::singleShot(grabRetryMs,this,[this]{waitForInput();});
+}
+void RegionOverlay::open(){
  for(const auto& frame:frames_){auto* surface=new Surface(*this,frame);surfaces_.append(surface);skipCloseAnimation(surface);surface->show();surface->raise();}
  Surface* focus=surfaces_.isEmpty()?nullptr:surfaces_.first();for(auto* s:surfaces_)if(s->geometry().contains(QCursor::pos()))focus=s;
  if(focus){keyboardScreen_=hintScreen_=surfaces_.indexOf(focus);focus->grabKeyboard();for(auto* surface:surfaces_)surface->updateSelection();}
  hint_.start();
- connect(qGuiApp,&QGuiApplication::screenAdded,this,[this]{cancel({"display_changed",putgd::strings::ui::region_overlay::display_changed_during_region_selection(),{}});});connect(qGuiApp,&QGuiApplication::screenRemoved,this,[this]{cancel({"display_changed",putgd::strings::ui::region_overlay::display_changed_during_region_selection(),{}});});
- for(auto* screen:QGuiApplication::screens()) {connect(screen,&QScreen::geometryChanged,this,[this]{cancel({"display_changed",putgd::strings::ui::region_overlay::display_geometry_changed_during_region(),{}});});connect(screen,&QScreen::logicalDotsPerInchChanged,this,[this]{cancel({"display_changed",putgd::strings::ui::region_overlay::display_scale_changed_during_region(),{}});});connect(screen,&QScreen::orientationChanged,this,[this]{cancel({"display_changed",putgd::strings::ui::region_overlay::display_rotation_changed_during_region(),{}});});}
 }
 void RegionOverlay::press(QPointF point){if(finished_)return;if(tool_.active()){tool_.press(point);repaint();return;}keyboardScreen_=-1;anchor_=point;dragging_=true;selection_=QRectF(point,QSizeF{});for(auto* s:surfaces_)s->updateSelection();}
 void RegionOverlay::move(QPointF point){if(tool_.active()&&!finished_){if(tool_.move(point))repaint();return;}if(!dragging_||finished_)return;selection_=QRectF(anchor_,point).normalized();++stats_.moves;for(auto* s:surfaces_)s->updateSelection();}
