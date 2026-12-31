@@ -423,28 +423,32 @@ void RecordingService::discardStaging(const QString& root) {
     for (const auto& name : dir.entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot)) {
         if (name == QLatin1String(pendingCopiesFolderName)) continue;
         // A recording recoverPendingCopies() couldn't move stays for the next try.
-        if (QFileInfo::exists(dir.filePath(name) + QLatin1Char('/') + QLatin1String(keptClipName))) continue;
+        if (holdsUnsaved(dir.filePath(name))) continue;
         QDir(dir.filePath(name)).removeRecursively();
     }
 }
 QString RecordingService::recoveredFolder(const QString& stagingRoot) {
     return QDir::cleanPath(QFileInfo(stagingRoot).absolutePath() + QStringLiteral("/recovered-recordings"));
 }
-bool RecordingService::setAside(const QString& staging) {
+bool RecordingService::holdsUnsaved(const QString& staging) {
     const QDir dir(staging);
-    if (QFileInfo::exists(dir.filePath(QLatin1String(copyKeptMarkName)))) return false;
+    return !QFileInfo::exists(dir.filePath(QLatin1String(copyKeptMarkName)))
+        && (holdsPictures(dir.filePath(QLatin1String(keptClipName))) || holdsPictures(dir.filePath(QLatin1String(workingClipName))));
+}
+bool RecordingService::setAside(const QString& staging) {
+    if (!holdsUnsaved(staging)) return false;
+    const QDir dir(staging);
     const QString working = dir.filePath(QLatin1String(workingClipName)), kept = dir.filePath(QLatin1String(keptClipName));
-    if (!QFileInfo::exists(kept) && !holdsPictures(working)) return false;
     // The helper deletes the clip by its working name on its way out; from here on it finds nothing there.
-    if (QFileInfo::exists(working) && ::rename(QFile::encodeName(working).constData(), QFile::encodeName(kept).constData()) != 0) {
+    if (holdsPictures(working) && ::rename(QFile::encodeName(working).constData(), QFile::encodeName(kept).constData()) != 0) {
         logging::warning(logRecording(), "Could not set the recording aside", {{"errno", errno}});
         return false;
     }
-    return holdsPictures(kept);
+    return true;
 }
 QJsonObject RecordingService::recoverRecording(const QString& staging, const QString& recoveredRoot) {
     if (!setAside(staging)) {
-        QDir(staging).removeRecursively();
+        if (!holdsUnsaved(staging)) QDir(staging).removeRecursively();
         return {};
     }
     const QString kept = QDir(staging).filePath(QLatin1String(keptClipName));
@@ -461,6 +465,9 @@ QJsonObject RecordingService::recoverRecording(const QString& staging, const QSt
             {"created", ended.toUTC().toString(Qt::ISODateWithMs)}, {"original", true}, {"moved", moved}};
 }
 QString RecordingService::keptMessage(const QJsonArray& recordings) {
+    QJsonArray moved, left;
+    for (const auto& item : recordings) (item.toObject()["moved"].toBool() ? moved : left).append(item);
+    if (!moved.isEmpty() && !left.isEmpty()) return keptMessage(moved) + QLatin1Char('\n') + keptMessage(left);
     const auto first = recordings.first().toObject();
     const QFileInfo file(first["path"].toString());
     const auto folder = QDir::toNativeSeparators(file.absolutePath());
@@ -478,6 +485,9 @@ void RecordingService::noteRecovered(const QJsonArray& recordings) {
 void RecordingService::markCopyKept(const Session& s) {
     QFile mark(s.staging + QLatin1Char('/') + QLatin1String(copyKeptMarkName));
     if (!mark.open(QIODevice::WriteOnly)) logging::warning(logRecording(), "Could not mark the recording as kept elsewhere", {{"operationId", s.op.id}});
+}
+void RecordingService::unmarkCopyKept(const Session& s) {
+    if (s.savedCopyPath.isEmpty()) QFile::remove(s.staging + QLatin1Char('/') + QLatin1String(copyKeptMarkName));
 }
 QJsonArray RecordingService::recoverPendingCopies(const QString& stagingRoot, const QString& recoveredRoot) {
     QJsonArray recovered;
@@ -701,10 +711,12 @@ void RecordingService::shutdown() {
     if (session_ && backend_) {
         closeShell(*session_);
         // Quit and logout ask nothing: the next start moves an unsaved recording to the recovered ones and says so.
-        const bool kept = setAside(session_->staging);
+        // One that is saved, or never had a picture, goes now: the helper may not live long enough to delete it.
+        const bool unsaved = holdsUnsaved(session_->staging);
+        if (unsaved) setAside(session_->staging);
         backend_->control(session_->op.id, "cancel", {}, [](Error, QJsonObject) {});
         backend_->discard(session_->op.id);
-        if (!kept && !qEnvironmentVariableIsEmpty("PUTGD_RECORD_KEEP_WORKING")) QDir(session_->staging).removeRecursively();
+        if (!unsaved) QDir(session_->staging).removeRecursively();
     }
     session_.reset();
     diagnosticCopies_.waitForDone();
@@ -721,7 +733,7 @@ QJsonObject RecordingService::capabilities() const {
     result["editCommands"] = QJsonArray{"setTrim", "resetTrim", "addMask", "updateMask", "removeMask", "addCut", "updateCut", "removeCut", "undo", "redo"};
     result["limits"] = QJsonObject{{"animationMaxUs", double(limit.animationMaxUs)}, {"animationMaxEdge", limit.animationMaxEdge},
         {"maxFileBytes", double(settings.limits.maxFileBytes)}, {"maxMasks", recording::maximumMasks}, {"maxCuts", recording::maximumCuts}};
-    result["commands"] = QJsonArray{"windows", "microphones", "prepare", "start", "pause", "resume", "stop", "cancel", "inspect", "select", "raise", "overlay", "audio", "edit", "preview", "review", "saveCopy", "upload"};
+    result["commands"] = QJsonArray{"windows", "microphones", "prepare", "start", "pause", "resume", "stop", "cancel", "inspect", "select", "raise", "overlay", "audio", "edit", "preview", "review", "saveCopy", "upload", "recovered"};
     // recording.windows lists the identities a window target takes (KDE, GNOME Wayland).
     const auto windowError = windows_ ? windows_->windowListError() : Error{};
     result["windowList"] = windows_ && !windowError;
@@ -969,7 +981,7 @@ void RecordingService::fail(Error error) {
         error.details["recovered"] = entry;
         error.details["recoveredMessage"] = keptMessage({entry});
         noteRecovered({entry});
-    } else QDir(s.staging).removeRecursively();
+    } else if (cancelled || !holdsUnsaved(s.staging)) QDir(s.staging).removeRecursively();
     // Which step ended it and how long in (#250): a timeout names its step,
     // otherwise the state the session was in.
     logging::write(logRecording(), cancelled ? QtInfoMsg : QtWarningMsg, cancelled ? "Recording cancelled" : "Recording failed",
@@ -1773,7 +1785,10 @@ void RecordingService::commandSession(const QString& command, const QJsonObject&
                     discard = true;
                 }
             }
-            if (discard) unlinkPendingCopy(s.saveCopy->pendingJson, s.saveCopy->pendingFile);
+            if (discard) {
+                unmarkCopyKept(s);
+                unlinkPendingCopy(s.saveCopy->pendingJson, s.saveCopy->pendingFile);
+            }
             reply({}, {{"action", reviewAction}, {"state", recording::stateName(s.state)}, {"edit", s.edit.toJson()}});
             return;
         }
@@ -2048,6 +2063,7 @@ void RecordingService::exportTo(const QString& command, const QJsonObject& param
                             if (s.state != RecordingState::Exporting) return;
                             if (outcome == CopyResult::Cancelled) {
                                 if (task->discardPending.load()) {
+                                    unmarkCopyKept(s);
                                     unlinkPendingCopy(task->pendingJson, task->pendingFile);
                                 } else {
                                     RecordingService::clearRetainedPendingCopy(s);
@@ -2074,6 +2090,7 @@ void RecordingService::exportTo(const QString& command, const QJsonObject& param
                                 return;
                             }
                             RecordingService::clearRetainedPendingCopy(s);
+                            markCopyKept(s);  // a cancel that came too late to stop the copy took the mark away
                             s.lastExport["status"] = "saved";
                             s.lastExport["bytes"] = double(bytes);
                             s.lastExport["durationUs"] = durationUs;
@@ -2126,6 +2143,8 @@ void RecordingService::exportTo(const QString& command, const QJsonObject& param
         checkStep(s, RecordingState::Submitted);
         auto finished = std::move(*session_);
         session_.reset();
+        // Out of the helper's reach until put.gd has its own copy: an upload can end before that.
+        setAside(finished.staging);
         backend_->discard(finished.op.id);
         ClipboardPayload payload;
         payload.kind = "recording";
@@ -2145,7 +2164,8 @@ void RecordingService::exportTo(const QString& command, const QJsonObject& param
             }
             // Cancelled, interrupted or refused before put.gd had its own copy to upload or retry. This may run on
             // the upload's thread; when put.gd is quitting, the next start does the rest.
-            if (!setAside(staging) || !guard) return;
+            if (!holdsUnsaved(staging)) { QDir(staging).removeRecursively(); return; }
+            if (!guard) return;
             QMetaObject::invokeMethod(guard, [guard, staging] {
                 if (!guard || guard->stopping_) return;
                 if (const auto entry = recoverRecording(staging, recoveredFolder(guard->stagingRoot_)); !entry.isEmpty()) guard->noteRecovered({entry});

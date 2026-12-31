@@ -2629,8 +2629,8 @@ for line in sys.stdin:
  // #4568: a recording nobody saved, uploaded or discarded is kept, whatever ended it, and everything else leaves nothing.
  void unsavedRecordingIsKept_data(){
   QTest::addColumn<QString>("ending");QTest::addColumn<QString>("kept");  // "" nothing, "now" while put.gd runs, "next" at its next start
-  for(const auto* row:{"quit in the review","quit while recording","quit while exporting","put.gd crashes in the review","put.gd crashes while recording"})QTest::newRow(row)<<QString(row)<<QString("next");
-  for(const auto* row:{"helper stops in the review","helper stops while recording","helper stops while exporting","upload not stored"})QTest::newRow(row)<<QString(row)<<QString("now");
+  for(const auto* row:{"quit in the review","quit while recording","quit while exporting","copy cancelled, then quit","put.gd crashes in the review","put.gd crashes while recording"})QTest::newRow(row)<<QString(row)<<QString("next");
+  for(const auto* row:{"helper stops in the review","helper stops while recording","helper stops while exporting","copy cancelled, then helper stops","upload not stored"})QTest::newRow(row)<<QString(row)<<QString("now");
   for(const auto* row:{"discard","discard while recording","discard in the window","cancel before recording","no picture yet","saved, then quit","saved, then helper stops","saved, then put.gd crashes","uploaded"})QTest::newRow(row)<<QString(row)<<QString();
  }
  void unsavedRecordingIsKept(){
@@ -2648,6 +2648,13 @@ for line in sys.stdin:
    QCOMPARE(h.rec("inspect",{{"id",id}}).result["lastExport"].toObject()["status"].toString(),QString("saved"));
   }
   if(ending.endsWith("while exporting")){h.backend->deferExports=true;QVERIFY(!h.rec("saveCopy",{{"id",id},{"path",h.dir.filePath("never.mp4")}}).error);QCOMPARE(h.state(id),QString("exporting"));}
+  if(ending.startsWith("copy cancelled")){
+   // A copy to another file system, cancelled halfway: nothing is saved, so the recording still counts as unsaved.
+   h.operations->recording().setSaveCopyHooksForTesting([](const QString&,const QString&,bool){return RecordingService::CopyPlacement::CrossDevice;},
+    [](QThread*,const std::atomic_bool& cancel){const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(10);while(!cancel.load()&&std::chrono::steady_clock::now()<end)std::this_thread::sleep_for(std::chrono::milliseconds(5));});
+   QVERIFY(!h.rec("saveCopy",{{"id",id},{"path",h.dir.filePath("never.mp4")}}).error);PUTGD_TRY_VERIFY(QFileInfo::exists(own+"/copy-kept"));
+   QVERIFY(!h.rec("review",{{"id",id},{"action","cancelExport"}}).error);PUTGD_TRY_COMPARE(h.state(id),QString("reviewing"));QVERIFY(!QFileInfo::exists(h.dir.filePath("never.mp4")));
+  }
   QSignalSpy now(h.operations.get(),&OperationService::recordingCopiesRecovered);
   const QString crash=h.dir.filePath("crash");
   if(ending.contains("helper stops")||ending=="no picture yet")h.backend->sink({{"id",id},{"event","failed"},{"error",Error{"recording_helper_crashed","The recording helper stopped",{}}.toJson()}});
@@ -2678,6 +2685,8 @@ for line in sys.stdin:
   } else if(!ending.contains("then")&&kept.isEmpty())PUTGD_TRY_VERIFY(!QDir(own).exists());
   if(ending.contains("crashes"))QVERIFY(QProcess::execute("cp",{"-a",staged,crash})==0);
   h.operations->shutdown();h.server.reset();h.history.reset();h.operations.reset();
+  // The recording without its covers doesn't lie around until the next start.
+  if(ending=="saved, then quit")QVERIFY(!QDir(own).exists());
   if(ending=="upload not stored"){QVERIFY(QFile::remove(dataRoot+"/artifacts"));QVERIFY(QDir().rename(dataRoot+"/artifacts-away",dataRoot+"/artifacts"));}
   if(ending.contains("crashes")){QVERIFY(QDir(staged).removeRecursively());QVERIFY(QDir().rename(crash,staged));}
   // Twice: what the first start said, the second doesn't repeat.
@@ -2705,6 +2714,9 @@ for line in sys.stdin:
    QFile file(path);QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),clip);
   };
   check(now[0][0].toJsonArray(),stays,false);if(QTest::currentTestFailed())return;
+  // One that was moved beside one that wasn't: the message says both.
+  const QJsonArray left=now[0][0].toJsonArray(),moved{QJsonObject{{"path",folder+"/recording-1.mkv"},{"moved",true}}};
+  QCOMPARE(RecordingService::keptMessage({left[0],moved[0]}),RecordingService::keptMessage(moved)+"\n"+RecordingService::keptMessage(left));
   h.operations->shutdown();h.server.reset();h.history.reset();h.operations.reset();
   for(const bool blocked:{true,false}){
    if(!blocked)QVERIFY(QFile::remove(folder));

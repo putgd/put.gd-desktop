@@ -63,7 +63,8 @@ public:
   };
   if(deferExports)pendingExports.append(std::move(finish));else finish();
  }
- void discard(const QString&) override {++discards;}
+ // As the real helper: whatever it still knows by its working name goes with it.
+ void discard(const QString&) override {++discards;if(!staging.isEmpty())QFile::remove(QDir(staging).filePath("working.mkv"));}
  // Every answer the resident gave a window proposal, in order, and the last push of any kind.
  QList<QJsonObject> answers;QJsonObject lastPush;int pushes=0;
  void setEdit(const QString&,const RecordingEdit&,const RecordingConfig&,const QJsonObject&,const QJsonObject& answer={}) override {++pushes;lastPush=answer;if(answer.contains("proposal"))answers.append(answer);}

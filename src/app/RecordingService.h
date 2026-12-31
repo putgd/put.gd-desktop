@@ -335,10 +335,12 @@ private:
     static void clearRetainedPendingCopy(Session&);
     // Takes an unsaved clip out of the helper's reach inside its own folder, which needs no disk space. False when
     // there is nothing to keep: no picture yet, or a copy of it is kept already.
+    static bool holdsUnsaved(const QString& staging);
     static bool setAside(const QString& staging);
     static QJsonObject recoverRecording(const QString& staging, const QString& recoveredRoot);
     // A copy of the recording is saved or waits in pending-copies/, so the clip itself isn't kept a second time.
     static void markCopyKept(const Session&);
+    static void unmarkCopyKept(const Session&);
     QJsonArray recovered_;
     QTimer silence_;
     QThreadPool diagnosticCopies_{this};
