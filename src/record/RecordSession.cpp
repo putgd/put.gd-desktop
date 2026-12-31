@@ -398,21 +398,19 @@ void RecordSession::takePictureSize() {
     qint64 length = 0;
     if (!pipeline_.running() && !probeClip(workingClip_, length, inClip) && !inClip.isEmpty()) size = inClip;
     if (!size.isEmpty()) resolved_.canvas = size;
+    // A click's ring is sized in desktop units: canvas pixels for each of them.
+    if (portalTarget_ && resolved_.rect.width() > 0) pipeline_.clicks().setScale(double(resolved_.canvas.width()) / resolved_.rect.width());
 }
 void RecordSession::startClicks() {
-    if (!config_.clickHighlights) return;
-    // The ring is sized in logical pixels: canvas pixels per desktop unit of the recorded area.
-    // Wayland areas are logical; X11 root pixels are the screen's device pixels.
+    if (!config_.clickHighlights || portalTarget_) return;
+    // The ring is sized in desktop units; X11 root pixels are the screen's device pixels.
     double density = 1.0;
-    if (portalTarget_) { if (resolved_.rect.width() > 0) density = double(resolved_.canvas.width()) / resolved_.rect.width(); }
-    else {
-        for (QScreen* screen : QGuiApplication::screens()) {
-            const qreal dpr = screen->devicePixelRatio();
-            if (QRectF(QPointF(screen->geometry().topLeft()) * dpr, QSizeF(screen->geometry().size()) * dpr).contains(QPointF(resolved_.rect.center()))) density = dpr;
-        }
+    for (QScreen* screen : QGuiApplication::screens()) {
+        const qreal dpr = screen->devicePixelRatio();
+        if (QRectF(QPointF(screen->geometry().topLeft()) * dpr, QSizeF(screen->geometry().size()) * dpr).contains(QPointF(resolved_.rect.center()))) density = dpr;
     }
     pipeline_.clicks().setScale(density);
-    if (portalTarget_ || surfaceMode() != SurfaceMode::X11) return;
+    if (surfaceMode() != SurfaceMode::X11) return;
     QString failure;
     QPointer<RecordSession> guard(this);
     // X11: root pixels, or the recorded window's own pixels.
@@ -816,7 +814,7 @@ void RecordSession::finishWayland(quint32 node, int fd, const QRect& shared, con
         const auto geom = kdeEvenRecordingGeometry(streamSize, streamCrop);
         if (geom.canvas.isEmpty()) { cancelLocal(); reply({"recording_target", putgd::strings::record::record_session::region_too_small_to_record(), {{"shared", rectJson(shared)}}}, {}); return; }
         portalStreamSize_ = geom.streamSize;
-        if (streamCrop.isValid()) portalCrop_ = geom.crop;   // the pipeline fits a whole stream to its frames
+        portalCrop_ = geom.crop;
         resolved.canvas = geom.canvas;
     }
     if (target_.kind == "window") {
@@ -984,7 +982,8 @@ void RecordSession::begin(Reply reply) {
         options.crop = portalCrop_;
         // A region cut out of an output KWin streams was placed for exactly that size. Everything else is
         // recorded at the size it arrives with, whatever the desktop said.
-        if (portalStreamSize_.isValid() && portalCrop_.isValid()) options.expectedStreamSize = portalStreamSize_;
+        const bool cutOut = portalStreamSize_.isValid() && portalCrop_ != kdeEvenRecordingGeometry(portalStreamSize_, {}).crop;
+        if (cutOut) options.expectedStreamSize = portalStreamSize_;
         else options.followSize = target_.kind != "window";
     }
     if (portalTarget_ && !imageCopy_ && target_.kind == "window") {

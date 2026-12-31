@@ -416,21 +416,15 @@ GstPadProbeReturn RecordingPipeline::gateFrame(GstPad*, GstPadProbeInfo* info, g
 }
 
 GstBuffer* RecordingPipeline::drawClicks(RecordingPipeline* self, GstPad* pad, GstBuffer* buffer, gint64 runningNs) {
-    auto& frame = self->clickFrame_;
+    // Asked for each ring's frame: the size changes when the display's scale does.
     GstCaps* caps = gst_pad_get_current_caps(pad);
     GstVideoInfo video;
     const bool described = caps && gst_video_info_from_caps(&video, caps);
     if (caps) gst_caps_unref(caps);
     if (!described) return buffer;
-    if (!frame.known) {
-        // Once per capture, on the streaming thread: the encoder's negotiated input.
-        frame.width = GST_VIDEO_INFO_WIDTH(&video);
-        frame.height = GST_VIDEO_INFO_HEIGHT(&video);
-        frame.nv12 = GST_VIDEO_INFO_FORMAT(&video) == GST_VIDEO_FORMAT_NV12;
-        frame.known = true;
-        frame.drawable = frame.nv12 || GST_VIDEO_INFO_FORMAT(&video) == GST_VIDEO_FORMAT_I420;
-    }
-    if (!frame.drawable) return buffer;
+    const int width = GST_VIDEO_INFO_WIDTH(&video), height = GST_VIDEO_INFO_HEIGHT(&video);
+    const bool nv12 = GST_VIDEO_INFO_FORMAT(&video) == GST_VIDEO_FORMAT_NV12;
+    if (!nv12 && GST_VIDEO_INFO_FORMAT(&video) != GST_VIDEO_FORMAT_I420) return buffer;
     // A ring's frame is a picture of its own in plain memory: the frame is copied out and the rings
     // are drawn on the copy. Drawing in place is not safe. The frame may share its pixels with the
     // one before it (a repeat), and it may live in the encoder's own memory: a VA encoder hands its
@@ -452,9 +446,9 @@ GstBuffer* RecordingPipeline::drawClicks(RecordingPipeline* self, GstPad* pad, G
         gst_buffer_unref(picture);
         return buffer;
     }
-    const ClickOverlay::Plane luma{static_cast<std::uint8_t*>(GST_VIDEO_FRAME_PLANE_DATA(&mapped, 0)), GST_VIDEO_FRAME_PLANE_STRIDE(&mapped, 0), frame.width, frame.height, 1, 1, 1};
-    const int chromaWidth = (frame.width + 1) / 2, chromaHeight = (frame.height + 1) / 2;
-    if (frame.nv12) {
+    const ClickOverlay::Plane luma{static_cast<std::uint8_t*>(GST_VIDEO_FRAME_PLANE_DATA(&mapped, 0)), GST_VIDEO_FRAME_PLANE_STRIDE(&mapped, 0), width, height, 1, 1, 1};
+    const int chromaWidth = (width + 1) / 2, chromaHeight = (height + 1) / 2;
+    if (nv12) {
         auto* interleaved = static_cast<std::uint8_t*>(GST_VIDEO_FRAME_PLANE_DATA(&mapped, 1));
         const int stride = GST_VIDEO_FRAME_PLANE_STRIDE(&mapped, 1);
         self->clicks_.draw(luma, {interleaved, stride, chromaWidth, chromaHeight, 2, 2, 2}, {interleaved + 1, stride, chromaWidth, chromaHeight, 2, 2, 2}, runningNs);
@@ -590,7 +584,12 @@ QString RecordingPipeline::videoEncoderDescription(const QString& name, int kbps
 }
 
 namespace {
-QSize capsSize(const GstCaps* caps) {
+// The size a caps event names, or an empty one.
+QSize namedSize(GstEvent* event) {
+    if (!event || GST_EVENT_TYPE(event) != GST_EVENT_CAPS) return {};
+    GstCaps* caps = nullptr;
+    gst_event_parse_caps(event, &caps);
+    if (!caps || gst_caps_is_empty(caps)) return {};
     int width = 0, height = 0;
     const GstStructure* format = gst_caps_get_structure(caps, 0);
     return gst_structure_get_int(format, "width", &width) && gst_structure_get_int(format, "height", &height) ? QSize(width, height) : QSize();
@@ -623,24 +622,26 @@ GstPadProbeReturn RecordingPipeline::configureVaReferences(GstPad*, GstPadProbeI
 
 // The margins are set before videocrop reads the caps.
 GstPadProbeReturn RecordingPipeline::followSize(GstPad*, GstPadProbeInfo* info, gpointer user) {
-    GstEvent* event = GST_PAD_PROBE_INFO_EVENT(info);
-    if (GST_EVENT_TYPE(event) != GST_EVENT_CAPS) return GST_PAD_PROBE_OK;
-    GstCaps* caps = nullptr;
-    gst_event_parse_caps(event, &caps);
     const auto* follow = static_cast<const SizeFollow*>(user);
-    if (const QSize size = capsSize(caps); size.isValid()) {
-        const auto margins = cropMargins(size, streamCrop(size, follow->stated, follow->wanted));
-        g_object_set(follow->crop, "left", margins.left, "top", margins.top, "right", margins.right, "bottom", margins.bottom, nullptr);
+    if (follow->mismatch->load()) return GST_PAD_PROBE_DROP;
+    if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM)) return GST_PAD_PROBE_OK;
+    const QSize size = namedSize(GST_PAD_PROBE_INFO_EVENT(info));
+    if (size.isEmpty()) return GST_PAD_PROBE_OK;
+    const QRect part = streamCrop(size, follow->stated, follow->wanted);
+    if (part.isEmpty()) {
+        // Nothing of the chosen part is in these frames. No margins would record all of the display.
+        follow->mismatch->store(true);
+        const QByteArray message = putgd::strings::record::recording_pipeline::stream_frame_size_mismatch().toUtf8();
+        GST_ELEMENT_ERROR(follow->crop, STREAM, FORMAT, ("%s", message.constData()), ("nothing to record in %dx%d", size.width(), size.height()));
+        return GST_PAD_PROBE_DROP;
     }
+    const auto margins = cropMargins(size, part);
+    g_object_set(follow->crop, "left", margins.left, "top", margins.top, "right", margins.right, "bottom", margins.bottom, nullptr);
     return GST_PAD_PROBE_OK;
 }
 
 GstPadProbeReturn RecordingPipeline::notePictureSize(GstPad*, GstPadProbeInfo* info, gpointer user) {
-    GstEvent* event = GST_PAD_PROBE_INFO_EVENT(info);
-    if (GST_EVENT_TYPE(event) != GST_EVENT_CAPS) return GST_PAD_PROBE_OK;
-    GstCaps* caps = nullptr;
-    gst_event_parse_caps(event, &caps);
-    if (const QSize size = capsSize(caps); size.isValid()) static_cast<std::atomic<QSize>*>(user)->store(size);
+    if (const QSize size = namedSize(GST_PAD_PROBE_INFO_EVENT(info)); !size.isEmpty()) static_cast<std::atomic<QSize>*>(user)->store(size);
     return GST_PAD_PROBE_OK;
 }
 
@@ -739,7 +740,7 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
     for (AudioTap* tap : {&microphone_, &system_}) { tap->clock.reset(); tap->level.take(); tap->lost.store(false); tap->source = nullptr; tap->device.clear(); tap->buffers.store(0); tap->first = -1; tap->expected = 0; tap->count = 0; tap->drift.clear(); }
     microphone_.meter = true;
     clicks_.clear();
-    clickFrame_ = {};
+    pictureSize_.store({});
     microphoneLostReason_.clear();
     microphoneSeen_ = 0;
     microphoneQuiet_.invalidate();
@@ -818,8 +819,8 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
     }
     sizeFollow_ = {};
     if (GstElement* crop = options.followSize ? gst_bin_get_by_name(GST_BIN(pipeline), "scrop") : nullptr) {
-        sizeFollow_ = {crop, options.rect.size(), options.crop};
-        if (GstPad* pad = gst_element_get_static_pad(crop, "sink")) { gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, &RecordingPipeline::followSize, &sizeFollow_, nullptr); gst_object_unref(pad); }
+        sizeFollow_ = {crop, options.rect.size(), options.crop, &streamSizeMismatch_};
+        if (GstPad* pad = gst_element_get_static_pad(crop, "sink")) { gst_pad_add_probe(pad, GstPadProbeType(GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_BUFFER), &RecordingPipeline::followSize, &sizeFollow_, nullptr); gst_object_unref(pad); }
         gst_object_unref(crop);
     }
     sourceLost_ = false;
@@ -1400,6 +1401,7 @@ void RecordingPipeline::tearDown() {
     gst_buffer_replace(&frameClock_.lastKept, nullptr);
     if (cropFollow_.changes || sourceReopens_) debugLog(QStringLiteral("window stream: crop changed %1 times, source reopened %2 times").arg(cropFollow_.changes).arg(sourceReopens_));
     cropFollow_ = {};
+    sizeFollow_ = {};
     microphone_.source = system_.source = nullptr;
     sourceLost_ = false;
     sourceReopens_ = 0;

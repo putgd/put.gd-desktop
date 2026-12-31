@@ -188,9 +188,6 @@ private:
     static GstPadProbeReturn tapAudio(GstPad*, GstPadProbeInfo*, gpointer);
     AudioTap microphone_, system_;
     ClickOverlay clicks_;
-    // The encoder's input format, read from its caps for the ring's planes.
-    struct ClickFrame { bool known = false, drawable = false; int width = 0, height = 0; bool nv12 = false; };
-    ClickFrame clickFrame_;
     // The buffer to encode in the frame's place: its own picture with the rings drawn, or the frame itself when that cannot be made. Takes the reference.
     static GstBuffer* drawClicks(RecordingPipeline* self, GstPad* pad, GstBuffer* buffer, gint64 runningNs);
     QString microphoneLostReason_;
@@ -206,7 +203,7 @@ private:
     static bool aboveUhd30(const GstCaps*);
     static GstPadProbeReturn configureVaReferences(GstPad*, GstPadProbeInfo*, gpointer);
     static GstPadProbeReturn followSize(GstPad*, GstPadProbeInfo*, gpointer);
-    struct SizeFollow { GstElement* crop = nullptr; QSize stated; QRect wanted; };
+    struct SizeFollow { GstElement* crop = nullptr; QSize stated; QRect wanted; std::atomic<bool>* mismatch = nullptr; };
     SizeFollow sizeFollow_;
     static GstPadProbeReturn notePictureSize(GstPad*, GstPadProbeInfo*, gpointer);
     static GstPadProbeReturn stampFrame(GstPad*, GstPadProbeInfo*, gpointer);

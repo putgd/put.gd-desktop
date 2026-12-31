@@ -311,6 +311,51 @@ private slots:
         QVERIFY2(!unreadable, qPrintable(unreadable.message));
         QCOMPARE(inClip, recorded);
     }
+    // Frames so small that nothing of the chosen part is left: without margins the clip would show all of a shared display.
+    void aPartThatIsNotInTheFramesIsNotRecorded() {
+        streamed = QSize(160, 90);
+        RecordingPipeline::Options options;
+        options.pipewireNode = 42;
+        QFile connection("/dev/null");
+        QVERIFY(connection.open(QIODevice::ReadOnly));
+        options.pipewireFd = connection.handle();
+        options.rect = QRect(0, 0, 1920, 1080);
+        options.crop = QRect(1900, 0, 16, 16);
+        options.followSize = true;
+        options.output = clip();
+        options.encoders = QStringList{encoder_};
+        RecordingPipeline pipeline;
+        const auto error = pipeline.start(options);
+        QCOMPARE(error.details["reason"].toString(), QStringLiteral("stream_size_mismatch"));
+        QCOMPARE(pipeline.video_.passed.load(), 0);
+        QVERIFY(!QFileInfo::exists(clip()));
+    }
+    // The size of the frames changes with the display's scale. A ring kept to the first frame's size: it was cut
+    // off in larger frames, and written behind the end of smaller ones.
+    void aRingIsDrawnInFramesOfEverySize() {
+        RecordingPipeline pipeline;
+        pipeline.clicks().add(QPointF(280, 200), ClickOverlay::Left, 0);
+        GstPad* pad = gst_pad_new("src", GST_PAD_SRC);
+        const QScopeGuard cleanup([pad] { gst_object_unref(pad); });
+        gst_pad_set_active(pad, TRUE);
+        gst_pad_push_event(pad, gst_event_new_stream_start("rings"));
+        for (const auto& [size, shown] : {std::pair(QSize(160, 120), false), std::pair(QSize(320, 240), true), std::pair(QSize(160, 120), false)}) {
+            GstVideoInfo video;
+            gst_video_info_set_format(&video, GST_VIDEO_FORMAT_I420, guint(size.width()), guint(size.height()));
+            GstCaps* caps = gst_video_info_to_caps(&video);
+            gst_pad_set_caps(pad, caps);
+            gst_caps_unref(caps);
+            GstBuffer* buffer = gst_buffer_new_allocate(nullptr, GST_VIDEO_INFO_SIZE(&video), nullptr);
+            gst_buffer_memset(buffer, 0, 16, GST_VIDEO_INFO_SIZE(&video));
+            buffer = RecordingPipeline::drawClicks(&pipeline, pad, buffer, 100'000'000);
+            GstMapInfo map;
+            QVERIFY(gst_buffer_map(buffer, &map, GST_MAP_READ));
+            const bool ring = std::any_of(map.data, map.data + size.width() * size.height(), [](guint8 p) { return p != 16; });
+            gst_buffer_unmap(buffer, &map);
+            gst_buffer_unref(buffer);
+            QCOMPARE(ring, shown);
+        }
+    }
     // #3519: modern VA encoders map to vapostproc; legacy vaapih264enc and CPU encoders stay on videoconvert.
     void gpuConverterMatchesHardwareEncoders() {
         QCOMPARE(RecordingPipeline::gpuConverterFor(QStringLiteral("vah264lpenc")), QStringLiteral("vapostproc"));
