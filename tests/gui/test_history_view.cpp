@@ -50,16 +50,18 @@ private slots:
  void agesGoOnInAnOpenWindowNobodyTouches(){
   QTemporaryDir d;ProviderRegistry registry;SettingsService settings(d.filePath("config.json"));QVERIFY(settings.save(configuration(d.path(),true),{}));
   Source source;OperationService operations(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(operations.ready());
-  {HistoryStore ledger(operations.databasePath());Operation op;op.id="capture";op.action="region";op.created=QDateTime::currentDateTimeUtc().addSecs(-5*60+3).toString(Qt::ISODateWithMs);op.restore(OperationState::Completed);op.settings=settings.snapshot();
-   OperationItem item;item.artifact.id="image";item.artifact.name="capture.png";item.artifact.mime="image/png";item.artifact.category="images";item.uploadStatus="uploaded";item.receipt.directUrl="https://example.invalid/image.png";op.items.append(item);QVERIFY(!ledger.saveOperation(op));}
   HistoryService history(operations);UiSessionFixture fixture(settings,operations,history);HistoryWindow view(fixture.session);view.resize(1280,800);view.show();
-  auto* list=view.findChild<QListView*>("historyList");auto* times=view.findChild<QTimer*>("historyTimes");QVERIFY(list);QVERIFY2(times,"Nothing draws the ages again");
-  PUTGD_TRY_COMPARE(list->model()->rowCount(),1);QVERIFY(times->isActive()&&times->interval()<=60000);
+  auto* list=view.findChild<QListView*>("historyList");auto* times=view.findChild<QTimer*>("historyTimes");QVERIFY(list);QVERIFY2(times,"Nothing draws the ages again");QVERIFY(times->isActive()&&times->interval()<=60000);
+  auto* model=qobject_cast<HistoryModel*>(list->model());QVERIFY(model);PUTGD_TRY_VERIFY(!model->busy());
   const auto age=[&]{return list->model()->index(0,0).data(HistoryModel::CreatedRole).toString();};
-  // The pixels as they are, without asking the list to draw: its own paint events only.
+  // What the list's own paint events drew last, without asking it to draw.
   struct Drawn:QObject {std::function<QString()> age;QString last;bool eventFilter(QObject*,QEvent* event)override{if(event->type()==QEvent::Paint)last=age();return false;}} drawn;drawn.age=age;list->viewport()->installEventFilter(&drawn);
+  // Stored with the window open: loading it takes less than the six seconds to its fifth minute.
+  {HistoryStore ledger(operations.databasePath());Operation op;op.id="capture";op.action="region";op.created=QDateTime::currentDateTimeUtc().addSecs(-5*60+6).toString(Qt::ISODateWithMs);op.restore(OperationState::Completed);op.settings=settings.snapshot();
+   OperationItem item;item.artifact.id="image";item.artifact.name="capture.png";item.artifact.mime="image/png";item.artifact.category="images";item.uploadStatus="uploaded";item.receipt.directUrl="https://example.invalid/image.png";op.items.append(item);QVERIFY(!ledger.saveOperation(op));}
+  view.refresh();PUTGD_TRY_COMPARE(list->model()->rowCount(),1);PUTGD_TRY_COMPARE(drawn.last,strings::history::model::minutes_ago(4));
   times->setInterval(50);
-  PUTGD_TRY_COMPARE(age(),strings::history::model::minutes_ago(5));PUTGD_TRY_COMPARE(drawn.last,strings::history::model::minutes_ago(5));
+  PUTGD_TRY_COMPARE_WITH_TIMEOUT(drawn.last,strings::history::model::minutes_ago(5),15000);
   view.hide();QVERIFY(!times->isActive());view.show();QVERIFY(times->isActive());
  }
  // A file that moves after selection is refused by page.addToDraft. Keep its
