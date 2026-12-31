@@ -57,10 +57,4 @@ std::int64_t AudioClockGuard::apply(std::int64_t pts, std::int64_t duration, std
     }
     return corrected;
 }
-std::int64_t PauseTimeline::pausedTotal() const {
-    std::lock_guard lock(mutex_);
-    std::int64_t total = 0;
-    for (const auto& [from, to] : closed_) total += to - from;
-    return total;
-}
 }

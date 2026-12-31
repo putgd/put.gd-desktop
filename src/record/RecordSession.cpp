@@ -485,14 +485,12 @@ void RecordSession::prepare(const QJsonObject& params, Reply reply) {
     const auto staging = params["staging"].toString();
     if (staging.isEmpty() || !QFileInfo(staging).isDir()) { reply({"recording_io", putgd::strings::record::record_session::the_staging_directory_is_missing(), {}}, {}); return; }
     enterPhase(HelperPhase::Preparing);
-    id_ = params["id"].toString();
     target_ = target;
     targetClosed_ = false;
     reviewOptions_ = params["reviewOptions"].toObject();
     allCores_ = params["allCores"].toBool(false);
     window_ = target_.kind == "window" ? params["window"].toObject() : QJsonObject{};
     config_ = config;
-    staging_ = staging;
     workingClip_ = staging + "/working.mkv";
     capabilities_ = probeMedia();
     // #1364: which input the toggle would open. Listing asks the sound server and opens no device.

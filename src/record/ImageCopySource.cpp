@@ -65,7 +65,7 @@ struct ImageCopySource::Impl {
  std::vector<Slot*> ring;Slot* inFlight=nullptr;
  GstElement* appsrc=nullptr;GstBuffer* last=nullptr;qint64 lastPush=0,presentation=-1;
  std::function<void(Error)> lost;std::thread thread;std::atomic_bool stopping{false};
- std::atomic<qint64> frames{0},keepalives{0},constraintChanges{0},restarts{0};bool ended=false;
+ bool ended=false;
  // refresh(): the session the loop wants and the one whose frames are being pushed (each buffer's offset).
  std::atomic<quint64> refreshWanted{0};quint64 generation=0;
  Error failure;
@@ -80,7 +80,6 @@ struct ImageCopySource::Impl {
  // The newest captured frame, kept out of the ring so a cursor move can be drawn onto a fresh copy of it.
  Slot* clean=nullptr;
  mutable std::mutex pointerLock;bool pointerIn=false,pointerEver=false;QPoint pointerAt;
- std::atomic<qint64> cursorImages{0},cursorPushes{0};
  // An area of an output copied alone (#3505): wlr-screencopy, one frame object per picture. `area` is empty
  // while the whole source is copied; `offer` is what the compositor said about the frame asked for last.
  struct BufferOffer {uint32_t format=0;QSize size;uint32_t stride=0;};
@@ -214,7 +213,7 @@ struct ImageCopySource::Impl {
   if(!found||s->pendingSize.isEmpty()){s->ended=true;s->fail({"recording_unsupported",putgd::strings::record::image_copy_source::capture_format_missing(),{{"formats",int(offered.size())},{"width",s->pendingSize.width()},{"height",s->pendingSize.height()}}});return;}
   const bool changed=(s->constraints||!s->ring.empty())&&(s->pendingSize!=s->size||chosen!=s->format);
   s->size=s->pendingSize;s->format=chosen;s->formats=offered;
-  if(changed){s->reallocate=true;s->constraintChanges.fetch_add(1);}
+  if(changed)s->reallocate=true;
   s->constraints=true;++s->constraintBatches;
  }
  static void sessionStopped(void* d,ext_image_copy_capture_session_v1*){static_cast<Impl*>(d)->sourceClosed();}
@@ -282,7 +281,7 @@ struct ImageCopySource::Impl {
   if(!offer.usable){ended=true;fail({"recording_unsupported",putgd::strings::record::image_copy_source::capture_format_missing(),{{"width",offer.size.width()},{"height",offer.size.height()}}});return;}
   if(offer.size!=size||offer.format!=format){
    // The monitor's mode or colours changed: new buffers first, then the area as it is.
-   dropAreaFrame();inFlight=nullptr;size=offer.size;format=offer.format;reallocate=areaFresh=true;constraintChanges.fetch_add(1);return;
+   dropAreaFrame();inFlight=nullptr;size=offer.size;format=offer.format;reallocate=areaFresh=true;return;
   }
   // The first picture is the screen as it is; every later one waits until the screen changed.
   if(areaFresh)zwlr_screencopy_frame_v1_copy(areaFrame,inFlight->buffer);
@@ -368,7 +367,7 @@ struct ImageCopySource::Impl {
   dropAreaFrame();inFlight=nullptr;
   if(area.isEmpty())createSession();else areaFresh=true;
   if(last){gst_buffer_unref(last);last=nullptr;}
-  generation=wanted;restarts.fetch_add(1);
+  generation=wanted;
  }
  Error startSession(){
   createSession();
@@ -521,7 +520,7 @@ struct ImageCopySource::Impl {
   const size_t count=size_t(cursorBufferSize.width())*size_t(cursorBufferSize.height());
   cursorPixels.resize(count);std::memcpy(cursorPixels.data(),cursorData,count*4);
   if(frameBgr!=cursorBgr)for(auto& pixel:cursorPixels)pixel=(pixel&0xff00ff00u)|((pixel&0x00ff0000u)>>16)|((pixel&0x000000ffu)<<16);
-  cursorImage=cursorBufferSize;cursorDirty=true;cursorImages.fetch_add(1);
+  cursorImage=cursorBufferSize;cursorDirty=true;
  }
  void cursorFailed(uint32_t reason){
   ext_image_copy_capture_frame_v1_destroy(cursorFrame);cursorFrame=nullptr;
@@ -603,7 +602,7 @@ struct ImageCopySource::Impl {
   if(ownCursor){
    dropClean();
    {std::lock_guard guard(shared->lock);slot->busy=true;}
-   clean=slot;cursorDirty=false;frames.fetch_add(1);
+   clean=slot;cursorDirty=false;
    const qint64 now=monotonicNs();
    pushComposed(presentation>0&&presentation<=now?presentation:now);
    return;
@@ -623,7 +622,6 @@ struct ImageCopySource::Impl {
   const qint64 now=monotonicNs();
   GST_BUFFER_PTS(buffer)=GstClockTime(presentation>0&&presentation<=now?presentation:now);
   GST_BUFFER_OFFSET(buffer)=generation;
-  frames.fetch_add(1);
   if(last)gst_buffer_unref(last);
   last=gst_buffer_ref(buffer);
   push(buffer);
@@ -631,7 +629,7 @@ struct ImageCopySource::Impl {
  void keepalive(){
   if(!last)return;
   GstBuffer* again=gst_buffer_copy(last);if(!again)return;
-  GST_BUFFER_PTS(again)=GstClockTime(monotonicNs());keepalives.fetch_add(1);push(again);
+  GST_BUFFER_PTS(again)=GstClockTime(monotonicNs());push(again);
  }
  void run(){
   while(!stopping&&!ended){
@@ -644,7 +642,7 @@ struct ImageCopySource::Impl {
    }
    if(ownCursor){
     pumpCursor();
-    if(cursorDirty&&clean&&monotonicNs()-lastPush>=cursorIntervalNs){cursorDirty=false;cursorPushes.fetch_add(1);pushComposed(monotonicNs(),true);}
+    if(cursorDirty&&clean&&monotonicNs()-lastPush>=cursorIntervalNs){cursorDirty=false;pushComposed(monotonicNs(),true);}
    }
    if(!frame&&!areaFrame&&constraints&&!reallocate&&monotonicNs()>=areaRetry)if(auto* slot=freeSlot())capture(slot);
    if(last&&monotonicNs()-lastPush>=keepaliveNs)keepalive();
@@ -764,14 +762,4 @@ void ImageCopySource::attach(GstElement* appsrc,std::function<void(Error)> lost)
 }
 quint64 ImageCopySource::refresh(){const quint64 wanted=d_->refreshWanted.fetch_add(1)+1;d_->wakeUp();return wanted;}
 void ImageCopySource::stop(){d_->stopping=true;d_->wakeUp();if(d_->thread.joinable())d_->thread.join();if(d_->last){gst_buffer_unref(d_->last);d_->last=nullptr;}d_->dropClean();}
-QJsonObject ImageCopySource::status()const{
- QJsonObject status{{"acquisition","wlr-capture"},{"frames",double(d_->frames.load())},{"keepalives",double(d_->keepalives.load())},{"sizeChanges",double(d_->constraintChanges.load())},{"width",d_->size.width()},{"height",d_->size.height()},{"transform",int(d_->transform)}};
- if(!d_->area.isEmpty())status["area"]=QJsonObject{{"x",d_->area.x()},{"y",d_->area.y()},{"width",d_->area.width()},{"height",d_->area.height()}};
- if(d_->ownCursor){
-  // moves: frames pushed for a cursor move alone; images: cursor pictures received.
-  std::lock_guard guard(d_->pointerLock);
-  status["cursor"]=QJsonObject{{"drawnBy","recorder"},{"onOutput",d_->pointerIn},{"seen",d_->pointerEver},{"images",double(d_->cursorImages.load())},{"moves",double(d_->cursorPushes.load())}};
- }
- return status;
-}
 }

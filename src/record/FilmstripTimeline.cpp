@@ -614,7 +614,7 @@ recording::Span FilmstripTimeline::shownCover(const RecordingMask& mask) const {
 // kPendingMs passes; the last two ease back.
 void FilmstripTimeline::setPending(Drag drag, const QString& id, qint64 start, qint64 end) {
     easeTimer_.stop();
-    pending_ = {drag, id, start, end, originStart_, originEnd_, edit_.revision, false};
+    pending_ = {drag, id, start, end, originStart_, originEnd_, false};
     pendingTimer_.start();
     update();
 }
@@ -680,10 +680,8 @@ void FilmstripTimeline::setTimelineHeight(int px) {
     customHeight_ = clamped;
     setFixedHeight(clamped);
     updateGeometry();
-    const int beforeScroll = laneScrollPx_;
     laneScrollPx_ = std::clamp(laneScrollPx_, 0, maxLaneScroll());
     refreshCoverVisibility();
-    if (laneScrollPx_ != beforeScroll) emit laneScrollChanged();
     // The lane being worked on is the one that stays.
     if (selectedKind_ == "cover" && bands().isShort) if (const int lane = coverLane(selectedId_); lane >= 0 && !laneVisible(lane)) ensureLaneVisible(lane);
     if (drag_ == Drag::None && lastMove_) updateHover(*lastMove_);
@@ -703,7 +701,6 @@ void FilmstripTimeline::setLaneScroll(int px) {
     refreshCoverVisibility();
     if (drag_ == Drag::None && lastMove_) updateHover(*lastMove_);
     update();
-    emit laneScrollChanged();
 }
 void FilmstripTimeline::ensureLaneVisible(int lane) {
     if (lane < 0) return;
@@ -999,10 +996,6 @@ QRect FilmstripTimeline::cutRect(const QString& id) const {
         return QRect(left, metrics().stripY, std::max(1, xFor(cut.end) - left), bands().strip);
     }
     return {};
-}
-QRect FilmstripTimeline::trimHandleRect(bool start) const {
-    const int x = xFor(start ? edit_.trimStart : edit_.exportEnd(duration_));
-    return QRect(start ? x - kBracketWidth : x, metrics().stripY - 2, kBracketWidth, bands().strip + 4);
 }
 // The "+n" chip sits in the bottom-right footer strip below the covers track so
 // it never overlaps or evicts any visible lane bar or edge grip (#2538). A short

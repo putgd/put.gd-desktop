@@ -75,8 +75,6 @@ Error FrameTap::start(const Source& source) {
     source_ = source;
     lost_.store(false);
     frames_.store(0);
-    width_.store(0);
-    height_.store(0);
     {
         std::lock_guard lock(mailbox_);
         arrivedCount_ = givenCount_ = 0;
@@ -286,8 +284,6 @@ std::optional<RunFrame> FrameTap::nextFrame(int timeoutMs) {
     const int width = latestWidth_, height = latestHeight_;
     const int64_t at = latestAt_;
     lock.unlock();
-    width_.store(width);
-    height_.store(height);
     frames_.fetch_add(1);
     // frame_ is the loop's until its next call: a restart writes only the mailbox.
     if (pace != FramePace::Verdict::Keep && source_.fallbackFps > 0 && source_.fps > source_.fallbackFps) fallBack(pace);
