@@ -3100,6 +3100,14 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       byExp = false;
     }
   }
+  // At the page's end the wheel can turn a box in the middle of the area, tall
+  // and with nothing beside it: a table or a code sample with its own scroll
+  // bar (#4526). What stays at its place while the page moves is known by now,
+  // so lines that stand still above the box and below it are the page's.
+  if (pick >= 0 && hint.provesEnd && state_ != TrackState::Lost && learnedSteps_ >= opts_.pinAfterSteps &&
+      cands[size_t(pick)].d > 0 && betweenStillLines(cands[size_t(pick)]) &&
+      !matches(0, cands[size_t(pick)].d, height_ - cands[size_t(pick)].d, true))
+    return noMovement(true);
   // A narrow repeating pane can win even at the wrong offset (#2652).
   // Look for an isolated fixed mark in otherwise plain margins on both
   // sides, including the part of a margin inside the voting area. A

@@ -13112,6 +13112,8 @@ struct Page : RunFrames, RunClock, RunInjector, SessionCanvas {
   std::function<void()> tick;
   std::function<bool(int)> hears;  // whether the page gets this turn of the wheel
   std::function<void(int)> wheeled;
+  std::function<void()> drawOver;  // what the screen shows over the page
+  RunPoint pointer;
   std::atomic<bool> stop{false};
   int64_t time = 0, due = 0;
   int at = 0, turns = 0, lateTurn = -1, owed = 0;  // that turn of the wheel is answered after 1.5 s
@@ -13123,7 +13125,10 @@ struct Page : RunFrames, RunClock, RunInjector, SessionCanvas {
   int64_t lastTurn = 0;
   int64_t nowMs() override { return time; }
   void sleepMs(int ms) override { time += ms; }
-  bool movePointer(int, int) override { return true; }
+  bool movePointer(int x, int y) override {
+    pointer = {x, y};
+    return true;
+  }
   void answer() {
     if (time < due) return;
     const int by = std::clamp(owed, -pace, pace);
@@ -13134,6 +13139,7 @@ struct Page : RunFrames, RunClock, RunInjector, SessionCanvas {
     shot = cropFrame(page, at, height);
     for (int y = 0; elsewhere && y < height; ++y)  // squares that lie nowhere as the page's lines do
       for (int x = 0; x < 320; ++x) std::memset(&shot.px[(size_t(y) * 320 + x) * 4], (x / 10 * 37 + y / 14 * 91 + x / 10 * (y / 14) * 53) % 256, 3);
+    if (drawOver) drawOver();
   }
   void turn(int by) { at = std::clamp(at + by, 0, page.h - height); }
   bool scroll(int n) override {
@@ -13335,6 +13341,79 @@ void testPageUnderBar() {
   check("a pointer off the page is no bar to it", whole(clear, capture(clear, 25000, Pointer::Off)));
   const SessionStats cut = capture(capped, 1000);
   check("the height cap is as before", cut.capReached && cut.bottom - cut.top == 1000 && capped.away < 0 && cut.mismatched == 0);
+}
+
+// #4526: a box with its own scroll bar lies in the middle of the area when the
+// page ends, and the wheel that proves the end there turns the box.
+void testBoxAtPageEnd() {
+  constexpr int left = 60, right = 260, within = 60, inside = 2000;
+  const Buf rows = makePage(320, 9000);
+  // loses: the first wheel step in the box is lost, after one on the way there.
+  for (const auto& [tall, loses] : {std::pair(180, false), std::pair(240, false), std::pair(240, true)}) {
+    Page page;
+    const int top = page.page.h - height + within;
+    int turned = 0;
+    bool lostThere = false, lostInside = false;
+    const auto draw = [&](Buf& to, int y, int from) {
+      std::memset(&to.px[size_t(y) * 320 * 4], 240, 320 * 4);
+      std::memcpy(&to.px[(size_t(y) * 320 + left) * 4], &rows.px[(size_t(6000 + from) * 320 + left) * 4], size_t(right - left) * 4);
+    };
+    for (int y = 0; y < tall; ++y) draw(page.page, top + y, y);
+    page.drawOver = [&] {
+      for (int y = 0; y < tall; ++y)
+        if (const int at = top + y - page.at; at < height) draw(page.shot, at, turned + y);
+    };
+    page.hears = [&](int n) {
+      const int y = page.at + page.pointer.y - top;
+      if (loses && !lostThere && page.at > 2000) return !(lostThere = true);
+      if (page.pointer.x < left || page.pointer.x >= right || y < 0 || y >= tall || turned >= inside - tall) return true;
+      if (loses && !lostInside) return !(lostInside = true);
+      turned = std::clamp(turned + 100 * n, 0, inside - tall);
+      return false;
+    };
+    const Result r = run(page, true);
+    std::printf("  a box of %d rows, lost steps %d, turned by %d\n", tall, int(loses), turned);
+    check("the wheel turned the box", turned > 0);
+    check("a box that scrolls at the page's end is not taken for the page", r.rows == page.page.h && r.exact);
+    if (tall >= height / 2) check("and the capture ends by itself", r.end == SessionEnd::PageEnd);
+  }
+  // A side bar that sticks takes the wheel at the edge, and the page goes on
+  // from the middle (Python's documentation). Also where a header or a footer
+  // sticks only then, where the page is a table of rows that look alike, and
+  // with bars above and below that were always there: plain ones with a thin
+  // border, coloured ones, and a header that sticks late with a small button.
+  // The last: a header and a footer that both stick when the side bar does, on
+  // a page that scrolls smoothly.
+  constexpr int menu = 100, bar = 44;
+  for (const int sticks : {200, 1100})
+    for (const int kind : {0, 1, 2, 3, 4, 5, 6, 7}) {
+      Page page;
+      if (kind == 7) page.pace = 20;
+      if (kind == 3)
+        for (int y = 40; y < page.page.h; ++y)
+          std::memcpy(&page.page.px[(size_t(y) * 320 + 180) * 4], &page.page.px[(size_t(y % 40) * 320 + 180) * 4], size_t(140) * 4);
+      page.drawOver = [&] {
+        const auto put = [&](int y, int from, int width) {
+          std::memcpy(&page.shot.px[size_t(y) * 320 * 4], &page.page.px[size_t(from) * 320 * 4], size_t(width) * 4);
+        };
+        for (int y = 0; y < height; ++y) put(y, std::min(page.at, sticks) + y, menu);
+        for (int y = 0; y < bar && page.at >= sticks; ++y) {
+          if (kind == 1 || kind == 7) put(y, sticks + y, 320);
+          if (kind == 2 || kind == 7) put(height - bar + y, sticks + height - bar + y, 320);
+          if (kind == 6) put(y, sticks + y, 320);
+        }
+        const auto fill = [&](int y, int from, int to, int shade) { std::memset(&page.shot.px[(size_t(y) * 320 + from) * 4], shade, size_t(to - from) * 4); };
+        for (int y = 0; y < bar; ++y) {
+          if (kind == 4) fill(y, 0, 320, y < bar - 2 ? 250 : 120), fill(height - 1 - y, 0, 320, y < bar - 2 ? 250 : 120);
+          if (kind == 5) fill(y, 0, 320, 70), fill(height - 1 - y, 0, 320, 70);
+          if (kind == 6 && y >= 16) fill(height - y, 200, 304, y % 8 < 4 ? 60 : 200);
+        }
+      };
+      page.hears = [&](int) { return page.at < sticks || page.pointer.x >= menu; };
+      const Result r = run(page, true);
+      std::printf("  a side bar that sticks at %d, kind %d\n", sticks, kind);
+      check("a page that goes on in the middle is followed to its end", r.end == SessionEnd::PageEnd && r.rows == page.page.h);
+    }
 }
 
 void testSessionEndsWhereThePageIs() {
@@ -13678,6 +13757,7 @@ constexpr Group groups[] = {
     {"veil", testSeeThroughBars},
     {"end", testEndByHand},
     {"endsession", session_end::testSessionEndsWhereThePageIs},
+    {"endbox", session_end::testBoxAtPageEnd},
     {"endpointer", session_end::testPointerAtEnd},
     {"endbar", session_end::testPageUnderBar},
     {"endback", session_end::testWayBackAtEnd},

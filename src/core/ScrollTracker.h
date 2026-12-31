@@ -251,6 +251,9 @@ struct TrackerHint {
   // How far the driver's own wheel steps can still take the page from where the
   // last placed frame had it, whenever that is (0: not known) (#4465).
   int stepLeft = 0;
+  // The page stood still twice and the driver now turns the wheel in the middle
+  // of the area, where a box that scrolls by itself may take it (#4526).
+  bool provesEnd = false;
 };
 
 // A rectangle of the frame in frame pixels: x, y its top left corner. Empty
@@ -491,6 +494,7 @@ class ScrollTracker {
              bool allowAllMovingCols = false, int minOverlapOverride = -1) const;
   bool stillTile(size_t i) const;
   bool boxed(const Candidate& c) const;
+  bool betweenStillLines(const Candidate& c) const;
   int texturedRowCount(const Signature& sig) const;
   double coarseShare(const Signature& cur, const Signature& ref, int d, double abortBelow,
                      const std::vector<uint16_t>& incl) const;

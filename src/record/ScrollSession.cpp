@@ -563,6 +563,7 @@ void ScrollSession::feedTracker(const FrameView& view, int64_t t) {
     lastFrameAt_ = clock_.nowMs();
     TrackerHint hint = hintFor(t);
     hint.driven = auto_ && phase_ != Phase::Off;
+    hint.provesEnd = provesEnd_ && auto_ && (phase_ == Phase::Step || phase_ == Phase::Settle);
     if (auto_ && !movedYet_ && !stats_.stepsBack && stats_.steps > stats_.toTopSteps &&
         (phase_ == Phase::Settle || phase_ == Phase::Step) && stepNotches_ > 0)
         hint.videoRowsBefore = videoRowsBefore_;
@@ -693,6 +694,7 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                 if ((stepNotches_ > 0 && pending_ < 0) || (stepNotches_ < 0 && pending_ > 0)) pending_ = 0;
             }
             resetChain();
+            if (d > 0) provesEnd_ = false;  // the page goes on in the middle
             if (d != 0) {
                 // A single wheel send can be drawn in several frames. Keep
                 // only the unaccounted whole notches of that same send.
@@ -874,7 +876,7 @@ void ScrollSession::startAuto() {
     videoRowsBefore_ = 0;
     triesHere_ = 0;
     proofs_ = 0;
-    answered_ = afterProof_ = stillSince_ = false;
+    answered_ = afterProof_ = stillSince_ = provesEnd_ = false;
     stepSentAt_ = -1;
     pending_ = 0;
     const int64_t now = clock_.nowMs();
@@ -1381,6 +1383,7 @@ void ScrollSession::stillStep(int64_t now) {
         // at the left edge; a false end at 1,071 of 110,440 px, 2026-11-14).
         // The end is proved at the centre, which keeps the wheel from here on.
         wheelAt_ = centreIndex();
+        provesEnd_ = true;
         stillSince_ = false;  // no lost step: the wheel may have been over another part
         stillSteps_ = 0;
         patience_ = 1;
