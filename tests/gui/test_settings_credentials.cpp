@@ -25,6 +25,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QToolButton>
 #include <QToolTip>
 // Secrets typed, stored or revealed in Settings never reach the configuration,
 // saved view state, a credential hint reply or another destination.
@@ -262,6 +263,85 @@ private slots:
   PUTGD_TRY_VERIFY(secrets.cached("synthetic-saved",credentials).has_value());PUTGD_TRY_VERIFY(idle()&&save->isEnabled());
   for(auto* secret:typed)QVERIFY(secret->text().isEmpty());
   QCOMPARE(asked,1);
+ }
+ // #4460: Save and Test are off while they work, which takes the keyboard from the button that was pressed. The page stays where
+ // it is all the same, whether the step works or fails, and the keyboard is back on the button afterwards.
+ void pageStaysWhileSaveOrTestRuns_data(){
+  QTest::addColumn<QString>("kind");QTest::addColumn<bool>("advanced");QTest::addColumn<QString>("press");QTest::addColumn<bool>("fails");
+  const auto row=[](const char* name,const char* kind,bool advanced,const char* press,bool fails){QTest::newRow(name)<<kind<<advanced<<press<<fails;};
+  row("S3 Save, advanced settings open","s3",true,"storeCredentials",false);row("S3 Test","s3",false,"testDestination",false);row("S3 Test fails","s3",false,"testDestination",true);
+  row("SFTP Save","sftp",false,"storeCredentials",false);row("WebDAV Test fails","webdav",false,"testDestination",true);row("Custom uploader Test","custom-http",false,"testDestination",false);
+ }
+ void pageStaysWhileSaveOrTestRuns(){
+  QFETCH(QString,kind);QFETCH(bool,advanced);QFETCH(QString,press);QFETCH(bool,fails);
+  QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  auto profile=Settings::developmentTemplate()["profiles"].toArray().first().toObject();
+  if(kind=="s3"){auto settings=profile["settings"].toObject();settings["endpoint"]="https://storage.example.com";profile["settings"]=settings;}
+  else profile["settings"]=kind==http::providerId?http::defaults()
+   :kind=="webdav"?QJsonObject{{"address","https://dav.example.com/shots/"},{"linkBase",QJsonValue::Null},{"allowInsecureHttp",false}}
+   :QJsonObject{{"server","127.0.0.1:2222"},{"user","anna"},{"folder","captures"},{"publicUrlBase",QJsonValue::Null},{"hostKeyFingerprint",QJsonValue::Null}};
+  profile["id"]="stays-here";profile["label"]="Synthetic";profile["provider"]=kind;profile["credentials"]=QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}};
+  auto doc=Settings::defaults();doc["profiles"]=QJsonArray{profile};QVERIFY(service.save(doc,{}));
+  // A test answers when the page has long been drawn without the button.
+  const auto answer=fails?Error{"access_denied","Synthetic refusal.",{}}:Error{};
+  UiSessionFixture fixture(service,secrets,[&](const QString&,const QJsonObject&,auto reply){QTimer::singleShot(150,qApp,[=]{reply(answer);});});fixture.setup.setNamedCredentials(sftp::namedCredentials);
+  fixture.setup.setProviderSetup([&](const QString& step,const Destination&,const QJsonObject&,JsonReply reply,auto){
+   if(step=="testDestination")QTimer::singleShot(150,qApp,[=]{reply(answer,{});});else reply({},{{"line","Connects as anna"}});});
+  QStringList moves,wrong,focus;int row=0;   // written to until the window is gone
+  MainWindow window(fixture.session);window.resize(1120,640);window.navigate("destinations");window.show();window.activateWindow();QVERIFY(putgd::test::waitForWindowActive(&window));
+  auto* button=window.findChild<QPushButton*>(press);auto* scroll=window.findChild<QScrollArea*>("destinationScroll");auto* bar=scroll->verticalScrollBar();
+  if(auto* disclosure=window.findChild<QToolButton*>("advancedSettings");disclosure&&disclosure->isVisible())disclosure->setChecked(advanced);
+  const auto idle=[&]{const auto state=window.settings()->saveViewState();return !state.contains("stateError")&&state["setupJobs"].toArray().isEmpty();};
+  if(kind=="sftp")window.findChild<QLineEdit*>("sftpPassword")->setText("synthetic-login");
+  else for(const char* name:{"credentialAccessKey","credentialSecretKey"})if(auto* edit=window.findChild<QLineEdit*>(name);edit->isVisible())edit->setText("synthetic-login");
+  PUTGD_TRY_VERIFY(idle()&&button->isVisible()&&button->isEnabled());putgd::test::settle(600);
+
+  const auto name=[](QWidget* widget){if(!widget)return QString("nothing");for(auto* at=widget;at;at=at->parentWidget())if(!at->objectName().isEmpty())return at->objectName()+(at==widget?QString():QString(" > %1").arg(widget->metaObject()->className()));return QString(widget->metaObject()->className());};
+  connect(bar,&QScrollBar::valueChanged,&window,[&](int value){moves.append(QString("%1 -> %2 (range %3), focus on %4, row at %5").arg(row).arg(value).arg(bar->maximum()).arg(name(window.focusWidget())).arg(button->mapTo(&window,QPoint()).y()));row=value;});
+  connect(qApp,&QApplication::focusChanged,&window,[&](QWidget*,QWidget* now){focus.append(name(now));});
+  for(const bool keyboard:{false,true}){
+   scroll->ensureWidgetVisible(button,0,60);putgd::test::settle(50);row=bar->value();const auto at=button->mapTo(&window,button->rect().center());
+   // Nothing is proven on a page that has nowhere to go.
+   QVERIFY2(bar->maximum()>0,"The page fits the window, so it can't scroll");moves.clear();focus.clear();
+   if(keyboard){button->setFocus(Qt::TabFocusReason);QTest::keyClick(button,Qt::Key_Space);}else QTest::mouseClick(window.windowHandle(),Qt::LeftButton,{},at);
+   QVERIFY(!button->isEnabled());PUTGD_TRY_VERIFY(idle()&&button->isEnabled());putgd::test::settle(100);
+   const auto told=QString("%1: page moved [%2]\n focus went [%3], button from %4 to %5").arg(keyboard?"keyboard":"mouse",moves.join("; "),focus.join(", ")).arg(at.y()).arg(button->mapTo(&window,button->rect().center()).y());
+   if(!moves.isEmpty()||window.focusWidget()!=button)wrong.append(told);
+   if(press=="storeCredentials")break;   // the login is stored now and its fields are empty
+  }
+  QVERIFY2(wrong.isEmpty(),qPrintable(wrong.join("\n")));
+ }
+ // The page holds the keyboard while Test is off. It gives it back only to someone who is still there, and what is typed meanwhile does nothing.
+ void keyboardComesBackOnlyToSomeoneStillThere_data(){
+  QTest::addColumn<QString>("meanwhile");for(const char* what:{"types","tabs away","clicks elsewhere","shows History","closes the window","the button goes"})QTest::newRow(what)<<what;
+ }
+ void keyboardComesBackOnlyToSomeoneStillThere(){
+  QFETCH(QString,meanwhile);QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});QVERIFY(service.save(threeDestinations(),{}));
+  std::function<void(Error)> finish;int asked=0;UiSessionFixture fixture(service,secrets,[&](const QString&,const QJsonObject&,auto reply){finish=reply;});
+  fixture.client.beforeDispatch=[&](const QString& method,const QJsonObject&){if(method.startsWith("setup.")&&method!="setup.inspect"&&method!="setup.credentialHint")++asked;};
+  MainWindow window(fixture.session);window.resize(1120,640);window.navigate("destinations");window.show();window.activateWindow();QVERIFY(putgd::test::waitForWindowActive(&window));
+  auto* test=window.findChild<QPushButton*>("testDestination");auto* scroll=window.findChild<QScrollArea*>("destinationScroll");auto* list=window.findChild<QListWidget*>("destinationList");
+  const auto idle=[&]{const auto state=window.settings()->saveViewState();return !state.contains("stateError")&&state["setupJobs"].toArray().isEmpty();};
+  PUTGD_TRY_VERIFY(idle()&&test->isVisible()&&test->isEnabled());putgd::test::settle(300);scroll->ensureWidgetVisible(test,0,60);
+  test->setFocus(Qt::TabFocusReason);QTest::keyClick(test,Qt::Key_Space);PUTGD_TRY_VERIFY(bool(finish));putgd::test::settle(50);
+  QCOMPARE(window.focusWidget(),scroll);const int place=scroll->verticalScrollBar()->value();const auto saved=service.revision();const auto profile=window.findChild<QLineEdit*>("s3Bucket")->text();
+  if(meanwhile=="types")QTest::keyClicks(window.focusWidget(),"synthetic \r");
+  else if(meanwhile=="tabs away")QTest::keyClick(window.focusWidget(),Qt::Key_Tab);
+  else if(meanwhile=="clicks elsewhere")QTest::mouseClick(window.windowHandle(),Qt::LeftButton,{},list->viewport()->mapTo(&window,list->visualItemRect(list->currentItem()).center()));
+  else if(meanwhile=="shows History")window.navigate("history");
+  else if(meanwhile=="closes the window")window.close();
+  else test->hide();
+  putgd::test::settle(50);QPointer<QWidget> chosen=window.focusWidget();const int now=scroll->verticalScrollBar()->value();
+  if(meanwhile=="types"){QCOMPARE(now,place);QCOMPARE(asked,1);QCOMPARE(service.revision(),saved);QCOMPARE(window.findChild<QLineEdit*>("s3Bucket")->text(),profile);}
+  if(meanwhile=="tabs away"||meanwhile=="clicks elsewhere"||meanwhile=="shows History")QVERIFY2(chosen&&chosen!=scroll&&chosen!=test,qPrintable(chosen?chosen->objectName():QString("nothing")));
+  finish({});PUTGD_TRY_VERIFY(idle());PUTGD_TRY_VERIFY(test->isEnabled());putgd::test::settle(150);
+  auto* after=window.focusWidget();const auto told=qPrintable(QString("the keyboard was on %1 and is on %2").arg(chosen?chosen->objectName():QString("nothing"),after?after->objectName():QString("nothing")));
+  QCOMPARE(asked,1);QCOMPARE(service.revision(),saved);
+  if(meanwhile=="types")QVERIFY2(after==test,told);
+  else if(meanwhile=="the button goes")QVERIFY2(after&&after!=scroll&&after->isEnabled()&&!after->visibleRegion().isEmpty()&&scroll->isAncestorOf(after),told);
+  else if(meanwhile=="closes the window")QVERIFY(!window.isVisible());
+  else QVERIFY2(after==chosen,told);
+  if(meanwhile!="shows History")QCOMPARE(scroll->verticalScrollBar()->value(),now);
  }
  // #4366: the Stored login row is there, as high and never empty, while put.gd checks, once it knows and when it can't find out.
  // Nothing below it moves.
