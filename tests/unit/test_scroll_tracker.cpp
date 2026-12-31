@@ -9880,8 +9880,63 @@ void testMenuBackAtTop() {
   }
 }
 
+// #4373, #4376: a header as plain as the page, and a thin scroll bar beside
+// it that moves. The bar made the header's rows count as the page's, and the
+// header's blank middle was written over the title that had passed under it.
+void testHeaderBesideScrollBar() {
+  constexpr int W = 960, H = 560, bar = 58, pageRows = 2000;
+  constexpr uint32_t plain = 0xf6f6f7, ink = 0x202124;
+  for (uint32_t seed : {2u, 4u, 10u, 13u}) {
+    uint32_t state = seed;
+    const auto pick = [&](int lo, int hi) {
+      state = state * 1664525u + 1013904223u;
+      return lo + int((state >> 16) % uint32_t(hi - lo + 1));
+    };
+    Buf page = makePage(W, pageRows);
+    fillBox(page, 0, 0, W, pageRows, plain);
+    // Made-up letters: strokes that start and end at different rows.
+    const auto line = [&](int y, int rows, int right, int stroke) {
+      for (int x = 240; x < right; x += stroke + pick(4, 9))
+        fillBox(page, x, y + pick(0, rows / 2), x + stroke, y + rows - pick(0, 1) * 4, ink);
+    };
+    const int title = pick(84, 110);
+    line(title, 30, 560, 6);
+    for (int y = title + 54; y + 14 < pageRows; y += 27) line(y, 14, 800, 3);
+    const auto frameAt = [&](int pos) {
+      Buf f = cropFrame(page, pos, H);
+      fillBox(f, 0, 0, W, bar, plain);
+      fillBox(f, 0, bar - 2, W, bar, 0xe0e0e0);
+      const int thumb = 2 + pos * H / pageRows;
+      fillBox(f, W - 4, thumb, W - 1, thumb + H * H / pageRows - 4, 0x808080);
+      return f;
+    };
+    const Buf first = frameAt(0);
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    int pos = 0, frames = 0;
+    bool followed = tracker.addFrame(first.view(), {}, 0).status == TrackStatus::Placed;
+    for (int to : {400, 0, 400})
+      while (pos != to) {
+        const int step = pick(0, 2) ? pick(2, 12) : pick(20, 80);
+        pos = to > pos ? std::min(to, pos + step) : std::max(to, pos - step);
+        const auto r = tracker.addFrame(frameAt(pos).view(), {}, ++frames * 50);
+        followed &= r.status == TrackStatus::Placed && r.position == pos;
+      }
+    const auto t = tracker.finish();
+    check("header beside a scroll bar: every frame placed", followed && t.top == 0);
+    const auto image = canvas.image(0, H);
+    int header = 0, below = 0;
+    for (int y = 0; y < H; ++y)
+      (y < bar ? header : below) += std::memcmp(&image[size_t(y) * W * 4], &first.px[size_t(y) * W * 4], (W - 8) * 4) != 0;
+    check("header beside a scroll bar: the header stays whole", header == 0);
+    check("header beside a scroll bar: the page under it stays whole", below == 0);
+    if (header || below) std::fprintf(stderr, "  page %u: %d header rows and %d page rows wrong\n", seed, header, below);
+  }
+}
+
 void testSidebars() {
   testMenuBackAtTop();
+  testHeaderBesideScrollBar();
   testLivePanelWarning();
   testStickySideColumnThinBorders();
   testSideSlideshowDoesNotOverwriteSavedRows();
