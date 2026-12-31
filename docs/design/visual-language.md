@@ -217,8 +217,8 @@ November (#2117), when new code built its dropdowns straight from Qt.
   dropdowns that need their own Qt class, such as the image editor's
   `QFontComboBox`. For a tab widget, `wheelSafe` guards the widget's tab bar.
 - A class derived from one of these controls calls `Ui::leaveWheelToPane(this)`
-  in its constructor, as the recording window's `FormatBox` and `MaskBox` do. A
-  class derived from `QTabWidget` calls `Ui::leaveWheelToPane(tabBar())` instead,
+  in its constructor, as the recording window's `FormatBox` does. A class
+  derived from `QTabWidget` calls `Ui::leaveWheelToPane(tabBar())` instead,
   because the tab bar is what takes the wheel.
 - Controls that Qt creates itself inside one of its own widgets get the guard
   after the widget is built, by calling `Ui::leaveWheelToPane()` on each. The
