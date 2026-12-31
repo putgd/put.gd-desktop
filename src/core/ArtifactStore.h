@@ -64,6 +64,10 @@ public:
  static std::shared_ptr<void> reserveDisk(const QString& path,qint64 bytes,DiskBudget* seen=nullptr);
  // Tests may substitute the filesystem's free and total bytes (negative: real).
  static void setDiskForTesting(qint64 freeBytes,qint64 totalBytes);
+ // Tests may force the SHA-256 backend or failure fallback paths.
+ enum class FastHashMode { Auto, ForceQt, ForceRuntimeLibcrypto, ForceFailInit, ForceFailUpdate };
+ static void setFastHashForTesting(FastHashMode mode);
+ static bool lastHashUsedLibcryptoForTesting();
  Error verify(const Artifact&) const;
  Acquisition recover(const QString& operationId) const;
  void discardIncomplete();

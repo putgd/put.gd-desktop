@@ -9,10 +9,39 @@
 #include <QMimeData>
 #include <QFile>
 #include <QFileInfo>
+#include <QScopeGuard>
 #include <QUuid>
 #include <QTest>
 #include "fixtures/FileSizeLimit.h"
 using namespace putgd;
+namespace {
+QString writePatternFile(const QString& path,qint64 bytes) {
+ QFile f(path);
+ if(!f.open(QIODevice::WriteOnly))return {};
+ QByteArray block(1024*1024,Qt::Uninitialized);
+ quint32 state=0x13579BDFu;
+ qint64 remaining=bytes;
+ while(remaining>0) {
+  const qint64 n=qMin<qint64>(remaining,block.size());
+  auto* out=reinterpret_cast<unsigned char*>(block.data());
+  for(qint64 i=0;i<n;++i) {
+   state^=state<<13;state^=state>>17;state^=state<<5;
+   out[i]=static_cast<unsigned char>(state&0xFFu);
+  }
+  if(f.write(block.constData(),n)!=n)return {};
+  remaining-=n;
+ }
+ f.close();
+ return path;
+}
+QString independentQtSha256(const QString& path) {
+ QFile f(path);
+ if(!f.open(QIODevice::ReadOnly))return {};
+ QCryptographicHash hash(QCryptographicHash::Sha256);
+ if(!hash.addData(&f))return {};
+ return QString::fromLatin1(hash.result().toHex());
+}
+}
 class PayloadTest: public QObject {
  Q_OBJECT
 private slots:
@@ -193,6 +222,85 @@ private slots:
   if(!result.error&&!result.artifacts.isEmpty())QCOMPARE(QFileInfo(result.artifacts[0].path).size(),qint64(p.bytes.size()));
   QCOMPARE(result.error.code,QString("artifact_io"));QVERIFY(result.artifacts.isEmpty());
   QVERIFY(!QDir(d.filePath("spool/operation")).exists());
+ }
+ void runtimeLibcryptoMatchesQtDigestAcrossSizes() {
+  QTemporaryDir d;ArtifactStore store(d.filePath("spool"));
+  const auto restore=qScopeGuard([] {ArtifactStore::setFastHashForTesting(ArtifactStore::FastHashMode::Auto);});
+  // 0 B via verify(): empty files are rejected by acquire() as source_empty, but verify() hashes 0 B directly.
+  const QString emptyPath=writePatternFile(d.filePath("empty.bin"),0);QVERIFY(!emptyPath.isEmpty());
+  Artifact emptyArtifact;emptyArtifact.path=emptyPath;emptyArtifact.bytes=0;
+  emptyArtifact.sha256=QString::fromLatin1(QCryptographicHash::hash(QByteArray(),QCryptographicHash::Sha256).toHex());
+  ArtifactStore::setFastHashForTesting(ArtifactStore::FastHashMode::ForceQt);
+  QVERIFY(!store.verify(emptyArtifact));QVERIFY(!ArtifactStore::lastHashUsedLibcryptoForTesting());
+  ArtifactStore::setFastHashForTesting(ArtifactStore::FastHashMode::ForceRuntimeLibcrypto);
+  QVERIFY(!store.verify(emptyArtifact));
+#ifdef Q_OS_LINUX
+  QVERIFY(ArtifactStore::lastHashUsedLibcryptoForTesting());
+#endif
+  // 1 B, 64 KiB, 1 MiB, and 17 MiB (> 16 MiB threshold): bit-exact SHA-256 parity between Qt and runtime libcrypto.
+  const QList<qint64> sizes={1,64*1024,1024*1024,17*1024*1024};
+  for(int idx=0;idx<sizes.size();++idx) {
+   const qint64 sz=sizes[idx];
+   const QString src=writePatternFile(d.filePath(QString("src-%1.bin").arg(idx)),sz);QVERIFY(!src.isEmpty());
+   const QString expectedHash=independentQtSha256(src);QCOMPARE(expectedHash.size(),64);
+   ClipboardPayload p;p.kind="files";p.files={src};
+   // Auto mode: < 16 MiB stays on Qt (without loading libcrypto); >= 16 MiB uses runtime libcrypto.
+   ArtifactStore::setFastHashForTesting(ArtifactStore::FastHashMode::Auto);
+   const QString autoOp=QUuid::createUuid().toString(QUuid::WithoutBraces);
+   const auto autoRes=store.acquire(autoOp,p,ResourceLimits{});
+   QVERIFY2(!autoRes.error,qPrintable(autoRes.error.message));
+   QCOMPARE(autoRes.artifacts[0].bytes,sz);QCOMPARE(autoRes.artifacts[0].sha256,expectedHash);
+#ifdef Q_OS_LINUX
+   QCOMPARE(ArtifactStore::lastHashUsedLibcryptoForTesting(),sz>=16*1024*1024);
+#endif
+   QVERIFY(!store.verify(autoRes.artifacts[0]));
+#ifdef Q_OS_LINUX
+   QCOMPARE(ArtifactStore::lastHashUsedLibcryptoForTesting(),sz>=16*1024*1024);
+#endif
+   QVERIFY(!store.remove(autoOp));
+   ArtifactStore::setFastHashForTesting(ArtifactStore::FastHashMode::ForceQt);
+   const QString qtOp=QUuid::createUuid().toString(QUuid::WithoutBraces);
+   const auto qtRes=store.acquire(qtOp,p,ResourceLimits{});
+   QVERIFY2(!qtRes.error,qPrintable(qtRes.error.message));QCOMPARE(qtRes.artifacts.size(),1);
+   QVERIFY(!ArtifactStore::lastHashUsedLibcryptoForTesting());
+   QCOMPARE(qtRes.artifacts[0].bytes,sz);QCOMPARE(qtRes.artifacts[0].sha256,expectedHash);
+   QVERIFY(!store.verify(qtRes.artifacts[0]));QVERIFY(!ArtifactStore::lastHashUsedLibcryptoForTesting());
+   QVERIFY(!store.remove(qtOp));
+   ArtifactStore::setFastHashForTesting(ArtifactStore::FastHashMode::ForceRuntimeLibcrypto);
+   const QString fastOp=QUuid::createUuid().toString(QUuid::WithoutBraces);
+   const auto fastRes=store.acquire(fastOp,p,ResourceLimits{});
+   QVERIFY2(!fastRes.error,qPrintable(fastRes.error.message));QCOMPARE(fastRes.artifacts.size(),1);
+#ifdef Q_OS_LINUX
+   QVERIFY(ArtifactStore::lastHashUsedLibcryptoForTesting());
+#endif
+   QCOMPARE(fastRes.artifacts[0].bytes,sz);QCOMPARE(fastRes.artifacts[0].sha256,qtRes.artifacts[0].sha256);
+   QVERIFY(!store.verify(fastRes.artifacts[0]));
+#ifdef Q_OS_LINUX
+   QVERIFY(ArtifactStore::lastHashUsedLibcryptoForTesting());
+#endif
+   QVERIFY(!store.remove(fastOp));
+  }
+ }
+ void fastHashFallbackOnInitAndUpdateFailure() {
+  QTemporaryDir d;ArtifactStore store(d.filePath("spool"));
+  const auto restore=qScopeGuard([] {ArtifactStore::setFastHashForTesting(ArtifactStore::FastHashMode::Auto);});
+  for(const qint64 sz:{qint64(1024*1024),qint64(17*1024*1024)}) {
+   const QString src=writePatternFile(d.filePath(QString("fallback-%1.bin").arg(sz)),sz);QVERIFY(!src.isEmpty());
+   const QString expectedHash=independentQtSha256(src);QCOMPARE(expectedHash.size(),64);
+   ClipboardPayload p;p.kind="files";p.files={src};
+   for(const auto mode:{ArtifactStore::FastHashMode::ForceFailInit,ArtifactStore::FastHashMode::ForceFailUpdate}) {
+    ArtifactStore::setFastHashForTesting(mode);
+    const QString op=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const auto res=store.acquire(op,p,ResourceLimits{});
+    QVERIFY2(!res.error,qPrintable(res.error.message));QCOMPARE(res.artifacts.size(),1);
+    QVERIFY(!ArtifactStore::lastHashUsedLibcryptoForTesting());
+    QCOMPARE(res.artifacts[0].bytes,sz);QCOMPARE(res.artifacts[0].sha256,expectedHash);
+    QCOMPARE(QFileInfo(res.artifacts[0].path).size(),sz);
+    QVERIFY(!store.verify(res.artifacts[0]));
+    QVERIFY(!ArtifactStore::lastHashUsedLibcryptoForTesting());
+    QVERIFY(!store.remove(op));
+   }
+  }
  }
 };
 QTEST_GUILESS_MAIN(PayloadTest)
