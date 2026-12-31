@@ -148,8 +148,9 @@ private slots:
         QVERIFY(session.phase_ == HelperPhase::Recorded); QVERIFY(session.review_); QVERIFY(session.review_->isVisible());
         // The whole clip plays, up to its end, and a file that could still be written to knows its length.
         const auto durationUs = qint64(stopped["durationUs"].toDouble());
-        // The software encoder looks ahead: at 15 frames a second, more than a second is still inside it when it fails.
-        QVERIFY2(durationUs > recorded - (element == "venc" ? 2000000 : 200000), qPrintable(QStringLiteral("%1 of %2").arg(durationUs).arg(recorded)));
+        // The software encoder looks ahead: at 15 frames a second, more than a second is still inside it, and is lost when it
+        // or the parser behind it fails.
+        QVERIFY2(durationUs > recorded - (element == "venc" || element == "h264p" ? 2000000 : 200000), qPrintable(QStringLiteral("%1 of %2").arg(durationUs).arg(recorded)));
         qint64 written = 0; QSize size;
         QVERIFY(!probeClip(session.workingClip_, written, size));
         QCOMPARE(size, QSize(320, 240));
