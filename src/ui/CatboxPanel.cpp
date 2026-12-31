@@ -161,15 +161,6 @@ void CatboxPanel::setUploadMode(bool userhash) {
     sync();
     emit edited(QStringLiteral("useUserhash"));
 }
-bool CatboxPanel::setExpiry(const QString& expiry) {
-    if (provider_ != catbox::litterboxId || !catbox::expiries().contains(expiry)) return false;
-    if (settings_.value("expiry").toString() != expiry) {
-        settings_["expiry"] = expiry;
-        sync();
-        emit edited(QStringLiteral("expiry"));
-    }
-    return true;
-}
 
 void CatboxPanel::setStored(bool stored, bool known) {
     stored_ = stored;

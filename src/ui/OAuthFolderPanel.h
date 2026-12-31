@@ -26,10 +26,8 @@ public:
     SignIn signIn() const { return signIn_; }
     QUrl signInUrl() const { return signInUrl_; }
 
-    void setShareByDefault(bool share);
     bool shareByDefault() const { return shareByDefault_; }
 
-    bool customClientShown() const { return customClientShown_; }
     void setCustomClientShown(bool shown);
     void setBusy(bool busy);
     void setNotice(const QString& text, bool warning = false);

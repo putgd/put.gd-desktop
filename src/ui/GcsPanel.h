@@ -21,8 +21,6 @@ class GcsPanel final : public QWidget {
     Q_OBJECT
 public:
     using RowBuilder = std::function<QWidget*(QFormLayout*, const QString&, QWidget*, const QString&)>;
-    static QString provider();
-    static QJsonObject defaultSettings();
 
     explicit GcsPanel(QWidget* parent = nullptr);
     ~GcsPanel() override;

@@ -90,8 +90,6 @@ public:
  // Facts' words, joined with " · ".
  static QString joined(const QList<Fact>&);
  static QString statusText(const QJsonObject&);
- // failureLead is set when the text starts with the row's failure label (failureLabel).
- static QString statusText(const QJsonObject&,bool* failureLead);
  // The remote or share state that outranks the upload's own outcome, as code reads it ("deletion_failed",
  // "share_changed"), and its words; both empty when none does.
  static QString remoteState(const QJsonObject&);
@@ -171,7 +169,7 @@ public:
  static bool remoteDeletable(const QJsonObject& file);
 signals:void activityChanged();void busyChanged(bool);void loaded();void error(const QString&);void countsChanged();
 private:
- void rebuild();void loadThumbnail(const QString&)const;void nextThumbnail()const;bool scanDestinations()const;
+ void rebuild();void loadThumbnail(const QString&)const;void nextThumbnail()const;
  // One counts request per change of the page's files (never per progress update).
  void requestCounts();QString section(int row)const;QString destination(int row,bool* onDevice=nullptr)const;
  // The detail line's facts: kind · size · count · destination · state.
@@ -185,7 +183,7 @@ private:
  QString dayLabel(int row)const;
  // Per row, kept with rows_: the parsed local creation time and facts that
  // every paint asks for many times (#1064).
- UiSession& history_;UiHistoryQuery query_;QList<QJsonObject> rows_;QList<QDateTime> createdAt_;QList<RowFacts> facts_;mutable QStringList dayLabels_;mutable QDate dayLabelsFor_;bool multipleDestinations_=false;QJsonArray records_,operations_;qint64 total_=0;quint64 request_=0;
+ UiSession& history_;UiHistoryQuery query_;QList<QJsonObject> rows_;QList<QDateTime> createdAt_;QList<RowFacts> facts_;mutable QStringList dayLabels_;mutable QDate dayLabelsFor_;QJsonArray records_,operations_;qint64 total_=0;quint64 request_=0;
  qint64 allNoFileRows_=0,noFileRows_=0;QHash<QDate,qint64> noFileByDate_;
  QJsonObject categoryTotals_;QHash<QDate,qint64> dayCounts_;QDate continued_;QString countsKey_;QElapsedTimer countsAge_;quint64 countsRequest_=0;
  bool queryBusy_=false,initialLoading_=false,hasLoadedOnce_=false,loadInFlight_=false,loadPending_=false,showCancelled_=false;

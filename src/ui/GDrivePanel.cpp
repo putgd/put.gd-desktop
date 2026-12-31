@@ -162,12 +162,9 @@ QJsonObject GDrivePanel::settings() const {
     return s;
 }
 
-void GDrivePanel::setFolders(const QJsonArray& folders, const QString& selectFolderId, const QString& selectFolderName) {
+void GDrivePanel::setFolders(const QJsonArray& folders) {
     folders_ = folders;
-    if (!selectFolderId.isEmpty()) {
-        folderId_ = selectFolderId;
-        folderName_ = selectFolderName;
-    } else if (!folderId_.isEmpty() && folderId_ != gdrive::rootFolderId) {
+    if (!folderId_.isEmpty() && folderId_ != gdrive::rootFolderId) {
         // Refresh cached display name if the folder was renamed in Google Drive.
         for (const auto& val : folders_) {
             const auto obj = val.toObject();
@@ -210,12 +207,6 @@ bool GDrivePanel::setFolderById(const QString& id) {
     folderName_ = folderCombo_->itemData(idx, gdriveFolderNameRole).toString();
     sync();
     return true;
-}
-
-void GDrivePanel::setAllowLoopbackEndpoints(bool allow) {
-    if (allowLoopback_ == allow) return;
-    allowLoopback_ = allow;
-    validateClientInput();
 }
 
 void GDrivePanel::setStored(bool clientStored, bool sessionStored, bool known) {

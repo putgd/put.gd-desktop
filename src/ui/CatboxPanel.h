@@ -45,7 +45,6 @@ public:
     void setTypedSecrets(const QMap<QString, QString>& values);
     void clearTypedSecrets();
     void setUploadMode(bool userhash);
-    bool setExpiry(const QString& expiry);
     QString disclosure() const;
     QString testLabel() const;
     QString testScope() const;

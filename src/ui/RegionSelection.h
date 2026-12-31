@@ -128,9 +128,6 @@ inline bool adjustRegion(QRectF& selection, const QRectF& screen, int key, Qt::K
     }
     return true;
 }
-inline bool adjustRegion(QRectF& selection, const QRectF& screen, const QKeyEvent& event) {
-    return adjustRegion(selection, screen, event.key(), event.modifiers());
-}
 enum class RegionKeyAction { Ignore, Change, Accept, Cancel };
 inline RegionKeyAction regionKey(QRectF& selection, const QRectF& screen, int key, Qt::KeyboardModifiers modifiers = {}) {
     if (key == Qt::Key_Escape) return RegionKeyAction::Cancel;

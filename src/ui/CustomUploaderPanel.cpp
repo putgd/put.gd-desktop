@@ -503,7 +503,6 @@ void CustomUploaderPanel::clearTypedSecrets() {
 void CustomUploaderPanel::setStored(const QStringList& keys, bool known) {
     if (!built_) return;
     const QSet<QString> set(keys.cbegin(), keys.cend());
-    storedKnown_ = known;
     dataStored_ = set.contains(http::dataSecretKey());
     for (auto* list : lists()) list->setStored(set, known);
     syncVisibility();

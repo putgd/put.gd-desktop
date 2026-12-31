@@ -341,7 +341,6 @@ private:
  QLabel* stepLabel_=nullptr;QSpinBox* stepNumber_=nullptr;QPointer<QThread> copyThread_;bool syncingStep_=false;int stepPixels_=editor::defaultStepPixels;quint64 copyFeedback_=0;
  QComboBox* width_=nullptr;
  QSlider* strength_=nullptr;
- Ui::ElidedLabel* saveTarget_=nullptr;
  QSpinBox* strengthValue_=nullptr;
  Ui::ElidedLabel* toolTitle_=nullptr;
  QLabel *hint_=nullptr,*message_=nullptr,*toolHelp_=nullptr,*documentInfo_=nullptr;
@@ -349,7 +348,7 @@ private:
  QLabel *geometryTitle_=nullptr,*geometryLabels_[4]={};Ui::ElidedLabel *savedLabel_=nullptr,*saveError_=nullptr,*folderError_=nullptr;
  QSpinBox* geometry_[4]={};
  QToolButton* geometryDisclosure_=nullptr;
- QWidget *geometryFields_=nullptr,*geometryRow_=nullptr,*placeRow_=nullptr,*sizeLabels_=nullptr,*optionsRule_=nullptr;
+ QWidget *geometryFields_=nullptr,*geometryRow_=nullptr,*placeRow_=nullptr,*optionsRule_=nullptr;
  bool syncingGeometry_=false;
  Ui::WindowHeader* header_=nullptr;
  QPushButton *pinImage_=nullptr,*copyImage_=nullptr;QJsonObject lastCopy_;
