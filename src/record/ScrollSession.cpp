@@ -419,11 +419,76 @@ void ScrollSession::followOwn(const TrackResult& r) {
     if (ownDown_ && r.addedBottom > 0) ownBack_ = false;
 }
 
+// How much of the bar a later picture still shows, 1 being all of it: how far
+// the edges it had are still there. The page's own edges lie elsewhere.
+static double barLeft(const FrameView& with, const FrameView& now, const scroll::TrackerRect& bar) {
+    double both = 0, own = 0;
+    const auto light = [](const uint8_t* p) { return p[0] + 2 * p[1] + p[2]; };
+    for (int y = std::max(0, bar.y); y < std::min(with.height, bar.y + bar.h); ++y)
+        for (int x = std::max(0, bar.x) + 1; x < std::min(with.width, bar.x + bar.w); ++x) {
+            const uint8_t *a = with.row(y) + size_t(x) * 4, *b = now.row(y) + size_t(x) * 4;
+            const double edge = light(a) - light(a - 4);
+            both += edge * (light(b) - light(b - 4));
+            own += edge * edge;
+        }
+    return own > 0 ? both / own : 1;
+}
+
+// The page's last rows can end under put.gd's bar, where no scrolling brings
+// them out. The bar is taken away for a moment and the screen looked at once
+// more. Without a frame that shows the page there the image stays as it is.
+void ScrollSession::takeBehindBar() {
+    if (!opts_.uncover || !screen_ || source_.lost() || discard_->load() || tracker_->state() == TrackState::Lost || !tracker_->behindExcluded()) return;
+    // A painted pointer would stand in the picture: where the bar was, after a click on Done.
+    if (opts_.pointerOffPage && !opts_.pointerOffPage()) return;
+    const int64_t began = clock_.nowMs();
+    if (opts_.barLeftOut && opts_.barLeftOut()) {
+        stats_.uncovered = tracker_->showBehindExcluded(*screen_);
+        stats_.uncoverMs = int(clock_.nowMs() - began);
+        return;
+    }
+    // The frame's pixels are the source's again with the next one.
+    if (screen_->data != lastPixels_.data()) keepScreen(*screen_);
+    screen_ = keptScreen();
+    const FrameView with = *screen_;
+    // Its shadow goes with it, and beside it a scroll bar may fade in its own time.
+    const auto& area = opts_.bar;
+    const int x0 = std::clamp(area.x, 0, with.width), x1 = std::clamp(area.x + area.w, x0, with.width);
+    const int y0 = std::clamp(area.y, 0, with.height), y1 = std::clamp(area.y + area.h, y0, with.height);
+    int64_t changedAt = clock_.nowMs();
+    std::vector<uint8_t> pixels;
+    opts_.uncover(true);
+    while (!discard_->load() && !source_.lost()) {
+        const int64_t now = clock_.nowMs(), left = began + opts_.uncoverMs - now;
+        if (left <= 0) break;
+        const FrameView kept{pixels.data(), with.width, with.height, std::ptrdiff_t(with.width) * 4};
+        if (!pixels.empty() && now - changedAt >= opts_.uncoverStillMs) {
+            if (barLeft(with, kept, opts_.bar) < 0.1 && (!opts_.pointerOffPage || opts_.pointerOffPage()))
+                stats_.uncovered = tracker_->showBehindExcluded(kept);
+            if (stats_.uncovered) break;
+            changedAt = now;  // the bar still stands there, or the page is not back yet
+        }
+        // Each look is at the screen itself: a stream can be behind it (takeScreenAtDone()).
+        const auto frame = source_.freshFrame(int(left));
+        if (!frame) continue;
+        const FrameView& view = frame->view;
+        if (!view.data || view.width != with.width || view.height != with.height) break;
+        bool changed = pixels.empty();
+        for (int y = y0; !changed && y < y1; ++y) changed = std::memcmp(kept.row(y) + size_t(x0) * 4, view.row(y) + size_t(x0) * 4, size_t(x1 - x0) * 4) != 0;
+        if (changed) changedAt = clock_.nowMs();
+        pixels.resize(size_t(view.width) * size_t(view.height) * 4);
+        for (int y = 0; y < view.height; ++y) std::memcpy(&pixels[size_t(y) * size_t(view.width) * 4], view.row(y), size_t(view.width) * 4);
+    }
+    opts_.uncover(false);
+    stats_.uncoverMs = int(clock_.nowMs() - began);
+}
+
 void ScrollSession::finishTracker(bool mayEndHere) {
     // No frame comes after this one: skipped frames still pending are Lost.
     expireSkips(LLONG_MAX);
     stats_.endedLost = tracker_->state() == TrackState::Lost;
     stats_.lostToVideo = lostToVideo();
+    takeBehindBar();
     const auto totals = tracker_->finish(screen_ ? &*screen_ : nullptr, mayEndHere && endsHere());
     stats_.frames = totals.frames;
     stats_.placed = totals.placed;
@@ -438,6 +503,9 @@ void ScrollSession::finishTracker(bool mayEndHere) {
     stats_.hiddenCells = totals.hiddenCells;
     stats_.hiddenRows = totals.hiddenRows;
     stats_.mismatched = totals.mismatched;
+    // Part of the page was only ever seen covered: nobody can tell from the
+    // image. The cap cuts the page anyway, and says so.
+    if (!stats_.mismatched && totals.hiddenCells > 0 && !stats_.capReached) stats_.mismatched = 1;
     stats_.orderUnsure = totals.orderUnsure;
     stats_.filledCells = totals.filledCells;
     stats_.top = totals.top;

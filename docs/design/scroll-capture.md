@@ -1700,12 +1700,41 @@ that fills it) it sits inside the rectangle's bottom-right corner, 10 px from it
 and the tracker is told that its rectangle (with 6 px around it, 24 px on X11 for the window
 manager's shadow) is not the page (#1519, `ScrollTracker::setExcluded`): its pixels never
 vote and are never drawn, and the page under it comes from frames in which it was clear. The
-page's last rows beside the bar's place at the very end of the page were never clear: they
-get their column's plain colour, and the result counts them in `hiddenCells` and
-`hiddenRows`. The wheel is not turned over it. GNOME's Shell places it the same way. Where even the corner is too small for it, the bar is
+rows under it on the last screen were never clear, so the end of the capture
+[looks under the bar](#the-page-under-the-bar). The wheel is not turned over it. GNOME's Shell places it the same way. Where even the corner is too small for it, the bar is
 hidden and the `scroll` hotkey, the tray and Esc on X11 finish the capture.
 
 The finish hint names the keys that work: **Done, Esc or** the bound hotkey on X11 when both are available. When there is no room beside the region, the bar stays inside the available screen area.
+
+### The page under the bar
+
+When a capture ends and part of the page under the bar was never seen clear, or was seen once in
+passing with nothing to prove it was the page, put.gd looks under the bar
+(`ScrollSession::takeBehindBar`, #4421). KWin 6.6 and later leave put.gd's own windows out of
+its stream, so there the last frame already shows the page and nothing is hidden. Everywhere else
+put.gd hides the bar and takes fresh frames until one shows the page there. It uses a frame only
+when all of these hold:
+
+- Nothing in the bar's rectangle has changed for 100 ms. A window that fades out changes with every
+  frame, and its shadow goes with it.
+- Less than a tenth of the bar's own edges is left in it. This refuses a bar that stopped halfway.
+- The rest of the screen, without its side margins, shows the same page at the same place as the
+  last placed frame: at least 48 cells show something, and at most one cell differs for every
+  20 of them.
+- On Hyprland, which paints the pointer into the frames, the pointer is outside the region.
+
+The frame fills only cells under the bar that no other frame wrote. The columns that stay on the
+screen beside the page (`drawStaticColumns`) take their lower end from it too, because the page's
+footer may cross them there. The wait
+ends after 500 ms, or at once on Cancel. A capture whose bar sat outside the region, or that ended
+at the height cap, lost or by itself after the idle limit, does not wait. The other compositors
+that paint the pointer (`image-copy` frames) don't either, because put.gd cannot ask them where
+it is. "Saving…" comes back when writing the image takes longer than another 400 ms.
+
+Cells still covered get their column's plain colour. The result counts them in `hiddenCells` and
+`hiddenRows`, and `mismatched` is at least 1, so the usual warning says that parts may be missing.
+A blank page under the bar warns too: nobody saw that it was blank. The height cap has its own message and
+adds no warning for this, nor does it raise `mismatched`.
 
 ### A video over the first screen
 
@@ -1802,7 +1831,7 @@ helper exit until the resident has admitted them.
 | `note` | Why, for `lost_track`, `top_not_reached`, the idle bound and auto-scroll stopped at a blank stretch |
 | `hiddenCells`, `hiddenRows` | Cells of the page that only the bar inside the region ever covered (filled with their column's plain colour), and the rows that hold them. `hiddenRows` also counts rows that no placed frame covered (since a frame is placed on the hint only where it overlaps the image, none should occur). Absent when there are none |
 | `foundAgain` | Times the tracker lost the page while the user scrolled and found it again; included in the helper result, `scroll.inspect`, `putgd-cli` and MCP `get_scroll_capture` |
-| `mismatched` | Frames that did not show what the image holds at their place or that may be joined at the wrong one, or 1 when `finish()` finds contrasting wrong-colour fills in a section whose background changed colour and no frame mismatch was counted ([below](#comparing-the-image-with-the-screen)); 0 when there are none. Reported in the same places as `foundAgain` |
+| `mismatched` | Frames that did not show what the image holds at their place or that may be joined at the wrong one, or 1 when `finish()` finds contrasting wrong-colour fills in a section whose background changed colour and no frame mismatch was counted ([below](#comparing-the-image-with-the-screen)), or 1 when the page [under the bar](#the-page-under-the-bar) never showed, no mismatch was counted and the capture did not end at the height cap; 0 when there are none. Reported in the same places as `foundAgain` |
 | `orderUnsure` | Frames that may belong on the other side of the one before ([below](#screens-that-may-be-in-the-wrong-order)); 0 when there are none. Reported in the same places as `foundAgain` |
 | `stats` | `steps`, `pixelsPerNotch` (auto-scroll's), `lowConfidenceSteps` (frames placed by expectation or on the hint), `elapsedMs`, `frames`, `recovered`, `pinnedRegions`, `framesPerSecond`, `rowsAtDone` (rows that Done's fresh frame added), and for X11 `sourceRate`: `asked` and `atEnd` (frames a second), `delivered` (the source's average frames a second while the session read, over both rates when it fell back; frames the tracker took are `framesPerSecond`), `fallback` (why it went down to 30, only when it did) and `atAsked` (while it ran at the rate asked for: `ms` and `framesTaken`, and `loopCpuMsPerFrame`, `loopWaitedMs`, `grabCpuMsPerFrame`, `grabWaitedMs`, `copyCpuMsPerFrame` and `copyWaitedMs`, the waits being time ready to run without a CPU) and `fallbackWindows` (the same fields over the two pace windows that made it go down, only when it did and both windows were measured). Either is absent when no time was measured. Their six thread-time fields are absent unless every read of the threads' times succeeded, the loop took at least one frame, and at least two grabs and two copies were measured (in `fallbackWindows`, each window needs a measurable grab interval and copy interval: one new grab and one new copy in the window when that thread had a frame before it began, or two when it had none) |
 
@@ -2106,8 +2135,9 @@ the warning rarer there as a rule.
   scrolling past it leaves the page where the tracker cannot place it (lost) until you
   scroll back. Including the scrollbar does not help: the tracker leaves the
   side margins out of its vote.
-- **The bar inside the corner** hides the page beside its place at the very end of the page:
-  those cells are plain, and `hiddenCells` counts them.
+- **The bar inside the corner** can still hide the page's last rows when the page changes or moves
+  as the capture ends, or when a painted pointer stands on the region. Those cells are plain, `hiddenCells` counts
+  them and the image gets the warning ([above](#the-page-under-the-bar)).
 - **Pages that lay themselves out anew under the viewport** while it is scrolled (a long
   GitHub pull request in Chrome, near 20,000 px) leave frames no offset explains: the
   tracker is lost. You get it back by scrolling back a little; auto-scroll goes back by its
