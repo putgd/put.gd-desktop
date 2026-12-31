@@ -4,12 +4,17 @@
 #include "platform/x11/NativeRegionOverlay.h"
 #include "platform/x11/X11Reply.h"
 #include "record/RaiseWatch.h"
+#include "ui/FileDialog.h"
 #include "ui/WindowActivation.h"
 #include "fixtures/Waits.h"
 #include "fixtures/CinnamonFixture.h"
 #include "fixtures/X11DesktopFixture.h"
 #include <QDBusConnection>
+#include <QDBusContext>
+#include <QDBusMessage>
+#include <QDBusObjectPath>
 #include <QScopeGuard>
+#include <QShortcut>
 #include <QTimer>
 #include <QWidget>
 #include <X11/keysym.h>
@@ -24,6 +29,21 @@ public:
  bool active,registered=false;int calls=0;
 public slots:
  bool GetActive(){++calls;return active;}
+};
+// The desktop's file chooser on the disposable bus (#4437): it accepts a request and answers it when the test says so.
+class FileChooserFixture:public QObject,protected QDBusContext {
+ Q_OBJECT
+ Q_CLASSINFO("D-Bus Interface","org.freedesktop.portal.FileChooser")
+public:
+ FileChooserFixture(){registered=bus.registerObject("/org/freedesktop/portal/desktop",this,QDBusConnection::ExportAllSlots)&&bus.registerService("org.freedesktop.portal.Desktop");}
+ ~FileChooserFixture(){bus.unregisterService("org.freedesktop.portal.Desktop");bus.unregisterObject("/org/freedesktop/portal/desktop");QDBusConnection::disconnectFromBus("x11-file-chooser");}
+ void answer(uint response,const QVariantMap& results={}){auto signal=QDBusMessage::createSignal(std::exchange(request,{}),"org.freedesktop.portal.Request","Response");signal<<response<<results;bus.send(signal);}
+ QDBusConnection bus=QDBusConnection::connectToBus(QDBusConnection::SessionBus,"x11-file-chooser");bool registered=false;QString request;
+public slots:
+ QDBusObjectPath SaveFile(const QString&,const QString&,const QVariantMap& options){
+  request="/org/freedesktop/portal/desktop/request/"+message().service().mid(1).replace('.','_')+"/"+options["handle_token"].toString();
+  return QDBusObjectPath(request);
+ }
 };
 class X11Test:public QObject {
  Q_OBJECT
@@ -131,6 +151,35 @@ private slots:
   saver.active=false;chord();PUTGD_TRY_COMPARE(activated,1);
   QCOMPARE(shortcuts.keyPaths()["lastActivation"].toObject()["path"].toString(),QString("raw"));
   QVERIFY(!shortcuts.keyPaths()["lastActivation"].toObject().contains("suppressed"));
+ }
+
+ void shortcutsWorkAfterTheFileChooserCloses_data() {
+  QTest::addColumn<uint>("response");QTest::addColumn<bool>("elsewhere");
+  QTest::newRow("saved")<<0u<<false;QTest::newRow("cancelled")<<1u<<false;
+  QTest::newRow("saved, another program in use")<<0u<<true;QTest::newRow("cancelled, another program in use")<<1u<<true;
+ }
+ // #4437: Plasma gives the window the keyboard back before the portal answers, while put.gd's window is still blocked.
+ void shortcutsWorkAfterTheFileChooserCloses() {
+  QFETCH(uint,response);QFETCH(bool,elsewhere);
+  X11DesktopFixture chooser;auto* c=chooser.connection;
+  const auto focus=[&](xcb_window_t window){xcb_set_input_focus(c,XCB_INPUT_FOCUS_POINTER_ROOT,window,XCB_CURRENT_TIME);xcb_flush(c);return chooser.inputFocus()==window;};
+  FileChooserFixture portal;QVERIFY(portal.registered);
+  QWidget window;window.resize(60,40);int pressed=0;QShortcut shortcut(QKeySequence("Ctrl+S"),&window);connect(&shortcut,&QShortcut::activated,this,[&]{++pressed;});
+  const auto press=[&]{chooser.key(XK_Control_L,true);chooser.key(XK_s,true);chooser.key(XK_s,false);chooser.key(XK_Control_L,false);chooser.inputFocus();};
+  window.show();QVERIFY(putgd::test::waitForWindowExposed(&window));
+  const auto id=xcb_window_t(window.winId());QVERIFY(focus(id));PUTGD_TRY_VERIFY(window.isActiveWindow());
+  press();PUTGD_TRY_COMPARE(pressed,1);
+
+  FileDialog dialog(&window);bool answered=false;
+  QVERIFY(dialog.open({FileDialog::Mode::Save,"Save a copy",{},"copy.png",{}},[&](const FileDialog::Result&){answered=true;}));
+  PUTGD_TRY_VERIFY(!portal.request.isEmpty());
+  QVERIFY(focus(chooser.window));PUTGD_TRY_VERIFY(!window.isActiveWindow());
+  if(!elsewhere){QVERIFY(focus(id));PUTGD_VERIFY_STEADY(!window.isActiveWindow(),200);}
+  portal.answer(response,response?QVariantMap{}:QVariantMap{{"uris",QStringList{"file:///tmp/copy.png"}}});
+  PUTGD_TRY_VERIFY(answered);
+  if(elsewhere){PUTGD_VERIFY_STEADY(!window.isActiveWindow(),200);QCOMPARE(chooser.inputFocus(),chooser.window);return;}
+  PUTGD_TRY_VERIFY(window.isActiveWindow());
+  press();PUTGD_TRY_COMPARE(pressed,2);
  }
 
  // #3536: Cinnamon refuses a request that is older than the last key press in the window in use, and Qt takes the window

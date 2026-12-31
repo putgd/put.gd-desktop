@@ -1,6 +1,7 @@
 #include "FileDialog.h"
 #include "Theme.h"
 #include "Ui.h"
+#include "WindowActivation.h"
 #include <QAbstractItemView>
 #include <QApplication>
 #include <QComboBox>
@@ -317,7 +318,13 @@ void FileDialog::block(bool on){
  // Modal like the dialog it replaces: the window takes no input while the
  // portal's chooser is open. Qt does the same for its own native dialogs: a
  // modal widget that is never mapped.
- if(!on){if(blocker_){blocker_->hide();blocker_->deleteLater();blocker_.clear();}return;}
+ if(!on){
+  if(!blocker_)return;
+  blocker_->hide();blocker_->deleteLater();blocker_.clear();
+  // Plasma gives the window the focus as the chooser closes, before the portal's answer lifts the block.
+  if(owner_)noticeRegainedFocus(owner_);
+  return;
+ }
  if(blocker_||!owner_)return;
  auto* blocker=new QWidget(owner_->window(),Qt::Dialog);
  blocker->setObjectName("putgdPortalDialogModal");blocker->setAttribute(Qt::WA_DontShowOnScreen);blocker->setWindowModality(Qt::ApplicationModal);
