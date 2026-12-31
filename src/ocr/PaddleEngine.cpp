@@ -99,22 +99,6 @@ bool readRegularFd(int fd, qint64 maxBytes, std::vector<uint8_t>& out, QString& 
  return true;
 }
 
-// Open and read a regular, non-symlink file safely (O_NOFOLLOW | O_NONBLOCK).
-bool readRegularFile(const QString& path, qint64 maxBytes, std::vector<uint8_t>& out, QString& error) {
- out.clear();
- const QByteArray encoded = QFile::encodeName(path);
- if (encoded.isEmpty()) {
-  error = QStringLiteral("invalid_model_path");
-  return false;
- }
- ScopedFd fd(::open(encoded.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
- if (fd.fd < 0) {
-  error = QStringLiteral("cannot_open_model_file");
-  return false;
- }
- return readRegularFd(fd.fd, maxBytes, out, error);
-}
-
 // Open and read a regular, non-symlink file strictly inside a validated dirFd.
 bool readRegularFileAt(int dirFd, const QString& name, qint64 maxBytes, std::vector<uint8_t>& out, QString& error, const std::atomic<bool>* cancel = nullptr) {
  out.clear();
@@ -714,13 +698,11 @@ public:
                   int budgetMs,
                   std::chrono::steady_clock::time_point startedAt,
                   std::atomic<bool>* truncatedFlag = nullptr,
-                  std::atomic<bool>* stopFlag = nullptr,
-                  const std::function<void(bool)>* onFired = nullptr)
+                  std::atomic<bool>* stopFlag = nullptr)
      : api_(api),
        targets_(std::move(targets)),
        truncatedFlag_(truncatedFlag),
-       stopFlag_(stopFlag),
-       onFired_(onFired) {
+       stopFlag_(stopFlag) {
   if (budgetMs <= 0) {
    armed_ = true;
    return;
@@ -762,7 +744,6 @@ public:
  DeadlineWatchdog& operator=(const DeadlineWatchdog&) = delete;
 
  bool armed() const noexcept { return armed_; }
- bool asyncArmed() const noexcept { return thread_.joinable(); }
 
  void stop() {
   {
@@ -777,29 +758,19 @@ public:
 
 private:
  void fireTerminate() noexcept {
-  bool allTerminated = api_ != nullptr && !targets_.empty();
   if (api_) {
    for (OrtRunOptions* opt : targets_) {
-    if (!opt || !checkStatus(api_, api_->RunOptionsSetTerminate(opt))) {
-     allTerminated = false;
-    }
+    if (opt) (void)checkStatus(api_, api_->RunOptionsSetTerminate(opt));
    }
   }
   if (truncatedFlag_) truncatedFlag_->store(true, std::memory_order_release);
   if (stopFlag_) stopFlag_->store(true, std::memory_order_release);
-  if (onFired_ && *onFired_) {
-   try {
-    (*onFired_)(allTerminated);
-   } catch (...) {
-   }
-  }
  }
 
  const OrtApi* api_ = nullptr;
  std::vector<OrtRunOptions*> targets_;
  std::atomic<bool>* truncatedFlag_ = nullptr;
  std::atomic<bool>* stopFlag_ = nullptr;
- const std::function<void(bool)>* onFired_ = nullptr;
  std::mutex mu_;
  std::condition_variable cv_;
  bool done_ = false;
@@ -894,36 +865,6 @@ QByteArray readSmallFile(const QString& path) {
 } // namespace
 
 namespace paddle {
-
-bool discoverModels(const QString& modelDir,
-                    PaddleModelFiles& out,
-                    QString& error,
-                    qint64 maxModelBytes,
-                    qint64 maxDictBytes) {
- out = {};
- error.clear();
- if (modelDir.isEmpty()) {
-  error = QStringLiteral("model_dir_empty");
-  return false;
- }
- QString canonicalDir;
- ScopedFd dirFd(openSafeModelDirectory(modelDir, canonicalDir));
- if (dirFd.fd < 0 || canonicalDir.isEmpty()) {
-  error = QStringLiteral("model_dir_invalid");
-  return false;
- }
-
- DiscoveredModelNames names;
- if (!discoverModelNamesAt(dirFd.fd, names, error, maxModelBytes, maxDictBytes)) {
-  return false;
- }
- out.detPath = canonicalDir + QLatin1Char('/') + names.detName;
- out.recPath = canonicalDir + QLatin1Char('/') + names.recName;
- out.dictPath = canonicalDir + QLatin1Char('/') + names.dictName;
- out.detIsOrt = names.detIsOrt;
- out.recIsOrt = names.recIsOrt;
- return true;
-}
 
 QStringList parseDictionary(const QByteArray& bytes) {
  QStringList vocab;
@@ -1123,20 +1064,6 @@ QStringList parseDictionaryYaml(const QByteArray& bytes) {
  }
  if (!inCharDict) return {};
  return vocab;
-}
-
-bool loadDictionary(const QString& dictPath, QStringList& vocab, QString& error, qint64 maxBytes) {
- vocab.clear();
- error.clear();
- std::vector<uint8_t> raw;
- if (!readRegularFile(dictPath, maxBytes, raw, error)) return false;
- const QByteArray payload(reinterpret_cast<const char*>(raw.data()), qsizetype(raw.size()));
- vocab = isYamlDictName(dictPath) ? parseDictionaryYaml(payload) : parseDictionary(payload);
- if (vocab.size() <= 1) {
-  error = QStringLiteral("empty_dictionary");
-  return false;
- }
- return true;
 }
 
 QSize dbNetInputSize(int width, int height) {
@@ -1525,10 +1452,6 @@ QList<PaddleBox> deduplicateTileBoxesBounded(QList<PaddleBox> boxes,
   }
  }
  return kept;
-}
-
-QList<PaddleBox> deduplicateTileBoxes(QList<PaddleBox> boxes) {
- return deduplicateTileBoxesBounded(std::move(boxes), 0, {}, nullptr);
 }
 
 void widenBoxes(QList<PaddleBox>& boxes, int imageWidth, double share) {
@@ -2013,18 +1936,6 @@ QList<Word> sliceSpanWords(const QList<PaddleSpanToken>& spans,
  return words;
 }
 
-QList<Word> sliceLineWords(const QList<PaddleCtcToken>& tokens,
-                           int timesteps,
-                           int recInputWidth,
-                           int recContentWidth,
-                           const QRect& cropRect,
-                           const QSize& imageSize,
-                           int lineIndex,
-                           float minConfidence) {
- const auto spans = tokensToCropSpans(tokens, timesteps, recInputWidth, recContentWidth, cropRect.width(), 0.0);
- return sliceSpanWords(spans, cropRect, imageSize, lineIndex, minConfidence);
-}
-
 int physicalCoreCount(int maxCores) {
  const int cap = std::max(1, maxCores);
  cpu_set_t set;
@@ -2061,7 +1972,7 @@ int physicalCoreCount(int maxCores) {
 
 struct PaddleEngine::WarmState {
  // Declaration order guarantees reverse destruction:
- // detSession -> ortCtx -> ownedRuntime -> ownedDirFd -> ownedReadLockFd.
+ // detSession -> ortCtx -> ownedDirFd -> ownedReadLockFd.
  // Sharing one OrtEnv across det and rec prevents concurrent CreateEnv()
  // OpSchemaRegistry collisions on ONNX Runtime 1.21 while detSession is still
  // destroyed before rec inference runs.
@@ -2070,7 +1981,6 @@ struct PaddleEngine::WarmState {
  int dirFd = -1;
  DiscoveredModelNames modelNames;
  QStringList vocab;
- OrtRuntime ownedRuntime;
  const OrtRuntime* rt = nullptr;
  ScopedOrtContext ortCtx;
  SessionPtr detSession;
@@ -2163,12 +2073,7 @@ std::unique_ptr<PaddleEngine::WarmState> PaddleEngine::prepareWarmState(const st
  }
 
  // 2. Load ONNX Runtime lazily via dlopen.
- if (options_.ortCandidates.isEmpty()) {
-  st->rt = &OrtRuntime::shared();
- } else {
-  st->ownedRuntime = OrtRuntime::load(options_.ortCandidates);
-  st->rt = &st->ownedRuntime;
- }
+ st->rt = &OrtRuntime::shared();
  if (isCancelled(cancel) || !st->rt || !st->rt->available() || !st->rt->api()) return st;
  const OrtApi* api = st->rt->api();
 
@@ -2181,10 +2086,6 @@ std::unique_ptr<PaddleEngine::WarmState> PaddleEngine::prepareWarmState(const st
   return st;
  }
  if (isCancelled(cancel)) return st;
- if (options_.testHooks && options_.testHooks->onWarmBeforeDetSession) {
-  options_.testHooks->onWarmBeforeDetSession(cancel);
-  if (isCancelled(cancel)) return st;
- }
  st->detSession = createOrtSessionFromBytes(api, st->ortCtx.env.get(), detBytes, st->modelNames.detIsOrt,
                                             st->workerCount, st->ortCtx.useEnvAllocator,
                                             /*enableMemPattern=*/true, /*allowSpinning=*/true);
@@ -2199,9 +2100,6 @@ std::unique_ptr<PaddleEngine::WarmState> PaddleEngine::prepareWarmState(const st
   return st;
  }
  st->ok = true;
- if (options_.testHooks && options_.testHooks->onWarmDone) {
-  options_.testHooks->onWarmDone();
- }
  return st;
 }
 
@@ -2390,10 +2288,6 @@ BackendOutput PaddleEngine::recognize(const BackendInput& input) {
    return rec;
   }
   if (isCancelled(cancel)) return rec;
-  if (options_.testHooks && options_.testHooks->onRecPreloadBeforeSession) {
-   options_.testHooks->onRecPreloadBeforeSession(cancel);
-   if (isCancelled(cancel)) return rec;
-  }
   const qint64 recFileBytes = qint64(recBytes.size());
   rec.useSharedSession = workerCount > 1 &&
                          options_.sharedRecMaxModelBytes > 0 &&
@@ -2513,8 +2407,7 @@ BackendOutput PaddleEngine::recognize(const BackendInput& input) {
    RunOptionsPtr runOpts;
    {
     OrtRunOptions* rawRun = nullptr;
-    if ((options_.testHooks && options_.testHooks->failRunOptionsCreate) ||
-        !checkStatus(api, api->CreateRunOptions(&rawRun)) || !rawRun) {
+    if (!checkStatus(api, api->CreateRunOptions(&rawRun)) || !rawRun) {
      out.error = QStringLiteral("engine_unavailable");
      return false;
     }
@@ -2532,11 +2425,7 @@ BackendOutput PaddleEngine::recognize(const BackendInput& input) {
    bool detRunOk = false;
    {
     std::vector<OrtRunOptions*> targets{runOpts.get()};
-    const std::function<void(bool)>* onDetFired =
-        (options_.testHooks && options_.testHooks->onDetRunTerminated)
-            ? &options_.testHooks->onDetRunTerminated
-            : nullptr;
-    DeadlineWatchdog detWatch(api, std::move(targets), jobOpts.budgetMs, input.startedAt, &detTimedOut, nullptr, onDetFired);
+    DeadlineWatchdog detWatch(api, std::move(targets), jobOpts.budgetMs, input.startedAt, &detTimedOut);
     if (jobOpts.budgetMs > 0 && !detWatch.armed()) {
      out.error = QStringLiteral("engine_unavailable");
      return false;
@@ -2545,9 +2434,6 @@ BackendOutput PaddleEngine::recognize(const BackendInput& input) {
      options_.testHooks->onBeforeDetRun(&detTimedOut);
     }
     detRunOk = checkStatus(api, api->Run(warm->detSession.get(), runOpts.get(), inNames, inVals, 1, outNames, 1, &rawOutVal)) && rawOutVal;
-    if (options_.testHooks && options_.testHooks->onDetRunResult) {
-     options_.testHooks->onDetRunResult(detRunOk);
-    }
    }
    if (!detRunOk) {
     if (detTimedOut.load(std::memory_order_acquire) || budgetExpired(jobOpts.budgetMs, input.startedAt)) {
@@ -2628,10 +2514,6 @@ BackendOutput PaddleEngine::recognize(const BackendInput& input) {
      if (recPreloadThread.joinable()) recPreloadThread.join();
      out.error = QStringLiteral("engine_unavailable");
      return false;
-    }
-    if (options_.testHooks && options_.testHooks->onRecJoinWatchdogArmed) {
-     options_.testHooks->onRecJoinWatchdogArmed(recJoinWatch.asyncArmed(),
-                                                cancelRecPreload.load(std::memory_order_acquire));
     }
     if (recPreloadThread.joinable()) recPreloadThread.join();
    }
@@ -2820,8 +2702,7 @@ BackendOutput PaddleEngine::recognize(const BackendInput& input) {
    std::vector<RunOptionsPtr> workerRunOpts(static_cast<size_t>(numWorkers));
    for (int w = 0; w < numWorkers; ++w) {
     OrtRunOptions* rawRun = nullptr;
-    if ((options_.testHooks && options_.testHooks->failRunOptionsCreate) ||
-        !checkStatus(api, api->CreateRunOptions(&rawRun)) || !rawRun) {
+    if (!checkStatus(api, api->CreateRunOptions(&rawRun)) || !rawRun) {
      out.error = QStringLiteral("engine_unavailable");
      return false;
     }
@@ -2933,8 +2814,7 @@ BackendOutput PaddleEngine::recognize(const BackendInput& input) {
    RunOptionsPtr runOpts;
    {
     OrtRunOptions* rawRun = nullptr;
-    if ((options_.testHooks && options_.testHooks->failRunOptionsCreate) ||
-        !checkStatus(api, api->CreateRunOptions(&rawRun)) || !rawRun) {
+    if (!checkStatus(api, api->CreateRunOptions(&rawRun)) || !rawRun) {
      out.error = QStringLiteral("engine_unavailable");
      return false;
     }
@@ -3059,8 +2939,7 @@ BackendOutput PaddleEngine::recognize(const BackendInput& input) {
   RunOptionsPtr probeRunOpts;
   {
    OrtRunOptions* rawRun = nullptr;
-   if ((options_.testHooks && options_.testHooks->failRunOptionsCreate) ||
-       !checkStatus(api, api->CreateRunOptions(&rawRun)) || !rawRun) {
+   if (!checkStatus(api, api->CreateRunOptions(&rawRun)) || !rawRun) {
     out.error = QStringLiteral("engine_unavailable");
     return out;
    }

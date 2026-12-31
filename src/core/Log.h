@@ -99,7 +99,7 @@ private:
  void line(QByteArray);
  void crashRecord();
  QString process_;const QLoggingCategory& category_;bool quiet_;
- qint64 pid_=0,logged_=0,suppressed_=0,banners_=0;quint64 generation_=0;QByteArray partial_,crash_;
+ qint64 pid_=0,logged_=0,suppressed_=0,banners_=0;QByteArray partial_,crash_;
  QString killReason_;
 };
 }

@@ -117,14 +117,4 @@ QString imageId(const QString& link) {
     const auto name = QUrl(link).path().section('/', -1);
     return name.section('.', 0, 0);
 }
-QString quotable(const QString& text, int limit) {
-    QString out;
-    for (const auto c : text) {
-        if (out.size() >= limit) break;
-        if (c == '\n' || c == '\r' || c == '\t') { out += ' '; continue; }
-        if (!c.isPrint()) continue;
-        out += c;
-    }
-    return out.trimmed();
-}
 }

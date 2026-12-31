@@ -1681,7 +1681,6 @@ void NetworkS3Driver::remove(const DeleteRequest& request, DurableCheckpoint sav
         // A marker has no publication metadata. A missing current object cannot
         // attribute its marker to this operation rather than an external delete.
         // Retain the exact intent and never issue another marker-creating DELETE.
-        head(*client, destination, key);
         finish("unknown", {"delete_unknown", putgd::strings::storage::s3_driver::s3_may_have_added_a(), {}});
         return;
     }

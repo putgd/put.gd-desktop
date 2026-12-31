@@ -42,10 +42,6 @@ public:
     qint64 toSource(qint64 outputUs) const;
     // The first kept source time at or after t; nullopt when none.
     std::optional<qint64> nextKept(qint64 sourceUs) const;
-    // The end (exclusive) of the last kept footage at or before t, i.e. the
-    // largest e <= t such that [e - x, e) is kept for some x > 0; nullopt when
-    // none. "The last kept frame before t" is that minus one frame.
-    std::optional<qint64> keptEndAtOrBefore(qint64 sourceUs) const;
     // The kept parts of a source interval, in source time (empty when none).
     QList<Span> keptParts(qint64 start, qint64 end) const;
     // The same parts mapped to output time, with abutting parts joined (a

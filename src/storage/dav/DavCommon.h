@@ -90,6 +90,4 @@ QString originOnly(const QString& address);
 bool sameOrigin(const QUrl& a, const QUrl& b);
 // Whether Allow plain HTTP applies to an address as typed: http:// to another computer.
 bool plainHttpAddress(const QString& typed);
-// "Signed in as …" text for Settings, from the saved account name.
-QString signedInText(const QJsonObject& settings);
 }
