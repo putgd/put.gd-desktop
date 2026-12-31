@@ -257,6 +257,7 @@ public:
             if (!QList<int>{301, 302, 303, 307, 308}.contains(out.status)) return out;
             const auto target = url.resolved(QUrl(out.header("location")));
             if (!target.isValid() || (url.scheme() == "https" && target.scheme() != "https")) {
+                out = {};
                 out.detail = putgd::strings::storage::dav_worker_main::the_link_redirects_to_an();
                 return out;
             }
