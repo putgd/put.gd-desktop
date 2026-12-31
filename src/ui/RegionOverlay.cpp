@@ -42,30 +42,29 @@ void skipCloseAnimation(QWidget* surface){
  Q_UNUSED(surface);
 #endif
 }
-struct HeldInput{bool pointer=false,keyboard=false;};
-// What another client holds now. The try runs on a connection of its own,
-// because the server gives this client's own connection its grab again, also
-// while one of put.gd's own menus is open. It lets go at once.
-HeldInput heldInput(){
- HeldInput held;
+struct MouseState{bool held=false,pressed=false;};
+// Whether another client holds the mouse now, and whether a button is down. The
+// try runs on a connection of its own, because the server gives this client's own
+// connection its grab again, also while one of put.gd's own menus is open. It lets
+// go at once.
+MouseState mouseState(){
+ MouseState mouse;
 #if QT_CONFIG(xcb)
- if(!qGuiApp->nativeInterface<QNativeInterface::QX11Application>())return held;
+ if(!qGuiApp->nativeInterface<QNativeInterface::QX11Application>())return mouse;
  auto* connection=xcb_connect(nullptr,nullptr);
  if(!xcb_connection_has_error(connection)){
-  const auto busy=[](uint8_t status){return status==XCB_GRAB_STATUS_ALREADY_GRABBED||status==XCB_GRAB_STATUS_FROZEN;};
   const auto root=xcb_setup_roots_iterator(xcb_get_setup(connection)).data->root;
-  const auto pointerCookie=xcb_grab_pointer(connection,false,root,0,XCB_GRAB_MODE_ASYNC,XCB_GRAB_MODE_ASYNC,XCB_WINDOW_NONE,XCB_CURSOR_NONE,XCB_CURRENT_TIME);
-  const auto keyboardCookie=xcb_grab_keyboard(connection,false,root,XCB_CURRENT_TIME,XCB_GRAB_MODE_ASYNC,XCB_GRAB_MODE_ASYNC);
-  xcb_ungrab_keyboard(connection,XCB_CURRENT_TIME);xcb_ungrab_pointer(connection,XCB_CURRENT_TIME);
-  auto* pointer=xcb_grab_pointer_reply(connection,pointerCookie,nullptr);auto* keyboard=xcb_grab_keyboard_reply(connection,keyboardCookie,nullptr);
-  held={pointer&&busy(pointer->status),keyboard&&busy(keyboard->status)};
-  std::free(pointer);std::free(keyboard);
-  // The ungrabs have taken effect once this is answered.
-  std::free(xcb_get_input_focus_reply(connection,xcb_get_input_focus(connection),nullptr));
+  const auto grabCookie=xcb_grab_pointer(connection,false,root,0,XCB_GRAB_MODE_ASYNC,XCB_GRAB_MODE_ASYNC,XCB_WINDOW_NONE,XCB_CURSOR_NONE,XCB_CURRENT_TIME);
+  xcb_ungrab_pointer(connection,XCB_CURRENT_TIME);
+  const auto pointerCookie=xcb_query_pointer(connection,root);
+  auto* grab=xcb_grab_pointer_reply(connection,grabCookie,nullptr);auto* pointer=xcb_query_pointer_reply(connection,pointerCookie,nullptr);
+  mouse={grab&&(grab->status==XCB_GRAB_STATUS_ALREADY_GRABBED||grab->status==XCB_GRAB_STATUS_FROZEN),
+   pointer&&(pointer->mask&(XCB_BUTTON_MASK_1|XCB_BUTTON_MASK_2|XCB_BUTTON_MASK_3))};
+  std::free(grab);std::free(pointer);
  }
  xcb_disconnect(connection);
 #endif
- return held;
+ return mouse;
 }
 }
 class RegionOverlay::Surface final:public QWidget {
@@ -144,25 +143,22 @@ void RegionOverlay::watchScreens(){
 }
 void RegionOverlay::start(){
  watchScreens();
- grabClock_.start();waitForInput();
+ grabClock_.start();waitForMouse();
 }
-void RegionOverlay::waitForInput(){
+void RegionOverlay::waitForMouse(){
  if(finished_)return;
  ++grabAttempts_;
- const auto held=heldInput();
- // Only the mouse is needed: a program that keeps the keyboard for itself, such
- // as a remote desktop, still leaves a selection to drag. After a menu, which
- // holds both, wait for both.
- if(!held.pointer&&(!held.keyboard||grabAttempts_==1)){open();return;}
- const int waited=int(grabClock_.elapsed());
- if(waited>=(frozen_?frozenGrabWaitMs:grabWaitMs)){
-  if(!held.pointer){open();return;}
-  cancel({"capture_unavailable",putgd::strings::platform::native_region_overlay::region_selection_couldnt_start_because(),{{"stage","select"},{"check","input_grab"},{"waitedMs",waited},{"attempts",grabAttempts_},{"pointerHeld",held.pointer},{"keyboardHeld",held.keyboard}}});
-  return;
- }
- QTimer::singleShot(grabRetryMs,this,[this]{waitForInput();});
+ const auto mouse=mouseState();
+ const int waited=int(grabClock_.elapsed());const bool last=waited>=(frozen_?frozenGrabWaitMs:grabWaitMs);
+ // A menu can let go while the button that closed it is still down. Its release
+ // must not reach the selection.
+ if(!mouse.held&&(grabAttempts_==1||last||!mouse.pressed)){open();return;}
+ if(last){cancel({"capture_unavailable",putgd::strings::platform::native_region_overlay::region_selection_couldnt_start_because(),{{"stage","select"},{"check","input_grab"},{"waitedMs",waited},{"attempts",grabAttempts_},{"pointerHeld",true}}});return;}
+ QTimer::singleShot(grabRetryMs,this,[this]{waitForMouse();});
 }
 void RegionOverlay::open(){
+ // The pointer can have moved to the menu and away since setTool().
+ if(tool_.active())tool_.move(QCursor::pos());
  for(const auto& frame:frames_){auto* surface=new Surface(*this,frame);surfaces_.append(surface);skipCloseAnimation(surface);surface->show();surface->raise();}
  Surface* focus=surfaces_.isEmpty()?nullptr:surfaces_.first();for(auto* s:surfaces_)if(s->geometry().contains(QCursor::pos()))focus=s;
  if(focus){keyboardScreen_=hintScreen_=surfaces_.indexOf(focus);focus->grabKeyboard();for(auto* surface:surfaces_)surface->updateSelection();}

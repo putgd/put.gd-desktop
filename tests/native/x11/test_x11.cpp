@@ -120,37 +120,45 @@ private slots:
  }
 
  void selectionWaitsForAnOpenMenu_data() {
+  QTest::addColumn<bool>("mouse");
   QTest::addColumn<bool>("closes");
-  QTest::newRow("the menu is closed")<<true;
-  QTest::newRow("the menu stays open")<<false;
+  QTest::newRow("the menu is closed")<<true<<true;
+  QTest::newRow("the menu stays open")<<true<<false;
+  QTest::newRow("another program holds only the keyboard")<<false<<false;
  }
  void selectionWaitsForAnOpenMenu() {
   // The resident's own selector, on every X11 desktop but Cinnamon. Another
   // program's menu gets the drag for as long as it holds the mouse.
-  QFETCH(bool,closes);
+  QFETCH(bool,mouse);QFETCH(bool,closes);
   X11DesktopFixture desktop;auto* c=desktop.connection;
   const auto root=xcb_setup_roots_iterator(xcb_get_setup(c)).data->root;
   const auto shown=[]{return std::ranges::any_of(QApplication::topLevelWidgets(),[](const QWidget* widget){return widget->objectName()=="putgd-region-overlay"&&widget->isVisible();});};
-  X11GrabbingClient menu(true);QVERIFY(menu.grabbed);
+  X11GrabbingClient menu(mouse);QVERIFY(menu.grabbed);
   X11Capture capture;Error error;const auto target=capture.freeze("region",error);QVERIFY2(!error,qPrintable(error.message));
   X11SourceAdapter source;std::optional<RegionSelectionResult> result;
   source.selectRegionFrozen(target,{},[&](RegionSelectionResult value){result=std::move(value);});
-  QTest::qWait(500);
-  QVERIFY(!result);
-  QVERIFY2(!shown(),"the selection must not ask for a drag that the menu gets");
-  if(!closes){
+  const auto send=[&](uint8_t type,uint8_t detail,int16_t x,int16_t y){xcb_test_fake_input(c,type,detail,0,root,x,y,0);xcb_flush(c);QTest::qWait(50);};
+  if(mouse){
+   QTest::qWait(500);
+   QVERIFY(!result);
+   QVERIFY2(!shown(),"the selection must not ask for a drag that the menu gets");
+  }
+  if(mouse&&!closes){
    PUTGD_TRY_VERIFY_WITH_TIMEOUT(result,5000);
    QCOMPARE(result->error.code,QString("capture_unavailable"));
    QCOMPARE(result->error.details["check"].toString(),QString("input_grab"));
-   QVERIFY(result->error.details["pointerHeld"].toBool());
    return;
   }
-  menu.release();
+  if(mouse){
+   // The click that closes the menu: the menu lets go before the button is up.
+   send(XCB_BUTTON_PRESS,1,0,0);menu.release();QTest::qWait(300);
+   QVERIFY2(!shown(),"the release of that click belongs to the menu");
+   send(XCB_BUTTON_RELEASE,1,0,0);
+  }
   PUTGD_TRY_VERIFY(shown());
   // The first drag selects. Qt needs to have seen the window before the press.
   QTest::qWait(100);
-  const auto drag=[&](uint8_t type,uint8_t detail,int16_t x,int16_t y){xcb_test_fake_input(c,type,detail,0,root,x,y,0);xcb_flush(c);QTest::qWait(50);};
-  drag(XCB_MOTION_NOTIFY,0,60,50);drag(XCB_BUTTON_PRESS,1,0,0);drag(XCB_MOTION_NOTIFY,0,100,80);drag(XCB_MOTION_NOTIFY,0,160,130);drag(XCB_BUTTON_RELEASE,1,0,0);
+  send(XCB_MOTION_NOTIFY,0,60,50);send(XCB_BUTTON_PRESS,1,0,0);send(XCB_MOTION_NOTIFY,0,100,80);send(XCB_MOTION_NOTIFY,0,160,130);send(XCB_BUTTON_RELEASE,1,0,0);
   PUTGD_TRY_VERIFY(result);
   QVERIFY2(!result->error,qPrintable(result->error.message));
   QCOMPARE(result->rectangle.size().toSize(),QSize(100,80));

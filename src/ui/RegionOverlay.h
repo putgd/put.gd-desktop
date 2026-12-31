@@ -16,8 +16,8 @@ public:
  QJsonObject reading() const {return tool_.reading();}
  ~RegionOverlay() override;
  // On X11 this first waits for another client, such as an open menu, to let go
- // of the mouse: until then a drag would go to that client. Nothing is shown
- // meanwhile, so the menu can still be used and closed. After grabWaitMs the
+ // of the mouse: until then a drag would go to that client. One that holds only
+ // the keyboard, such as a remote desktop, doesn't matter. Nothing is shown meanwhile, so the menu can still be used and closed. After grabWaitMs the
  // selection ends and says what to do. A frozen selection already holds the
  // menu's pixels and waits longer.
  static constexpr int grabWaitMs=3000,grabRetryMs=50,frozenGrabWaitMs=60000;
@@ -27,7 +27,7 @@ public:
 private:
  class Surface;
  void watchScreens();
- void waitForInput();
+ void waitForMouse();
  void open();
  void press(QPointF);
  void move(QPointF);
