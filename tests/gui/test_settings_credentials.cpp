@@ -291,7 +291,7 @@ private slots:
   answer();PUTGD_TRY_VERIFY(says("Password stored"));PUTGD_VERIFY_STEADY(places()==start,300);
   again();PUTGD_VERIFY_STEADY(says("Password stored")&&places()==start,300);
  }
- // #4368: while the desktop asks for a keyring's password, the typed login stays in the form, masked and locked. It goes once it
+ // #4370: while the desktop asks for a keyring's password, the typed login stays in the form, masked and locked. It goes once it
  // is stored, and is still there after Cancel or an error. A late answer never touches what is typed for another destination.
  void typedLoginStaysUntilItIsStored_data(){QTest::addColumn<QString>("kind");for(const char* kind:{"s3","webdav","sftp"})QTest::newRow(kind)<<kind;}
  void typedLoginStaysUntilItIsStored(){

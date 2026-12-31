@@ -272,7 +272,7 @@ private:
  bool reorderPending_=false; // a move not saved yet, which a conflict or refusal puts back
  QAction *moveUp_=nullptr,*moveDown_=nullptr;
  QJsonObject retainedProfileEditor()const;bool hasRetainedDrafts()const;
- void rememberCredentialInputs();void restoreCredentialInputs();void clearCurrentCredentialInputs();
+ void rememberCredentialInputs();void restoreCredentialInputs();void clearCurrentCredentialInputs();void clearStoredCredentialInputs(const QString& profileId);
  void toggleCredentialSecret(bool shown);void resetCredentialSecretDisplay();
  QPushButton* showSecret_=nullptr;bool savedSecretShown_=false;quint64 secretRevealSerial_=0;
  // values: a custom uploader's typed secret values by credential-store key (#1361).

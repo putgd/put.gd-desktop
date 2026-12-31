@@ -5464,6 +5464,16 @@ void SettingsWindow::clearCurrentCredentialInputs(){
   credentialDrafts_[profileIndex_].remove(profiles[profileIndex_].toObject()["provider"].toString());
  access_->clear();secret_->clear();token_->clear();protonPassword_->clear();uploader_->clearTypedSecrets();sftpPanel_->clearTypedSecrets();gcsPanel_->clearTypedSecrets();gdrivePanel_->clearTypedSecrets();dropboxPanel_->clearTypedSecrets();catboxPanel_->clearTypedSecrets();
 }
+// The login of PROFILEID is stored. Another destination shown by now keeps what is typed there.
+void SettingsWindow::clearStoredCredentialInputs(const QString& profileId){
+ if(profileId==profileId_->text()){
+  clearCurrentCredentialInputs();if(providerType_->currentData()==CustomUploaderPanel::provider())uploader_->setNotice({});
+  return;
+ }
+ const auto profiles=draft_["profiles"].toArray();
+ for(int i=0;i<profiles.size()&&i<credentialDrafts_.size();++i)
+  if(const auto profile=profiles[i].toObject();profile["id"]==profileId)credentialDrafts_[i].remove(profile["provider"].toString());
+}
 void SettingsWindow::importDevelopmentProfile(){
  if(initialProfile_&&s3_["bucket"]->text().isEmpty()){
   draft_["profiles"]=QJsonArray{};profileEditors_={};credentialDrafts_.clear();profileIndex_=-1;for(auto* combo:std::as_const(actionProfiles_))combo->setCurrentIndex(0);
@@ -5770,10 +5780,11 @@ void SettingsWindow::beginSetup(const QString& kind,const QJsonObject& input){
   else if(kind=="connectAccount"&&providerType_->currentData()==dropbox::providerId&&profileId==profileId_->text()){dropboxSignInSetup_=data["setupId"].toString();
    if(dropboxCancelPending_){dropboxCancelPending_=false;dropboxAdoptedSetup_=dropboxSignInSetup_;cancelDropboxSignIn();}}
   else if(kind=="connectAccount"){davCancelPending_=false;gdriveCancelPending_=false;dropboxCancelPending_=false;}
-  // Only an admitted request consumes typed secrets; a refusal preserves them.
   if(profileId==profileId_->text()){
-   // A custom uploader's values often come from an imported file: they are kept until the store has succeeded.
-   if(kind=="storeCredentials"&&providerType_->currentData()!=CustomUploaderPanel::provider()&&!sftpClear)clearCurrentCredentialInputs();
+   // #4370: a typed login stays, masked and locked, until it is stored. Someone who cancels the keyring's question
+   // can then keep it for this session without typing it again.
+   if(kind=="storeCredentials")resetCredentialSecretDisplay();
+   // Only an admitted request consumes these typed secrets; a refusal preserves them.
    else if(kind=="storeSharePassword"){protonPassword_->clear();rememberCredentialInputs();}
    else if(kind=="storeEncryptPassphrase"&&encryptPanel_)encryptPanel_->clearPassphrase();
   }
@@ -6235,11 +6246,7 @@ void SettingsWindow::pollSetup(){
     // A custom uploader's test shows the start of a reply it could not read, so the Response fields can be fixed.
     if(const auto excerpt=data["result"].toObject()["replyExcerpt"].toString();!excerpt.isEmpty())e.message=strings::settings::notice::followed_by(e.message,putgd::strings::settings::settings_window::reply_began(excerpt));
     status(e);if(data["kind"]=="connectAccount"&&data["profileId"]==profileId_->text())protonAccount_->setText(putgd::strings::settings::settings_window::connection_failed(e.message));}else {
-    if(data["kind"]=="storeCredentials"&&data["profileId"]==profileId_->text()&&providerType_->currentData()==CustomUploaderPanel::provider()){clearCurrentCredentialInputs();uploader_->setNotice({});}
-    if(data["kind"]=="storeCredentials"&&data["profileId"]==profileId_->text()&&providerType_->currentData()==SftpPanel::provider()&&!sftpClearDone)clearCurrentCredentialInputs();
-    if(data["kind"]=="storeCredentials"&&data["profileId"]==profileId_->text()&&providerType_->currentData()==gcs::providerId)clearCurrentCredentialInputs();
-    if(data["kind"]=="storeCredentials"&&data["profileId"]==profileId_->text()&&providerType_->currentData()==gdrive::providerId)clearCurrentCredentialInputs();
-    if(data["kind"]=="storeCredentials"&&data["profileId"]==profileId_->text()&&providerType_->currentData()==dropbox::providerId)clearCurrentCredentialInputs();
+    if(data["kind"]=="storeCredentials"&&!sftpClearDone)clearStoredCredentialInputs(data["profileId"].toString());
     if(data["kind"]=="storeCredentials"||data["kind"]=="unlockCredentials"||data["kind"]=="storeEncryptPassphrase"||data["kind"]=="unlockEncryptPassphrase")refreshCredentialHint();
     const auto result=data["result"].toObject();const auto kind=data["kind"].toString();
     // #1871: SFTP's own setup steps, for the destination they were asked about.
