@@ -13180,7 +13180,7 @@ struct Result {
   bool exact = false;
   long long rows = 0;
 };
-Result run(Page& page, bool autoScroll) {
+Result run(Page& page, bool autoScroll, bool mayLose = false) {
   std::atomic<bool> discard{false};
   SessionOptions opts;
   Result out;
@@ -13200,7 +13200,7 @@ Result run(Page& page, bool autoScroll) {
   out.stats = session.stats();
   out.rows = out.stats.bottom - out.stats.top;
   out.exact = page.canvas.image(out.stats.top, out.stats.bottom) == cropFrame(page.page, start + int(out.stats.top), int(out.rows)).px;
-  check("the session keeps the page", !out.stats.endedLost && !out.stats.mismatched);
+  check("the session keeps the page", (mayLose || !out.stats.endedLost) && !out.stats.mismatched);
   // CTest shows it only where a check fails.
   std::printf("  %s from %d, at %d: rows %lld to %lld, canvas %lld to %lld, exact %d, bar %lld of %lld, %d placed, %d skipped, %lld ms\n",
                   toString(out.end), start, page.at, out.stats.top, out.stats.bottom, page.canvas.top(), page.canvas.bottom(), out.exact,
@@ -13413,6 +13413,45 @@ void testBoxAtPageEnd() {
       const Result r = run(page, true);
       std::printf("  a side bar that sticks at %d, kind %d\n", sticks, kind);
       check("a page that goes on in the middle is followed to its end", r.end == SessionEnd::PageEnd && r.rows == page.page.h);
+    }
+}
+
+// #4555: two boxes with their own scroll bars lie in the first screen. The
+// wheel turns the one at the edge, then the one in the middle, and the page
+// never moves. The capture may end as one that lost the page.
+void testTwoBoxesAtStart() {
+  constexpr int inside = 1200, start = 1000;
+  const Buf rows = makePage(320, 9000);
+  for (const int pace : {20, 40, 5000})
+    for (const int from : {3000, 4300, 5600, 6900}) {
+      Page page;
+      page.at = start;
+      page.pace = pace;
+      struct Box { int top, tall, first, at = 0, owed = 0; } boxes[] = {{start - 110, 210, from}, {start + 150, 200, from + 1300}};
+      page.drawOver = [&] {
+        for (Box& b : boxes) {
+          const int by = std::clamp(b.owed, -pace, pace);
+          b.owed -= by;
+          b.at = std::clamp(b.at + by, 0, inside - b.tall);
+          for (int y = 0; y < b.tall; ++y)
+            if (const int at = b.top + y - page.at; at >= 0 && at < height)
+              std::memcpy(&page.shot.px[(size_t(at) * 320 + 8) * 4], &rows.px[(size_t(b.first + b.at + y) * 320 + 8) * 4], size_t(304) * 4);
+        }
+      };
+      page.hears = [&](int n) {
+        const int y = page.at + page.pointer.y;
+        for (Box& b : boxes)
+          if (y >= b.top && y < b.top + b.tall && b.at < inside - b.tall) {
+            b.owed += 100 * n;
+            return false;
+          }
+        return true;
+      };
+      const Result r = run(page, true, true);
+      std::printf("  two boxes, pace %d, text %d: turned by %d and %d, page at %d, %lld rows\n", pace, from, boxes[0].at, boxes[1].at, page.at, r.rows);
+      check("the wheel turned a box", boxes[0].at > 0);
+      check("a page that stands is not at its end", page.at > start || r.end != SessionEnd::PageEnd);
+      check("no row of a box is added while the page stands", r.rows == height + page.at - start);
     }
 }
 
@@ -13757,7 +13796,7 @@ constexpr Group groups[] = {
     {"veil", testSeeThroughBars},
     {"end", testEndByHand},
     {"endsession", session_end::testSessionEndsWhereThePageIs},
-    {"endbox", session_end::testBoxAtPageEnd},
+    {"endbox", [] { session_end::testBoxAtPageEnd(); session_end::testTwoBoxesAtStart(); }},
     {"endpointer", session_end::testPointerAtEnd},
     {"endbar", session_end::testPageUnderBar},
     {"endback", session_end::testWayBackAtEnd},

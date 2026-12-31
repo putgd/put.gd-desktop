@@ -495,6 +495,7 @@ class ScrollTracker {
   bool stillTile(size_t i) const;
   bool boxed(const Candidate& c) const;
   bool betweenStillLines(const Candidate& c) const;
+  bool boxAfterChange(const Candidate& c, const Signature& cur, const Signature& prev) const;
   int texturedRowCount(const Signature& sig) const;
   double coarseShare(const Signature& cur, const Signature& ref, int d, double abortBelow,
                      const std::vector<uint16_t>& incl) const;
@@ -950,6 +951,9 @@ class ScrollTracker {
   // prev_'s place is known (placed, standing still) or was found in the image,
   // not a pair's guess while lost (#1795).
   bool prevPlaceKnown_ = false;
+  // prev_ holds a frame let through as standing where last_ stands. Still so
+  // after frames that were left out.
+  bool prevStood_ = false;
   // prev_ holds a tentative recovery, never evidence for dynamic content.
   bool pendingRecovery_ = false;
   long long lastPos_ = 0;

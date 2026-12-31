@@ -339,6 +339,77 @@ bool ScrollTracker::betweenStillLines(const Candidate& c) const {
   return above > 0 && below > 0 && above + below > kBars;
 }
 
+// Whether a box moves with a candidate and not the page, where another one was
+// scrolled before: that one disagrees with REF but stands as in PREV, a later
+// look at the page in the same place. It counts with what stood still, as in
+// `coverage`, where lines of the page stand between the two. A banner that
+// opened over the page has none there: the page moves up to its edge.
+bool ScrollTracker::boxAfterChange(const Candidate& c, const Signature& cur, const Signature& prev) const {
+  const size_t B = bandLo_.size() - 1, rows = c.moving.size() / B;
+  std::vector<uint16_t> agree(c.moving.size(), 0), inf(c.moving.size(), 0);
+  for (int y = 0; y < height_; ++y) {
+    const uint16_t* pin = &closed16_[size_t(std::min(y / opts_.blockRows, blockRowCount_ - 1)) * cells_];
+    for (size_t k = 0; k < B; ++k)
+      for (int x = bandLo_[k]; x < bandLo_[k + 1]; ++x) {
+        if (pin[x] || !(cur.cellTexRow(y)[x] | prev.cellTexRow(y)[x])) continue;
+        const size_t i = size_t(y / kTileRows) * B + k;
+        ++inf[i];
+        agree[i] += cur.cellRow(y)[x] == prev.cellRow(y)[x];
+      }
+  }
+  const auto rests = [&](size_t i) { return inf[i] >= 2 && 10 * agree[i] >= 9 * inf[i]; };
+  std::vector<int> moves(B, 0);
+  int moving = 0, resting = 0;
+  for (size_t i = 0; i < c.moving.size(); ++i) {
+    if (c.moving[i] != 1) continue;
+    ++moves[i % B];
+    ++moving;
+    resting += rests(i);
+  }
+  if (2 * resting > moving) return false;  // the page moved before PREV, or nothing did
+  // A line of the page that stands: as REF has it there, and not only because lines repeat at the step.
+  const Signature& ref = *last_;
+  const auto stands = [&](int y) {
+    const uint16_t* pin = &closed16_[size_t(std::min(y / opts_.blockRows, blockRowCount_ - 1)) * cells_];
+    const int from = y + c.d;
+    int n = 0, same = 0, shifted = 0;
+    for (size_t k = 0; k < B; ++k) {
+      if (moves[k] < 2) continue;
+      for (int x = bandLo_[k]; x < bandLo_[k + 1]; ++x) {
+        if (pin[x] || !(cur.cellTexRow(y)[x] | ref.cellTexRow(y)[x])) continue;
+        ++n;
+        same += cur.cellRow(y)[x] == ref.cellRow(y)[x];
+        shifted += (from < height_ && cur.cellRow(y)[x] == ref.cellRow(from)[x]) || (y >= c.d && cur.cellRow(y - c.d)[x] == ref.cellRow(y)[x]);
+      }
+    }
+    return n >= 2 && 10 * same >= 9 * n && 2 * shifted <= n;
+  };
+  int movedRows = 0, stillRows = 0, lastRow = -1;
+  bool lastMoved = false, apart = false;
+  for (size_t r = 0; r < rows; ++r) {
+    int m = 0, still = 0, changed = 0;
+    for (size_t k = 0; k < B; ++k) {
+      const size_t i = r * B + k;
+      if (moves[k] < 2) continue;
+      if (stillTile(i) && c.moving[i] != 1) ++still;
+      else if (!stillTile(i) && rests(i)) ++changed;
+      else m += c.moving[i] == 1;
+    }
+    const bool nowMoved = m > still + changed;
+    movedRows += nowMoved;
+    stillRows += still + changed > m;
+    if (!nowMoved && changed <= m + still) continue;
+    if (lastRow >= 0 && nowMoved != lastMoved) {
+      int lines = 0;
+      for (int y = lastRow * kTileRows; y < std::min(height_, int(r + 1) * kTileRows); ++y) lines += stands(y);
+      apart |= lines >= 4;
+    }
+    lastRow = int(r);
+    lastMoved = nowMoved;
+  }
+  return apart && movedRows < opts_.stillCoverage * (movedRows + stillRows);
+}
+
 // Rows of a frame that show something outside what is pinned or excluded
 // (two textured bands or more).
 int ScrollTracker::texturedRowCount(const Signature& sig) const {

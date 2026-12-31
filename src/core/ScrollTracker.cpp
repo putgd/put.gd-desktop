@@ -1734,6 +1734,7 @@ void ScrollTracker::placeFrame(const FrameView& f, Signature& cur, const Signatu
   if (!first && d != 0) lastMove_ = d;
   lastPos_ = pos;
   std::swap(last_, work_);
+  prevStood_ = false;
   shiftOfLast_ = false;
   lastSide_ = side_;
   newest_ = &cur;
@@ -2038,6 +2039,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     if (!viewMoved_ && (still || !hinted)) latePictures(frame, cur, ref, 0, lastPos_, nullptr);
     if (still) {
       std::swap(last_, work_);
+      prevStood_ = false;
       shiftOfLast_ = false;
       lastSide_ = side_;
       lastGiven_ = given_;
@@ -2068,6 +2070,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
         prevViewMoved_ = false;
       } else {
         std::swap(prev_, work_);
+        prevStood_ = !viewMoved_;
         prevIsLast_ = false;
         prevPos_ = lastPos_;
         prevHasPos_ = true;
@@ -3017,6 +3020,16 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       if (!onlyExactStep(c.d)) return skip(SkipReason::Ambiguous);
     }
   }
+  // Nor where the page has not moved yet and part of it changed in place just
+  // before, and stands since: two boxes that scroll by themselves, one after the
+  // other. Not later, when it may as well be a banner that opened. The frame is left
+  // out: as the reference it would show a box on its way, and the page's own
+  // next movement would be measured by that box.
+  if (pick >= 0 && !wholeMove && cands[size_t(pick)].d > 0 && !lastMove_ && prevStood_ && !viewMoved_ &&
+      boxAfterChange(cands[size_t(pick)], cur, *prev_) && !wholeAgrees(cands[size_t(pick)].d)) {
+    prevHasPos_ = false;
+    return skip(SkipReason::Ambiguous);
+  }
   // The image's say on a place. Lenient while following (what changes in
   // place is taken as first seen); after skipped frames the frame must show
   // what the image holds there (recoverKeepShare): the page may be anywhere
@@ -3613,6 +3626,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   if (pick < 0) {
     if (hasRefusedCand) {
       std::swap(prev_, work_);
+      prevStood_ = false;
       prevIsLast_ = false;
       prevPos_ = refusedCandPos;
       prevHasPos_ = true;
@@ -3655,6 +3669,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       agrees = placeholderRecovery(cur, ref, pos, cands[size_t(pick)], hadRecovery);
     if (!agrees) {
       std::swap(prev_, work_);
+      prevStood_ = false;
       prevPos_ = pos;
       prevHasPos_ = false;
       prevViewMoved_ = false;
