@@ -15,7 +15,7 @@ if(BUILD_TESTING)
                 uneven      veil       videoauto   endpointer  liststeps
                 snapping    listsmooth videobounds endback     endsession
                 stripes     loss       kwin        controls    tables
-                end         sideways   videoedge)
+                end         sideways   videoedge  endbar)
     math(EXPR scroll_shard "${scroll_shard} % 5 + 1")
     set(tracker_test scroll_tracker_contract_${group})
     add_test(NAME ${tracker_test} COMMAND test_scroll_tracker ${group})
