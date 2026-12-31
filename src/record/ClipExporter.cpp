@@ -466,6 +466,9 @@ struct Encoder {
     // Set for VA-API: frames are uploaded into this pool before encoding.
     AVBufferRef* device = nullptr;
     AVBufferRef* frames = nullptr;
+    bool card = false;    // encodes on the graphics card
+    int packets = 0;      // encoded so far
+    int refuseIn = -1;    // ExportRequest::simulatedCardRefusesAt, counted down
     bool hardware() const { return frames != nullptr; }
     ~Encoder() { if (context) avcodec_free_context(&context); if (frames) av_buffer_unref(&frames); if (device) av_buffer_unref(&device); }
 };
@@ -482,9 +485,11 @@ QStringList videoEncoderCandidates(const RecordingConfig& config) {
     if (config.format == "gif") return {"gif"};
     return {"libwebp_anim"};
 }
-Error openVideoEncoder(AVFormatContext* output, const RecordingConfig& config, const QSize& size, int fps, AVPixelFormat format, AVRational timeBase, Encoder& out) {
+bool encodesOnCard(const QString& name) { return name.endsWith("_vaapi") || name.endsWith("_nvenc"); }
+Error openVideoEncoder(AVFormatContext* output, const RecordingConfig& config, const QSize& size, int fps, AVPixelFormat format, AVRational timeBase, bool softwareOnly, Encoder& out) {
     Error lastError{"recording_unsupported", putgd::strings::record::clip_exporter::no_encoder_is_available_format(), {{"format", config.format}, {"codec", config.codec}}};
     for (const auto& name : videoEncoderCandidates(config)) {
+        if (softwareOnly && encodesOnCard(name)) continue;
         const AVCodec* codec = avcodec_find_encoder_by_name(name.toUtf8().constData());
         if (!codec) continue;
         if (out.context) avcodec_free_context(&out.context);
@@ -493,6 +498,7 @@ Error openVideoEncoder(AVFormatContext* output, const RecordingConfig& config, c
         const bool vaapi = name.endsWith("_vaapi");
         if (vaapi && !openVaapiFrames(size, 16, out.device, out.frames)) { lastError = {"recording_export_failed", putgd::strings::record::clip_exporter::no_va_api_device_accepts_encoder(name), {}}; continue; }
         out.name = name;
+        out.card = encodesOnCard(name);
         out.context = avcodec_alloc_context3(codec);
         auto* c = out.context;
         c->width = size.width(); c->height = size.height(); c->pix_fmt = format; c->time_base = timeBase; c->framerate = {fps, 1};
@@ -557,6 +563,7 @@ Error openAudioEncoder(AVFormatContext* output, const RecordingConfig& config, E
     return {};
 }
 Error encodeFrame(AVFormatContext* output, Encoder& encoder, AVFrame* frame, AVPacket* packet) {
+    if (frame && encoder.refuseIn >= 0 && encoder.refuseIn-- == 0) return fail("recording_export_failed", putgd::strings::record::clip_exporter::couldnt_send_a_video_frame());
     // VA-API encodes from its own surfaces: upload the NV12 frame first.
     AVFrame* uploaded = nullptr;
     if (frame && encoder.hardware()) {
@@ -573,6 +580,7 @@ Error encodeFrame(AVFormatContext* output, Encoder& encoder, AVFrame* frame, AVP
         rc = avcodec_receive_packet(encoder.context, packet);
         if (rc == AVERROR(EAGAIN) || rc == AVERROR_EOF) return {};
         if (rc < 0) return fail("recording_export_failed", putgd::strings::record::clip_exporter::encoding_failed(), rc);
+        ++encoder.packets;
         av_packet_rescale_ts(packet, encoder.context->time_base, encoder.stream->time_base);
         packet->stream_index = encoder.stream->index;
         rc = av_interleaved_write_frame(output, packet);
@@ -1035,9 +1043,13 @@ struct KeptAudio {
         return {};
     }
 };
-}
-
-Error exportClip(const ExportRequest& request, ExportResult& result, const std::atomic_bool& cancelled, const std::function<void(double)>& progress) {
+// One run through the clip with the first encoder that opens.
+struct ExportRun {
+    bool softwareOnly = false;
+    bool created = false;  // the output file is this run's
+    bool refused = false;  // failed on the graphics card before it encoded a picture
+};
+Error runExport(const ExportRequest& request, ExportResult& result, const std::atomic_bool& cancelled, const std::function<void(double)>& progress, ExportRun& run) {
     const bool wantAudio = request.config.audio.any() && !request.config.silent();
     Input input;
     if (auto e = input.open(request.input, wantAudio)) return e;
@@ -1095,7 +1107,8 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
     std::unique_ptr<AVFormatContext, void (*)(AVFormatContext*)> outputGuard(output, [](AVFormatContext* f) { if (f && !(f->oformat->flags & AVFMT_NOFILE) && f->pb) avio_closep(&f->pb); avformat_free_context(f); });
     auto cancelOr = [&](const Error& e) -> Error { return cancelled.load() ? Error{"cancelled", putgd::strings::record::failure::export_cancelled(), {}} : e; };
     Encoder video, audio;
-    if (auto e = openVideoEncoder(output, request.config, outputSize, fps, encodeFormat, {1, fps}, video)) return e;
+    if (auto e = openVideoEncoder(output, request.config, outputSize, fps, encodeFormat, {1, fps}, run.softwareOnly, video)) return e;
+    if (!run.softwareOnly && request.simulatedCardRefusesAt >= 0) { video.card = true; video.refuseIn = request.simulatedCardRefusesAt; }
     // VA-API uploads NV12; the software encoders take planar 4:2:0.
     const QString tail = request.config.format == "gif" ? QString() : video.hardware() ? QStringLiteral(",format=nv12") : QStringLiteral(",format=yuv420p");
     if (wantAudio && input.audioIndex >= 0) { if (auto e = openAudioEncoder(output, request.config, audio)) return e; }
@@ -1106,6 +1119,7 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
     // the delay that ends the file on the last tick's rounded time.
     if (request.config.format == "gif") av_dict_set_int(&muxOptions, "final_delay", av_rescale(grid.totalTicks, 100, fps) - av_rescale(grid.totalTicks - 1, 100, fps), 0);
     if (!(output->oformat->flags & AVFMT_NOFILE) && (rc = avio_open2(&output->pb, QFile::encodeName(request.output).constData(), AVIO_FLAG_WRITE, &output->interrupt_callback, nullptr)) < 0) { av_dict_free(&muxOptions); return cancelOr(fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_write_the_output_file(), rc)); }
+    run.created = true;
     rc = avformat_write_header(output, &muxOptions);
     av_dict_free(&muxOptions);
     if (rc < 0) return cancelOr(fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_write_the_output_header(), rc));
@@ -1235,16 +1249,21 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
     const auto sinkTimeBase = av_buffersink_get_time_base(graph.sink);
     const double videoBase = isGif ? 0.48 : 0.0;
     const double videoSpan = isGif ? 0.50 : audio.context ? 0.90 : 0.98;
+    auto encode = [&](AVFrame* frame) -> Error {
+        auto e = encodeFrame(output, video, frame, packet.get());
+        run.refused = e && video.card && video.packets == 0;
+        return e;
+    };
     auto consume = [&](AVFrame* frame) -> Error {
         frame->pts = av_rescale_q(frame->pts, sinkTimeBase, video.context->time_base);
         frame->pict_type = AV_PICTURE_TYPE_NONE;
         lastPts = frame->pts;
         ++frames;
         if (outputUs > 0) report(videoBase + videoSpan * std::clamp(double(av_rescale_q(frame->pts, video.context->time_base, microseconds)) / double(outputUs), 0.0, 1.0));
-        return encodeFrame(output, video, frame, packet.get());
+        return encode(frame);
     };
     if (auto e = runPass(graph, consume)) return cancelOr(e);
-    if (auto e = encodeFrame(output, video, nullptr, packet.get())) return cancelOr(e);
+    if (auto e = encode(nullptr)) return cancelOr(e);
     if (frames < 1) return {"recording_export_failed", putgd::strings::record::clip_exporter::the_trimmed_clip_produced_no(), {}};
 
     if (audio.context) {
@@ -1370,6 +1389,26 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
     if (result.bytes < 1) return {"recording_export_failed", putgd::strings::record::clip_exporter::the_produced_no_file(), {{"namesStep", true}}};
     report(1.0);
     return {};
+}
+}
+
+Error exportClip(const ExportRequest& request, ExportResult& result, const std::atomic_bool& cancelled, const std::function<void(double)>& progress) {
+    ExportRun run;
+    auto error = runExport(request, result, cancelled, progress, run);
+    // A card's encoder can open for a size it then refuses to encode: FFmpeg
+    // checks the size rounded up to whole blocks, so on an AMD card 120 lines
+    // pass for the 128 it needs (#4575). Nothing is encoded yet, so the export
+    // starts over without the card.
+    if (error && run.refused && !cancelled.load()) {
+        debugLog(QStringLiteral("export starts over in software: %1").arg(error.message));
+        ExportRun software;
+        software.softwareOnly = true;
+        const auto second = runExport(request, result, cancelled, progress, software);
+        // Without a software encoder for the format, the card's error is the reason.
+        if (second.code != "recording_unsupported") error = second;
+    }
+    if (error && run.created) QFile::remove(request.output);
+    return error;
 }
 
 namespace {
