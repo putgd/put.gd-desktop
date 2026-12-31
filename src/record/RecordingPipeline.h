@@ -197,6 +197,11 @@ private:
     struct VaBoundedVbrProbe { bool amdDevice = false; bool supportsBoundedVbr = false; };
     static bool isAmdDrmNode(const QString& nodePath, const QString& sysDrmDir = QStringLiteral("/sys/class/drm"));
     static VaBoundedVbrProbe probeVaBoundedVbr(const QString& name);
+    struct ColorPlan {
+        bool bt601 = false;        // limited-range BT.601 matrix + BT.709 primaries & transfer (#4290)
+        QString outputColorimetry; // GStreamer colorimetry caps string, or empty to keep encoder default
+    };
+    static ColorPlan colorPlanFor(const QString& encoder, bool useGpuConvert, bool amdVaDevice);
     static QString videoEncoderDescription(const QString& name, int kbps, int fps, const QSize& size, bool allCores, bool amdDevice, bool supportsBoundedVbr);
     static bool aboveUhd30(const GstCaps*);
     static GstPadProbeReturn configureVaReferences(GstPad*, GstPadProbeInfo*, gpointer);
@@ -205,9 +210,10 @@ private:
     // reopenableSource: the source's own EOS (sent after its error) must not
     // finalize the clip; stop() sends EOS past the source instead.
     static GstPadProbeReturn dropSourceEos(GstPad*, GstPadProbeInfo*, gpointer);
-    // GPU colour conversion (#3519): when an RGB source omits colorimetry, tag it
-    // as sRGB on the postprocessor's sink pad so VA-API does not apply a bogus
-    // transfer-curve or primaries shift while converting RGB -> NV12.
+    // GPU colour conversion (#3519, #4290): tag RGB input on the postprocessor's
+    // sink pad — as sRGB on legacy BT.709 VA paths (when untagged) or 1:1:5:1
+    // (BT.709 transfer/primaries, overriding sRGB) on AMD BT.601 paths so Mesa
+    // vapostproc converts RGB -> BT.601 NV12 without an sRGB->BT.709 gamma lift.
     static GstPadProbeReturn tagRgbColorimetry(GstPad*, GstPadProbeInfo*, gpointer);
     // followCrop: sets the window crop from the frame's crop meta, on videocrop's sink pad.
     static GstPadProbeReturn applyCropMeta(GstPad*, GstPadProbeInfo*, gpointer);

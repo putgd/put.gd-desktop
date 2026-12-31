@@ -114,9 +114,10 @@ class RecordingImageCopyStart : public QObject {
         for (gpointer object : {gpointer(bus), gpointer(pad), gpointer(sink), gpointer(reader)}) gst_object_unref(object);
         return whole ? frames.load() : -1;
     }
-    // Decode one frame honoring its declared H.264 VUI colorspace and range
+    // Decode one frame honoring its declared H.264 VUI or container colorimetry
     // (previewFrame currently uses libswscale's default BT.601 matrix).
-    static bool decodeFrameRespectingColorimetry(const QString& path, QImage& out, AVColorSpace& colorspace, AVColorRange& range) {
+    static bool decodeFrameRespectingColorimetry(const QString& path, QImage& out, AVColorSpace& colorspace, AVColorRange& range,
+                                                AVColorPrimaries* primaries = nullptr, AVColorTransferCharacteristic* transfer = nullptr) {
         AVFormatContext* format = nullptr;
         if (avformat_open_input(&format, path.toUtf8().constData(), nullptr, nullptr) < 0) return false;
         const auto closeFmt = qScopeGuard([&] { avformat_close_input(&format); });
@@ -126,6 +127,8 @@ class RecordingImageCopyStart : public QObject {
             if (format->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) { streamIndex = int(i); break; }
         if (streamIndex < 0) return false;
         const AVCodecParameters* par = format->streams[streamIndex]->codecpar;
+        if (primaries) *primaries = par->color_primaries;
+        if (transfer) *transfer = par->color_trc;
         const AVCodec* codec = avcodec_find_decoder(par->codec_id);
         if (!codec) return false;
         AVCodecContext* dec = avcodec_alloc_context3(codec);
@@ -146,8 +149,10 @@ class RecordingImageCopyStart : public QObject {
             got = avcodec_receive_frame(dec, frame) == 0;
         }
         if (!got) return false;
-        colorspace = frame->colorspace;
-        range = frame->color_range;
+        colorspace = frame->colorspace != AVCOL_SPC_UNSPECIFIED ? frame->colorspace : par->color_space;
+        range = frame->color_range != AVCOL_RANGE_UNSPECIFIED ? frame->color_range : par->color_range;
+        if (primaries && *primaries == AVCOL_PRI_UNSPECIFIED) *primaries = frame->color_primaries;
+        if (transfer && *transfer == AVCOL_TRC_UNSPECIFIED) *transfer = frame->color_trc;
         int swsCs = SWS_CS_DEFAULT;
         if (colorspace == AVCOL_SPC_BT709) swsCs = SWS_CS_ITU709;
         else if (colorspace == AVCOL_SPC_SMPTE170M || colorspace == AVCOL_SPC_BT470BG) swsCs = SWS_CS_ITU601;
@@ -313,6 +318,118 @@ private slots:
         QVERIFY(!RecordingPipeline::isAmdDrmNode(QStringLiteral("."), sysfs.path()));
         QVERIFY(!RecordingPipeline::isAmdDrmNode(QStringLiteral(".."), sysfs.path()));
     }
+    void colorPlanMatchesEncoderCapabilities() {
+        const auto amdVaGpu = RecordingPipeline::colorPlanFor(QStringLiteral("vah264enc"), true, true);
+        QVERIFY(amdVaGpu.bt601);
+        QCOMPARE(amdVaGpu.outputColorimetry, QStringLiteral("2:4:5:1"));
+
+        const auto amdVaCpu = RecordingPipeline::colorPlanFor(QStringLiteral("vah264enc"), false, true);
+        QVERIFY(amdVaCpu.bt601);
+        QCOMPARE(amdVaCpu.outputColorimetry, QStringLiteral("2:4:5:1"));
+
+        const auto nonAmdVaGpu = RecordingPipeline::colorPlanFor(QStringLiteral("vah264enc"), true, false);
+        QVERIFY(!nonAmdVaGpu.bt601);
+        QCOMPARE(nonAmdVaGpu.outputColorimetry, QStringLiteral("2:3:7:1"));
+
+        const auto nonAmdVaCpu = RecordingPipeline::colorPlanFor(QStringLiteral("vah264enc"), false, false);
+        QVERIFY(!nonAmdVaCpu.bt601);
+        QVERIFY(nonAmdVaCpu.outputColorimetry.isEmpty());
+
+        const auto intelLp = RecordingPipeline::colorPlanFor(QStringLiteral("vah264lpenc"), true, false);
+        QVERIFY(!intelLp.bt601);
+        QCOMPARE(intelLp.outputColorimetry, QStringLiteral("2:3:7:1"));
+
+        const auto intelLpEvenIfFlagged = RecordingPipeline::colorPlanFor(QStringLiteral("vah264lpenc"), true, true);
+        QVERIFY(!intelLpEvenIfFlagged.bt601);
+        QCOMPARE(intelLpEvenIfFlagged.outputColorimetry, QStringLiteral("2:3:7:1"));
+
+        const auto vaapi = RecordingPipeline::colorPlanFor(QStringLiteral("vaapih264enc"), false, false);
+        QVERIFY(!vaapi.bt601);
+        QVERIFY(vaapi.outputColorimetry.isEmpty());
+
+        const auto x264 = RecordingPipeline::colorPlanFor(QStringLiteral("x264enc"), false, false);
+        QVERIFY(x264.bt601);
+        QCOMPARE(x264.outputColorimetry, QStringLiteral("2:4:5:1"));
+
+        const auto openh264 = RecordingPipeline::colorPlanFor(QStringLiteral("openh264enc"), false, false);
+        QVERIFY(!openh264.bt601);
+        QVERIFY(openh264.outputColorimetry.isEmpty());
+    }
+    void tagRgbColorimetrySetsBt709ForBt601AndPreservesLegacySrgb() {
+        auto checkProbe = [](const char* inputColorimetry, bool bt709Input, const QString& expected) {
+            GstCaps* caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "BGRx",
+                                                "width", G_TYPE_INT, 320, "height", G_TYPE_INT, 240,
+                                                "framerate", GST_TYPE_FRACTION, 30, 1, nullptr);
+            if (inputColorimetry)
+                gst_structure_set(gst_caps_get_structure(caps, 0), "colorimetry", G_TYPE_STRING, inputColorimetry, nullptr);
+            GstEvent* event = gst_event_new_caps(caps);
+            gst_caps_unref(caps);
+
+            GstPadProbeInfo info{};
+            info.type = GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM;
+            info.data = event;
+            int sentinel = 1;
+            const auto probeResult = RecordingPipeline::tagRgbColorimetry(nullptr, &info, bt709Input ? &sentinel : nullptr);
+            GstEvent* outEvent = GST_PAD_PROBE_INFO_EVENT(&info);
+            const auto unrefEvent = qScopeGuard([&] { if (outEvent) gst_event_unref(outEvent); });
+            QCOMPARE(probeResult, GST_PAD_PROBE_OK);
+            QVERIFY(outEvent != nullptr);
+            GstCaps* outCaps = nullptr;
+            gst_event_parse_caps(outEvent, &outCaps);
+            QVERIFY(outCaps != nullptr);
+            const gchar* result = gst_structure_get_string(gst_caps_get_structure(outCaps, 0), "colorimetry");
+            QCOMPARE(result ? QString::fromUtf8(result) : QString(), expected);
+        };
+
+        // AMD BT.601 path: untagged RGB and sRGB both become 1:1:5:1; other explicit colorimetries stay intact.
+        checkProbe(nullptr, true, QStringLiteral("1:1:5:1"));
+        checkProbe("sRGB", true, QStringLiteral("1:1:5:1"));
+        checkProbe("1:1:5:1", true, QStringLiteral("1:1:5:1"));
+        checkProbe("1:1:7:1", true, QStringLiteral("1:1:7:1"));
+
+        // Legacy BT.709 VA path: untagged RGB becomes sRGB; existing colorimetry stays intact.
+        checkProbe(nullptr, false, QStringLiteral("sRGB"));
+        checkProbe("sRGB", false, QStringLiteral("sRGB"));
+        checkProbe("1:1:5:1", false, QStringLiteral("1:1:5:1"));
+    }
+    void x264RecordsBt601MatrixWithBt709PrimariesAndTransfer() {
+        GstElementFactory* f = gst_element_factory_find("x264enc");
+        if (!f) QSKIP("x264enc not present on this host");
+        gst_object_unref(f);
+
+        ImageCopySource source;
+        source.d_->colorChart = true;
+        RecordingPipeline pipeline;
+        auto opts = options(source, {QStringLiteral("x264enc")});
+        opts.output = dir_.filePath(QStringLiteral("x264_bt601.mkv"));
+        const auto error = pipeline.start(opts);
+        QVERIFY2(!error, qPrintable(error.message));
+        PUTGD_TRY_VERIFY(pipeline.video_.passed > 10);
+        bool stopped = false;
+        pipeline.stop([&](Error e, qint64) { stopped = !e; });
+        PUTGD_TRY_VERIFY(stopped);
+
+        QImage frame;
+        AVColorSpace colorspace = AVCOL_SPC_UNSPECIFIED;
+        AVColorRange range = AVCOL_RANGE_UNSPECIFIED;
+        AVColorPrimaries primaries = AVCOL_PRI_UNSPECIFIED;
+        AVColorTransferCharacteristic transfer = AVCOL_TRC_UNSPECIFIED;
+        QVERIFY(decodeFrameRespectingColorimetry(opts.output, frame, colorspace, range, &primaries, &transfer));
+        QCOMPARE(colorspace, AVCOL_SPC_SMPTE170M);
+        QCOMPARE(range, AVCOL_RANGE_MPEG);
+        QCOMPARE(primaries, AVCOL_PRI_BT709);
+        QCOMPARE(transfer, AVCOL_TRC_BT709);
+        const auto checkPatch = [&](int x, int r, int g, int b) {
+            const QColor c = frame.pixelColor(x, 180);
+            QVERIFY2(std::abs(c.red() - r) <= 5 && std::abs(c.green() - g) <= 5 && std::abs(c.blue() - b) <= 5,
+                     qPrintable(QStringLiteral("x264 patch x=%1 expected (%2,%3,%4) got (%5,%6,%7)")
+                                    .arg(x).arg(r).arg(g).arg(b).arg(c.red()).arg(c.green()).arg(c.blue())));
+        };
+        checkPatch(40, 0, 0, 0);
+        checkPatch(120, 128, 128, 128);
+        checkPatch(200, 255, 0, 0);
+        checkPatch(280, 0, 255, 0);
+    }
     // #3519: when the GPU converter refuses the stream's format (not-negotiated), the pipeline
     // falls back to CPU videoconvert on the same encoder rather than failing or skipping it.
     void refusedGpuConverterFallsBackToCpuVideoconvert() {
@@ -397,9 +514,16 @@ private slots:
             QImage frame;
             AVColorSpace colorspace = AVCOL_SPC_UNSPECIFIED;
             AVColorRange range = AVCOL_RANGE_UNSPECIFIED;
-            QVERIFY(decodeFrameRespectingColorimetry(opts.output, frame, colorspace, range));
-            QCOMPARE(colorspace, AVCOL_SPC_BT709);
+            AVColorPrimaries primaries = AVCOL_PRI_UNSPECIFIED;
+            AVColorTransferCharacteristic transfer = AVCOL_TRC_UNSPECIFIED;
+            QVERIFY(decodeFrameRespectingColorimetry(opts.output, frame, colorspace, range, &primaries, &transfer));
+            const bool expectBt601 = vaEncoder == QLatin1String("vah264enc") && RecordingPipeline::probeVaBoundedVbr(vaEncoder).amdDevice;
+            QCOMPARE(colorspace, expectBt601 ? AVCOL_SPC_SMPTE170M : AVCOL_SPC_BT709);
             QCOMPARE(range, AVCOL_RANGE_MPEG);
+            if (expectBt601) {
+                QCOMPARE(primaries, AVCOL_PRI_BT709);
+                QCOMPARE(transfer, AVCOL_TRC_BT709);
+            }
             QCOMPARE(frame.size(), QSize(320, 240));
             const auto checkPatch = [&](int x, int r, int g, int b) {
                 const QColor c = frame.pixelColor(x, 180);

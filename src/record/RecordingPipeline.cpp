@@ -73,16 +73,45 @@ bool hasGstElement(const QString& name) {
 }
 QString encoderFormat(const QString& name) { return name.startsWith("va") ? QStringLiteral("NV12") : QStringLiteral("I420"); }
 // Keep the BT.709 YUV matrix with sRGB transfer and BT.709 primaries on VA-API
-// output at every size. Below 720p, vapostproc defaults to smpte170m (BT.601)
-// while keeping sRGB transfer and BT.709 primaries; Intel iHD still converts
-// with the BT.709 matrix and shifts red/green by ~23, while plain bt709
-// (transfer=bt709) triggers an sRGB-to-BT.709 gamma lift on Mesa AMD
-// (mid-gray 128->135).
-QString gpuOutputColorimetry() {
+// output for Intel iHD and non-AMD VA drivers. Below 720p, vapostproc defaults
+// to smpte170m (BT.601) while Intel iHD still converts RGB with the BT.709
+// matrix and shifts red/green by ~23, while plain bt709 (transfer=bt709)
+// triggers an sRGB-to-BT.709 gamma lift on Mesa AMD (mid-gray 128->135).
+QString legacyGpuOutputColorimetry() {
     GstVideoColorimetry colorimetry{};
     colorimetry.range = GST_VIDEO_COLOR_RANGE_16_235;
     colorimetry.matrix = GST_VIDEO_COLOR_MATRIX_BT709;
     colorimetry.transfer = GST_VIDEO_TRANSFER_SRGB;
+    colorimetry.primaries = GST_VIDEO_COLOR_PRIMARIES_BT709;
+    gchar* text = gst_video_colorimetry_to_string(&colorimetry);
+    if (!text) return {};
+    const QString out = QString::fromUtf8(text);
+    g_free(text);
+    return out;
+}
+// #4290 target colorimetry: limited range, BT.601 matrix (smpte170m), BT.709
+// transfer and BT.709 primaries (2:4:5:1). Matches saved MP4/WebM exports so
+// Chrome (hardware and software) and Firefox render exact screen colors.
+QString bt601OutputColorimetry() {
+    GstVideoColorimetry colorimetry{};
+    colorimetry.range = GST_VIDEO_COLOR_RANGE_16_235;
+    colorimetry.matrix = GST_VIDEO_COLOR_MATRIX_BT601;
+    colorimetry.transfer = GST_VIDEO_TRANSFER_BT709;
+    colorimetry.primaries = GST_VIDEO_COLOR_PRIMARIES_BT709;
+    gchar* text = gst_video_colorimetry_to_string(&colorimetry);
+    if (!text) return {};
+    const QString out = QString::fromUtf8(text);
+    g_free(text);
+    return out;
+}
+// Full-range RGB tagged with BT.709 transfer & primaries (1:1:5:1): matches the
+// BT.709 output transfer so Mesa AMD's vapostproc performs pure RGB->BT.601 YUV
+// matrix conversion with zero sRGB->BT.709 mid-gray gamma lift (128 stays 128).
+QString rgbBt709Colorimetry() {
+    GstVideoColorimetry colorimetry{};
+    colorimetry.range = GST_VIDEO_COLOR_RANGE_0_255;
+    colorimetry.matrix = GST_VIDEO_COLOR_MATRIX_RGB;
+    colorimetry.transfer = GST_VIDEO_TRANSFER_BT709;
     colorimetry.primaries = GST_VIDEO_COLOR_PRIMARIES_BT709;
     gchar* text = gst_video_colorimetry_to_string(&colorimetry);
     if (!text) return {};
@@ -344,18 +373,24 @@ GstPadProbeReturn RecordingPipeline::dropSourceEos(GstPad*, GstPadProbeInfo* inf
     return event && GST_EVENT_TYPE(event) == GST_EVENT_EOS ? GST_PAD_PROBE_DROP : GST_PAD_PROBE_OK;
 }
 
-GstPadProbeReturn RecordingPipeline::tagRgbColorimetry(GstPad*, GstPadProbeInfo* info, gpointer) {
+GstPadProbeReturn RecordingPipeline::tagRgbColorimetry(GstPad*, GstPadProbeInfo* info, gpointer user) {
     GstEvent* event = GST_PAD_PROBE_INFO_EVENT(info);
     if (!event || GST_EVENT_TYPE(event) != GST_EVENT_CAPS) return GST_PAD_PROBE_OK;
     GstCaps* caps = nullptr;
     gst_event_parse_caps(event, &caps);
     if (!caps || !gst_caps_is_fixed(caps)) return GST_PAD_PROBE_OK;
     GstStructure* s = gst_caps_get_structure(caps, 0);
-    if (!s || gst_structure_has_field(s, "colorimetry")) return GST_PAD_PROBE_OK;
+    if (!s) return GST_PAD_PROBE_OK;
+    const bool bt709Input = user != nullptr;
+    if (const gchar* existing = gst_structure_get_string(s, "colorimetry")) {
+        if (!bt709Input || g_strcmp0(existing, "sRGB") != 0) return GST_PAD_PROBE_OK;
+    }
     GstVideoInfo video;
     if (!gst_video_info_from_caps(&video, caps) || !GST_VIDEO_INFO_IS_RGB(&video)) return GST_PAD_PROBE_OK;
+    const QString target = bt709Input ? rgbBt709Colorimetry() : QStringLiteral("sRGB");
+    if (target.isEmpty()) return GST_PAD_PROBE_OK;
     GstCaps* tagged = gst_caps_copy(caps);
-    gst_structure_set(gst_caps_get_structure(tagged, 0), "colorimetry", G_TYPE_STRING, "sRGB", nullptr);
+    gst_structure_set(gst_caps_get_structure(tagged, 0), "colorimetry", G_TYPE_STRING, target.toUtf8().constData(), nullptr);
     GstEvent* replaced = gst_event_new_caps(tagged);
     gst_event_set_seqnum(replaced, gst_event_get_seqnum(event));
     gst_caps_unref(tagged);
@@ -562,6 +597,25 @@ RecordingPipeline::VaBoundedVbrProbe RecordingPipeline::probeVaBoundedVbr(const 
     return result;
 }
 
+RecordingPipeline::ColorPlan RecordingPipeline::colorPlanFor(const QString& encoder, bool useGpuConvert, bool amdVaDevice) {
+    ColorPlan plan;
+    // Record with #4290's BT.601 matrix + BT.709 primaries & transfer (tv) on
+    // encoders proven to convert pixels accurately:
+    // - x264enc converts via videoconvert and writes matching SPS VUI natively.
+    // - AMD vah264enc converts accurately via Mesa vapostproc/videoconvert when
+    //   input RGB uses 1:1:5:1; Matroska carries the container colorimetry for
+    //   preview and export without touching live bitstream packets.
+    // Leave Intel vah264lpenc (iHD vapostproc ignores smpte170m), non-AMD VA
+    // encoders, vaapih264enc, and openh264enc on their existing configuration.
+    if (encoder == QLatin1String("x264enc") || (encoder == QLatin1String("vah264enc") && amdVaDevice)) {
+        plan.bt601 = true;
+        plan.outputColorimetry = bt601OutputColorimetry();
+        return plan;
+    }
+    if (useGpuConvert) plan.outputColorimetry = legacyGpuOutputColorimetry();
+    return plan;
+}
+
 QString RecordingPipeline::videoEncoderDescription(const QString& name, int kbps, int fps, const QSize& size, bool allCores, bool amdDevice, bool supportsBoundedVbr) {
     const int keyint = std::max(1, fps * 2);
     if (encoderRestamps(name)) {
@@ -680,8 +734,9 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
     // dropping encoded buffers would leave P-frames whose references are gone,
     // which strict decoders (OpenH264 on Fedora) refuse while FFmpeg's conceals.
     // videorate after the conversion holds the configured rate for both sources.
-    const QString colorimetry = useGpuConvert ? gpuOutputColorimetry() : QString();
     const VaBoundedVbrProbe vaVbr = encoder == "vah264enc" ? probeVaBoundedVbr(encoder) : VaBoundedVbrProbe{};
+    const ColorPlan colorPlan = colorPlanFor(encoder, useGpuConvert, vaVbr.amdDevice);
+    const QString colorimetry = colorPlan.outputColorimetry;
     description += QStringLiteral(" ! videorate ! video/x-raw,format=%1%2,framerate=%3/1")
                        .arg(encoderFormat(encoder),
                             colorimetry.isEmpty() ? QString() : QStringLiteral(",colorimetry=") + colorimetry,
@@ -770,7 +825,9 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
     if (useGpuConvert) {
         if (GstElement* conv = gst_bin_get_by_name(GST_BIN(pipeline), "vconv")) {
             if (GstPad* pad = gst_element_get_static_pad(conv, "sink")) {
-                gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, &RecordingPipeline::tagRgbColorimetry, nullptr, nullptr);
+                static int kTagBt709RgbInput = 1;
+                gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, &RecordingPipeline::tagRgbColorimetry,
+                                  colorPlan.bt601 ? &kTagBt709RgbInput : nullptr, nullptr);
                 gst_object_unref(pad);
             }
             gst_object_unref(conv);
