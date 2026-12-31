@@ -199,7 +199,22 @@ public:
   if(!stale(rect)||(rect==freshRect_&&split()==freshSplit_))return;
   invalidate();QFormLayout::setGeometry(rect);freshRect_=rect;freshSplit_=split();
  }
+#if QT_VERSION<QT_VERSION_CHECK(6,4,3)
+ // Until 6.4.3, Qt never clears a hidden row's place in the split. The row still writes its height there, over the shown row
+ // that has the place now, and that row and the next are drawn on top of each other (#4470). Taken out and put back, a
+ // hidden row has no place until it is shown.
+ void invalidate()override{
+  QFormLayout::invalidate();if(clearing_)return;
+  const QScopedValueRollback guard(clearing_,true);
+  for(int row=0;row<rowCount();++row){auto* item=itemAt(row,QFormLayout::SpanningRole);auto* widget=item?item->widget():nullptr;if(!widget)continue;
+   if(!widget->isHidden())cleared_.remove(widget);
+   else if(!cleared_.contains(widget)){cleared_.insert(widget);setItem(row,QFormLayout::SpanningRole,takeAt(indexOf(item)));}}
+ }
+#endif
 private:
+#if QT_VERSION<QT_VERSION_CHECK(6,4,3)
+ bool clearing_=false;QSet<const QWidget*> cleared_;
+#endif
  QRect freshRect_;QList<int> freshSplit_;
  // Each shown full-width row's wanted and given height.
  QList<int> split()const{QList<int> list;for(int row=0;row<rowCount();++row){auto* item=itemAt(row,QFormLayout::SpanningRole);auto* widget=item?item->widget():nullptr;if(!widget||widget->isHidden())continue;list<<wanted(item)<<widget->height();}return list;}
