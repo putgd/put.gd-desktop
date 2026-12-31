@@ -64,6 +64,9 @@ public:
     bool cancelStore = false;
     QVariant cancelledResult = QVariant::fromValue(QList<QDBusObjectPath>{});
     QString storePrompt;
+    // No keyring yet: nothing is behind the default alias, and storing makes the desktop ask for a new keyring's password.
+    bool noKeyring = false;
+    int newKeyrings = 0;
     std::function<QDBusObjectPath()> acceptStore;
     std::function<void()> completeStorePrompt;
     // The locked keyring gives an empty value instead, as KDE's wallet does after its password question was cancelled.
@@ -90,6 +93,17 @@ public:
         const auto reply = [&](const QVariantList& values) { connection.send(message.createReply(values)); return true; };
         const auto refuse = [&](const QString& name, const QString& text) { connection.send(message.createErrorReply(name, text)); return true; };
         if (call == "org.freedesktop.DBus.Properties.GetAll") return reply({QVariant::fromValue(QVariantMap())});
+        if (call == "org.freedesktop.DBus.Properties.Get" && args.value(1).toString() == "Locked" && noKeyring) return refuse("org.freedesktop.DBus.Error.UnknownObject", "no keyring");
+        if (call == "org.freedesktop.Secret.Service.ReadAlias" && noKeyring) return reply({QVariant::fromValue(QDBusObjectPath("/"))});
+        if (call == "org.freedesktop.Secret.Service.CreateCollection" && noKeyring) {
+            ++newKeyrings;
+            storePrompt = "/org/freedesktop/secrets/prompt/p" + QString::number(next++);
+            acceptStore = [this] {
+                noKeyring = false;
+                return QDBusObjectPath("/org/freedesktop/secrets/collection/fixture");
+            };
+            return reply({QVariant::fromValue(QDBusObjectPath("/")), QVariant::fromValue(QDBusObjectPath(storePrompt))});
+        }
         if (call == "org.freedesktop.DBus.Properties.Get" && args.value(1).toString() == "Locked") return reply({QVariant::fromValue(QDBusVariant(locked))});
         if (call == "org.kde.KWallet.networkWallet" && walletOff) return refuse("org.freedesktop.DBus.Error.Failed", "switched off");
         if (call == "org.kde.KWallet.networkWallet") return reply({"fixture"});
@@ -180,6 +194,7 @@ public:
         }
         if (call == "org.freedesktop.Secret.Collection.CreateItem") {
             ++creates;
+            if (noKeyring) return refuse("org.freedesktop.DBus.Error.UnknownObject", "no keyring");
             const auto secret = argument<SecretValue>(args.value(1));
             if (broken(secret.session)) {
                 ++storesOnBroken;
@@ -241,7 +256,8 @@ class KeychainLibsecretTest : public QObject {
         service.acceptStore = {};
         service.completeStorePrompt = {};
         service.lookupsOnBroken = service.storesOnBroken = service.searches = service.unlocks = service.collectionUnlocks = service.prompts = service.sessionsClosed = 0;
-        service.creates = 0;
+        service.creates = service.newKeyrings = 0;
+        service.noKeyring = false;
         service.brokenSession = "/org/freedesktop/secrets/session/s" + QString::number(service.sessions.size());
     }
     // Puts an entry in the fixture as another program (or an earlier resident) stored it.
@@ -590,6 +606,7 @@ private slots:
         QTest::addColumn<QVariant>("dismissal");
         QTest::newRow("oo7-cancel") << QVariant::fromValue(QList<QDBusObjectPath>{});
         QTest::newRow("string-cancel") << QVariant(QString());
+        QTest::newRow("path-cancel") << QVariant::fromValue(QDBusObjectPath("/"));
     }
     void cancelledCreateItemReleasesSaveAndAllowsRetry() {
         QFETCH(QVariant, dismissal);
@@ -654,6 +671,62 @@ private slots:
         QCOMPARE(service.creates, 1);
         QVERIFY(service.items.isEmpty());
     }
+    // Someone without a keyring is asked for a new one's password. Cancel there is an answer: the question doesn't come back
+    // by itself, and the next save asks again.
+    void cancelledNewKeyringIsNotAskedForAgain_data() { cancelledCreateItemReleasesSaveAndAllowsRetry_data(); }
+    void cancelledNewKeyringIsNotAskedForAgain() {
+        QFETCH(QVariant, dismissal);
+        reset("healthy");
+        service.noKeyring = true;
+        service.cancelledResult = dismissal;
+        const auto restore = qScopeGuard([this] { service.noKeyring = false; });
+        CredentialStore store;
+        int replies = 0;
+        Error error;
+        const auto save = [&] {
+            store.save("profile", reference, {"synthetic-key", "synthetic-secret", {}}, [&](Error result) {
+                error = result;
+                ++replies;
+            });
+        };
+        save();
+        PUTGD_TRY_VERIFY(bool(service.completeStorePrompt));
+        service.cancelStore = true;
+        std::exchange(service.completeStorePrompt, {})();
+        PUTGD_TRY_VERIFY(replies == 1 || service.newKeyrings > 1);
+        QCOMPARE(service.newKeyrings, 1);
+        QCOMPARE(error.code, QString("credential_access_denied"));
+        QCOMPARE(error.message, QString("Keychain save cancelled. Try again to store the credentials."));
+        QVERIFY(!store.cached("profile", reference));
+
+        save();
+        PUTGD_TRY_VERIFY(bool(service.completeStorePrompt));
+        service.cancelStore = false;
+        std::exchange(service.completeStorePrompt, {})();
+        PUTGD_TRY_COMPARE(replies, 2);
+        QVERIFY2(!error, qPrintable(error.code));
+        QCOMPARE(service.newKeyrings, 2);
+        QCOMPARE(service.items.size(), 1);
+        QVERIFY(store.cached("profile", reference));
+    }
+    // A store the keyring itself refuses is still tried once more (#2305), also when the question for a new keyring was
+    // answered just before. The keyring is there by then, so nothing is asked twice.
+    void refusedStoreWithoutAKeyringIsWrittenAgain() {
+        reset("refused");
+        service.noKeyring = true;
+        const auto restore = qScopeGuard([this] { service.noKeyring = false; });
+        CredentialStore store;
+        bool done = false;
+        Error error;
+        store.save("profile", reference, {"synthetic-key", "synthetic-secret", {}}, [&](Error result) { error = result; done = true; });
+        PUTGD_TRY_VERIFY(bool(service.completeStorePrompt));
+        std::exchange(service.completeStorePrompt, {})();
+        PUTGD_TRY_VERIFY(done);
+        QVERIFY2(!error, qPrintable(error.code));
+        QCOMPARE(service.storesOnBroken, 1);
+        QCOMPARE(service.newKeyrings, 1);
+        QCOMPARE(service.items.size(), 1);
+    }
     void walletSelectionsKeepTheQtKeychainWritePath() {
         reset("healthy");
         service.locked = true;
@@ -667,15 +740,15 @@ private slots:
             service.locked = false;
         });
         qputenv("QTKEYCHAIN_BACKEND", "kwallet6");
-        QVERIFY(!lockedSecretServiceForWrite());
+        QVERIFY(!secretServiceAsksForWrite());
         qunsetenv("QTKEYCHAIN_BACKEND");
         qputenv("DESKTOP_SESSION", "kde4");
-        QVERIFY(!lockedSecretServiceForWrite());
+        QVERIFY(!secretServiceAsksForWrite());
         qunsetenv("DESKTOP_SESSION");
         qputenv("KDE_FULL_SESSION", "true");
-        QVERIFY(!lockedSecretServiceForWrite());
+        QVERIFY(!secretServiceAsksForWrite());
         qunsetenv("KDE_FULL_SESSION");
-        QVERIFY(lockedSecretServiceForWrite());
+        QVERIFY(secretServiceAsksForWrite());
     }
     // A sign-out that erased the entry while a refused store was in flight is not undone by
     // writing the store again.

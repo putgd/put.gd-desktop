@@ -34,6 +34,14 @@ QVariant ask(const QString& service, const QString& path, const QString& interfa
 QString ownerOf(const QString& service) {
     return ask("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner", {service}).toString();
 }
+// Nothing in place of the default keyring: the desktop asks for a password for a new one when something is stored.
+// Asked only before a store, which starts the keyring service anyway. One that starts on demand has to run to answer.
+bool noDefaultKeyring() {
+    auto question = makeCall(secretsService(), secretsPath(), serviceInterface(), "ReadAlias", {QStringLiteral("default")});
+    question.setAutoStartService(true);
+    const auto reply = QDBusConnection::sessionBus().call(question, QDBus::Block, dbusTimeoutMs);
+    return reply.type() == QDBusMessage::ReplyMessage && reply.arguments().value(0).value<QDBusObjectPath>().path() == "/";
+}
 bool lockedOn(const QString& service) {
     return ask(service, "/org/freedesktop/secrets/aliases/default", "org.freedesktop.DBus.Properties", "Get",
                {QStringLiteral("org.freedesktop.Secret.Collection"), QStringLiteral("Locked")}).value<QDBusVariant>().variant().toBool();
@@ -177,13 +185,14 @@ bool loginKeyringLocked() {
     if (const auto k = kwalletLocked()) return *k;
     return defaultKeyringLocked();
 }
-bool lockedSecretServiceForWrite() {
+bool secretServiceAsksForWrite() {
+    const auto asks = [] { return QDBusConnection::sessionBus().isConnected() && (noDefaultKeyring() || defaultKeyringLocked()); };
     // Use the same store as QtKeychain reads and deletes. Its KDE fallbacks can
-    // select KWallet even when the desktop's default Secret Service is locked.
+    // select KWallet even when the desktop's default Secret Service would ask.
     const auto backend = qgetenv("QTKEYCHAIN_BACKEND");
     if (!backend.isEmpty()) {
 #ifdef PUTGD_QTKEYCHAIN_BACKEND_OVERRIDE
-        return backend == "libsecret" && defaultKeyringLocked();
+        return backend == "libsecret" && asks();
 #else
         return false;
 #endif
@@ -191,7 +200,7 @@ bool lockedSecretServiceForWrite() {
     const auto session = qgetenv("DESKTOP_SESSION");
     if (qgetenv("XDG_CURRENT_DESKTOP").split(':').contains("KDE") || session == "kde" || session == "kde4" ||
         !qgetenv("KDE_FULL_SESSION").isEmpty()) return false;
-    return defaultKeyringLocked();
+    return asks();
 }
 void unlockDefaultKeyring(QObject* parent, const QString& entryName, std::function<void(KeyringUnlock)> done) {
     unlockDefaultKeyring(parent, {{"server", "putgd"}, {"user", entryName}}, std::move(done));

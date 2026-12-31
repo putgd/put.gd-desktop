@@ -12,7 +12,7 @@ namespace {
 // sends an empty array of paths on Cancel, which libsecret may never report to
 // its caller. Let libsecret run the prompt, and validate its result before it
 // reaches the CreateItem callback. Secret values still go through libsecret.
-struct WriteService { SecretService parent; bool prompted; };
+struct WriteService { SecretService parent; bool unanswered; };
 struct WriteServiceClass { SecretServiceClass parent; };
 G_DEFINE_TYPE(WriteService, write_service, SECRET_TYPE_SERVICE)
 
@@ -45,6 +45,7 @@ void promptCompleted(GObject* source, GAsyncResult* result, gpointer data) {
     } else if (expected && !g_variant_is_of_type(value, expected)) {
         g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "Unexpected keyring prompt result");
     } else {
+        static_cast<WriteService*>(g_task_get_source_object(task))->unanswered = false;
         g_task_return_pointer(task, std::exchange(value, nullptr), [](gpointer result) {
             g_variant_unref(static_cast<GVariant*>(result));
         });
@@ -55,7 +56,7 @@ void promptCompleted(GObject* source, GAsyncResult* result, gpointer data) {
 
 void requestPrompt(SecretService* service, SecretPrompt* prompt, const GVariantType* expected,
                    GCancellable* cancel, GAsyncReadyCallback callback, gpointer data) {
-    reinterpret_cast<WriteService*>(service)->prompted = true;
+    reinterpret_cast<WriteService*>(service)->unanswered = true;
     auto* task = g_task_new(service, cancel, callback, data);
     auto* proxy = G_DBUS_PROXY(prompt);
     auto* connection = g_dbus_proxy_get_connection(proxy);
@@ -120,7 +121,7 @@ void storeCompleted(GObject* source, GAsyncResult* result, gpointer data) {
                                "org.freedesktop.Secret.Session", "Close", nullptr, nullptr,
                                G_DBUS_CALL_FLAGS_NO_AUTO_START, -1, nullptr, nullptr, nullptr);
     }
-    if (request->context) request->done(outcome, reinterpret_cast<WriteService*>(service)->prompted);
+    if (request->context) request->done(outcome, reinterpret_cast<WriteService*>(service)->unanswered);
 }
 
 void serviceOpened(GObject*, GAsyncResult* result, gpointer data) {
@@ -150,7 +151,7 @@ void serviceOpened(GObject*, GAsyncResult* result, gpointer data) {
 }
 
 void writeSecretServiceEntry(QObject* context, const QString& name, const QByteArray& bytes,
-                             std::function<void(QKeychain::Error, bool prompted)> done) {
+                             std::function<void(QKeychain::Error, bool unanswered)> done) {
     auto* request = new WriteRequest{context, name.toUtf8(), bytes.toBase64(), std::move(done)};
     request->destroyed = QObject::connect(context, &QObject::destroyed, [request] { g_cancellable_cancel(request->cancel); });
     secret_service_open(write_service_get_type(), nullptr, SECRET_SERVICE_NONE, request->cancel, serviceOpened, request);

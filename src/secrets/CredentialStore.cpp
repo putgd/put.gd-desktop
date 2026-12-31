@@ -395,9 +395,9 @@ void CredentialStore::updateIfGeneration(const QString& profile, const QJsonObje
 // session (#2305), unless the entry was erased (a sign-out) or its generation changed since the save began.
 void CredentialStore::write(const QString& name, const QByteArray& bytes, const QString& key, quint64 erasedBefore,
                             std::optional<quint64> expectedGeneration, bool again, std::function<void(Error)> reply) {
-    const bool guardedPrompt = lockedSecretServiceForWrite();
+    const bool guardedPrompt = secretServiceAsksForWrite();
     auto completed = [this, name, bytes, key, erasedBefore, expectedGeneration, again, guardedPrompt,
-                      reply = std::move(reply)](QKeychain::Error error, bool prompted) {
+                      reply = std::move(reply)](QKeychain::Error error, bool unanswered) {
         if (guardedPrompt && error == QKeychain::AccessDeniedByUser) {
             reply({"credential_access_denied", putgd::strings::core::credential_store::keychain_save_cancelled(),
                    {{"durableWriteCommitted", false}}});
@@ -409,8 +409,8 @@ void CredentialStore::write(const QString& name, const QByteArray& bytes, const 
             return;
         }
         // A denied store is the user's answer: never asked again.
-        // A failed session before a prompt still gets one retry (#2305).
-        if (!again || prompted || error != QKeychain::OtherError) {
+        // A failed session still gets one retry (#2305), before a question and after an answered one.
+        if (!again || unanswered || error != QKeychain::OtherError) {
             reply(storeError(error));
             return;
         }

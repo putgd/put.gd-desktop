@@ -9,8 +9,10 @@ namespace putgd {
 bool defaultKeyringLocked();
 // Whether the keyring that holds put.gd's own logins is locked: on KDE that is KWallet's, also where another one is the desktop's default.
 bool loginKeyringLocked();
-// A locked default collection where QtKeychain uses Secret Service rather than KWallet.
-bool lockedSecretServiceForWrite();
+// Whether storing a login makes the desktop ask for a password first, where QtKeychain uses Secret Service
+// rather than KWallet: the default keyring is locked, or there is none yet and a new one needs a password.
+// For use right before a store only: it starts a keyring service that isn't running yet.
+bool secretServiceAsksForWrite();
 enum class KeyringUnlock { Unlocked, Dismissed, Skipped };
 // Asynchronously unlocks a locked Secret Service default collection when SearchItems hides entryName (oo7, #3969).
 void unlockDefaultKeyring(QObject* parent, const QString& entryName, std::function<void(KeyringUnlock)> done);
