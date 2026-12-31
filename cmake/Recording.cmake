@@ -34,7 +34,7 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
       src/record/WaylandAcquisition.cpp src/record/PipeWireSource.cpp src/record/X11Targets.cpp src/record/AdaptiveRate.cpp
       src/record/RecordingPipeline.cpp src/record/PauseTimeline.cpp src/record/RecordSession.cpp
       src/record/Microphones.cpp src/record/ClickOverlay.cpp src/record/X11Clicks.cpp
-      src/record/Overlays.cpp src/record/record.qrc)
+      src/record/Overlays.cpp)
     # wlr-capture (#1275): ext-image-copy-capture frames into appsrc on compositors
     # with no screencast service (Budgie on labwc, Magpie).
     target_sources(putgd_record_session PRIVATE src/record/ImageCopySource.cpp)
@@ -115,7 +115,7 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
       set_tests_properties(frame_colorspace_contract PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
       # #283: discarding a recording only after its confirmation, upload waiting for edits, and cover masks.
       # The catalog and offscreen review use the same overlays without layer shell.
-      add_library(test_review_window_support OBJECT src/record/Overlays.cpp src/record/record.qrc)
+      add_library(test_review_window_support OBJECT src/record/Overlays.cpp)
       target_link_libraries(test_review_window_support PUBLIC putgd_record_review putgd_region_overlay putgd_x11_escape_watch PkgConfig::PUTGD_XCB PkgConfig::PUTGD_XCB_XINPUT)
       add_executable(test_review_window_actions tests/gui/test_review_window_actions.cpp)
       target_link_libraries(test_review_window_actions PRIVATE test_review_window_support Qt6::Test)

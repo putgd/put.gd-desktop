@@ -38,7 +38,6 @@ public:
     void recordAreaLinked(const QRect& logical, Done);
     // Whether Mutter's RemoteDesktop service has an owner on the session bus.
     static bool remoteDesktopAvailable(QString* reason = nullptr);
-    bool linked() const;
     // Pointer and wheel for the linked session, from any thread. Mutter takes
     // them only from the D-Bus connection that created the session: this one.
     // Motion is in stream pixels of the area; a positive step scrolls down.

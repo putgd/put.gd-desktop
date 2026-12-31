@@ -35,8 +35,6 @@ public:
     // the first frame after the resume lands on the same time. Encoded, that one
     // is lost at the muxer, and strict decoders refuse what refers to it (#3333).
     std::optional<std::int64_t> mapFrame(std::int64_t pts);
-    // Total closed paused time.
-    std::int64_t pausedTotal() const;
 private:
     std::optional<std::int64_t> mapLocked(std::int64_t pts, std::int64_t duration) const;
     mutable std::mutex mutex_;
@@ -57,7 +55,6 @@ class AudioClockGuard {
 public:
     static constexpr std::int64_t kFutureNs = 1'000'000'000, kBehindNs = 5'000'000'000;
     std::int64_t apply(std::int64_t pts, std::int64_t duration, std::int64_t runningNow);
-    std::int64_t correction() const { return correction_; }
     int corrections() const { return corrections_; }
     void reset() { correction_ = 0; corrections_ = 0; }
 private:

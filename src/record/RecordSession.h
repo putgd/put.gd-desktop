@@ -81,13 +81,12 @@ private:
     void openReview();
     void applyLimits(const QJsonObject& limits);
     QString targetLabel() const;
-    QString id_;
     RecordingTarget target_;
     RecordingConfig config_;
     ResolvedTarget resolved_;
     QJsonObject capabilities_, reviewOptions_;
     bool allCores_ = false; // Unhinged mode (#1937), from prepare
-    QString staging_, workingClip_;
+    QString workingClip_;
     bool residentKeepsWorkingClip_ = false;
     qint64 durationUs_ = 0;
     bool audioCaptured_ = false;
