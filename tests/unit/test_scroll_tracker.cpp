@@ -13431,6 +13431,49 @@ void testBoxAtPageEnd() {
     }
 }
 
+// #4583: as a forum topic with two logs ends. The upper box reaches past the
+// area's top, and only the page's text and the lower box stand still.
+void testCutBoxAtPageEnd() {
+  constexpr int left = 8, right = 312, pitch = 13, inside = 1300;
+  for (const int pace : {20, 40, 5000})
+    for (const int seed : {1, 2, 3, 4}) {
+      Page page;
+      page.pace = pace;
+      const auto line = [&](Buf& to, int y, int from, int text) {  // one row of pixels of a box's text
+        const uint32_t n = uint32_t(text * 1000 + from / pitch) * 2654435761u;
+        const int glyph = from % pitch, length = 90 + int(n >> 24) * 3 / 5;
+        for (int x = left; x < right; ++x) {
+          const uint32_t h = (x < left + 36 ? 7919u : n) ^ uint32_t((x / 5) * 40503u + unsigned(glyph / 3) * 9176u);
+          const bool ink = glyph > 2 && glyph < 11 && x > left + 4 && x < left + length && ((h * 2246822519u) >> 28) < 6;
+          std::memset(&to.px[(size_t(y) * 320 + size_t(x)) * 4], ink ? 40 : 236, 3);
+        }
+      };
+      struct Box { int top, tall, text; } boxes[] = {{page.page.h - height - 6, 232, seed}, {page.page.h - height + 254, 226, seed + 50}};
+      std::memset(&page.page.px[size_t(boxes[0].top - 20) * 320 * 4], 250, size_t(height + 26) * 320 * 4);
+      for (int y = 0; y < 12; ++y) std::memcpy(&page.page.px[(size_t(page.page.h - height + 234 + y) * 320 + 4) * 4], &page.page.px[(size_t(1000 + y) * 320 + 4) * 4], size_t(200) * 4);
+      for (const Box& b : boxes)
+        for (int y = 0; y < b.tall; ++y) line(page.page, b.top + y, y, b.text);
+      int turned = 0, owes = 0;
+      page.drawOver = [&] {
+        const int by = std::clamp(owes, -pace, pace);
+        owes -= by;
+        turned = std::clamp(turned + by, 0, inside - boxes[0].tall);
+        for (int y = 0; y < boxes[0].tall; ++y)
+          if (const int at = boxes[0].top + y - page.at; at >= 0 && at < height) line(page.shot, at, turned + y, boxes[0].text);
+      };
+      page.hears = [&](int n) {
+        const int y = page.at + page.pointer.y - boxes[0].top;
+        if (page.pointer.x < left || page.pointer.x >= right || y < 0 || y >= boxes[0].tall) return true;
+        owes += 100 * n;
+        return false;
+      };
+      const Result r = run(page, true, true);
+      std::printf("  a cut box, pace %d, text %d: turned by %d, %lld rows\n", pace, seed, turned, r.rows);
+      check("the wheel turned the cut box", turned > 0);
+      check("a box that reaches past the area is not taken for the page", r.rows == page.page.h && r.exact);
+    }
+}
+
 // #4555: two boxes with their own scroll bars lie in the first screen. The
 // wheel turns the one at the edge, then the one in the middle, and the page
 // never moves. The capture may end as one that lost the page.
@@ -13811,7 +13854,7 @@ constexpr Group groups[] = {
     {"veil", testSeeThroughBars},
     {"end", testEndByHand},
     {"endsession", session_end::testSessionEndsWhereThePageIs},
-    {"endbox", [] { session_end::testBoxAtPageEnd(); session_end::testTwoBoxesAtStart(); }},
+    {"endbox", [] { session_end::testBoxAtPageEnd(); session_end::testCutBoxAtPageEnd(); session_end::testTwoBoxesAtStart(); }},
     {"endpointer", session_end::testPointerAtEnd},
     {"endbar", session_end::testPageUnderBar},
     {"endback", session_end::testWayBackAtEnd},
