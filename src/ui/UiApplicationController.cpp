@@ -154,7 +154,7 @@ void UiApplicationController::addAlbumImages(const QStringList& paths){
   const QPointer<QWidget> focused=page->focusWidget();page->hide();page->show();page->raise();page->activateWindow();if(focused)focused->setFocus(Qt::ActiveWindowFocusReason);});
 }
 QWidget* UiApplicationController::view(const QString& name){
- if(name.startsWith("historyCancelAll:")||name=="historyFailed"||name.startsWith("actionRecovery:")||name.startsWith("errors:")||name.startsWith("encryptedLinks:")||name.startsWith("otherUploads:")||name.startsWith("uploadRefused:")||QStringList{"settings","updates","history","activity","destinations","editFile","captureSettings","errors","uploadFiles","uploadFiles:encrypted","albumImages"}.contains(name)){
+ if(name.startsWith("historyCancelAll:")||name=="historyFailed"||name.startsWith("history:")||name.startsWith("actionRecovery:")||name.startsWith("errors:")||name.startsWith("encryptedLinks:")||name.startsWith("otherUploads:")||name.startsWith("uploadRefused:")||QStringList{"settings","updates","history","activity","destinations","editFile","captureSettings","errors","uploadFiles","uploadFiles:encrypted","albumImages"}.contains(name)){
   if(!main_){
    main_=std::make_unique<MainWindow>(session_);
    connect(main_.get(),&MainWindow::settingsCreated,this,[this](SettingsWindow* settings){
@@ -231,6 +231,8 @@ QWidget* UiApplicationController::view(const QString& name){
   if(name.startsWith("otherUploads:")){showOtherUploads(name.mid(13));return main_.get();}
   // A destination rule's refusal no notification server could show: the non-error dialog, over the main window.
   if(name.startsWith("uploadRefused:")){const auto data=QJsonDocument::fromJson(name.mid(14).toUtf8()).object();QTimer::singleShot(0,this,[this,data]{if(main_)showUploadRefused(main_.get(),data["message"].toString(),data["profileId"].toString());});return main_.get();}
+  // "history:<history id>": a click on the notice about that item (#4528).
+  if(name.startsWith("history:")){main_->navigate("history");main_->history()->showNoticeItem(name.mid(8));return main_.get();}
   if(name=="historyFailed"){main_->navigate("history");main_->history()->showFailedUploads();return main_.get();}
   // Settings → Error log (#1753); "errors:<target JSON>" opens it on one entry.
   if(name=="errors"||name.startsWith("errors:")){const auto target=name=="errors"?QJsonObject{}:QJsonDocument::fromJson(name.mid(7).toUtf8()).object();main_->navigate("settings");QTimer::singleShot(0,main_.get(),[main=QPointer<MainWindow>(main_.get()),target]{if(main)main->showErrorLog(target);});return main_.get();}

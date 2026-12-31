@@ -570,6 +570,32 @@ private slots:
  // Delete prepares exactly the selected files, cancelling sends no delete, and
  // a selected row that leaves the list on a reload is never acted on.
  // Retrying a failed deletion acts only on the selected row's deletion.
+ // #4528: a click on a capture's notice selects it in the whole list. One past the first page is found as the error
+ // log's Show in History finds it, and one that is gone leaves the list whole and says so.
+ void aNoticeSelectsItsCapture(){
+  QTemporaryDir d;SettingsService settings(d.filePath("config.json"));QVERIFY(settings.save(configuration(d.path(),true),{}));
+  ProviderRegistry registry;Source source;OperationService operations(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(operations.ready());
+  {
+   HistoryStore ledger(operations.databasePath());const QDateTime first(QDate(2020,1,1),QTime(0,0),Qt::UTC);
+   for(int i=0;i<60;++i){
+    Operation op;op.id=QStringLiteral("op-%1").arg(i);op.action="region";op.created=first.addSecs(i).toString(Qt::ISODateWithMs);op.restore(OperationState::Completed);op.settings=settings.snapshot();
+    OperationItem item;item.artifact.id=QStringLiteral("item-%1").arg(i);item.artifact.name=QStringLiteral("capture-%1.png").arg(i);item.artifact.mime="image/png";item.artifact.category="images";item.uploadStatus="local_only";
+    op.items.append(item);QVERIFY(!ledger.saveOperation(op));
+   }
+  }
+  HistoryService history(operations);UiSessionFixture fixture(settings,operations,history);HistoryWindow view(fixture.session);view.resize(1280,720);view.show();
+  auto* list=view.findChild<QListView*>("historyList");auto* model=qobject_cast<HistoryModel*>(list->model());auto* search=view.findChild<QLineEdit*>("historySearch");
+  const auto selected=[&]{QStringList ids;for(const auto& row:list->selectionModel()->selectedRows())ids<<model->record(row.row())["id"].toString();return ids;};
+  PUTGD_TRY_COMPARE(model->rowCount(),50);
+  search->setText("capture-7.png");QTest::keyClick(search,Qt::Key_Return);PUTGD_TRY_COMPARE(model->rowCount(),1);
+  view.showNoticeItem("item-58");
+  PUTGD_TRY_COMPARE(selected(),QStringList{"item-58"});QCOMPARE(model->rowCount(),50);QVERIFY(search->text().isEmpty());
+  view.showNoticeItem("item-3");
+  PUTGD_TRY_COMPARE(selected(),QStringList{"item-3"});QCOMPARE(model->rowCount(),1);
+  auto* notice=view.findChild<QWidget*>("historyErrorNotice");QVERIFY(notice->isHidden());
+  view.showNoticeItem("item-gone");
+  PUTGD_TRY_VERIFY(!notice->isHidden());QCOMPARE(model->rowCount(),50);QCOMPARE(selected(),QStringList{});
+ }
  void deletionRecoveryFollowsOnlyTheSelectedTarget(){
   QTemporaryDir d;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();registry.add("opaque",provider);SettingsService settings(d.filePath("config.json"),[&](auto id,auto doc){return registry.validate(id,doc);});QVERIFY(settings.save(configuration(d.path()),{}));Source source;source.payload=textPayload();OperationService operations(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(operations.ready());
   for(int i=0;i<2;++i){operations.invoke("clipboard",[](Error e,QJsonObject){QVERIFY(!e);});PUTGD_TRY_COMPARE(provider->uploads.load(),i+1);PUTGD_TRY_COMPARE(operations.diagnostics()["activeOperations"].toInt(),0);}

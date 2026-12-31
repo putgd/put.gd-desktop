@@ -524,9 +524,10 @@ NativeTray::Notice NativeTray::notice(const QString& server, const QString& titl
  hints.insert("desktop-entry", putgd::notifications::desktopEntry());
  QStringList names=link.isEmpty()?QStringList{}:QStringList{"default",putgd::strings::tray::native_tray::open_in_browser()};
  auto& values=notice.values;
- for(const auto& action:actions)if(action.key!="default"){names<<action.key<<action.label;values.insert(action.key,action.value);}
+ const auto isButton=[](const NotificationAction& action){return action.key!="default"&&action.key!=NativeTray::openWindowKey;};
+ for(const auto& action:actions)if(isButton(action)){names<<action.key<<action.label;values.insert(action.key,action.value);}
  // A click on a notification without a link does what its onClick button does.
- if(link.isEmpty())for(const auto& action:actions)if(action.onClick&&action.key!="default"){names<<"default"<<action.label;values.insert("default",action.key+'\n'+action.value);break;}
+ if(link.isEmpty())for(const auto& action:actions)if(action.onClick&&isButton(action)){names<<"default"<<action.label;values.insert("default",action.key+'\n'+action.value);break;}
  const bool hasActions=!values.isEmpty();
  const bool cinnamon=cinnamonCoreSessionEnvironment();
  notice.dismissible=!warning&&(cinnamon?names.isEmpty():!hasActions);
@@ -541,13 +542,14 @@ NativeTray::Notice NativeTray::notice(const QString& server, const QString& titl
  notice.plasmaResident=hasActions&&server=="Plasma";
  notice.resident=timeout==0||notice.plasmaResident;
  if(notice.resident)hints.insert("resident",true);
- // A click with nothing else to do opens put.gd on History, where the capture is (#4528). Without this action Budgie
+ // A click with nothing else to do opens History, at the item the notice is about if it names one (#4528). Without this action Budgie
  // and GNOME start put.gd as from the menu, on another page, Plasma does nothing, and Omarchy opens
  // https://<app name>/ if that is a host name, and "put.gd" is one (#4457). Added after `hasActions`: the notification
  // stays only as long as before. "default" is the click itself: a desktop needs no button for it.
  if(!names.contains("default")){
   names<<"default"<<putgd::strings::tray::menu::open_putgd();
-  values.insert("default",QString(NativeTray::openWindowKey)+'\n');
+  QString item;for(const auto& action:actions)if(action.key==NativeTray::openWindowKey)item=action.value;
+  values.insert("default",QString(NativeTray::openWindowKey)+'\n'+item);
  }
  notice.call.setArguments({QString("put.gd"), uint(0), putgd::notifications::appIcon(), title.left(512), message.left(4096), names, hints, timeout});
  return notice;

@@ -65,6 +65,9 @@ public:
  // local copy was kept and what was copied (#152).
  static QString completionTitle(const QJsonObject& operation);
  static QString diagnosticsActionText(const QJsonObject& operation);
+ // The history ID of the first file these operations made, which a click on their notice shows in History (#4528);
+ // empty when they made none.
+ static QString firstHistoryItem(const QList<QJsonObject>& operations);
  static QString completionMessage(const QJsonObject& operation,bool hasLink);
  // The copy sentence of a finished upload ("4 links copied to clipboard.", its suppressed, partial, Markdown/HTML
  // and encrypted variants), empty when nothing is said about the clipboard.
@@ -201,14 +204,14 @@ private:
  void showSavedPackage(const QString& path);
  // `code` names the notification in the log, which records each one (#250).
  // chooseProfile: a "Choose what happens" button (and click) that opens that destination's Other uploads.
- void notifyMessage(const QString& code, const QString& title, const QString& message, bool warning, const QUrl& link = {}, const QString& diagnosticsOperation = {}, const QString& revealPath = {}, const QString& diagnosticsLabel = {}, const QString& chooseProfile = {});
+ void notifyMessage(const QString& code, const QString& title, const QString& message, bool warning, const QUrl& link = {}, const QString& diagnosticsOperation = {}, const QString& revealPath = {}, const QString& diagnosticsLabel = {}, const QString& chooseProfile = {}, const QString& historyItem = {});
  quint64 notifications_ = 0;
  // A scroll capture reads the screen for seconds, and a notice of put.gd's own
  // on it ends up in the picture (#1376; seen on Plasma and GNOME). When one is
  // prepared, the notices put.gd has open are closed and the capture is held a
  // moment while they go; notices that come up while it runs are kept back
  // and shown when it has ended. Other applications' notices are not put.gd's to close.
- struct HeldNotice { QString code, title, message; bool warning = false; QUrl link; QString diagnosticsOperation, revealPath, diagnosticsLabel, chooseProfile; };
+ struct HeldNotice { QString code, title, message; bool warning = false; QUrl link; QString diagnosticsOperation, revealPath, diagnosticsLabel, chooseProfile, historyItem; };
  QList<HeldNotice> heldNotices_;
  QList<QStringList> heldFileManagerNotices_;
  QStringList heldSensitivePrompts_; // #1829: prompts announced while a scrolling capture holds notices
@@ -285,6 +288,8 @@ private:
  // A child, so a test can find it and hold its fade.
  TrayMenuSettle menuSettle_{this};
  void showView(const QString&);
+ // History, with this item selected if there is one (#4528).
+ void showHistoryItem(const QString& historyId);
  QString effectiveActivationToken(const QString& token = {}, bool forView = false) const;
  OperationService& operations_;
  ViewOpener openView_;

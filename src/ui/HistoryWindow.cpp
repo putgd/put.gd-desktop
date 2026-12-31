@@ -1533,7 +1533,11 @@ bar->addWidget(selectionNote_,1);
    resetView_->setText(onlyCategory?strings::history::window::show_all_items():searched&&!restricted&&q.category.isEmpty()?strings::history::window::clear_search():!searched&&restricted&&q.category.isEmpty()?strings::history::window::clear_filters():strings::history::window::show_all_items());resetView_->setAccessibleName(resetView_->text());resetView_->setVisible(filtered);}list_->setCurrentWidget(model_->rowCount()?table_->parentWidget():emptyState_);updateFilterSummary();
    // A deletion that empties the last page steps back to the new last page.
    {const auto& q=model_->query();if(!model_->filesReturned()&&!model_->rowCount()&&q.offset>0&&model_->total()>0){pagerTotal_=int(qMin<qint64>(model_->total(),INT_MAX));goToPage(pageCount());return;}}
-   updatePager();updateCountNote();if(restoreDetailsOpen_){detailsOpen_=true;restoreDetailsOpen_=false;}selectionChanged();if(restoreScroll_){restoreScroll_=false;QTimer::singleShot(0,this,[this]{table_->doItemsLayout();table_->verticalScrollBar()->setValue(grid_->isChecked()?galleryScroll_:listScroll_);});}updateActivity();if(awaitingInitialization_){awaitingInitialization_=false;Ui::feedback(status_,{});}emit viewStateChanged();});connect(model_,&HistoryModel::error,this,[this](const QString& message){notice(message);if(!model_->busy()&&!model_->rowCount()){Ui::feedback(status_,{});empty_->setText(strings::history::window::couldnt_load_history());emptyBody_->setText(strings::history::window::couldnt_read_the_history_database());retryLoading_->show();findChild<QWidget*>("historyLoadActions")->show();resetView_->hide();list_->setCurrentWidget(emptyState_);count_->setText("—");count_->setToolTip(strings::history::window::history_unavailable());count_->setAccessibleName(strings::history::window::history_unavailable());}restoringSelection_=false;restoreSelection_.clear();emit viewStateChanged();});
+   updatePager();updateCountNote();if(restoreDetailsOpen_){detailsOpen_=true;restoreDetailsOpen_=false;}selectionChanged();if(restoreScroll_){restoreScroll_=false;QTimer::singleShot(0,this,[this]{table_->doItemsLayout();table_->verticalScrollBar()->setValue(grid_->isChecked()?galleryScroll_:listScroll_);});}updateActivity();if(awaitingInitialization_){awaitingInitialization_=false;Ui::feedback(status_,{});}emit viewStateChanged();
+   if(const auto wanted=std::exchange(noticeItem_,{});!wanted.isEmpty()){
+    bool listed=false;for(int row=0;row<model_->rowCount()&&!listed;++row)for(const auto& file:model_->record(row)["records"].toArray())listed|=file.toObject()["id"]==wanted;
+    if(listed)table_->scrollTo(table_->currentIndex());else showItem(wanted);
+   }});connect(model_,&HistoryModel::error,this,[this](const QString& message){notice(message);if(!model_->busy()&&!model_->rowCount()){Ui::feedback(status_,{});empty_->setText(strings::history::window::couldnt_load_history());emptyBody_->setText(strings::history::window::couldnt_read_the_history_database());retryLoading_->show();findChild<QWidget*>("historyLoadActions")->show();resetView_->hide();list_->setCurrentWidget(emptyState_);count_->setText("—");count_->setToolTip(strings::history::window::history_unavailable());count_->setAccessibleName(strings::history::window::history_unavailable());}restoringSelection_=false;restoreSelection_.clear();noticeItem_.clear();emit viewStateChanged();});
  connect(&session_,&UiSession::operationsChanged,this,&HistoryWindow::refresh);connect(&session_,&UiSession::pageDraftChanged,this,&HistoryWindow::updatePageDraft);connect(&session_,&UiSession::initialized,this,&HistoryWindow::refresh);for(auto* e:findChildren<QLineEdit*>())if(!e->isReadOnly())connect(e,&QLineEdit::textChanged,this,&HistoryWindow::viewStateChanged);for(auto* t:{managementToggle,receiptToggle})connect(t,&QToolButton::toggled,this,&HistoryWindow::viewStateChanged);connect(allFilters_,&QAction::toggled,this,&HistoryWindow::viewStateChanged);connect(allFilters_,&QAction::toggled,this,&HistoryWindow::updateFilterSummary);
  for(auto* b:findChildren<QPushButton*>())if(b->accessibleName().isEmpty())b->setAccessibleName(b->text());
  // Pixmaps and property values follow a scheme switch (#60).
@@ -3194,6 +3198,11 @@ void HistoryWindow::localError(const QString& kind,const QString& code,const QSt
   if(!g||e||g->errorNotice_->isHidden()||g->noticeSerial_!=serial)return;
   g->errorNoticeTarget_["id"]=result["id"];
  });
+}
+void HistoryWindow::showNoticeItem(const QString& historyId){
+ // What a notice is about is new, so the first page has it: the list stays whole, not narrowed to one item.
+ noticeItem_=historyId;restoreScroll_=false;
+ restoreSelection_={historyId};restoringSelection_=true;selectedItemId_=historyId;clearFilters(true);
 }
 // The item an error log entry names, found with filters cleared (Show in History, #1753).
 void HistoryWindow::showItem(const QString& historyId){

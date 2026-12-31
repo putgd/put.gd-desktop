@@ -233,6 +233,20 @@ private slots:
                 QVERIFY(bus.send(message));
             }
             PUTGD_TRY_COMPARE(clicks, (QStringList{NativeTray::openWindowKey, "", "synthetic-token"}));
+            // A notice about an item in History says which. It has no button more and stays no longer.
+            const NotificationAction item{NativeTray::openWindowKey, "Open put.gd", "item-1"};
+            QVERIFY(sent({}, {item}));
+            QCOMPARE(desktop.actions, opens);
+            QCOMPARE(desktop.timeout, 10000);
+            QVERIFY(!desktop.hints.contains("resident"));
+            const uint about = desktop.nextId - 1;
+            PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(about));
+            auto click = QDBusMessage::createSignal("/org/freedesktop/Notifications", "org.freedesktop.Notifications", "ActionInvoked");
+            click << about << QStringLiteral("default");
+            QVERIFY(bus.send(click));
+            PUTGD_TRY_COMPARE(clicks, (QStringList{NativeTray::openWindowKey, "item-1", ""}));
+            QVERIFY(sent(QUrl("https://example.com/a.png"), {item}));
+            QCOMPARE(desktop.actions, (QStringList{"default", "Open in browser"}));
             QVERIFY(sent({}, save));
             QCOMPARE(desktop.actions, saves + opens);
             // A link, or a button that is also the click, keeps its own.
@@ -605,13 +619,23 @@ private slots:
         PUTGD_TRY_COMPARE(tray.openNotificationIds(), QList<uint>{9u});
         QCOMPARE(tray.closeOwnNotifications({}, 0), 1);
         PUTGD_TRY_COMPARE(desktop.closedIds, (QList<uint>{7u, 8u, 9u}));
-        // #4528: a click opens History, where the capture is.
+        // #4528: a click opens History, at the capture if the notice is about one.
+        const auto click = [&](uint id) {
+            auto message = QDBusMessage::createSignal("/org/freedesktop/Notifications", "org.freedesktop.Notifications", "ActionInvoked");
+            message << id << QStringLiteral("default");
+            return bus.send(message);
+        };
         tray.notifyNoTrayRunning();
         PUTGD_TRY_COMPARE(tray.openNotificationIds(), QList<uint>{10u});
-        auto click = QDBusMessage::createSignal("/org/freedesktop/Notifications", "org.freedesktop.Notifications", "ActionInvoked");
-        click << 10u << QStringLiteral("default");
-        QVERIFY(bus.send(click));
+        QVERIFY(click(10));
         PUTGD_TRY_COMPARE(views, QStringList{"history"});
+        QString operation, item;
+        operations.invoke("clipboard", [&](Error error, QJsonObject result) { QVERIFY(!error); operation = result["operationId"].toString(); });
+        PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(11u));
+        operations.inspect(operation, [&](Error error, QJsonObject result) { QVERIFY(!error); item = TrayController::firstHistoryItem({result}); });
+        PUTGD_TRY_VERIFY(!item.isEmpty());
+        QVERIFY(click(11));
+        PUTGD_TRY_COMPARE(views, (QStringList{"history", "history:" + item}));
         operations.shutdown();
     }
     // Budgie shows a notification for 6 to 12 s whatever is asked, and drops the buttons in its list.
