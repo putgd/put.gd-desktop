@@ -141,18 +141,44 @@ bool tagsColor(const RecordingConfig& config) { return config.format == "mp4" ||
 // inserts on its own included, so its YUV is what the tags say. FFmpeg 6.1 leaves
 // that YUV untagged between filters and takes it for BT.601, which it is.
 constexpr const char* taggedScalers = "out_color_matrix=bt601:out_range=tv";
+bool isRgbFormat(AVPixelFormat fmt) {
+    const AVPixFmtDescriptor* d = av_pix_fmt_desc_get(fmt);
+    return d && (d->flags & AV_PIX_FMT_FLAG_RGB) != 0;
+}
 struct Graph {
     AVFilterGraph* graph = nullptr;
     AVFilterContext* source = nullptr;
     AVFilterContext* palette = nullptr;
     AVFilterContext* sink = nullptr;
     ~Graph() { if (graph) avfilter_graph_free(&graph); }
-    Error build(const QString& description, const AVCodecContext* decoder, AVRational timeBase, bool withPalette, const AVFrame* paletteFrame = nullptr, const char* scalers = nullptr) {
+    Error build(const QString& description, const AVCodecContext* decoder, AVRational timeBase, bool withPalette, const AVFrame* paletteFrame = nullptr, const char* scalers = nullptr, AVColorSpace untagged = AVCOL_SPC_UNSPECIFIED) {
         graph = avfilter_graph_alloc();
         if (!graph || (scalers && !(graph->scale_sws_opts = av_strdup(scalers)))) return fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_allocate_a_filter_graph());
-        const auto args = QStringLiteral("video_size=%1x%2:pix_fmt=%3:time_base=%4/%5:pixel_aspect=1/1").arg(decoder->width).arg(decoder->height).arg(int(decoder->pix_fmt)).arg(timeBase.num).arg(timeBase.den);
-        int rc = avfilter_graph_create_filter(&source, avfilter_get_by_name("buffer"), "in", args.toUtf8().constData(), nullptr, graph);
-        if (rc < 0) return fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_create_the_video_source(), rc);
+        source = avfilter_graph_alloc_filter(graph, avfilter_get_by_name("buffer"), "in");
+        if (!source) return fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_create_the_video_source(), AVERROR(ENOMEM));
+        AVBufferSrcParameters* par = av_buffersrc_parameters_alloc();
+        if (!par) return fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_create_the_video_source(), AVERROR(ENOMEM));
+        par->width = decoder->width;
+        par->height = decoder->height;
+        par->format = decoder->pix_fmt;
+        par->time_base = timeBase;
+        par->sample_aspect_ratio = {1, 1};
+#if LIBAVFILTER_VERSION_INT >= AV_VERSION_INT(9, 16, 100)
+        // Propagate the clip's color matrix and range on the buffer source so
+        // FFmpeg 7+/8+ negotiates matching colorimetry across split/overlay
+        // without inserting an auto-scale that silently converts BT.709 to BT.601.
+        if (!isRgbFormat(decoder->pix_fmt)) {
+            const AVColorSpace space = decoder->colorspace != AVCOL_SPC_UNSPECIFIED ? decoder->colorspace : untagged;
+            if (space != AVCOL_SPC_UNSPECIFIED) par->color_space = space;
+            if (decoder->color_range != AVCOL_RANGE_UNSPECIFIED) par->color_range = decoder->color_range;
+        }
+#else
+        Q_UNUSED(untagged);
+#endif
+        int rc = av_buffersrc_parameters_set(source, par);
+        av_free(par);
+        if (rc < 0 || (rc = avfilter_init_str(source, nullptr)) < 0)
+            return fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_create_the_video_source(), rc);
         if (withPalette) {
             const auto pal = QStringLiteral("video_size=%1x%2:pix_fmt=%3:time_base=1/1:pixel_aspect=1/1").arg(paletteFrame->width).arg(paletteFrame->height).arg(int(paletteFrame->format));
             if ((rc = avfilter_graph_create_filter(&palette, avfilter_get_by_name("buffer"), "pal", pal.toUtf8().constData(), nullptr, graph)) < 0) return fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_create_the_palette_source(), rc);
@@ -404,10 +430,6 @@ constexpr qint64 floorIntervalUs = 1000000 / AdaptiveRate::floorFps;
 // every edit uses), read from the packets: a demux-only pass, nothing decoded.
 // Also collects every frame time over each mask's kept parts (FrameGrid::frames).
 Error snapToFrames(const QString& path, const recording::KeptSpans& kept, const QList<RecordingMask>& masks, const std::atomic_bool& cancelled, FrameGrid& grid);
-bool isRgbFormat(AVPixelFormat fmt) {
-    const AVPixFmtDescriptor* d = av_pix_fmt_desc_get(fmt);
-    return d && (d->flags & AV_PIX_FMT_FLAG_RGB) != 0;
-}
 bool isFullRangeInput(const AVCodecContext& video) {
     return video.color_range == AVCOL_RANGE_JPEG
         || video.pix_fmt == AV_PIX_FMT_YUVJ420P
@@ -422,18 +444,21 @@ void appendInputColorArgs(QStringList& args, const AVCodecContext& video, AVColo
     if (isFullRangeInput(video)) args << QStringLiteral("in_range=pc");
     else if (video.color_range == AVCOL_RANGE_MPEG) args << QStringLiteral("in_range=tv");
 }
-// Native YUV420p privacy covers avoid a full-frame YUV -> RGB24 -> YUV round-trip.
-// Safe when the input is limited-range planar YUV420P with even dimensions, no
-// BGRA drawing pass is needed, every active blur cover expands to at least 8x8
-// even pixels (quality guard for 4:2:0 chroma), and its blur radius fits within
-// FFmpeg avgblur's per-plane cap of half the 4:2:0 chroma plane (w/4, h/4) so
-// thin boxes (e.g. a single text line) keep the exact same blur strength as RGB preview.
+// Keep the main frame in native YUV420P and convert only each cropped blur
+// rectangle to RGB24 for exact two-pass avgblur, avoiding a full-frame
+// YUV -> RGB24 -> YUV round-trip while matching RGB preview on chroma seams
+// and thin boxes. Safe when the input is limited-range planar YUV420P in a
+// known YUV matrix with even dimensions, no BGRA drawing pass is needed, and
+// every active blur cover expands to at least 8x8 even pixels.
 bool canApplyCoversInYuv(const ExportRequest& request, const FrameGrid& grid, qint64 presentUnitUs,
-                         const AVCodecContext& video, bool drawing) {
+                         const AVCodecContext& video, AVColorSpace untagged, bool drawing) {
     if (drawing) return false;
     if (video.pix_fmt != AV_PIX_FMT_YUV420P || isFullRangeInput(video)) return false;
     if (video.width <= 0 || video.height <= 0 || (video.width & 1) || (video.height & 1)) return false;
     if (request.canvas != QSize(video.width, video.height)) return false;
+    const AVColorSpace inSpace = video.colorspace != AVCOL_SPC_UNSPECIFIED ? video.colorspace : untagged;
+    if (inSpace != AVCOL_SPC_BT709 && inSpace != AVCOL_SPC_SMPTE170M
+        && inSpace != AVCOL_SPC_BT470BG && inSpace != AVCOL_SPC_UNSPECIFIED) return false;
     for (const auto& mask : request.edit.masks) {
         if (mask.kind != QLatin1String("blur")) continue;
         if (grid.maskTicks(mask, presentUnitUs).isEmpty()) continue;
@@ -443,11 +468,7 @@ bool canApplyCoversInYuv(const ExportRequest& request, const FrameGrid& grid, qi
         const int y0 = r.y() & ~1;
         const int x1 = std::min(video.width, (r.x() + r.width() + 1) & ~1);
         const int y1 = std::min(video.height, (r.y() + r.height() + 1) & ~1);
-        const int w = x1 - x0;
-        const int h = y1 - y0;
-        if (w < 8 || h < 8) return false;
-        const int radius = std::clamp(mask.strength, 2, std::max(2, std::min(w, h) / 2 - 1));
-        if (radius > (w / 2) / 2 || radius > (h / 2) / 2) return false;
+        if (x1 - x0 < 8 || y1 - y0 < 8) return false;
     }
     return true;
 }
@@ -458,7 +479,8 @@ bool canApplyCoversInYuv(const ExportRequest& request, const FrameGrid& grid, qi
 // color conversion, and every output frame (a repeat in a frame gap included)
 // is masked on its own (FrameGrid::maskTicks).
 QString baseVideoGraph(const ExportRequest& request, const FrameGrid& grid, qint64 presentUnitUs,
-                       bool allowYuvCovers, bool& hasCovers, bool& usesRgbCovers) {
+                       bool allowYuvCovers, const QString& yuvMatrix, const QString& yuvRange,
+                       bool& hasCovers, bool& usesRgbCovers) {
     QString covers;
     int label = 0;
     // Remove private pixels before any neighbouring pixels can sample them.
@@ -475,10 +497,11 @@ QString baseVideoGraph(const ExportRequest& request, const FrameGrid& grid, qint
             covers += QStringLiteral(",drawbox=x=%1:y=%2:w=%3:h=%4:color=black@1:t=fill:%5")
                           .arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height()).arg(when);
         } else if (allowYuvCovers) {
-            // Align outward to even YUV 4:2:0 bounds so crop/overlay never drop
-            // an odd border pixel. Blur luma at full radius and 4:2:0 chroma at
-            // half radius so spatial blur matches RGB preview; gate avgblur with
-            // the same enable expression so unmasked frames skip blurring.
+            // Keep the main frame in native YUV420P and convert only the cropped
+            // blur box to RGB24 for exact two-pass avgblur (matching previewFrame
+            // on chroma seams and thin boxes), then back to YUVA420P in the
+            // input's matrix/range before overlaying. Align outward to even
+            // YUV 4:2:0 bounds so crop/overlay never drop an odd border pixel.
             const int x0 = r.x() & ~1;
             const int y0 = r.y() & ~1;
             const int x1 = std::min(request.canvas.width() & ~1, (r.x() + r.width() + 1) & ~1);
@@ -486,13 +509,14 @@ QString baseVideoGraph(const ExportRequest& request, const FrameGrid& grid, qint
             const int w = x1 - x0;
             const int h = y1 - y0;
             const int radius = std::clamp(mask.strength, 2, std::max(2, std::min(w, h) / 2 - 1));
-            const int chromaRadius = std::clamp(radius / 2, 1, std::max(1, std::min(w / 2, h / 2) / 2 - 1));
             covers += QStringLiteral("[v%1];[v%1]split[v%1a][v%1b];"
                                      "[v%1b]crop=w=%2:h=%3:x=%4:y=%5,"
-                                     "avgblur=sizeX=%6:planes=1:%8,avgblur=sizeX=%6:planes=1:%8,"
-                                     "avgblur=sizeX=%7:planes=6:%8,avgblur=sizeX=%7:planes=6:%8[m%1];"
-                                     "[v%1a][m%1]overlay=x=%4:y=%5:%8")
-                          .arg(label).arg(w).arg(h).arg(x0).arg(y0).arg(radius).arg(chromaRadius).arg(when);
+                                     "scale=in_color_matrix=%7:in_range=%8,format=rgb24,"
+                                     "avgblur=sizeX=%6:%9,avgblur=sizeX=%6:%9,"
+                                     "scale=out_color_matrix=%7:out_range=%8,format=yuva420p[m%1];"
+                                     "[v%1a][m%1]overlay=x=%4:y=%5:%9")
+                          .arg(label).arg(w).arg(h).arg(x0).arg(y0).arg(radius)
+                          .arg(yuvMatrix, yuvRange, when);
             ++label;
         } else {
             const int radius = std::clamp(mask.strength, 2, std::max(2, std::min(r.width(), r.height()) / 2 - 1));
@@ -538,16 +562,18 @@ VideoGraphPlan planVideoGraphs(const ExportRequest& request, const FrameGrid& gr
     // An untagged HD clip used to reach the file with its YUV values unchanged,
     // and browsers read them as BT.709. Read it the same way, so it looks as it did.
     plan.untagged = tagged && video.height >= 720 ? AVCOL_SPC_BT709 : AVCOL_SPC_UNSPECIFIED;
-    const bool allowYuvCovers = canApplyCoversInYuv(request, grid, presentUnitUs, video, drawing);
+    const AVColorSpace inSpace = video.colorspace != AVCOL_SPC_UNSPECIFIED ? video.colorspace : plan.untagged;
+    const QString yuvMatrix = inSpace == AVCOL_SPC_BT709 ? QStringLiteral("bt709") : QStringLiteral("bt601");
+    const QString yuvRange = isFullRangeInput(video) ? QStringLiteral("pc") : QStringLiteral("tv");
+    const bool allowYuvCovers = canApplyCoversInYuv(request, grid, presentUnitUs, video, plan.untagged, drawing);
     bool hasCovers = false, usesRgbCovers = false;
-    const auto scrubbed = baseVideoGraph(request, grid, presentUnitUs, allowYuvCovers, hasCovers, usesRgbCovers);
+    const auto scrubbed = baseVideoGraph(request, grid, presentUnitUs, allowYuvCovers, yuvMatrix, yuvRange, hasCovers, usesRgbCovers);
     const bool resize = outputSize != request.canvas;
     // Tagged exports need graph-wide scale_sws_opts only when RGB covers or
     // drawings rely on libavfilter's auto-inserted scale filters (e.g. overlay's
-    // rgb24->yuv420p or BGRA->yuv420p). Native YUV graphs (unmasked or YUV
-    // covers) handle matrix/range conversion in one explicit final scale filter,
-    // so overlay's tiny yuv420p->yuva420p crop conversion keeps the input matrix
-    // untouched and avoids double-converting BT.709 -> BT.601 -> BT.601.
+    // rgb24->yuv420p or BGRA->yuv420p). Native YUV graphs (unmasked or crop-only
+    // RGB blur on a YUV main frame) specify matrix/range explicitly on every
+    // scale filter and carry the source colorspace/range on the buffer source.
     plan.scalers = (tagged && (drawing || usesRgbCovers)) ? taggedScalers : nullptr;
     // VA-API uploads NV12; the software encoders take planar 4:2:0.
     const QString tail = isGif ? QString() : hardwareEncoder ? QStringLiteral(",format=nv12") : QStringLiteral(",format=yuv420p");
@@ -1266,7 +1292,7 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
     auto runPass = [&](Graph& graph, const std::function<Error(AVFrame*)>& consume) -> Error {
         if (!drawing) return driveVideo(request.input, graph, grid, plan.untagged, cancelled, consume);
         Graph privacy;
-        if (auto e = privacy.build(plan.privacy, input.video, {1, fps}, false)) return e;
+        if (auto e = privacy.build(plan.privacy, input.video, {1, fps}, false, nullptr, nullptr, plan.untagged)) return e;
         const auto clock = av_buffersink_get_time_base(privacy.sink);
         FramePtr converted(av_frame_alloc());
         auto failure = [](int code) { return fail("recording_export_failed", putgd::strings::record::clip_exporter::filtering_failed(), code); };
@@ -1299,13 +1325,14 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
         const int status = flushSource(graph.source);
         return status < 0 && status != AVERROR_EOF ? failure(status) : drain();
     };
+    const AVColorSpace sourceUntagged = drawing ? AVCOL_SPC_UNSPECIFIED : plan.untagged;
     FramePtr paletteFrame;
     if (isGif) {
         // Pass one builds the palette from the same trimmed/scaled frames pass two
         // encodes (without RGB covers or drawings, each pass converts YUV->RGB on
         // its own, so ±1 rounding is possible).
         Graph paletteGraph;
-        if (auto e = paletteGraph.build(plan.palette, source, {1, fps}, false)) return e;
+        if (auto e = paletteGraph.build(plan.palette, source, {1, fps}, false, nullptr, nullptr, sourceUntagged)) return e;
         PaletteStats stats;
         const auto statsTimeBase = av_buffersink_get_time_base(paletteGraph.sink);
         if (auto e = runPass(paletteGraph, [&](AVFrame* frame) {
@@ -1315,7 +1342,7 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
         if (auto e = stats.finish(paletteFrame)) return cancelOr(e);
     }
     Graph graph;
-    if (auto e = graph.build(plan.main, source, {1, fps}, isGif, paletteFrame.get(), plan.scalers)) return e;
+    if (auto e = graph.build(plan.main, source, {1, fps}, isGif, paletteFrame.get(), plan.scalers, sourceUntagged)) return e;
     if (graph.palette) {
         rc = av_buffersrc_add_frame_flags(graph.palette, paletteFrame.get(), AV_BUFFERSRC_FLAG_KEEP_REF);
         if (rc >= 0) rc = flushSource(graph.palette);

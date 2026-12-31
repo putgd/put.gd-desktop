@@ -1764,9 +1764,10 @@ private slots:
     // Verify exact filtergraph ordering:
     // - Unmasked GIF/WebP drop frames (fps/trim) and scale before any RGB conversion,
     //   preserving input color matrix/range tags.
-    // - Masked GIF/WebP/MP4 on limited-range YUV420P drop frames first, apply solid/blur
-    //   covers in native YUV with outward-even blur alignment and enable-gated avgblur
-    //   (no full-frame YUV->RGB24->YUV round-trip), and scale before RGB/BT.601 conversion.
+    // - Masked GIF/WebP/MP4 on limited-range YUV420P drop frames first, keep the
+    //   main frame in native YUV420P, convert only each cropped blur rectangle
+    //   (outward-even aligned) to RGB24 for enable-gated two-pass avgblur and back
+    //   to YUVA420P in the input matrix/range, and scale before final conversion.
     // - Fallback RGB cover paths (tiny <8x8 blur, NV12, full-range, or BGRA drawings) still
     //   drop frames (fps/trim) BEFORE format=rgb24 and gate avgblur with enable=.
     void videoFilterGraphOrderingAndMaskPlacement() {
@@ -1848,7 +1849,7 @@ private slots:
             req.config.format = format;
             req.config.codec = codec;
             req.config.fps = fps;
-            req.config.maxEdge = maxEdge;
+            if (maxEdge > 0) req.config.maxEdge = maxEdge;
             return req;
         };
         auto addBlur = [](ExportRequest& req, const QRect& rect, int strength = 16) {
@@ -1888,7 +1889,7 @@ private slots:
             QVERIFY(g.main.endsWith(",scale=w=320:h=180:flags=lanczos:in_color_matrix=bt709:in_range=tv:out_color_matrix=bt601:out_range=tv,format=yuv420p[out]"));
         }
 
-        // 3. Masked GIF (solid + odd blur rect, BT.709 tv, downscaled): fps/trim -> YUV covers -> scale -> format=rgb24.
+        // 3. Masked GIF (solid + odd blur rect, BT.709 tv, downscaled): fps/trim -> native YUV main + crop-only RGB blur -> scale -> format=rgb24.
         {
             auto req = baseReq(bt709Clip, "gif", "", 320);
             req.edit.masks.append({"s", "solid", QRect(16, 16, 64, 48), 200'000, 600'000});
@@ -1897,15 +1898,18 @@ private slots:
             const auto err = inspectExportVideoGraphsForTesting(req, g);
             QVERIFY2(!err, qPrintable(err.message));
             QVERIFY(!g.usesTaggedScalers);
-            QCOMPARE(g.palette.count("format=rgb24"), qsizetype(1));
-            QVERIFY(g.palette.endsWith(",scale=w=320:h=180:flags=lanczos:in_color_matrix=bt709:in_range=tv,format=rgb24[out]"));
+            const qsizetype cropPos = g.palette.indexOf("crop=w=122:h=72:x=100:y=102,");
             QVERIFY(g.palette.indexOf("fps=15:start_time=0") < g.palette.indexOf("drawbox="));
-            QVERIFY(g.palette.indexOf("drawbox=") < g.palette.indexOf("crop=w=122:h=72:x=100:y=102,"));
-            QVERIFY(g.palette.contains("avgblur=sizeX=16:planes=1:enable='"));
-            QVERIFY(g.palette.contains("avgblur=sizeX=8:planes=6:enable='"));
+            QVERIFY(g.palette.indexOf("drawbox=") < cropPos);
+            QVERIFY(g.palette.indexOf("format=rgb24") > cropPos);
+            QCOMPARE(g.palette.count("format=rgb24"), qsizetype(2));
+            QVERIFY(g.palette.contains("crop=w=122:h=72:x=100:y=102,scale=in_color_matrix=bt709:in_range=tv,format=rgb24,avgblur=sizeX=16:enable='"));
+            QVERIFY(g.palette.contains(",scale=out_color_matrix=bt709:out_range=tv,format=yuva420p[m0];"));
             QVERIFY(g.palette.contains("overlay=x=100:y=102:enable='"));
             QVERIFY(g.palette.indexOf("overlay=x=100:y=102:enable='") < g.palette.indexOf("scale=w=320:h=180"));
-            QVERIFY(!g.main.contains("format=rgb24"));
+            QVERIFY(g.palette.endsWith(",scale=w=320:h=180:flags=lanczos:in_color_matrix=bt709:in_range=tv,format=rgb24[out]"));
+            QCOMPARE(g.main.count("format=rgb24"), qsizetype(1));
+            QVERIFY(g.main.indexOf("format=rgb24") > g.main.indexOf("crop=w=122:h=72:x=100:y=102,"));
             QVERIFY(g.main.contains("scale=w=320:h=180:flags=lanczos:in_color_matrix=bt709:in_range=tv[pv];[pv][pal]paletteuse="));
         }
 
@@ -1916,27 +1920,31 @@ private slots:
             ExportVideoGraphsForTesting g;
             const auto err = inspectExportVideoGraphsForTesting(req, g);
             QVERIFY2(!err, qPrintable(err.message));
-            QCOMPARE(g.palette.count("format=rgb24"), qsizetype(1));
+            QVERIFY(g.palette.indexOf("format=rgb24") > g.palette.indexOf("crop=w=120:h=72:x=100:y=100,"));
+            QCOMPARE(g.palette.count("format=rgb24"), qsizetype(2));
             QVERIFY(g.palette.endsWith(",scale=in_color_matrix=bt709:in_range=tv,format=rgb24[out]"));
-            QVERIFY(!g.main.contains("format=rgb24"));
+            QCOMPARE(g.main.count("format=rgb24"), qsizetype(1));
+            QVERIFY(g.main.indexOf("format=rgb24") > g.main.indexOf("crop=w=120:h=72:x=100:y=100,"));
             QVERIFY(g.main.contains(",scale=in_color_matrix=bt709:in_range=tv[pv];[pv][pal]paletteuse="));
         }
 
-        // 5. Masked WebP (blur mask, BT.709 tv, downscaled): zero format=rgb24, enable-gated YUV blur before scale.
+        // 5. Masked WebP (blur mask, BT.709 tv, downscaled): zero full-frame format=rgb24, crop-only RGB blur before scale.
         {
             auto req = baseReq(bt709Clip, "webp", "", 320);
             addBlur(req, QRect(100, 100, 120, 72), 16);
             ExportVideoGraphsForTesting g;
             const auto err = inspectExportVideoGraphsForTesting(req, g);
             QVERIFY2(!err, qPrintable(err.message));
-            QVERIFY(!g.main.contains("format=rgb24"));
-            QVERIFY(g.main.indexOf("fps=15:start_time=0") < g.main.indexOf("crop=w=120:h=72:x=100:y=100,"));
-            QVERIFY(g.main.contains("avgblur=sizeX=16:planes=1:enable='"));
-            QVERIFY(g.main.contains("avgblur=sizeX=8:planes=6:enable='"));
+            const qsizetype cropPos = g.main.indexOf("crop=w=120:h=72:x=100:y=100,");
+            QVERIFY(g.main.indexOf("fps=15:start_time=0") < cropPos);
+            QCOMPARE(g.main.count("format=rgb24"), qsizetype(1));
+            QVERIFY(g.main.indexOf("format=rgb24") > cropPos);
+            QVERIFY(g.main.contains("crop=w=120:h=72:x=100:y=100,scale=in_color_matrix=bt709:in_range=tv,format=rgb24,avgblur=sizeX=16:enable='"));
+            QVERIFY(g.main.contains(",scale=out_color_matrix=bt709:out_range=tv,format=yuva420p[m0];"));
             QVERIFY(g.main.endsWith(",scale=w=320:h=180:flags=lanczos:in_color_matrix=bt709:in_range=tv:out_color_matrix=bt601:out_range=tv,format=yuv420p[out]"));
         }
 
-        // 6. Masked MP4 (BT.709 tv, native size, sw and hw): native YUV covers, no taggedScalers double-convert, single final scale.
+        // 6. Masked MP4 (BT.709 tv, native size, sw and hw): native YUV main + crop-only RGB blur, no taggedScalers, single final scale.
         for (bool hw : {false, true}) {
             auto req = baseReq(bt709Clip, "mp4", "h264", 0);
             addBlur(req, QRect(100, 100, 120, 72), 16);
@@ -1944,13 +1952,16 @@ private slots:
             const auto err = inspectExportVideoGraphsForTesting(req, g, hw);
             QVERIFY2(!err, qPrintable(err.message));
             QVERIFY(!g.usesTaggedScalers);
-            QVERIFY(!g.main.contains("format=rgb24"));
-            QVERIFY(g.main.contains("avgblur=sizeX=16:planes=1:enable='"));
+            const qsizetype cropPos = g.main.indexOf("crop=w=120:h=72:x=100:y=100,");
+            QCOMPARE(g.main.count("format=rgb24"), qsizetype(1));
+            QVERIFY(g.main.indexOf("format=rgb24") > cropPos);
+            QVERIFY(g.main.contains("crop=w=120:h=72:x=100:y=100,scale=in_color_matrix=bt709:in_range=tv,format=rgb24,avgblur=sizeX=16:enable='"));
+            QVERIFY(g.main.contains(",scale=out_color_matrix=bt709:out_range=tv,format=yuva420p[m0];"));
             QVERIFY(g.main.endsWith(hw ? ",scale=in_color_matrix=bt709:in_range=tv:out_color_matrix=bt601:out_range=tv,format=nv12[out]"
                                        : ",scale=in_color_matrix=bt709:in_range=tv:out_color_matrix=bt601:out_range=tv,format=yuv420p[out]"));
         }
 
-        // 7. Masked MP4 (BT.601 tv, native size, sw): zero format=rgb24 AND zero scale filter.
+        // 7. Masked MP4 (BT.601 tv, native size, sw): crop-only RGB blur, zero full-frame format=rgb24 AND zero final scale filter.
         {
             auto req = baseReq(bt601Clip, "mp4", "h264", 0);
             addBlur(req, QRect(100, 100, 120, 72), 16);
@@ -1958,14 +1969,34 @@ private slots:
             const auto err = inspectExportVideoGraphsForTesting(req, g, false);
             QVERIFY2(!err, qPrintable(err.message));
             QVERIFY(!g.usesTaggedScalers);
-            QVERIFY(!g.main.contains("format=rgb24"));
-            QVERIFY(!g.main.contains("scale="));
+            const qsizetype cropPos = g.main.indexOf("crop=w=120:h=72:x=100:y=100,");
+            QCOMPARE(g.main.count("format=rgb24"), qsizetype(1));
+            QVERIFY(g.main.indexOf("format=rgb24") > cropPos);
+            QVERIFY(g.main.contains("crop=w=120:h=72:x=100:y=100,scale=in_color_matrix=bt601:in_range=tv,format=rgb24,avgblur=sizeX=16:enable='"));
+            QVERIFY(g.main.contains(",scale=out_color_matrix=bt601:out_range=tv,format=yuva420p[m0];"));
+            QCOMPARE(g.main.indexOf("scale=", g.main.lastIndexOf("overlay=")), qsizetype(-1));
             QVERIFY(g.main.endsWith(",format=yuv420p[out]"));
         }
 
-        // 8. Fallback RGB cover paths (tiny <8x8 blur, thin blur where FFmpeg's 4:2:0
-        //    chroma cap w/4 or h/4 would weaken luma blur, NV12, BGRA drawings, full-range):
-        //    fps & trim MUST still precede format=rgb24, and avgblur MUST still carry enable=.
+        // 8. Thin single-line blur (200x24 at strength 16 -> radius 11): stays on the fast
+        //    native-YUV main frame with crop-only RGB blur (exact 11 px vertical strength,
+        //    zero full-frame format=rgb24 before split).
+        {
+            auto req = baseReq(bt709Clip, "mp4", "h264", 0);
+            addBlur(req, QRect(100, 100, 200, 24), 16);
+            ExportVideoGraphsForTesting g;
+            const auto err = inspectExportVideoGraphsForTesting(req, g);
+            QVERIFY2(!err, qPrintable(err.message));
+            QVERIFY(!g.usesTaggedScalers);
+            const qsizetype cropPos = g.main.indexOf("crop=w=200:h=24:x=100:y=100,");
+            QCOMPARE(g.main.count("format=rgb24"), qsizetype(1));
+            QVERIFY(g.main.indexOf("format=rgb24") > cropPos);
+            QVERIFY(g.main.contains("crop=w=200:h=24:x=100:y=100,scale=in_color_matrix=bt709:in_range=tv,format=rgb24,avgblur=sizeX=11:enable='"));
+            QVERIFY(g.main.contains(",scale=out_color_matrix=bt709:out_range=tv,format=yuva420p[m0];"));
+        }
+
+        // 9. Fallback RGB cover paths (tiny <8x8 blur, NV12, BGRA drawings, full-range):
+        //    fps & trim MUST still precede full-frame format=rgb24, and avgblur MUST still carry enable=.
         {
             auto req = baseReq(bt709Clip, "gif", "", 320);
             addBlur(req, QRect(100, 100, 4, 4), 2);
@@ -1978,21 +2009,6 @@ private slots:
             const qsizetype cropPos = g.palette.indexOf("crop=w=4:h=4:x=100:y=100,");
             QVERIFY(fpsPos >= 0 && trimPos > fpsPos && rgbPos > trimPos && cropPos > rgbPos);
             QVERIFY(g.palette.contains("avgblur=sizeX=2:enable='"));
-        }
-        {
-            // Single text line (200x24 at strength 16 -> radius 11 > h/4 = 6): must use RGB
-            // fallback so vertical blur keeps full 11 px strength instead of FFmpeg's 6 px cap.
-            auto req = baseReq(bt709Clip, "mp4", "h264", 0);
-            addBlur(req, QRect(100, 100, 200, 24), 16);
-            ExportVideoGraphsForTesting g;
-            const auto err = inspectExportVideoGraphsForTesting(req, g);
-            QVERIFY2(!err, qPrintable(err.message));
-            QVERIFY(g.usesTaggedScalers);
-            const qsizetype trimPos = g.main.indexOf("trim=end_frame=");
-            const qsizetype rgbPos = g.main.indexOf(",format=rgb24");
-            const qsizetype cropPos = g.main.indexOf("crop=w=200:h=24:x=100:y=100,");
-            QVERIFY(trimPos > g.main.indexOf("fps=60:start_time=0") && rgbPos > trimPos && cropPos > rgbPos);
-            QVERIFY(g.main.contains("avgblur=sizeX=11:enable='"));
         }
         if (haveRaw) {
             auto req = baseReq(nv12Clip, "mp4", "h264", 0);
