@@ -902,6 +902,7 @@ TrayController::~TrayController() {
 #ifdef Q_OS_LINUX
  // Plasma keeps a notice's buttons in its list after put.gd quits, where they would do nothing (#3960).
  if(trayServer_=="Plasma"&&QDBusConnection::sessionBus().isConnected())for(const uint id:trayActions_.keys()){
+  if(!NativeTray::hasButton(trayActions_.value(id)))continue;
   auto close=QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","CloseNotification");
   close<<id;QDBusConnection::sessionBus().asyncCall(close);
  }
@@ -1465,7 +1466,8 @@ void TrayController::notifyMessage(const QString& code, const QString& title, co
  if(!revealPath.isEmpty())actions.append({showInFolderKey,putgd::strings::tray::tray_controller::show_in_folder(),revealPath});
  // A rule refusal Other uploads can fix: the button and a click on the notice open the setting.
  if(!chooseProfile.isEmpty())actions.append({chooseOtherUploadsKey,chooseOtherUploadsLabel(),chooseProfile,true});
- if(!historyItem.isEmpty())actions.append({NativeTray::openWindowKey,putgd::strings::tray::menu::open_putgd(),historyItem});
+ // History has what a failure's notice offers too, so a click there loses nothing.
+ if(!historyItem.isEmpty()||!diagnosticsOperation.isEmpty())actions.append({NativeTray::openWindowKey,putgd::strings::tray::menu::open_putgd(),historyItem});
  if (native_) {
   // No notification server answered: a refusal opens the non-error dialog instead of being dropped.
   std::function<void()> undelivered;
@@ -1525,24 +1527,25 @@ void TrayController::showTrayMessage(const QString& title, const QString& messag
 }
 void TrayController::askCapabilities(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions) {
  auto bus=QDBusConnection::sessionBus();
- if(!bus.isConnected()||(actions.isEmpty()&&!trayServer_.isEmpty())){sendTrayMessage(title,message,warning,actions);return;}
+ const bool button=std::any_of(actions.cbegin(),actions.cend(),[](const NotificationAction& action){return action.key!=NativeTray::openWindowKey;});
+ if(!bus.isConnected()||(!button&&!trayServer_.isEmpty())){sendTrayMessage(title,message,warning,actions);return;}
  if(!trayServerWatcher_){
   // A server that is gone took its notices along: their numbers mean other apps' notices to the next one.
   trayServerWatcher_=new QDBusServiceWatcher("org.freedesktop.Notifications",bus,QDBusServiceWatcher::WatchForOwnerChange,this);
   connect(trayServerWatcher_,&QDBusServiceWatcher::serviceOwnerChanged,this,[this](const QString&,const QString& before,const QString&){if(!before.isEmpty()){trayServer_.clear();trayActions_.clear();trayOpen_.clear();trayListed_.clear();}});
  }
- // The server's name says how long it needs to show a notice with buttons, and what a click on one without does.
+ // The server's name says how long it needs to show a notice with buttons, and whether a click on it can open put.gd.
  auto* named=new QDBusPendingCallWatcher(bus.asyncCall(QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","GetServerInformation")),this);
  connect(named,&QDBusPendingCallWatcher::finished,this,[this,title,message,warning,actions](QDBusPendingCallWatcher* p) {
   p->deleteLater();
   const QDBusPendingReply<QString,QString,QString,QString> server=*p;trayServer_=server.isValid()?server.argumentAt<0>():QString();
-  if(actions.isEmpty()){sendTrayMessage(title,message,warning,actions);return;}
   // A server with no buttons, like UKUI's, would keep the notice up with nothing to press.
   auto* asked=new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","GetCapabilities")),this);
   connect(asked,&QDBusPendingCallWatcher::finished,this,[this,title,message,warning,actions](QDBusPendingCallWatcher* p) {
    p->deleteLater();
    const QDBusPendingReply<QStringList> capabilities=*p;
-   sendTrayMessage(title,message,warning,capabilities.isValid()&&!capabilities.value().contains("actions")?QList<NotificationAction>{}:actions);
+   trayTakesActions_=!capabilities.isValid()||capabilities.value().contains("actions");
+   sendTrayMessage(title,message,warning,trayTakesActions_?actions:QList<NotificationAction>{});
   });
  });
 }
@@ -1578,7 +1581,7 @@ void TrayController::sendTrayMessage(const QString& title, const QString& messag
  auto bus=QDBusConnection::sessionBus();
  if(!bus.isConnected()){fallback();return;}
  if(trayMessagesInFlight_>=8)return;
- const auto notice=NativeTray::notice(trayServer_,title,message,warning,{},actions);const auto values=notice.values;
+ const auto notice=NativeTray::notice(trayServer_,title,message,warning,{},actions,trayTakesActions_);const auto values=notice.values;
  if(!values.isEmpty()&&!trayActionsConnected_)trayActionsConnected_=bus.connect("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","ActionInvoked",this,SLOT(trayNotificationAction(uint,QString)));
  const auto generation=trayNoticeGeneration_;
  ++trayMessagesInFlight_;
@@ -1591,7 +1594,12 @@ void TrayController::sendTrayMessage(const QString& title, const QString& messag
    return;
   }
   if(reply.isValid()&&trayKnownClosed_.contains(reply.value()))return;
-  if(reply.isValid()&&!values.isEmpty())trayActions_.insert(reply.value(),values);
+  if(reply.isValid()&&!values.isEmpty()){
+   trayActions_.insert(reply.value(),values);
+   // A server may never say that it dropped a notice: only those with a button are all kept.
+   QList<uint> plain;for(auto it=trayActions_.cbegin();it!=trayActions_.cend();++it)if(!NativeTray::hasButton(it.value()))plain.append(it.key());
+   if(plain.size()>64)trayActions_.remove(*std::min_element(plain.cbegin(),plain.cend()));
+  }
   if(reply.isValid()){trayOpen_.append(reply.value());if(listed)trayListed_[reply.value()].start();else trayListed_.remove(reply.value());if(trayOpen_.size()>16)trayListed_.remove(trayOpen_.takeFirst());}
   const auto error=p->error().type();
   if(error==QDBusError::ServiceUnknown||error==QDBusError::UnknownObject||error==QDBusError::UnknownInterface||error==QDBusError::UnknownMethod)fallback();

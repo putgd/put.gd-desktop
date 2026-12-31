@@ -3200,6 +3200,7 @@ void HistoryWindow::localError(const QString& kind,const QString& code,const QSt
  });
 }
 void HistoryWindow::showNoticeItem(const QString& historyId){
+ if(historyId.isEmpty())return;
  // What a notice is about is new, so the first page has it: the list stays whole, not narrowed to one item.
  noticeItem_=historyId;restoreScroll_=false;
  restoreSelection_={historyId};restoringSelection_=true;selectedItemId_=historyId;clearFilters(true);

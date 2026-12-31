@@ -247,7 +247,10 @@ private slots:
             PUTGD_TRY_COMPARE(clicks, (QStringList{NativeTray::openWindowKey, "item-1", ""}));
             QVERIFY(sent(QUrl("https://example.com/a.png"), {item}));
             QCOMPARE(desktop.actions, (QStringList{"default", "Open in browser"}));
+            // A click could take a button away, so the notice offers one only where it says what for, or as Omarchy needs it.
             QVERIFY(sent({}, save));
+            QCOMPARE(desktop.actions, server == "quickshell" ? saves + opens : saves);
+            QVERIFY(sent({}, save + QList<NotificationAction>{item}));
             QCOMPARE(desktop.actions, saves + opens);
             // A link, or a button that is also the click, keeps its own.
             QVERIFY(sent(QUrl("https://example.com/a.png"), {}));
@@ -531,7 +534,7 @@ private slots:
             PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(7u));
             QVERIFY(press(7u, "save-diagnostics"));
             PUTGD_TRY_COMPARE(saved, QStringList{operation});
-            PUTGD_TRY_COMPARE(desktop.actions, (QStringList{"show-in-folder", "Show in folder", "default", "Open put.gd"}));
+            PUTGD_TRY_COMPARE(desktop.actions, (QStringList{"show-in-folder", "Show in folder"}));
             PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(8u));
             QCOMPARE(desktop.closedIds, QList<uint>{7u});
             // Another server took over: the old numbers are no longer put.gd's to close.
@@ -636,6 +639,43 @@ private slots:
         PUTGD_TRY_VERIFY(!item.isEmpty());
         QVERIFY(click(11));
         PUTGD_TRY_COMPARE(views, (QStringList{"history", "history:" + item}));
+        operations.shutdown();
+    }
+    // #4528: Xfce would draw a button for the click, and a server without actions, like notify-osd, a dialog.
+    void aServerWithoutClicksGetsNone() {
+        const auto actions = [](const QString& server, bool takesActions) {
+            return NativeTray::notice(server, "Saved locally", "Synthetic.", false, {}, {{NativeTray::openWindowKey, "Open put.gd", "item-1"}}, takesActions).call.arguments().value(5).toStringList();
+        };
+        QCOMPARE(actions("gnome-shell", true), (QStringList{"default", "Open put.gd"}));
+        QCOMPARE(actions("Xfce Notify Daemon", true), QStringList{});
+        QCOMPARE(actions("notify-osd", false), QStringList{});
+    }
+    // #3960, #4528: at quit put.gd takes back its buttons from Plasma's list, not a notice that offers only a click.
+    void quittingOnPlasmaLeavesPlainNotices() {
+        auto bus = QDBusConnection::connectToBus(QDBusConnection::SessionBus, "desktop-quit");
+        DesktopFixture desktop;
+        desktop.server = "Plasma";
+        const auto leave = qScopeGuard([&bus] {
+            bus.unregisterService("org.freedesktop.Notifications");
+            bus.unregisterObject("/org/freedesktop/Notifications");
+            QDBusConnection::disconnectFromBus("desktop-quit");
+        });
+        QVERIFY(bus.registerVirtualObject("/org/freedesktop/Notifications", &desktop) && bus.registerService("org.freedesktop.Notifications"));
+        QTemporaryDir dir;
+        ProviderRegistry registry;
+        SettingsService settings(dir.filePath("config.json"));
+        Source source;
+        QVERIFY(settings.save(configuration(dir.path(), true), {}));
+        OperationService operations(dir.filePath("data"), settings, registry, source);
+        PUTGD_TRY_VERIFY(operations.ready());
+        {
+            TrayController tray(operations, [](const QString&, const QString&) {}, [] {});
+            tray.notifyNoTrayRunning();
+            PUTGD_TRY_COMPARE(tray.openNotificationIds(), QList<uint>{7u});
+            emit operations.sensitivePromptShown("op-quit");
+            PUTGD_TRY_COMPARE(tray.openNotificationIds(), (QList<uint>{7u, 8u}));
+        }
+        PUTGD_TRY_COMPARE(desktop.closedIds, QList<uint>{8u});
         operations.shutdown();
     }
     // Budgie shows a notification for 6 to 12 s whatever is asked, and drops the buttons in its list.

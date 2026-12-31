@@ -179,6 +179,7 @@ private:
  int trayMessagesInFlight_ = 0, trayClosesInFlight_ = 0;
  // Its buttons, by notification id: the server shows them and reports the click.
  QHash<uint,QHash<QString,QString>> trayActions_;
+ bool trayTakesActions_ = true; // GetCapabilities' "actions", asked with the name
  QString trayServer_; // GetServerInformation's name, empty until asked and once that server is gone
  QDBusServiceWatcher* trayServerWatcher_ = nullptr;
  bool trayBalloon_ = false;

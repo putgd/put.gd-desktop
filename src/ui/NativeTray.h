@@ -79,7 +79,9 @@ public:
  // desktop entry are the same on every desktop (#4510). Plasma lists only notices whose entry it finds.
  // values: what each button acts on, by its key; "default" is a click on the notice.
  struct Notice { QDBusMessage call; QHash<QString,QString> values; bool dismissible = false, resident = false, plasmaResident = false; };
- static Notice notice(const QString& server, const QString& title, const QString& message, bool warning, const QUrl& link, const QList<NotificationAction>& actions);
+ static Notice notice(const QString& server, const QString& title, const QString& message, bool warning, const QUrl& link, const QList<NotificationAction>& actions, bool takesActions = true);
+ // Whether a Notice's values are those of a notice with a button, not only of its click.
+ static bool hasButton(const QHash<QString,QString>& values) {for(auto it=values.cbegin();it!=values.cend();++it)if(it.key()!="default")return true;return false;}
 signals:
  void menuAboutToShow();
  // The host is showing the root menu (AboutToShow, AboutToShowGroup or an

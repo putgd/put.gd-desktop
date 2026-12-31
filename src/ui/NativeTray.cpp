@@ -5,6 +5,7 @@
 #include "platform/NativeSession.h"
 #include "TrayMenu.h"
 #include "putgd/strings/tray.h"
+#include <algorithm>
 #include <QSet>
 #include <QKeySequence>
 #include "IconArt.h"
@@ -517,7 +518,7 @@ int NativeTray::notificationTimeoutMs(const QString& server,bool actions) {
  if(server=="Budgie Notification Server")return 12000;
  return 0;
 }
-NativeTray::Notice NativeTray::notice(const QString& server, const QString& title, const QString& message, bool warning, const QUrl& link, const QList<NotificationAction>& actions) {
+NativeTray::Notice NativeTray::notice(const QString& server, const QString& title, const QString& message, bool warning, const QUrl& link, const QList<NotificationAction>& actions, bool takesActions) {
  Notice notice;
  notice.call = QDBusMessage::createMethodCall(notificationService, notificationPath, notificationService, "Notify");
  auto hints = putgd::notifications::noticeHints(warning);
@@ -542,14 +543,16 @@ NativeTray::Notice NativeTray::notice(const QString& server, const QString& titl
  notice.plasmaResident=hasActions&&server=="Plasma";
  notice.resident=timeout==0||notice.plasmaResident;
  if(notice.resident)hints.insert("resident",true);
- // A click with nothing else to do opens History, at the item the notice is about if it names one (#4528). Without this action Budgie
- // and GNOME start put.gd as from the menu, on another page, Plasma does nothing, and Omarchy opens
+ // A click with nothing else to do opens History, at the item the notice is about if it names one (#4528). Without
+ // this action Budgie and GNOME start put.gd as from the menu, on another page, Plasma does nothing, and Omarchy opens
  // https://<app name>/ if that is a host name, and "put.gd" is one (#4457). Added after `hasActions`: the notification
- // stays only as long as before. "default" is the click itself: a desktop needs no button for it.
- if(!names.contains("default")){
+ // stays only as long as before. "default" is the click itself and needs no button, but Xfce would draw one and report
+ // no other click. A click can take the notice away, so one with a button that History doesn't have keeps to that button.
+ const auto open=std::find_if(actions.cbegin(),actions.cend(),[](const NotificationAction& action){return action.key==NativeTray::openWindowKey;});
+ const bool wanted=server=="quickshell"||(server!="Xfce Notify Daemon"&&(!hasActions||open!=actions.cend()));
+ if(takesActions&&wanted&&!names.contains("default")){
   names<<"default"<<putgd::strings::tray::menu::open_putgd();
-  QString item;for(const auto& action:actions)if(action.key==NativeTray::openWindowKey)item=action.value;
-  values.insert("default",QString(NativeTray::openWindowKey)+'\n'+item);
+  values.insert("default",QString(NativeTray::openWindowKey)+'\n'+(open==actions.cend()?QString():open->value));
  }
  notice.call.setArguments({QString("put.gd"), uint(0), putgd::notifications::appIcon(), title.left(512), message.left(4096), names, hints, timeout});
  return notice;
@@ -591,7 +594,11 @@ void NativeTrayPrivate::notify(const QString& title, const QString& message, boo
     const qint64 age=it.value().shownAt.elapsed();
     if(age>oldestAge){oldestAge=age;oldestId=it.key();}
    }
-   if(oldestId)openNotifications_.remove(oldestId);
+   if(oldestId){
+    openNotifications_.remove(oldestId);
+    // A server may never say that it dropped a notice: only one with a button is kept for longer.
+    if(!NativeTray::hasButton(notificationActions_.value(oldestId)))notificationActions_.remove(oldestId);
+   }
   }
   QElapsedTimer shownAt;shownAt.start();
   openNotifications_.insert(result.value(),OpenNotification{summary,dismissible,shownAt});
