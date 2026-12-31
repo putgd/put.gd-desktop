@@ -4,6 +4,7 @@
 #include "NativeRegionOverlay.h"
 #include "ui/RegionOverlay.h"
 #include "ui/CountdownPill.h"
+#include "ui/SelectionOutline.h"
 #include "core/ScreenReading.h"
 #include "platform/SessionLock.h"
 #include <QCursor>
@@ -12,6 +13,7 @@
 #include <QThread>
 #include <QJsonArray>
 #include <QGuiApplication>
+#include <algorithm>
 #include <cmath>
 #include "putgd/strings/core.h"
 #include "putgd/strings/platform.h"
@@ -25,6 +27,15 @@ Error selectionError(const X11Target& target,const QRectF& rectangle,const Resou
  const auto width=std::ceil(rectangle.right()*density)-std::floor(rectangle.left()*density),height=std::ceil(rectangle.bottom()*density)-std::floor(rectangle.top()*density);
  if(!std::isfinite(width)||!std::isfinite(height)||width*height>std::min(limits.imagePixels,limits.imageBytes/4))return {"image_limit",putgd::strings::platform::failure::pixel_limit(),{}};
  return {};
+}
+// How long a region picture waits for the selector's outline to leave the screen. A busy Plasma took up to 0.3 s. It is
+// also what a region costs whose own border looks just like the outline.
+constexpr int outlineLimitMs=700,outlineRetryMs=20;
+bool outlineShown(const QList<CaptureFrame>& frames,const QRectF& selection){
+ return std::ranges::any_of(frames,[&](const CaptureFrame& frame){
+  const auto part=selection.intersected(frame.logicalRect);
+  return selectionOutlineShown(frame.pixels,{(part.topLeft()-frame.logicalRect.topLeft())*frame.density,part.size()*frame.density},frame.density);
+ });
 }
 bool sameTarget(const X11Target& a,const X11Target& b){
  if(a.tool!=b.tool||a.action!=b.action||a.rememberRegion!=b.rememberRegion||a.screenshotFirst!=b.screenshotFirst||a.window!=b.window||a.nativeWindowRect!=b.nativeWindowRect||a.nativeArea!=b.nativeArea||a.logicalSelection!=b.logicalSelection||a.layout.size()!=b.layout.size())return false;
@@ -259,7 +270,7 @@ void X11SourceAdapter::captureSelected(const X11Target& target,QRectF selection,
   guard->readSelected(target,selection,limits,std::move(cb),generation,std::move(clear));
  });
 }
-void X11SourceAdapter::readSelected(const X11Target& target,QRectF selection,const ResourceLimits& limits,std::function<void(PayloadResult)> cb,quint64 generation,ClearScreen clear){
+void X11SourceAdapter::readSelected(const X11Target& target,QRectF selection,const ResourceLimits& limits,std::function<void(PayloadResult)> cb,quint64 generation,ClearScreen clear,QElapsedTimer sinceSelector){
  if(generation!=generation_){cb({{},{"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}}});return;}
  Error error;if(!capture_.unchanged(target,error)){cb({{},error});return;}
  if(!capture_.cinnamonCompositor()){
@@ -268,11 +279,18 @@ void X11SourceAdapter::readSelected(const X11Target& target,QRectF selection,con
   QGuiApplication::sync();
   QList<QRect> areas;
   for(const auto& frame:target.layout){const auto part=selection.intersected(frame.logicalRect);if(!part.isEmpty())areas.append(QRectF(QPointF(frame.nativeRect.topLeft())+(part.topLeft()-frame.logicalRect.topLeft())*frame.density,part.size()*frame.density).toAlignedRect());}
+  if(!sinceSelector.isValid())sinceSelector.start();
   auto* settle=new X11CompositorSettle(areas,this);settles_.insert(settle);
-  connect(settle,&X11CompositorSettle::settled,this,[this,settle,target,selection,limits,generation,clear=std::move(clear),cb=std::move(cb)]()mutable{
+  connect(settle,&X11CompositorSettle::settled,this,[this,settle,target,selection,limits,generation,sinceSelector,clear=std::move(clear),cb=std::move(cb)]()mutable{
    settles_.remove(settle);settle->deleteLater();
    if(generation!=generation_){cb({{},{"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}}});return;}
-   Error error;auto frames=capture_.frames(target,error);clear.reset();if(error){cb({{},error});return;}
+   Error error;auto frames=capture_.frames(target,error);if(error){clear.reset();cb({{},error});return;}
+   // A busy compositor is also quiet when it hasn't drawn yet, and the selector's outline is still on the screen (#54).
+   if(target.action=="region"&&!sinceSelector.hasExpired(outlineLimitMs)&&outlineShown(frames,selection)){
+    QTimer::singleShot(outlineRetryMs,this,[this,target,selection,limits,generation,sinceSelector,clear=std::move(clear),cb=std::move(cb)]()mutable{readSelected(target,selection,limits,std::move(cb),generation,std::move(clear),sinceSelector);});
+    return;
+   }
+   clear.reset();
    compose(std::move(frames),selection,limits,std::move(cb));
   });
   settle->start();
