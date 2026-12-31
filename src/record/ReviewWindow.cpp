@@ -3502,7 +3502,9 @@ void ReviewWindow::refreshFooter() {
     draftState_->setVisible(!draft.isEmpty());
     // A format the recording's own destination refuses goes where it sends other uploads, said here as it changes.
     const auto* followed = followedChoice();
-    const auto destinationName = local ? QString() : followed ? followed->label : options_.destination;
+    // Without an upload destination the summary says what happens: kept on this computer, or no output at all.
+    const bool nowhere = local || (!followed && options_.sharingMode == QLatin1String("none"));
+    const auto destinationName = nowhere ? QString() : followed ? followed->label : options_.destination;
     const auto mode = followed ? sharingName(followed->sharingMode, followed->links) : sharingName(options_.sharingMode, options_.links);
     const auto summary = followed ? (followed->summary.isEmpty() ? followed->label : followed->summary) : options_.uploadSummary;
     const auto shown = destinationName.isEmpty() ? summary : destinationName + QStringLiteral(" · ") + mode;
@@ -3511,7 +3513,7 @@ void ReviewWindow::refreshFooter() {
     destinationMenu_->setProperty("sharingSuffix", destinationName.isEmpty() ? QString() : QStringLiteral(" · ") + mode);
     // Each fact once (#4508): the summary only repeats the first two lines, and the hint says what is recommended.
     QStringList lines;
-    if (local) lines << summary;
+    if (destinationName.isEmpty()) lines << summary;
     else lines << putgd::strings::record::review_window::destination_line(destinationName)
                       << putgd::strings::record::review_window::sharing_line(mode) << QString();
     if (followed) lines << putgd::strings::record::review_window::destination_doesnt_accept_format(options_.destination, formatShort(config_.format), followed->label);

@@ -1850,6 +1850,11 @@ private slots:
         details = local.findChild<QLabel*>("uploadDestinationWrapped");
         QCOMPARE(details->text().count(QLatin1String("Save to the local archive")), 1);
         QCOMPARE(details->text().count(QLatin1String("ecommended")), 1);
+        kept.sharingMode = "none";
+        kept.uploadSummary = "No output enabled";
+        ReviewWindow nowhere(kept, config());
+        details = nowhere.findChild<QLabel*>("uploadDestinationWrapped");
+        QVERIFY2(details->text().startsWith(QLatin1String("No output enabled\n")), qPrintable(details->text()));
     }
     // #4506: the list was measured with another font and margin than its rows are painted with.
     void formatListShowsEveryEntryWhole() {
