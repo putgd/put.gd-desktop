@@ -62,7 +62,7 @@ private slots:
  void uiStateStrictlyRejectsUnexpectedAndSecretFields(){
   QTemporaryDir dir;SettingsService service(dir.filePath("config.json"));CredentialStore secrets;UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);auto state=QJsonObject{{"schemaVersion",1},{"settings",window.settings()->saveViewState()},{"main",window.saveViewState()}};QVERIFY(!validateUiState(state));
   // A Test still running when Settings closes carries the fingerprint it started with (#1692).
-  {auto settings=state["settings"].toObject();settings["setupJobs"]=QJsonArray{QJsonObject{{"setupId","job"},{"kind","testDestination"},{"profileId","p"},{"revision","1"},{"fingerprint",QString(64,'a')}}};auto withJob=state;withJob["settings"]=settings;QVERIFY(!validateUiState(withJob));
+  {auto settings=state["settings"].toObject();settings["setupJobs"]=QJsonArray{QJsonObject{{"setupId","job"},{"kind","testDestination"},{"profileId","p"},{"revision","1"},{"fingerprint",QString(64,'a')},{"provider","s3"}}};auto withJob=state;withJob["settings"]=settings;QVERIFY(!validateUiState(withJob));
    settings["setupJobs"]=QJsonArray{QJsonObject{{"setupId","job"},{"kind","testDestination"},{"profileId","p"},{"fingerprint","https://example.invalid/bucket"}}};withJob["settings"]=settings;QVERIFY(validateUiState(withJob));
    settings["setupJobs"]=QJsonArray{QJsonObject{{"setupId","job"},{"kind","testDestination"},{"profileId","p"},{"fingerprint",QString(64,'a')+"\n"}}};withJob["settings"]=settings;QVERIFY(validateUiState(withJob));}
   // #2079: a destination's Encrypted links choice is part of its profile in the checkpoint; any other shape isn't.
@@ -340,6 +340,13 @@ private slots:
    secrets.answer(outcome);PUTGD_TRY_VERIFY(idle());QVERIFY(holds(other,"synthetic-other"));
    list->setCurrentRow(0);PUTGD_TRY_VERIFY(idle());QVERIFY(holds(here,outcome?QString("synthetic-second"):QString()));
   }
+  // Another service is chosen for the same destination while the desktop still asks. The login typed for it earlier stays.
+  auto* services=window.findChild<QComboBox*>("storageProvider");const QString elsewhere=kind=="webdav"?"s3":"webdav";
+  const auto choose=[&](const QString& service){services->setCurrentIndex(services->findData(service));};
+  choose(elsewhere);type(other,"synthetic-earlier");choose(kind);PUTGD_TRY_VERIFY(idle());type(here,"synthetic-third");QVERIFY(press());
+  choose(elsewhere);QVERIFY(holds(other,"synthetic-earlier")&&!other.first()->isEnabled());
+  secrets.answer();PUTGD_TRY_VERIFY(window.settings()->saveViewState()["setupJobs"]==QJsonArray{});QVERIFY(holds(other,"synthetic-earlier"));
+  choose(kind);PUTGD_TRY_VERIFY(idle());QVERIFY(holds(here,{}));type(here,"synthetic-fourth");
   // Closing the page clears it as before, and a late Cancel doesn't bring it back.
   QVERIFY(press());window.settings()->close();QVERIFY(holds(here,{}));
   secrets.answer(cancelled);PUTGD_VERIFY_STEADY(holds(here,{}),300);

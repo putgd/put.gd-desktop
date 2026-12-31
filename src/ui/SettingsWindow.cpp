@@ -5464,15 +5464,15 @@ void SettingsWindow::clearCurrentCredentialInputs(){
   credentialDrafts_[profileIndex_].remove(profiles[profileIndex_].toObject()["provider"].toString());
  access_->clear();secret_->clear();token_->clear();protonPassword_->clear();uploader_->clearTypedSecrets();sftpPanel_->clearTypedSecrets();gcsPanel_->clearTypedSecrets();gdrivePanel_->clearTypedSecrets();dropboxPanel_->clearTypedSecrets();catboxPanel_->clearTypedSecrets();
 }
-// The login of PROFILEID is stored. Another destination shown by now keeps what is typed there.
-void SettingsWindow::clearStoredCredentialInputs(const QString& profileId){
- if(profileId==profileId_->text()){
-  clearCurrentCredentialInputs();if(providerType_->currentData()==CustomUploaderPanel::provider())uploader_->setNotice({});
+// PROFILEID's login for PROVIDER is stored. Another destination or service shown by now keeps what is typed there.
+void SettingsWindow::clearStoredCredentialInputs(const QString& profileId,const QString& provider){
+ if(profileId==profileId_->text()&&providerType_->currentData()==provider){
+  clearCurrentCredentialInputs();if(provider==CustomUploaderPanel::provider())uploader_->setNotice({});
   return;
  }
  const auto profiles=draft_["profiles"].toArray();
  for(int i=0;i<profiles.size()&&i<credentialDrafts_.size();++i)
-  if(const auto profile=profiles[i].toObject();profile["id"]==profileId)credentialDrafts_[i].remove(profile["provider"].toString());
+  if(profiles[i].toObject()["id"]==profileId)credentialDrafts_[i].remove(provider);
 }
 void SettingsWindow::importDevelopmentProfile(){
  if(initialProfile_&&s3_["bucket"]->text().isEmpty()){
@@ -5764,8 +5764,8 @@ void SettingsWindow::beginSetup(const QString& kind,const QJsonObject& input){
  ++setupAccepting_;if(!sftpInspect.isEmpty())++sftpLookupsAccepting_;updateSetupButton();emit viewStateChanged();
  const bool sftpClear=kind=="storeCredentials"&&std::exchange(sftpClearPending_,false);
  // #2118: the connection as it is now, when the request goes out, not when its answer arrives.
- const auto fingerprint=destinationcheck::fingerprint(editedProfile());
- settings_.request("setup."+kind,params,this,[this,kind,profileId,revision,testMessage,sftpClear,sftpInspect,fingerprint](Error e,QJsonObject data){
+ const auto fingerprint=destinationcheck::fingerprint(editedProfile()),provider=providerType_->currentData().toString();
+ settings_.request("setup."+kind,params,this,[this,kind,profileId,revision,testMessage,sftpClear,sftpInspect,fingerprint,provider](Error e,QJsonObject data){
   if(auto asked=setupAsked_.find(profileId,kind);asked!=setupAsked_.end())setupAsked_.erase(asked);--setupAccepting_;if(!sftpInspect.isEmpty())--sftpLookupsAccepting_;if(kind=="testDestination")testAccepting_=false;
   // #2118: ui.encryptedLinks test answers once the resident took or refused the test.
   // It describes the destination it was asked for, even when another is shown by then.
@@ -5790,7 +5790,7 @@ void SettingsWindow::beginSetup(const QString& kind,const QJsonObject& input){
   }
   for(int i=setupJobs_.size()-1;i>=0;--i){const auto old=setupJobs_[i].toObject();if(old["kind"]==kind&&old["profileId"]==profileId)setupJobs_.removeAt(i);}
   // #1871: a Clear is marked on its own job record; its completion keeps the other typed secret.
-  QJsonObject record{{"setupId",data["setupId"]},{"kind",kind},{"profileId",profileId},{"revision",revision},{"fingerprint",fingerprint}};
+  QJsonObject record{{"setupId",data["setupId"]},{"kind",kind},{"profileId",profileId},{"revision",revision},{"fingerprint",fingerprint},{"provider",provider}};
   if(sftpClear)record["sftpClear"]=QStringLiteral("true");  // the saved view state keeps string fields only
   if(!sftpInspect.isEmpty())record["sftpInspect"]=sftpInspect;
   setupJobs_.append(record);
@@ -6246,7 +6246,7 @@ void SettingsWindow::pollSetup(){
     // A custom uploader's test shows the start of a reply it could not read, so the Response fields can be fixed.
     if(const auto excerpt=data["result"].toObject()["replyExcerpt"].toString();!excerpt.isEmpty())e.message=strings::settings::notice::followed_by(e.message,putgd::strings::settings::settings_window::reply_began(excerpt));
     status(e);if(data["kind"]=="connectAccount"&&data["profileId"]==profileId_->text())protonAccount_->setText(putgd::strings::settings::settings_window::connection_failed(e.message));}else {
-    if(data["kind"]=="storeCredentials"&&!sftpClearDone)clearStoredCredentialInputs(data["profileId"].toString());
+    if(data["kind"]=="storeCredentials"&&!sftpClearDone)clearStoredCredentialInputs(job["profileId"].toString(),job["provider"].toString());
     if(data["kind"]=="storeCredentials"||data["kind"]=="unlockCredentials"||data["kind"]=="storeEncryptPassphrase"||data["kind"]=="unlockEncryptPassphrase")refreshCredentialHint();
     const auto result=data["result"].toObject();const auto kind=data["kind"].toString();
     // #1871: SFTP's own setup steps, for the destination they were asked about.
