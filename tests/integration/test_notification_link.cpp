@@ -570,7 +570,7 @@ private slots:
         PUTGD_TRY_VERIFY(operations.ready());
         const auto takeOver = [&](const QString& server, uint nextId) {
             const bool left = bus.unregisterService("org.freedesktop.Notifications");
-            const bool forgotten = QTest::qWaitFor([&] { return tray.openNotificationIds().isEmpty(); });
+            const bool forgotten = waitFor([&] { return tray.openNotificationIds().isEmpty(); });
             desktop.server = server;
             desktop.nextId = nextId;
             return left && forgotten && bus.registerService("org.freedesktop.Notifications");

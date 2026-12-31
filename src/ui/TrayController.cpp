@@ -1585,8 +1585,7 @@ void TrayController::sendTrayMessage(const QString& title, const QString& messag
   }
   if(reply.isValid()&&trayKnownClosed_.contains(reply.value()))return;
   if(reply.isValid()&&!values.isEmpty())trayActions_.insert(reply.value(),values);
-  if(reply.isValid()){trayOpen_.append(reply.value());if(trayOpen_.size()>16)trayOpen_.removeFirst();}
-  if(reply.isValid()){if(listed)trayListed_[reply.value()].start();else trayListed_.remove(reply.value());}
+  if(reply.isValid()){trayOpen_.append(reply.value());if(listed)trayListed_[reply.value()].start();else trayListed_.remove(reply.value());if(trayOpen_.size()>16)trayListed_.remove(trayOpen_.takeFirst());}
   const auto error=p->error().type();
   if(error==QDBusError::ServiceUnknown||error==QDBusError::UnknownObject||error==QDBusError::UnknownInterface||error==QDBusError::UnknownMethod)fallback();
  });
