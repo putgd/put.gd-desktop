@@ -1593,10 +1593,6 @@ context = "Short label in History."
 text = "Open in browser"
 context = "Short label in History."
 
-[history.window.open_selected_item_details_enter]
-text = "Open selected item details (Enter)"
-context = "Screen reader description in History."
-
 [history.window.open_settings_save_share_to]
 text = "Open Settings → Save & share to turn on Keep a local copy"
 context = "Tooltip in the History toolbar, filters and item list."
@@ -1887,10 +1883,6 @@ context = "Text shown to users in History item actions."
 [history.window.stored_share_link]
 text = "Stored share link"
 context = "Accessible name for a control in the History toolbar, filters and item list."
-
-[history.window.technical_filters]
-text = "Technical filters"
-context = "Short label in the History toolbar, filters and item list."
 
 [history.window.temporary_files_cleared]
 text = "Temporary files cleared."

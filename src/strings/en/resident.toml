@@ -1111,10 +1111,6 @@ context = "User feedback and command results for clipboard actions."
 text = "Copy image from region isn't available on this desktop yet."
 context = "User feedback and command results for clipboard actions."
 
-[resident.operation_image_copy.copy_image_is_already_selecting]
-text = "Copy image is already selecting a region. Finish or cancel it first."
-context = "User feedback and command results for clipboard actions."
-
 [resident.operation_image_copy.couldnt_encode_the_image]
 text = "Couldn't encode the image."
 context = "User feedback and command results for clipboard actions."

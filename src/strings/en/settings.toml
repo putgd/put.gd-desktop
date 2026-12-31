@@ -1,18 +1,6 @@
 # settings: The Settings window and its pages: src/ui/Settings*, the destination panels, ErrorLogPage, ShortcutEditor.
 # Every id here starts with settings. The entry format is in tools/strings/generate.py.
 
-[settings.error_log.clear_resolved]
-one = "Clear %{count} resolved entry from the error log?"
-other = "Clear %{count} resolved entries from the error log?"
-count = "count"
-params = {count = "int"}
-context = "Confirmation in the error log before it removes resolved entries."
-
-[settings.memory.limit]
-text = "Images waiting to be encoded can use up to %{size}."
-params = {size = "size"}
-context = "Settings description of the image memory limit. size is in bytes."
-
 [settings.catbox_panel.delete_after]
 text = "Delete after"
 context = "Label and accessible name of the Litterbox file lifetime selector in Destinations."
@@ -4189,10 +4177,6 @@ context = "Short label in Text & redaction settings."
 [settings.settings_window.third_party_proton_drive_integration]
 text = "Third-party Proton Drive integration. Share links open a Proton page."
 context = "Text shown to users in Destinations."
-
-[settings.settings_window.thumbnail_cache]
-text = "Thumbnail cache"
-context = "Short label in Settings and Destinations."
 
 [settings.settings_window.to_an_older_version_topic]
 text = "Switch to an older version"
