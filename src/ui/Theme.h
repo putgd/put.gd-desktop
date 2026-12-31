@@ -68,6 +68,11 @@ inline QColor trayOutline(){return QColor(0x182126);}
 // that climbs while bytes move, and the finished glyph), error and live (recording).
 struct TrayTints {QColor idle,capture,process,upload,error,live;};
 const TrayTints& trayTints(bool lightPanel);
+// The icons in the tray menu that Qt exports over D-Bus. The desktop draws that
+// menu in a colour it tells no one, often light over a dark panel (#4452), so
+// one grey meets 3:1 on light and on dark menus alike. A row that is off has a
+// weaker one: on a dark menu Plasma dims only its words.
+inline QColor trayMenuIcon(bool enabled){return enabled?QColor(0x87,0x87,0x83):QColor(0x87,0x87,0x83,0x99);}
 // WCAG 2.x contrast ratio of two opaque colours (1 to 21).
 double contrast(const QColor&,const QColor&);
 

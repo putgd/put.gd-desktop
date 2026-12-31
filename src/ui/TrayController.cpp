@@ -362,7 +362,6 @@ TrayController::TrayController(OperationService& operations,
  // Qt's own menu always reports its hiding.
  connect(menu_.get(),&QMenu::aboutToShow,&menuSettle_,[this]{menuSettle_.menuShown(true);});
  connect(menu_.get(),&QMenu::aboutToHide,&menuSettle_,&TrayMenuSettle::menuClosed);
- retintMenu();
  tray_->setContextMenu(menu_.get());
  connect(tray_, &QSystemTrayIcon::activated, this, [this](auto reason) {
   if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick)
@@ -384,8 +383,8 @@ TrayController::TrayController(OperationService& operations,
  // Complete; an inspection that never answers must not hold it for ever.
  timer(finishingTimer_,"trayFinishingTimer",finishingBoundMs,{});
  // The panel's colour, not the app theme, picks the tint (#60): re-tint the
- // icon and its menu glyphs when the desktop switches.
- connect(&panel_,&PanelTone::changed,this,[this]{iconColor_=QColor();retintMenu();refreshActivity();});
+ // icon when the desktop switches.
+ connect(&panel_,&PanelTone::changed,this,[this]{iconColor_=QColor();refreshActivity();});
  // The calendar's glyph takes over at local midnight with no restart.
  connect(&calendar_,&TrayCalendar::glyphChanged,this,&TrayController::refreshActivity);
  connect(&operations_,&OperationService::operationError,this,[this](const QString& id,QJsonObject operation){operation["id"]=id;latchFailure({"archive_failed",putgd::strings::tray::tray_controller::local_save_failed(),{}},operation);});
@@ -913,13 +912,11 @@ bool TrayController::availabilityKnown() const { return !native_ || native_->ava
 bool TrayController::available() const { return QSystemTrayIcon::isSystemTrayAvailable(); }
 bool TrayController::availabilityKnown() const { return true; }
 #endif
-void TrayController::retintMenu() {
- if(!menu_)return;
- const auto tint=Theme::trayTints(panel_.light()).idle;
+static QString menuGlyph(const QString& entry) {
  // Menu entry IDs name actions, not glyphs: map each one, so an ID without its
  // own IconArt glyph never falls back to the generic file.
  static const QHash<QString,QString> glyphs{{"region","region"},{"other-captures","desktop"},{"trayRegionEncrypted","lock"},{"repeat","refresh"},{"edit","edit"},{"edit-sources","edit"},{"window","window"},{"monitor","monitor"},{"desktop","desktop"},{"scroll","scroll"},{"scrolledit","scroll"},{"copy-sources","copy"},{"text","copy-text"},{"copyimage","copy-image"},{"pickcolor","copy"},{"ruler","region"},{"pin","pin"},{"close-pins","close"},{"record","record"},{"trayShowRecording","record"},{"clipboard","clipboard"},{"files-and-albums","upload"},{"preferences","preferences"},{"history","history"},{"update","download"},{"trayShortenClipboard","open-external"},{"trayUploadFiles","upload"},{"trayUploadEncryptedFiles","lock"},{"trayAlbum","page-stack"},{"trayAlbumImages","images"},{"trayAlbumHost","preferences"}};
- for(auto* action:std::as_const(menuRows_))if(const auto glyph=glyphs.value(action->data().toString());!glyph.isEmpty())action->setIcon(Ui::icon(glyph,tint));
+ return glyphs.value(entry);
 }
 QJsonObject TrayController::trayTint()const {
  return {{"panel",panel_.light()?"light":"dark"},{"source",panel_.source()},{"color",Theme::trayTints(panel_.light()).idle.name()}};
@@ -1002,6 +999,8 @@ void TrayController::refreshMenu() {
    entry->setText(QString(shown.label).replace('&',QStringLiteral("&&"))+(key.isEmpty()?QString{}:"\t"+key));
   }
   entry->setVisible(shown.visible);entry->setEnabled(shown.enabled);if(shown.toggle>=0)entry->setChecked(shown.toggle==1);
+  if(const auto glyph=menuGlyph(entry->data().toString());!glyph.isEmpty())
+   if(const auto icon=Ui::icon(glyph,Theme::trayMenuIcon(shown.enabled));icon.cacheKey()!=entry->icon().cacheKey())entry->setIcon(icon);
  }
  if(auto* failed=menuRows_.value(22))failed->setProperty("operationId",attentionOperation_);
 }
