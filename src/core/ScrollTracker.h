@@ -307,9 +307,6 @@ struct TrackResult {
   // moved as the page): the sum of hints since the last placed frame is kept
   // for the next frame. A frame proved still starts the sum again.
   bool hintsKept = false;
-  // NoMovement in which a scrolling box took the wheel at a place where the
-  // page may still go on: the rest after it is not proof of the page's end.
-  bool boxTurned = false;
   // The offset the frame was expected at: the sum of the driver's hints
   // since the last placed frame (hinted), else the last pace.
   int expected = 0;
