@@ -303,15 +303,32 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   kept-band agreement is more than 5 percentage points lower, whatever their whole-overlap
   cell agreement, because an animated box over the text takes a larger share of a shorter
   overlap ([#2734](https://github.com/putgd/put.gd-desktop/issues/2734)). This
-  hint rule never drops another on-hint candidate. For the remaining
+  hint rule never drops another on-hint candidate. When the tracker compares a frame with
+  the one before it and has no hint, a match with `area`, `bandsKept` and `cellsKept` at the
+  first rule's limits also drops a rival in mostly the same columns whose whole-overlap cell
+  agreement is higher but rests on very little. In the tile rows both can compare, the match
+  must agree in at least four times as many sampled cells as the rival (`kExactTimes`),
+  and in at least 64 (`4 * minEvidenceRows`). It must also agree in four times as many per
+  row of its whole overlap, because two steps in opposite directions share only a strip. Both
+  must move mostly the same tiles, so a page behind a header and side bars on their way into
+  place stays. `other` and the 5-point gap don't count here. Where the rival was the real step
+  in the measurements for this rule, the match agreed in at most twice as many cells. Beside a
+  changing chat it agreed in 10 to 15 times as many.
+  This happens when a chat beside the article gets a message: the chat disagrees at the
+  article's own step and lowers its whole-overlap agreement, while a step that lays the lines
+  of text over the blank gaps between them compares almost nothing, because a gap that looks
+  the same in both frames has no vote
+  ([#4430](https://github.com/putgd/put.gd-desktop/issues/4430)). For the remaining
   candidates, the tracker compares how much
   of each column's height a candidate's moving tiles span against the overlap tile rows
   `(height - |d|) / 32` (at least 1), clamped to `1.0` so a narrow overlap or saved-image
   match cannot exceed a full-overlap column share. Known limit: an animated box on a
   striped page can still cause a misplacement, most often when it covers the text. The
   hint-confirmed rule covers only auto-scroll frames with a hint whose true match meets
-  the limits above. A person's own scrolling has no hint and gets only the 99% rule
-  ([#2734](https://github.com/putgd/put.gd-desktop/issues/2734)).
+  the limits above. A person's own scrolling has no hint and gets only the two 99% rules
+  ([#2734](https://github.com/putgd/put.gd-desktop/issues/2734)). Neither helps when the
+  article moves less than half of the shown tiles, as beside a wider chat, or when its real
+  step is not among the candidates. The frame can then be skipped or placed wrong.
 - A header or side bar that sticks stops short of the page's step in the frame in which
   it reaches its place. Header and side bars run the whole height, so they can win the
   comparison above against an article with a blank stretch. A layer that moved further
