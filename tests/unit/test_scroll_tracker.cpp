@@ -13367,7 +13367,7 @@ void testBoxAtPageEnd() {
   const Buf rows = makePage(320, 9000);
   // loses: the first wheel step in the box is lost, after one on the way there.
   // within: how far below the area's top the box begins, or how much of it lies above (#4583).
-  for (const auto& [tall, loses, within] : {std::tuple(180, false, 60), std::tuple(240, false, 60), std::tuple(240, true, 60),
+  for (const auto& [tall, loses, within] : {std::tuple(180, false, 40), std::tuple(240, false, 40), std::tuple(240, true, 40),
                                             std::tuple(240, false, -30), std::tuple(210, false, -10)}) {
     Page page;
     const int top = page.page.h - height + within;
@@ -13405,10 +13405,11 @@ void testBoxAtPageEnd() {
   // a page that scrolls smoothly. And with a contents list at the other edge
   // that sticks as well and takes the wheel there, or has nothing left to
   // scroll and keeps the wheel from the page all the same (#4583).
-  constexpr int menu = 100, bar = 44, list = 250;
+  constexpr int bar = 44, list = 250;
   for (const int sticks : {200, 1100})
     for (const int kind : {0, 1, 2, 3, 4, 5, 6, 7, 8, 9}) {
       Page page;
+      const int menu = kind == 9 ? 56 : 100;  // one that is seen to scroll is as narrow as on a real page
       int listed = 0, browsed = 0;  // how far the contents list and the side bar are scrolled
       if (kind == 7) page.pace = 20;
       if (kind == 3)
