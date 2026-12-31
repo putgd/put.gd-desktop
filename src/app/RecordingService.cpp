@@ -8,14 +8,21 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QMetaObject>
+#include <QScopeGuard>
+#include <QThread>
 #include <QTimer>
 #include <QUuid>
-#include <memory>
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <fcntl.h>
+#include <memory>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <utility>
+#include <vector>
 #include "putgd/strings/resident.h"
 
 namespace putgd {
@@ -23,13 +30,99 @@ namespace {
 Error invalid(const QString& message) { return {"invalid_request", message, {}}; }
 // What an export's output depends on: format, codec, size and the two sound sources.
 QJsonArray outputChoice(const QJsonObject& c) { return QJsonArray{c["format"], c["codec"], c["maxEdge"], c["audio"].toObject()["system"], c["audio"].toObject()["microphone"]}; }
-// Replaces a file only once the whole copy is beside it: a full disk or a lost drive leaves the old file.
-bool placeCopy(const QString& from, const QString& to, bool replace) {
-    if (!replace || !QFileInfo::exists(to)) return QFile::copy(from, to);
-    const auto part = QFileInfo(to).absolutePath() + "/.putgd-" + QUuid::createUuid().toString(QUuid::WithoutBraces) + ".part";
-    if (QFile::copy(from, part) && std::rename(QFile::encodeName(part).constData(), QFile::encodeName(to).constData()) == 0) return true;
-    QFile::remove(part);
-    return false;
+enum class CopyResult {
+    Copied,
+    Failed,
+    Cancelled
+};
+// Moves `from` to `to` atomically on the same filesystem without copying bytes.
+// Never deletes `from` on failure and never clobbers an existing `to` when `replace` is false.
+RecordingService::CopyPlacement tryRenameSameFs(
+    const QString& from, const QString& to, bool replace,
+    RecordingService::NoReplaceFallbackMode mode = RecordingService::NoReplaceFallbackMode::Normal) {
+    const QByteArray src = QFile::encodeName(from);
+    const QByteArray dst = QFile::encodeName(to);
+    if (replace) {
+        if (::rename(src.constData(), dst.constData()) == 0) return RecordingService::CopyPlacement::Moved;
+        return errno == EXDEV ? RecordingService::CopyPlacement::CrossDevice : RecordingService::CopyPlacement::Failed;
+    }
+#if defined(Q_OS_LINUX) && defined(RENAME_NOREPLACE)
+    if (mode == RecordingService::NoReplaceFallbackMode::Normal) {
+        if (::renameat2(AT_FDCWD, src.constData(), AT_FDCWD, dst.constData(), RENAME_NOREPLACE) == 0)
+            return RecordingService::CopyPlacement::Moved;
+        if (errno == EXDEV) return RecordingService::CopyPlacement::CrossDevice;
+        if (errno != EINVAL && errno != ENOSYS && errno != EOPNOTSUPP) return RecordingService::CopyPlacement::Failed;
+    }
+#endif
+    if (mode != RecordingService::NoReplaceFallbackMode::NoRenameat2OrLink) {
+        if (::link(src.constData(), dst.constData()) == 0) {
+            ::unlink(src.constData());
+            return RecordingService::CopyPlacement::Moved;
+        }
+        if (errno == EXDEV) return RecordingService::CopyPlacement::CrossDevice;
+        if (errno != EPERM && errno != EOPNOTSUPP && errno != ENOSYS && errno != EMLINK)
+            return RecordingService::CopyPlacement::Failed;
+    }
+    struct stat existing{};
+    if (::lstat(dst.constData(), &existing) == 0 || errno != ENOENT) return RecordingService::CopyPlacement::Failed;
+    if (::rename(src.constData(), dst.constData()) == 0) return RecordingService::CopyPlacement::Moved;
+    return errno == EXDEV ? RecordingService::CopyPlacement::CrossDevice : RecordingService::CopyPlacement::Failed;
+}
+// Cross-filesystem fallback: copies `srcFd` into a private sibling temp file beside `to`
+// and moves it into place only once the whole copy finishes, so a full disk, cancellation
+// or lost drive leaves any existing destination untouched.
+CopyResult copyFdToDestination(
+    int srcFd, mode_t mode, const QString& to, bool replace, const std::atomic_bool* cancel,
+    RecordingService::NoReplaceFallbackMode noReplaceMode = RecordingService::NoReplaceFallbackMode::Normal,
+    const RecordingService::SaveCopyChunkHook& chunkHook = {}) {
+    if (cancel && cancel->load()) return CopyResult::Cancelled;
+    const QByteArray dstBytes = QFile::encodeName(to);
+    if (!replace) {
+        struct stat existing{};
+        if (::lstat(dstBytes.constData(), &existing) == 0 || errno != ENOENT) return CopyResult::Failed;
+    }
+    const QString part = QDir(QFileInfo(to).absolutePath()).filePath(
+        QStringLiteral(".putgd-") + QUuid::createUuid().toString(QUuid::WithoutBraces) + QStringLiteral(".part"));
+    const QByteArray partBytes = QFile::encodeName(part);
+    int dstFd = ::open(partBytes.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (dstFd < 0) return CopyResult::Failed;
+    bool committed = false;
+    const auto cleanup = qScopeGuard([&] {
+        if (dstFd >= 0) ::close(dstFd);
+        if (!committed) ::unlink(partBytes.constData());
+    });
+    std::vector<char> buffer(1024 * 1024);
+    qint64 totalWritten = 0;
+    for (;;) {
+        if (cancel && cancel->load()) return CopyResult::Cancelled;
+        ssize_t got = 0;
+        do {
+            got = ::read(srcFd, buffer.data(), buffer.size());
+        } while (got < 0 && errno == EINTR);
+        if (got < 0) return CopyResult::Failed;
+        if (got == 0) break;
+        ssize_t written = 0;
+        while (written < got) {
+            if (cancel && cancel->load()) return CopyResult::Cancelled;
+            ssize_t n = 0;
+            do {
+                n = ::write(dstFd, buffer.data() + written, static_cast<size_t>(got - written));
+            } while (n < 0 && errno == EINTR);
+            if (n <= 0) return CopyResult::Failed;
+            written += n;
+        }
+        totalWritten += got;
+        if (chunkHook) chunkHook(part, totalWritten);
+    }
+    if (mode != 0 && ::fchmod(dstFd, mode & mode_t(0777)) != 0) {}
+    const int closeRc = ::close(dstFd);
+    dstFd = -1;
+    if (closeRc != 0) return CopyResult::Failed;
+    if (cancel && cancel->load()) return CopyResult::Cancelled;
+    if (tryRenameSameFs(part, to, replace, noReplaceMode) != RecordingService::CopyPlacement::Moved)
+        return CopyResult::Failed;
+    committed = true;
+    return CopyResult::Copied;
 }
 bool integer(const QJsonValue& value, qint64 min, qint64 max, qint64* out) {
     if (!value.isDouble()) return false;
@@ -86,6 +179,7 @@ Error UnavailableRecordingBackend::unavailable() const { return {"recording_unav
 RecordingService::RecordingService(QString stagingRoot, Host host, QObject* parent)
     : QObject(parent), silence_(this), stagingRoot_(std::move(stagingRoot)), host_(std::move(host)), backend_(std::make_unique<UnavailableRecordingBackend>()) {
     diagnosticCopies_.setMaxThreadCount(1);
+    saveCopies_.setMaxThreadCount(1);
     silence_.setSingleShot(true);
     connect(&silence_, &QTimer::timeout, this, [this] {
         if (!session_ || !watched(session_->state)) return;
@@ -137,16 +231,25 @@ void RecordingService::discardStaging(const QString& root) {
     if (!dir.exists()) return;
     for (const auto& name : dir.entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot)) QDir(dir.filePath(name)).removeRecursively();
 }
+RecordingService::CopyPlacement RecordingService::tryPlaceSameFsForTesting(
+    const QString& from, const QString& to, bool replace, NoReplaceFallbackMode mode) {
+    return tryRenameSameFs(from, to, replace, mode);
+}
 void RecordingService::shutdown() {
     if (stopping_) return;
     stopping_ = true;
     silence_.stop();
     unwatchClicks();
+    // Let an in-flight cross-filesystem Save a copy finish before tearing down
+    // staging or discarding the session so quitting never loses the recording.
+    const auto inFlightCopy = session_ ? session_->saveCopy : std::shared_ptr<InFlightSaveCopy>{};
+    saveCopies_.waitForDone();
+    const bool preserveStaging = inFlightCopy && inFlightCopy->failed.load();
     if (session_ && backend_) {
         closeShell(*session_);
         backend_->control(session_->op.id, "cancel", {}, [](Error, QJsonObject) {});
         backend_->discard(session_->op.id);
-        if (!qEnvironmentVariableIsEmpty("PUTGD_RECORD_KEEP_WORKING")) QDir(session_->staging).removeRecursively();
+        if (!preserveStaging && !qEnvironmentVariableIsEmpty("PUTGD_RECORD_KEEP_WORKING")) QDir(session_->staging).removeRecursively();
     }
     session_.reset();
     diagnosticCopies_.waitForDone();
@@ -378,6 +481,7 @@ void RecordingService::fail(Error error) {
     closeShell(*session_);
     auto s = std::move(*session_);
     session_.reset();
+    if (s.saveCopy) s.saveCopy->cancel.store(true);
     backend_->discard(s.op.id);
     QDir(s.staging).removeRecursively();
     // Which step ended it and how long in (#250): a timeout names its step,
@@ -398,6 +502,7 @@ void RecordingService::cancelActive(JsonReply reply) {
     closeShell(*session_);
     auto s = std::move(*session_);
     session_.reset();
+    if (s.saveCopy) s.saveCopy->cancel.store(true);
     backend_->control(s.op.id, "cancel", {}, [](Error, QJsonObject) {});
     backend_->discard(s.op.id);
     QDir(s.staging).removeRecursively();
@@ -1157,6 +1262,11 @@ void RecordingService::commandSession(const QString& command, const QJsonObject&
         const bool inspect = reviewAction == "inspect";
         const bool cancelExport = reviewAction == "cancelExport";
         if (s.state == RecordingState::Exporting && !inspect && !cancelExport) { reply({"recording_state", putgd::strings::resident::recording_service::the_review_controls_are_disabled(), {{"state", recording::stateName(s.state)}}}, {}); return; }
+        if (cancelExport && s.saveCopy) {
+            s.saveCopy->cancel.store(true);
+            reply({}, {{"action", reviewAction}, {"state", recording::stateName(s.state)}, {"edit", s.edit.toJson()}});
+            return;
+        }
         const auto generation = s.generation;
         auto answer = [this, reply](Error error, QJsonObject result) {
             if (error) { reply(error, {}); return; }
@@ -1224,7 +1334,8 @@ void RecordingService::exportTo(const QString& command, const QJsonObject& param
         destination = params["path"].toString();
         overwrite = params["overwrite"].toBool();
         if (!QDir::isAbsolutePath(destination) || !destination.endsWith("." + s.config.extension(), Qt::CaseInsensitive)) { reply(invalid(putgd::strings::resident::recording_service::save_copy_path(s.config.extension())), {}); return; }
-        if (QFileInfo::exists(destination) && !overwrite) { reply({"file_exists", putgd::strings::resident::recording_service::the_file_already_exists_pass(), {}}, {}); return; }
+        const QFileInfo existing(destination);
+        if ((existing.exists() || existing.isSymLink()) && !overwrite) { reply({"file_exists", putgd::strings::resident::recording_service::the_file_already_exists_pass(), {}}, {}); return; }
     } else {
         qint64 revision = 0;
         if (!integer(params["revision"], 1, 1LL << 52, &revision)) { reply(invalid(putgd::strings::resident::recording_service::upload_takes_the_edit_revision()), {}); return; }
@@ -1278,7 +1389,7 @@ void RecordingService::exportTo(const QString& command, const QJsonObject& param
     // poll inspect: `lastExport` and the operation carry the outcome.
     reply({}, publicJson(s));
     if (!session_ || session_->generation != generation) return;
-    auto exported = [this, command, destination, overwrite, output, edit, config, done, requestedEncrypt, profileId](Error error, QJsonObject result) {
+    auto exported = [this, generation, command, destination, overwrite, output, edit, config, done, requestedEncrypt, profileId](Error error, QJsonObject result) {
         auto& s = *session_;
         // Past its deadline the helper may still be exporting; its late result says when it stops.
         if (error.code != "recording_helper_timeout") s.helperExporting = false;
@@ -1303,17 +1414,92 @@ void RecordingService::exportTo(const QString& command, const QJsonObject& param
         if (!error && file.size() > maximum) error = {"input_excessive", putgd::strings::resident::recording_service::the_exported_clip_exceeds_the(), {{"bytes", double(file.size())}, {"limit", double(maximum)}}};
         if (error) { failed(error); return; }
         if (command == "saveCopy") {
-            if (!placeCopy(output, destination, overwrite)) { failed({"local_save_failed", putgd::strings::resident::recording_service::cannot_write_the_copy(), {{"path", destination}}}); return; }
-            QFile::setPermissions(destination, QFile::ReadOwner | QFile::WriteOwner);
-            QFile::remove(output);
-            s.lastExport["status"] = "saved";
-            s.lastExport["bytes"] = double(file.size());
-            s.lastExport["durationUs"] = result.value("durationUs");
-            // Only the completed local copy is a saved result; output is disposable staging.
-            s.savedCopyPath = destination;
-            backend_->control(s.op.id, "savedCopy", {{"path", destination}, {"revision", double(edit.revision)}, {"config", config.toJson()}}, [](Error, QJsonObject) {});
-            transition(s, RecordingState::Reviewing);
-            if (done) done({}, publicJson(s));
+            const qint64 bytes = file.size();
+            const QJsonValue durationUs = result.value("durationUs");
+            // Tighten permissions inside private staging before moving so the copy is
+            // never transiently readable by other users at the destination.
+            QFile::setPermissions(output, QFile::ReadOwner | QFile::WriteOwner);
+            const auto noReplaceMode = saveCopyNoReplaceModeForTesting_;
+            const auto placed = saveCopyRenameHookForTesting_
+                ? saveCopyRenameHookForTesting_(output, destination, overwrite)
+                : tryRenameSameFs(output, destination, overwrite, noReplaceMode);
+            if (placed == CopyPlacement::Moved) {
+                s.lastExport["status"] = "saved";
+                s.lastExport["bytes"] = double(bytes);
+                s.lastExport["durationUs"] = durationUs;
+                // Only the completed local copy is a saved result; output is disposable staging.
+                s.savedCopyPath = destination;
+                backend_->control(s.op.id, "savedCopy", {{"path", destination}, {"revision", double(edit.revision)}, {"config", config.toJson()}}, [](Error, QJsonObject) {});
+                transition(s, RecordingState::Reviewing);
+                if (done) done({}, publicJson(s));
+                return;
+            }
+            if (placed == CopyPlacement::Failed) {
+                failed({"local_save_failed", putgd::strings::resident::recording_service::cannot_write_the_copy(), {{"path", destination}}});
+                return;
+            }
+            // Cross-filesystem (EXDEV): pin the staged export and copy off the main thread.
+            const int srcFd = ::open(QFile::encodeName(output).constData(), O_RDONLY | O_CLOEXEC);
+            if (srcFd < 0) {
+                failed({"local_save_failed", putgd::strings::resident::recording_service::cannot_write_the_copy(), {{"path", destination}}});
+                return;
+            }
+            auto fdGuard = std::shared_ptr<int>(new int(srcFd), [](int* fd) {
+                if (*fd >= 0) ::close(*fd);
+                delete fd;
+            });
+            auto inFlight = std::make_shared<InFlightSaveCopy>();
+            s.saveCopy = inFlight;
+            QPointer<RecordingService> guard(this);
+            auto workerHook = saveCopyWorkerHookForTesting_;
+            auto chunkHook = saveCopyChunkHookForTesting_;
+            saveCopies_.start([this, guard, generation, fdGuard, output, destination, overwrite, bytes, durationUs, edit, config, done, inFlight, workerHook, chunkHook, noReplaceMode]() {
+                if (workerHook) workerHook(QThread::currentThread(), inFlight->cancel);
+                const CopyResult outcome = copyFdToDestination(*fdGuard, S_IRUSR | S_IWUSR, destination, overwrite, &inFlight->cancel, noReplaceMode, chunkHook);
+                if (*fdGuard >= 0) {
+                    ::close(*fdGuard);
+                    *fdGuard = -1;
+                }
+                if (outcome == CopyResult::Copied) {
+                    // The destination now holds the complete copy; disposable staging export can be removed.
+                    QFile::remove(output);
+                } else if (outcome == CopyResult::Failed) {
+                    // Preserve `output` if the service is shutting down so a failed cross-FS copy
+                    // during quit never loses the recording from both places; a live session removes
+                    // disposable staging below when returning to Reviewing.
+                    inFlight->failed.store(true);
+                }
+                QMetaObject::invokeMethod(this, [guard, generation, outcome, output, destination, bytes, durationUs, edit, config, done, inFlight]() {
+                    if (!guard || guard->stopping_ || !guard->session_ || guard->session_->generation != generation) return;
+                    auto& s = *guard->session_;
+                    if (s.saveCopy == inFlight) s.saveCopy.reset();
+                    if (s.state != RecordingState::Exporting) return;
+                    if (outcome == CopyResult::Cancelled) {
+                        QFile::remove(output);
+                        s.lastExport["status"] = "cancelled";
+                        s.lastExport.remove("error");
+                        guard->transition(s, RecordingState::Reviewing);
+                        if (done) done({}, guard->publicJson(s));
+                        return;
+                    }
+                    if (outcome != CopyResult::Copied) {
+                        QFile::remove(output);
+                        const Error cause{"local_save_failed", putgd::strings::resident::recording_service::cannot_write_the_copy(), {{"path", destination}}};
+                        s.lastExport["status"] = "failed";
+                        s.lastExport["error"] = cause.toJson();
+                        guard->transition(s, RecordingState::Reviewing);
+                        if (done) done(cause, {});
+                        return;
+                    }
+                    s.lastExport["status"] = "saved";
+                    s.lastExport["bytes"] = double(bytes);
+                    s.lastExport["durationUs"] = durationUs;
+                    s.savedCopyPath = destination;
+                    guard->backend_->control(s.op.id, "savedCopy", {{"path", destination}, {"revision", double(edit.revision)}, {"config", config.toJson()}}, [](Error, QJsonObject) {});
+                    guard->transition(s, RecordingState::Reviewing);
+                    if (done) done({}, guard->publicJson(s));
+                }, Qt::QueuedConnection);
+            });
             return;
         }
         // The destination's own rules, now with the exact file and before anything is admitted: a refusal sends
