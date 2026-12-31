@@ -168,11 +168,6 @@ void OAuthFolderPanel::setSignIn(SignIn state, const QUrl& url) {
     sync();
 }
 
-void OAuthFolderPanel::setShareByDefault(bool share) {
-    shareByDefault_ = share;
-    sync();
-}
-
 void OAuthFolderPanel::setCustomClientShown(bool shown) {
     if (!built_) return;
     customClientShown_ = shown;

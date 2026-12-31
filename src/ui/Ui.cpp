@@ -2191,7 +2191,6 @@ Banner::Banner(Tone tone, const QString& text, QWidget* parent) : QWidget(parent
 }
 void Banner::setTone(Tone tone) { tone_ = tone; styleContent(); placeAction(); update(); }
 void Banner::setText(const QString& text) { text_->setText(text); setAccessibleName(text); placeAction(); }
-void Banner::setIcon(const QIcon& icon) { icon_ = icon; update(); }
 void Banner::setTinted(bool tinted) { tinted_ = tinted; update(); }
 void Banner::setAction(const QString& text) {
     action_->setText(text);
@@ -2266,8 +2265,7 @@ void Banner::paintEvent(QPaintEvent*) {
         lineHeight = firstRow.height();
     }
     const QRect glyph(space(Space::m), firstRow.y() + (lineHeight - side) / 2, side, side);
-    if (!icon_.isNull()) icon_.paint(&painter, glyph);
-    else if (tone_ == Tone::Success) paintChromeGlyph(painter, glyph, "check", tone);
+    if (tone_ == Tone::Success) paintChromeGlyph(painter, glyph, "check", tone);
     else if (tone_ == Tone::Info) {
         const int helpSide = scaled(14);
         painter.drawImage(QRect(glyph.center() - QPoint(helpSide / 2, helpSide / 2), QSize(helpSide, helpSide)), IconArt::symbol("info", colors.textMuted, std::max(1, (helpSide + 23) / 24)));

@@ -130,7 +130,6 @@ public:
     void setTone(Tone);
     Tone tone() const { return tone_; }
     void setText(const QString&);
-    void setIcon(const QIcon&); // Null restores the tone's glyph.
     void setAction(const QString& text); // Empty hides the action.
     void setDismissible(bool);
     void setDismissible(bool, const QString& name);
@@ -151,7 +150,6 @@ private:
     void styleContent();
     void placeAction();
     Tone tone_;
-    QIcon icon_;
     QGridLayout* row_;
     QLabel* text_;
     QWidget* content_;

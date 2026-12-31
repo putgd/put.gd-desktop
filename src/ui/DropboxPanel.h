@@ -25,7 +25,7 @@ public:
     QJsonObject settings() const override;
 
     // Subfolder catalog returned by inspectAccount / connectAccount / createFolder.
-    void setFolders(const QJsonArray& folders, const QString& selectFolderPath = {}, const QString& selectFolderName = {});
+    void setFolders(const QJsonArray& folders);
     void selectFolder(const QString& folderPath, const QString& folderName);
     bool setFolderByPath(const QString& folderPath);
     // Custom App key override controls (Credentials card).
@@ -34,8 +34,6 @@ public:
 
     QMap<QString, QString> typedSecrets() const;
     bool hasTypedSecrets() const;
-    bool inputValid() const { return clientValid_; }
-    QString inputProblem() const { return clientProblem_; }
     void setTypedSecrets(const QMap<QString, QString>& values);
     void clearTypedSecrets();
 

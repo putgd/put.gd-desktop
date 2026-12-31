@@ -21,12 +21,10 @@ public:HistoryWindow(UiSession&,QWidget* parent=nullptr);void refresh();QJsonObj
  // state or cancels it; the reply is the chooser's state.
  void saveAsDialogCommand(const QString& action,const QString& id,std::function<void(Error,QJsonObject)> reply);
  FileDialog& saveAsDialog(){return *chooser_;}
- // The compact failure metadata line in row coordinates, shared with tests.
- static QRect failureTextArea(const QSize& row,bool gallery,bool dayHeading);
  // Row metadata, shared by the delegate and document-format regression tests.
  // failureFacts: a compact failure's first detail facts, shown between its label and time.
  // gallery: a gallery card's detail line, which gives a page items · size · state.
- static void metadataDocument(QTextDocument&,const QModelIndex&,int width,bool createdColumn,bool bounded=false,bool compact=false,bool separated=false,int failureFacts=0,bool gallery=false);
+ static void metadataDocument(QTextDocument&,const QModelIndex&,int width,bool bounded=false,bool compact=false,int failureFacts=0,bool gallery=false);
  // ui.history: drive the open page as its controls do. Actions: inspect,
  // retryLoading, copyDeletionDetails, clearFilters (scope "filters" or "all"), select (ids), clearSelection,
  // openDetails, closeDetails, expandPreview, closePreview, showSavedCopy and
@@ -158,7 +156,7 @@ private:
  QString shownItemId_,shownPreviewPath_;
  FileDialog* chooser_=nullptr;
  QToolButton *filtersToggle_=nullptr,*clearFilters_=nullptr,*detailsBack_=nullptr,*detailsClose_=nullptr;QWidget *selectionBar_=nullptr,*emptyState_=nullptr;QLabel *selectionCount_=nullptr,*selectionLinkHint_=nullptr,*emptyBody_=nullptr;QPushButton *copyLinks_=nullptr,*deleteSelected_=nullptr,*resetView_=nullptr,*retryLoading_=nullptr,*remove_=nullptr;bool compact_=false,detailsOpen_=false,detailsFromGallery_=false,restoreDetailsOpen_=false,restoreScroll_=false;int galleryScroll_=0,listScroll_=0;
- void chooseCategory(const QString& key);QString category_;QHash<QString,QAction*> categories_;QWidget *footerBar_=nullptr,*footerRow_=nullptr;QWidget* columns_=nullptr;
+ void chooseCategory(const QString& key);QString category_;QHash<QString,QAction*> categories_;QWidget *footerBar_=nullptr,*footerRow_=nullptr;
  // The page heading's count note and the pager's position.
  void updateCountNote();void updatePager();QString countNote()const;QJsonObject pageState()const;
  void goToPage(int page);int pageCount()const;int pagerTotal_=0;

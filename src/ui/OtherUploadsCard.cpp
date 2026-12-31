@@ -17,8 +17,6 @@ namespace {
 
 const QString addChoice = QStringLiteral("\x01add");
 }
-QString OtherUploadsCard::noneLabel() { return strings::history::other_uploads::none(); }
-QString OtherUploadsCard::addChoiceLabel() { return strings::history::other_uploads::add_choice(); }
 
 OtherUploadsCard::OtherUploadsCard(QWidget* parent) : QWidget(parent) {
     setObjectName(QStringLiteral("otherUploadsCard"));
@@ -117,10 +115,10 @@ void OtherUploadsCard::sync() {
     {
         const QSignalBlocker block(picker_);
         picker_->clear();
-        picker_->addItem(noneLabel(), QString());
+        picker_->addItem(strings::history::other_uploads::none(), QString());
         for (const auto& c : std::as_const(choices_)) picker_->addItem(c.label, c.id);
         picker_->insertSeparator(picker_->count());
-        picker_->addItem(addChoiceLabel(), addChoice);
+        picker_->addItem(strings::history::other_uploads::add_choice(), addChoice);
         picker_->setCurrentIndex(qMax(0, picker_->findData(current_)));
     }
     line_->setText(line());
@@ -129,7 +127,7 @@ void OtherUploadsCard::sync() {
 QJsonObject OtherUploadsCard::state() const {
     QJsonArray choices;
     for (const auto& c : choices_) choices.append(QJsonObject{{"profileId", c.id}, {"label", c.label}, {"encryptedLinks", c.encryptedLinks}, {"albums", c.albums}});
-    QJsonObject out{{"shown", !isHidden()}, {"choices", choices}, {"line", line()}, {"noneChoice", noneLabel()}, {"addChoice", addChoiceLabel()}};
+    QJsonObject out{{"shown", !isHidden()}, {"choices", choices}, {"line", line()}, {"noneChoice", strings::history::other_uploads::none()}, {"addChoice", strings::history::other_uploads::add_choice()}};
     out["otherUploads"] = current_.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(current_);
     return out;
 }

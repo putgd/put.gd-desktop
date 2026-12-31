@@ -1,7 +1,6 @@
 #include "QuickRedactRunner.h"
 #include "core/ParentDeath.h"
 #include <QCoreApplication>
-#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QHash>
 #include <QJsonArray>
@@ -148,7 +147,6 @@ QList<editor::quickRedact::PatternOutcome> matchInChild(const QStringList& subje
   ::syscall(SYS_close_range,3U,~0U,CLOSE_RANGE_CLOEXEC);
 #endif
  });
- QElapsedTimer clock;clock.start();
  process.start(program(),{QStringLiteral("--match-patterns")});
  if(!process.waitForStarted(int(qBound(qint64(1),deadline.remainingTime(),qint64(2000))))){process.kill();process.waitForFinished(1000);return out;}
  ++starts;

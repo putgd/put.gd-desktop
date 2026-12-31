@@ -221,17 +221,16 @@ bool appearanceState(const QJsonValue& value){
 }
 Error validateUiState(const QJsonObject& state){
  if(QJsonDocument(state).toJson(QJsonDocument::Compact).size()>maximumUiStateBytes)return {"ui_state_too_large",putgd::strings::ui::view_state::window_state_is_over_the(),{}};
- for(const auto& key:QStringList{"settings","history","activity"})if(state[key].isObject()&&state[key].toObject().contains("stateError")){
+ for(const auto& key:QStringList{"settings","history"})if(state[key].isObject()&&state[key].toObject().contains("stateError")){
   const auto reason=state[key].toObject()["stateError"].toString();
   if(reason=="ui_state_too_large")return {"ui_state_too_large",putgd::strings::ui::view_state::window_state_is_over_the(),{}};
   if(reason=="request_awaiting_acceptance")return {"ui_request_pending",putgd::strings::ui::view_state::a_request_is_still_being(),{}};
   return {"ui_state_unclassified",putgd::strings::ui::view_state::your_draft_contains_unsupported_destination(),{}};
  }
- bool valid=fields(state,{"schemaVersion","settings","history","activity","main","appearance"})&&state["schemaVersion"]==1&&(!state.contains("appearance")||appearanceState(state["appearance"]));
+ bool valid=fields(state,{"schemaVersion","settings","history","main","appearance"})&&state["schemaVersion"]==1&&(!state.contains("appearance")||appearanceState(state["appearance"]));
  if(state.contains("main")){const auto main=state["main"].toObject();valid=valid&&fields(state["main"],{"page","geometry"})&&geometry(main["geometry"])&&main["page"].isDouble()&&main["page"].toDouble()==main["page"].toInt()&&main["page"].toInt()>=0&&main["page"].toInt()<=2;}
  if(state.contains("settings"))valid=valid&&state["settings"].isObject()&&settingsState(state["settings"].toObject());
  if(state.contains("history"))valid=valid&&state["history"].isObject()&&historyState(state["history"].toObject());
- if(state.contains("activity")){const auto s=state["activity"].toObject();valid=valid&&fields(state["activity"],{"selectedId","selectedItemId","collapsedIds","geometry"})&&s["selectedId"].isString()&&s["selectedItemId"].isString()&&stringArray(s["collapsedIds"],10000)&&geometry(s["geometry"]);}
  return valid?Error{}:Error{"ui_state_invalid",putgd::strings::ui::view_state::window_has_unsupported_settings_unsaved(),{}};
 }
 }

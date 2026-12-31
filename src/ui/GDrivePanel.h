@@ -27,11 +27,10 @@ public:
     QJsonObject settings() const override;
 
     // Folder catalog returned by inspectAccount / connectAccount / createFolder.
-    void setFolders(const QJsonArray& folders, const QString& selectFolderId = {}, const QString& selectFolderName = {});
+    void setFolders(const QJsonArray& folders);
     void selectFolder(const QString& folderId, const QString& folderName);
     bool setFolderById(const QString& folderId);
     // Custom OAuth Desktop client JSON controls (Credentials card).
-    void setAllowLoopbackEndpoints(bool allow);
     void setStored(bool clientStored, bool sessionStored, bool known);
     bool needsCustomClientRow() const;
 
@@ -41,8 +40,6 @@ public:
 
     QMap<QString, QString> typedSecrets() const;
     bool hasTypedSecrets() const;
-    bool inputValid() const { return clientValid_; }
-    QString inputProblem() const { return clientProblem_; }
     void setTypedSecrets(const QMap<QString, QString>& values);
     void clearTypedSecrets();
 

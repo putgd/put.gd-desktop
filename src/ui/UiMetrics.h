@@ -12,8 +12,8 @@ constexpr int header = 56, icon = 20, splitZone = 26;
 // A split button's menu half: a full 32 px pointer target with the same small
 // chevron (combo boxes and menu buttons keep splitZone for their chevron).
 constexpr int splitArrow = 32;
-constexpr int navRow = 38, destinationRow = 68, historyRow = 76, thumbWidth = 80, thumbHeight = 50;
-constexpr int sidebar = 216, settingsSidebar = sidebar, destinationSidebar = sidebar, inspector = 340;
+constexpr int navRow = 38, destinationRow = 68, historyRow = 76;
+constexpr int sidebar = 216, inspector = 340;
 // Each form family measures its labels up to this bound.
 constexpr int labelGutter = 220;
 // Responsive content (ColumnRule): one readable column up to contentColumn; two columns of at
@@ -24,10 +24,9 @@ constexpr int historyDetailsShare = 30, historyDetailsMaximum = 560;
 }
 // Type sizes and minimum line boxes in logical pixels.
 namespace Type {
-constexpr int caption = 12, metadata = caption, micro = caption, maskBadge = 12;
+constexpr int caption = 12, metadata = caption, micro = caption;
 constexpr int body = 14, label = 14, section = 16, page = 22, compactPage = 20, technical = 13, display = 28;
 constexpr int captionLine = 16, bodyLine = 20, sectionLine = 22, pageLine = 28;
-constexpr int sectionAbove = 24, sectionBelow = 8;
 }
 enum class Space { xs = 4, s = 8, m = 12, l = 16, xl = 24, xxl = 32 };
 // Decorative gaps and insets follow text only up to 1.15x; line boxes and

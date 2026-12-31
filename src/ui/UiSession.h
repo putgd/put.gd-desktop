@@ -60,7 +60,6 @@ signals:
  void operationsChanged();
  void initialized();
  void unavailable(Error);
- void stateChanged();
  // A storeCredentials or unlockCredentials job ended since the last snapshot,
  // such as the resident's startup unlock: saved-key hints may have changed.
  void credentialsChanged();

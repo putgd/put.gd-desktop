@@ -1355,7 +1355,7 @@ private slots:
    const auto idx=list->model()->index(row,0);
    for(const int w:{220,160,120,80,32,0}){
     QTextDocument doc;
-    HistoryWindow::metadataDocument(doc,idx,w,false,true,false,false,0,true);
+    HistoryWindow::metadataDocument(doc,idx,w,true,false,0,true);
     QVERIFY2(doc.idealWidth()<=w,qPrintable(QString("row %1 w=%2 idealWidth=%3 text=%4").arg(row).arg(w).arg(doc.idealWidth()).arg(doc.toPlainText())));
     if(w==0)QVERIFY(doc.toPlainText().isEmpty());
     else if(w>=80){
