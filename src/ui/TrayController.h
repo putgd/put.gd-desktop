@@ -277,7 +277,8 @@ private:
  // A row chosen in either tray's menu, with the host's activation token: work
  // that reads the screen waits for menuSettle_ first (#2081).
  void runMenuCommand(const QString& action,const QString& token);
- TrayMenuSettle menuSettle_;
+ // A child, so a test can find it and hold its fade.
+ TrayMenuSettle menuSettle_{this};
  void showView(const QString&);
  QString effectiveActivationToken(const QString& token = {}, bool forView = false) const;
  OperationService& operations_;
