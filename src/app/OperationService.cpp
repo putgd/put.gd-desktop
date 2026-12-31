@@ -39,6 +39,7 @@
 #include "core/ImageJob.h"
 #include "core/FastPng.h"
 #include "core/ImageFormat.h"
+#include "core/SanitizedPng.h"
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QCryptographicHash>
@@ -4184,7 +4185,21 @@ void OperationService::performCopy(Operation op,bool explicitCopy,JsonReply repl
   return suppression->isEmpty();
  });
 }
-static QJsonObject readHistoryImage(const QString& path,const QString& id,const std::shared_ptr<CopyPayload>& prepared,const std::shared_ptr<std::atomic_bool>& cancelled,Error& e) {
+bool OperationService::tryFastPathHistoryPng(const QByteArray& bytes,const QString& mime,bool originalFile,const ResourceLimits& limits,Error& error) {
+ error={};
+ if(originalFile||mime!=QLatin1String("image/png"))return false;
+ QSize size;
+ if(inspectSanitizedPng(bytes,&size))return false;
+ const qint64 pixels=qint64(size.width())*size.height();
+ if(size.width()<1||size.height()<1||limits.imagePixels<1||limits.imageBytes<8||limits.maxFileBytes<1
+    ||pixels>limits.imagePixels||pixels>limits.imageBytes/8
+    ||bytes.size()>limits.imageBytes||bytes.size()>limits.maxFileBytes) {
+  error={"input_excessive",putgd::strings::core::image_job::the_image_exceeds_the_image(),{}};
+  return true;
+ }
+ return true;
+}
+static QJsonObject readHistoryImage(const QString& path,const QString& id,const std::shared_ptr<CopyPayload>& prepared,const std::shared_ptr<std::atomic_bool>& cancelled,Error& e,const QString& imageHelper={}) {
   HistoryStore store(path);const auto data=store.detail(id,&e);if(e)return QJsonObject{};
   const auto local=data["local"].toObject();
   if(local["status"]!="saved"||!data["mime"].toString().startsWith("image/")){e={"image_unavailable",putgd::strings::resident::operation_service::copy_image_needs_a_local(),{}};return QJsonObject{};}
@@ -4200,14 +4215,22 @@ static QJsonObject readHistoryImage(const QString& path,const QString& id,const 
   if(file.size()<1||file.size()>inputLimit){e={"image_limit",putgd::strings::resident::operation_service::image_is_too_large_to(),{}};return QJsonObject{};}
   const auto bytes=file.read(inputLimit+1);
   if(bytes.size()!=data["bytes"].toInteger()||QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex())!=data["sha256"].toString()){e={"artifact_changed",putgd::strings::resident::operation_service::the_local_copy_of_image(),{}};return QJsonObject{};}
+  if(cancelled&&cancelled->load()){e={"cancelled",putgd::strings::core::image_job::image_processing_cancelled(),{}};return QJsonObject{};}
   // Sixteen-bit RGBA uses eight bytes per pixel; retain that precision.
   ResourceLimits limits;limits.imagePixels=16000000;limits.imageBytes=128*1024*1024;limits.maxFileBytes=129*1024*1024;
+  // SHA-256-verified put.gd PNGs with a clean sanitized structure and bounded
+  // dimensions pass straight through without spawning ImageJob or decoding pixels.
+  if(OperationService::tryFastPathHistoryPng(bytes,data["mime"].toString(),data["originalFile"].toBool(),limits,e)) {
+   if(!e){prepared->kind="image";prepared->encodedImage=bytes;}
+   return QJsonObject{};
+  }
   // Generic image codecs stay in the transient GUI worker; the resident owns
   // only the bounded full-size PNG, never a preview or a persistent GUI cache.
   prepared->kind="image";
 #ifdef Q_OS_UNIX
-  prepared->encodedImage=ImageJob().decodePng(bytes,limits,e,cancelled);
+  prepared->encodedImage=ImageJob(imageHelper).decodePng(bytes,limits,e,cancelled);
 #else
+  Q_UNUSED(imageHelper);
   QBuffer input;input.setData(bytes);input.open(QIODevice::ReadOnly);QImageReader reader(&input);const auto size=reader.size();
   if(!size.isValid()||qint64(size.width())*size.height()>limits.imagePixels){e={"image_limit",putgd::strings::resident::operation_service::image_is_too_large_to(),{}};return QJsonObject{};}
   const auto image=reader.read();QBuffer output(&prepared->encodedImage);output.open(QIODevice::WriteOnly);
@@ -4220,8 +4243,8 @@ void OperationService::pinHistoryImage(const QString& id,JsonReply reply) {
  if(!ready_){reply(notReadyError(),{});return;}
  if(workersClosed_||stopping_){reply({"pin_failed",strings::core::pins::failed(),{}},{});return;}
  const auto prepared=std::make_shared<CopyPayload>();
- background([path=databasePath(),id,prepared,cancel=shutdownCancel_](Error& e){
-  return readHistoryImage(path,id,prepared,cancel,e);
+ background([path=databasePath(),id,prepared,cancel=shutdownCancel_,helper=imageHelper_](Error& e){
+  return readHistoryImage(path,id,prepared,cancel,e,helper);
  },[this,prepared,reply](Error e,QJsonObject){
   if(e){reply(e,{});return;}
   showPin(std::move(prepared->encodedImage),{},reply);
@@ -4229,15 +4252,15 @@ void OperationService::pinHistoryImage(const QString& id,JsonReply reply) {
 }
 
 void OperationService::copyHistoryImage(const QString& id,JsonReply reply) {
- const auto ticket=invalidateCopyEligibility();auto preparation=std::make_shared<CopyPreparationState>();preparation->revision=source_.clipboardRevision();const auto path=databasePath();auto prepared=std::make_shared<CopyPayload>();
+ const auto ticket=invalidateCopyEligibility();auto preparation=std::make_shared<CopyPreparationState>();preparation->revision=source_.clipboardRevision();const auto path=databasePath();auto prepared=std::make_shared<CopyPayload>();const auto helper=imageHelper_;
 #ifdef __GLIBC__
  heapReclamationPending_=true;
 #endif
  const auto eligible=[this,ticket,preparation]{return ticket==invocation_&&preparation->revision==source_.clipboardRevision();};
- queueCopy([prepared]{return *prepared;},[reply](Error e){reply(e,{{"copied",!e}});},eligible,false,[this,path,id,prepared,eligible,preparation](std::function<void(Error)> complete) {
+ queueCopy([prepared]{return *prepared;},[reply](Error e){reply(e,{{"copied",!e}});},eligible,false,[this,path,id,prepared,eligible,preparation,helper](std::function<void(Error)> complete) {
   if(!eligible()){complete({"copy_suppressed",putgd::strings::resident::operation_service::image_wasnt_copied_because_your(),{}});return;}
-  background([path,id,prepared,preparation](Error& e) {
-   return readHistoryImage(path,id,prepared,preparation->cancelled,e);
+  background([path,id,prepared,preparation,helper](Error& e) {
+   return readHistoryImage(path,id,prepared,preparation->cancelled,e,helper);
   },[complete,eligible,preparation](Error e,QJsonObject){if(preparation->cancelled->load()||!eligible())e={"copy_suppressed",putgd::strings::resident::operation_service::image_wasnt_copied_because_your(),{}};complete(e);});
  },{},preparation);
 }

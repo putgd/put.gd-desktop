@@ -627,6 +627,50 @@ private slots:
         QVERIFY(magicImageFormatHint(QByteArray("<svg></svg>", 11)).isEmpty());
         QVERIFY(magicImageFormatHint(QByteArray()).isEmpty());
     }
+
+    void sanitizedPngInspectorValidatesIhdr() {
+        const auto makeRawPng = [](quint32 w, quint32 h, quint8 bitDepth, quint8 colorType,
+                                   quint8 comp, quint8 filter, quint8 interlace,
+                                   const QByteArray& beforeIdat = {}, const QByteArray& afterIdat = {}) {
+            QByteArray ihdr(13, '\0');
+            qToBigEndian<quint32>(w, ihdr.data());
+            qToBigEndian<quint32>(h, ihdr.data() + 4);
+            ihdr[8] = char(bitDepth);
+            ihdr[9] = char(colorType);
+            ihdr[10] = char(comp);
+            ihdr[11] = char(filter);
+            ihdr[12] = char(interlace);
+            QByteArray out("\x89PNG\r\n\x1a\n", 8);
+            out.append(pngChunk("IHDR", ihdr));
+            out.append(beforeIdat);
+            out.append(pngChunk("IDAT", QByteArray(1, '\0')));
+            out.append(afterIdat);
+            out.append(pngChunk("IEND", {}));
+            return out;
+        };
+
+        // Valid 16-bit RGBA64, 1-bit grayscale, and indexed-color with PLTE pass.
+        QSize size;
+        QVERIFY(!inspectSanitizedPng(makeRawPng(11, 9, 16, 6, 0, 0, 0), &size));
+        QCOMPARE(size, QSize(11, 9));
+        QVERIFY(!inspectSanitizedPng(makeRawPng(8, 8, 1, 0, 0, 0, 0), &size));
+        QCOMPARE(size, QSize(8, 8));
+        QVERIFY(!inspectSanitizedPng(makeRawPng(4, 4, 4, 3, 0, 0, 1, pngChunk("PLTE", QByteArray(6, '\0'))), &size));
+        QCOMPARE(size, QSize(4, 4));
+
+        // Invalid compression, filter, interlace, (colorType, bitDepth) combinations,
+        // missing/malformed PLTE, and pre-IDAT chunks placed after IDAT all fail.
+        QCOMPARE(inspectSanitizedPng(makeRawPng(4, 4, 8, 6, 1, 0, 0)).code, QString("edit_output_invalid"));
+        QCOMPARE(inspectSanitizedPng(makeRawPng(4, 4, 8, 6, 0, 1, 0)).code, QString("edit_output_invalid"));
+        QCOMPARE(inspectSanitizedPng(makeRawPng(4, 4, 8, 6, 0, 0, 2)).code, QString("edit_output_invalid"));
+        QCOMPARE(inspectSanitizedPng(makeRawPng(4, 4, 1, 6, 0, 0, 0)).code, QString("edit_output_invalid"));
+        QCOMPARE(inspectSanitizedPng(makeRawPng(4, 4, 4, 2, 0, 0, 0)).code, QString("edit_output_invalid"));
+        QCOMPARE(inspectSanitizedPng(makeRawPng(4, 4, 16, 3, 0, 0, 0, pngChunk("PLTE", QByteArray(3, '\0')))).code, QString("edit_output_invalid"));
+        QCOMPARE(inspectSanitizedPng(makeRawPng(4, 4, 8, 5, 0, 0, 0)).code, QString("edit_output_invalid"));
+        QCOMPARE(inspectSanitizedPng(makeRawPng(4, 4, 8, 3, 0, 0, 0)).code, QString("edit_output_invalid"));
+        QCOMPARE(inspectSanitizedPng(makeRawPng(4, 4, 8, 3, 0, 0, 0, pngChunk("PLTE", QByteArray(4, '\0')))).code, QString("edit_output_invalid"));
+        QCOMPARE(inspectSanitizedPng(makeRawPng(4, 4, 8, 6, 0, 0, 0, {}, pngChunk("sRGB", QByteArray(1, '\0')))).code, QString("edit_output_invalid"));
+    }
 };
 
 QTEST_GUILESS_MAIN(FastPngTest)

@@ -44,6 +44,15 @@ quint32 crc(const char* data,qsizetype size){
  return quint32(c);
 }
 quint32 be32(const char* p){return (quint32(quint8(p[0]))<<24)|(quint32(quint8(p[1]))<<16)|(quint32(quint8(p[2]))<<8)|quint32(quint8(p[3]));}
+bool validIhdrFields(quint8 bitDepth,quint8 colorType,quint8 compression,quint8 filter,quint8 interlace) {
+ if(compression!=0||filter!=0||interlace>1)return false;
+ switch(colorType){
+  case 0: return bitDepth==1||bitDepth==2||bitDepth==4||bitDepth==8||bitDepth==16;
+  case 2: case 4: case 6: return bitDepth==8||bitDepth==16;
+  case 3: return bitDepth==1||bitDepth==2||bitDepth==4||bitDepth==8;
+  default: return false;
+ }
+}
 Error rejected(){return {"edit_output_invalid",putgd::strings::core::validation::unsanitized_image(),{}};}
 bool hasHiddenTransparentRgb(const QImage& decoded) {
  const int w=decoded.width(),h=decoded.height();
@@ -95,7 +104,7 @@ Error inspectSanitizedPng(const QByteArray& png,QSize* size){
  static constexpr char signature[8]={'\x89','P','N','G','\r','\n','\x1a','\n'};
  if(png.size()<8||std::memcmp(png.constData(),signature,8)!=0)return rejected();
  const char* const base=png.constData();
- qsizetype offset=8;quint32 seenMask=0;bool ended=false,data=false,dataClosed=false;quint32 width=0,height=0;
+ qsizetype offset=8;quint32 seenMask=0;bool ended=false,data=false;quint32 width=0,height=0;quint8 colorType=0;
  while(offset<png.size()){
   if(ended||png.size()-offset<12)return rejected();
   const auto length=be32(base+offset);
@@ -112,11 +121,19 @@ Error inspectSanitizedPng(const QByteArray& png,QSize* size){
    if(length!=13)return rejected();
    width=be32(base+offset+8);height=be32(base+offset+12);
    if(width<1||height<1||width>0x7fffffffU||height>0x7fffffffU)return rejected();
-  }else if(idx==7){if(dataClosed)return rejected();data=true;}
-  else{if(data)dataClosed=true;if(idx==8){if(length!=0||!data)return rejected();ended=true;}}
+   const auto* ihdr=reinterpret_cast<const quint8*>(base+offset+8);
+   colorType=ihdr[9];
+   if(!validIhdrFields(ihdr[8],colorType,ihdr[10],ihdr[11],ihdr[12]))return rejected();
+  }else if(idx==7){data=true;}
+  else if(idx==8){if(length!=0||!data)return rejected();ended=true;}
+  else{
+   // PLTE, tRNS, gAMA, cHRM, sRGB, pHYs must all appear before IDAT.
+   if(data)return rejected();
+   if(idx==1&&(length<3||length>768||length%3!=0))return rejected();
+  }
   seenMask|=bit;offset+=12+qsizetype(length);
  }
- if(!ended)return rejected();
+ if(!ended||(colorType==3&&(seenMask&(1U<<1))==0))return rejected();
  if(size)*size=QSize(int(width),int(height));
  return {};
 }
