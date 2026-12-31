@@ -155,14 +155,14 @@ void CaptureProcessController::sendBegin(){
 }
 void CaptureProcessController::cancel(){
  if(!busy()||cancelling_)return;
- cancelling_=true;screenHeld_.reset();releaseCrosshair();forgetHeldButtons();if(!failure_)failure_={"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}};if(auto ticket=preparation_.lock())ticket->failure_=failure_;deadline_.stop();
+ cancelling_=true;releaseScreen();releaseCrosshair();forgetHeldButtons();if(!failure_)failure_={"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}};if(auto ticket=preparation_.lock())ticket->failure_=failure_;deadline_.stop();
  if(ready_&&control_)control_->send("cancel",{{"nonce",nonce_},{"generation",QString::number(generation_)}});
  notifyEarlyTerminal();
  if(process_&&process_->state()!=QProcess::NotRunning)stopDeadline_.start(2000);else complete();
 }
 void CaptureProcessController::fail(Error error){
  if(!busy()||failure_)return;
- screenHeld_.reset();releaseCrosshair();forgetHeldButtons();logFailure(error);failure_=std::move(error);notifyEarlyTerminal();deadline_.stop();if(control_)control_->stop();if(process_&&process_->state()!=QProcess::NotRunning){process_->kill();stopDeadline_.start(2000);}else complete();
+ releaseScreen();releaseCrosshair();forgetHeldButtons();logFailure(error);failure_=std::move(error);notifyEarlyTerminal();deadline_.stop();if(control_)control_->stop();if(process_&&process_->state()!=QProcess::NotRunning){process_->kill();stopDeadline_.start(2000);}else complete();
 }
 void CaptureProcessController::receive(const QString& type,const QJsonObject& payload){
  if(!busy())return;
@@ -199,7 +199,7 @@ void CaptureProcessController::receive(const QString& type,const QJsonObject& pa
   // Keep the helper's own reason and details: they name the failed check and
   // its geometry, which a diagnostics package otherwise cannot recover (#331).
   failure_=code=="cancelled"?Error{"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}}:Error{code,reason.isEmpty()?genericReason:reason,details};
-  releaseCrosshair();forgetHeldButtons();logFailure(failure_);notifyEarlyTerminal();deadline_.stop();stopDeadline_.start(2000);return;
+  releaseScreen();releaseCrosshair();forgetHeldButtons();logFailure(failure_);notifyEarlyTerminal();deadline_.stop();stopDeadline_.start(2000);return;
  }
  if(type=="handoff"){
   if(!ready_||!previewed_||payload.size()!=2){fail(unavailable("capture_protocol","handoff_frame"));return;}
@@ -215,8 +215,9 @@ void CaptureProcessController::receive(const QString& type,const QJsonObject& pa
  }
  if(type=="screen_wanted"){
   if(!ready_||!begun_||resultReceived_||payload.size()!=2||!clearScreen_){fail(unavailable("capture_protocol","screen_frame"));return;}
-  clearScreen_([guard=QPointer<CaptureProcessController>(this),epoch=generation_](std::shared_ptr<void> held){
-   if(!guard||guard->generation_!=epoch||!guard->control_||guard->failure_||guard->exited_||guard->resultReceived_)return;
+  clearScreen_([guard=QPointer<CaptureProcessController>(this),epoch=generation_,ask=++screenAsk_](std::shared_ptr<void> held){
+   // Too late once the helper went on without it, or the capture ended.
+   if(!guard||guard->screenAsk_!=ask||!guard->control_)return;
    guard->screenHeld_=std::move(held);
    if(!guard->control_->send("screen_clear",{{"nonce",guard->nonce_},{"generation",QString::number(epoch)}})&&guard)guard->fail(unavailable("capture_protocol","screen_send"));
   });
@@ -224,7 +225,7 @@ void CaptureProcessController::receive(const QString& type,const QJsonObject& pa
  }
  if(type=="screen_read"){
   if(!ready_||!begun_||payload.size()!=2){fail(unavailable("capture_protocol","screen_frame"));return;}
-  screenHeld_.reset();return;
+  releaseScreen();return;
  }
  if(type=="cursor_image"){
   if(!ready_||!previewed_||payload.size()!=7||cursorFingerprint_.isEmpty()){fail(unavailable("capture_protocol","cursor_image"));return;}
@@ -236,14 +237,14 @@ void CaptureProcessController::receive(const QString& type,const QJsonObject& pa
    if(!ready_||!begun_||resultReceived_||payload.size()!=3||!screen::valid(reading,tool_)){
     fail(unavailable("capture_protocol","reading"));return;
    }
-   resultReceived_=true;acceptResult(screen::payload(reading));return;
+   releaseScreen();resultReceived_=true;acceptResult(screen::payload(reading));return;
   }
   // A region result also names the logical rectangle that was selected (#1363).
   const auto selection=payload["selection"].toArray();bool selectionOk=region_==payload.contains("selection")&&region_==payload.contains("layout")&&(!region_||(selection.size()==4&&X11NativeSnapshot::describes(payload["layout"].toArray())));
   for(const auto& value:selection)selectionOk=selectionOk&&value.isDouble()&&std::isfinite(value.toDouble());
   if(!ready_||!begun_||resultReceived_||payload.size()!=6+2*int(region_)||!selectionOk||!payload["bytes"].isString()||!payload["sha256"].isString()||!payload["width"].isDouble()||!payload["height"].isDouble()){fail(unavailable("capture_protocol","result_frame"));return;}
   if(region_){selection_=QRectF(selection[0].toDouble(),selection[1].toDouble(),selection[2].toDouble(),selection[3].toDouble());selectionLayout_=payload["layout"].toArray();}
-  screenHeld_.reset();resultReceived_=true;deadline_.start(10000);decode(payload);return;
+  releaseScreen();resultReceived_=true;deadline_.start(10000);decode(payload);return;
  }
  fail(unavailable("capture_protocol","frame_type"));
 }
@@ -314,7 +315,7 @@ void CaptureProcessController::observedCursor(const QJsonObject& image){
  if(cursorCache_.seed(width,height,xhot,yhot,decoded.decoded,cursorFingerprint_))observedCursorHash_=hash;
 }
 void CaptureProcessController::complete(){
- screenHeld_.reset();
+ releaseScreen();
  if(decoder_||(process_&&process_->state()!=QProcess::NotRunning))return;
  releaseCrosshair();forgetHeldButtons();
  notifyEarlyTerminal();

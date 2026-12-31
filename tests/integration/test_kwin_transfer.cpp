@@ -63,7 +63,7 @@ private slots:
  // the last picture is in, before the capture goes on.
  void aRecordingsFrameIsOffTheScreenWhileItIsRead(){
   struct Recorder {std::function<void()> cleared;int clears=0,restores=0;};
-  const auto during=[](Monitors& monitors,Recorder& recorder){monitors.setScreenClearing({[]{return true;},[&recorder](std::function<void()> read){++recorder.clears;recorder.cleared=std::move(read);},[&recorder]{++recorder.restores;}});};
+  const auto during=[](Monitors& monitors,Recorder& recorder){monitors.setScreenClearing({[]{return true;},[&recorder](std::function<void()> read){++recorder.clears;recorder.cleared=std::move(read);},[&recorder]{return [&recorder]{++recorder.restores;};}});};
   const auto cleared=[](Recorder& recorder){std::exchange(recorder.cleared,{})();};
   Recorder recorder;Monitors two;during(two,recorder);
   two.read(2);QCOMPARE(recorder.clears,1);QVERIFY(two.names.isEmpty());

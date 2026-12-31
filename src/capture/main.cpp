@@ -266,7 +266,7 @@ int main(int argc,char** argv){
    // #4497: a recording is under way. The resident empties its frame and controls right before the pixels are read.
    if(payload.contains("clearScreen"))source.setScreenClearing({[]{return true;},[&](std::function<void()> read){
      screenRead=std::move(read);control.send("screen_wanted",envelope());screenLate.start();
-    },[&,reading]{if(*reading&&!settled&&!resultSent)control.send("screen_read",envelope());}});
+    },[&,reading]{return [&,reading]{if(*reading&&!settled&&!resultSent)control.send("screen_read",envelope());};}});
    bootstrapped=true;putgd::Error error;target=native.resolve(frozen,resolver,error);target.outcome=payload["outcome"].toString();
    // Screenshot first (#629) reads pixels, so its selection waits for BEGIN.
    target.screenshotFirst=target.action=="region"&&payload["regionMode"]=="screenshot_first";

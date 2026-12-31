@@ -75,7 +75,8 @@ private:
  QString tool_;
  std::function<bool()> screenNeedsClearing_;std::function<void(std::function<void(std::shared_ptr<void>)>)> clearScreen_;
  // While the helper reads. Letting go brings back what was cleared away.
- std::shared_ptr<void> screenHeld_;
+ std::shared_ptr<void> screenHeld_;quint64 screenAsk_=0;
+ void releaseScreen(){++screenAsk_;screenHeld_.reset();}
  QString helperPath_,nonce_,launchStartTicks_;quint64 generation_=0;qint64 launchPid_=0;
  QProcess* process_=nullptr;CaptureControl* control_=nullptr;
  CaptureArtifactLease artifact_;std::unique_ptr<QTemporaryDir> directory_;QString path_,device_,inode_;

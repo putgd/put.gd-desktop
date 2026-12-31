@@ -331,7 +331,7 @@ OperationService::OperationService(QString root,SettingsService& settings,Provid
  recording_=std::make_unique<RecordingService>(root_+"/recording",std::move(host),this);
  // #4497: no screenshot shows the frame, the dimming or the controls of a recording under way.
  const QPointer<RecordingService> recorder(recording_.get());
- source_.setScreenClearing({[recorder]{return recorder&&recorder->drawsOnScreen();},[recorder](std::function<void()> read){if(recorder)recorder->clearScreen(std::move(read));else read();},[recorder]{if(recorder)recorder->restoreScreen();}});
+ source_.setScreenClearing({[recorder]{return recorder&&recorder->drawsOnScreen();},[recorder](std::function<void()> read){if(recorder)recorder->clearScreen(std::move(read));else read();},[recorder]{return recorder?recorder->holdScreen():std::function<void()>([]{});}});
  connect(recording_.get(),&RecordingService::changed,this,[this](const QString& id){emit changed(id);emit observationsChanged();});
  cleanupTimer_.setInterval(cleanupSchedule_.intervalMs);
  connect(&cleanupTimer_,&QTimer::timeout,this,&OperationService::cleanupExpired);

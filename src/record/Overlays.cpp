@@ -423,7 +423,6 @@ EmptyDrawing::EmptyDrawing(QObject* parent) : QObject(parent), limit_(this), lat
     limit_.setInterval(limitMs);
     connect(&limit_, &QTimer::timeout, this, &EmptyDrawing::stop);
     late_.setSingleShot(true);
-    late_.setInterval(lateFrameMs);
     connect(&late_, &QTimer::timeout, this, &EmptyDrawing::finish);
 }
 EmptyDrawing::~EmptyDrawing() { if (qApp) qApp->removeEventFilter(this); }
@@ -431,13 +430,15 @@ void EmptyDrawing::start(const QList<QWidget*>& windows, std::function<void()> s
     waiting_.append(std::move(shown));
     limit_.start();
     if (!active()) qApp->installEventFilter(this);
-    windows_.clear();
+    const auto before = std::exchange(windows_, {});
     watched_ = nullptr;
     for (auto* window : windows) if (window->isVisible()) { windows_.append(window); watched_ = window->windowHandle(); }
+    // One that is no longer to be empty, such as a bar inside the area once the recording runs.
+    for (const auto& window : before) if (window && !windows_.contains(window)) window->update();
     if (!watched_) { finish(); return; }
     for (const auto& window : std::as_const(windows_)) window->repaint();
     frames_ = 0;
-    late_.start();
+    late_.start(lateFrameMs);
     nextFrame();
 }
 void EmptyDrawing::nextFrame() {
@@ -448,15 +449,18 @@ void EmptyDrawing::nextFrame() {
 }
 void EmptyDrawing::finish() {
     late_.stop();
-    late_.setInterval(lateFrameMs);
     watched_ = nullptr;
     if (windows_.isEmpty()) stop();
     for (const auto& run : std::exchange(waiting_, {})) run();
 }
 void EmptyDrawing::stop() {
     limit_.stop();
+    late_.stop();
+    watched_ = nullptr;
     qApp->removeEventFilter(this);
     for (const auto& window : std::exchange(windows_, {})) if (window) window->update();
+    // Nobody waits for a clear screen that is over.
+    for (const auto& run : std::exchange(waiting_, {})) run();
 }
 bool EmptyDrawing::eventFilter(QObject* object, QEvent* event) {
     if (event->type() == QEvent::Paint && object->isWidgetType()) {

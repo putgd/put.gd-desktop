@@ -116,6 +116,11 @@ private slots:
         for (auto* window : std::as_const(windows)) QVERIFY(window->isVisible());
         emptyDrawing.stop();
         QVERIFY(allDrawn());
+        // The bar no longer among them: it comes back while the others stay empty.
+        emptyDrawing.start(windows, [] {});
+        emptyDrawing.start(bounds.windows(), [] {});
+        QVERIFY(drawn(&bar));
+        emptyDrawing.stop();
         // put.gd ended in the middle: they come back without being asked for.
         emptyDrawing.start(windows, [] {});
         QVERIFY(noneDrawn());

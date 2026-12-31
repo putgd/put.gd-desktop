@@ -160,7 +160,12 @@ private slots:
   for(auto& answer:h.backend->pendingOverlays)answer({},{});PUTGD_TRY_VERIFY(first&&second);
   first.reset();QCOMPARE(h.backend->lastControlParams.value("clear"),QJsonValue(true));second.reset();QCOMPARE(h.backend->lastControlParams.value("clear"),QJsonValue(false));
   // Once it is over, nothing is in the way.
+  h.source.clearScreen([&](auto clear){first=std::move(clear);});h.backend->pendingOverlays.takeLast()({},{});PUTGD_TRY_VERIFY(first);
   QVERIFY(!h.rec("stop",{{"id",id}}).error);QVERIFY(!h.source.screenNeedsClearing());
+  // A screenshot that outlives its recording leaves the next one alone.
+  QVERIFY(!h.rec("cancel",{{"id",id}}).error);PUTGD_TRY_VERIFY(h.rec("capabilities").result["active"].toString().isEmpty());
+  const auto next=h.prepareReady();QVERIFY(!next.isEmpty());h.source.clearScreen([&](auto clear){second=std::move(clear);});h.backend->pendingOverlays.takeLast()({},{});PUTGD_TRY_VERIFY(second);
+  first.reset();QCOMPARE(h.backend->lastControlParams.value("clear"),QJsonValue(true));second.reset();QCOMPARE(h.backend->lastControlParams.value("clear"),QJsonValue(false));
  }
  // A recorder that doesn't answer costs a screenshot a moment, never the picture.
  void aScreenshotNeverWaitsForAStuckRecorder(){
