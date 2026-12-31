@@ -211,55 +211,59 @@ private slots:
   PUTGD_TRY_COMPARE_WITH_TIMEOUT(journal.operation(id).copyStatus,QString("copied"),20000);
   QCOMPARE(f.source.copied.text,journal.operation(id).items.first().link());
  }
- // #4598: clicking Upload while an editor Copy image is still in-flight or queued behind another copy
- // must neither cancel that copy nor invalidate its ticket; the image lands first and the link follows it.
+ // #4598: clicking Upload while an editor copy (such as Copy saved path) is still in-flight or queued
+ // must neither cancel that copy nor invalidate its ticket; the editor's copy lands first and the link follows it.
  void heldEditorCopyLandsBeforeUploadLink_data(){
-  QTest::addColumn<bool>("queuedBehindAnotherCopy");QTest::addColumn<bool>("failUpload");
-  QTest::newRow("in-flight copy, upload succeeds")<<false<<false;
-  QTest::newRow("in-flight copy, upload fails")<<false<<true;
-  QTest::newRow("queued copy behind earlier copy, upload succeeds")<<true<<false;
+  QTest::addColumn<bool>("queuedBehindEarlierCopy");QTest::addColumn<bool>("failUpload");
+  QTest::newRow("in-flight copySavedPath, upload succeeds")<<false<<false;
+  QTest::newRow("in-flight copySavedPath, upload fails")<<false<<true;
+  QTest::newRow("queued copySavedPath behind earlier copy, upload succeeds")<<true<<false;
  }
  void heldEditorCopyLandsBeforeUploadLink(){
-  QFETCH(bool,queuedBehindAnotherCopy);QFETCH(bool,failUpload);
+  QFETCH(bool,queuedBehindEarlierCopy);QFETCH(bool,failUpload);
   Fixture f;f.provider->failUpload=failUpload;PUTGD_TRY_VERIFY(f.operations->ready());
   HistoryStore journal(f.operations->databasePath());
   const auto id=call([&](JsonReply r){f.operations->invoke("edit",r);}).result["operationId"].toString();QVERIFY(!id.isEmpty());
   QVERIFY(!command(*f.operations,id,"inspect").error);
+  const auto path=f.dir.filePath("saved.png");
+  QVERIFY(!command(*f.operations,id,"saveCopy",{{"path",path}}).error);
   f.source.deferCopy=true;
   Call earlierCopy;
-  if(queuedBehindAnotherCopy){
+  if(queuedBehindEarlierCopy){
    f.operations->copyHistoryUrl("https://files.example.test/earlier.png",[&](Error e,QJsonObject r){earlierCopy={e,r,true};});
    PUTGD_TRY_COMPARE(f.source.copyCompletions.size(),1);
   }
   const auto invalidationsAfterEarlier=f.source.copyInvalidations;
-  Call imageCopy;
-  f.operations->editorCommand(id,"copy",{},[&](Error e,QJsonObject r){imageCopy={e,r,true};});
-  if(!queuedBehindAnotherCopy)PUTGD_TRY_COMPARE(f.source.copyCompletions.size(),1);
+  QVERIFY(!command(*f.operations,id,"view",{{"action","copySavedPath"}}).error);
+  if(!queuedBehindEarlierCopy)PUTGD_TRY_COMPARE(f.source.copyCompletions.size(),1);
   else PUTGD_TRY_COMPARE(f.source.copyInvalidations,invalidationsAfterEarlier+1);
   const auto invalidationsBeforeSubmit=f.source.copyInvalidations;
   QVERIFY(!command(*f.operations,id,"submit").error);
+  // Wait for the editor handoff (and refreshCopyAtSubmission) while the copy is still held.
+  PUTGD_TRY_COMPARE_WITH_TIMEOUT(f.operations->editingOperation(),QString(),20000);
   // Submitting Upload must not invalidate the in-flight or queued editor copy.
   QCOMPARE(f.source.copyInvalidations,invalidationsBeforeSubmit);
-  // Release every held copy in order.
-  if(queuedBehindAnotherCopy){
+  if(queuedBehindEarlierCopy){
+   // Fail the earlier copy so revision stays unchanged, proving copySavedPath's ticket was not invalidated by submit.
+   f.source.copyError={"clipboard_copy_failed","Synthetic refusal.",{}};
    QVERIFY(!f.source.copyCompletions.isEmpty());
    f.source.copyCompletions.takeFirst()();
+   f.source.copyError={};
    PUTGD_TRY_VERIFY(earlierCopy.done);
    PUTGD_TRY_COMPARE(f.source.copyCompletions.size(),1);
   }
   f.source.deferCopy=false;
   QVERIFY(!f.source.copyCompletions.isEmpty());
   f.source.copyCompletions.takeFirst()();
-  PUTGD_TRY_VERIFY_WITH_TIMEOUT(imageCopy.done,10000);
-  QVERIFY2(!imageCopy.error,qPrintable(imageCopy.error.code+": "+imageCopy.error.message));
-  QVERIFY(imageCopy.result["copied"].toBool());
   if(failUpload){
    PUTGD_TRY_VERIFY_WITH_TIMEOUT(QStringList({"failed","partial"}).contains(journal.operation(id).stateName()),20000);
-   // When upload fails, the editor's Copy image still sits on the clipboard.
-   QCOMPARE(f.source.copied.kind,QString("image"));
+   // When upload fails, the editor's copySavedPath still sits on the clipboard.
+   QCOMPARE(f.source.copied.kind,QString("text"));
+   QCOMPARE(f.source.copied.text,path);
   }else{
    PUTGD_TRY_COMPARE_WITH_TIMEOUT(journal.operation(id).stateName(),QString("completed"),20000);
    PUTGD_TRY_COMPARE_WITH_TIMEOUT(journal.operation(id).copyStatus,QString("copied"),10000);
+   QVERIFY(f.source.copiedTexts.contains(path));
    QCOMPARE(f.source.copied.kind,QString("text"));
    QCOMPARE(f.source.copied.text,journal.operation(id).items.first().link());
   }
