@@ -13,7 +13,8 @@ network code for it. Uguu takes no account and no credentials, so put.gd keeps n
 - **Links are public.** Anyone with a link can open the file.
 - **put.gd can't delete a file.** Uguu has no deletion request. Your server removes files when
   they expire, if its `config.json` sets an expiry, or you delete them on the server. History
-  says so instead of offering **Delete from destination**.
+  says so instead of offering **Delete from destination**. **Delete…** removes only the copy on
+  this computer, and anyone with the link can still open the file online.
 - **The server decides the limits.** The largest file, how long files stay, and which types it
   refuses (`max_upload_size`, `expireTime`, `FILTER_EXTENSIONS` and `FILTER_MIME` in its
   `config.json`, and the front web server's own body-size limit) are the server owner's choice.

@@ -151,7 +151,9 @@ states are `history-page-row`, `history-page-gallery` (the `page-stack` badge), 
 (the items with their captions), `history-page-failed`, `history-page-unavailable` (an item that can't
 go in an album), `history-page-add-to-draft` (Add to unfinished album), and the deletion confirmations `history-page-delete-confirmation`,
 `history-page-delete-batch`, `history-page-item-delete-confirmation` and
-`history-page-item-delete-two-pages`.
+`history-page-item-delete-two-pages`. **Delete…** asks in `confirm-delete-local` (one saved picture),
+`-original` (with its original), `-stays` (files that stay and why), `-online` (the online copy stays) and
+`-several`.
 
 ## Hotkeys states
 
