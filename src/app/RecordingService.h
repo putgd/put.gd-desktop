@@ -10,9 +10,12 @@
 #include <QPointer>
 #include <QThreadPool>
 #include <QTimer>
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <optional>
+
+class QThread;
 
 namespace putgd {
 // Owns the one active recording session: its durable intent (an operation in
@@ -96,6 +99,27 @@ public:
     static RecordingLimits limits(const Settings&);
     // The smallest budget a recording starts with; prepare refuses below it (#213).
     static constexpr qint64 minimumBudgetBytes = 64LL * 1024 * 1024;
+    enum class CopyPlacement {
+        Moved,
+        CrossDevice,
+        Failed
+    };
+    enum class NoReplaceFallbackMode {
+        Normal,
+        NoRenameat2,
+        NoRenameat2OrLink
+    };
+    using SaveCopyRenameHook = std::function<CopyPlacement(const QString& from, const QString& to, bool replace)>;
+    using SaveCopyWorkerHook = std::function<void(QThread* thread, const std::atomic_bool& cancel)>;
+    using SaveCopyChunkHook = std::function<void(const QString& partPath, qint64 bytesWritten)>;
+    void setSaveCopyHooksForTesting(SaveCopyRenameHook renameHook, SaveCopyWorkerHook workerHook = {}, SaveCopyChunkHook chunkHook = {}) {
+        saveCopyRenameHookForTesting_ = std::move(renameHook);
+        saveCopyWorkerHookForTesting_ = std::move(workerHook);
+        saveCopyChunkHookForTesting_ = std::move(chunkHook);
+    }
+    void setNoReplaceFallbackForTesting(NoReplaceFallbackMode mode) { saveCopyNoReplaceModeForTesting_ = mode; }
+    static CopyPlacement tryPlaceSameFsForTesting(const QString& from, const QString& to, bool replace,
+                                                  NoReplaceFallbackMode mode = NoReplaceFallbackMode::Normal);
 signals:
     void changed(const QString& operationId);
     // The capture ended itself on its byte budget (#225); `stop` is recording.inspect's stopDetails.
@@ -106,6 +130,10 @@ private:
     struct DiagnosticCopy {
         bool finished = false;
         QList<std::function<void()>> replies;
+    };
+    struct InFlightSaveCopy {
+        std::atomic_bool cancel{false};
+        std::atomic_bool failed{false};
     };
     struct Session {
         Operation op;
@@ -156,6 +184,7 @@ private:
         // Finalization survives later review/edit/export state transitions.
         bool captureStopped = false;
         std::shared_ptr<DiagnosticCopy> diagnosticCopy;
+        std::shared_ptr<InFlightSaveCopy> saveCopy;
         // Capture capability survives silent export formats during review.
         bool capturedSystemAudio = false;
         // #1364: the track also (or only) holds the microphone.
@@ -237,6 +266,11 @@ private:
     static Error stalledStart(const Session&, Error error);
     QTimer silence_;
     QThreadPool diagnosticCopies_{this};
+    QThreadPool saveCopies_;
+    SaveCopyRenameHook saveCopyRenameHookForTesting_;
+    SaveCopyWorkerHook saveCopyWorkerHookForTesting_;
+    SaveCopyChunkHook saveCopyChunkHookForTesting_;
+    NoReplaceFallbackMode saveCopyNoReplaceModeForTesting_ = NoReplaceFallbackMode::Normal;
     QString stagingRoot_;
     Host host_;
     std::unique_ptr<RecordingBackend> backend_;
