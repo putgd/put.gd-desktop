@@ -1480,7 +1480,7 @@ text = "Invalid custom uploader settings: a parameter name is empty, too long or
 context = "Upload feedback for users and agents from Custom uploader settings and request validation."
 
 [storage.http_common.settings_argument_name]
-text = "Invalid custom uploader settings: a argument name is empty, too long or has control characters"
+text = "Invalid custom uploader settings: an argument name is empty, too long or has control characters"
 context = "Upload feedback for users and agents from Custom uploader settings and request validation."
 
 [storage.http_common.settings_header_managed]
@@ -1710,7 +1710,7 @@ text = "A parameter has an empty or unusable name."
 context = "User feedback and command results for Custom uploader settings and request validation."
 
 [storage.http_common.sxcu_argument_name_unusable]
-text = "A argument has an empty or unusable name."
+text = "An argument has an empty or unusable name."
 context = "User feedback and command results for Custom uploader settings and request validation."
 
 [storage.http_common.sxcu_header_name_invalid]
