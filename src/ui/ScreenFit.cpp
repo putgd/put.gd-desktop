@@ -81,14 +81,18 @@ private:
         fitted_ = area;
         remember(now, cutSize_, size_);
         cutSize_ = size_.boundedTo(room);
-        window_->resize(cutSize_);
         // A restored position can be past the edges of this screen. So can one the desktop chose for the size before
         // the cut: it starts on the screen beside this one (#4512). Wayland places windows itself.
-        if (!onX11() && roomOverride().isEmpty()) return;
-        if (!window_->testAttribute(Qt::WA_Moved) && !(placed && cutSize_ != now)) return;
+        const bool places = onX11() || !roomOverride().isEmpty();
         const int titleBar = WindowHeader::customFrame() ? 0 : spare.height();
-        window_->move(std::clamp(window_->x(), area.left(), std::max(area.left(), area.right() + 1 - window_->width())),
-                      std::clamp(window_->y(), area.top(), std::max(area.top(), area.bottom() + 1 - titleBar - window_->height())));
+        const QPoint place(std::clamp(window_->x(), area.left(), std::max(area.left(), area.right() + 1 - cutSize_.width())),
+                           std::clamp(window_->y(), area.top(), std::max(area.top(), area.bottom() + 1 - titleBar - cutSize_.height())));
+        if (!places || place == window_->pos() || (!window_->testAttribute(Qt::WA_Moved) && !(placed && cutSize_ != now))) {
+            window_->resize(cutSize_);
+            return;
+        }
+        // Size and place in one request: cut first, the window's middle can be on the other screen for a moment.
+        window_->setGeometry(QRect(place + window_->geometry().topLeft() - window_->pos(), cutSize_));
     }
     // The screen itself can get smaller or larger under an open window: another scaling or resolution (#3444).
     // A panel that comes or goes, or a screen that only changes its place, doesn't resize the window.
