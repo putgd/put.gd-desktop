@@ -425,10 +425,27 @@ private slots:
             PUTGD_TRY_COMPARE(desktop.actions, (QStringList{"show-in-folder", "Show in folder"}));
             PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(8u));
             QCOMPARE(desktop.closedIds, QList<uint>{7u});
+            // Another server took over: the old numbers are no longer put.gd's to close.
+            QVERIFY(bus.unregisterService("org.freedesktop.Notifications"));
+            PUTGD_TRY_VERIFY(tray.openNotificationIds().isEmpty());
+            QVERIFY(bus.registerService("org.freedesktop.Notifications"));
+            operations.invoke("clipboard", [&](Error error, QJsonObject result) { QVERIFY(!error); operation = result["operationId"].toString(); });
+            PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(9u));
+            // GNOME Shell keeps them in its list without that hint.
+            desktop.server = "gnome-shell";
+            desktop.hints.clear();
+            operations.invoke("clipboard", [&](Error error, QJsonObject result) { QVERIFY(!error); operation = result["operationId"].toString(); });
+            PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(10u));
+            QCOMPARE(desktop.timeout, 10000);
+            QVERIFY(!desktop.hints.contains("resident"));
+            desktop.server = "Plasma";
+            operations.invoke("clipboard", [&](Error error, QJsonObject result) { QVERIFY(!error); operation = result["operationId"].toString(); });
+            PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(11u));
             operations.shutdown();
         }
         // Not used when put.gd quits: no dead button stays in Plasma's list.
-        PUTGD_TRY_COMPARE(desktop.closedIds, (QList<uint>{7u, 8u}));
+        PUTGD_TRY_COMPARE(desktop.closedIds.size(), 4);
+        QVERIFY(!desktop.closedIds.contains(8u));
     }
     // #3960: Plasma 6.3 strips an expired notification's buttons unless it is resident.
     // Send resident with the 10 s timeout for notifications with buttons on Plasma, and

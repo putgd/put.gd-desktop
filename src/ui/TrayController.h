@@ -19,6 +19,7 @@
 class QAction;
 class QMenu;
 class QSystemTrayIcon;
+class QDBusServiceWatcher;
 
 namespace putgd {
 class OperationService;
@@ -174,6 +175,7 @@ private:
  // Its buttons, by notification id: the server shows them and reports the click.
  QHash<uint,QHash<QString,QString>> trayActions_;
  QString trayServer_; // GetServerInformation's name, asked with each notice that has buttons
+ QDBusServiceWatcher* trayServerWatcher_ = nullptr;
  bool trayBalloon_ = false;
  quint64 trayNoticeGeneration_ = 0;
  QList<uint> trayOpen_; // the newest few it sent, for closeOwnNotifications()

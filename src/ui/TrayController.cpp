@@ -25,6 +25,7 @@
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
+#include <QDBusServiceWatcher>
 #endif
 #include <QApplication>
 #include <QCursor>
@@ -894,7 +895,7 @@ QString TrayController::completionMessage(const QJsonObject& operation,bool hasL
 TrayController::~TrayController() {
 #ifdef Q_OS_LINUX
  // Plasma keeps a notice's buttons in its list after put.gd quits, where they would do nothing (#3960).
- if(trayServer_=="Plasma")for(const uint id:trayActions_.keys()){
+ if(trayServer_=="Plasma"&&QDBusConnection::sessionBus().isConnected())for(const uint id:trayActions_.keys()){
   auto close=QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","CloseNotification");
   close<<id;QDBusConnection::sessionBus().asyncCall(close);
  }
@@ -1515,15 +1516,23 @@ void TrayController::showTrayMessage(const QString& title, const QString& messag
 void TrayController::askCapabilities(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions) {
  auto bus=QDBusConnection::sessionBus();
  if(actions.isEmpty()||!bus.isConnected()){sendTrayMessage(title,message,warning,actions);return;}
- // The server's name, asked first so that the notice below goes out with the time that server needs.
+ if(!trayServerWatcher_){
+  // A server that is gone took its notices along: their numbers mean other apps' notices to the next one.
+  trayServerWatcher_=new QDBusServiceWatcher("org.freedesktop.Notifications",bus,QDBusServiceWatcher::WatchForOwnerChange,this);
+  connect(trayServerWatcher_,&QDBusServiceWatcher::serviceOwnerChanged,this,[this](const QString&,const QString& before,const QString&){if(!before.isEmpty()){trayActions_.clear();trayOpen_.clear();}});
+ }
+ // The server's name says how long it needs to show a notice with buttons.
  auto* named=new QDBusPendingCallWatcher(bus.asyncCall(QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","GetServerInformation")),this);
- connect(named,&QDBusPendingCallWatcher::finished,this,[this](QDBusPendingCallWatcher* p){p->deleteLater();const QDBusPendingReply<QString,QString,QString,QString> reply=*p;trayServer_=reply.isValid()?reply.argumentAt<0>():QString();});
- // A server with no buttons, like UKUI's, would keep the notice up with nothing to press.
- auto* asked=new QDBusPendingCallWatcher(bus.asyncCall(QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","GetCapabilities")),this);
- connect(asked,&QDBusPendingCallWatcher::finished,this,[this,title,message,warning,actions](QDBusPendingCallWatcher* p) {
+ connect(named,&QDBusPendingCallWatcher::finished,this,[this,title,message,warning,actions](QDBusPendingCallWatcher* p) {
   p->deleteLater();
-  const QDBusPendingReply<QStringList> capabilities=*p;
-  sendTrayMessage(title,message,warning,capabilities.isValid()&&!capabilities.value().contains("actions")?QList<NotificationAction>{}:actions);
+  const QDBusPendingReply<QString,QString,QString,QString> server=*p;trayServer_=server.isValid()?server.argumentAt<0>():QString();
+  // A server with no buttons, like UKUI's, would keep the notice up with nothing to press.
+  auto* asked=new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","GetCapabilities")),this);
+  connect(asked,&QDBusPendingCallWatcher::finished,this,[this,title,message,warning,actions](QDBusPendingCallWatcher* p) {
+   p->deleteLater();
+   const QDBusPendingReply<QStringList> capabilities=*p;
+   sendTrayMessage(title,message,warning,capabilities.isValid()&&!capabilities.value().contains("actions")?QList<NotificationAction>{}:actions);
+  });
  });
 }
 void TrayController::sendTrayMessage(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions) {
@@ -1563,11 +1572,12 @@ void TrayController::sendTrayMessage(const QString& title, const QString& messag
  for(const auto& action:actions){names<<action.key<<action.label;values.insert(action.key,action.value);}
  for(const auto& action:actions)if(action.onClick){names<<"default"<<action.label;values.insert("default",action.key+'\n'+action.value);break;}
  // Buttons stay until used, as NativeTray's do: on screen, or in the list of a server that has one.
+ const int timeout=NativeTray::notificationTimeoutMs(trayServer_,!values.isEmpty());
  if(!values.isEmpty()){
-  hints.insert("resident",true);
+  if(timeout==0||trayServer_=="Plasma")hints.insert("resident",true);
   if(!trayActionsConnected_)trayActionsConnected_=bus.connect("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","ActionInvoked",this,SLOT(trayNotificationAction(uint,QString)));
  }
- call.setArguments({QCoreApplication::applicationName(),uint(0),QString(warning?"dialog-warning":"dialog-information"),title,message,names,hints,NativeTray::notificationTimeoutMs(trayServer_,!values.isEmpty())});
+ call.setArguments({QCoreApplication::applicationName(),uint(0),QString(warning?"dialog-warning":"dialog-information"),title,message,names,hints,timeout});
  const auto generation=trayNoticeGeneration_;
  ++trayMessagesInFlight_;
  auto* pending=new QDBusPendingCallWatcher(bus.asyncCall(call),this);
