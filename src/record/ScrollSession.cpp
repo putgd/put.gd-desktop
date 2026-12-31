@@ -1395,7 +1395,20 @@ void ScrollSession::stillStep(int64_t now) {
     nextStepAt_ = now + opts_.stepGapMs;
 }
 
+// Budgie on X11 can keep what was drawn last off the screen until something is drawn again. The pointer and a wheel
+// that moves nothing draw nothing, so the page looked still up to a whole step before its end (#4513). False when the
+// capture was stopped or paused meanwhile.
+bool ScrollSession::drawnAgain() {
+    if (!injector_.drawAgain()) return true;
+    const bool proving = phase_ == Phase::Prove;
+    const int64_t until = clock_.nowMs() + responseWaitMs();
+    while ((proving ? changedAt_ : stepFirstMoveAt_) < 0 && clock_.nowMs() < until && !interrupted() && !pausedNow())
+        if (!pump(int(std::min<int64_t>(15, until - clock_.nowMs())))) break;
+    return auto_ && phase_ == (proving ? Phase::Prove : Phase::Settle) && !interrupted() && !pausedNow();
+}
+
 void ScrollSession::lookAtEnd() {
+    if (!drawnAgain()) return;
     const bool answered = std::exchange(answered_, false);  // in the proof just made, no earlier one
     // The end of the page: twice the page did not move after a step. The
     // screen itself must agree, not only the stream: a stream that sent
@@ -1505,6 +1518,7 @@ void ScrollSession::proofTick() {
         // What the pointer lit up on its way in, before the wheel, is no answer.
         const auto answered = [&] { return changedAt_ >= 0 && away(); };
         if (!late && !(answered() && rested)) return;
+        if (!answered() && !drawnAgain()) return;
         if (!answered()) look();  // the stream may have gone quiet: the screen itself
         // Nor is a video that plays on.
         answered_ = answered() && (rested || looksLikeVerticalScroll(watched_, endDigest_));

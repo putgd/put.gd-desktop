@@ -36,6 +36,8 @@ struct ScrollInjector {
     // as a gesture that never ends otherwise (KWin's fake input); true when
     // something was sent.
     virtual bool rest() { return false; }
+    // X11 only: have the desktop draw the windows in the rectangle once more. True when it was asked.
+    virtual bool drawAgain() { return false; }
     // Resume can follow a keyboard or remote pause without a pointer takeover.
     virtual void beginPointerRun() {}
     // X11 only: put the pointer back where the user had it, unless the user

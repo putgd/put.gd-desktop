@@ -6,8 +6,10 @@
 #include <cstdlib>
 #include <memory>
 #include <thread>
+#include <xcb/damage.h>
 #include <xcb/xcb.h>
 #include <xcb/xinput.h>
+#include <xcb/xfixes.h>
 #include <xcb/xtest.h>
 #include "putgd/strings/record.h"
 
@@ -24,6 +26,14 @@ X11ScrollInjector::X11ScrollInjector() {
     if (!extension || !extension->present) { reason_ = putgd::strings::record::x11_scroll_injector::the_x_server_has_no(); return; }
     std::unique_ptr<xcb_test_get_version_reply_t, decltype(&free)> version(xcb_test_get_version_reply(connection_, xcb_test_get_version(connection_, XCB_TEST_MAJOR_VERSION, XCB_TEST_MINOR_VERSION), nullptr), free);
     if (!version) { reason_ = putgd::strings::record::x11_scroll_injector::the_x_server_did_not(); return; }
+    // Both want to be asked for their version before anything else.
+    const auto* damage = xcb_get_extension_data(connection_, &xcb_damage_id);
+    const auto* fixes = xcb_get_extension_data(connection_, &xcb_xfixes_id);
+    if (damage && damage->present && fixes && fixes->present) {
+        std::unique_ptr<xcb_damage_query_version_reply_t, decltype(&free)> d(xcb_damage_query_version_reply(connection_, xcb_damage_query_version(connection_, 1, 1), nullptr), free);
+        std::unique_ptr<xcb_xfixes_query_version_reply_t, decltype(&free)> f(xcb_xfixes_query_version_reply(connection_, xcb_xfixes_query_version(connection_, 2, 0), nullptr), free);
+        damage_ = d && f && (d->major_version > 1 || d->minor_version >= 1) && f->major_version >= 2;
+    }
     // XInput 2 raw events, where the server has them (2.1 or later).
     const auto* input = xcb_get_extension_data(connection_, &xcb_input_id);
     if (!input || !input->present) return;
@@ -134,6 +144,31 @@ bool X11ScrollInjector::scroll(int units) {
         xcb_test_fake_input(connection_, XCB_BUTTON_RELEASE, button, XCB_CURRENT_TIME, XCB_NONE, 0, 0, 0);
     }
     return sync();
+}
+// Reports the windows in the rectangle as changed, so that a compositor draws them. The windows see nothing of it.
+bool X11ScrollInjector::drawAgain() {
+    if (!reason_.isEmpty() || !damage_) return false;
+    std::lock_guard lock(mutex_);
+    std::unique_ptr<xcb_query_tree_reply_t, decltype(&free)> tree(xcb_query_tree_reply(connection_, xcb_query_tree(connection_, root_), nullptr), free);
+    if (!tree) return false;
+    const auto* windows = xcb_query_tree_children(tree.get());
+    std::vector<xcb_get_geometry_cookie_t> asked;
+    for (int i = 0; i < xcb_query_tree_children_length(tree.get()); ++i) asked.push_back(xcb_get_geometry(connection_, windows[i]));
+    bool any = false;
+    for (size_t i = 0; i < asked.size(); ++i) {
+        // A window can be gone by now, or take no drawing: its error is no matter.
+        xcb_generic_error_t* error = nullptr;
+        std::unique_ptr<xcb_get_geometry_reply_t, decltype(&free)> at(xcb_get_geometry_reply(connection_, asked[i], &error), free);
+        free(error);
+        if (!at || !QRect(at->x, at->y, at->width, at->height).intersects(area_)) continue;
+        const xcb_rectangle_t whole{0, 0, at->width, at->height};
+        const auto region = xcb_generate_id(connection_);
+        xcb_xfixes_create_region(connection_, region, 1, &whole);
+        xcb_damage_add(connection_, windows[i], region);
+        xcb_xfixes_destroy_region(connection_, region);
+        any = true;
+    }
+    return sync() && any;
 }
 void X11ScrollInjector::restorePointer() {
     if (!reason_.isEmpty()) return;

@@ -306,6 +306,12 @@ struct ScrollCapture::Gate final : RunInjector {
         if (sent && debugLogEnabled()) debugLog(QStringLiteral("scroll inject: t=%1 wheel rest sent").arg(FrameTap::nowMs() % 1000000));
         return sent;
     }
+    bool drawAgain() override {
+        std::lock_guard send(sendMutex);
+        if (!armed.load() || paused.load() || !injector->drawAgain()) return false;
+        if (debugLogEnabled()) debugLog(QStringLiteral("scroll inject: t=%1 asked to draw again").arg(FrameTap::nowMs() % 1000000));
+        return true;
+    }
     bool waitReady(const std::atomic<bool>& stop) override { return armed.load() && injector->waitReady(stop); }
     // The put-back is the main thread's, in the check that first sees the
     // hand (putBack); nothing is sent later.

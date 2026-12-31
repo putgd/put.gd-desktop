@@ -40,6 +40,8 @@ struct RunInjector {
     // The wheel has come to rest: said to the desktop where it can be said
     // (KWin's fake input: an axis stop). True when something was sent.
     virtual bool rest() { return false; }
+    // Have the desktop draw what is under the frame once more, with nothing moved. True when it was asked (X11 only).
+    virtual bool drawAgain() { return false; }
     // Before the first injection. X11 waits here until the modifier keys are up
     // (Ctrl plus wheel zooms); false when they never were, or `stop` was set.
     virtual bool waitReady(const std::atomic<bool>& stop) { (void)stop; return true; }
@@ -346,6 +348,7 @@ private:
     int frameRowsFull() const { return frameH_; }
     void stillStep(int64_t t);
     void lookAtEnd();
+    bool drawnAgain();
     void observe(const scroll::FrameView&);
     void stayUntilAnswered();
     void startProof(const scroll::FrameView& end);

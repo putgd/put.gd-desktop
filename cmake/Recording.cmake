@@ -47,7 +47,7 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
       src/record/ScrollCapture.cpp src/record/ScrollInjectors.cpp src/record/X11ScrollInjector.cpp)
     target_link_libraries(putgd_record_session PUBLIC PkgConfig::PUTGD_XCB_XTEST putgd_hyprland_ipc putgd_x11_capture putgd_x11_escape_watch)
     target_link_libraries(putgd_record_session PUBLIC putgd_record_review putgd_ui_control
-      putgd_dialog_attachment putgd_x11_native_snapshot Qt6::DBus PkgConfig::PUTGD_GST PkgConfig::PUTGD_XCB)
+      putgd_dialog_attachment putgd_x11_native_snapshot Qt6::DBus PkgConfig::PUTGD_GST PkgConfig::PUTGD_XCB PkgConfig::PUTGD_XCB_DAMAGE)
     if(TARGET putgd_kde)
       # KWin's screencast protocol (vendored XML) for the dialog-free KDE path.
       set(kde_screencast_protocol "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/kde/protocols/zkde-screencast-unstable-v1.xml")

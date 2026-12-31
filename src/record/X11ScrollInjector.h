@@ -22,6 +22,7 @@ public:
     void beginPointerRun() override { run_.resume(); }
     bool movePointer(QPoint streamPixel) override;
     bool scroll(int units) override;
+    bool drawAgain() override;
     void restorePointer() override;
     bool userHasPointer() override;
     bool waitReady(const std::atomic<bool>& stop) override;
@@ -40,6 +41,7 @@ private:
     uint8_t inputOpcode_ = 0;
     std::vector<uint16_t> xtestDevices_;
     bool raw_ = false;
+    bool damage_ = false;  // the server has the Damage extension
     xcb_connection_t* connection_ = nullptr;
     unsigned root_ = 0;
     QString reason_;

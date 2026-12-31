@@ -11777,6 +11777,8 @@ struct LostWheelHarness {
     int slack = 0;                     // how far past its end it can be pulled (GTK 4 on Plasma)
     int held = 0;                      // the screen shows no place above this one until it is drawn again
     bool begun = false;                // the way to the top is over, and the image begins
+    int behind = 0;                    // how far before the page's end the screen stays until it is asked to draw again
+    bool drawn = false;                // it was asked since the last step up
     bool here = true, header = false, up = false;
     std::function<int(int)> readAfter;  // when the page reads this step, in ms; never if less than 0
     std::function<void()> tick;
@@ -11798,8 +11800,13 @@ struct LostWheelHarness {
       from = std::min(from, end());
       return slack > 0;
     }
+    bool drawAgain() override {
+      drawn = true;
+      return behind > 0;
+    }
     bool scroll(int n) override {
       ++steps;
+      if (n < 0) drawn = false;
       if (n < 0 && ups++ == 0) firstUpAt = time;
       if (const int ms = readAfter ? readAfter(steps) : 0; ms >= 0 && over >= rail) due.push_back({time + ms, n});
       return true;
@@ -11825,7 +11832,7 @@ struct LostWheelHarness {
         page = makePage(320, page.h + more);
         more = 0;
       }
-      shot = cropFrame(page, std::min(std::max(offset(), held), end()), height);
+      shot = cropFrame(page, std::min(std::max(offset(), held), end() - (drawn ? 0 : behind)), height);
       if (header && up) fillRect(shot, 0, 0, shot.w, 40, 30, 60, 90);
       if (film && offset() >= end() - 100 && offset() <= end()) fillFilm(shot, 80, film + end() - offset(), 240, film + 80 + end() - offset(), int(time / 40));
       if (plays) fillFilm(shot, 80, 200, 240, 280, int(time / 40));
@@ -11969,6 +11976,20 @@ void testLostWheelStepsAtEnd() {
   check("what loads at the end is captured", LostWheelHarness::ended(more) && more.whole && more.ups > 0);
   const Outcome film = LostWheelHarness::run("a video at the end", [&](Page& p, SessionOptions&) { p.film = 250; lose(p, 0, 0); });
   check("a video at the end does not hold it up", (LostWheelHarness::ended(film) || LostWheelHarness::handedBack(film)) && film.ups >= 1 && film.ups <= 3 && film.endMs <= 12000);
+
+  // #4513, Firefox on Budgie X11: the screen stays up to a step before the page's end until something is drawn. The end
+  // is then tested by a step up and down, and after that the screen is late once more.
+  for (int behind : {1, 17, 116, 300}) for (bool lostOne : {false, true}) for (bool onDamage : {false, true}) {
+    const Outcome late = LostWheelHarness::run("the screen is late at the end", [&](Page& p, SessionOptions&) {
+      p.behind = behind;
+      p.onDamage = onDamage;
+      if (lostOne) lose(p, 0, 0);
+    });
+    if (!LostWheelHarness::ended(late) || !late.whole)
+      std::printf("the screen is late at the end, behind %d lost %d on damage %d: %s by '%s' reached %d whole %d, %d steps, %d up\n", behind, lostOne, onDamage, toString(late.end), toString(late.by),
+                  late.reached, late.whole, late.steps, late.ups);
+    check("a screen that is late at the end costs no row", LostWheelHarness::ended(late) && late.whole);
+  }
 
   // The person wins at any time.
   for (int after : {10, 150, 400}) {
