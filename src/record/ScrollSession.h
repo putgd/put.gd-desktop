@@ -393,6 +393,7 @@ private:
     int64_t handBackAt_ = 0;
     Phase phase_ = Phase::Off;
     bool movedYet_ = false;      // a frame has been placed that moved
+    bool boxTurned_ = false;     // the wheel has turned a box since (TrackResult::boxTurned)
     bool movedDown_ = false;     // auto-scroll has moved the page in its direction
     int64_t nextStepAt_ = 0, stepSentAt_ = -1, stepFirstMoveAt_ = -1, lastMoveAt_ = -1;
     int64_t answerLateMs_ = 0;   // how much later stepSentAt_ is than the wheel: a late pointer answer's

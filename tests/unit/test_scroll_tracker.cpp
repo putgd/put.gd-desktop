@@ -13417,15 +13417,17 @@ void testBoxAtPageEnd() {
 }
 
 // #4555: two boxes with their own scroll bars lie in the first screen. The
-// wheel turns the lower one, then the upper one, and the page never moves.
+// wheel turns the one at the edge, then the one in the middle, and the page
+// never moves.
 void testTwoBoxesAtStart() {
-  constexpr int inside = 1200;
+  constexpr int inside = 1200, start = 1000;
   const Buf rows = makePage(320, 9000);
   for (const int pace : {20, 40, 5000})
     for (const int from : {3000, 4300, 5600, 6900}) {
       Page page;
+      page.at = start;
       page.pace = pace;
-      struct Box { int top, tall, first, at = 0, owed = 0; } boxes[] = {{100, 230, from}, {360, 230, from + 1300}};
+      struct Box { int top, tall, first, at = 0, owed = 0; } boxes[] = {{start - 110, 210, from}, {start + 150, 200, from + 1300}};
       page.drawOver = [&] {
         for (Box& b : boxes) {
           const int by = std::clamp(b.owed, -pace, pace);
@@ -13448,7 +13450,7 @@ void testTwoBoxesAtStart() {
       const Result r = run(page, true);
       std::printf("  two boxes, pace %d, text %d: turned by %d and %d, page at %d, %lld rows\n", pace, from, boxes[0].at, boxes[1].at, page.at, r.rows);
       check("the wheel turned both boxes", boxes[0].at > 0 && boxes[1].at > 0);
-      check("no row of a box is added while the page stands", r.rows <= height + page.at);
+      check("no row of a box is added while the page stands", r.rows == height + page.at - start);
     }
 }
 

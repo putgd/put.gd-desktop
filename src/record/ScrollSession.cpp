@@ -709,6 +709,7 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                 const long long lateUp = topUndrawn_ && d < 0 ? std::min<long long>(-d, r.addedTop) : 0;
                 const bool lateOnly = lateUp > 0 && lateUp == -d;
                 if (!lateOnly) movedYet_ = true;
+                boxTurned_ = false;
                 lastActivity_ = t;
                 if (auto_) ++stats_.movedByPutgd;
                 else ++stats_.movedByUser;
@@ -759,6 +760,7 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                 if (chainHinted_) pending_ += attributed_;
                 resetChain();
             }
+            boxTurned_ |= r.boxTurned;
             lastStill_ = true;
             ++stillRun_;
             break;
@@ -1433,7 +1435,8 @@ void ScrollSession::lookAtEnd() {
     // more of the page. Leave Done and Cancel to the user (#2626).
     // Nor is it the end where the way to the top moved the page and no step
     // down does: the page has stopped answering (#2725).
-    if ((!lastProvedStill_ || !movedYet_) && !lastFrameBlank_) {
+    // Nor where a box under the pointer took the wheel from the page (#4555).
+    if ((!lastProvedStill_ || !movedYet_ || boxTurned_) && !lastFrameBlank_) {
         handBack(HandBack::NoMovement);
         return;
     }
@@ -1860,6 +1863,7 @@ void ScrollSession::resetTracker() {
     if (!opts_.excluded.empty()) tracker_->setExcluded(opts_.excluded);
     opening_ = {};
     movedYet_ = false;
+    boxTurned_ = false;
     ownBack_ = false;
     // Known to move the page under the wheel only where a step of the way did.
     movedDown_ = toTopMoved_ && !digest_.empty();
