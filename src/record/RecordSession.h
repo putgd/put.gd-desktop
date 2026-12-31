@@ -153,6 +153,7 @@ private:
     SelectionOverlay* selection_ = nullptr;
     LayerShellRegionOverlay* kdeSelection_ = nullptr;
     BoundsOverlay bounds_;
+    EmptyDrawing emptyDrawing_;
     ControlBar* bar_ = nullptr;
     ReviewWindow* review_ = nullptr;
     RaiseWatch raised_{[this](bool behind) { if (review_) emit event({{"event", "reviewBehind"}, {"behind", behind}}); }};

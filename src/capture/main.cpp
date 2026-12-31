@@ -156,6 +156,11 @@ int main(int argc,char** argv){
  int delaySeconds=0;bool delayPending=false;
  std::optional<putgd::RegionSelectionResult> selection;std::optional<QRectF> selectedRect;QThread* encoder=nullptr;
  QTimer deadline;deadline.setSingleShot(true);deadline.start(10000);
+ // #4497: the read that waits for a clear screen. It never waits longer than this.
+ std::function<void()> screenRead;QTimer screenLate;screenLate.setSingleShot(true);screenLate.setInterval(300);
+ const auto reading=std::make_shared<bool>(true);
+ const auto readScreen=[&]{screenLate.stop();if(auto read=std::exchange(screenRead,{}))read();};
+ QObject::connect(&screenLate,&QTimer::timeout,&app,readScreen);
  const auto envelope=[&]{return QJsonObject{{"nonce",nonce},{"generation",generation}};};
  const auto finish=[&](const putgd::Error& error){
   if(settled)return;
@@ -246,7 +251,7 @@ int main(int argc,char** argv){
  QObject::connect(&control,&putgd::CaptureControl::frame,&app,[&](const QString& type,const QJsonObject& payload){
   if(type=="bootstrap"){
    if(!bootstrapped)putgd::nativeUpgrade::offerRestart(payload,build);
-   if(bootstrapped||payload.size()!=9+int(payload.contains("tool"))+int(payload.contains("outcome"))+int(payload.contains("regionMode"))+int(payload.contains("appearance"))+int(payload.contains("delay"))||(payload.contains("regionMode")&&payload["regionMode"]!="screenshot_first")||payload["build"].toObject()!=build||!payload["nonce"].isString()||QUuid(payload["nonce"].toString()).isNull()||!payload["generation"].isString()||!payload["path"].isString()||!payload["device"].isString()||!payload["inode"].isString()||!payload["limits"].isObject()||(payload.contains("outcome")&&(!payload["outcome"].isString()||payload["outcome"].toString().size()>256))){rejectProtocol();return;}
+   if(bootstrapped||payload.size()!=9+int(payload.contains("tool"))+int(payload.contains("outcome"))+int(payload.contains("regionMode"))+int(payload.contains("appearance"))+int(payload.contains("delay"))+int(payload.contains("clearScreen"))||(payload.contains("clearScreen")&&payload["clearScreen"]!=true)||(payload.contains("regionMode")&&payload["regionMode"]!="screenshot_first")||payload["build"].toObject()!=build||!payload["nonce"].isString()||QUuid(payload["nonce"].toString()).isNull()||!payload["generation"].isString()||!payload["path"].isString()||!payload["device"].isString()||!payload["inode"].isString()||!payload["limits"].isObject()||(payload.contains("outcome")&&(!payload["outcome"].isString()||payload["outcome"].toString().size()>256))){rejectProtocol();return;}
    if(payload.contains("appearance")&&(!payload["appearance"].isObject()||(!payload["appearance"].toObject().isEmpty()&&payload["appearance"]["scheme"]!="light"&&payload["appearance"]["scheme"]!="dark"))){rejectProtocol();return;}
    putgd::Theme::setScheme(payload["appearance"]["scheme"]=="light"?putgd::Theme::Scheme::Light:putgd::Theme::Scheme::Dark);
    nonce=payload["nonce"].toString();generation=payload["generation"].toString();bool ok=false;const auto g=generation.toULongLong(&ok);if(!ok||!g||QString::number(g)!=generation){rejectProtocol();return;}
@@ -258,6 +263,10 @@ int main(int argc,char** argv){
    const auto cursor=payload["cursor"].toObject();bool cursorOk=false;const auto cursorId=cursor["id"].toString().toULongLong(&cursorOk);
    if(cursor.size()!=3||!cursor["id"].isString()||!cursor["cache"].isBool()||!cursor["observe"].isBool()||!cursorOk||cursorId>UINT32_MAX||QString::number(cursorId)!=cursor["id"].toString()||(cursorId&&(!cursor["cache"].toBool()||frozen["action"]!="region"))){rejectProtocol();return;}
    preparedCursor=quint32(cursorId);cacheCursor=cursor["cache"].toBool();observeCursor=cursor["observe"].toBool();
+   // #4497: a recording is under way. The resident empties its frame and controls right before the pixels are read.
+   if(payload.contains("clearScreen"))source.setScreenClearing({[]{return true;},[&](std::function<void()> read){
+     screenRead=std::move(read);control.send("screen_wanted",envelope());screenLate.start();
+    },[&,reading]{return [&,reading]{if(*reading&&!settled&&!resultSent)control.send("screen_read",envelope());};}});
    bootstrapped=true;putgd::Error error;target=native.resolve(frozen,resolver,error);target.outcome=payload["outcome"].toString();
    // Screenshot first (#629) reads pixels, so its selection waits for BEGIN.
    target.screenshotFirst=target.action=="region"&&payload["regionMode"]=="screenshot_first";
@@ -305,6 +314,8 @@ int main(int argc,char** argv){
    }
    source.regionPointerReleased(std::move(buttons));return;
   }
+  // The answer can come after this helper went on without it, or ended.
+  if(type=="screen_clear"&&ready&&payload.size()==2&&payload["nonce"]==nonce&&payload["generation"]==generation){readScreen();return;}
   const bool cursorCommand=type=="begin"||type=="preview";
   if(!ready||settled||payload.size()!=(type=="preview"?4:cursorCommand?3:2)||payload["nonce"]!=nonce||payload["generation"]!=generation){rejectProtocol();return;}
   if(type=="cancel"){cancelled=true;selection.reset();source.cancelAcquisition();finish({"cancelled",{},{}});return;}
@@ -348,5 +359,5 @@ int main(int argc,char** argv){
  // read (#1063). The overlay starts it after its first frame instead. The
  // AT-SPI bridge does not use the root object exec() sets; only
  // QAccessibleBridge plugins do.
- const int status=QCoreApplication::exec();if(encoder){encoder->disconnect(&app);encoder->wait();delete encoder;}artifact.cleanup();return status;
+ const int status=QCoreApplication::exec();*reading=false;if(encoder){encoder->disconnect(&app);encoder->wait();delete encoder;}artifact.cleanup();return status;
 }

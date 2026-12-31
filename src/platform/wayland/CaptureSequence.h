@@ -42,8 +42,17 @@ struct CaptureSequence {
  // which must not change. read(frame,limits,reply) fetches one output;
  // accept(frame,image,metadata,remaining) checks the image against the frozen
  // output and the budget left and stores it in frame, or says why not.
+ // During a recording the outputs are read without put.gd's own frame and controls (#4497).
  template<class Adapter,class Read,class Accept>
  static void readFrames(QPointer<Adapter> guard,QList<CaptureFrame> frames,QList<CaptureFrame> frozen,quint64 revision,ResourceLimits limits,Read read,Accept accept,std::function<void(QList<CaptureFrame>,Error)> cb){
+  const auto generation=guard->generation_;
+  guard->clearScreen([guard,frames=std::move(frames),frozen=std::move(frozen),revision,limits,generation,read=std::move(read),accept=std::move(accept),cb=std::move(cb)](ScreenGate::ClearScreen clear)mutable{
+   if(!guard||guard->generation_!=generation){cb({},{"cancelled",putgd::strings::platform::failure::desktop_cancelled(),{}});return;}
+   readNow(guard,std::move(frames),std::move(frozen),revision,limits,std::move(read),std::move(accept),[clear=std::move(clear),cb=std::move(cb)](QList<CaptureFrame> pictures,Error error)mutable{clear.reset();cb(std::move(pictures),std::move(error));});
+  });
+ }
+ template<class Adapter,class Read,class Accept>
+ static void readNow(QPointer<Adapter> guard,QList<CaptureFrame> frames,QList<CaptureFrame> frozen,quint64 revision,ResourceLimits limits,Read read,Accept accept,std::function<void(QList<CaptureFrame>,Error)> cb){
   struct Batch {QList<CaptureFrame> frames,frozenLayout;ResourceLimits remaining;qsizetype waiting=0;std::function<void(QList<CaptureFrame>,Error)> reply;};
   auto batch=std::make_shared<Batch>();batch->frames=std::move(frames);batch->frozenLayout=std::move(frozen);batch->remaining=limits;batch->waiting=batch->frames.size();batch->reply=std::move(cb);const auto generation=guard->generation_;
   // The first refusal answers for all; what still arrives after it is dropped.

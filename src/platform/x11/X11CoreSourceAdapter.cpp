@@ -6,7 +6,7 @@
 #include <utility>
 #include "putgd/strings/platform.h"
 namespace putgd {
-X11CoreSourceAdapter::X11CoreSourceAdapter(QObject* parent,QString helperPath):QObject(parent),helper_(std::move(helperPath)){connect(&shortcuts_,&X11Shortcuts::escapePressed,this,[this]{
+X11CoreSourceAdapter::X11CoreSourceAdapter(QObject* parent,QString helperPath):QObject(parent),helper_(std::move(helperPath)){helper_.setClearScreen([this]{return screenNeedsClearing();},[this](std::function<void(ClearScreen)> read){clearScreen(std::move(read));});connect(&shortcuts_,&X11Shortcuts::escapePressed,this,[this]{
   // Selection is not up yet, so nothing else can take this: the keyboard is free and
   // the focused window receives the key too, as it does before any selector shows.
   if(helper_.crosshairHeld())helper_.cancel();

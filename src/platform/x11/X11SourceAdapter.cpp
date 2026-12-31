@@ -84,10 +84,14 @@ void X11SourceAdapter::capture(const X11Target& target,const ResourceLimits& lim
   // window of ours there after it closed (#2081, #3076). It writes a picture while it
   // draws and shows that drawing afterwards, so once a second picture is written the
   // first drawing is on the screen.
-  afterCinnamonDraws(capture_.cinnamonCompositor()?2:0,QDeadlineTimer(1000),target,limits,generation_,[this,target,limits,cb=std::move(cb)](Error error)mutable{
-   QList<CaptureFrame> frames;if(!error)frames=capture_.frames(target,error);
-   if(error){cb({{},error});return;}
-   compose(std::move(frames),target.logicalSelection,limits,std::move(cb));
+  clearScreen([guard=QPointer<X11SourceAdapter>(this),target,limits,generation=generation_,cb=std::move(cb)](ClearScreen clear)mutable{
+   if(!guard||guard->generation_!=generation){cb({{},{"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}}});return;}
+   guard->afterCinnamonDraws(guard->capture_.cinnamonCompositor()?2:0,QDeadlineTimer(1000),target,limits,generation,[adapter=guard.data(),target,limits,clear=std::move(clear),cb=std::move(cb)](Error error)mutable{
+    QList<CaptureFrame> frames;if(!error)frames=adapter->capture_.frames(target,error);
+    clear.reset();
+    if(error){cb({{},error});return;}
+    adapter->compose(std::move(frames),target.logicalSelection,limits,std::move(cb));
+   });
   });
   return;
  }
@@ -168,6 +172,12 @@ void X11SourceAdapter::selectRegionFrozen(const X11Target& target,const Resource
 }
 void X11SourceAdapter::regionPointerReleased(QList<NativeRegionOverlay::HeldButton> buttons){if(auto* native=qobject_cast<NativeRegionOverlay*>(overlay_.data()))native->pointerReleased(std::move(buttons));}
 void X11SourceAdapter::captureLayout(const X11Target& target,const ResourceLimits& limits,quint64 generation,std::function<void(QList<CaptureFrame>,Error)> cb){
+ clearScreen([guard=QPointer<X11SourceAdapter>(this),target,limits,generation,cb=std::move(cb)](ClearScreen clear)mutable{
+  if(!guard||guard->generation_!=generation){cb({},{"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}});return;}
+  guard->readLayout(target,limits,generation,[clear=std::move(clear),cb=std::move(cb)](QList<CaptureFrame> frames,Error error)mutable{clear.reset();cb(std::move(frames),std::move(error));});
+ });
+}
+void X11SourceAdapter::readLayout(const X11Target& target,const ResourceLimits& limits,quint64 generation,std::function<void(QList<CaptureFrame>,Error)> cb){
  if(!capture_.cinnamonCompositor()){Error error;auto frames=capture_.frames(target,error);cb(std::move(frames),error);return;}
  auto* request=new CinnamonRegionCapture(target.layout,limits,this);regionCaptures_.insert(request);
  connect(request,&CinnamonRegionCapture::acquired,this,[this,request,target,generation,cb=std::move(cb)](QList<CaptureFrame> frames,Error error)mutable{
@@ -244,6 +254,12 @@ void X11SourceAdapter::acquireSelectedRegionFrozen(const X11Target& target,const
  captureSelected(target,selection.rectangle,limits,std::move(cb),selection.generation);
 }
 void X11SourceAdapter::captureSelected(const X11Target& target,QRectF selection,const ResourceLimits& limits,std::function<void(PayloadResult)> cb,quint64 generation){
+ clearScreen([guard=QPointer<X11SourceAdapter>(this),target,selection,limits,generation,cb=std::move(cb)](ClearScreen clear)mutable{
+  if(!guard){cb({{},{"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}}});return;}
+  guard->readSelected(target,selection,limits,std::move(cb),generation,std::move(clear));
+ });
+}
+void X11SourceAdapter::readSelected(const X11Target& target,QRectF selection,const ResourceLimits& limits,std::function<void(PayloadResult)> cb,quint64 generation,ClearScreen clear){
  if(generation!=generation_){cb({{},{"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}}});return;}
  Error error;if(!capture_.unchanged(target,error)){cb({{},error});return;}
  if(!capture_.cinnamonCompositor()){
@@ -253,10 +269,10 @@ void X11SourceAdapter::captureSelected(const X11Target& target,QRectF selection,
   QList<QRect> areas;
   for(const auto& frame:target.layout){const auto part=selection.intersected(frame.logicalRect);if(!part.isEmpty())areas.append(QRectF(QPointF(frame.nativeRect.topLeft())+(part.topLeft()-frame.logicalRect.topLeft())*frame.density,part.size()*frame.density).toAlignedRect());}
   auto* settle=new X11CompositorSettle(areas,this);settles_.insert(settle);
-  connect(settle,&X11CompositorSettle::settled,this,[this,settle,target,selection,limits,generation,cb=std::move(cb)]()mutable{
+  connect(settle,&X11CompositorSettle::settled,this,[this,settle,target,selection,limits,generation,clear=std::move(clear),cb=std::move(cb)]()mutable{
    settles_.remove(settle);settle->deleteLater();
    if(generation!=generation_){cb({{},{"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}}});return;}
-   Error error;auto frames=capture_.frames(target,error);if(error){cb({{},error});return;}
+   Error error;auto frames=capture_.frames(target,error);clear.reset();if(error){cb({{},error});return;}
    compose(std::move(frames),selection,limits,std::move(cb));
   });
   settle->start();
@@ -267,8 +283,8 @@ void X11SourceAdapter::captureSelected(const X11Target& target,QRectF selection,
  QGuiApplication::sync();
  if(generation!=generation_){cb({{},{"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}}});return;}
  auto* request=new CinnamonRegionCapture(target.layout,limits,this);regionCaptures_.insert(request);
- connect(request,&CinnamonRegionCapture::acquired,this,[this,request,target,selection,limits,generation,cb=std::move(cb)](QList<CaptureFrame> frames,Error error)mutable{
-  regionCaptures_.remove(request);
+ connect(request,&CinnamonRegionCapture::acquired,this,[this,request,target,selection,limits,generation,clear=std::move(clear),cb=std::move(cb)](QList<CaptureFrame> frames,Error error)mutable{
+  regionCaptures_.remove(request);clear.reset();
   if(generation!=generation_){cb({{},{"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}}});return;}
   if(error){cb({{},error});return;}
   if(!capture_.unchanged(target,error)){cb({{},error});return;}

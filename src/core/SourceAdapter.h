@@ -2,6 +2,7 @@
 #include "ClipboardPayload.h"
 #include "Error.h"
 #include "ResourceLimits.h"
+#include "ScreenGate.h"
 #include <QByteArray>
 #include <QJsonObject>
 #include <QString>
@@ -20,7 +21,7 @@ inline bool cannotCopy(const Error& error){return error.code=="clipboard_unavail
 // Capture actions are region, window, desktop, monitor (the output under the
 // pointer when the action is prepared) and repeat (the rectangle of the last
 // region capture, kept in the adapter's memory only; no selector).
-class SourceAdapter {
+class SourceAdapter:public ScreenGate {
 public:
  using PreparedAcquisition=std::function<void(const ResourceLimits&,std::function<void(PayloadResult)>)>;
  virtual ~SourceAdapter()=default;

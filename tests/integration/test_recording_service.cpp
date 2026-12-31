@@ -7,6 +7,7 @@
 #include "fixtures/FakeRecordingBackend.h"
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEvent>
 #include <QFile>
 #include <QFileInfo>
@@ -139,6 +140,42 @@ private slots:
   PUTGD_TRY_VERIFY(h.backend->log.contains("prepare"));
   QCOMPARE(h.backend->lastReviewOptions["limits"].toObject(),(QJsonObject{{"animationSeconds",4},{"animationEdge",640}}));
   QVERIFY(!h.rec("cancel",{{"id",prepared.result["recordingId"].toString()}}).error);
+ }
+ // #4497: a screenshot asks the recorder to empty its frame and controls, reads once it has, and gives them back.
+ void aScreenshotEmptiesTheRecordingsFrameFirst(){
+  Harness h;PUTGD_TRY_VERIFY(h.operations->ready());
+  int reads=0;ScreenGate::ClearScreen held;const auto read=[&](ScreenGate::ClearScreen clear){++reads;held=std::move(clear);};
+  h.source.clearScreen(read);QCOMPARE(reads,1);QVERIFY(!held);QVERIFY(!h.backend->log.contains("overlay"));
+  const auto id=h.prepareReady();QVERIFY(!id.isEmpty());h.backend->deferOverlay=true;
+  for(const bool started:{false,true}){
+   if(started)QVERIFY(!h.rec("start",{{"id",id}}).error);
+   reads=0;QVERIFY(h.source.screenNeedsClearing());
+   h.source.clearScreen(read);QCOMPARE(h.backend->lastControlParams.value("clear"),QJsonValue(true));QCOMPARE(reads,0);
+   h.backend->pendingOverlays.takeFirst()({},{});PUTGD_TRY_COMPARE(reads,1);QCOMPARE(h.backend->lastControlParams.value("clear"),QJsonValue(true));
+   held.reset();QCOMPARE(h.backend->lastControlParams.value("clear"),QJsonValue(false));h.backend->pendingOverlays.clear();
+  }
+  QCOMPARE(h.state(id),QString("recording"));
+  // Two at a time: the frame comes back after the last.
+  ScreenGate::ClearScreen first,second;h.source.clearScreen([&](auto clear){first=std::move(clear);});h.source.clearScreen([&](auto clear){second=std::move(clear);});
+  for(auto& answer:h.backend->pendingOverlays)answer({},{});PUTGD_TRY_VERIFY(first&&second);
+  first.reset();QCOMPARE(h.backend->lastControlParams.value("clear"),QJsonValue(true));second.reset();QCOMPARE(h.backend->lastControlParams.value("clear"),QJsonValue(false));
+  // Once it is over, nothing is in the way.
+  h.source.clearScreen([&](auto clear){first=std::move(clear);});h.backend->pendingOverlays.takeLast()({},{});PUTGD_TRY_VERIFY(first);
+  QVERIFY(!h.rec("stop",{{"id",id}}).error);QVERIFY(!h.source.screenNeedsClearing());
+  // A screenshot that outlives its recording leaves the next one alone.
+  QVERIFY(!h.rec("cancel",{{"id",id}}).error);PUTGD_TRY_VERIFY(h.rec("capabilities").result["active"].toString().isEmpty());
+  const auto next=h.prepareReady();QVERIFY(!next.isEmpty());h.source.clearScreen([&](auto clear){second=std::move(clear);});h.backend->pendingOverlays.takeLast()({},{});PUTGD_TRY_VERIFY(second);
+  first.reset();QCOMPARE(h.backend->lastControlParams.value("clear"),QJsonValue(true));second.reset();QCOMPARE(h.backend->lastControlParams.value("clear"),QJsonValue(false));
+ }
+ // A recorder that doesn't answer costs a screenshot a moment, never the picture.
+ void aScreenshotNeverWaitsForAStuckRecorder(){
+  Harness h;PUTGD_TRY_VERIFY(h.operations->ready());const auto id=h.prepareReady();QVERIFY(!id.isEmpty());QVERIFY(!h.rec("start",{{"id",id}}).error);
+  h.backend->deferOverlay=true;int reads=0;QElapsedTimer waited;waited.start();
+  h.source.clearScreen([&](auto){++reads;});QCOMPARE(reads,0);PUTGD_TRY_COMPARE(reads,1);QVERIFY(waited.elapsed()>=RecordingService::screenClearMs-20);
+  QCOMPARE(h.backend->lastControlParams.value("clear"),QJsonValue(false));
+  // The late answer takes no second picture.
+  h.backend->pendingOverlays.takeFirst()({},{});QCoreApplication::processEvents();QCOMPARE(reads,1);
+  QCOMPARE(h.state(id),QString("recording"));
  }
  void lifecycleAdmitsOnlyTheExplicitUploadExport(){
   Harness h;PUTGD_TRY_VERIFY(h.operations->ready());
