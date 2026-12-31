@@ -2032,11 +2032,6 @@ text = "%{label}: %{value}"
 params = {label = "string", value = "string"}
 context = "A labelled value, for screen readers and copied details (\"Destination: Imgur\")."
 
-[history.window.description_press_enter]
-text = "%{description}. Press Enter for details or Menu for actions."
-params = {description = "string"}
-context = "Screen reader description of a failed row: its description without a final period, then how to act on it."
-
 [history.window.action_for]
 text = "%{action} for %{name}"
 params = {action = "string", name = "string"}
