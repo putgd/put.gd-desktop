@@ -1,5 +1,6 @@
 #include "ScrollCapture.h"
 #include "DebugLog.h"
+#include "MediaProbe.h"
 #include "ScrollInjectors.h"
 #include "ScrollSession.h"
 #include "ScrollPointerHistory.h"
@@ -69,6 +70,8 @@ constexpr int pullBackMs = 12;
 // in a capture. With damage somewhere on the output every 30 ms it sent every
 // repaint within 90 ms.
 constexpr int heartbeatMs = 30;
+// The bar comes back this long after the look under it, if the image is still being written then.
+constexpr int barBackMs = 400;
 // The PNG writer may fail before its output exceeds the accepted bound, stops
 // at once when the capture is discarded, and streams SHA-256 as bytes are
 // written sequentially so finish does not re-read the encoded file from disk.
@@ -349,6 +352,9 @@ struct ScrollCapture::Job {
     // to the serial it was asked with. The worker waits a bounded time and
     // never blocks on it otherwise, as abandon() joins the worker.
     std::function<void(unsigned)> prepareAuto;
+    // Called on the worker at the end: the main thread hides the bar, or
+    // brings it back where writing the image takes long enough to say so.
+    std::function<void(bool)> uncover;
     std::atomic<unsigned> prepared{0};
     // GNOME: the Shell's pointer watch is on (its first report has come).
     bool shellPointer = false;
@@ -366,6 +372,7 @@ struct ScrollCapture::Job {
     bool fromTop = false, autoStart = false;
     // The frames may show the mouse pointer although none was asked for (ext-image-copy-capture).
     bool paintedPointer = false, hyprland = false;
+    bool kwinStream = false;  // the frames are KWin's own screencast
     std::function<bool()> endedByDesktop;
     std::atomic<bool> stop{false}, discard{false}, sourceGone{false}, layoutChanged{false};
 };
@@ -828,6 +835,7 @@ void ScrollCapture::begin(const FrameTap::Source& source, Reply reply) {
     job_->maxPixels = maxPixels_;
     job_->fromTop = fromTop_;
     job_->paintedPointer = frames_ == "image-copy";
+    job_->kwinStream = frames_ == "kde-screencast";
     job_->hyprland = job_->paintedPointer && desktopNamesHyprland() && !desktopNamesBudgie();
     job_->endedByDesktop = [this] { return mutter_.closedByCompositor(); };
     job_->autoStart = autoAtStart_;
@@ -842,6 +850,17 @@ void ScrollCapture::begin(const FrameTap::Source& source, Reply reply) {
         QMetaObject::invokeMethod(guard, [guard, weak, serial] {
             if (guard) guard->prepareAuto();
             if (auto job = weak.lock()) job->prepared.store(serial);
+        }, Qt::QueuedConnection);
+    };
+    job_->uncover = [guard, weak](bool away) {
+        QMetaObject::invokeMethod(guard, [guard, weak, away] {
+            const auto current = [guard, weak] { const auto job = weak.lock(); return guard && job && guard->job_ == job && guard->state_ == State::Capturing && !guard->cancelRequested_; };
+            if (!current()) return;
+            if (away) {
+                // The session has ended: the pointer that leaves the bar as it goes pauses nothing.
+                guard->restWindow_.clear();
+                if (guard->bar_) { guard->bar_->setState(QStringLiteral("finishing")); guard->bar_->hide(); }
+            } else QTimer::singleShot(barBackMs, guard.data(), [guard, current] { if (current()) guard->showBar(); });
         }, Qt::QueuedConnection);
     };
     job_->gate.tookPointer = [guard] { QMetaObject::invokeMethod(guard, [guard] { if (guard) guard->pause(QStringLiteral("pointer")); }, Qt::QueuedConnection); };
@@ -1456,6 +1475,7 @@ void ScrollCapture::finish(std::shared_ptr<Outcome> outcome) {
                  .arg(QString::fromLatin1(toString(outcome->end))).arg(st.bottom - st.top).arg(st.placed).arg(st.skipped).arg(st.recovered).arg(st.movedByUser).arg(st.movedByPutgd).arg(st.steps)
                  .arg(st.pxPerNotch, 0, 'f', 1).arg(st.elapsedMs).arg(st.lastError.empty() ? QString() : QStringLiteral(" (%1)").arg(QString::fromStdString(st.lastError))));
     debugLog(QStringLiteral("scroll: %1 frames do not show what the image holds at their place, may be joined to the wrong one, or the image has wrong-colour fills; %2 may be in the wrong order, %3 cells of the image no frame gave").arg(st.mismatched).arg(st.orderUnsure).arg(st.filledCells));
+    if (st.uncoverMs >= 0) debugLog(QStringLiteral("scroll: looked under the bar for %1 ms: %2").arg(st.uncoverMs).arg(st.uncovered ? QStringLiteral("the page showed") : QStringLiteral("no clear frame")));
     if (outcome->end == SessionEnd::Finished) debugLog(QStringLiteral("scroll: Done's fresh frame added %1 rows").arg(st.rowsAtDone));
     // How fast the desktop's frame source delivered: what a person's scrolling is followed at.
     debugLog(QStringLiteral("scroll: source %1 frames in %2 ms (%3 per second), slowest response %4 ms").arg(st.framesSeen).arg(st.readMs)
@@ -1540,6 +1560,14 @@ void ScrollCapture::work(std::shared_ptr<Job> job) {
         options.autoScroll = job->autoStart;
         options.fromTop = job->fromTop;
         options.excluded = excluded;
+        // Where the frames may show the pointer it must be known to be off the page.
+        if (!excluded.empty() && (!job->paintedPointer || job->hyprland)) {
+            const QRect bar = job->insideBar.translated(-r.topLeft());
+            const int left = int(std::ceil(bar.left() * sx)), top = int(std::ceil(bar.top() * sy));
+            options.bar = {left, top, int(std::floor((bar.right() + 1) * sx)) - left, int(std::floor((bar.bottom() + 1) * sy)) - top};
+            options.uncover = job->uncover;
+            if (job->kwinStream) options.barLeftOut = kwinHidesRequester;
+        }
         options.pointer = true;
         options.entryInset = std::max(24, int(std::lround(48 * sy)));
         // Hyprland paints the pointer into the frames whatever was asked: the

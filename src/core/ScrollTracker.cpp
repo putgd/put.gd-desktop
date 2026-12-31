@@ -277,6 +277,47 @@ void ScrollTracker::setExcluded(TrackerRect rect) {
   if (cells_ > 0) applyExcluded();
 }
 
+bool ScrollTracker::behindExcluded() const {
+  if (!hasFrame_ || finished_ || excludedRect_.empty()) return false;
+  for (int y = 0; y < height_; ++y) {
+    const long long p = lastPos_ + y;
+    const uint8_t* under = &excl_[size_t(std::min(y / opts_.blockRows, blockRowCount_ - 1)) * size_t(cells_)];
+    for (int c = 0; p >= top_ && p < bottom_ && c < cells_; ++c)
+      if (under[c] && store_->level(p, c) == 0 && (store_->hidden(p, c) || !store_->plain(p, c))) return true;
+  }
+  return false;
+}
+
+bool ScrollTracker::showBehindExcluded(const FrameView& clear) {
+  behind_.clear();
+  if (!hasFrame_ || finished_ || !clear.data || clear.width != width_ || clear.height != height_) return false;
+  FrameView view = clear;
+  std::vector<uint8_t> sided;
+  if (lastSide_.by) view = toSide(view, lastSide_, sided);
+  if (shift_) view = straighten(view);
+  Signature seen;
+  computeSignature(view, opts_.cellPx, bandLo_, opts_.cellTexture, opts_.bandTexture, seen);
+  // A page that moved, or that drew something new, has changed in far more
+  // than this. Firefox draws a hairline anew once a scroll has ended: 1 in 40.
+  // A nearly blank screen proves nothing.
+  int textured = 0, changed = 0;
+  for (int y = 0; y < height_; ++y) {
+    const size_t block = size_t(std::min(y / opts_.blockRows, blockRowCount_ - 1)) * size_t(cells_);
+    const uint16_t *now = seen.cellRow(y), *was = last_->cellRow(y), *nowTex = seen.cellTexRow(y), *wasTex = last_->cellTexRow(y);
+    for (int c = cellLo_; c < cellHi_; ++c) {  // not the margins: a scroll bar fades out by itself
+      if (excl_[block + c] || exclRef_[block + c]) continue;
+      textured += nowTex[c] || wasTex[c];
+      changed += absDiff(now[c], was[c]) > unsigned(opts_.cellTolerance);
+    }
+  }
+  if (textured < kLooseCells || changed * 20 > textured) return false;
+  const size_t bytes = size_t(width_) * 4;
+  behind_.resize(bytes * size_t(height_));
+  for (int y = 0; y < height_; ++y) std::memcpy(&behind_[size_t(y) * bytes], view.row(y), bytes);
+  behindPos_ = lastPos_;
+  return true;
+}
+
 // The excluded rectangle in blocks (rounded out), and what follows from it:
 // nothing learned there, nothing pinned there, the lanes, and the frame rows
 // that count for the extent.
@@ -3778,6 +3819,28 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
       cutTo(end, blocked);
       totals_.bottom = bottom_;
     }
+  }
+  // What the excluded rectangle covered on the last screen, now that it is
+  // gone: also what passed beside it before and nothing proved to be the page.
+  // The panes' feet are drawn from the last screen's copy, so it goes there too.
+  if (!behind_.empty() && behindPos_ == lastPos_) {
+    const bool copied = bottomCopy_.pos == lastPos_ && !bottomCopy_.excl.empty() && !bottomCopy_.px.empty();
+    for (int y = 0; y < height_; ++y) {
+      const long long p = lastPos_ + y;
+      const uint8_t* under = &excl_[size_t(std::min(y / BR, R - 1)) * size_t(C)];
+      for (int c = 0; c < C; ++c) {
+        if (!under[c]) continue;
+        const int x0 = c * P, x1 = std::min(width_, x0 + P);
+        const size_t at = (size_t(y) * size_t(width_) + size_t(x0)) * 4;
+        if (copied) std::memcpy(&bottomCopy_.px[at], &behind_[at], size_t(x1 - x0) * 4);
+        if (p < top_ || p >= bottom_ || store_->level(p, c) != 0) continue;
+        canvas_.writeSpan(p, x0, x1, &behind_[at]);
+        store_->set(p, c, 1);
+      }
+    }
+    if (copied)
+      for (size_t i = 0; i < excl_.size(); ++i)
+        if (excl_[i]) bottomCopy_.excl[i] = 0;
   }
   // The cells a frame wrote, or that three frames or more voted one plain
   // colour for where the screen showed the page, before anything is drawn or

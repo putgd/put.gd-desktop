@@ -396,6 +396,14 @@ class ScrollTracker {
   // hiddenRows.
   void setExcluded(TrackerRect rect);
   TrackerRect excluded() const { return excludedRect_; }
+  // Whether part of the page on the last placed screen lies under the
+  // excluded rectangle and no frame has shown it clear, or none has proved it.
+  bool behindExcluded() const;
+  // The screen once more, with nothing over the page in the excluded
+  // rectangle: finish() takes from it what only the rectangle covered.
+  // Refused, and nothing kept, unless the rest of the screen shows the same
+  // page at the same place as the last placed frame.
+  bool showBehindExcluded(const FrameView& clear);
   // Writes what is pinned once (at the top as the first screen showed it, at
   // the bottom as the last), fills what no frame showed clear, and returns
   // the extent. No frame is taken after it. `screen` is the frame given last,
@@ -1067,6 +1075,8 @@ class ScrollTracker {
   // the frame rows it leaves [effTop_, effBottom_) (rows it covers across the
   // whole width at the top and the bottom are not).
   TrackerRect excludedRect_;
+  std::vector<uint8_t> behind_;  // showBehindExcluded()'s frame, as the page lies; empty: none
+  long long behindPos_ = 0;      // the page row at its top
   std::vector<uint8_t> excl_;
   std::vector<uint16_t> exclLane16_;
   std::vector<uint64_t> exclWords_;
