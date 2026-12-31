@@ -217,8 +217,11 @@ private:
     static GstPadProbeReturn dropSourceEos(GstPad*, GstPadProbeInfo*, gpointer);
     // GPU colour conversion (#3519): when an RGB source omits colorimetry, tag it
     // as sRGB on the postprocessor's sink pad so VA-API does not apply a bogus
-    // transfer-curve or primaries shift while converting RGB -> NV12. Intel is also given BGRx as BGRA (#4569).
+    // transfer-curve or primaries shift while converting RGB -> NV12.
     static GstPadProbeReturn tagRgbColorimetry(GstPad*, GstPadProbeInfo*, gpointer);
+    // The same pad on an Intel chip, which reads BGRx wrong at about half of all widths (#4569).
+    static GstPadProbeReturn nameBgrxAsBgra(GstPad*, GstPadProbeInfo*, gpointer);
+    static constexpr auto bgrxProbes = GstPadProbeType(GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM);
     // followCrop: sets the window crop from the frame's crop meta, on videocrop's sink pad.
     static GstPadProbeReturn applyCropMeta(GstPad*, GstPadProbeInfo*, gpointer);
     struct CropFollow { GstElement* crop = nullptr; QRect applied; gint64 changes = 0; };
