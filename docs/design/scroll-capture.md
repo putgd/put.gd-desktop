@@ -251,9 +251,11 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   as before, and a line saved then can have a row of pixels too many or too few. From then on the columns
   are looked at before whole rows, which would hide an icon that moved unlike the long name beside it.
   Where all columns moved alike, whole rows still place the frame.
-- Dolphin's small status bar floats over the last rows of the list. Where its right edge lies inside the
-  cells of a file name, as at 175%, the straight edge over moving letters looks like page that moved, and
-  short grey pieces of it can stay in the image.
+- Dolphin's small status bar floats over the last rows of the list, and its right edge can lie inside the
+  cells of a file name. Between two lines this upright edge looks the same a step further down, as if it were
+  the page. Once the columns are known to round, `noteOverlays()` looks for upright lines one pixel wide and at
+  least 12 rows long whose ends stayed on their rows since the last frame, and a cell they are in doesn't count as
+  proof of the page. In what was saved before that, short grey pieces of the edge can stay in a name.
 - Okular at 150% rounds the page's left edge again at every place, so the whole page can be a pixel
   further left or right than in the last frame, and no step up or down fits
   ([#4091](https://github.com/putgd/put.gd-desktop/issues/4091)). Only when none explains more than a tenth of
