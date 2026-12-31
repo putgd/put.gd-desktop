@@ -147,8 +147,8 @@ public:
  static constexpr const char* fileManagerAction="files";
  // encrypt (#2079): {enabled, passphrase?} overrides the destination's Encrypted links setting; absent keeps it.
  void uploadFiles(const QStringList& paths,const QString& profileId,const QString& installation,JsonReply,const QString& sensitiveMode=QStringLiteral("report"),const QJsonObject& encrypt={});
- // Refuses upload.files with a retryable error (initializing) while it answers one,
- // e.g. while the startup read of saved credentials is still running.
+ // Answers a retryable error (initializing) while uploads can't start yet, e.g. while the startup read of saved
+ // credentials is still running. upload.files waits for it as a queued upload; page.share is refused.
  void setUploadGate(std::function<Error()> gate) {uploadGate_=std::move(gate);}
  // Share as one page (#2179): a page is an operation of this action with exactly one item (OperationItem::page).
  static constexpr const char* pageAction="page";
@@ -589,6 +589,7 @@ private:
  static void discardCovered(const QHash<QString,QString>& replaced);
  // #1804: an upload whose capture is checked for sensitive text first, one check at a time.
  void admitUpload(Job);
+ void admitWhenGateOpens(Job);
  bool needsSensitiveCheck(const Job&) const;
  void pumpChecks();
  void runCheck(Job);

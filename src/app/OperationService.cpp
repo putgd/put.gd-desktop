@@ -909,7 +909,6 @@ void OperationService::uploadFiles(const QStringList& paths,const QString& profi
  // uploads through another install's resident, whatever it asks for.
  if(!installation.isEmpty())if(auto error=FileUploads::matchInstallation(installation,installation_)){logging::warning(logOperation(),"File upload refused",{{"action",fileManagerAction},{"error",logging::errorFields(error)}});reply(error,{});return;}
  if(!ready_) {reply(notReadyError(),{});return;}
- if(uploadGate_)if(auto error=uploadGate_()){reply(error,{});return;}
  const auto snapshot=settings_.snapshot();const auto revision=settings_.revision();
  if(active_.size()>=snapshot.limits.pendingOperations+snapshot.limits.concurrentUploads) {reply({"queue_full",putgd::strings::resident::failure::action_limit(),{}},{});return;}
  auto route=FileUploads::resolve(snapshot,profileId);
@@ -1071,7 +1070,7 @@ void OperationService::uploadFiles(const QStringList& paths,const QString& profi
   // Every part joins the clipboard's copy now, so a list copy waits for all of them. The reply names the
   // first, and every one under operations.
   QList<std::shared_ptr<std::atomic_bool>> flags;
-  for(const auto& op:std::as_const(ops)){auto flag=std::make_shared<std::atomic_bool>(false);flags.append(flag);active_.insert(op.id,flag);sensitiveModes_.insert(op.id,sensitiveMode);beginUploadCopies(op,false);anticipate(op);}
+  for(const auto& op:std::as_const(ops)){auto flag=std::make_shared<std::atomic_bool>(false);flags.append(flag);active_.insert(op.id,flag);sensitiveModes_.insert(op.id,sensitiveMode);beginUploadCopies(op,false);if(!uploadGate_||!uploadGate_())anticipate(op);}
   // Every record is saved before any part starts, so a request either starts all its parts or none: a part
   // saved before a later one failed is ended as not started, and nothing of the request is uploaded.
   const auto database=databasePath();
@@ -1100,7 +1099,7 @@ void OperationService::uploadFiles(const QStringList& paths,const QString& profi
     ClipboardPayload payload;payload.kind="files";payload.files=part.files;payload.zipFolders=selected->zipFolders;
     emit changed(op.id);emit observationsChanged();
     logging::info(logOperation(),"Operation accepted",{{"operationId",op.id},{"action",op.action},{"output","upload"},{"provider",op.destination.providerId},{"profileId",op.destination.profileId},{"items",payload.files.size()},{"zipFolders",payload.zipFolders},{"encrypt",op.encrypt}});
-    op.advance(OperationState::Acquiring);op.phase="acquiring";Job job{op,std::move(payload),true,flags.at(index),{},part.origins};job.encryptPassphrase=encryptPassphrase;admitUpload(std::move(job));
+    op.advance(OperationState::Acquiring);op.phase="acquiring";Job job{op,std::move(payload),true,flags.at(index),{},part.origins};job.encryptPassphrase=encryptPassphrase;admitWhenGateOpens(std::move(job));
    }
   });
  });
@@ -1141,6 +1140,13 @@ bool OperationService::needsSensitiveCheck(const Job& job) const {
  if(job.payload.kind=="png")return !job.payload.bytes.isEmpty();
  // Which files are images is read on the check's worker.
  return job.payload.kind=="files"&&!job.payload.files.isEmpty();
+}
+// #4439: files chosen while put.gd still reads its saved credentials wait as a queued upload, which a cancel ends.
+void OperationService::admitWhenGateOpens(Job job) {
+ if(stopping_)return;
+ if(!uploadGate_||!uploadGate_()||job.cancelled->load()){admitUpload(std::move(job));return;}
+ if(job.op.phase!="queued"){job.op.phase="queued";observe(job.op.publicJson());emit changed(job.op.id);emit observationsChanged();}
+ QTimer::singleShot(100,this,[this,job=std::move(job)]()mutable{admitWhenGateOpens(std::move(job));});
 }
 void OperationService::admitUpload(Job job) {
  if(!needsSensitiveCheck(job)){enqueue(std::move(job));return;}

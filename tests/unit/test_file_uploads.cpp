@@ -578,15 +578,21 @@ private slots:
   host->acceptedTypes.clear();
   ignored("pics");
  }
- // A resident started for an upload holds it until its saved credentials are read (#1105).
- void uploadGateRefusesRetryably() {
-  const auto a=write(files("gated.txt"),"x");
-  operations_->setUploadGate([]{return Error{"initializing","put.gd is reading its saved credentials",{}};});
-  Error error;wait([&](JsonReply reply){operations_->uploadFiles({a},{},"system",std::move(reply));},&error);
-  QCOMPARE(error.code,QString("initializing"));
-  operations_->setUploadGate({});
-  wait([&](JsonReply reply){operations_->uploadFiles({a},{},"system",std::move(reply));},&error);
-  QVERIFY2(!error,qPrintable(error.message));
+ // #1105, #4439: files chosen while put.gd still reads its saved credentials wait as a queued upload.
+ void uploadWaitsForTheGate() {
+  const auto a=write(files("gated.txt"),"x");bool reading=true;
+  const auto leave=qScopeGuard([this]{operations_->setUploadGate({});});
+  operations_->setUploadGate([&reading]{return reading?Error{"initializing","put.gd is reading its saved credentials",{}}:Error{};});
+  const auto phase=[this](const QString& id){return wait([&](JsonReply reply){operations_->inspect(id,std::move(reply));})["phase"].toString();};
+  const auto start=[&]{Error error;const auto accepted=wait([&](JsonReply reply){operations_->uploadFiles({a},{},"system",std::move(reply));},&error);
+   if(error)qWarning("%s",qPrintable(error.message));return accepted["operationId"].toString();};
+  const auto cancelled=start(),uploaded=start();QVERIFY(!cancelled.isEmpty()&&!uploaded.isEmpty());
+  PUTGD_COMPARE_STEADY(phase(uploaded),QString("queued"),300);
+  wait([&](JsonReply reply){operations_->cancel(cancelled,std::move(reply));});
+  QCOMPARE(finished(cancelled)["state"].toString(),QString("cancelled"));
+  QCOMPARE(phase(uploaded),QString("queued"));
+  reading=false;
+  QCOMPARE(finished(uploaded)["state"].toString(),QString("completed"));
  }
  void cgroupLeaf() {
   QVERIFY(UploadClient::leafUnitIsService("0::/user.slice/user-1000.slice/user@1000.service/app.slice/dbus-:1.2-org.gnome.Nautilus@0.service\n"));
