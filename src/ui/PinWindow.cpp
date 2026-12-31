@@ -155,7 +155,10 @@ public:
    setGeometry(g_.rect);
   }
   if(!tools_->isHidden())controls(true);
-  show();update(QRegion(old)|area_);
+  // At 125, 150 or 175 % an edge can lie within a screen pixel. Rounded, the region then leaves out the pixels
+  // the outline is drawn on, and a line of the pin stayed behind at each place it was dragged through (#4521).
+  constexpr QMargins edge(2,2,2,2);
+  show();update(QRegion(old+edge)|(area_+edge));
  }
 protected:
 #ifdef PUTGD_PIN_LAYER_SHELL
