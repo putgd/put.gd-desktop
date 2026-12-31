@@ -2916,13 +2916,13 @@ void testBoxedSnap() {
   const Buf before = cropFrame(page, 0, 800);
   const Buf after = cropFrame(page, 400, 800);
   const TrackerHint wheel{true, 272, 143, 64, 5};
-  const auto track = [&](const Buf& a, const Buf& b, TrackerHint hint) {
+  const auto track = [&](const Buf& a, const Buf& b, TrackerHint hint, bool whole = true) {
     MemoryCanvas canvas(page.w);
     ScrollTracker tracker(canvas);
     tracker.addFrame(a.view());
     const auto r = tracker.addFrame(b.view(), hint);
     const auto totals = tracker.finish();
-    if (r.position == 400)
+    if (whole && r.position == 400)
       check("half-screen seam keeps all rows", canvas.image(totals.top, totals.bottom) == page.px);
     return r.position;
   };
@@ -2965,13 +2965,16 @@ void testBoxedSnap() {
         std::memcpy(next + x * 4, row + x * 4, side * 4);
       }
     }
-    for (TrackerHint hint : {wheel, late})
-      for (const bool owed : {false, true}) {
-        // Auto-scroll knows what its wheel step still owes (#4465).
-        hint.driven = owed;
-        hint.stepLeft = owed ? 480 : 0;
-        check("inner pane stays put", track(a, b, hint) == 0);
-      }
+    for (TrackerHint hint : {wheel, late}) {
+      check("inner pane stays put", track(a, b, hint) == 0);
+      // Where auto-scroll's own wheel step still owes the distance, a pane as
+      // high as the frame can be followed like a table between margins (#4465),
+      // but it is never placed anywhere else.
+      hint.driven = true;
+      hint.stepLeft = 480;
+      const long long followed = track(a, b, hint, false);
+      check("an inner pane is not placed at a wrong step", followed == 0 || followed == 400);
+    }
   }
 }
 
@@ -3155,7 +3158,11 @@ void testStripedHalfView() {
     const auto last = cropFrame(narrow, 1200, 800);
     const auto result = tracker.addFrame(last.view(), wheel);
     if (gutter) {
-      check("a narrow pane stays put", result.position == 0);
+      check("a narrow pane is not placed at a wrong step", result.position == 0 || result.position == 400);
+      MemoryCanvas unknownCanvas(narrow.w);
+      ScrollTracker unknown(unknownCanvas);
+      unknown.addFrame(cropFrame(narrow, 800, 800).view());
+      check("a narrow pane stays put", unknown.addFrame(last.view(), {true, 293, 107}).position == 0);
       continue;
     }
     check("last half view placed", result.status == TrackStatus::Placed && result.offset == 400);
@@ -3234,10 +3241,17 @@ void testExactStepAmongLookAlikes() {
     MemoryCanvas canvas(page.w);
     ScrollTracker tracker(canvas);
     tracker.addFrame(before.view());
+    check("step of a narrow pane is not the page's",
+          tracker.addFrame(after.view(), {true, estimate, estimate * 3 / 8}).position == 0);
+    // Unless auto-scroll's own wheel step still owes it: nothing else in the frame moved (#4465).
+    MemoryCanvas owedCanvas(page.w);
+    ScrollTracker owedTracker(owedCanvas);
+    owedTracker.addFrame(before.view());
     TrackerHint owed{true, estimate, estimate * 3 / 8};
     owed.driven = true;
     owed.stepLeft = 300;
-    check("step of a narrow pane is not the page's", tracker.addFrame(after.view(), owed).position == 0);
+    const auto placed = owedTracker.addFrame(after.view(), owed);
+    check("nor is it placed anywhere else", placed.status != TrackStatus::Placed || placed.offset == 256);
   }
 }
 
@@ -3266,10 +3280,15 @@ void testPaneMargins() {
       check("uncertain pane cannot prove the end", result.status == TrackStatus::NoMovement && result.hintsKept);
     check("pane capture keeps exact pixels", canvas.image(totals.top, totals.bottom) == (moves ? page.px : a.px));
   };
+  // Auto-scroll's own wheel step still owes the distance (#4465): a fixed mark
+  // in the margin still says that a pane moved and not the page.
   TrackerHint owed{true, 272, 143, 64, 5};
   owed.driven = true;
   owed.stepLeft = 400;
-  for (TrackerHint hint : {TrackerHint{}, TrackerHint{true, 272, 143, 64, 5}, owed}) {
+  for (int start : {0, 128, 640}) trial(320, 640, start, 0, owed, false);
+  trial(320, 640, 640, -1, owed, true);
+  trial(48, 992, 0, -1, owed, true);
+  for (TrackerHint hint : {TrackerHint{}, TrackerHint{true, 272, 143, 64, 5}}) {
     for (int start : {0, 128, 640}) {
       trial(320, 640, start, 0, hint, false);
       trial(320, 640, start, -1, hint, start == 640);
@@ -6979,15 +6998,19 @@ void testShortLastNotch() {
 
 void fillBox(Buf& b, int x0, int y0, int x1, int y1, uint32_t rgb);
 void drawLetters(Buf& b, int x, int y, const std::string& what, uint32_t rgb, int letter, int letterRows);
+bool samePage(const std::vector<uint8_t>& image, const Buf& page);
 
 // #4465: a table of equal rows under auto-scroll, moved on by a whole number of
 // rows from one frame to the next. In the middle of a wheel step, after the desktop
 // sent one picture twice; or in the first frame that is looked at in a step.
 void testTableRowAfterSamePicture() {
   constexpr int kWidth = 1000, kHeight = 720, kRow = 40, kRows = 65;
-  // BLOCK rows below each other are the same. PAID: the last column never changes,
-  // so the cells that do don't reach across the page.
-  const auto table = [](int block, bool paid) {
+  // BLOCK rows below each other are the same. In a Paid table the last column never
+  // changes, so the cells that do don't reach across the page. A Narrow one has
+  // margins left and right as well, and its lines don't cross the page either.
+  enum Kind { Mixed, Paid, Narrow };
+  const auto table = [](int block, Kind kind) {
+    const int left = kind == Narrow ? 120 : 0, column = kind == Narrow ? 152 : 200;
     const char* const people[] = {"Ada Marsh", "Bram Vole", "Cleo Finch", "Dina Reed", "Emil Thorn", "Fenna Birch", "Gus Quill"};
     Buf page{kWidth, kRow * kRows, std::vector<uint8_t>(size_t(kWidth) * kRow * kRows * 4, 255)};
     uint32_t dice = 7;
@@ -6998,12 +7021,10 @@ void testTableRowAfterSamePicture() {
         std::copy_n(page.px.begin() + (y - kRow) * kWidth * 4, kRow * kWidth * 4, page.px.begin() + y * kWidth * 4);
         continue;
       }
-      fillBox(page, 0, y + kRow - 1, kWidth, y + kRow, 0xD8DCE0);
-      drawLetters(page, 12, y + 13, std::to_string(10000 + n), 0x1C1F24, 12, 14);
-      drawLetters(page, 212, y + 13, people[next(7)], 0x1C1F24, 12, 14);
-      drawLetters(page, 412, y + 13, "2026-09-" + std::to_string(10 + n % 20), 0x1C1F24, 12, 14);
-      drawLetters(page, 612, y + 13, std::to_string(100 + next(800)) + ".50 EUR", 0x1C1F24, 12, 14);
-      drawLetters(page, 812, y + 13, next(7) || paid ? "Paid" : "Open", 0x1C1F24, 12, 14);
+      fillBox(page, left, y + kRow - 1, kWidth - left, y + kRow, 0xD8DCE0);
+      const std::string cells[] = {std::to_string(10000 + n), people[next(7)], "2026-09-" + std::to_string(10 + n % 20),
+                                   std::to_string(100 + next(800)) + ".50 EUR", next(7) || kind != Mixed ? "Paid" : "Open"};
+      for (int i = 0; i < 5; ++i) drawLetters(page, left + i * column + 12, y + 13, cells[i], 0x1C1F24, 12, 14);
     }
     return page;
   };
@@ -7044,12 +7065,12 @@ void testTableRowAfterSamePicture() {
     for (int i = 0; i < 3; ++i) feed(0, 16, 10);
     const auto totals = tracker.finish();
     check("no row of the table is missing", totals.bottom - totals.top == at - start + kHeight &&
-                                                canvas.image(totals.top, totals.bottom) == cropFrame(page, start, at - start + kHeight).px);
+                                                samePage(canvas.image(totals.top, totals.bottom), cropFrame(page, start, at - start + kHeight)));
     return result;
   };
   int unknown = 0;
-  for (const bool paid : {false, true}) {
-    const Buf page = table(1, paid);
+  for (const Kind kind : {Mixed, Paid, Narrow}) {
+    const Buf page = table(1, kind);
     for (const int jump : {40, 120, 160})
       for (int start = 0; start < 1200; start += 291) {
         // The page goes on after the jump, or this is where it ends.
@@ -7074,8 +7095,8 @@ void testTableRowAfterSamePicture() {
       {{0, -1, 0, 0}, {114, -1, 0, 360}, {102, 82, 42, 228}, {85, 60, 30, 126}, {41, 15, 9, 41}, {0, 5, 6, 0}},
       {{0, -1, 0, 0}, {114, -1, 0, 360}, {102, 82, 42, 228}, {45, 40, 22, 126}, {81, 52, 22, 81}, {0, 5, 6, 0}},
   };
-  for (const bool paid : {false, true}) {
-    const Buf page = table(1, paid);
+  for (const Kind kind : {Mixed, Paid, Narrow}) {
+    const Buf page = table(1, kind);
     for (const auto& order : orders)
       for (int start = 0; start < 1200; start += 171) {
         MemoryCanvas canvas(kWidth);
@@ -7091,14 +7112,14 @@ void testTableRowAfterSamePicture() {
         const auto totals = tracker.finish();
         check("no row is missing from the first step or a step's end",
               totals.bottom - totals.top == at - start + kHeight &&
-                  canvas.image(totals.top, totals.bottom) == cropFrame(page, start, at - start + kHeight).px);
+                  samePage(canvas.image(totals.top, totals.bottom), cropFrame(page, start, at - start + kHeight)));
       }
   }
   // Rows that are the same below each other can fit in more than one place: the
   // frame may be refused, but it is never placed anywhere else than where it is.
-  for (const bool paid : {false, true})
+  for (const Kind kind : {Mixed, Paid, Narrow})
     for (const int block : {2, 3, 10}) {
-      const Buf page = table(block, paid);
+      const Buf page = table(block, kind);
       for (const int jump : {40, 120})
         for (int start = 0; start < 1200; start += 291) {
           const TrackResult r = jumped(page, start, jump, false, true, true, false);
@@ -7107,10 +7128,10 @@ void testTableRowAfterSamePicture() {
     }
   // The whole table again every three rows, so more than one step fits everywhere;
   // or a mark in the margin that contradicts the only one. Not still in either case.
-  Buf again = table(1, false);
+  Buf again = table(1, Mixed);
   for (int y = 3 * kRow; y < again.h; ++y)
     std::copy_n(again.px.begin() + (y - 3 * kRow) * kWidth * 4, kWidth * 4, again.px.begin() + y * kWidth * 4);
-  const Buf once = table(1, false);
+  const Buf once = table(1, Mixed);
   for (const bool bar : {false, true}) {
     scrollbar = bar;
     for (int start = 0; start < 1200; start += 291) {

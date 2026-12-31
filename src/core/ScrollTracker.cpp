@@ -2982,7 +2982,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   if (pick >= 0 && hint.driven && !wholeMove && !exactStep(cands[size_t(pick)].d))
     for (size_t i = 0; i < cands.size(); ++i) {
       const Candidate& c = cands[i];
-      if (!c.accepted || !owedStep(c) || c.cells != 1.0 || c.bands != 1.0 || !spansPage(c, true) || !onlyExactStep(c.d)) continue;
+      if (!c.accepted || !owedStep(c) || c.cells != 1.0 || c.bands != 1.0 || !onlyExactStep(c.d)) continue;
       pick = int(i);
       byExp = false;
       break;
@@ -3006,13 +3006,14 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       // step is first seen once the pointer is back; the next frame, some table
       // rows on, looked boxed. Taken as still, it became the reference and those
       // rows were missing in the image (#4465). The wheel step says how far the
-      // page can have gone. A pane that scrolls inside the page doesn't span it,
-      // or the page around it disagrees.
-      if (!owedStep(c) || c.cells != 1.0 || c.bands != 1.0 || !spansPage(c, true) || !changedInMostRows() ||
-          !matches(0, c.d, height_ - c.d, true))
+      // page can have gone. The page around a pane that scrolls inside it disagrees.
+      if (!owedStep(c) || c.cells != 1.0 || c.bands != 1.0 || !changedInMostRows() || !matches(0, c.d, height_ - c.d, true) ||
+          !(spansPage(c, true) || exactStep(c.d)))
         return noMovement(true);
       // Placed only where the margins agree, too, and nothing else fits as well.
       // Else refused: the next frame is matched against the last placed one.
+      // A table narrower than the frame can look like a pane as high as the
+      // frame between plain margins. Either way these rows are what comes next.
       if (!onlyExactStep(c.d)) return skip(SkipReason::Ambiguous);
     }
   }
