@@ -3,7 +3,9 @@
 // the real operation and history services. Synthetic token and payloads only.
 #include "fixtures/U2Fixtures.h"
 #include "core/Shorteners.h"
+#include "app/SetupService.h"
 #include "app/ShortenerClient.h"
+#include "putgd/strings/resident.h"
 #include "fixtures/FixtureServer.h"
 #include "fixtures/HttpControl.h"
 #include "fixtures/ChildProcesses.h"
@@ -37,6 +39,11 @@ public:
         value.values.insert("token", token);
         rememberRead("shortener:test", shorteners::reference(definition), value);
     }
+    void save(const QString& id, const QJsonObject& reference, Credentials value, std::function<void(Error)> reply) override {
+        rememberRead(id, reference, std::move(value));
+        reply({});
+    }
+    void erase(const QString&, const QJsonObject&, std::function<void(Error)> reply) override { reply({}); }
 };
 
 class HttpFixture {
@@ -1381,6 +1388,49 @@ private slots:
         QCOMPARE(ambiguous.error.code, QString("shortener_delete_unknown"));
     }
     // #4386: short API tokens echoed in base64 or double percent-encoding are still rejected.
+    // #4499, #4501: a wrong key is called that, and a shortener saved exactly as it was tested doesn't read "Not tested".
+    void aTestedShortenerStaysTestedOnceItIsSaved() {
+        HttpFixture f;
+        f.reset();
+        SettingsService settings(f.directory.filePath("config.json"), [](auto, auto) { return Error{}; });
+        QVERIFY(settings.save(Settings::defaults(), {}));
+        ShortenerKeys keys;
+        SetupService setup(settings, keys, [](const QString&, const QJsonObject&, auto reply) { reply({}); });
+        const auto run = [&](const QString& kind, const QJsonObject& input) {
+            QString id;
+            setup.start(kind, "test", settings.revision(), input, [&](Error e, QJsonObject job) { if (!e) id = job["setupId"].toString(); });
+            QJsonObject job;
+            const bool ended = !id.isEmpty() && putgd::test::waitFor([&] { setup.inspect(id, [&](Error, QJsonObject now) { job = now; }); return job["state"] != "running"; });
+            return ended ? job : QJsonObject{};
+        };
+        const auto save = [&](const QJsonObject& def) {
+            auto doc = settings.document();
+            doc["shorteners"] = QJsonArray{def};
+            return bool(settings.save(doc, settings.revision()));
+        };
+        const auto state = [&] { return setup.shortenerStatus()["test"].toString(); };
+        QJsonObject def{{"service", "shlink"}, {"baseUrl", f.base}, {"id", "test"}, {"label", "Test"}};
+
+        const auto wrong = run("testShortener", {{"definition", def}, {"token", "another-made-up-key"}});
+        QCOMPARE(wrong["state"].toString(), QString("failed"));
+        QCOMPARE(wrong["error"].toObject()["code"].toString(), QString("shortener_key_refused"));
+        QCOMPARE(wrong["error"].toObject()["message"].toString(), strings::resident::shorteners::key_refused());
+
+        QCOMPARE(run("testShortener", {{"definition", def}, {"token", token}})["state"].toString(), QString("completed"));
+        // The name can change between Test and Save. It has no part in the test.
+        def["label"] = "Team";
+        QVERIFY(save(def));
+        QCOMPARE(state(), QString("locked"));
+        QCOMPARE(run("storeShortenerKey", {{"token", token}})["state"].toString(), QString("completed"));
+        QCOMPARE(state(), QString("passed"));
+        // Another key, or another setting, was never tested.
+        QCOMPARE(run("storeShortenerKey", {{"token", "another-made-up-key"}})["state"].toString(), QString("completed"));
+        QCOMPARE(state(), QString("untested"));
+        QCOMPARE(run("storeShortenerKey", {{"token", token}})["state"].toString(), QString("completed"));
+        def["domain"] = "go.example.com";
+        QVERIFY(save(def));
+        QCOMPARE(state(), QString("untested"));
+    }
     void shortenerRejectsEncodedShortApiTokens() {
         HttpFixture f;
         const QString shortToken = QStringLiteral("a1b2c3d4e5");
