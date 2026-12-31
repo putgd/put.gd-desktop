@@ -2,10 +2,11 @@
 
 Reads ride out transient GitHub failures: a read that fails without a permanent
 HTTP status (a 5xx, a dropped connection, an empty body gh cannot parse) is tried
-again after a short wait. Writes run once, because a retried POST or DELETE can
-act twice. Only delete() tries again: GitHub never uses an ID a second time, so
-nothing else can be hit. No new attempt starts after DEADLINE_SECONDS, and each attempt keeps
-its own subprocess timeout, so a long outage still ends inside the job's timeout.
+again after a short wait. So is delete_release(), because GitHub never uses a
+release ID twice and a second attempt can hit nothing else. Every other write runs
+once, because a retry could act twice. No new attempt starts after DEADLINE_SECONDS,
+and each attempt keeps its own subprocess timeout, so a long outage still ends
+inside the job's timeout.
 """
 import json
 import re
@@ -94,8 +95,11 @@ class GitHub:
         return self._read(lambda: json.loads(subprocess.check_output(command, text=True, stderr=subprocess.PIPE,
                                                                      timeout=60)), path)
 
-    def delete(self, path):
-        """Delete what this ID names. Already gone counts: an attempt can work and its reply get lost."""
+    def delete_release(self, release_id):
+        """Delete one release. Already gone counts: an attempt can work and its reply get lost."""
+        if type(release_id) is not int or release_id <= 0:
+            raise ValueError('Invalid release ID')
+        path = 'releases/' + str(release_id)
         command = ['gh', 'api', 'repos/' + self.repository + '/' + path, '--method', 'DELETE']
         try:
             self._read(lambda: subprocess.check_output(command, text=True, stderr=subprocess.PIPE, timeout=60),

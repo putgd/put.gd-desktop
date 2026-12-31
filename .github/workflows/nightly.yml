@@ -90,7 +90,10 @@ jobs:
     # is still complete, so nothing waits for this job. It only turns the run red (#4539).
     name: Old nightlies were not removed
     needs: publish
-    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.publish.outputs.cleanup != 'success' }}
+    # `published_tag` is empty when another run published this commit first: then nothing was removed either.
+    if: >-
+      !cancelled() && needs.publish.result == 'success' &&
+      needs.publish.outputs.published_tag != '' && needs.publish.outputs.cleanup != 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

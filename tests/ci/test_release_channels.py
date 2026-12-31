@@ -490,7 +490,9 @@ exit "$STATUS"
         self.assertIn('cleanup: ${{ steps.cleanup.outcome }}', publish)
         self.assertIn('value: ${{ jobs.publish.outputs.cleanup }}', locked)
         failed = job(nightly, 'cleanup-failed')
-        self.assertIn("needs.publish.result == 'success' && needs.publish.outputs.cleanup != 'success'", failed)
+        # Without a published tag the inner `publish` was skipped, and a missing clean-up is no failure.
+        self.assertIn("    if: >-\n      !cancelled() && needs.publish.result == 'success' &&\n"
+                      "      needs.publish.outputs.published_tag != '' && needs.publish.outputs.cleanup != 'success'\n", failed)
         self.assertIn('exit 1', failed)
         self.assertEqual(nightly.count('cleanup-failed'), 1)
         self.assertIn("needs.ui-catalog.result == 'success'", job(nightly, 'surface-map'))

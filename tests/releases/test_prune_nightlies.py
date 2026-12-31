@@ -36,8 +36,8 @@ class API:
         assert path == 'releases?per_page=100' and kwargs['paginate']
         return [copy.deepcopy(self.releases[:4]), copy.deepcopy(self.releases[4:])]
 
-    def delete(self, path):
-        self.mutations.append((path, 'DELETE'))
+    def delete_release(self, release_id):
+        self.mutations.append((f'releases/{release_id}', 'DELETE'))
 
     def asset_bytes(self, asset_id):
         return self.data[asset_id]
@@ -211,15 +211,15 @@ class Retention(unittest.TestCase):
     def test_failed_installer_deletion_leaves_its_sources_untouched(self):
         self.releases.append(release(prune.source_tag(self.releases[0]['tag_name']), 10))
         attempted = []
-        def fail(path):
-            attempted.append(path)
+        def fail(release_id):
+            attempted.append(release_id)
             raise OSError('deletion failed')
         with patch.object(prune, 'repository_tags', return_value={}), \
-                patch.object(self.api, 'delete', side_effect=fail), patch('sys.stdout', new=io.StringIO()):
+                patch.object(self.api, 'delete_release', side_effect=fail), patch('sys.stdout', new=io.StringIO()):
             with self.assertRaises(OSError):
                 prune.run(self.api, dry_run=False, get=lambda _: json.dumps(self.site).encode())
         # The installer is deleted first; its failure stops before any source release.
-        self.assertEqual(attempted, ['releases/1'])
+        self.assertEqual(attempted, [1])
         self.assertFalse(self.api.mutations)
 
     def test_concurrent_release_asset_change_aborts_before_deletion(self):
@@ -251,10 +251,12 @@ class Delete(unittest.TestCase):
         api = prune.GitHub('owner/repo', sleep=pauses.append, clock=lambda: 0)
         with patch.object(subprocess, 'check_output', side_effect=replies) as gh, patch('sys.stderr', new=io.StringIO()):
             try:
-                api.delete('releases/7')
+                api.delete_release(7)
             finally:
                 self.assertEqual({tuple(call.args[0]) for call in gh.call_args_list},
                                  {('gh', 'api', 'repos/owner/repo/releases/7', '--method', 'DELETE')})
+                for call in gh.call_args_list:  # without stderr no status is seen, and a 404 looks like a failure
+                    self.assertEqual((call.kwargs['stderr'], call.kwargs['timeout']), (subprocess.PIPE, 60))
                 self.assertEqual(gh.call_count, len(replies))
                 self.assertEqual(len(pauses), len(replies) - 1)
 
@@ -274,6 +276,13 @@ class Delete(unittest.TestCase):
                 self.delete(*[reply] * 4)
         with self.assertRaises(subprocess.CalledProcessError):
             self.delete(subprocess.CalledProcessError(1, 'gh', stderr='gh: Resource not accessible (HTTP 403)\n'))
+
+    def test_only_a_release_id_is_accepted(self):
+        with patch.object(subprocess, 'check_output') as gh:
+            for value in (None, True, 0, -7, '7', '7/assets', ''):
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    prune.GitHub('owner/repo').delete_release(value)
+            gh.assert_not_called()
 
 
 class Repositories(unittest.TestCase):
