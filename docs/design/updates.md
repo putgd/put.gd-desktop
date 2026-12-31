@@ -474,14 +474,17 @@ put.gd never restarts by itself. It asks once, whoever notices first:
 
 - **The package's script.** `packaging/linux/package-updated.sh` runs after the files are in
   place: from `postinst` on Debian and Ubuntu, `%posttrans` on Fedora and a pacman hook on Arch.
-  For each person whose put.gd has lost its executable it starts
-  `putgd-launcher --package-updated` with `systemd-run --user --machine=UID@.host`, and that
-  shows the notice. Only the numeric user ID goes into the command. The script stops nothing,
+  For each signed-in person with a process named putgd it starts
+  `putgd-launcher --package-updated` with `systemd-run --user --machine=UID@.host`. That is the
+  new version, running as that person: it checks that put.gd really was replaced, and then shows
+  the notice. Only the numeric user ID goes into the command. The script stops nothing,
   touches no home folder, stays quiet without systemd or a session, and gets two seconds in
   all; the package manager never sees a failure. This is the only way to reach a version that
-  doesn't know about updates and takes its KDE screenshots without a helper.
-- **A helper that the old version starts** for a recording, the editor, the sensitive text
-  check or a capture. It finds another build in its first message and asks with a dialog.
+  doesn't know about updates and takes its KDE screenshots without a helper. The AppImage and the
+  Nix flake don't carry the script.
+- **A helper that the old version starts** for a recording, the editor or a screenshot. It
+  finds another build in its first message and asks with a dialog. The text helper is confined
+  and can't ask, so put.gd does that for it.
 - **put.gd itself.** It watches its executable, starts the same notice when the file is
   replaced, and says that a restart is needed instead of the usual message when a screenshot or
   recording fails for this reason.
