@@ -704,6 +704,10 @@ private:
  QHash<QString,std::function<void(const Operation&)>> finishWatchers_;
  QHash<QString,std::weak_ptr<std::timed_mutex>> locks_;
  QHash<QString,std::weak_ptr<DestinationLease>> leases_;
+ // #4426: when an upload was last sent to each object, counted in uploads; kept while any upload runs. Under locksMutex_.
+ QHash<QString,quint64> sentNames_;
+ quint64 sentCount_=0;
+ int uploadRuns_=0;
  std::mutex locksMutex_;
  // Upload slots shared by every operation, and each active item's own cancellation.
  UploadSlots uploadSlots_;

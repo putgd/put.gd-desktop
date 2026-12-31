@@ -3255,6 +3255,18 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
  // Check all pending names before the first PUT, including opaque references that
  // may identify one target despite differing proposed display names.
  QHash<QByteArray,QList<int>> targets;
+ // #4426: which names uploads here were sent to, so an item knows whether its name may have been taken since its check.
+ struct SentNames {
+  OperationService& service;
+  explicit SentNames(OperationService& s):service(s) {std::lock_guard lock(service.locksMutex_);++service.uploadRuns_;}
+  ~SentNames() {std::lock_guard lock(service.locksMutex_);if(--service.uploadRuns_==0)service.sentNames_.clear();}
+  quint64 now() const {std::lock_guard lock(service.locksMutex_);return service.sentCount_;}
+  void add(const QString& key) {std::lock_guard lock(service.locksMutex_);service.sentNames_.insert(key,++service.sentCount_);}
+  bool since(const QString& key,quint64 mark) const {std::lock_guard lock(service.locksMutex_);return service.sentNames_.value(key)>mark;}
+ } sentNames(*this);
+ const auto preflightMark=sentNames.now();
+ // Unset for an item whose name this run didn't check (a Retry after Cancel keeps its earlier check).
+ QVector<std::optional<quint64>> checkedAt(op.items.size());
  bool preflightSettled=false;
  // Phase 1: for multi-item batches on parallel, client-named providers, run the read-only
  // initial checkName probes concurrently (bounded by uploadSlots_ and provider concurrency).
@@ -3320,7 +3332,7 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
    if(check.status=="present"&&op.settings.collisionPolicy=="rename") {item.candidate=renamedAwayFrom(op.settings,item.candidate,capabilities.maximumNameBytes,otherCandidates(op.items,index));observe(op.publicJson());continue;}
    item.objectReference=check.objectReference;item.concurrencyToken=check.concurrencyToken;item.condition=check.status=="present"?"match":"absent";
    if(item.condition=="match"&&item.concurrencyToken.isEmpty()) {item.error={"precondition_missing",putgd::strings::resident::operation_service::couldnt_verify_the_existing_file(),{}};item.uploadStatus="failed";break;}
-   item.uploadStatus="stored";targets[QJsonDocument(item.objectReference).toJson(QJsonDocument::Compact)].append(index);checked=true;break;
+   item.uploadStatus="stored";targets[QJsonDocument(item.objectReference).toJson(QJsonDocument::Compact)].append(index);checkedAt[index]=preflightMark;checked=true;break;
   }
   if(job.cancelled->load()) {
    const bool byQuit=quitInterrupted();
@@ -3487,6 +3499,8 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
   if(!sendable(item,encrypting))return;
   ArtifactStore artifacts(root_+"/artifacts");
   auto lock=objectLock(op.destination,item.objectReference,item.candidate);std::unique_lock guard(*lock);
+  auto nameChecked=checkedAt.at(index);
+  const auto nameKey=[&]{return provider->serializationKey(op.destination,item.objectReference,item.candidate);};
   // What a failed or cancelled attempt leaves the item as.
   QString undone=QStringLiteral("failed");
   if(item.uploadStatus=="unknown"&&capabilities.serverNamesObjects) {
@@ -3526,6 +3540,8 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
    if(stat.status=="own"&&!stat.receipt.validate()&&stat.receipt.publicationId==item.publicationId&&stat.receipt.destination.toJson()==op.destination.toJson()) {item.receipt=stat.receipt;item.uploadStatus="uploaded";item.error={};item.uploadJournal={};settledLink(item);if(!commit(item,index))return;return;}
    {auto fields=itemFields(op,item);fields["status"]=stat.status;if(stat.error)fields["error"]=logging::errorFields(stat.error);logging::write(providerLog(op.destination.providerId),stat.status=="own"||stat.status=="missing"?QtInfoMsg:QtWarningMsg,"Uncertain upload reconciled",fields);}
    if(stat.status!="missing") {item.phase="unknown";item.error=stat.error?stat.error:Error{"publication_unknown",putgd::strings::resident::operation_service::couldnt_confirm_whether_the_earlier(),{}};if(!commit(item,index))return;return;}
+   // The name was found free under its lock.
+   nameChecked=sentNames.now();
    item.uploadStatus="stored";if(auto error=artifacts.verify(item.uploadArtifact())) {item.uploadStatus="failed";item.error=error;commit(item,index);return;}if(!commit(item,index))return;
   }
   // #2406: new bytes go out only when the destination's file rules take them, whatever led here (a first attempt, a
@@ -3541,20 +3557,33 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
   // A split upload's data file is settled first (reconciled when its outcome isn't known); sendData checks the page and
   // the data file before it sends new data bytes.
   if(item.encrypted()&&item.encrypt.value("form")=="split"&&!sendData(item,index,cancel,interrupted))return;
+  // #4426: a server that ignores the "only if free" condition would let this upload replace one put.gd sent to the same
+  // name after this item's check. Only then is the name checked again, under its lock; a taken one is a collision,
+  // handled below like one the server reports. Nothing of this item is there: an unknown outcome was reconciled above.
+  const auto takenSinceCheck=[&]()->std::optional<UploadResult>{
+   if(capabilities.serverNamesObjects||(nameChecked&&!sentNames.since(nameKey(),*nameChecked)))return {};
+   item.phase="preflight";show(item,index);
+   const auto check=storageRequest<NameCheck>([&](auto cb) {provider->checkName(op.destination,item.candidate,cb,cancel);});
+   if(check.error||check.status=="inconclusive"||check.objectReference.isEmpty())return UploadResult{"failed",{},check.error?check.error:Error{"existence_unknown",putgd::strings::resident::operation_service::couldnt_check_whether_the_file(),{}}};
+   if(item.condition=="match"?check.status=="present"&&check.concurrencyToken==item.concurrencyToken:check.status=="absent")return {};
+   return UploadResult{"collision",{},{"precondition_changed",putgd::strings::resident::operation_service::couldnt_replace_the_existing_file(),{}}};
+  };
   for(int attempts=0;attempts<32;++attempts) {
    // Each attempt's name, as it sends it (a collision may choose another).
    if(refusedByRules())return;
+   // The result of an attempt that sends nothing. A provider resuming its own journaled upload checks the key itself (#1627).
+   const auto unsent=attempts==0&&settling?std::optional<UploadResult>{}:takenSinceCheck();
    // #2179: a page sent again here may leave its first copy at the destination, which put.gd can't find or delete.
    if(attempts==0&&undone=="unknown"&&item.isPage())item.page["secondCopy"]=true;
-   item.uploadStatus="uploading";item.phase="uploading";item.uploadProgress.reset();if(!commit(item,index))return;
+   if(!unsent) {item.uploadStatus="uploading";item.phase="uploading";item.uploadProgress.reset();if(!commit(item,index))return;}
    struct ProgressState{std::mutex mutex;bool closed=false;std::optional<UploadProgress> latest;};
    auto activity=std::make_shared<StorageActivity>(*this,!provider->reportsUploadProgress());
    auto progress=std::make_shared<ProgressState>();QPointer<OperationService> owner(this);
-   {auto fields=itemFields(op,item);fields["attempt"]=attempts+1;fields["name"]=item.candidate;fields["byteCount"]=item.artifact.bytes;fields["mime"]=item.artifact.mime;logging::info(providerLog(op.destination.providerId),"Upload attempt",fields);}
+   if(!unsent) {auto fields=itemFields(op,item);fields["attempt"]=attempts+1;fields["name"]=item.candidate;fields["byteCount"]=item.artifact.bytes;fields["mime"]=item.artifact.mime;logging::info(providerLog(op.destination.providerId),"Upload attempt",fields);}
    QElapsedTimer attemptClock;attemptClock.start();
    // Idle slots this file may borrow for extra multipart parts (#174), returned when it ends.
    struct Loan{UploadSlots& pool;quint64 id=0;~Loan(){if(id)pool.closeLoan(id);}} loan{uploadSlots_};
-   auto uploaded=awaitProvider<UploadResult>([&](auto cb) {
+   auto uploaded=unsent?*unsent:awaitProvider<UploadResult>([&](auto cb) {
     auto request=item.uploadRequest(op.destination,op.requestTimeoutMs);request.cancellation=cancel;
     // The sharing step below starts with the first file once the last has been uploaded.
     request.linkFollows=capabilities.sharing&&index==op.items.size()-1&&(publicationMode!="private"||item.shareIntent=="create");
@@ -3580,6 +3609,7 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
     };
     provider->upload(request,cb);
    });
+   if(!unsent)sentNames.add(nameKey());
    {std::lock_guard lock(progress->mutex);progress->closed=true;activity->set(false);item.uploadProgress=progress->latest;}
    {
     auto fields=itemFields(op,item);fields["attempt"]=attempts+1;fields["status"]=uploaded.status;fields["elapsedMs"]=attemptClock.elapsed();
@@ -3623,6 +3653,7 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
    for(int draws=0;draws<32;++draws) {
     QSet<QString> taken;{std::lock_guard items(itemsMutex);taken=otherCandidates(op.items,index);}
     item.candidate=renamedAwayFrom(op.settings,item.candidate,capabilities.maximumNameBytes,taken);item.objectReference={};item.concurrencyToken={};item.condition="absent";item.uploadStatus="stored";item.phase="preflight";if(!commit(item,index))return;
+    nameChecked=sentNames.now();
     check=storageRequest<NameCheck>([&](auto cb) {provider->checkName(op.destination,item.candidate,cb,cancel);});
     if(cancel->load()||check.error||check.status!="present")break;
    }
