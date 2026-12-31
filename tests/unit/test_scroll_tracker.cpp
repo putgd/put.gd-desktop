@@ -13348,10 +13348,12 @@ void testPageUnderBar() {
 void testBoxAtPageEnd() {
   constexpr int left = 60, right = 260, within = 60, inside = 2000;
   const Buf rows = makePage(320, 9000);
-  for (const int tall : {180, 240, 300}) {
+  // loses: the first wheel step in the box is lost, after one on the way there.
+  for (const auto& [tall, loses] : {std::pair(180, false), std::pair(240, false), std::pair(300, false), std::pair(240, true)}) {
     Page page;
     const int top = page.page.h - height + within;
     int turned = 0;
+    bool lostThere = false, lostInside = false;
     const auto draw = [&](Buf& to, int y, int from) {
       std::memset(&to.px[size_t(y) * 320 * 4], 240, 320 * 4);
       std::memcpy(&to.px[(size_t(y) * 320 + left) * 4], &rows.px[(size_t(6000 + from) * 320 + left) * 4], size_t(right - left) * 4);
@@ -13363,12 +13365,14 @@ void testBoxAtPageEnd() {
     };
     page.hears = [&](int n) {
       const int y = page.at + page.pointer.y - top;
+      if (loses && !lostThere && page.at > 2000) return !(lostThere = true);
       if (page.pointer.x < left || page.pointer.x >= right || y < 0 || y >= tall || turned >= inside - tall) return true;
+      if (loses && !lostInside) return !(lostInside = true);
       turned = std::clamp(turned + 100 * n, 0, inside - tall);
       return false;
     };
     const Result r = run(page, true);
-    std::printf("  a box of %d rows, turned by %d\n", tall, turned);
+    std::printf("  a box of %d rows, lost steps %d, turned by %d\n", tall, int(loses), turned);
     check("the wheel turned the box", turned > 0);
     check("a box that scrolls at the page's end is not taken for the page", r.rows == page.page.h && r.exact);
     if (tall >= height / 2) check("and the capture ends by itself", r.end == SessionEnd::PageEnd);
