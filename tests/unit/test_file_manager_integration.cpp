@@ -17,7 +17,9 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <cstdio>
 #include <cstring>
+#include <string>
 using namespace putgd;
 namespace {
 constexpr auto programMode=QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner|QFile::ReadGroup|QFile::ExeGroup|QFile::ReadOther|QFile::ExeOther;
@@ -99,6 +101,10 @@ struct Fixture {
 };
 const QStringList menuFiles{"kio/servicemenus/putgd-upload.desktop","nemo/actions/putgd-upload.nemo_action","Thunar/sendto/putgd-upload.desktop",
  "file-manager/actions/putgd-upload.desktop","contractor/putgd-upload.contract"};
+// Upload encrypted with put.gd (#2119): KIO's is a second action in its one service menu.
+const QStringList encryptedMenuFiles{"nemo/actions/putgd-upload-encrypted.nemo_action","Thunar/sendto/putgd-upload-encrypted.desktop",
+ "file-manager/actions/putgd-upload-encrypted.desktop","contractor/putgd-upload-encrypted.contract"};
+const QStringList allMenuFiles=menuFiles+encryptedMenuFiles;
 }
 class FileManagerIntegrationTest:public QObject {
  Q_OBJECT
@@ -305,12 +311,12 @@ private slots:
  // any edited entry, and removes only its own exact files.
  void appImageRemovalLeavesThePackagesAndEditedFiles() {
   Fixture f;auto& c=f.context;c.installation="appimage";f.installDing();
-  const SearchPath tools(c.searchPath);
+  write(f.path("bin/sleep"),"#!/bin/sh\n",programMode);  // the grace for updates
   const auto result=FileManagerIntegration::apply(c);QVERIFY(!result.error);
   const auto nemo=QStringLiteral("nemo/actions/putgd-upload.nemo_action");const auto edited=readAll(f.menu(nemo))+"Quote=single\n";write(f.menu(nemo),edited);
   auto system=c;system.installation="system";QVERIFY(!FileManagerIntegration::apply(system).error);
   QVERIFY(QFile::remove(c.appImage));
-  QCOMPARE(f.run(result.launcher,{"--cleanup-if-missing"}),0);
+  QCOMPARE(f.run(result.launcher,{"--cleanup-if-missing"},{},{{"HOME",c.home},{"XDG_CACHE_HOME",f.path("cache")}}),0);
   QVERIFY(readAll(f.ding()).contains("launcher='"+c.systemLauncher.toUtf8()+"'\n"));
   QVERIFY(readAll(f.ding(encryptedScript)).contains("launcher='"+c.systemLauncher.toUtf8()+"'\n"));
   QCOMPARE(readAll(f.menu(nemo)),edited);
@@ -335,6 +341,20 @@ private slots:
   // The exact one of the AppImage before this version is brought up to date (#2939).
   const auto earlier=FileManagerIntegration::earlierLauncherForTesting(c);write(launcher,earlier,programMode);
   QVERIFY(!FileManagerIntegration::apply(system).error);QVERIFY(readAll(launcher)!=earlier);
+ }
+ // #2132 R2-2: even when the AppImage's record still names the package's DING script (its update
+ // failed), the AppImage's removal never deletes what the package wrote.
+ void theAppImageNeverRemovesThePackagesScripts() {
+  Fixture f;auto& c=f.context;c.installation="appimage";f.installDing();
+  write(f.path("bin/sleep"),"#!/bin/sh\n",programMode);  // the grace for updates
+  const auto result=FileManagerIntegration::apply(c);QVERIFY(!result.error);
+  const auto recordFile=QDir(c.dataRoot).filePath("file-manager/appimage.owned");const auto before=readAll(recordFile);
+  auto system=c;system.installation="system";QVERIFY(!FileManagerIntegration::apply(system).error);
+  write(recordFile,before);
+  QVERIFY(QFile::remove(c.appImage));
+  QCOMPARE(f.run(result.launcher,{"--cleanup-if-missing"},{},{{"HOME",c.home},{"XDG_CACHE_HOME",f.path("cache")}}),0);
+  QVERIFY(!QFileInfo::exists(recordFile));
+  for(const auto& name:{script,encryptedScript})QVERIFY(readAll(f.ding(name)).contains("launcher='"+c.systemLauncher.toUtf8()+"'\n"));
  }
  // DING's scripts are the package's own: one reached through another name for the same folder isn't moved (#2119).
  void cosmicMergeLeavesOtherEntriesUnchanged() {
@@ -380,6 +400,47 @@ private slots:
    // Everything else is still written.
    QVERIFY(QFileInfo::exists(f.menu(menuFiles[0])));
   }
+ }
+ void deletedAppImageCleanupRemovesOwnedFilesOnly() {
+  Fixture f;auto& c=f.context;c.installation="appimage";f.installCosmic();
+  write(f.path("bin/sleep"),"#!/bin/sh\n",programMode);  // the grace for updates
+  const auto unrelated=QByteArray("[\n    (name: \"Mine\", steps: [\"xdg-open %F\"]),\n]\n");
+  write(f.cosmic(),unrelated);
+  const auto result=FileManagerIntegration::apply(c);
+  QVERIFY(!result.error);
+  const auto cleanup=[&]{return f.run(result.launcher,{"--cleanup-if-missing"},{},{{"HOME",c.home},{"XDG_CACHE_HOME",f.path("cache")}});};
+  QCOMPARE(cleanup(),0);
+  QVERIFY(QFileInfo::exists(f.menu(menuFiles[0])));
+  // An update wrote the next image under a new name: not missing.
+  QVERIFY(QFile::remove(c.appImage));
+  // Runnable AppImage stand-in: the shell script verifies the AI\x02 magic and asks --appimage-updateinformation.
+  const auto stub=f.path("appimage.bin");
+  QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(),stub));
+  QVERIFY(QFile::setPermissions(stub,programMode));
+  {QFile image(stub);QVERIFY(image.open(QIODevice::ReadWrite));QVERIFY(image.seek(8));QCOMPARE(image.write("AI\x02",3),qint64(3));}
+  const auto fakeImage=[&](const QString& name,const QByteArray& info) {
+   const auto target=f.path("Applications/"+name);
+   QCOMPARE(::link(QFile::encodeName(stub).constData(),QFile::encodeName(target).constData()),0);
+   write(target+".info",info+'\n');
+  };
+  // The last two are a browser's numbered copies (#3015).
+  for(const QString name:{"putgd-26.1101.1-x86_64.AppImage","putgd-26.1101.1-x86_64 (1).AppImage","putgd-26.1101.1-x86_64(1).AppImage"}) {
+   fakeImage(name,updateInformation);
+   QCOMPARE(cleanup(),0);
+   QVERIFY2(QFileInfo::exists(f.menu(menuFiles[0])),qPrintable(name));
+   QVERIFY(QFile::remove(f.path("Applications/"+name)));
+   QVERIFY(QFile::remove(f.path("Applications/"+name+".info")));
+  }
+  // Another channel's image is not this installation, nor is one under a name put.gd doesn't know.
+  fakeImage("putgd-26.1101.3-x86_64 (old).AppImage",updateInformation);
+  fakeImage("putgd-26.1101.2-x86_64.AppImage","zsync|https://app.put.gd/dl/stable/appimage.zsync");
+  write(f.menu("kio/servicemenus/other.desktop"),"[Desktop Entry]\n");
+  QCOMPARE(cleanup(),0);
+  for(const auto& relative:allMenuFiles)QVERIFY(!QFileInfo::exists(f.menu(relative)));
+  for(const auto& name:{script,encryptedScript}){QVERIFY(!QFileInfo::exists(f.nautilus(name)));QVERIFY(!QFileInfo::exists(f.caja(name)));}
+  QVERIFY(!QFileInfo::exists(FileManagerIntegration::launcherPath(c)));
+  QVERIFY(!QFileInfo::exists(QDir(c.dataRoot).filePath("file-manager/appimage.owned")));
+  QCOMPARE(readAll(f.cosmic()),unrelated);QVERIFY(QFileInfo::exists(f.menu("kio/servicemenus/other.desktop")));
  }
  // #2939: with the image go the commands in ~/.local/bin, the icon copy and put.gd's own notes, by the same watch.
  void deletedAppImageTakesItsCommandsAndNotes_data() {
@@ -538,5 +599,20 @@ private slots:
   QVERIFY(QFile::remove(uploadPath));
  }
 };
-QTEST_GUILESS_MAIN(FileManagerIntegrationTest)
+int main(int argc,char** argv) {
+ if(argc==2&&argv[0]&&std::strcmp(argv[1],"--appimage-updateinformation")==0) {
+  const auto path=std::string(argv[0])+".info";
+  if(FILE* file=std::fopen(path.c_str(),"rb")) {
+   char buffer[1024];
+   while(const auto count=std::fread(buffer,1,sizeof(buffer),file))
+    if(std::fwrite(buffer,1,count,stdout)!=count)break;
+   std::fclose(file);
+  }
+  return 0;
+ }
+ QCoreApplication app(argc,argv);
+ FileManagerIntegrationTest tc;
+ QTEST_SET_MAIN_SOURCE_PATH
+ return QTest::qExec(&tc,argc,argv);
+}
 #include "test_file_manager_integration.moc"
