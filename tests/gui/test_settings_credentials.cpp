@@ -14,6 +14,7 @@
 #include "storage/imgur/ImgurCommon.h"
 #include "storage/proton/ProtonRules.h"
 #include "storage/uguu/UguuCommon.h"
+#include "ui/Ui.h"
 #include "ui/ViewState.h"
 #include "ui/CustomUploaderPanel.h"
 #include "ui/EncryptedLinksPanel.h"
@@ -380,8 +381,10 @@ private slots:
    if(there!=back)wrong.append(page+": Shift+Tab goes another way back");
    // The parts in the order they come: the header, the list, the page, and the header's window buttons.
    QString parts;QRect before;QWidget* last=nullptr;for(auto* stop:there){const QChar part=header->isAncestorOf(stop)?'h':stop==list?'l':scroll->isAncestorOf(stop)?'p':'-';if(part!='-'&&!parts.endsWith(part))parts.append(part);
-    if(part!='p')continue;const QRect at(stop->mapTo(scroll->widget(),QPoint()),stop->size());
-    if(last&&at.bottom()<before.top())wrong.append(QString("%1: Tab goes up from %2 to %3").arg(page,name(last),name(stop)));before=at;last=stop;}
+    if(part!='p')continue;
+    const QRect at(stop->mapTo(scroll->widget(),QPoint()),stop->size());
+    if(last&&at.bottom()<before.top())wrong.append(QString("%1: Tab goes up from %2 to %3").arg(page,name(last),name(stop)));
+    before=at;last=stop;}
    if(!parts.startsWith("hlp")||parts.count('p')!=1)wrong.append(page+": the parts come as "+parts);};
   for(const char* time:{"first","second"}){
    window.navigate("settings");auto* tabs=window.findChild<QTabWidget*>("settingsTabs");
