@@ -247,6 +247,9 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   lines were a row apart in two places that don't overlap. A side bar moves as one piece, from one
   place on, and its lines aren't the page's. Until then the frame is placed by whole rows, or refused,
   as before. A line saved before that can have a row of pixels too many or too few.
+  Dolphin's small status bar floats over the last rows of the list. Where its right edge lies inside the
+  cells of a file name, as at 175%, the straight edge over moving letters looks like page that moved, and
+  short grey pieces of it can stay in the image.
 - Okular at 150% rounds the page's left edge again at every place, so the whole page can be a pixel
   further left or right than in the last frame, and no step up or down fits
   ([#4091](https://github.com/putgd/put.gd-desktop/issues/4091)). Only when none explains more than a tenth of
