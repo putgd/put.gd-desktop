@@ -3,6 +3,7 @@
 #include <QTest>
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 using putgd::record::KdeOutputInfo;
 using putgd::record::KdeRecordingGeometry;
@@ -116,6 +117,30 @@ private slots:
         // Never past the frame, and at 100 % as before when the size is not known.
         QCOMPARE(streamCrop({1920, 1080}, {1280, 720}, {1000, 600, 640, 360}), QRect(1500, 900, 420, 180));
         QCOMPARE(streamCrop({1921, 1081}, {}, {}), QRect(0, 0, 1920, 1080));
+    }
+    // GNOME draws a window of 700x420 with its shadow 1456x898 large at 125, 150 and 200 %, and says these sizes (#4562).
+    void aWindowIsTakenAsLargeAsGnomeDrewIt() {
+        using putgd::record::drawnWindow;
+        const QSize frame(2560, 1440);
+        std::vector<quint32> pixels(size_t(frame.width()) * frame.height());
+        const auto draw = [&](const QRect& window) {
+            for (int y = window.top(); y <= window.bottom(); ++y)
+                for (int x = window.left(); x <= window.right(); ++x) pixels[size_t(y) * frame.width() + x] = 0xff000000;   // black
+        };
+        const auto found = [&](const QRect& said) { return drawnWindow(reinterpret_cast<const uchar*>(pixels.data()), frame.width() * 4, frame, said); };
+        const QRect whole(0, 0, 1456, 898);
+        draw(whole);
+        for (const QSize& said : {QSize(728, 449), QSize(910, 561), QSize(970, 598), QSize(1092, 674), QSize(1213, 748), QSize(1274, 785), QSize(1456, 898)})
+            QCOMPARE(found({QPoint(0, 0), said}), whole);
+        // The mouse pointer over the edge of a window that is as large as GNOME says adds nothing.
+        draw({1440, 300, 64, 96});
+        QCOMPARE(found(whole), whole);
+        // A window as large as the frame, one that isn't drawn yet, and a place outside the frame.
+        draw({QPoint(0, 0), frame});
+        QCOMPARE(found({0, 0, 1920, 1080}), QRect(QPoint(0, 0), frame));
+        std::fill(pixels.begin(), pixels.end(), 0);
+        QCOMPARE(found({0, 0, 1092, 674}), QRect(0, 0, 1092, 674));
+        QCOMPARE(found({3000, 0, 10, 10}), QRect(3000, 0, 10, 10));
     }
     void inferScaleRecoversExactFractionalScales() {
         const QList<QSize> modes{{1366, 768}, {1920, 1080}, {2560, 1440}, {3840, 2160}, {1080, 1920}};

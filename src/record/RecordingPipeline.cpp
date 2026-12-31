@@ -18,6 +18,7 @@
 #include <gst/video/video.h>
 #include <ctime>
 #include <poll.h>
+#include <cstdlib>
 #include <cstring>
 #include "putgd/strings/record.h"
 
@@ -376,17 +377,28 @@ GstPadProbeReturn RecordingPipeline::applyCropMeta(GstPad* pad, GstPadProbeInfo*
     GST_PAD_PROBE_INFO_DATA(info) = buffer;
     if (!buffer) return GST_PAD_PROBE_DROP;
     if (GstVideoCropMeta* own = gst_buffer_get_video_crop_meta(buffer)) gst_buffer_remove_meta(buffer, &own->meta);
-    if (region == follow->applied) return GST_PAD_PROBE_OK;
+    if (region == follow->said && !follow->findDrawn) return GST_PAD_PROBE_OK;
     GstCaps* caps = gst_pad_get_current_caps(pad);
     GstVideoInfo video;
     const bool known = caps && gst_video_info_from_caps(&video, caps);
     if (caps) gst_caps_unref(caps);
     if (!known) return GST_PAD_PROBE_OK;
+    const QSize frame(GST_VIDEO_INFO_WIDTH(&video), GST_VIDEO_INFO_HEIGHT(&video));
+    QRect window = region;
+    // Looked for in every frame: while a window changes size, one frame can show it at a size in between.
+    if (GstVideoFrame mapped; follow->findDrawn && GST_VIDEO_INFO_N_PLANES(&video) == 1 && GST_VIDEO_INFO_COMP_PSTRIDE(&video, 0) == 4
+        && gst_video_frame_map(&mapped, &video, buffer, GST_MAP_READ)) {
+        window = drawnWindow(static_cast<const uchar*>(GST_VIDEO_FRAME_PLANE_DATA(&mapped, 0)), GST_VIDEO_FRAME_PLANE_STRIDE(&mapped, 0), frame, region);
+        gst_video_frame_unmap(&mapped);
+    }
+    // A shadow's edge can come and go by a pixel, which is no reason to scale the picture anew.
+    if (region == follow->said && std::abs(window.width() - follow->applied.width()) <= 4 && std::abs(window.height() - follow->applied.height()) <= 4) return GST_PAD_PROBE_OK;
     // videocrop takes new margins on its next buffer (this one) and renegotiates;
     // the scaler behind it keeps the encoder's canvas.
-    const auto margins = cropMargins(QSize(GST_VIDEO_INFO_WIDTH(&video), GST_VIDEO_INFO_HEIGHT(&video)), region);
+    const auto margins = cropMargins(frame, window);
     g_object_set(follow->crop, "left", margins.left, "top", margins.top, "right", margins.right, "bottom", margins.bottom, nullptr);
-    follow->applied = region;
+    follow->said = region;
+    follow->applied = window;
     ++follow->changes;
     return GST_PAD_PROBE_OK;
 }
@@ -822,6 +834,7 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
     if (GstElement* crop = options.followCrop ? gst_bin_get_by_name(GST_BIN(pipeline), "wcrop") : nullptr) {
         // The pipeline owns the element; the pointer is dropped at teardown.
         cropFollow_.crop = crop;
+        cropFollow_.findDrawn = options.findDrawnWindow;
         if (GstPad* pad = gst_element_get_static_pad(crop, "sink")) { gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, &RecordingPipeline::applyCropMeta, &cropFollow_, nullptr); gst_object_unref(pad); }
         gst_object_unref(crop);
     }
