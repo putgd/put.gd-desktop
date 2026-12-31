@@ -193,6 +193,8 @@ QString linkStateFeedback(const QString& state){
  return strings::history::window::link_state_code(state);
 }
 QString failureDescription(const QModelIndex& index){const auto record=index.data(HistoryModel::RecordRole).toJsonObject();QStringList parts{record["name"].toString(index.data().toString()),HistoryModel::encryptedLabel(record),HistoryModel::failureLabel(record),index.data(HistoryModel::CreatedRole).toString(),factWords(failureDetailFacts(record,HistoryModel::Presentation::Full)).join(QStringLiteral(" · ")),HistoryModel::retryScope(record)};parts.removeAll({});return strings::list(parts,strings::Conjunction::None);}
+// The description ends with an error's own sentence or with a plain fact. The hint adds the period only to a fact.
+QString failureHint(const QModelIndex& index){auto description=failureDescription(index);if(description.endsWith('.'))description.chop(1);return strings::history::window::description_press_enter(description);}
 // Beside the actions the detail keeps one line; on a line of its own its facts wrap
 // whole, and only a fact wider than the row elides.
 void compactFailureDetail(QTextDocument& document,const QModelIndex& index,int width,int skip=0,bool wrap=false){
@@ -650,7 +652,7 @@ public:
  QAccessibleInterface* parent()const override{return view_?QAccessible::queryAccessibleInterface(view_):nullptr;}
  QAccessibleInterface* child(int)const override{return nullptr;}int childCount()const override{return 0;}int indexOfChild(const QAccessibleInterface*)const override{return -1;}
  QAccessibleInterface* childAt(int,int)const override{return nullptr;}
- QString text(QAccessible::Text type)const override{if(!isValid())return {};const bool failed=index_.data(HistoryModel::FailedRole).toBool();return type==QAccessible::Name?(failed?failureDescription(index_):index_.data(Qt::AccessibleTextRole).toString()):type==QAccessible::Description?(failed?strings::history::window::description_press_enter(failureDescription(index_)):strings::history::window::keyboard_hint()):QString{};}
+ QString text(QAccessible::Text type)const override{if(!isValid())return {};const bool failed=index_.data(HistoryModel::FailedRole).toBool();return type==QAccessible::Name?(failed?failureDescription(index_):index_.data(Qt::AccessibleTextRole).toString()):type==QAccessible::Description?(failed?failureHint(index_):strings::history::window::keyboard_hint()):QString{};}
  void setText(QAccessible::Text,const QString&)override{}
  QRect rect()const override{return isValid()?QRect(view_->viewport()->mapToGlobal(view_->visualRect(index_).topLeft()),view_->visualRect(index_).size()).intersected(QRect(view_->viewport()->mapToGlobal(QPoint()),view_->viewport()->size())):QRect{};}
  QAccessible::Role role()const override{return QAccessible::ListItem;}

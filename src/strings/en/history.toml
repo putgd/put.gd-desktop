@@ -2035,7 +2035,7 @@ context = "A labelled value, for screen readers and copied details (\"Destinatio
 [history.window.description_press_enter]
 text = "%{description}. Press Enter for details or Menu for actions."
 params = {description = "string"}
-context = "Screen reader description of a failed row: its description, then how to act on it."
+context = "Screen reader description of a failed row: its description without a final period, then how to act on it."
 
 [history.window.action_for]
 text = "%{action} for %{name}"
@@ -2402,9 +2402,9 @@ params = {count = "int", total = "int"}
 context = "Tooltip of Delete from destination when only some selected files can be."
 
 [history.window.couldnt_read_history]
-text = "Couldn't read History: %{message} (%{code}). Retrying automatically."
+text = "Couldn't read History (%{code}). %{message} Retrying automatically."
 params = {message = "string", code = "code"}
-context = "Status while History can't be read yet; message and code are the reason."
+context = "Status while History can't be read yet. message is the reason, whole sentences; code is its error code."
 
 [history.window.links_copied_markdown]
 one = "Link copied as Markdown."

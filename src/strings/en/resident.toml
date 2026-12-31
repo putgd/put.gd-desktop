@@ -119,7 +119,7 @@ text = "diagnostics.bundle takes operation (an ID), since (1m to 365d, such as 7
 context = "User feedback and command results for creating or uploading a diagnostics package."
 
 [resident.failure.unknown_destination]
-text = "No destination has this ID"
+text = "No destination has this ID."
 context = "Lookup failure for a destination ID supplied in a command."
 
 [resident.diagnostics_bundle.no_upload_destination_is_set]
@@ -1188,7 +1188,7 @@ text = "Cancelled while checking for an unused file name."
 context = "User feedback and command results for copying and uploading files."
 
 [resident.failure.journal_lock]
-text = "Can't create the journal lock file"
+text = "Can't create the journal lock file."
 context = "Shared response from the running app to users and agents during capture or upload."
 
 [resident.operation_service.cannot_read_image_file]

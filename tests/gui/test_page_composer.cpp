@@ -21,6 +21,8 @@
 #include "ui/Fonts.h"
 #include "ui/PageComposer.h"
 #include "ui/Ui.h"
+#include "putgd/strings/history.h"
+#include "putgd/strings/platform.h"
 #include "putgd/strings/resident.h"
 #include "putgd/strings/settings.h"
 #include "fixtures/Waits.h"
@@ -122,6 +124,8 @@ private slots:
   const QString error="Couldn't reach files.example.test. Try again.";
   for(const auto& text:{strings::settings::settings_dav::revoke_failed(error),strings::settings::settings_dropbox::revoke_failed(error),strings::settings::settings_gdrive::revoke_failed(error),strings::resident::operation_service::not_uploaded_the_destination_chosen(error)})
    QVERIFY2(text.contains(". "+error+" ")&&text.endsWith('.'),qPrintable(text));
+  QCOMPARE(strings::history::window::couldnt_read_history(error,"journal_busy"),QString("Couldn't read History (journal_busy). "+error+" Retrying automatically."));
+  QCOMPARE(strings::platform::budgie_shortcuts::hotkeys_unavailable(strings::platform::failure::session_bus_missing()),QString("Hotkeys are unavailable. The session bus is unavailable."));
  }
  // Alt+Up/Alt+Down from inside a caption reorders the page, focus stays in that caption, and the resident gets the
  // new order: a step guide shared in the wrong order is wrong in a way the sender wouldn't notice.

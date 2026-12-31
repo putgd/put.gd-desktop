@@ -9,6 +9,7 @@
 #include <QTextDocument>
 #include <cmath>
 #include <memory>
+#include <QAccessible>
 #include <QApplication>
 #include <QDialog>
 #include <QFileDialog>
@@ -80,6 +81,10 @@ private slots:
   auto* notice=view.findChild<QLabel*>("historyErrorNoticeText");
   QVERIFY(list&&notice);
   PUTGD_TRY_COMPARE(list->model()->rowCount(),2);
+  // A screen reader hears the failed entry's error, which has its own period, and then the keys.
+  QStringList hints;auto* rows=QAccessible::queryAccessibleInterface(list);QVERIFY(rows);
+  for(int row=0;row<rows->childCount();++row)if(auto* item=rows->child(row))hints.append(item->text(QAccessible::Description));
+  QCOMPARE(hints.filter("Press Enter for details").size(),1);QVERIFY2(hints.filter("..").isEmpty(),qPrintable(hints.join('\n')));
   list->selectAll();
   PUTGD_TRY_VERIFY(view.historyState()["pageShare"].toObject()["action"].toObject()["enabled"].toBool());
   Announcements heard;
