@@ -338,10 +338,23 @@ int ScrollTracker::choose(std::vector<Candidate>& cands, int expected, int uncer
     // page's own step and lowers its `cells`. A step that lays the lines of text
     // over the blank rows between them compares hardly anything, since blank rows
     // did not change: 97% of a few cells then beat 80% of nearly all (#4430). An
-    // exact candidate that agrees in many times more cells is not outvoted so.
+    // exact candidate that agrees in many times more cells is not outvoted so:
+    // more in the rows both can compare, and more per row of its own overlap,
+    // since two steps that go opposite ways share only a strip. A candidate
+    // that moves other tiles is a layer of its own and stays (a page behind a
+    // header and side bars on their way into place).
     const auto restsOnLittle = [&](const Candidate& c, const Candidate& ex) {
+      int both = 0;
+      long long all = 0, little = 0;
+      for (size_t t = 0; t < ex.moving.size() && t < c.moving.size(); ++t) {
+        both += ex.moving[t] == 1 && c.moving[t] == 1;
+        all += ex.tileAgree[t];
+        little += c.tileAgree[t];
+      }
+      if (2 * both < std::min(ex.movingTiles, c.movingTiles)) return false;
       const Explained n = explainedAlone(ex, c);
-      return n.cellsA >= 4 * opts_.minEvidenceRows && n.cellsA >= kBetterTimes * n.cellsB;
+      return n.cellsA >= 4 * opts_.minEvidenceRows && n.cellsA >= kBetterTimes * n.cellsB &&
+             all * (height_ - std::abs(c.d)) >= kBetterTimes * little * (height_ - std::abs(ex.d));
     };
     std::vector<uint8_t> drop(cands.size(), 0);
     for (int i : ok) {
