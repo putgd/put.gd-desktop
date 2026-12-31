@@ -161,6 +161,7 @@ private:
         std::mutex mutex;
         std::condition_variable cv;
         bool finished = false;
+        bool preserveOnCancel = false;
         QString pendingFile;
         QString pendingJson;
     };
@@ -218,6 +219,10 @@ private:
         bool captureStopped = false;
         std::shared_ptr<DiagnosticCopy> diagnosticCopy;
         std::shared_ptr<SaveCopyTask> saveCopy;
+        // Kept handoff in pending-copies/ from a failed Save a copy in this session:
+        // stays until the recording is saved, uploaded, or explicitly discarded.
+        QString retainedPendingFile;
+        QString retainedPendingJson;
         // Capture capability survives silent export formats during review.
         bool capturedSystemAudio = false;
         // #1364: the track also (or only) holds the microphone.
@@ -298,6 +303,7 @@ private:
     // the daemon hung up, source_failed otherwise; `error` when nothing failed first.
     static Error stalledStart(const Session&, Error error);
     void reapFinishedSaveCopyWorkers();
+    static void clearRetainedPendingCopy(Session&);
     QTimer silence_;
     QThreadPool diagnosticCopies_{this};
     std::shared_ptr<ServiceGate> saveCopyGate_;
