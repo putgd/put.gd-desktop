@@ -841,6 +841,8 @@ QString TrayController::completionMessage(const QJsonObject& operation,bool hasL
  const auto cause=failureReason(!itemError.isEmpty()?itemError:meaningfulError(error)?error:QJsonObject{});
  // What failed, with its cause when known.
  const auto what=[&]{
+  // The title already says that the local save failed (#4511).
+  if(localFailed&&localOnly&&failed==1&&itemError["code"]=="archive_failed")return strings::tray::completion::local_failed_retry();
   if(localFailed&&!uploaded&&failed==1)return cause.clause.isEmpty()?cause.after(strings::tray::completion::local_failed()):strings::tray::completion::local_failed_because(cause.clause);
   if(state=="interrupted")return cause.clause.isEmpty()?cause.after(strings::tray::completion::upload_interrupted()):strings::tray::completion::upload_interrupted_because(cause.clause);
   return cause.clause.isEmpty()?cause.after(strings::tray::completion::upload_failed()):strings::tray::completion::upload_failed_because(cause.clause);
@@ -1566,21 +1568,12 @@ void TrayController::sendTrayMessage(const QString& title, const QString& messag
  auto bus=QDBusConnection::sessionBus();
  if(!bus.isConnected()){fallback();return;}
  if(trayMessagesInFlight_>=8)return;
- auto call=QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","Notify");
- QStringList names;QHash<QString,QString> values;auto hints=putgd::notifications::noticeHints(warning);
- for(const auto& action:actions){names<<action.key<<action.label;values.insert(action.key,action.value);}
- for(const auto& action:actions)if(action.onClick){names<<"default"<<action.label;values.insert("default",action.key+'\n'+action.value);break;}
- // Buttons stay until used, as NativeTray's do: on screen, or in the list of a server that has one.
- const int timeout=NativeTray::notificationTimeoutMs(trayServer_,!values.isEmpty());
- if(!values.isEmpty()){
-  if(timeout==0||trayServer_=="Plasma")hints.insert("resident",true);
-  if(!trayActionsConnected_)trayActionsConnected_=bus.connect("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","ActionInvoked",this,SLOT(trayNotificationAction(uint,QString)));
- }
- call.setArguments({QCoreApplication::applicationName(),uint(0),QString(warning?"dialog-warning":"dialog-information"),title,message,names,hints,timeout});
+ const auto notice=NativeTray::notice(trayServer_,title,message,warning,{},actions);const auto values=notice.values;
+ if(!values.isEmpty()&&!trayActionsConnected_)trayActionsConnected_=bus.connect("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","ActionInvoked",this,SLOT(trayNotificationAction(uint,QString)));
  const auto generation=trayNoticeGeneration_;
  ++trayMessagesInFlight_;
- auto* pending=new QDBusPendingCallWatcher(bus.asyncCall(call),this);
- connect(pending,&QDBusPendingCallWatcher::finished,this,[this,fallback,values,generation](QDBusPendingCallWatcher* p) {
+ auto* pending=new QDBusPendingCallWatcher(bus.asyncCall(notice.call),this);
+ connect(pending,&QDBusPendingCallWatcher::finished,this,[this,fallback,values,listed=notice.plasmaResident,generation](QDBusPendingCallWatcher* p) {
   --trayMessagesInFlight_;p->deleteLater();
   const QDBusPendingReply<uint> reply=*p;
   if(generation!=trayNoticeGeneration_||holdNotices_){
@@ -1590,6 +1583,8 @@ void TrayController::sendTrayMessage(const QString& title, const QString& messag
   if(reply.isValid()&&trayKnownClosed_.contains(reply.value()))return;
   if(reply.isValid()&&!values.isEmpty())trayActions_.insert(reply.value(),values);
   if(reply.isValid()){trayOpen_.append(reply.value());if(trayOpen_.size()>16)trayOpen_.removeFirst();}
+  // Its popup is gone by then and the notice with its button is in Plasma's list, where a scroll capture leaves it (#3960).
+  if(reply.isValid()&&listed)QTimer::singleShot(NativeTray::plasmaPopupCloseWindowMs,this,[this,id=reply.value()]{trayOpen_.removeAll(id);});
   const auto error=p->error().type();
   if(error==QDBusError::ServiceUnknown||error==QDBusError::UnknownObject||error==QDBusError::UnknownInterface||error==QDBusError::UnknownMethod)fallback();
  });
@@ -1604,6 +1599,7 @@ void TrayController::trayNotificationAction(uint id,const QString& key) {
   const auto chosen=value.section('\n',0,0),argument=value.section('\n',1);
   if(chosen==chooseOtherUploadsKey)chooseOtherUploads(argument);
   else if(chosen=="show-sensitive")operations_.raiseSensitivePrompt(argument,{});
+  else if(chosen==NativeTray::openWindowKey)showHistory();
   return;
  }
  if(key==saveDiagnosticsKey)saveDiagnostics(value);

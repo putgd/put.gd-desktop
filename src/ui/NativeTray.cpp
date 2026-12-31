@@ -515,46 +515,52 @@ int NativeTray::notificationTimeoutMs(const QString& server,bool actions) {
  if(!actions||server=="gnome-shell"||server=="Plasma")return 10000;
  return 0;
 }
-void NativeTrayPrivate::notify(const QString& title, const QString& message, bool warning, const QUrl& link, const QList<NotificationAction>& actions, std::function<void()> undelivered) {
- // Notifications don't need a tray (#1105): GNOME without a StatusNotifier
- // extension has none, and a file-manager upload's result must still show.
- // Too many unanswered already: a notice that must not be lost is said another way (Sol A7).
- if (notificationsInFlight_ >= 8) { if (undelivered) QTimer::singleShot(0, q_, undelivered); return; }
- auto call = QDBusMessage::createMethodCall(notificationService, notificationPath, notificationService, "Notify");
+NativeTray::Notice NativeTray::notice(const QString& server, const QString& title, const QString& message, bool warning, const QUrl& link, const QList<NotificationAction>& actions) {
+ Notice notice;
+ notice.call = QDBusMessage::createMethodCall(notificationService, notificationPath, notificationService, "Notify");
  auto hints = putgd::notifications::noticeHints(warning);
  hints.insert("desktop-entry", putgd::notifications::desktopEntry());
  QStringList names=link.isEmpty()?QStringList{}:QStringList{"default",putgd::strings::tray::native_tray::open_in_browser()};
- QHash<QString,QString> values;
+ auto& values=notice.values;
  for(const auto& action:actions)if(action.key!="default"){names<<action.key<<action.label;values.insert(action.key,action.value);}
  // A click on a notification without a link does what its onClick button does.
  if(link.isEmpty())for(const auto& action:actions)if(action.onClick&&action.key!="default"){names<<"default"<<action.label;values.insert("default",action.key+'\n'+action.value);break;}
  const bool hasActions=!values.isEmpty();
  const bool cinnamon=cinnamonCoreSessionEnvironment();
- const bool dismissible=!warning&&(cinnamon?names.isEmpty():!hasActions);
+ notice.dismissible=!warning&&(cinnamon?names.isEmpty():!hasActions);
  // Cinnamon reports transient banners closed when they expire. Its notification
  // list can otherwise keep routine notices open after the popup has disappeared.
- if(cinnamon&&dismissible&&notificationServer_==QLatin1String("cinnamon"))hints.insert("transient",true);
- const int timeout=NativeTray::notificationTimeoutMs(notificationServer_,hasActions);
+ if(cinnamon&&notice.dismissible&&server==QLatin1String("cinnamon"))hints.insert("transient",true);
+ const int timeout=NativeTray::notificationTimeoutMs(server,hasActions);
  // Cinnamon removes an app's non-resident notifications as soon as one of its
  // windows takes focus, buttons and all; a resident one stays until used (#151).
  // Plasma 6.3 strips an expired notification's buttons from its list unless it is
  // resident (#3960); keeping the 10 s timeout still lets the popup close on time.
- const bool plasmaResident=hasActions&&notificationServer_=="Plasma";
- const bool resident=timeout==0||plasmaResident;
- if(resident)hints.insert("resident",true);
+ notice.plasmaResident=hasActions&&server=="Plasma";
+ notice.resident=timeout==0||notice.plasmaResident;
+ if(notice.resident)hints.insert("resident",true);
  // For a click on a notification without a default action Omarchy's shell opens https://<app name>/ if that is a
  // host name, and "put.gd" is one (#4457). Added after `hasActions`: the notification stays only as long as before.
  // Omarchy draws no button for it.
- if(notificationServer_=="quickshell"&&!names.contains("default")){
+ if(server=="quickshell"&&!names.contains("default")){
   names<<"default"<<putgd::strings::tray::menu::open_putgd();
   values.insert("default",QString(NativeTray::openWindowKey)+'\n');
  }
- call.setArguments({QString("put.gd"), uint(0), putgd::notifications::appIcon(), title.left(512), message.left(4096), names, hints, timeout});
+ notice.call.setArguments({QString("put.gd"), uint(0), putgd::notifications::appIcon(), title.left(512), message.left(4096), names, hints, timeout});
+ return notice;
+}
+void NativeTrayPrivate::notify(const QString& title, const QString& message, bool warning, const QUrl& link, const QList<NotificationAction>& actions, std::function<void()> undelivered) {
+ // Notifications don't need a tray (#1105): GNOME without a StatusNotifier
+ // extension has none, and a file-manager upload's result must still show.
+ // Too many unanswered already: a notice that must not be lost is said another way (Sol A7).
+ if (notificationsInFlight_ >= 8) { if (undelivered) QTimer::singleShot(0, q_, undelivered); return; }
+ const auto notice=NativeTray::notice(notificationServer_,title,message,warning,link,actions);
+ const auto values=notice.values;const bool dismissible=notice.dismissible,resident=notice.resident,plasmaResident=notice.plasmaResident;
  ++notificationsInFlight_;
  const auto generation=notificationGeneration_;
  const auto serial=++notifySerial_;const auto summary=title.left(512);
  inFlight_.insert(serial,dismissible);
- auto* pending = new QDBusPendingCallWatcher(bus_.asyncCall(call, callTimeoutMs), this);
+ auto* pending = new QDBusPendingCallWatcher(bus_.asyncCall(notice.call, callTimeoutMs), this);
  connect(pending, &QDBusPendingCallWatcher::finished, this, [this,generation,serial,summary,dismissible,link,values,resident,plasmaResident,undelivered](QDBusPendingCallWatcher* p) {
   const QDBusPendingReply<uint> result=*p;
   --notificationsInFlight_; p->deleteLater();

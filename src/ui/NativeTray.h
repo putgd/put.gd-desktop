@@ -3,6 +3,7 @@
 #include "IconArt.h"
 #include "TrayMenu.h"
 #include <QDBusConnection>
+#include <QDBusMessage>
 #include <QJsonObject>
 #include <QObject>
 #include <QColor>
@@ -72,6 +73,12 @@ public:
  // expire_timeout for a notification on this server (GetServerInformation name):
  // 10 s, or 0 (until used or dismissed) for buttons the server would otherwise lose.
  static int notificationTimeoutMs(const QString& server, bool actions);
+ // The Notify call for a notice, and how it behaves. Every notice of the resident's is built
+ // here, for this tray and for Qt's (TrayController), so that the name, the logo and the
+ // desktop entry are the same on every desktop (#4510). Plasma lists only notices whose entry it finds.
+ // values: what each button acts on, by its key; "default" is a click on the notice.
+ struct Notice { QDBusMessage call; QHash<QString,QString> values; bool dismissible = false, resident = false, plasmaResident = false; };
+ static Notice notice(const QString& server, const QString& title, const QString& message, bool warning, const QUrl& link, const QList<NotificationAction>& actions);
 signals:
  void menuAboutToShow();
  // The host is showing the root menu (AboutToShow, AboutToShowGroup or an

@@ -27,7 +27,7 @@ using namespace putgd::test;
 class DesktopFixture : public QDBusVirtualObject {
 public:
     QString server = "fixture";
-    QString appIcon;
+    QString appName, appIcon, title, body;
     QStringList actions;
     QVariantMap hints;
     int timeout = -1;
@@ -46,7 +46,10 @@ public:
         if (message.member() == "GetServerInformation") return connection.send(message.createReply(QVariantList{server, "", "", ""}));
         if (message.member() == "GetCapabilities") return connection.send(message.createReply(QVariantList{QStringList{"actions", "body"}}));
         if (message.member() == "Notify") {
+            appName = args.value(0).toString();
             appIcon = args.value(2).toString();
+            title = args.value(3).toString();
+            body = args.value(4).toString();
             actions = args.value(5).toStringList();
             hints = qdbus_cast<QVariantMap>(args.value(6).value<QDBusArgument>());
             timeout = args.value(7).toInt();
@@ -503,6 +506,13 @@ private slots:
             QString operation;
             operations.invoke("clipboard", [&](Error error, QJsonObject result) { QVERIFY(!error); operation = result["operationId"].toString(); });
             PUTGD_TRY_COMPARE(desktop.actions, (QStringList{"save-diagnostics", "Save diagnostics for this upload"}));
+            // #4510: Plasma lists only the notices of a program whose desktop entry it finds, and heads them with that name and logo.
+            QCOMPARE(desktop.appName, QStringLiteral("put.gd"));
+            QCOMPARE(desktop.appIcon, QStringLiteral("putgd"));
+            QCOMPARE(desktop.hints["desktop-entry"].toString(), QStringLiteral("putgd"));
+            // #4511: the text goes on where the title stops, and names the place of the button.
+            QCOMPARE(desktop.title, QStringLiteral("Local save failed"));
+            QCOMPARE(desktop.body, QStringLiteral("Check the folder, then select Retry local save in History."));
             // As NativeTray's on Plasma: off the screen after 10 s, and the button stays in Plasma's list.
             QCOMPARE(desktop.timeout, 10000);
             QVERIFY(desktop.hints["resident"].toBool());
