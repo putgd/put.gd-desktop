@@ -25,6 +25,7 @@
 #include <QScrollBar>
 #include <QSpinBox>
 #include <QTimer>
+#include <QToolButton>
 #include <QRandomGenerator>
 namespace {
 // One Cloudflare R2 destination with expiring links.
