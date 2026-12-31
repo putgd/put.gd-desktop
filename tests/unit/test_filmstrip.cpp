@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <utility>
 #include <vector>
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -34,16 +35,17 @@ qint64 frameTimeUs(int index, int fps) {
     return qint64(std::llround(double(index) * 1'000'000.0 / fps));
 }
 
-// Writes a synthetic Matroska/MPEG-4 clip whose top half, bottom half, and U
-// chroma encode the frame index `i`, so every frame up to 2048 has a distinct,
-// compression-resilient pixel signature while encoding quickly even at 4K.
+// Writes a synthetic Matroska or MP4 / MPEG-4 clip whose top half, bottom half,
+// and U chroma encode the frame index `i`, so every frame up to 2048 has a
+// distinct, compression-resilient pixel signature while encoding quickly even at 4K.
 bool writeSyntheticClip(const QString& path, int width, int height, int fps,
                         int frameCount, int gopSize, int maxBFrames = 0,
                         const std::function<qint64(int)>& ptsMs = {},
-                        int lumaBias = 0, int* keyframeCountOut = nullptr) {
+                        int lumaBias = 0, int* keyframeCountOut = nullptr,
+                        const char* formatName = "matroska") {
     if (keyframeCountOut) *keyframeCountOut = 0;
     AVFormatContext* out = nullptr;
-    if (avformat_alloc_output_context2(&out, nullptr, "matroska", QFile::encodeName(path).constData()) < 0 || !out)
+    if (avformat_alloc_output_context2(&out, nullptr, formatName, QFile::encodeName(path).constData()) < 0 || !out)
         return false;
     const AVCodec* codec = avcodec_find_encoder(AV_CODEC_ID_MPEG4);
     AVStream* stream = avformat_new_stream(out, nullptr);
@@ -64,7 +66,9 @@ bool writeSyntheticClip(const QString& path, int width, int height, int fps,
         c->global_quality = FF_QP2LAMBDA * 3;
         if (out->oformat->flags & AVFMT_GLOBALHEADER) c->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
         ok = avcodec_open2(c, codec, nullptr) >= 0
-            && avcodec_parameters_from_context(stream->codecpar, c) >= 0
+            && avcodec_parameters_from_context(stream->codecpar, c) >= 0;
+        if (ok) stream->time_base = c->time_base;
+        ok = ok
             && avio_open(&out->pb, QFile::encodeName(path).constData(), AVIO_FLAG_WRITE) >= 0
             && avformat_write_header(out, nullptr) >= 0;
     }
@@ -206,6 +210,8 @@ private slots:
             QCOMPARE(got.image, forwardRef[static_cast<size_t>(i)].image);
             QVERIFY(cached.stats().cacheBytes <= FrameSkimmer::defaultGopCacheBytes);
             QVERIFY(cached.stats().peakCacheBytes <= FrameSkimmer::defaultGopCacheBytes);
+            QVERIFY(cached.stats().cachedFrames <= FrameSkimmer::maxGopCacheFrames);
+            QCOMPARE(cached.stats().cachedHwFrames, 0);
         }
 
         // Applying a cover overlay on a cached frame must match uncached output
@@ -328,10 +334,9 @@ private slots:
         configureSoftware(cached);
         cached.open(clip, {width, height});
 
-        // Step backward across both 30-frame GOPs (59 -> 0).
-        // Cold frame 59 scales only frame 59 (30 decodes); first backward step 58
-        // fills GOP 1 (29 decodes); stepping into GOP 0 fills GOP 0 in one pass
-        // (30 decodes) -> ~89 decodes total vs ~930 uncached: O(G), not O(G^2).
+        // Step backward across both 30-frame GOPs (59 -> 0) under the 12-frame
+        // window cap: cold frame 59 + 3 trailing-window fills per GOP (~135
+        // decodes across 7 seeks vs ~930 decodes across 60 seeks uncached).
         for (int i = frames - 1; i >= 0; --i) {
             const qint64 t = frameTimeUs(i, fps);
             DecodedReply u, c;
@@ -339,6 +344,9 @@ private slots:
             QVERIFY(fetchFrame(cached, t, {}, 1280, c));
             QCOMPARE(c.frameUs, u.frameUs);
             QCOMPARE(c.image, u.image);
+            const auto st = cached.stats();
+            QVERIFY(st.cachedFrames <= FrameSkimmer::maxGopCacheFrames);
+            QCOMPARE(st.cachedHwFrames, 0);
         }
 
         const auto uStats = uncached.stats();
@@ -347,25 +355,29 @@ private slots:
         QVERIFY2(uStats.framesDecoded >= 850,
                  qPrintable(QStringLiteral("expected quadratic uncached decodes, got %1").arg(uStats.framesDecoded)));
         QCOMPARE(uStats.seeks, frames);
-        // Cached stays strictly O(G) (cold entry + 1 fill per GOP).
-        QVERIFY2(cStats.framesDecoded <= frames + gop + 2,
-                 qPrintable(QStringLiteral("expected O(G) decodes (<=%1), got %2").arg(frames + gop + 2).arg(cStats.framesDecoded)));
-        QVERIFY2(cStats.seeks <= 3, qPrintable(QStringLiteral("expected <=3 seeks, got %1").arg(cStats.seeks)));
-        QVERIFY2(cStats.cacheHits >= frames - 3,
-                 qPrintable(QStringLiteral("expected >=%1 cache hits, got %2").arg(frames - 3).arg(cStats.cacheHits)));
+        // Cached stays bounded to 1 cold seek + ceil(30/12)=3 fills per GOP (<=7 seeks).
+        QVERIFY2(cStats.framesDecoded <= 165,
+                 qPrintable(QStringLiteral("expected bounded decodes (<=165), got %1").arg(cStats.framesDecoded)));
+        QVERIFY2(cStats.seeks <= 7, qPrintable(QStringLiteral("expected <=7 seeks, got %1").arg(cStats.seeks)));
+        QVERIFY2(cStats.cacheHits >= frames - 7,
+                 qPrintable(QStringLiteral("expected >=%1 cache hits, got %2").arg(frames - 7).arg(cStats.cacheHits)));
         QVERIFY(cStats.peakCacheBytes <= FrameSkimmer::defaultGopCacheBytes);
+        QCOMPARE(cStats.cachedHwFrames, 0);
     }
 
     void firmMemoryCapOnLongGop4k60AndWindowBoundaries() {
         // 5-second GOP at 4K60 = 300 frames in a single GOP.
         // At maxEdge=1280, each scaled RGB32 QImage is 1280*720*4 = 3,686,400 bytes (~3.52 MiB).
-        // Unbounded cache would require 300 * 3.52 MiB = 1,055 MiB; the firm 64 MiB cap
-        // holds at most floor(67,108,864 / 3,686,400) = 18 frames (66,355,200 bytes = 63.28 MiB).
+        // Unscaled 4K YUV420P (~12.5 MiB) is larger than RGB32, so pre-scaled QImages are
+        // stored. The firm 32 MiB cap holds at most floor(33,554,432 / 3,686,400) = 9 frames
+        // (33,177,600 bytes = 31.64 MiB), well within the 12-frame ceiling.
+        QCOMPARE(FrameSkimmer::defaultGopCacheBytes, qint64(32) * 1024 * 1024);
+        QCOMPARE(FrameSkimmer::maxGopCacheFrames, 12);
         constexpr int width = 3840, height = 2160, fps = 60, gop = 300, frames = 300;
         constexpr int maxEdge = 1280;
         constexpr qint64 expectedFrameBytes = 1280LL * 720LL * 4LL;
         constexpr int expectedMaxFrames = int(FrameSkimmer::defaultGopCacheBytes / expectedFrameBytes);
-        QCOMPARE(expectedMaxFrames, 18);
+        QCOMPARE(expectedMaxFrames, 9);
 
         const QString clip = dir_.filePath(QStringLiteral("4k60_long_gop_300.mkv"));
         QVERIFY(writeSyntheticClip(clip, width, height, fps, frames, gop));
@@ -379,7 +391,7 @@ private slots:
         ref.setGopCacheMaxBytes(0);
         ref.open(clip, {width, height});
 
-        // Step backward 50 frames (299 -> 250), crossing 3 trailing-window boundaries
+        // Step backward 50 frames (299 -> 250), crossing 6 trailing-window boundaries
         // inside the single 300-frame GOP.
         std::vector<DecodedReply> got4k(50u);
         for (int idx = 0; idx < 50; ++idx) {
@@ -400,15 +412,16 @@ private slots:
                      qPrintable(QStringLiteral("peakCacheBytes %1 exceeded cap %2").arg(st.peakCacheBytes).arg(FrameSkimmer::defaultGopCacheBytes)));
             QVERIFY2(st.cachedFrames <= expectedMaxFrames,
                      qPrintable(QStringLiteral("cachedFrames %1 exceeded max %2").arg(st.cachedFrames).arg(expectedMaxFrames)));
+            QCOMPARE(st.cachedHwFrames, 0);
         }
 
         const auto st4k = cached.stats();
         QCOMPARE(st4k.peakCacheBytes, qint64(expectedMaxFrames) * expectedFrameBytes);
-        QVERIFY2(st4k.seeks <= 4, qPrintable(QStringLiteral("expected <=4 seeks, got %1").arg(st4k.seeks)));
-        QVERIFY2(st4k.cacheHits >= 46, qPrintable(QStringLiteral("expected >=46 cache hits, got %1").arg(st4k.cacheHits)));
+        QVERIFY2(st4k.seeks <= 7, qPrintable(QStringLiteral("expected <=7 seeks, got %1").arg(st4k.seeks)));
+        QVERIFY2(st4k.cacheHits >= 43, qPrintable(QStringLiteral("expected >=43 cache hits, got %1").arg(st4k.cacheHits)));
 
         // Verify exact parity with uncached reference across every window boundary.
-        for (const int frameIndex : {299, 298, 281, 280, 263, 262, 250}) {
+        for (const int frameIndex : {299, 298, 290, 289, 281, 280, 272, 271, 250}) {
             DecodedReply r;
             QVERIFY(fetchFrame(ref, frameTimeUs(frameIndex, fps), {}, maxEdge, r, 30000));
             const auto& c = got4k[static_cast<size_t>(frames - 1 - frameIndex)];
@@ -416,12 +429,13 @@ private slots:
             QCOMPARE(c.image, r.image);
         }
 
-        // Tight cap proof: 4 frames cap on a 30-frame 640x360 GOP -> multiple window refills,
-        // verifying exact parity on every single frame and forward-after-backward oscillation.
+        // Tight cap proof: 2 RGB32 frames worth of bytes (~1.76 MiB) on a 30-frame
+        // 640x360 GOP forces repeated byte-cap evictions even for compact lazy
+        // software AVFrames, verifying exact parity and forward-after-backward oscillation.
         constexpr int smallW = 640, smallH = 360, smallFps = 30, smallFrames = 30;
         const QString smallClip = dir_.filePath(QStringLiteral("tight_cap_30.mkv"));
         QVERIFY(writeSyntheticClip(smallClip, smallW, smallH, smallFps, smallFrames, smallFrames));
-        const qint64 tightCap = 4LL * qint64(smallW) * qint64(smallH) * 4LL;
+        const qint64 tightCap = 2LL * qint64(smallW) * qint64(smallH) * 4LL;
 
         FrameSkimmer tightRef;
         configureSoftware(tightRef);
@@ -437,16 +451,21 @@ private slots:
         for (int i = 0; i < smallFrames; ++i) {
             QVERIFY(fetchFrame(tightRef, frameTimeUs(i, smallFps), {}, 1280, smallExpected[static_cast<size_t>(i)]));
         }
+        bool sawLazyFrames = false;
         for (int i = smallFrames - 1; i >= 0; --i) {
             DecodedReply c;
             QVERIFY(fetchFrame(tight, frameTimeUs(i, smallFps), {}, 1280, c));
             QCOMPARE(c.frameUs, smallExpected[static_cast<size_t>(i)].frameUs);
             QCOMPARE(c.image, smallExpected[static_cast<size_t>(i)].image);
-            QVERIFY(tight.stats().cacheBytes <= tightCap);
-            QVERIFY(tight.stats().peakCacheBytes <= tightCap);
-            QVERIFY(tight.stats().cachedFrames <= 4);
+            const auto st = tight.stats();
+            if (st.cachedSwFrames > 0) sawLazyFrames = true;
+            QVERIFY(st.cacheBytes <= tightCap);
+            QVERIFY(st.peakCacheBytes <= tightCap);
+            QVERIFY(st.cachedFrames <= FrameSkimmer::maxGopCacheFrames);
+            QCOMPARE(st.cachedHwFrames, 0);
         }
-        QCOMPARE(tight.stats().peakCacheBytes, tightCap);
+        QVERIFY(sawLazyFrames);
+        QVERIFY(tight.stats().peakCacheBytes > 0 && tight.stats().peakCacheBytes <= tightCap);
 
         // Oscillate forward then backward across cached & newly-decoded frames.
         for (const int idx : {10, 11, 12, 13, 14, 13, 12, 11, 10}) {
@@ -455,6 +474,144 @@ private slots:
             QCOMPARE(c.frameUs, smallExpected[static_cast<size_t>(idx)].frameUs);
             QCOMPARE(c.image, smallExpected[static_cast<size_t>(idx)].image);
             QVERIFY(tight.stats().peakCacheBytes <= tightCap);
+            QCOMPARE(tight.stats().cachedHwFrames, 0);
+        }
+    }
+
+    void lazyScalingBitExactAndAdaptiveWindow() {
+        // 1. Compact software AVFrames (1280x720 YUV420P <= 1280x720 RGB32):
+        // backward refill skips sws_scale on non-target frames, stores up to
+        // maxGopCacheFrames (12) frames with 0 HW frames pinned, and lazy cache
+        // hits produce bit-identical QImages to direct uncached decode.
+        {
+            constexpr int w = 1280, h = 720, fps = 30, gop = 24, frames = 24;
+            constexpr int maxEdge = 1280;
+            const QString clip = dir_.filePath(QStringLiteral("lazy_720p.mkv"));
+            QVERIFY(writeSyntheticClip(clip, w, h, fps, frames, gop));
+
+            FrameSkimmer ref, cached;
+            configureSoftware(ref);
+            configureSoftware(cached);
+            ref.setGopCacheMaxBytes(0);
+            ref.open(clip, {w, h});
+            cached.open(clip, {w, h});
+
+            std::vector<DecodedReply> expected(static_cast<size_t>(frames));
+            for (int i = 0; i < frames; ++i)
+                QVERIFY(fetchFrame(ref, frameTimeUs(i, fps), {}, maxEdge, expected[static_cast<size_t>(i)]));
+
+            // Cold jump to frame 23: scales only target frame 23.
+            DecodedReply got;
+            QVERIFY(fetchFrame(cached, frameTimeUs(23, fps), {}, maxEdge, got));
+            QCOMPARE(got.image, expected[23].image);
+            auto st = cached.stats();
+            QCOMPARE(st.framesScaled, 1);
+            QCOMPARE(st.cachedFrames, 1);
+            QCOMPARE(st.cachedSwFrames, 0);
+            QCOMPARE(st.cachedHwFrames, 0);
+
+            // First backward step to frame 22 triggers a 12-frame trailing-window
+            // refill (frames 11..22): ONLY target frame 22 is scaled eagerly; the
+            // other 11 frames are stored as compact software AVFrames.
+            QVERIFY(fetchFrame(cached, frameTimeUs(22, fps), {}, maxEdge, got));
+            QCOMPARE(got.image, expected[22].image);
+            st = cached.stats();
+            QCOMPARE(st.framesScaled, 2);
+            QCOMPARE(st.cachedFrames, FrameSkimmer::maxGopCacheFrames);
+            QCOMPARE(st.cachedSwFrames, FrameSkimmer::maxGopCacheFrames - 1);
+            QCOMPARE(st.cachedHwFrames, 0);
+            const qint64 rgbWindowBytes = qint64(FrameSkimmer::maxGopCacheFrames) * qint64(w) * qint64(h) * 4LL;
+            QVERIFY2(st.cacheBytes < rgbWindowBytes,
+                     qPrintable(QStringLiteral("expected compact swFrame bytes < %1, got %2").arg(rgbWindowBytes).arg(st.cacheBytes)));
+            QVERIFY(st.cacheBytes <= FrameSkimmer::defaultGopCacheBytes);
+
+            // Step backward across the 11 lazily-cached frames (21 -> 11): zero
+            // seeks, zero decodes, 11 cache hits, bit-identical QImages.
+            const auto beforeHits = st;
+            for (int i = 21; i >= 11; --i) {
+                QVERIFY(fetchFrame(cached, frameTimeUs(i, fps), {}, maxEdge, got));
+                QCOMPARE(got.frameUs, expected[static_cast<size_t>(i)].frameUs);
+                QCOMPARE(got.image, expected[static_cast<size_t>(i)].image);
+                QCOMPARE(cached.stats().cachedHwFrames, 0);
+            }
+            const auto afterHits = cached.stats();
+            QCOMPARE(afterHits.seeks, beforeHits.seeks);
+            QCOMPARE(afterHits.framesDecoded, beforeHits.framesDecoded);
+            QCOMPARE(afterHits.cacheHits - beforeHits.cacheHits, 11);
+            QCOMPARE(afterHits.framesScaled - beforeHits.framesScaled, 11);
+
+            // Applying overlays on a lazily-cached frame matches direct decode
+            // bit-for-bit and leaves the cached clean software AVFrame untouched.
+            RecordingEdit edit;
+            edit.revision = 19;
+            RecordingMask mask;
+            mask.id = QStringLiteral("m-lazy");
+            mask.kind = QStringLiteral("solid");
+            mask.rect = QRect(80, 60, 240, 140);
+            mask.start = 0;
+            mask.end = frameTimeUs(frames, fps);
+            edit.masks = {mask};
+            const FrameOverlays overlays(edit);
+
+            DecodedReply refMasked, cachedMasked, cachedClean;
+            QVERIFY(fetchFrame(ref, frameTimeUs(15, fps), overlays, maxEdge, refMasked));
+            QVERIFY(fetchFrame(cached, frameTimeUs(15, fps), overlays, maxEdge, cachedMasked));
+            QCOMPARE(cachedMasked.image, refMasked.image);
+            QCOMPARE(cachedMasked.revision, quint64(19));
+            QVERIFY(fetchFrame(cached, frameTimeUs(15, fps), {}, maxEdge, cachedClean));
+            QCOMPARE(cachedClean.image, expected[15].image);
+        }
+
+        // 2. Adaptive window cap W = clamp(int(60 / lastTransferMs), 4, 12):
+        // SimulatedHardware with simulatedTransferMs = 13 ms (below the 14 ms
+        // slow-hardware fallback threshold) clamps refill to W = 4 frames.
+        {
+            constexpr int w = 640, h = 360, fps = 30, gop = 24, frames = 24;
+            const QString clip = dir_.filePath(QStringLiteral("adaptive_window.mkv"));
+            QVERIFY(writeSyntheticClip(clip, w, h, fps, frames, gop));
+
+            FrameSkimmer ref, sim;
+            configureSoftware(ref);
+            ref.setGopCacheMaxBytes(0);
+            ref.open(clip, {w, h});
+
+            HwDecodeHooks hooks;
+            hooks.mode = HwDecodeMode::SimulatedHardware;
+            hooks.simulatedTransferMs = 13;
+            sim.setDecodeHooksForTest(hooks);
+            sim.open(clip, {w, h});
+
+            DecodedReply u, c;
+            QVERIFY(fetchFrame(sim, frameTimeUs(23, fps), {}, 1280, c));
+            QVERIFY(sim.decoder().endsWith(QStringLiteral("/simulated")));
+            QCOMPARE(sim.stats().cachedFrames, 1);
+            QCOMPARE(sim.stats().cachedHwFrames, 0);
+
+            // First backward step (22): lastTransferMs=13 -> W = int(60/13) = 4.
+            QVERIFY(fetchFrame(sim, frameTimeUs(22, fps), {}, 1280, c));
+            QVERIFY(fetchFrame(ref, frameTimeUs(22, fps), {}, 1280, u));
+            QCOMPARE(c.image, u.image);
+            QVERIFY(sim.decoder().endsWith(QStringLiteral("/simulated")));
+            QCOMPARE(sim.stats().cachedFrames, 4);
+            QCOMPARE(sim.stats().cachedSwFrames, 3);
+            QCOMPARE(sim.stats().cachedHwFrames, 0);
+
+            // Next 3 backward steps (21..19) hit the 4-frame window without seeking.
+            const int seeksAfterFill = sim.stats().seeks;
+            for (const int idx : {21, 20, 19}) {
+                QVERIFY(fetchFrame(sim, frameTimeUs(idx, fps), {}, 1280, c));
+                QVERIFY(fetchFrame(ref, frameTimeUs(idx, fps), {}, 1280, u));
+                QCOMPARE(c.image, u.image);
+            }
+            QCOMPARE(sim.stats().seeks, seeksAfterFill);
+
+            // Stepping past the window (18) refills another 4-frame window.
+            QVERIFY(fetchFrame(sim, frameTimeUs(18, fps), {}, 1280, c));
+            QVERIFY(fetchFrame(ref, frameTimeUs(18, fps), {}, 1280, u));
+            QCOMPARE(c.image, u.image);
+            QCOMPARE(sim.stats().seeks, seeksAfterFill + 1);
+            QCOMPARE(sim.stats().cachedFrames, 4);
+            QCOMPARE(sim.stats().cachedHwFrames, 0);
         }
     }
 
@@ -483,38 +640,93 @@ private slots:
                      qPrintable(QStringLiteral("expected >=3 hits on 1-frame clip, got %1").arg(cached.stats().cacheHits)));
         }
 
-        // 2. B-frames clip (max_b_frames = 2): exact forward & backward parity + linear decodes.
-        {
+        // 2. B-frames clip (max_b_frames = 2) across BOTH Matroska and MP4:
+        // verifies keyPos exact same-GOP identity, forward key-packet tracking
+        // across B-frame reordering without DTS corruption, and isFirstKeyframe()
+        // handling for positive first-keyframe PTS.
+        for (const auto& spec : {std::pair{"matroska", QStringLiteral("bframes.mkv")},
+                                 std::pair{"mp4", QStringLiteral("bframes.mp4")}}) {
             constexpr int w = 320, h = 180, fps = 30, gop = 24, frames = 48;
-            const QString bClip = dir_.filePath(QStringLiteral("bframes.mkv"));
+            const QString bClip = dir_.filePath(spec.second);
             int bKeyframes = 0;
-            QVERIFY(writeSyntheticClip(bClip, w, h, fps, frames, gop, /*maxBFrames=*/2, {}, 0, &bKeyframes));
-            QVERIFY2(bKeyframes >= 2, qPrintable(QStringLiteral("expected >=2 keyframes, got %1").arg(bKeyframes)));
-            FrameSkimmer ref, cached;
+            QVERIFY2(writeSyntheticClip(bClip, w, h, fps, frames, gop, /*maxBFrames=*/2, {}, 0, &bKeyframes, spec.first),
+                     qPrintable(QStringLiteral("failed to write %1").arg(spec.second)));
+            QVERIFY2(bKeyframes >= 2, qPrintable(QStringLiteral("%1: expected >=2 keyframes, got %2").arg(spec.second).arg(bKeyframes)));
+
+            FrameSkimmer ref, coldBack, fwdThenBack;
             configureSoftware(ref);
-            configureSoftware(cached);
+            configureSoftware(coldBack);
+            configureSoftware(fwdThenBack);
             ref.setGopCacheMaxBytes(0);
             ref.open(bClip, {w, h});
-            cached.open(bClip, {w, h});
+            coldBack.open(bClip, {w, h});
+            fwdThenBack.open(bClip, {w, h});
 
             std::vector<DecodedReply> expected(static_cast<size_t>(frames));
             for (int i = 0; i < frames; ++i)
                 QVERIFY(fetchFrame(ref, frameTimeUs(i, fps), {}, 1280, expected[static_cast<size_t>(i)]));
+
+            // 2a. Cold backward sweep across all GOPs (47 -> 0).
+            const int windowsPerGop = (gop + FrameSkimmer::maxGopCacheFrames - 1) / FrameSkimmer::maxGopCacheFrames;
+            const int maxSeeks = 1 + bKeyframes * windowsPerGop;
             for (int i = frames - 1; i >= 0; --i) {
                 DecodedReply c;
-                QVERIFY(fetchFrame(cached, frameTimeUs(i, fps), {}, 1280, c));
+                QVERIFY(fetchFrame(coldBack, frameTimeUs(i, fps), {}, 1280, c));
+                QCOMPARE(c.frameUs, expected[static_cast<size_t>(i)].frameUs);
+                QCOMPARE(c.image, expected[static_cast<size_t>(i)].image);
+                QVERIFY(coldBack.stats().cachedFrames <= FrameSkimmer::maxGopCacheFrames);
+                QCOMPARE(coldBack.stats().cachedHwFrames, 0);
+            }
+            QVERIFY2(coldBack.stats().seeks <= maxSeeks,
+                     qPrintable(QStringLiteral("%1: expected <=%2 seeks for %3 keyframes, got %4 (decoded=%5, hits=%6)")
+                                    .arg(spec.second).arg(maxSeeks).arg(bKeyframes)
+                                    .arg(coldBack.stats().seeks)
+                                    .arg(coldBack.stats().framesDecoded)
+                                    .arg(coldBack.stats().cacheHits)));
+            QVERIFY2(coldBack.stats().framesDecoded <= 140,
+                     qPrintable(QStringLiteral("%1: expected bounded decodes <=140, got %2")
+                                    .arg(spec.second).arg(coldBack.stats().framesDecoded)));
+
+            // Querying before start right after reaching frame 0 must hit cache
+            // (proves isFirstKeyframe recognized keyPos even with B-frame PTS).
+            const auto beforePreStart = coldBack.stats();
+            DecodedReply preStart;
+            QVERIFY(fetchFrame(coldBack, -250'000, {}, 1280, preStart));
+            QCOMPARE(preStart.frameUs, expected[0].frameUs);
+            QCOMPARE(preStart.image, expected[0].image);
+            QCOMPARE(coldBack.stats().seeks, beforePreStart.seeks);
+            QCOMPARE(coldBack.stats().cacheHits, beforePreStart.cacheHits + 1);
+
+            // 2b. Forward walk across the GOP boundary (0 -> 47), followed
+            // immediately by full backward sweep (47 -> 0) and boundary oscillation.
+            for (int i = 0; i < frames; ++i) {
+                DecodedReply c;
+                QVERIFY(fetchFrame(fwdThenBack, frameTimeUs(i, fps), {}, 1280, c));
                 QCOMPARE(c.frameUs, expected[static_cast<size_t>(i)].frameUs);
                 QCOMPARE(c.image, expected[static_cast<size_t>(i)].image);
             }
-            QVERIFY2(cached.stats().seeks <= bKeyframes + 1,
-                     qPrintable(QStringLiteral("expected <=%1 seeks for %2 keyframes, got %3 (decoded=%4, hits=%5)")
-                                    .arg(bKeyframes + 1).arg(bKeyframes)
-                                    .arg(cached.stats().seeks)
-                                    .arg(cached.stats().framesDecoded)
-                                    .arg(cached.stats().cacheHits)));
-            QVERIFY2(cached.stats().framesDecoded <= frames + gop + 6,
-                     qPrintable(QStringLiteral("expected linear decodes <=%1, got %2")
-                                    .arg(frames + gop + 6).arg(cached.stats().framesDecoded)));
+            const auto afterFwdWalk = fwdThenBack.stats();
+            for (int i = frames - 1; i >= 0; --i) {
+                DecodedReply c;
+                QVERIFY(fetchFrame(fwdThenBack, frameTimeUs(i, fps), {}, 1280, c));
+                QCOMPARE(c.frameUs, expected[static_cast<size_t>(i)].frameUs);
+                QCOMPARE(c.image, expected[static_cast<size_t>(i)].image);
+                QVERIFY(fwdThenBack.stats().cachedFrames <= FrameSkimmer::maxGopCacheFrames);
+                QCOMPARE(fwdThenBack.stats().cachedHwFrames, 0);
+            }
+            QVERIFY2(fwdThenBack.stats().seeks - afterFwdWalk.seeks <= maxSeeks,
+                     qPrintable(QStringLiteral("%1: forward-then-backward seeks %2 exceeded %3")
+                                    .arg(spec.second)
+                                    .arg(fwdThenBack.stats().seeks - afterFwdWalk.seeks)
+                                    .arg(maxSeeks)));
+
+            for (const int idx : {20, 21, 22, 23, 24, 25, 26, 25, 24, 23, 22, 21, 20}) {
+                DecodedReply c;
+                QVERIFY(fetchFrame(fwdThenBack, frameTimeUs(idx, fps), {}, 1280, c));
+                QCOMPARE(c.frameUs, expected[static_cast<size_t>(idx)].frameUs);
+                QCOMPARE(c.image, expected[static_cast<size_t>(idx)].image);
+                QCOMPARE(fwdThenBack.stats().cachedHwFrames, 0);
+            }
         }
 
         // 3. Variable frame rate / gapped timeline (simulates adaptive-rate static pauses).

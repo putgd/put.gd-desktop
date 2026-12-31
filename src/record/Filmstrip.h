@@ -79,23 +79,29 @@ private:
 // back to the keyframe, decode forward, as previewFrame does) with the covers
 // active at that time applied, long edge scaled to at most maxEdge. A later
 // time in the same GOP is decoded forward from the last frame without a seek,
-// and already-scaled preview frames (without covers) for the active GOP are
-// kept in a trailing-window cache bounded by a firm byte cap (default 64 MiB),
-// so backward stepping and same-frame re-renders avoid repeated GOP re-decodes
-// without unbounded memory growth on long-GOP 4K clips. A frame is scaled
-// straight to the preview size and its covers painted at that size. Measured on
-// m74 (seek and decode, before direct scaling): 217 ms median, 328 ms p95 at 4K.
+// and preview frames (without covers) for the active GOP are kept in a
+// trailing-window cache bounded by a firm byte cap (default 32 MiB) and frame
+// cap (at most 12 frames). Compact already-transferred software frames are
+// scaled lazily on cache hit, so backward stepping and same-frame re-renders
+// avoid repeated GOP re-decodes and refill hitches without pinning hardware
+// surfaces or growing memory unboundedly on long-GOP 4K clips. A frame is
+// scaled straight to the preview size and its covers painted at that size.
+// Measured on m74 (seek and decode, before direct scaling): 217 ms median,
+// 328 ms p95 at 4K.
 struct FrameOverlays;
 class FrameSkimmer final : public QObject {
     Q_OBJECT
 public:
-    static constexpr qint64 defaultGopCacheBytes = 64 * 1024 * 1024;
+    static constexpr qint64 defaultGopCacheBytes = 32 * 1024 * 1024;
+    static constexpr int maxGopCacheFrames = 12;
     struct Stats {
         int framesDecoded = 0;
         int framesScaled = 0;
         int cacheHits = 0;
         int seeks = 0;
         int cachedFrames = 0;
+        int cachedSwFrames = 0;
+        int cachedHwFrames = 0;
         qint64 cacheBytes = 0;
         qint64 peakCacheBytes = 0;
     };

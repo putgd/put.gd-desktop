@@ -1853,7 +1853,7 @@ ReviewWindow::ReviewWindow(const Options& options, const RecordingConfig& config
     skimmer_ = new FrameSkimmer(this);
     skimmer_->setObjectName("skimFrames");
     // Hover skimming keeps its own small skimCache_; disable the per-GOP cache
-    // here so the whole ReviewWindow stays within a single 64 MiB ceiling
+    // here so the whole ReviewWindow stays within a single 32 MiB ceiling
     // (playhead frames_ only) and random hover skims pay zero cache cost.
     skimmer_->setGopCacheMaxBytes(0);
     frames_ = new FrameSkimmer(this);

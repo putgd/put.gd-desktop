@@ -182,6 +182,7 @@ void VideoDecoder::close() {
     hardwareActive_ = false;
     simulated_ = false;
     hardwareTooSlow_ = false;
+    lastTransferMs_ = 0.0;
     transferSamplesMs_.clear();
     label_.clear();
     backend_.clear();
@@ -365,7 +366,10 @@ int VideoDecoder::transferToSoftware(AVFrame* frame, const QSize& targetSize, bo
         if (simulated_) {
             ++hwFrames_;
             if (hooks_.failHardwareAt > 0 && hwFrames_ >= hooks_.failHardwareAt) return AVERROR(EIO);
+            lastTransferMs_ = hooks_.simulatedTransferMs > 0 ? double(hooks_.simulatedTransferMs) : 0.0;
             if (sampleSpeed && hooks_.simulatedTransferMs > 0) recordTransferSample(double(hooks_.simulatedTransferMs));
+        } else {
+            lastTransferMs_ = 0.0;
         }
         return 0;
     }
@@ -418,10 +422,9 @@ int VideoDecoder::transferToSoftware(AVFrame* frame, const QSize& targetSize, bo
     av_frame_unref(frame);
     av_frame_move_ref(frame, sw);
     av_frame_free(&sw);
-    if (sampleSpeed) {
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
-        recordTransferSample(ms);
-    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    lastTransferMs_ = ms;
+    if (sampleSpeed) recordTransferSample(ms);
     return 0;
 }
 

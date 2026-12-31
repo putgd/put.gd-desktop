@@ -20,6 +20,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/pixdesc.h>
 }
 #include "putgd/strings/record.h"
 
@@ -27,9 +28,35 @@ namespace putgd::record {
 namespace {
 constexpr AVRational microseconds{1, 1000000};
 constexpr int maximumTiles = 48;
-using FramePtr = std::unique_ptr<AVFrame, decltype([](AVFrame* f) { av_frame_free(&f); })>;
+struct FrameDeleter {
+    void operator()(AVFrame* f) const noexcept { av_frame_free(&f); }
+};
+using FramePtr = std::unique_ptr<AVFrame, FrameDeleter>;
 
 QString avText(int code) { char text[AV_ERROR_MAX_STRING_SIZE] = {}; av_strerror(code, text, sizeof text); return QString::fromUtf8(text); }
+
+bool isSoftwareFrame(const AVFrame* frame) {
+    if (!frame || !frame->data[0] || frame->width < 1 || frame->height < 1) return false;
+    if (frame->hw_frames_ctx != nullptr) return false;
+    if (!frame->buf[0]) return false;
+    const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(AVPixelFormat(frame->format));
+    return desc && !(desc->flags & AV_PIX_FMT_FLAG_HWACCEL);
+}
+
+qint64 softwareFrameBytes(const AVFrame* frame) {
+    if (!isSoftwareFrame(frame)) return 0;
+    qint64 bufBytes = 0;
+    for (int i = 0; i < AV_NUM_DATA_POINTERS; ++i) {
+        if (frame->buf[i] && frame->buf[i]->size > 0) bufBytes += qint64(frame->buf[i]->size);
+    }
+    for (int i = 0; i < frame->nb_extended_buf; ++i) {
+        if (frame->extended_buf && frame->extended_buf[i] && frame->extended_buf[i]->size > 0) {
+            bufBytes += qint64(frame->extended_buf[i]->size);
+        }
+    }
+    const int imgBytes = av_image_get_buffer_size(AVPixelFormat(frame->format), frame->width, frame->height, 1);
+    return std::max(bufBytes, imgBytes > 0 ? qint64(imgBytes) : qint64(0));
+}
 
 bool scaleToPreview(FrameScaler& scaler, const AVFrame* frame, const QSize& sourceSize, int maxEdge, QImage& out) {
     const QSize full = sourceSize.isValid() ? sourceSize : QSize(frame->width, frame->height);
@@ -39,20 +66,24 @@ bool scaleToPreview(FrameScaler& scaler, const AVFrame* frame, const QSize& sour
     return scaler.scale(frame, size, sameSize ? ScaleFilter::Point : ScaleFilter::Area, out);
 }
 
-// Bounded cache of already-scaled preview QImages (without covers) for one GOP.
-// Enforces a firm byte cap using exact QImage::sizeInBytes(), keeping only the
-// trailing window of frames up to the target timestamp so memory stays bounded
-// even on 4K60 clips with long GOPs.
+// Bounded cache of preview frames (without covers) for one GOP. Enforces a
+// firm byte cap (default 32 MiB) and hard frame ceiling (kMaxCachedFrames = 12),
+// storing either pre-scaled RGB32 QImages or compact already-transferred
+// software AVFrames (never hardware surfaces) scaled lazily on cache hit.
 struct GopFrameCache {
+    static constexpr int kMaxCachedFrames = FrameSkimmer::maxGopCacheFrames;
+
     struct Entry {
         qint64 pts = 0;         // frame->best_effort_timestamp (stream units)
         qint64 minTarget = 0;   // lowest stream target answered by this frame
         QSize sourceSize;       // unscaled video size (for cover/overlay scaling)
         QImage image;           // scaled RGB32 preview image at maxEdge, pre-overlay
-        qint64 bytes = 0;       // exact image.sizeInBytes()
+        FramePtr swFrame;       // transferred software AVFrame (NEVER hw_frames_ctx) for lazy scale
+        qint64 bytes = 0;       // exact image.sizeInBytes() or softwareFrameBytes()
     };
 
     qint64 maxBytes = FrameSkimmer::defaultGopCacheBytes;
+    qint64 keyPos = -1;
     qint64 keyPts = AV_NOPTS_VALUE;
     int maxEdge = 0;
     bool valid = false;
@@ -65,6 +96,7 @@ struct GopFrameCache {
     void clear() {
         frames.clear();
         gopPts.clear();
+        keyPos = -1;
         keyPts = AV_NOPTS_VALUE;
         maxEdge = 0;
         valid = false;
@@ -79,16 +111,26 @@ struct GopFrameCache {
     void setMaxBytes(qint64 bytes) {
         maxBytes = std::max<qint64>(0, bytes);
         if (maxBytes == 0) { clear(); return; }
-        while (!frames.empty() && totalBytes > maxBytes) {
+        while (!frames.empty() && (totalBytes > maxBytes || int(frames.size()) > kMaxCachedFrames)) {
             totalBytes -= frames.front().bytes;
             frames.pop_front();
         }
     }
-    int frameCapacity(const QSize& targetSize) const {
+    int frameCapacity(const QSize& targetSize, qint64 swFrameBytesHint = 0) const {
         if (!targetSize.isValid() || targetSize.isEmpty() || maxBytes <= 0) return 0;
-        const qint64 bytesPerFrame = qint64(targetSize.width()) * qint64(targetSize.height()) * 4;
-        if (bytesPerFrame <= 0 || bytesPerFrame > maxBytes) return 0;
-        return int(maxBytes / bytesPerFrame);
+        const qint64 rgbBytes = qint64(targetSize.width()) * qint64(targetSize.height()) * 4;
+        if (rgbBytes <= 0) return 0;
+        qint64 cap = 0;
+        if (swFrameBytesHint > 0 && swFrameBytesHint <= rgbBytes) {
+            if (rgbBytes <= maxBytes) {
+                cap = 1 + (maxBytes - rgbBytes) / swFrameBytesHint;
+            } else if (swFrameBytesHint <= maxBytes) {
+                cap = maxBytes / swFrameBytesHint;
+            }
+        } else if (rgbBytes <= maxBytes) {
+            cap = maxBytes / rgbBytes;
+        }
+        return int(std::clamp<qint64>(cap, 0, kMaxCachedFrames));
     }
     void recordPts(qint64 pts) {
         if (pts == AV_NOPTS_VALUE) return;
@@ -102,16 +144,17 @@ struct GopFrameCache {
         const size_t start = idx + 1 > size_t(cap) ? idx + 1 - size_t(cap) : 0;
         return gopPts[start];
     }
-    // Evict oldest frames from the front before allocating the next QImage so
-    // transient memory never exceeds maxBytes.
+    // Evict oldest frames from the front before allocating/inserting the next
+    // entry so transient memory never exceeds maxBytes or kMaxCachedFrames.
     void reserveSpace(qint64 nextBytes) {
         if (nextBytes <= 0 || nextBytes > maxBytes) return;
-        while (!frames.empty() && totalBytes + nextBytes > maxBytes) {
+        while (!frames.empty()
+               && (totalBytes + nextBytes > maxBytes || int(frames.size()) >= kMaxCachedFrames)) {
             totalBytes -= frames.front().bytes;
             frames.pop_front();
         }
     }
-    bool push(qint64 pts, qint64 minTarget, const QSize& sourceSize, QImage image) {
+    bool pushImage(qint64 pts, qint64 minTarget, const QSize& sourceSize, QImage image) {
         if (pts == AV_NOPTS_VALUE || image.isNull()) return false;
         const qint64 bytes = qint64(image.sizeInBytes());
         if (bytes <= 0 || bytes > maxBytes) return false;
@@ -119,8 +162,34 @@ struct GopFrameCache {
         reserveSpace(bytes);
         totalBytes += bytes;
         peakBytes = std::max(peakBytes, totalBytes);
-        frames.push_back({pts, minTarget, sourceSize, std::move(image), bytes});
+        frames.push_back({pts, minTarget, sourceSize, std::move(image), FramePtr{}, bytes});
         return true;
+    }
+    bool pushFrame(qint64 pts, qint64 minTarget, const QSize& sourceSize, FramePtr frame, qint64 bytes = 0) {
+        if (pts == AV_NOPTS_VALUE || !frame || !isSoftwareFrame(frame.get())) return false;
+        Q_ASSERT(frame->hw_frames_ctx == nullptr);
+        if (bytes <= 0) bytes = softwareFrameBytes(frame.get());
+        if (bytes <= 0 || bytes > maxBytes) return false;
+        if (!frames.empty() && pts <= frames.back().pts) return false;
+        reserveSpace(bytes);
+        totalBytes += bytes;
+        peakBytes = std::max(peakBytes, totalBytes);
+        frames.push_back({pts, minTarget, sourceSize, {}, std::move(frame), bytes});
+        return true;
+    }
+    int cachedSwFrameCount() const {
+        int count = 0;
+        for (const Entry& e : frames) {
+            if (e.swFrame && e.swFrame->hw_frames_ctx == nullptr) ++count;
+        }
+        return count;
+    }
+    int cachedHwFrameCount() const {
+        int count = 0;
+        for (const Entry& e : frames) {
+            if (e.swFrame && e.swFrame->hw_frames_ctx != nullptr) ++count;
+        }
+        return count;
     }
     const Entry* find(qint64 target, int edge) const {
         if (!valid || maxEdge != edge || frames.empty()) return nullptr;
@@ -141,6 +210,11 @@ struct Source {
     Source(const Source&) = delete;
     Source& operator=(const Source&) = delete;
 
+    struct PendingKey {
+        qint64 pos = -1;
+        qint64 pts = AV_NOPTS_VALUE;
+    };
+
     AVFormatContext* format = nullptr;
     VideoDecoder decoder;
     AVPacket* packet = av_packet_alloc();
@@ -149,6 +223,9 @@ struct Source {
     AVRational timeBase{1, 1};
     bool pending = false;  // packet holds a verified key packet not yet sent
     bool drained = false;  // the decoder was sent end of stream; it needs a seek before more
+    std::deque<PendingKey> pendingKeys;  // key packets sent to decoder not yet output in PTS order
+    qint64 lastSwFrameBytes = 0;
+    int lastSwFrameEdge = 0;
     QString path;
 
     static int interrupted(void* opaque) { return static_cast<const std::atomic_bool*>(opaque)->load() ? 1 : 0; }
@@ -156,6 +233,9 @@ struct Source {
         av_packet_unref(packet);
         pending = false;
         drained = false;
+        pendingKeys.clear();
+        lastSwFrameBytes = 0;
+        lastSwFrameEdge = 0;
         decoder.close();
         if (format) avformat_close_input(&format);
         stream = -1;
@@ -187,6 +267,7 @@ struct Source {
         av_packet_unref(packet);
         pending = false;
         drained = false;
+        pendingKeys.clear();
         if (format) avformat_close_input(&format);
         format = avformat_alloc_context();
         if (!format) return false;
@@ -218,12 +299,20 @@ struct Source {
         return entry->timestamp;
     }
     qint64 clipTime(qint64 ts) const { return av_rescale_q(ts - origin, timeBase, microseconds); }
-    bool isFirstKeyframe(qint64 keyPts) const {
-        if (!format || stream < 0 || keyPts == AV_NOPTS_VALUE) return false;
+    bool isFirstKeyframe(qint64 keyPts, qint64 keyPos) const {
+        if (!format || stream < 0) return false;
         AVStream* track = format->streams[stream];
-        if (avformat_index_get_entries_count(track) <= 0) return false;
-        const AVIndexEntry* first = avformat_index_get_entry(track, 0);
-        return first && keyPts <= first->timestamp;
+        const int n = avformat_index_get_entries_count(track);
+        if (n <= 0) return false;
+        const AVIndexEntry* first = nullptr;
+        for (int i = 0; i < n; ++i) {
+            const AVIndexEntry* e = avformat_index_get_entry(track, i);
+            if (e && (e->flags & AVINDEX_KEYFRAME)) { first = e; break; }
+        }
+        if (!first) first = avformat_index_get_entry(track, 0);
+        if (!first) return false;
+        if (keyPos >= 0 && first->pos >= 0 && keyPos <= first->pos) return true;
+        return keyPts != AV_NOPTS_VALUE && keyPts <= first->timestamp;
     }
     qint64 estimatedFrameDuration() const {
         if (!format || stream < 0) return 0;
@@ -244,8 +333,9 @@ struct Source {
     // leaves its packet pending. When the demuxer lands anywhere else (a first
     // Matroska cluster with no cue point overshoots) the clip is reopened and
     // starts from its first packet, as ClipExporter's Input::seekTo does.
-    bool seekKey(qint64 target, qint64* keyPtsOut = nullptr, bool* reopenedOut = nullptr) {
+    bool seekKey(qint64 target, qint64* keyPtsOut = nullptr, qint64* keyPosOut = nullptr, bool* reopenedOut = nullptr) {
         if (keyPtsOut) *keyPtsOut = AV_NOPTS_VALUE;
+        if (keyPosOut) *keyPosOut = -1;
         if (reopenedOut) *reopenedOut = false;
         if (!decoder.context()) return false;
         // A reopen that failed left no container: the file may be readable again by now (#3114).
@@ -253,15 +343,18 @@ struct Source {
         av_packet_unref(packet);
         pending = false;
         drained = false;
+        pendingKeys.clear();
         const int sought = av_seek_frame(format, stream, target, AVSEEK_FLAG_BACKWARD);
         avcodec_flush_buffers(decoder.context());
         if (sought >= 0 && readVideo() >= 0 && packet->pts != AV_NOPTS_VALUE && packet->pts <= target && (packet->flags & AV_PKT_FLAG_KEY)) {
             if (keyPtsOut) *keyPtsOut = packet->pts;
+            if (keyPosOut) *keyPosOut = packet->pos >= 0 ? packet->pos : -1;
             return pending = true;
         }
         if (!reopenFormat()) return false;
         if (readVideo() < 0 || !(packet->flags & AV_PKT_FLAG_KEY)) return false;
         if (keyPtsOut) *keyPtsOut = packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts;
+        if (keyPosOut) *keyPosOut = packet->pos >= 0 ? packet->pos : -1;
         if (reopenedOut) *reopenedOut = true;
         return pending = true;
     }
@@ -290,11 +383,13 @@ struct Source {
     // From the pending keyframe (or current decoder position when forward is
     // true) forward to the first frame at or after target (the last frame when
     // the clip ends first), as previewFrame decodes it. Only backward seeks
-    // populate the trailing window of scaled preview QImages in `gopCache`
-    // (strictly bounded by gopCache.maxBytes), so forward steps and random
-    // seeks transfer and scale only the chosen target frame while still
-    // recording GOP PTS values (8 B/frame). Falls back silently to software on
-    // any hardware error or persistently slow GPU transfer.
+    // populate the trailing window of preview frames in `gopCache` (compact
+    // already-transferred software AVFrames scaled lazily on hit, or pre-scaled
+    // QImages when smaller, strictly bounded by gopCache.maxBytes and
+    // kMaxCachedFrames), so forward steps and random seeks transfer and scale
+    // only the chosen target frame while still recording GOP PTS values
+    // (8 B/frame). Falls back silently to software on any hardware error or
+    // persistently slow GPU transfer.
     template <typename Abort, typename Yield>
     bool decodeFrame(qint64 target, bool forward, bool movingBackward, bool lastDirectionBackward,
                      int maxEdge, qint64 prevDecoderPts,
@@ -318,6 +413,7 @@ struct Source {
             av_frame_unref(out);
 
             qint64 keyPts = gopCache.keyPts;
+            qint64 keyPos = gopCache.keyPos;
             bool reopenedToStart = false;
             bool havePrevPts = false;
             qint64 prevPts = 0;
@@ -325,41 +421,34 @@ struct Source {
 
             if (!useForward) {
                 ++seeksOut;
-                if (!seekKey(target, &keyPts, &reopenedToStart)) {
+                if (!seekKey(target, &keyPts, &keyPos, &reopenedToStart)) {
                     gopCache.clear();
                     seekFailed = true;
                     return false;
                 }
-                const bool sameGop = gopCache.valid && gopCache.maxEdge == maxEdge
-                    && keyPts != AV_NOPTS_VALUE
-                    && (gopCache.keyPts == keyPts
-                        || (!gopCache.gopPts.empty()
-                            && keyPts >= gopCache.gopPts.front()
-                            && target <= gopCache.gopPts.back()));
+                const bool sameKey = (keyPos >= 0 && gopCache.keyPos >= 0)
+                    ? (gopCache.keyPos == keyPos)
+                    : (keyPts != AV_NOPTS_VALUE && gopCache.keyPts == keyPts);
+                const bool sameGop = gopCache.valid && gopCache.maxEdge == maxEdge && sameKey;
+                const bool prevGop = (keyPos >= 0 && gopCache.keyPos >= 0)
+                    ? (keyPos < gopCache.keyPos)
+                    : (keyPts != AV_NOPTS_VALUE && gopCache.keyPts != AV_NOPTS_VALUE && keyPts < gopCache.keyPts);
                 const bool prevGopWhileSteppingBack = lastDirectionBackward && movingBackward
-                    && gopCache.valid && gopCache.maxEdge == maxEdge
-                    && keyPts != AV_NOPTS_VALUE && gopCache.keyPts != AV_NOPTS_VALUE
-                    && keyPts < gopCache.keyPts;
+                    && gopCache.valid && gopCache.maxEdge == maxEdge && prevGop;
                 fillWindow = retryFillWindow || (sameGop && movingBackward) || prevGopWhileSteppingBack;
                 retryFillWindow = false;
                 if (sameGop) {
-                    // Same GOP, earlier window: drop old images first so peak
-                    // RSS never spikes, but retain gopPts for exact windowing.
+                    // Same GOP, earlier window: drop old cached frames first so
+                    // peak RSS never spikes, while retaining gopPts for exact windowing.
                     gopCache.clearImages();
-                    if (keyPts != gopCache.keyPts) {
-                        gopCache.keyPts = keyPts;
-                        gopCache.gopPts.erase(
-                            std::remove_if(gopCache.gopPts.begin(), gopCache.gopPts.end(),
-                                           [keyPts](qint64 p) { return p < keyPts; }),
-                            gopCache.gopPts.end());
-                    }
                 } else {
                     gopCache.clear();
+                    gopCache.keyPos = keyPos;
                     gopCache.keyPts = keyPts;
                     gopCache.maxEdge = maxEdge;
                     gopCache.valid = (keyPts != AV_NOPTS_VALUE);
                 }
-                if (!reopenedToStart && isFirstKeyframe(keyPts)) reopenedToStart = true;
+                if (!reopenedToStart && isFirstKeyframe(keyPts, keyPos)) reopenedToStart = true;
             } else {
                 havePrevPts = true;
                 prevPts = prevDecoderPts;
@@ -377,7 +466,14 @@ struct Source {
             const QSize estTargetSize = codecSize.isValid() && !codecSize.isEmpty()
                 ? recording::outputSize(codecSize, maxEdge)
                 : QSize();
-            const int estCap = gopCache.frameCapacity(estTargetSize);
+            const qint64 swHint = (lastSwFrameEdge == maxEdge) ? lastSwFrameBytes : 0;
+            const int byteCap = gopCache.frameCapacity(estTargetSize, swHint);
+            const double lastTransferMs = decoder.lastTransferMs();
+            const int latencyCap = lastTransferMs > 0.0
+                ? std::clamp(int(std::min(60.0 / lastTransferMs, double(GopFrameCache::kMaxCachedFrames))),
+                             4, GopFrameCache::kMaxCachedFrames)
+                : GopFrameCache::kMaxCachedFrames;
+            const int estCap = std::min(byteCap, latencyCap);
             qint64 cacheFromPts = std::numeric_limits<qint64>::max();
             if (fillWindow && gopCache.valid && gopCache.maxBytes > 0) {
                 if (estCap > 0) {
@@ -386,7 +482,8 @@ struct Source {
                     } else {
                         const qint64 frameDur = estimatedFrameDuration();
                         if (frameDur > 0) {
-                            const qint64 marginFrames = qint64(estCap) + 4;
+                            // (estCap - 1) intervals + 1 frame margin for unseen GOPs.
+                            const qint64 marginFrames = qint64(estCap);
                             const qint64 span = (marginFrames <= std::numeric_limits<qint64>::max() / frameDur)
                                 ? marginFrames * frameDur
                                 : std::numeric_limits<qint64>::max();
@@ -410,12 +507,13 @@ struct Source {
             int scaledCount = 0;
             bool reachedEof = false;
             bool haveScaled = false;
+            bool outTransferred = false;
             bool pushedLast = false;
             qint64 lastMinTarget = 0;
             const bool have = decodeTo(
                 target, maxEdge, havePrevPts, prevPts, keyPts, reopenedToStart,
                 cacheFromPts, gopCache, scaler,
-                out, outImage, sourceSize, framePts, lastMinTarget, haveScaled, pushedLast,
+                out, outImage, sourceSize, framePts, lastMinTarget, haveScaled, outTransferred, pushedLast,
                 decodedCount, scaledCount, reachedEof, abort, yield, partial, hwError, hwStep, hwRc);
             totalDecodedOut += decodedCount;
             totalScaledOut += scaledCount;
@@ -428,32 +526,62 @@ struct Source {
                     && gopCache.frames.back().pts == prevDecoderPts) {
                     gopCache.reachedEof = true;
                     const auto& last = gopCache.frames.back();
-                    outImage = last.image;
                     sourceSize = last.sourceSize;
                     framePts = last.pts;
-                    return true;
+                    if (!last.image.isNull()) {
+                        outImage = last.image;
+                        return true;
+                    }
+                    if (last.swFrame && scaleToPreview(scaler, last.swFrame.get(), last.sourceSize, maxEdge, outImage)) {
+                        ++totalScaledOut;
+                        return true;
+                    }
                 }
                 useForward = false;
                 continue;
             }
 
             if (have && !hwError && !haveScaled) {
-                sourceSize = QSize(out->width, out->height);
+                if (!sourceSize.isValid()) sourceSize = QSize(out->width, out->height);
                 const QSize targetSize = recording::outputSize(sourceSize, maxEdge);
-                const int rc = decoder.transferToSoftware(out, targetSize, decodedCount <= 4);
+                int rc = 0;
+                if (!outTransferred) {
+                    rc = decoder.transferToSoftware(out, targetSize, decodedCount <= 4);
+                    if (rc >= 0) outTransferred = true;
+                }
                 if (rc >= 0) {
+                    const qint64 swBytes = softwareFrameBytes(out);
+                    if (swBytes > 0) {
+                        lastSwFrameBytes = swBytes;
+                        lastSwFrameEdge = maxEdge;
+                    }
                     if (gopCache.valid && !partial && framePts != AV_NOPTS_VALUE) {
                         const qint64 expectedBytes = (targetSize.isValid() && !targetSize.isEmpty())
                             ? qint64(targetSize.width()) * qint64(targetSize.height()) * 4
                             : 0;
-                        if (expectedBytes > 0 && expectedBytes <= gopCache.maxBytes) {
+                        if (pushedLast) {
+                            // Already cached as a compact software AVFrame (e.g.
+                            // EOF reached after refill); scale outImage now.
+                            QImage scaled;
+                            if (scaleToPreview(scaler, out, sourceSize, maxEdge, scaled)) {
+                                ++totalScaledOut;
+                                outImage = std::move(scaled);
+                                haveScaled = true;
+                            }
+                        } else if (expectedBytes > 0 && expectedBytes <= gopCache.maxBytes) {
                             gopCache.reserveSpace(expectedBytes);
                             QImage scaled;
                             if (scaleToPreview(scaler, out, sourceSize, maxEdge, scaled)) {
                                 ++totalScaledOut;
-                                pushedLast = gopCache.push(framePts, lastMinTarget, sourceSize, scaled);
+                                pushedLast = gopCache.pushImage(framePts, lastMinTarget, sourceSize, scaled);
                                 outImage = std::move(scaled);
                                 haveScaled = true;
+                            }
+                        } else if (isSoftwareFrame(out) && swBytes > 0 && swBytes <= gopCache.maxBytes) {
+                            gopCache.reserveSpace(swBytes);
+                            FramePtr cachedFrame(av_frame_alloc());
+                            if (cachedFrame && av_frame_ref(cachedFrame.get(), out) >= 0) {
+                                pushedLast = gopCache.pushFrame(framePts, lastMinTarget, sourceSize, std::move(cachedFrame), swBytes);
                             }
                         }
                     }
@@ -472,6 +600,8 @@ struct Source {
                 if (decoder.hardwareTooSlow() && format && stream >= 0
                     && decoder.fallback(format->streams[stream], "slow_transfer", 0)) {
                     switchedDecoder = true;
+                    lastSwFrameBytes = 0;
+                    lastSwFrameEdge = 0;
                     gopCache.clear();
                 }
                 return true;
@@ -480,6 +610,8 @@ struct Source {
                 && decoder.fallback(format->streams[stream], hwStep, hwRc)) {
                 av_frame_unref(out);
                 outImage = {};
+                lastSwFrameBytes = 0;
+                lastSwFrameEdge = 0;
                 gopCache.clear();
                 useForward = false;
                 retryFillWindow = fillWindow;
@@ -495,7 +627,8 @@ struct Source {
                   qint64 keyPts, bool reopenedToStart, qint64 cacheFromPts,
                   GopFrameCache& gopCache, FrameScaler& scaler,
                   AVFrame* out, QImage& outImage, QSize& sourceSize,
-                  qint64& framePts, qint64& lastMinTarget, bool& haveScaled, bool& pushedLast,
+                  qint64& framePts, qint64& lastMinTarget, bool& haveScaled,
+                  bool& outTransferred, bool& pushedLast,
                   int& decodedCount, int& scaledCount, bool& reachedEof,
                   const Abort& abort, const Yield& yield,
                   bool& partial, bool& hwError, const char*& hwStep, int& hwRc) {
@@ -505,6 +638,7 @@ struct Source {
         scaledCount = 0;
         reachedEof = false;
         haveScaled = false;
+        outTransferred = false;
         pushedLast = false;
         FramePtr frame(av_frame_alloc());
         bool have = false, done = false, eofSent = false;
@@ -513,7 +647,20 @@ struct Source {
             // The pending key packet (from seekKey) is sent first, then the ones read after it.
             int rc = 0;
             if (pending) pending = false;
-            else rc = readVideo();
+            else {
+                rc = readVideo();
+                if (rc >= 0 && (packet->flags & AV_PKT_FLAG_KEY)) {
+                    const qint64 pktKeyPos = packet->pos >= 0 ? packet->pos : -1;
+                    const qint64 pktKeyPts = packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts;
+                    if (pktKeyPts != AV_NOPTS_VALUE) {
+                        const bool sameAsBack = !pendingKeys.empty()
+                            && ((pktKeyPos >= 0 && pendingKeys.back().pos >= 0)
+                                ? (pendingKeys.back().pos == pktKeyPos)
+                                : (pendingKeys.back().pts == pktKeyPts));
+                        if (!sameAsBack) pendingKeys.push_back({pktKeyPos, pktKeyPts});
+                    }
+                }
+            }
             if (rc == AVERROR_EOF) { avcodec_send_packet(decoder.context(), nullptr); drained = true; eofSent = true; }
             else if (rc < 0) return have;
             else {
@@ -540,7 +687,17 @@ struct Source {
                 }
                 ++decodedCount;
                 const qint64 pts = frame->best_effort_timestamp;
-                if (gopCache.valid && pts != AV_NOPTS_VALUE) gopCache.recordPts(pts);
+                if (pts != AV_NOPTS_VALUE) {
+                    while (!pendingKeys.empty() && pts >= pendingKeys.front().pts) {
+                        const PendingKey pk = pendingKeys.front();
+                        pendingKeys.pop_front();
+                        gopCache.keyPos = pk.pos;
+                        gopCache.keyPts = pk.pts;
+                        gopCache.gopPts.clear();
+                        gopCache.valid = (pk.pts != AV_NOPTS_VALUE);
+                    }
+                    if (gopCache.valid) gopCache.recordPts(pts);
+                }
 
                 qint64 minTarget = pts;
                 if (havePrevPts) {
@@ -562,14 +719,18 @@ struct Source {
                 const qint64 expectedBytes = (dstSize.isValid() && !dstSize.isEmpty())
                     ? qint64(dstSize.width()) * qint64(dstSize.height()) * 4
                     : 0;
+                const qint64 minFrameBytes = (dstSize.isValid() && !dstSize.isEmpty())
+                    ? qint64(dstSize.width()) * qint64(dstSize.height())
+                    : 0;
                 const bool canCache = gopCache.valid && pts != AV_NOPTS_VALUE
-                    && expectedBytes > 0 && expectedBytes <= gopCache.maxBytes;
+                    && gopCache.maxBytes > 0
+                    && ((expectedBytes > 0 && expectedBytes <= gopCache.maxBytes)
+                        || (minFrameBytes > 0 && minFrameBytes <= gopCache.maxBytes));
                 const bool wantCacheNow = canCache && !yielded
                     && (pts >= cacheFromPts || hitTarget);
 
                 if (wantCacheNow) {
                     outImage = {};
-                    gopCache.reserveSpace(expectedBytes);
                     const bool sampleSpeed = hitTarget && decodedCount <= 4;
                     const int trc = decoder.transferToSoftware(frame.get(), dstSize, sampleSpeed);
                     if (trc < 0) {
@@ -580,27 +741,87 @@ struct Source {
                         done = true;
                         break;
                     }
-                    QImage scaled;
-                    if (scaleToPreview(scaler, frame.get(), rawSize, maxEdge, scaled)) {
-                        ++scaledCount;
-                        pushedLast = gopCache.push(pts, minTarget, rawSize, scaled);
-                        av_frame_unref(out);
-                        if (hitTarget) {
-                            // Retain the single already-transferred software
-                            // AVFrame for same-playhead maxEdge switches.
-                            av_frame_move_ref(out, frame.get());
+                    const qint64 swBytes = softwareFrameBytes(frame.get());
+                    if (swBytes > 0) {
+                        lastSwFrameBytes = swBytes;
+                        lastSwFrameEdge = maxEdge;
+                    }
+                    const bool canLazyCache = !hitTarget
+                        && isSoftwareFrame(frame.get())
+                        && swBytes > 0
+                        && swBytes <= gopCache.maxBytes
+                        && (expectedBytes <= 0 || swBytes <= expectedBytes);
+
+                    if (canLazyCache) {
+                        gopCache.reserveSpace(swBytes);
+                        FramePtr cachedFrame(av_frame_alloc());
+                        if (cachedFrame && av_frame_ref(cachedFrame.get(), frame.get()) >= 0) {
+                            pushedLast = gopCache.pushFrame(pts, minTarget, rawSize, std::move(cachedFrame), swBytes);
                         } else {
-                            av_frame_unref(frame.get());
+                            pushedLast = false;
                         }
-                        outImage = std::move(scaled);
+                        av_frame_unref(out);
+                        av_frame_move_ref(out, frame.get());
+                        outTransferred = true;
                         sourceSize = rawSize;
                         framePts = pts;
                         lastMinTarget = minTarget;
                         have = true;
-                        haveScaled = true;
+                        haveScaled = false;
+                    } else if (expectedBytes > 0 && expectedBytes <= gopCache.maxBytes) {
+                        gopCache.reserveSpace(expectedBytes);
+                        QImage scaled;
+                        if (scaleToPreview(scaler, frame.get(), rawSize, maxEdge, scaled)) {
+                            ++scaledCount;
+                            pushedLast = gopCache.pushImage(pts, minTarget, rawSize, scaled);
+                            av_frame_unref(out);
+                            if (hitTarget) {
+                                // Retain the single already-transferred software
+                                // AVFrame for same-playhead maxEdge switches.
+                                av_frame_move_ref(out, frame.get());
+                            } else {
+                                av_frame_unref(frame.get());
+                            }
+                            outTransferred = true;
+                            outImage = std::move(scaled);
+                            sourceSize = rawSize;
+                            framePts = pts;
+                            lastMinTarget = minTarget;
+                            have = true;
+                            haveScaled = true;
+                        } else {
+                            av_frame_unref(out);
+                            av_frame_move_ref(out, frame.get());
+                            outTransferred = true;
+                            outImage = {};
+                            sourceSize = rawSize;
+                            framePts = pts;
+                            lastMinTarget = minTarget;
+                            have = true;
+                            haveScaled = false;
+                            pushedLast = false;
+                        }
+                    } else if (isSoftwareFrame(frame.get()) && swBytes > 0 && swBytes <= gopCache.maxBytes) {
+                        gopCache.reserveSpace(swBytes);
+                        FramePtr cachedFrame(av_frame_alloc());
+                        if (cachedFrame && av_frame_ref(cachedFrame.get(), frame.get()) >= 0) {
+                            pushedLast = gopCache.pushFrame(pts, minTarget, rawSize, std::move(cachedFrame), swBytes);
+                        } else {
+                            pushedLast = false;
+                        }
+                        av_frame_unref(out);
+                        av_frame_move_ref(out, frame.get());
+                        outTransferred = true;
+                        outImage = {};
+                        sourceSize = rawSize;
+                        framePts = pts;
+                        lastMinTarget = minTarget;
+                        have = true;
+                        haveScaled = false;
                     } else {
                         av_frame_unref(out);
                         av_frame_move_ref(out, frame.get());
+                        outTransferred = true;
                         outImage = {};
                         sourceSize = rawSize;
                         framePts = pts;
@@ -612,6 +833,7 @@ struct Source {
                 } else {
                     av_frame_unref(out);
                     av_frame_move_ref(out, frame.get());
+                    outTransferred = false;
                     outImage = {};
                     sourceSize = rawSize;
                     framePts = pts;
@@ -640,7 +862,10 @@ struct Source {
                             if (drainRc < 0) break;
                             sawAfterTarget = true;
                             const qint64 tailPts = frame->best_effort_timestamp;
-                            if (gopCache.valid && tailPts != AV_NOPTS_VALUE) gopCache.recordPts(tailPts);
+                            if (gopCache.valid && tailPts != AV_NOPTS_VALUE
+                                && (pendingKeys.empty() || tailPts < pendingKeys.front().pts)) {
+                                gopCache.recordPts(tailPts);
+                            }
                         }
                         av_frame_unref(frame.get());
                     }
@@ -913,6 +1138,8 @@ struct FrameSkimmer::Private final : QThread {
         const auto syncCacheStats = [&] {
             QMutexLocker lock(&mutex);
             stats.cachedFrames = int(gopCache.frames.size());
+            stats.cachedSwFrames = gopCache.cachedSwFrameCount();
+            stats.cachedHwFrames = gopCache.cachedHwFrameCount();
             stats.cacheBytes = gopCache.totalBytes;
             stats.peakCacheBytes = std::max(stats.peakCacheBytes, gopCache.peakBytes);
         };
@@ -963,6 +1190,8 @@ struct FrameSkimmer::Private final : QThread {
                 openReason = reason;
                 decoderLabel = opened ? source.decoder.label() : QString();
                 stats.cachedFrames = 0;
+                stats.cachedSwFrames = 0;
+                stats.cachedHwFrames = 0;
                 stats.cacheBytes = 0;
                 if (!opened) {
                     // A request waiting for the open is answered with the reason.
@@ -984,9 +1213,22 @@ struct FrameSkimmer::Private final : QThread {
             qint64 chosenPts = 0;
 
             if (const auto* hit = gopCache.find(target, edge)) {
-                baseImage = hit->image;
                 baseSourceSize = hit->sourceSize;
                 chosenPts = hit->pts;
+                if (!hit->image.isNull()) {
+                    baseImage = hit->image;
+                } else if (hit->swFrame) {
+                    if (!scaleToPreview(scaler, hit->swFrame.get(), hit->sourceSize, edge, baseImage)) {
+                        syncCacheStats();
+                        if (!abort()) fail(time, generation, putgd::strings::record::failure::frame_conversion());
+                        continue;
+                    }
+                    extraScaled = 1;
+                } else {
+                    syncCacheStats();
+                    if (!abort()) fail(time, generation, putgd::strings::record::failure::frame_conversion());
+                    continue;
+                }
                 fromCache = true;
                 if (movingBackward) lastDirectionBackward = true;
                 else if (haveLastPts && target > lastDeliveredPts) lastDirectionBackward = false;
@@ -1008,7 +1250,7 @@ struct FrameSkimmer::Private final : QThread {
                 if (gopCache.valid && gopCache.maxBytes > 0 && keptPts != AV_NOPTS_VALUE) {
                     const qint64 bytes = qint64(baseImage.sizeInBytes());
                     if (bytes > 0 && bytes <= gopCache.maxBytes) {
-                        gopCache.push(keptPts, keptRequest, keptSourceSize, baseImage);
+                        gopCache.pushImage(keptPts, keptRequest, keptSourceSize, baseImage);
                     }
                 }
                 fromCache = true;
@@ -1017,16 +1259,6 @@ struct FrameSkimmer::Private final : QThread {
             } else {
                 const auto key = decoderValid && target > decoderPts ? source.indexedKeyframe(target) : std::nullopt;
                 const bool forward = key && *key <= decoderPts && !source.drained;
-                if (forward && key && gopCache.valid && *key > gopCache.keyPts) {
-                    // Stepped forward past a keyframe into a later GOP: keep
-                    // gopPts bounded to the active GOP without overwriting
-                    // keyPts with a smaller index DTS from the same GOP.
-                    gopCache.keyPts = *key;
-                    gopCache.gopPts.erase(
-                        std::remove_if(gopCache.gopPts.begin(), gopCache.gopPts.end(),
-                                       [k = *key](qint64 p) { return p < k; }),
-                        gopCache.gopPts.end());
-                }
                 qint64 pts = 0;
                 QSize sourceSize;
                 bool seekFailed = false;
@@ -1049,6 +1281,8 @@ struct FrameSkimmer::Private final : QThread {
                     stats.framesScaled += scaledCount;
                     stats.seeks += seekCount;
                     stats.cachedFrames = int(gopCache.frames.size());
+                    stats.cachedSwFrames = gopCache.cachedSwFrameCount();
+                    stats.cachedHwFrames = gopCache.cachedHwFrameCount();
                     stats.cacheBytes = gopCache.totalBytes;
                     stats.peakCacheBytes = std::max(stats.peakCacheBytes, gopCache.peakBytes);
                 }
@@ -1101,6 +1335,8 @@ struct FrameSkimmer::Private final : QThread {
                 if (fromCache) ++stats.cacheHits;
                 stats.framesScaled += extraScaled;
                 stats.cachedFrames = int(gopCache.frames.size());
+                stats.cachedSwFrames = gopCache.cachedSwFrameCount();
+                stats.cachedHwFrames = gopCache.cachedHwFrameCount();
                 stats.cacheBytes = gopCache.totalBytes;
                 stats.peakCacheBytes = std::max(stats.peakCacheBytes, gopCache.peakBytes);
             }
