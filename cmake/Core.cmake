@@ -36,7 +36,7 @@ find_package(ZLIB REQUIRED)
 add_library(putgd_fast_png STATIC src/core/FastPng.cpp)
 set_target_properties(putgd_fast_png PROPERTIES POSITION_INDEPENDENT_CODE ON AUTOMOC OFF)
 target_include_directories(putgd_fast_png PUBLIC src)
-target_link_libraries(putgd_fast_png PUBLIC Qt6::Gui putgd_build_options PRIVATE ZLIB::ZLIB)
+target_link_libraries(putgd_fast_png PUBLIC Qt6::Gui putgd_build_options PRIVATE ZLIB::ZLIB Threads::Threads)
 add_library(putgd_core STATIC src/core/Settings.cpp src/core/SensitiveText.cpp src/core/DestinationCheck.cpp src/core/CommandText.cpp src/core/SettingsService.cpp src/core/ImagePages.cpp
   src/platform/Geometry.cpp
   src/core/ClipboardPayload.cpp src/core/ArtifactStore.cpp src/core/ImageJob.cpp src/core/PosterJob.cpp src/core/TextJob.cpp src/core/SpellingLine.cpp src/core/PaddleModel.cpp src/core/LocalArchive.cpp src/core/EncryptJob.cpp

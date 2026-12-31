@@ -13,6 +13,7 @@
 #include <QImageReader>
 #include <QPoint>
 #include <QRgba64>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUuid>
@@ -176,6 +177,58 @@ QByteArray encodeWithQt(const QImage& img) {
     QBuffer buf(&out);
     if (!buf.open(QIODevice::WriteOnly)) return {};
     return img.save(&buf, "PNG") ? out : QByteArray{};
+}
+
+QImage makeFastSyntheticPhoto(int w, int h, QImage::Format fmt) {
+    QImage img(w, h, fmt);
+    const bool hasAlpha = img.hasAlphaChannel();
+    for (int y = 0; y < h; ++y) {
+        auto* row = reinterpret_cast<QRgb*>(img.scanLine(y));
+        quint32 hRow = quint32(y) * 2654435761U;
+        for (int x = 0; x < w; ++x) {
+            const quint32 mix = hRow ^ (quint32(x) * 2246822519U);
+            const int jitter = int((mix >> 27) & 7U);
+            const int r = (x * 3 + y * 5 + jitter) & 255;
+            const int g = (x * 5 + y * 3 + ((mix >> 20) & 7U)) & 255;
+            const int b = ((x ^ y) + y * 2 + ((mix >> 13) & 7U)) & 255;
+            const int a = hasAlpha ? (((x + y) % 19 == 0) ? 0 : (((x * 7 + y * 11) % 254) + 1)) : 255;
+            row[x] = qRgba(r, g, b, a);
+        }
+    }
+    return img;
+}
+
+QImage makeFastSyntheticUi(int w, int h) {
+    QImage img(w, h, QImage::Format_RGB32);
+    for (int y = 0; y < h; ++y) {
+        auto* row = reinterpret_cast<QRgb*>(img.scanLine(y));
+        const bool topBar = y < 96;
+        const bool cardBand = (y >= 160 && y < h - 120) && ((y % 48) < 28);
+        const bool textLine = cardBand && ((y % 48) >= 8 && (y % 48) < 20);
+        for (int x = 0; x < w; ++x) {
+            if (topBar) {
+                row[x] = (x % 320 < 80) ? qRgb(59, 130, 246) : qRgb(30, 34, 42);
+            } else if (x < 320) {
+                row[x] = ((y % 64) == 0) ? qRgb(52, 58, 68) : qRgb(38, 42, 50);
+            } else if (textLine && x >= 380 && x < w - 120 && ((x + y * 3) % 13) < 5) {
+                row[x] = qRgb(32, 38, 48);
+            } else {
+                row[x] = qRgb(246, 247, 249);
+            }
+        }
+    }
+    return img;
+}
+
+void verifyExactRgbaMatch(const QImage& actual, const QImage& expected) {
+    QCOMPARE(actual.size(), expected.size());
+    const QImage::Format cmpFmt = expected.hasAlphaChannel() ? QImage::Format_ARGB32 : QImage::Format_RGB32;
+    const QImage a = actual.convertToFormat(cmpFmt);
+    const QImage b = expected.convertToFormat(cmpFmt);
+    const std::size_t rowBytes = std::size_t(expected.width()) * 4U;
+    for (int y = 0; y < expected.height(); ++y) {
+        QCOMPARE(std::memcmp(a.constScanLine(y), b.constScanLine(y), rowBytes), 0);
+    }
 }
 
 }  // namespace
@@ -831,6 +884,190 @@ private slots:
         QCOMPARE(inspectSanitizedPng(makeRawPng(4, 4, 8, 3, 0, 0, 0)).code, QString("edit_output_invalid"));
         QCOMPARE(inspectSanitizedPng(makeRawPng(4, 4, 8, 3, 0, 0, 0, pngChunk("PLTE", QByteArray(4, '\0')))).code, QString("edit_output_invalid"));
         QCOMPARE(inspectSanitizedPng(makeRawPng(4, 4, 8, 6, 0, 0, 0, {}, pngChunk("sRGB", QByteArray(1, '\0')))).code, QString("edit_output_invalid"));
+    }
+
+    void parallelDeflatePixelParitySizeAndDeterminism() {
+        const auto restoreThreads = qScopeGuard([] { fastpng::setMaxThreadsForTesting(0); });
+
+        // 1. 3840x2160 RGB32 realistic UI + photo: pixel-exact libpng decode, <= +1% size, deterministic.
+        for (const bool isPhoto : {false, true}) {
+            const QImage img = isPhoto ? makeFastSyntheticPhoto(3840, 2160, QImage::Format_RGB32)
+                                       : makeFastSyntheticUi(3840, 2160);
+
+            fastpng::setMaxThreadsForTesting(1);
+            const QByteArray singlePng = fastpng::encode(img);
+            QVERIFY(!singlePng.isEmpty());
+
+            fastpng::setMaxThreadsForTesting(4);
+            const QByteArray parallelPng = fastpng::encode(img);
+            const QByteArray parallelPng2 = fastpng::encode(img);
+            QVERIFY(!parallelPng.isEmpty());
+            QVERIFY(parallelPng != singlePng);    // Confirms parallel deflate path ran.
+            QCOMPARE(parallelPng, parallelPng2);  // Deterministic output bytes.
+
+            QSize inspected;
+            QVERIFY(!inspectSanitizedPng(parallelPng, &inspected));
+            QCOMPARE(inspected, img.size());
+            verifyExactRgbaMatch(decodePng(parallelPng), img);
+
+            // Parallel output must be at most +1.0% larger than single-threaded.
+            QVERIFY2(qint64(parallelPng.size()) * 100 <= qint64(singlePng.size()) * 101,
+                     qPrintable(QString("parallel=%1 single=%2 ratio=%3")
+                                    .arg(parallelPng.size())
+                                    .arg(singlePng.size())
+                                    .arg(double(parallelPng.size()) / double(singlePng.size()), 0, 'f', 4)));
+        }
+
+        // 2. 3840x2160 ARGB32 with real transparency (both raw and transparent-RGB scrubbed).
+        {
+            const QImage argb = makeFastSyntheticPhoto(3840, 2160, QImage::Format_ARGB32);
+            fastpng::setMaxThreadsForTesting(4);
+            const QByteArray rawPng = fastpng::encode(argb, {.scrubTransparentRgb = false});
+            QVERIFY(!rawPng.isEmpty());
+            QVERIFY(!inspectSanitizedPng(rawPng));
+            verifyExactRgbaMatch(decodePng(rawPng), argb);
+
+            const QByteArray scrubbedPng = fastpng::encode(argb, {.scrubTransparentRgb = true});
+            QVERIFY(!scrubbedPng.isEmpty());
+            QVERIFY(!inspectSanitizedPng(scrubbedPng));
+            const QImage decodedScrubbed = decodePng(scrubbedPng).convertToFormat(QImage::Format_ARGB32);
+            QCOMPARE(sanitizePngBytes(scrubbedPng, decodedScrubbed), scrubbedPng);
+            for (int y = 0; y < argb.height(); ++y) {
+                const auto* srcRow = reinterpret_cast<const QRgb*>(argb.constScanLine(y));
+                const auto* dstRow = reinterpret_cast<const QRgb*>(decodedScrubbed.constScanLine(y));
+                for (int x = 0; x < argb.width(); ++x) {
+                    const QRgb expected = qAlpha(srcRow[x]) == 0 ? 0U : srcRow[x];
+                    if (dstRow[x] != expected) {
+                        QCOMPARE(dstRow[x], expected);
+                        return;
+                    }
+                }
+            }
+        }
+
+        // 3. 2560x2000 (5.12M px) gradients/edges/text and non-divisible 3841x2161 (8.30M px), plus zlibLevel=4.
+        {
+            const QImage grad = makeFastSyntheticPhoto(2560, 2000, QImage::Format_RGB32);
+            fastpng::setMaxThreadsForTesting(4);
+            const QByteArray gradPng = fastpng::encode(grad);
+            QVERIFY(!gradPng.isEmpty());
+            verifyExactRgbaMatch(decodePng(gradPng), grad);
+
+            const QByteArray gradLvl4 = fastpng::encode(grad, {.zlibLevel = 4});
+            QVERIFY(!gradLvl4.isEmpty());
+            QVERIFY(!inspectSanitizedPng(gradLvl4));
+            verifyExactRgbaMatch(decodePng(gradLvl4), grad);
+
+            const QImage odd = makeFastSyntheticPhoto(3841, 2161, QImage::Format_RGB32);
+            const QByteArray oddPng = fastpng::encode(odd);
+            QVERIFY(!oddPng.isEmpty());
+            QVERIFY(!inspectSanitizedPng(oddPng));
+            verifyExactRgbaMatch(decodePng(oddPng), odd);
+        }
+    }
+
+    void parallelDeflateThresholdAndEdgeCases() {
+        const auto restoreThreads = qScopeGuard([] { fastpng::setMaxThreadsForTesting(0); });
+
+        // Below 4M pixels (1080p = 2.07M, 1440p = 3.69M): must stay bit-for-bit identical to single-threaded.
+        for (const QSize sz : {QSize(1920, 1080), QSize(2560, 1440)}) {
+            const QImage img = makeFastSyntheticPhoto(sz.width(), sz.height(), QImage::Format_RGB32);
+            fastpng::setMaxThreadsForTesting(1);
+            const QByteArray singlePng = fastpng::encode(img);
+            fastpng::setMaxThreadsForTesting(4);
+            const QByteArray autoPng = fastpng::encode(img);
+            QVERIFY(!singlePng.isEmpty());
+            QCOMPARE(autoPng, singlePng);
+        }
+
+        // Very wide/short >= 4M px image (16000x300 = 4.8M px): clamps chunks cleanly without empty strips.
+        {
+            const QImage wide = makeFastSyntheticPhoto(16000, 300, QImage::Format_RGB32);
+            fastpng::setMaxThreadsForTesting(4);
+            const QByteArray widePng = fastpng::encode(wide);
+            QVERIFY(!widePng.isEmpty());
+            QVERIFY(!inspectSanitizedPng(widePng));
+            verifyExactRgbaMatch(decodePng(widePng), wide);
+        }
+
+        // Ultra-short >= 4M px image (40000x100 = 4.0M px, h < 2*64): falls back cleanly to single-threaded.
+        {
+            const QImage ultraShort = makeFastSyntheticPhoto(40000, 100, QImage::Format_RGB32);
+            fastpng::setMaxThreadsForTesting(1);
+            const QByteArray singlePng = fastpng::encode(ultraShort);
+            fastpng::setMaxThreadsForTesting(4);
+            const QByteArray parallelPng = fastpng::encode(ultraShort);
+            QVERIFY(!singlePng.isEmpty());
+            QCOMPARE(parallelPng, singlePng);
+            verifyExactRgbaMatch(decodePng(parallelPng), ultraShort);
+        }
+
+        // Auto mode (0) on >= 4M px image decodes identically, and short writes fail cleanly.
+        {
+            fastpng::setMaxThreadsForTesting(0);
+            const QImage img = makeFastSyntheticUi(2500, 1600);
+            const QByteArray png = fastpng::encode(img);
+            QVERIFY(!png.isEmpty());
+            verifyExactRgbaMatch(decodePng(png), img);
+
+            fastpng::setMaxThreadsForTesting(4);
+            ShortWriteDevice capped(128);
+            QVERIFY(capped.open(QIODevice::WriteOnly));
+            QVERIFY(!fastpng::write(capped, img));
+        }
+    }
+
+    void parallelDeflatePreservesMetadataOnLargeImages() {
+        const auto restoreThreads = qScopeGuard([] { fastpng::setMaxThreadsForTesting(0); });
+        fastpng::setMaxThreadsForTesting(4);
+
+        // 2500x1600 == 4,000,000 pixels (exact parallel threshold).
+        const QImage base = makeFastSyntheticUi(2500, 1600);
+
+        // sRGB + custom DPI + offset + tEXt with preserveMetadata=true survive identically.
+        QImage srgbMeta = base.copy();
+        srgbMeta.setColorSpace(QColorSpace(QColorSpace::SRgb));
+        const int customX = srgbMeta.dotsPerMeterX() == 3780 ? 7560 : 3780;
+        const int customY = srgbMeta.dotsPerMeterY() == 5906 ? 7874 : 5906;
+        srgbMeta.setDotsPerMeterX(customX);
+        srgbMeta.setDotsPerMeterY(customY);
+        srgbMeta.setOffset(QPoint(14, 28));
+        srgbMeta.setText(QStringLiteral("Comment"), QStringLiteral("large-meta-check"));
+
+        const QByteArray srgbPng = fastpng::encode(srgbMeta, {.preserveMetadata = true});
+        QVERIFY(!srgbPng.isEmpty());
+        const QList<QByteArray> srgbChunks = pngChunkTypes(srgbPng);
+        QVERIFY(srgbChunks.contains("iCCP"));
+        QVERIFY(srgbChunks.contains("pHYs"));
+        QVERIFY(srgbChunks.contains("tEXt"));
+        const QImage srgbDec = decodePng(srgbPng);
+        QVERIFY(srgbDec.colorSpace().isValid());
+        QCOMPARE(srgbDec.colorSpace().primaries(), QColorSpace::Primaries::SRgb);
+        QCOMPARE(srgbDec.dotsPerMeterX(), customX);
+        QCOMPARE(srgbDec.dotsPerMeterY(), customY);
+        QCOMPARE(srgbDec.offset(), QPoint(14, 28));
+        QCOMPARE(srgbDec.text(QStringLiteral("Comment")), QStringLiteral("large-meta-check"));
+        verifyExactRgbaMatch(srgbDec, base);
+
+        // DisplayP3 (iCCP) survives under default options on >= 4M px images.
+        QImage p3 = base.copy();
+        p3.setColorSpace(QColorSpace(QColorSpace::DisplayP3));
+        const QByteArray p3Png = fastpng::encode(p3);
+        QVERIFY(!p3Png.isEmpty());
+        QVERIFY(pngChunkTypes(p3Png).contains("iCCP"));
+        const QImage p3Dec = decodePng(p3Png);
+        QCOMPARE(p3Dec.colorSpace().primaries(), QColorSpace::Primaries::DciP3D65);
+        verifyExactRgbaMatch(p3Dec, base);
+
+        // Stripping profile and text on >= 4M px image takes the parallel fast path and emits clean PNG.
+        const QByteArray stripped = fastpng::encode(
+            srgbMeta, {.stripColorProfile = true, .stripTextMetadata = true});
+        QVERIFY(!stripped.isEmpty());
+        QVERIFY(!inspectSanitizedPng(stripped));
+        QVERIFY(!pngChunkTypes(stripped).contains("iCCP"));
+        QVERIFY(!pngChunkTypes(stripped).contains("pHYs"));
+        QVERIFY(!stripped.contains("large-meta-check"));
+        verifyExactRgbaMatch(decodePng(stripped), base);
     }
 };
 
