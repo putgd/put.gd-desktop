@@ -580,7 +580,7 @@ private slots:
  }
  // #1105, #4439: files chosen while put.gd still reads its saved credentials wait as a queued upload.
  void uploadWaitsForTheGate() {
-  const auto a=write(files("gated.txt"),"x");bool reading=true;
+  const auto a=write(files("gated.txt"),"x");std::atomic_bool reading{true};
   const auto leave=qScopeGuard([this]{operations_->setUploadGate({});});
   operations_->setUploadGate([&reading]{return reading?Error{"initializing","put.gd is reading its saved credentials",{}}:Error{};});
   const auto phase=[this](const QString& id){return wait([&](JsonReply reply){operations_->inspect(id,std::move(reply));})["phase"].toString();};
@@ -593,6 +593,21 @@ private slots:
   QCOMPARE(phase(uploaded),QString("queued"));
   reading=false;
   QCOMPARE(finished(uploaded)["state"].toString(),QString("completed"));
+  // A destination that binds an upload to its account (Dropbox) needs the credentials for that: it waits too.
+  std::atomic_bool readable{true};const auto unbind=qScopeGuard([this]{provider_->bind={};});
+  provider_->bind=[&](Destination& destination){
+   if(reading||!readable)return Error{"credential_setup_required","Unlock the saved credentials",{}};
+   destination.binding={{"accountId","made-up"}};return Error{};};
+  const auto bound=[this](const QString& id){Error error;return HistoryStore(operations_->databasePath()).operation(id,&error).destination.binding["accountId"].toString();};
+  reading=true;const auto binds=start();QVERIFY(!binds.isEmpty());reading=false;
+  QCOMPARE(finished(binds)["state"].toString(),QString("completed"));QCOMPARE(bound(binds),QString("made-up"));
+  // The credentials couldn't be read: the files are kept for a Retry, which binds it once they are.
+  reading=true;readable=false;const auto kept=start();QVERIFY(!kept.isEmpty());reading=false;
+  const auto failed=finished(kept);
+  QCOMPARE(failed["state"].toString(),QString("failed"));QCOMPARE(failed["error"].toObject()["code"].toString(),QString("credential_setup_required"));
+  readable=true;Error error;wait([&](JsonReply reply){operations_->retry(kept,std::move(reply));},&error);
+  QVERIFY2(!error,qPrintable(error.message));
+  QCOMPARE(finished(kept)["state"].toString(),QString("completed"));QCOMPARE(bound(kept),QString("made-up"));
  }
  void cgroupLeaf() {
   QVERIFY(UploadClient::leafUnitIsService("0::/user.slice/user-1000.slice/user@1000.service/app.slice/dbus-:1.2-org.gnome.Nautilus@0.service\n"));

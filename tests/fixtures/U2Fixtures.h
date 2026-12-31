@@ -45,6 +45,9 @@ public:
  // Retired journals (#146): each one abandoned.
  QList<QJsonObject> abandoned;
  void abandonUpload(const Destination&,const QJsonObject& journal,std::function<void(Error)> cb) override {{QMutexLocker lock(&mutex);abandoned.append(journal);}cb({});}
+ // Binds an accepted upload to its account, which needs the credentials (Dropbox).
+ std::function<Error(Destination&)> bind;
+ Error bindAcceptedDestination(Destination& destination) const override {return bind?bind(destination):Error{};}
  // Concurrent uploads (#28): requests the destination accepts at once.
  int concurrency=1;
  // What a failed upload answers (#1692), such as a refused sign-in; a generic failure without it.
