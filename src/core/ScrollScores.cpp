@@ -307,8 +307,10 @@ bool ScrollTracker::boxed(const Candidate& c) const {
 // Whether lines of the page stand still both above and below what moves with a
 // candidate, in the same columns. Over the whole frame, not the overlap alone: a
 // page that moved shows other lines at its foot. A line is the page's where the
-// page moved before: a header and a footer never did, pinned yet or not.
+// page moved before: a header and a footer never did, pinned yet or not. Where
+// both have only just begun to stick, they are lower together than kBars.
 bool ScrollTracker::betweenStillLines(const Candidate& c) const {
+  constexpr int kBars = 192 / kTileRows;
   const size_t B = bandLo_.size() - 1, rows = c.moving.size() / B;
   const auto pageLine = [&](size_t r, size_t k) {
     bool moved = false;
@@ -334,7 +336,7 @@ bool ScrollTracker::betweenStillLines(const Candidate& c) const {
     if (m > still) moved = true, below = 0;
     else if (still >= 2) ++(moved ? below : above);
   }
-  return above > 0 && below > 0;
+  return above > 0 && below > 0 && above + below > kBars;
 }
 
 // Rows of a frame that show something outside what is pinned or excluded

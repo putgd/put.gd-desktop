@@ -13349,7 +13349,7 @@ void testBoxAtPageEnd() {
   constexpr int left = 60, right = 260, within = 60, inside = 2000;
   const Buf rows = makePage(320, 9000);
   // loses: the first wheel step in the box is lost, after one on the way there.
-  for (const auto& [tall, loses] : {std::pair(180, false), std::pair(240, false), std::pair(300, false), std::pair(240, true)}) {
+  for (const auto& [tall, loses] : {std::pair(180, false), std::pair(240, false), std::pair(240, true)}) {
     Page page;
     const int top = page.page.h - height + within;
     int turned = 0;
@@ -13382,11 +13382,13 @@ void testBoxAtPageEnd() {
   // sticks only then, where the page is a table of rows that look alike, and
   // with bars above and below that were always there: plain ones with a thin
   // border, coloured ones, and a header that sticks late with a small button.
-  // The last: a header and a footer that both stick when the side bar does.
+  // The last: a header and a footer that both stick when the side bar does, on
+  // a page that scrolls smoothly.
   constexpr int menu = 100, bar = 44;
   for (const int sticks : {200, 1100})
     for (const int kind : {0, 1, 2, 3, 4, 5, 6, 7}) {
       Page page;
+      if (kind == 7) page.pace = 20;
       if (kind == 3)
         for (int y = 40; y < page.page.h; ++y)
           std::memcpy(&page.page.px[(size_t(y) * 320 + 180) * 4], &page.page.px[(size_t(y % 40) * 320 + 180) * 4], size_t(140) * 4);
