@@ -84,6 +84,13 @@ clears it afterwards, so the token never reaches a later window or a child
 process. Activations without a token still coalesce per view; each one with a
 token is delivered.
 
+A click on a notification about a file in History sends the view
+`history:<history id>` (#4528). The helper opens History without filters and selects
+that item. If the item is on a later page, History is narrowed to it as **Show in
+History** in the error log does. If it is gone, the whole list stays and the window says
+that the record wasn't found. `ui.show` doesn't take this view: a caller opens
+`history` and then uses `ui.history` with `select`.
+
 The current rules are in [Process and close lifecycle](#process-and-close-lifecycle)
 and the [UI state contract](ui-process-state.md). Ordinary last-window close must
 retain safe unsaved state before exit; minimized windows and native dialogs remain alive.
