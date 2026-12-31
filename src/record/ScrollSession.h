@@ -134,6 +134,10 @@ struct SessionStats {
     // Cells under the excluded rectangle no frame showed clear, filled with
     // their column's plain colour, and the rows that hold them.
     long long hiddenCells = 0, hiddenRows = 0;
+    // The look under put.gd's bar at the end (SessionOptions::uncover) in ms,
+    // -1 where there was none, and whether the page showed.
+    int uncoverMs = -1;
+    bool uncovered = false;
     // Frames that do not show what the image holds at their place or may be
     // joined to the wrong one, and cells no frame gave (TrackTotals).
     int mismatched = 0;
@@ -182,6 +186,17 @@ struct SessionOptions {
     // has to sit inside the region (#1519). The tracker keeps it out of the
     // image (ScrollTracker::setExcluded) and the wheel is not turned over it.
     scroll::TrackerRect excluded;
+    // Takes put.gd's bar (`bar`, the part of `excluded` it covers whole) off
+    // the screen, and brings it back. Set where it can be: the end of the
+    // image waits up to uncoverMs for a frame that shows the page there, the
+    // bar gone and nothing changing for uncoverStillMs. A window that fades
+    // out changes with every frame. Must not block.
+    std::function<void(bool away)> uncover;
+    // Whether the desktop leaves the bar out of the frames: they show the
+    // page under it already, and nothing is hidden. Asked once, at the end.
+    std::function<bool()> barLeftOut;
+    scroll::TrackerRect bar;
+    int uncoverMs = 500, uncoverStillMs = 100;
     // A session that nobody touches (no frame placed with movement, no
     // command) for this long ends as Idle, the image kept.
     int idleLimitMs = 600000;
@@ -346,6 +361,7 @@ private:
     void followOwn(const scroll::TrackResult&);
     void finishTracker(bool mayEndHere);
     void takeScreenAtDone();
+    void takeBehindBar();
 
     RunInjector& injector_;
     RunFrames& source_;
