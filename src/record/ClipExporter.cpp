@@ -531,7 +531,7 @@ QString baseVideoGraph(const ExportRequest& request, const FrameGrid& grid, qint
             covers += QStringLiteral("[v%1];[v%1]split[v%1a][v%1b];"
                                      "[v%1b]crop=w=%2:h=%3:x=%4:y=%5,"
                                      "avgblur=sizeX=%6:%7,avgblur=sizeX=%6:%7[m%1];"
-                                     "[v%1a][m%1]overlay=x=%4:y=%5:%7")
+                                     "[v%1a][m%1]overlay=x=%4:y=%5:format=rgb:%7")
                           .arg(label).arg(r.width()).arg(r.height()).arg(r.x()).arg(r.y()).arg(radius).arg(when);
             ++label;
         }

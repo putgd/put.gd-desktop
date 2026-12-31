@@ -1907,8 +1907,8 @@ private slots:
             QVERIFY(fpsPos >= 0 && trimPos > fpsPos && rgbPos > trimPos && drawPos > rgbPos && cropPos > drawPos);
             QVERIFY(!g.palette.contains("yuva420p"));
             QVERIFY(g.palette.contains("avgblur=sizeX=16:enable='"));
-            QVERIFY(g.palette.contains("overlay=x=101:y=103:enable='"));
-            QVERIFY(g.palette.indexOf("overlay=x=101:y=103:enable='") < g.palette.indexOf("scale=w=320:h=180"));
+            QVERIFY(g.palette.contains("overlay=x=101:y=103:format=rgb:enable='"));
+            QVERIFY(g.palette.indexOf("overlay=x=101:y=103:format=rgb:enable='") < g.palette.indexOf("scale=w=320:h=180"));
             QVERIFY(g.palette.endsWith(",scale=w=320:h=180:flags=lanczos,format=rgb24[out]"));
             QVERIFY(!g.main.contains("yuva420p"));
             QVERIFY(g.main.indexOf("trim=end_frame=") < g.main.indexOf(",format=rgb24"));
