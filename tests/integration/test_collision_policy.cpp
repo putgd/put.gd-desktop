@@ -617,8 +617,7 @@ private slots:
             source.payload.files = {putgd::test::fixture(folder, name, bytes)};
             QString id;
             operations.invoke("clipboard", [&](auto error, auto value) { if (!error) id = value["operationId"].toString(); });
-            putgd::test::waitFor([&] { return !id.isEmpty(); }, 5000);
-            return id;
+            return putgd::test::waitFor([&] { return !id.isEmpty(); }, 5000) ? id : QString();
         };
         const auto checks = [&] {
             int count = 0;

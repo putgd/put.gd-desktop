@@ -1630,8 +1630,7 @@ srv.serve_forever()
             source.payload.files = {test::fixture(folder, "capture.txt", bytes)};
             QString id;
             operations.invoke("clipboard", [&](auto error, auto value) { if (!error) id = value["operationId"].toString(); });
-            test::waitFor([&] { return !id.isEmpty(); }, 5000);
-            return id;
+            return test::waitFor([&] { return !id.isEmpty(); }, 5000) ? id : QString();
         };
         const auto first = start("first");
         PUTGD_TRY_COMPARE(state()["puts"].toInt(), 1);
