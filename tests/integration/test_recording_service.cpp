@@ -245,9 +245,9 @@ private slots:
   h.backend->overlayPlacement="compositor";h.backend->pid=4242;
   // Ready: restores frame, does not watch clicks yet.
   const auto id=h.prepareReady({{"clickHighlights",true}});QVERIFY(!id.isEmpty());
-  QCOMPARE(shell.shownStates,QStringList{"ready"});QCOMPARE(clicks.watches,0);
+  QCOMPARE(shell.shownStates,(QStringList{"ready"}));QCOMPARE(clicks.watches,0);
   h.operations->recording().restoreShell();
-  QCOMPARE(shell.shownStates,QStringList{"ready","ready"});QCOMPARE(clicks.watches,0);
+  QCOMPARE(shell.shownStates,(QStringList{"ready","ready"}));QCOMPARE(clicks.watches,0);
   // Recording: restores frame and re-watches clicks.
   QVERIFY(!h.rec("start",{{"id",id}}).error);
   QCOMPARE(shell.shownStates.last(),QString("recording"));QCOMPARE(clicks.watches,1);
