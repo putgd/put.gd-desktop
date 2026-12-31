@@ -303,25 +303,27 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   kept-band agreement is more than 5 percentage points lower, whatever their whole-overlap
   cell agreement, because an animated box over the text takes a larger share of a shorter
   overlap ([#2734](https://github.com/putgd/put.gd-desktop/issues/2734)). This
-  hint rule never drops another on-hint candidate. For the remaining
+  hint rule never drops another on-hint candidate. When the tracker compares a frame with
+  the one before it and has no hint, a match with `area`, `bandsKept` and `cellsKept` at the
+  first rule's limits also drops a rival in mostly the same columns whose whole-overlap cell
+  agreement is higher but rests on very little. In the tile rows both can compare, the match
+  must agree in at least eight times as many sampled cells as the rival (`kBetterTimes`),
+  and in at least 64 (`4 * minEvidenceRows`). `other` and the 5-point gap don't count here.
+  This happens when a chat beside the article gets a message: the chat disagrees at the
+  article's own step and lowers its whole-overlap agreement, while a step that lays the lines
+  of text over the blank gaps between them compares almost nothing, because a gap that looks
+  the same in both frames has no vote
+  ([#4430](https://github.com/putgd/put.gd-desktop/issues/4430)). For the remaining
   candidates, the tracker compares how much
   of each column's height a candidate's moving tiles span against the overlap tile rows
   `(height - |d|) / 32` (at least 1), clamped to `1.0` so a narrow overlap or saved-image
   match cannot exceed a full-overlap column share. Known limit: an animated box on a
   striped page can still cause a misplacement, most often when it covers the text. The
   hint-confirmed rule covers only auto-scroll frames with a hint whose true match meets
-  the limits above. A person's own scrolling has no hint and gets only the 99% rule
-  ([#2734](https://github.com/putgd/put.gd-desktop/issues/2734)).
-- Between two frames without a hint, an exact match of at least 99% also keeps its place
-  against a rival in the same columns whose whole-overlap cell agreement is higher, when it
-  agrees in at least eight times as many cells (`kBetterTimes`) over the rows both can compare
-  ([#4430](https://github.com/putgd/put.gd-desktop/issues/4430)). A chat that gets a message
-  beside the article disagrees at every offset and lowers the article's own score. An offset
-  that lays the lines of text over the blank gaps between them compares almost nothing, because
-  a gap that looks the same in both frames has no vote, and that little can agree better.
-  `other` has no say here. Known limits: the match must still move at least half of the shown
-  tiles, so a chat that shows more than the article can be followed instead of it, and a real
-  step that never reaches the list of candidates is skipped.
+  the limits above. A person's own scrolling has no hint and gets only the two 99% rules
+  ([#2734](https://github.com/putgd/put.gd-desktop/issues/2734)). Neither helps when the
+  article moves less than half of the shown tiles, as beside a wider chat, or when its real
+  step is not among the candidates. The frame can then be skipped or placed wrong.
 - A header or side bar that sticks stops short of the page's step in the frame in which
   it reaches its place. Header and side bars run the whole height, so they can win the
   comparison above against an article with a blank stretch. A layer that moved further
