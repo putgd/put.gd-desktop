@@ -194,12 +194,12 @@ public:
         }
         if (call == "org.freedesktop.Secret.Collection.CreateItem") {
             ++creates;
+            if (noKeyring) return refuse("org.freedesktop.DBus.Error.UnknownObject", "no keyring");
             const auto secret = argument<SecretValue>(args.value(1));
             if (broken(secret.session)) {
                 ++storesOnBroken;
                 return refuse("org.freedesktop.DBus.Error.Failed", "synthetic decryption failure");
             }
-            if (noKeyring) return refuse("org.freedesktop.DBus.Error.UnknownObject", "no keyring");
             if (duringStore) std::exchange(duringStore, {})();
             if (locked && gnomeLocked) return refuse("org.freedesktop.Secret.Error.IsLocked", "locked");
             const auto attributes = argument<StringMap>(argument<QVariantMap>(args.value(0)).value("org.freedesktop.Secret.Item.Attributes"));
@@ -708,7 +708,8 @@ private slots:
         QCOMPARE(service.items.size(), 1);
         QVERIFY(store.cached("profile", reference));
     }
-    // A store the keyring itself refuses is still tried once more (#2305), also before there is a keyring.
+    // A store the keyring itself refuses is still tried once more (#2305), also when the question for a new keyring was
+    // answered just before. The keyring is there by then, so nothing is asked twice.
     void refusedStoreWithoutAKeyringIsWrittenAgain() {
         reset("refused");
         service.noKeyring = true;

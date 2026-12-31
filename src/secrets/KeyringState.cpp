@@ -35,9 +35,11 @@ QString ownerOf(const QString& service) {
     return ask("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner", {service}).toString();
 }
 // Nothing in place of the default keyring: the desktop asks for a password for a new one when something is stored.
+// Asked only before a store, which starts the keyring service anyway. One that starts on demand has to run to answer.
 bool noDefaultKeyring() {
-    const auto reply = QDBusConnection::sessionBus().call(
-        makeCall(secretsService(), secretsPath(), serviceInterface(), "ReadAlias", {QStringLiteral("default")}), QDBus::Block, dbusTimeoutMs);
+    auto question = makeCall(secretsService(), secretsPath(), serviceInterface(), "ReadAlias", {QStringLiteral("default")});
+    question.setAutoStartService(true);
+    const auto reply = QDBusConnection::sessionBus().call(question, QDBus::Block, dbusTimeoutMs);
     return reply.type() == QDBusMessage::ReplyMessage && reply.arguments().value(0).value<QDBusObjectPath>().path() == "/";
 }
 bool lockedOn(const QString& service) {
@@ -184,7 +186,7 @@ bool loginKeyringLocked() {
     return defaultKeyringLocked();
 }
 bool secretServiceAsksForWrite() {
-    const auto asks = [] { return QDBusConnection::sessionBus().isConnected() && (defaultKeyringLocked() || noDefaultKeyring()); };
+    const auto asks = [] { return QDBusConnection::sessionBus().isConnected() && (noDefaultKeyring() || defaultKeyringLocked()); };
     // Use the same store as QtKeychain reads and deletes. Its KDE fallbacks can
     // select KWallet even when the desktop's default Secret Service would ask.
     const auto backend = qgetenv("QTKEYCHAIN_BACKEND");

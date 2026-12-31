@@ -11,6 +11,7 @@ bool defaultKeyringLocked();
 bool loginKeyringLocked();
 // Whether storing a login makes the desktop ask for a password first, where QtKeychain uses Secret Service
 // rather than KWallet: the default keyring is locked, or there is none yet and a new one needs a password.
+// For use right before a store only: it starts a keyring service that isn't running yet.
 bool secretServiceAsksForWrite();
 enum class KeyringUnlock { Unlocked, Dismissed, Skipped };
 // Asynchronously unlocks a locked Secret Service default collection when SearchItems hides entryName (oo7, #3969).
