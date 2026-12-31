@@ -12,8 +12,9 @@ Part of [Screen recording](../recording.md).
   happens across a gap between frames, is in
   [Kept spans, cuts and frame gaps](capture-and-export.md#kept-spans-cuts-and-frame-gaps).
 - The output canvas is fixed when the recording starts (`canvas: [w, h]`);
-  masks use canvas pixels. A topology change during recording ends it with a
-  helper failure rather than moving the canvas.
+  masks use canvas pixels. When a display change during recording
+  leaves nothing of the chosen region to record, the recording ends and the clip so
+  far opens in review with `stopReason: error`; the canvas never moves.
 - `edit` holds one contiguous trim (`trimStart`, `trimEnd` or null for the clip
   end), up to 64 `cuts` `{id, start, end}` and up to 64 timed overlays in `masks`. Covers use `{id, kind: blur|solid,
   rect: [x,y,w,h], start, end, strength}`. Masks and cuts are stored in source time.
