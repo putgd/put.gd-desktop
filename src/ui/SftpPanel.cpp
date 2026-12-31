@@ -47,7 +47,7 @@ void SftpPanel::build(const RowBuilder& row, const RowBuilder& signInRow) {
         const auto previous = typedServer_;
         typedServer_ = text;
         if (pasted && applyAddress(text, &previous)) return;
-        if (pinnedField_ == QLatin1String("server")) { pinnedField_.clear(); pinnedProblem_.clear(); }
+        if (pinnedField_ == QLatin1String("server")) { pinnedField_.clear(); pinnedProblem_.clear(); pinnedLink_.clear(); }
         refreshProblems();
     });
     user_ = line("sftpUser", putgd::strings::settings::sftp_panel::from_your_ssh_settings());
@@ -102,6 +102,11 @@ void SftpPanel::build(const RowBuilder& row, const RowBuilder& signInRow) {
             link_->setText(clean);
             pinnedField_ = QStringLiteral("publicUrlBase");
             pinnedProblem_ = putgd::strings::settings::sftp_panel::a_link_address_doesnt_take();
+            pinnedLink_ = clean;
+        } else if (pinnedField_ == QLatin1String("publicUrlBase")) {
+            pinnedField_.clear();
+            pinnedProblem_.clear();
+            pinnedLink_.clear();
         }
         refreshProblems();
     });
@@ -260,9 +265,14 @@ void SftpPanel::finished(QLineEdit* field) {
             link_->setText(clean);
             pinnedField_ = QStringLiteral("publicUrlBase");
             pinnedProblem_ = putgd::strings::settings::sftp_panel::a_link_address_doesnt_take();
+            pinnedLink_ = clean;
+        } else if (pinnedField_ == QLatin1String("publicUrlBase") && link_->text() != pinnedLink_) {
+            pinnedField_.clear();
+            pinnedProblem_.clear();
+            pinnedLink_.clear();
         }
     }
-    if (field != server_ && field != link_) { pinnedField_.clear(); pinnedProblem_.clear(); }
+    if (field != server_ && field != link_) { pinnedField_.clear(); pinnedProblem_.clear(); pinnedLink_.clear(); }
     if (field == keyFile_) takeKeyFile(keyFile_->text());
     refreshProblems();
     if (field == password_ || field == passphrase_) return;
@@ -285,6 +295,9 @@ void SftpPanel::finished(QLineEdit* field) {
 void SftpPanel::setSettings(const QJsonObject& s) {
     if (!built_) return;
     loading_ = true;
+    pinnedField_.clear();
+    pinnedProblem_.clear();
+    pinnedLink_.clear();
     server_->setText(s["server"].toString());
     user_->setText(s["user"].toString());
     folder_->setText(s["folder"].toString());

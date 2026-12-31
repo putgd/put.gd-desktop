@@ -983,6 +983,50 @@ private slots:
   QVERIFY(inViewport(label));
   QVERIFY(inViewport(bucket));
  }
+ // #4393: pasting userinfo into SFTP Link address warns, then clearing/replacing Link address or
+ // switching to another SFTP destination clears the warning and invalid state.
+ void sftpLinkAddressUserInfoWarningClearsAndDoesNotBleed(){
+  QTemporaryDir dir;CredentialStore secrets;ProviderRegistry registry;registry.add("sftp",std::make_shared<SftpProvider>(secrets,dir.filePath("known_hosts")));
+  SettingsService service(dir.filePath("config.json"),[&](auto id,auto values){return registry.validate(id,values);},nullptr,[&](auto id,auto reference){return registry.validateCredentials(id,reference);});
+  auto doc=Settings::defaults();
+  const QJsonObject creds{{"mode","session"},{"reference",QJsonValue::Null}};
+  doc["profiles"]=QJsonArray{
+   QJsonObject{{"id","sftp-one"},{"label","SFTP One"},{"provider","sftp"},{"settings",QJsonObject{{"server","files1.example.com"},{"user","alice"},{"folder","shots"},{"publicUrlBase",QJsonValue::Null},{"hostKeyFingerprint",QJsonValue::Null}}},{"credentials",creds}},
+   QJsonObject{{"id","sftp-two"},{"label","SFTP Two"},{"provider","sftp"},{"settings",QJsonObject{{"server","files2.example.com"},{"user","bob"},{"folder","shots"},{"publicUrlBase",QJsonValue::Null},{"hostKeyFingerprint",QJsonValue::Null}}},{"credentials",creds}},
+  };
+  QVERIFY(service.save(doc,{}));
+  UiSessionFixture fixture(service,secrets);fixture.setup.setNamedCredentials(sftp::namedCredentials);
+  fixture.setup.setProviderSetup([](const QString&,const Destination&,const QJsonObject&,JsonReply reply,auto){reply({},{{"line","Connects as alice"}});});
+  MainWindow window(fixture.session);window.navigate("destinations");window.show();
+  auto* list=window.findChild<QListWidget*>("destinationList");
+  auto* link=window.findChild<QLineEdit*>("sftpPublicUrlBase");
+  auto* error=window.findChild<QLabel*>("sftpPublicUrlBaseError");
+  QVERIFY(list&&link&&error);
+  const auto pasteUserInfo=[&]{
+   link->setFocus();link->setText("https://user:pass@files.example.com/shots/");emit link->textEdited(link->text());
+   QCOMPARE(link->text(),QString("https://files.example.com/shots/"));
+   QVERIFY(error->isVisible()&&error->text().contains("user name or password"));
+   QVERIFY(link->property("invalid").toBool());
+  };
+
+  // 1. Pasting userinfo warns, then switching to a second SFTP destination clears the warning.
+  pasteUserInfo();
+  list->setCurrentRow(1);
+  PUTGD_TRY_COMPARE(window.findChild<QLineEdit*>("destinationId")->text(),QString("sftp-two"));
+  QVERIFY(!error->isVisible());QCOMPARE(error->text(),QString());QVERIFY(!link->property("invalid").toBool());
+
+  // 2. Back on the first destination, pasting userinfo then clearing Link address clears the warning.
+  list->setCurrentRow(0);
+  PUTGD_TRY_COMPARE(window.findChild<QLineEdit*>("destinationId")->text(),QString("sftp-one"));
+  pasteUserInfo();
+  link->setText("");emit link->textEdited("");emit link->editingFinished();
+  QVERIFY(!error->isVisible());QCOMPARE(error->text(),QString());QVERIFY(!link->property("invalid").toBool());
+
+  // 3. Pasting userinfo then replacing Link address with a clean address clears the warning too.
+  pasteUserInfo();
+  link->setText("https://cdn.example.com/shots/");emit link->textEdited(link->text());emit link->editingFinished();
+  QVERIFY(!error->isVisible());QCOMPARE(error->text(),QString());QVERIFY(!link->property("invalid").toBool());
+ }
 };
 QTEST_MAIN(SettingsGui)
 #include "test_settings_destinations.moc"
