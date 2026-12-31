@@ -315,6 +315,20 @@ private slots:
   // The desktop put it on the smaller screen after all.
   Ui::setScreenRoomOverride(room);emit large.windowHandle()->screenChanged(large.screen());QCOMPARE(large.size(),room);
  }
+ // #4512: the desktop places the window for the size it had, against the right edge of a smaller second monitor. Cut to
+ // that monitor, it lies on it completely, not partly on the first.
+ void aWindowCutOnTheSecondMonitorLiesOnThatMonitor(){
+  QTemporaryDir dir;SettingsService settings(dir.filePath("config.json"),[](auto,auto){return Error{};});QVERIFY(settings.save(Settings::developmentTemplate(),{}));CredentialStore secrets;UiSessionFixture fixture(settings,secrets);
+  const auto anyScreen=qScopeGuard([]{Ui::setScreenRoomOverride({});});
+  const QSize opened(1440,880),room(1256,752);
+  Ui::setScreenRoomOverride({1896,1032});MainWindow window(fixture.session);window.show();QCOMPARE(window.size(),opened);
+  // As the desktop does it: put.gd itself has not chosen a place.
+  const QRect monitor(QPoint(1920,0),room+QSize(24,48));
+  window.windowHandle()->setPosition(monitor.right()+1-opened.width(),20);PUTGD_TRY_VERIFY(window.x()>1700&&window.x()<monitor.left());QVERIFY(!window.testAttribute(Qt::WA_Moved));
+  Ui::setScreenRoomOverride(room,monitor.topLeft());emit window.windowHandle()->screenChanged(window.screen());
+  QCOMPARE(window.size(),room);
+  PUTGD_TRY_VERIFY2(monitor.contains(window.geometry()),qPrintable(QString("The window is at %1, %2").arg(window.x()).arg(window.y())));
+ }
  void ubuntuWaylandLeavesRoomForAnUnreportedDock(){
   const QSize screen(1280,720), workArea(1213,688);
   const auto room=Ui::screenRoom(screen,screen,true);
