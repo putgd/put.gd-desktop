@@ -1048,6 +1048,7 @@ struct ExportRun {
     bool softwareOnly = false;
     bool created = false;  // the output file is this run's
     bool refused = false;  // failed on the graphics card before it encoded a picture
+    double reported = -1.0;  // the last progress; a second run goes on from it
 };
 Error runExport(const ExportRequest& request, ExportResult& result, const std::atomic_bool& cancelled, const std::function<void(double)>& progress, ExportRun& run) {
     const bool wantAudio = request.config.audio.any() && !request.config.silent();
@@ -1073,12 +1074,11 @@ Error runExport(const ExportRequest& request, ExportResult& result, const std::a
     const char* muxer = request.config.format == "webp" ? "webp" : request.config.format == "gif" ? "gif" : request.config.format == "webm" ? "webm" : "mp4";
     int rc = avformat_alloc_output_context2(&output, nullptr, muxer, QFile::encodeName(request.output).constData());
     if (rc < 0 || !output) return fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_create_the_output_container(), rc);
-    double reported = -1.0;
     auto report = [&](double fraction) {
         if (!progress || !std::isfinite(fraction)) return;
         const double clamped = std::clamp(fraction, 0.0, 1.0);
-        if (clamped <= reported) return;
-        reported = clamped;
+        if (clamped <= run.reported) return;
+        run.reported = clamped;
         progress(clamped);
     };
     // Declared before outputGuard so it outlives avio_closep. Aborts blocking I/O
@@ -1403,11 +1403,15 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
         debugLog(QStringLiteral("export starts over in software: %1").arg(error.message));
         ExportRun software;
         software.softwareOnly = true;
+        software.reported = run.reported;
         const auto second = runExport(request, result, cancelled, progress, software);
         // Without a software encoder for the format, the card's error is the reason.
         if (second.code != "recording_unsupported") error = second;
     }
-    if (error && run.created) QFile::remove(request.output);
+    if (!error) return {};
+    if (run.created) QFile::remove(request.output);
+    // Also when the cancel came between the two runs.
+    if (cancelled.load()) return {"cancelled", putgd::strings::record::failure::export_cancelled(), {}};
     return error;
 }
 

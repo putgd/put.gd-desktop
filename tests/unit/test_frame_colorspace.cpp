@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -527,12 +528,16 @@ private slots:
         req.simulatedCardRefusesAt = refusesAt;
         ExportResult result;
         std::atomic_bool cancelled{false};
-        const auto error = exportClip(req, result, cancelled);
+        QList<double> progress;
+        const auto error = exportClip(req, result, cancelled, [&](double fraction) { progress.append(fraction); });
         if (error.code == QLatin1String("recording_unsupported")) QSKIP(qPrintable(error.message));
         QVERIFY2(bool(error) != saved, qPrintable(error.message));
         QCOMPARE(QFileInfo::exists(req.output), saved);
         if (saved) {
             QCOMPARE(result.frames, kFrames);
+            QVERIFY2(!result.videoEncoder.endsWith("_vaapi") && !result.videoEncoder.endsWith("_nvenc"), qPrintable(result.videoEncoder));
+            QVERIFY(std::adjacent_find(progress.cbegin(), progress.cend(), std::greater_equal<>()) == progress.cend());
+            QCOMPARE(progress.last(), 1.0);
             qint64 durationUs = 0;
             QSize canvas;
             QVERIFY(!putgd::record::probeClip(req.output, durationUs, canvas));
