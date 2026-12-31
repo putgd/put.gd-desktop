@@ -204,6 +204,28 @@ bool hasActiveWindow()
     return QGuiApplication::focusWindow();
 }
 
+void noticeRegainedFocus(QWidget* window)
+{
+#ifdef PUTGD_X11_ACTIVATION
+    auto* connection = x11Connection();
+    const auto* native = connection && window ? window->window()->windowHandle() : nullptr;
+    if (!native || !native->handle() || native == QGuiApplication::focusWindow()) return;
+    const auto id = xcb_window_t(native->winId());
+    const auto focus = x11::reply(xcb_get_input_focus_reply(connection, xcb_get_input_focus(connection), nullptr));
+    if (!focus || focus->focus != id) return;
+    xcb_focus_in_event_t event{};
+    event.response_type = XCB_FOCUS_IN;
+    event.detail = XCB_NOTIFY_DETAIL_NONLINEAR;
+    event.event = id;
+    event.mode = XCB_NOTIFY_MODE_NORMAL;
+    // Without an event mask it goes to the window's own client: this process.
+    xcb_send_event(connection, 0, id, XCB_EVENT_MASK_NO_EVENT, reinterpret_cast<const char*>(&event));
+    xcb_flush(connection);
+#else
+    Q_UNUSED(window);
+#endif
+}
+
 void whenActivated(QWidget* window, int timeoutMs, std::function<void(bool)> done)
 {
     if (!window) { done(false); return; }
