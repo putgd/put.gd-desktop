@@ -293,6 +293,25 @@ private slots:
   PUTGD_TRY_VERIFY(shareDone);QCOMPARE(shareError.code,QString("page_draft_conflict"));
   QVERIFY(!h.resident.methods().contains("page.share"));QVERIFY(h.resident.shared.isEmpty());
  }
+ // #4502: pressing Share album right after typing takes the keyboard from the field, which saves at once. The resident names
+ // the new revision before it answers that save, while the mouse button is still down. The click shares the album all the same.
+ // Another writer's change in that moment is still read, and nothing is shared unseen.
+ void aClickOnShareRightAfterTypingShares_data(){QTest::addColumn<bool>("elsewhere");QTest::newRow("only the title changed")<<false;QTest::newRow("another writer too")<<true;}
+ void aClickOnShareRightAfterTypingShares(){
+  QFETCH(bool,elsewhere);Harness h;QVERIFY(h.open());PUTGD_TRY_COMPARE(h.captions().size(),3);
+  const auto announce=[&]{h.session.applySnapshot(QJsonObject{{"pageDraft",QJsonObject{{"revision",double(h.resident.revision)},{"rows",3},{"typed",true}}}});};
+  auto* title=h.composer.findChild<QLineEdit*>("pageTitle");auto* share=h.composer.findChild<QPushButton*>("pageShare");
+  title->setFocus();QTest::keyClicks(title,"Demo");QVERIFY(share->isEnabled());
+  h.resident.hold={"page.draft:set","page.draft:get"};const auto reads=h.resident.methods().count("page.draft:get");
+  QTest::mousePress(share,Qt::LeftButton);PUTGD_TRY_COMPARE(int(h.resident.held.size()),1);QCOMPARE(h.resident.methods().last(),QString("page.draft:set"));
+  if(elsewhere)h.resident.changeElsewhere("Theirs");
+  announce();QCoreApplication::processEvents();QVERIFY(share->isEnabled());QVERIFY(share->isDown());
+  QTest::mouseRelease(share,Qt::LeftButton);h.resident.hold.clear();
+  while(!h.resident.held.isEmpty())h.resident.held.takeFirst()();
+  if(!elsewhere){PUTGD_TRY_COMPARE(int(h.resident.shared.size()),1);QCOMPARE(h.resident.shared.first().value("title").toString(),QString("Demo"));QCOMPARE(h.resident.methods().count("page.draft:get"),reads);return;}
+  PUTGD_TRY_COMPARE(h.captions()[0]->toPlainText(),QString("Theirs"));PUTGD_TRY_VERIFY(share->isEnabled());
+  QVERIFY(h.resident.shared.isEmpty());QCOMPARE(title->text(),QString("Demo"));
+ }
  // #2179 Sol S20: Discard waits on a save; another writer adds an item and the window reads it; then the save answers.
  // The newer draft is never discarded unseen: the person is asked again.
  void aDiscardNeverEmptiesADraftChangedWhileItWaited(){
