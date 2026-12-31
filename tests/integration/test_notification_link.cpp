@@ -155,6 +155,7 @@ private slots:
         PUTGD_TRY_VERIFY(!desktop.hints.isEmpty());
         QCOMPARE(desktop.hints["desktop-entry"].toString(), QStringLiteral("putgd"));
         QCOMPARE(desktop.appIcon, QStringLiteral("putgd"));
+        QVERIFY(!desktop.hints.contains("image-path"));
         QVERIFY(QDir().mkpath(xdg.filePath("applications")));
         { QFile entry(xdg.filePath("applications/putgd-ui.desktop")); QVERIFY(entry.open(QIODevice::WriteOnly)); }
         QVERIFY(QDir().mkpath(xdg.filePath("cache/putgd")));
@@ -165,6 +166,11 @@ private slots:
         PUTGD_TRY_VERIFY(!desktop.hints.isEmpty());
         QCOMPARE(desktop.hints["desktop-entry"].toString(), QStringLiteral("putgd-ui"));
         QCOMPARE(desktop.appIcon, cachedSvg);
+        // Omarchy draws the AppImage's logo only as the notice's picture. Plasma would draw it twice.
+        QCOMPARE(desktop.hints["image-path"].toString(), cachedSvg);
+        const auto plasma = NativeTray::notice("Plasma", "Saved locally", "Synthetic.", false, {}, {}).call.arguments();
+        QCOMPARE(plasma.value(2).toString(), cachedSvg);
+        QVERIFY(!plasma.value(6).toMap().contains("image-path"));
     }
     // #3109: a click on a notification with a link hands the desktop's permission on, so a hidden browser comes forward.
     void clickBringsTheBrowserForward() {
