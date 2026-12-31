@@ -1240,12 +1240,15 @@ bool tryRemuxMp4(const ExportRequest& request, const QSize& outputSize, int fps,
     // (~0.10 bpp video + AAC audio + Matroska framing, e.g. ~6.45 Mbps on dense
     // 1080p30 scrolling text where h264_vaapi re-encode actually inflates the
     // file 2.4-3.6x), while bypassing runaway unbounded clips (>18-23 Mbps).
+    // When audio is non-AAC (e.g., uncompressed PCM that will be transcoded to
+    // 128 kbps AAC), defer the guard until the pre-scan sums actual video bytes
+    // so uncompressed audio does not falsely trip the video bitrate ceiling.
     const qint64 inputBytes = QFileInfo(request.input).size();
     const double durSec = request.durationUs > 0 ? double(request.durationUs) / 1e6
                         : (inFmt->duration > 0 ? double(inFmt->duration) / double(AV_TIME_BASE) : 0.0);
-    if (durSec >= 2.0 && inputBytes > 0) {
+    const double maxRemuxBps = std::clamp(double(outputSize.width()) * outputSize.height() * fps * 0.11 + 250'000.0, 1'500'000.0, 18'000'000.0);
+    if ((!inAudio || audioCanCopy) && durSec >= 2.0 && inputBytes > 0) {
         const double avgBps = (double(inputBytes) * 8.0) / durSec;
-        const double maxRemuxBps = std::clamp(double(outputSize.width()) * outputSize.height() * fps * 0.11 + 250'000.0, 1'500'000.0, 18'000'000.0);
         if (avgBps > maxRemuxBps) {
             debugLog(QStringLiteral("remux skipped: bitrate %1 kbps exceeds guard %2 kbps").arg(avgBps / 1000.0, 0, 'f', 0).arg(maxRemuxBps / 1000.0, 0, 'f', 0));
             return false;
@@ -1265,6 +1268,7 @@ bool tryRemuxMp4(const ExportRequest& request, const QSize& outputSize, int fps,
     QByteArray silentAacFrame;
     int silentAacSamples = 0;
     qint64 scanMaxVideoEndUs = 0;
+    qint64 scanVideoBytes = 0;
     {
         int scanVideoFrames = 0;
         qint64 scanLastVideoDts = 0, scanLastAudioDts = 0, scanLastAudioPtsUs = 0, scanLastAudioDurUs = 0;
@@ -1301,6 +1305,7 @@ bool tryRemuxMp4(const ExportRequest& request, const QSize& outputSize, int fps,
                     ? av_rescale_q(pkt->duration, inVideo->time_base, microseconds)
                     : (1'000'000 / fps);
                 scanMaxVideoEndUs = std::max(scanMaxVideoEndUs, ptsUs + pktDurUs);
+                if (pkt->size > 0) scanVideoBytes += pkt->size;
                 scanLastVideoDts = vDts;
                 scanHaveVideoDts = true;
                 ++scanVideoFrames;
@@ -1352,6 +1357,13 @@ bool tryRemuxMp4(const ExportRequest& request, const QSize& outputSize, int fps,
         }
     }
     const bool transcodeAudio = (inAudio != nullptr && !audioCanCopy);
+    if (transcodeAudio && durSec >= 2.0 && scanVideoBytes > 0) {
+        const double estOutBps = (double(scanVideoBytes) * 8.0) / durSec + 128'000.0;
+        if (estOutBps > maxRemuxBps) {
+            debugLog(QStringLiteral("remux skipped: video+aac bitrate %1 kbps exceeds guard %2 kbps").arg(estOutBps / 1000.0, 0, 'f', 0).arg(maxRemuxBps / 1000.0, 0, 'f', 0));
+            return false;
+        }
+    }
 
     // Reopen input cleanly from byte 0 (already hot in OS page cache) so no
     // demuxer seek edge case can skip negative-PTS AAC priming packets.
