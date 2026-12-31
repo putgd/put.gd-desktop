@@ -536,25 +536,161 @@ const RegionSelection = {
     },
 };
 
+// On-demand tile reader over a frozen stage texture for the Color Picker.
+// Full-screen composite_to_stream on 4K blocks the Shell main thread for ~126 ms
+// and takes ~0.8-1.8 s to PNG-encode a buffer that is immediately discarded;
+// reading a 64x64 tile around the pointer takes ~2.4 ms (~0.7 ms sync) and uses
+// the exact same Shell.Screenshot.composite_to_stream color path.
+const COLOR_PICKER_TILE = 64;
+class FrozenPixelSampler {
+    constructor(texture, tileSize = COLOR_PICKER_TILE) {
+        this._texture = texture;
+        this.width = texture.get_width();
+        this.height = texture.get_height();
+        this._tileSize = tileSize;
+        this._tile = null;
+        this._inflight = null;
+        this._wanted = null;
+        this._onReady = null;
+        this._disposed = false;
+    }
+    tileRect(px, py) {
+        const w = Math.min(this._tileSize, this.width);
+        const h = Math.min(this._tileSize, this.height);
+        const x = Math.max(0, Math.min(this.width - w, px - Math.floor(w / 2)));
+        const y = Math.max(0, Math.min(this.height - h, py - Math.floor(h / 2)));
+        return [x, y, w, h];
+    }
+    hasPixel(px, py) {
+        const t = this._tile;
+        return Boolean(t && px >= t.x && py >= t.y && px < t.x + t.width && py < t.y + t.height);
+    }
+    coversLoupe(px, py) {
+        const t = this._tile;
+        if (!t)
+            return false;
+        const left = Math.max(0, px - 4), top = Math.max(0, py - 4);
+        const right = Math.min(this.width - 1, px + 4), bottom = Math.min(this.height - 1, py + 4);
+        return left >= t.x && top >= t.y && right < t.x + t.width && bottom < t.y + t.height;
+    }
+    rgb(px, py) {
+        const t = this._tile;
+        if (!t || px < t.x || py < t.y || px >= t.x + t.width || py >= t.y + t.height)
+            return null;
+        const i = (py - t.y) * t.rowstride + (px - t.x) * t.nChannels;
+        return [t.bytes[i], t.bytes[i + 1], t.bytes[i + 2]];
+    }
+    async _fetch(px, py) {
+        const texture = this._texture;
+        if (this._disposed || !texture)
+            return false;
+        const [x, y, width, height] = this.tileRect(px, py);
+        const stream = Gio.MemoryOutputStream.new_resizable();
+        let pixbuf;
+        try {
+            pixbuf = await Shell.Screenshot.composite_to_stream(texture, x, y, width, height,
+                1, null, 0, 0, 1, stream);
+        } finally {
+            stream.close(null);
+        }
+        if (this._disposed || !pixbuf)
+            return false;
+        this._tile = {
+            x, y, width: pixbuf.width, height: pixbuf.height,
+            rowstride: pixbuf.rowstride, nChannels: pixbuf.n_channels,
+            pixbuf, bytes: pixbuf.get_pixels(),
+        };
+        return true;
+    }
+    request(px, py, onReady) {
+        if (this._disposed)
+            return;
+        if (this.coversLoupe(px, py)) {
+            this._wanted = null;
+            return;
+        }
+        this._wanted = [px, py];
+        this._onReady = onReady;
+        if (!this._inflight)
+            this._pump();
+    }
+    async _pump() {
+        while (!this._disposed && this._wanted) {
+            const [px, py] = this._wanted;
+            this._wanted = null;
+            if (this.coversLoupe(px, py))
+                continue;
+            const task = this._fetch(px, py);
+            this._inflight = task;
+            let loaded = false;
+            try {
+                loaded = await task;
+            } catch {
+                // Ignore transient hover errors; click/Enter awaits load() explicitly.
+            } finally {
+                if (this._inflight === task)
+                    this._inflight = null;
+            }
+            if (!this._disposed && loaded)
+                this._onReady?.();
+        }
+    }
+    async load(px, py) {
+        if (this._disposed)
+            return false;
+        if (this.hasPixel(px, py))
+            return true;
+        // Stop queued hover refreshes from replacing the exact committed tile.
+        this._wanted = null;
+        if (this._inflight) {
+            try {
+                await this._inflight;
+            } catch {
+                // Proceed to fetch the requested coordinate below.
+            }
+        }
+        if (this._disposed)
+            return false;
+        if (this.hasPixel(px, py))
+            return true;
+        const task = this._fetch(px, py);
+        this._inflight = task;
+        try {
+            await task;
+        } finally {
+            if (this._inflight === task)
+                this._inflight = null;
+        }
+        return !this._disposed && this.hasPixel(px, py);
+    }
+    dispose() {
+        this._disposed = true;
+        this._wanted = null;
+        this._onReady = null;
+        this._tile = null;
+        this._texture = null;
+    }
+}
+
 // Screenshot-first tools share RegionSelector's stage, modal grab and cleanup.
-// The immutable pixel buffer is read once, never from the overlaid stage.
+// Pixels are sampled only from the frozen stage texture, never the overlaid stage.
 class ScreenTool {
-    constructor(selector, mode, scale, pixbuf, layout) {
+    constructor(selector, mode, scale, sampler, layout) {
         this.selector = selector;
         this.mode = mode;
         this.scale = scale;
         this.layout = layout;
-        this.buffer = pixbuf;
-        this.bytes = pixbuf?.get_pixels();
+        this.sampler = sampler;
+        this._committing = false;
         selector._hint.hide();
         this.label = selector._size;
         // Keep the loupe and swatch visible even on a solid patch matching
         // the sample. CSS padding scales with the theme, actor sizes do not.
         const factor = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        const inset = pixbuf ? Math.ceil(118 / factor) + 10 : 10;
+        const inset = sampler ? Math.ceil(118 / factor) + 10 : 10;
         this.label.set_style(this.label.get_style() + ` border-radius: 8px; padding: ${inset}px 10px 10px 10px;`);
         this.label.show();
-        if (pixbuf) {
+        if (sampler) {
             this.grid = new St.DrawingArea({width: 150, height: 108, reactive: false});
             this.grid.connect('repaint', actor => this.drawGrid(actor));
             selector.add_child(this.grid);
@@ -565,25 +701,34 @@ class ScreenTool {
             this.move(ox + w / 2, oy + h / 2);
         }
     }
+    dispose() {
+        this._committing = false;
+        this.sampler?.dispose();
+    }
     rgb(x, y) {
-        const i = y * this.buffer.rowstride + x * this.buffer.n_channels;
-        return [this.bytes[i], this.bytes[i + 1], this.bytes[i + 2]];
+        return this.sampler?.rgb(x, y) ?? null;
     }
     drawGrid(actor) {
         const ctx = actor.get_context();
         for (let j = -4; j <= 4; ++j) {
             for (let i = -4; i <= 4; ++i) {
                 const x = this.px + i, y = this.py + j;
-                if (x < 0 || y < 0 || x >= this.buffer.width || y >= this.buffer.height)
+                if (x < 0 || y < 0 || x >= this.sampler.width || y >= this.sampler.height)
                     continue;
-                ctx.setSourceRGB(...this.rgb(x, y).map(n => n / 255));
+                const sample = this.rgb(x, y);
+                if (!sample)
+                    continue;
+                ctx.setSourceRGB(...sample.map(n => n / 255));
                 ctx.rectangle(48 + i * 12, 48 + j * 12, 12, 12);
                 ctx.fill();
             }
         }
-        ctx.setSourceRGB(...this.rgb(this.px, this.py).map(n => n / 255));
-        ctx.rectangle(116, 0, 34, 108);
-        ctx.fill();
+        const center = this.rgb(this.px, this.py);
+        if (center) {
+            ctx.setSourceRGB(...center.map(n => n / 255));
+            ctx.rectangle(116, 0, 34, 108);
+            ctx.fill();
+        }
         for (const v of [0, 1]) {
             ctx.setSourceRGB(v, v, v);
             ctx.setLineWidth(v ? 1 : 3);
@@ -603,8 +748,46 @@ class ScreenTool {
         const s = d ? d / (255 - Math.abs(hi + lo - 255)) : 0;
         return `hsl(${Math.round(360 + 60 * h) % 360}, ${Math.round(100 * s)}%, ${Math.round((hi + lo) * 100 / 510)}%)`;
     }
+    _colorReading(px, py, lx, ly, output, [r, g, b]) {
+        const [ox, oy] = output.logical;
+        const s = this.scale;
+        const reading = {rgb: r * 65536 + g * 256 + b, pixels: [px - Math.floor(ox * s), py - Math.floor(oy * s)]};
+        if (s !== 1 || this.layout.length > 1)
+            reading.logical = [lx, ly];
+        return reading;
+    }
+    _refresh() {
+        if (!this.selector._closed && !this._committing && this.last)
+            this.move(...this.last);
+    }
+    _commit() {
+        if (this._committing || !this.sampler || !this.output || !this.last)
+            return;
+        const sample = this.rgb(this.px, this.py);
+        if (sample && this.reading) {
+            this.selector._settle(this.reading);
+            return;
+        }
+        // Freeze the exact click coordinate while awaiting its tile from frozen.texture.
+        const px = this.px, py = this.py, output = this.output;
+        const [lx, ly] = this.last.map(Math.floor);
+        this._committing = true;
+        this.sampler.load(px, py).then(loaded => {
+            if (this.selector._closed)
+                return;
+            const picked = loaded ? this.rgb(px, py) : null;
+            if (!picked) {
+                this.selector._fail(failure('capture_failed', str('gnome.bridge.cannot_freeze_desktop')));
+                return;
+            }
+            this.selector._settle(this._colorReading(px, py, lx, ly, output, picked));
+        }, () => {
+            if (!this.selector._closed)
+                this.selector._fail(failure('capture_failed', str('gnome.bridge.cannot_freeze_desktop')));
+        });
+    }
     move(x, y, finish = false) {
-        if (this.held)
+        if (this.held || this._committing)
             return false;
         const output = this.layout.find(({logical: [ox, oy, w, h]}) => x >= ox && x < ox + w && y >= oy && y < oy + h);
         if (!output)
@@ -615,12 +798,21 @@ class ScreenTool {
         const lines = [];
         const word = (key, params) => str('core.screen_tools.' + key, params);
         const s = this.scale;
-        if (this.buffer) {
-            this.px = Math.min(this.buffer.width - 1, Math.floor(x * s));
-            this.py = Math.min(this.buffer.height - 1, Math.floor(y * s));
-            const [r, g, b] = this.rgb(this.px, this.py);
-            this.reading = {rgb: r * 65536 + g * 256 + b, pixels: [this.px - Math.floor(ox * s), this.py - Math.floor(oy * s)]};
-            lines.push(this.color(r, g, b));
+        let displayReading = null;
+        if (this.sampler) {
+            this.px = Math.max(0, Math.min(this.sampler.width - 1, Math.floor(x * s)));
+            this.py = Math.max(0, Math.min(this.sampler.height - 1, Math.floor(y * s)));
+            const sample = this.rgb(this.px, this.py);
+            if (sample) {
+                const [r, g, b] = sample;
+                this.reading = {rgb: r * 65536 + g * 256 + b, pixels: [this.px - Math.floor(ox * s), this.py - Math.floor(oy * s)]};
+                displayReading = this.reading;
+                lines.push(this.color(r, g, b));
+            } else {
+                this.reading = null;
+                displayReading = {pixels: [this.px - Math.floor(ox * s), this.py - Math.floor(oy * s)]};
+            }
+            this.sampler.request(this.px, this.py, () => this._refresh());
             this.grid.queue_repaint();
         }
         x = Math.floor(x);
@@ -633,17 +825,18 @@ class ScreenTool {
                 const edge = (v, other, base) => (v > other ? Math.ceil : Math.floor)((v - (same ? base : 0)) * s);
                 this.reading.pixels = [edge(a, x, ox), edge(b, y, oy), edge(x, a, ox), edge(y, b, oy)];
             }
+            displayReading = this.reading;
             this.selector._outline({x: Math.min(a, x), y: Math.min(b, y),
                 width: Math.max(1, Math.abs(a - x)), height: Math.max(1, Math.abs(b - y))});
         }
-        if (this.reading && (s !== 1 || this.layout.length > 1))
-            this.reading.logical = [...(this.start ?? []), x, y];
+        if (displayReading && (s !== 1 || this.layout.length > 1))
+            displayReading.logical = [...(this.start ?? []), x, y];
         for (const [key, unit] of [['pixels', word('pixels')], ['logical', word('logical')]]) {
-            const points = this.reading?.[key];
+            const points = displayReading?.[key];
             if (!points)
                 continue;
             const [a, b, endx, endy] = points;
-            if (this.buffer) {
+            if (this.sampler) {
                 lines.push(word('position', {x: a, y: b, unit}));
             } else {
                 const width = Math.abs(a - endx), height = Math.abs(b - endy);
@@ -652,7 +845,7 @@ class ScreenTool {
                     word('endpoints', {x: a, y: b, endx, endy, unit}));
             }
         }
-        lines.push(word(this.buffer ? 'pick_hint' : this.held ? 'copy_hint' : 'drag_hint'));
+        lines.push(word(this.sampler ? 'pick_hint' : this.held ? 'copy_hint' : 'drag_hint'));
         this.label.text = lines.join('\n');
         this.selector.get_accessible().set_description(this.label.text);
         const width = this.label.get_preferred_width(-1)[1], height = this.label.get_preferred_height(-1)[1];
@@ -669,10 +862,15 @@ class ScreenTool {
             const key = event.get_key_symbol();
             if (key === Clutter.KEY_Escape)
                 this.selector.cancel();
-            else if (this.reading && (key === Clutter.KEY_Return || key === Clutter.KEY_KP_Enter ||
-                ((key === Clutter.KEY_c || key === Clutter.KEY_C) && event.get_state() & Clutter.ModifierType.CONTROL_MASK)))
-                this.selector._settle(this.reading);
-            else if (this.buffer) {
+            else if (this._committing)
+                return;
+            else if ((this.sampler || this.reading) && (key === Clutter.KEY_Return || key === Clutter.KEY_KP_Enter ||
+                ((key === Clutter.KEY_c || key === Clutter.KEY_C) && event.get_state() & Clutter.ModifierType.CONTROL_MASK))) {
+                if (this.sampler)
+                    this._commit();
+                else
+                    this.selector._settle(this.reading);
+            } else if (this.sampler) {
                 const step = new Map([[Clutter.KEY_Left, [-1, 0]], [Clutter.KEY_Right, [1, 0]],
                     [Clutter.KEY_Up, [0, -1]], [Clutter.KEY_Down, [0, 1]]]).get(key);
                 if (step)
@@ -683,7 +881,7 @@ class ScreenTool {
         } else if (type === Clutter.EventType.BUTTON_PRESS) {
             if (event.get_button() === Clutter.BUTTON_SECONDARY)
                 this.selector.cancel();
-            else if (event.get_button() === Clutter.BUTTON_PRIMARY && !this.buffer) {
+            else if (event.get_button() === Clutter.BUTTON_PRIMARY && !this.sampler) {
                 const wasHeld = this.held;
                 this.held = false;
                 if (!this.move(...event.get_coords())) {
@@ -695,9 +893,12 @@ class ScreenTool {
                 this.move(...this.start);
             }
         } else if (type === Clutter.EventType.BUTTON_RELEASE && event.get_button() === Clutter.BUTTON_PRIMARY) {
-            if (this.buffer && this.reading)
-                this.selector._settle(this.reading);
-            else if (this.start) {
+            if (this.sampler) {
+                if (!this._committing) {
+                    this.move(...event.get_coords());
+                    this._commit();
+                }
+            } else if (this.start) {
                 if (!this.move(...event.get_coords(), true))
                     this.move(...this.last, true);
             }
@@ -738,6 +939,7 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
         this._region = null;
         this._start = null;
         this._finish = null;
+        this._reject = null;
         this._grab = null;
         this._closed = false;
         this.connect('captured-event', (_actor, event) => this._input(event));
@@ -917,6 +1119,7 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
     selectAsync() {
         return new Promise((resolve, reject) => {
             this._finish = resolve;
+            this._reject = reject;
             try {
                 this.show();
                 this._grab = Main.pushModal(this);
@@ -931,6 +1134,7 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
                 });
             } catch (error) {
                 this._finish = null;
+                this._reject = null;
                 this._cleanup();
                 reject(error);
             }
@@ -940,6 +1144,8 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
         if (this._closed)
             return;
         this._closed = true;
+        this._tool?.dispose?.();
+        this._tool = null;
         const grab = this._grab;
         this._grab = null;
         if (grab)
@@ -954,8 +1160,16 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
     _settle(value) {
         const finish = this._finish;
         this._finish = null;
+        this._reject = null;
         this._cleanup();
         finish?.(value);
+    }
+    _fail(error) {
+        const reject = this._reject;
+        this._finish = null;
+        this._reject = null;
+        this._cleanup();
+        reject?.(error);
     }
     cancel() {
         this._settle(null);
@@ -1879,26 +2093,41 @@ export default class PutgdExtension extends Extension {
                     } else {
                         this._dismissOwnBanners(request.sender, limits.ownNotificationIds);
                     }
-                    let pixbuf;
+                    let sampler;
                     if (limits.tool && limits.tool !== 'ruler') {
                         const width = frozen.texture.get_width(), height = frozen.texture.get_height();
+                        check(width > 0 && height > 0, 'capture_failed', str('gnome.bridge.cannot_freeze_desktop'));
                         check(width * height <= limits.imagePixels && width * height * 4 <= limits.imageBytes,
                             'input_excessive', str('gnome.bridge.monitor_capture_exceeds_image_limits'));
-                        const stream = Gio.MemoryOutputStream.new_resizable();
-                        pixbuf = await Shell.Screenshot.composite_to_stream(frozen.texture, 0, 0, width, height,
-                            1, null, 0, 0, 1, stream);
-                        stream.close(null);
-                        this._alive(request);
-                        check(pixbuf, 'capture_failed', str('gnome.bridge.cannot_freeze_desktop'));
+                        sampler = new FrozenPixelSampler(frozen.texture);
+                        try {
+                            const [gx, gy] = global.get_pointer();
+                            const inside = request.layout.some(({logical: [ox, oy, w, h]}) =>
+                                gx >= ox && gx < ox + w && gy >= oy && gy < oy + h);
+                            const [ox0, oy0, w0, h0] = request.layout[0].logical;
+                            const initPx = Math.max(0, Math.min(width - 1, Math.floor((inside ? gx : ox0 + w0 / 2) * frozen.scale)));
+                            const initPy = Math.max(0, Math.min(height - 1, Math.floor((inside ? gy : oy0 + h0 / 2) * frozen.scale)));
+                            const loaded = await sampler.load(initPx, initPy);
+                            this._alive(request);
+                            check(loaded, 'capture_failed', str('gnome.bridge.cannot_freeze_desktop'));
+                        } catch (error) {
+                            sampler.dispose();
+                            throw error;
+                        }
                     }
                     const selector = new RegionSelector(false, request.layout.map(m => ({x: m.logical[0], y: m.logical[1], width: m.logical[2], height: m.logical[3], density: frozen ? frozen.scale : m.density})), request.limits.outcome, frozen?.content ?? null, request.limits.appearance ?? {});
                     this._selector = request.selector = selector;
                     if (limits.tool)
-                        selector._tool = new ScreenTool(selector, limits.tool, frozen.scale, pixbuf, request.layout);
+                        selector._tool = new ScreenTool(selector, limits.tool, frozen.scale, sampler, request.layout);
                     request.stage = 'region-select';
-                    selected = await selector.selectAsync();
-                    request.selector = null;
-                    this._selector = null;
+                    try {
+                        selected = await selector.selectAsync();
+                    } finally {
+                        if (request.selector === selector)
+                            request.selector = null;
+                        if (this._selector === selector)
+                            this._selector = null;
+                    }
                     this._alive(request);
                 }
                 check(selected, 'cancelled', str('gnome.bridge.gnome_region_selection_cancelled'));
