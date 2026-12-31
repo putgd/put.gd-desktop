@@ -30,6 +30,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSet>
 #include <QScrollBar>
 #include <QToolButton>
 #include <QTabBar>
@@ -375,32 +376,36 @@ private slots:
   MainWindow window(fixture.session);window.resize(1000,640);window.show();window.activateWindow();QVERIFY(putgd::test::waitForWindowActive(&window));
   auto* header=window.findChild<Ui::WindowHeader*>("windowHeader");auto* menu=header->menuButton();QStringList wrong;QHash<QString,QList<QWidget*>> orders;
   const auto name=[](QWidget* w){for(auto* at=w;at;at=at->parentWidget())if(!at->objectName().isEmpty())return at->objectName();return QString(w->metaObject()->className());};
-  const auto press=[&](Qt::Key key){QList<QWidget*> stops;menu->setFocus(Qt::TabFocusReason);
+  const auto press=[&](Qt::Key key,const QString& page){QList<QWidget*> stops;menu->setFocus(Qt::TabFocusReason);
    do{QTest::keyClick(window.focusWidget(),key,key==Qt::Key_Backtab?Qt::ShiftModifier:Qt::NoModifier);stops.append(window.focusWidget());}while(stops.last()&&stops.last()!=menu&&stops.size()<200);
-   stops.removeLast();return stops;};
-  const auto walk=[&](QWidget* list,QWidget* shown,const QString& page){
+   if(stops.last()!=menu)wrong.append(page+": never comes back to the menu button");
+   stops.removeLast();if(QSet<QWidget*>(stops.cbegin(),stops.cend()).size()!=stops.size())wrong.append(page+": stops at a control twice");
+   return stops;};
+  const auto walk=[&](QWidget* list,QWidget* shown,const QString& page,const QStringList& below){
    auto* scroll=qobject_cast<QScrollArea*>(shown);auto* body=scroll?scroll->widget():shown;
-   putgd::test::settle(20);
-   const bool again=orders.contains(page);auto there=press(again?Qt::Key_Backtab:Qt::Key_Tab);const QString key=again?"Shift+Tab":"Tab";
+   // Reload from file… and Retry saving stand below every page.
+   const bool again=orders.contains(page);const QString key=again?"Shift+Tab":"Tab";for(const auto& button:below){auto* at=window.findChild<QWidget*>(button);at->parentWidget()->show();at->show();}
+   putgd::test::settle(20);auto there=press(again?Qt::Key_Backtab:Qt::Key_Tab,page);
+   for(auto* control:body->findChildren<QWidget*>())if(control->isVisible()&&control->isEnabled()&&(control->focusPolicy()&Qt::TabFocus)&&!control->focusProxy()&&!there.contains(control))wrong.append(QString("%1: %2 never reaches %3").arg(page,key,name(control)));
    if(again){
     std::reverse(there.begin(),there.end());
     // A page can show more or fewer controls by then. Those it had both times keep their order.
     auto first=orders[page],second=there;first.removeIf([&](QWidget* stop){return !there.contains(stop);});second.removeIf([&](QWidget* stop){return !orders[page].contains(stop);});
     if(first.size()<8||first!=second)wrong.append(page+": Shift+Tab goes another way back");
    }else orders[page]=there;
-   // The parts in the order they come: the header, the list, the page, and the header's window buttons.
-   QString parts;QRect before;QWidget* last=nullptr;for(auto* stop:there){const QChar part=header->isAncestorOf(stop)?'h':stop==list?'l':stop!=shown&&shown->isAncestorOf(stop)?'p':'-';if(part!='-'&&!parts.endsWith(part))parts.append(part);
+   // The parts in the order they come: the header, the list and its button, the page, what stands below it, and the header's window buttons.
+   QString parts;QRect before;QWidget* last=nullptr;for(auto* stop:there){const QChar part=header->isAncestorOf(stop)?'h':list->parentWidget()->isAncestorOf(stop)&&!shown->isAncestorOf(stop)?'l':below.contains(stop->objectName())?'b':stop!=shown&&shown->isAncestorOf(stop)?'p':'-';if(part!='-'&&!parts.endsWith(part))parts.append(part);
     if(part!='p')continue;
     const QRect at(stop->mapTo(body,QPoint()),stop->size());
     if(last&&at.bottom()<before.top())wrong.append(QString("%1: %2 has %3 before %4, which stands higher").arg(page,key,name(last),name(stop)));
     before=at;last=stop;}
-   if(!parts.startsWith("hlp")||parts.count('p')!=1)wrong.append(QString("%1: with %2 the parts come as %3").arg(page,key,parts));};
+   if(!parts.startsWith("hlpb")||parts.count('p')!=1||parts.count('b')!=1)wrong.append(QString("%1: with %2 the parts come as %3").arg(page,key,parts));};
   for(int time=0;time<2;++time){
    window.navigate("settings");auto* tabs=window.findChild<QTabWidget*>("settingsTabs");
-   for(const char* page:{"General","Capture","Output","Shorteners","Text","Shortcuts","Advanced","Errors"}){window.settings()->showPage(page);walk(window.findChild<QWidget*>("settingsNavigation"),tabs->currentWidget(),page);}
+   for(const char* page:{"General","Capture","Output","Shorteners","Text","Shortcuts","Advanced","Errors"}){window.settings()->showPage(page);walk(window.findChild<QWidget*>("settingsNavigation"),tabs->currentWidget(),page,{"reloadConflict","retryAutosave"});}
    window.navigate("destinations");auto* scroll=window.findChild<QScrollArea*>("destinationScroll");auto* advanced=window.findChild<QToolButton*>("advancedSettings");
    for(const auto& [kind,settings]:kinds){QVERIFY(window.settings()->selectDestination("demo-"+kind));
-    for(const bool open:{false,true}){if(open&&!advanced->isVisible())break;advanced->setChecked(open);walk(window.findChild<QWidget*>("destinationList"),scroll,kind+(open?" with advanced settings":""));}}
+    for(const bool open:{false,true}){if(open&&!advanced->isVisible())break;advanced->setChecked(open);walk(window.findChild<QWidget*>("destinationList"),scroll,kind+(open?" with advanced settings":""),{"reloadDestinationConflict","retryDestinationAutosave"});}}
   }
   QVERIFY(orders.size()>23);QVERIFY2(wrong.isEmpty(),qPrintable(QString::number(wrong.size())+"\n"+wrong.join("\n")));
  }

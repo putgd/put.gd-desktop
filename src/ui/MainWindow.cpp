@@ -125,6 +125,8 @@ void orderNavigation(Ui::WindowHeader* header,QWidget* tabs_,const QList<QToolBu
  // Each page's internal order stays. It is read from the tabs on, before anything moves: a page made later stands before them.
  QList<QWidget*> content;for(auto* next=tabs_->nextInFocusChain();next!=tabs_;next=next->nextInFocusChain())if(next!=header&&!header->isAncestorOf(next)&&!actionButtons_.contains(qobject_cast<QToolButton*>(next))&&next->focusPolicy()!=Qt::NoFocus)content.append(next);
  // The persistent commands come first, then the content. Chrome is last.
+ // The recovery buttons of Settings and Destinations stand below every page, also one made after them.
+ std::stable_partition(content.begin(),content.end(),[](QWidget* control){return !control->property("belowPages").toBool();});
  QWidget* last=header->menuButton();QWidget::setTabOrder(last,tabs_);last=tabs_;for(auto* button:actionButtons_){QWidget::setTabOrder(last,button);last=button;}
  for(auto* control:content){QWidget::setTabOrder(last,control);last=control;}header->chromeAfter(last);
 }
