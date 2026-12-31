@@ -122,16 +122,23 @@ public:
     using SaveCopyRenameHook = std::function<CopyPlacement(const QString& from, const QString& to, bool replace)>;
     using SaveCopyWorkerHook = std::function<void(QThread* thread, const std::atomic_bool& cancel)>;
     using SaveCopyChunkHook = std::function<void(const QString& partPath, qint64 bytesWritten)>;
-    void setSaveCopyHooksForTesting(SaveCopyRenameHook renameHook, SaveCopyWorkerHook workerHook = {}, SaveCopyChunkHook chunkHook = {}) {
+    using SaveCopyCloseHook = std::function<void(const QString& partPath, qint64 bytesWritten)>;
+    using SaveCopyUnlinkHook = std::function<void(const QString& partPath, std::function<void()> doUnlink)>;
+    void setSaveCopyHooksForTesting(SaveCopyRenameHook renameHook, SaveCopyWorkerHook workerHook = {},
+                                    SaveCopyChunkHook chunkHook = {}, SaveCopyCloseHook closeHook = {}) {
         saveCopyRenameHookForTesting_ = std::move(renameHook);
         saveCopyWorkerHookForTesting_ = std::move(workerHook);
         saveCopyChunkHookForTesting_ = std::move(chunkHook);
+        saveCopyCloseHookForTesting_ = std::move(closeHook);
     }
     void setSaveCopyShutdownStallTimeoutForTesting(int stallMs) {
         saveCopyStallTimeoutMs_ = stallMs;
     }
     void setSaveCopyWorkerExitHookForTesting(std::function<void()> hook) {
         saveCopyWorkerExitHookForTesting_ = std::move(hook);
+    }
+    void setSaveCopyUnlinkHookForTesting(SaveCopyUnlinkHook hook) {
+        saveCopyUnlinkHookForTesting_ = std::move(hook);
     }
     void setNoReplaceFallbackForTesting(NoReplaceFallbackMode mode) { saveCopyNoReplaceModeForTesting_ = mode; }
     static CopyPlacement tryPlaceSameFsForTesting(const QString& from, const QString& to, bool replace,
@@ -154,6 +161,7 @@ private:
     struct SaveCopyTask {
         std::atomic_bool cancel{false};
         std::atomic_bool discardPending{false};
+        std::atomic_bool allBytesWritten{false};
         std::atomic_int64_t bytesWritten{0};
         std::atomic_int64_t lastProgressMs{0};
         std::atomic_bool failed{false};
@@ -161,6 +169,7 @@ private:
         std::condition_variable cv;
         bool finished = false;
         bool preserveOnCancel = false;
+        QString partPath;
         QString pendingFile;
         QString pendingJson;
     };
@@ -311,6 +320,8 @@ private:
     SaveCopyRenameHook saveCopyRenameHookForTesting_;
     SaveCopyWorkerHook saveCopyWorkerHookForTesting_;
     SaveCopyChunkHook saveCopyChunkHookForTesting_;
+    SaveCopyCloseHook saveCopyCloseHookForTesting_;
+    SaveCopyUnlinkHook saveCopyUnlinkHookForTesting_;
     std::function<void()> saveCopyWorkerExitHookForTesting_;
     NoReplaceFallbackMode saveCopyNoReplaceModeForTesting_ = NoReplaceFallbackMode::Normal;
     QString stagingRoot_;

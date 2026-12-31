@@ -7,7 +7,7 @@
   target_compile_definitions(test_recording_service PRIVATE PUTGD_CLI_PATH="$<TARGET_FILE:putgd-cli>")
   add_dependencies(test_recording_service putgd-cli)
   add_test(NAME recording_service_integration COMMAND test_recording_service)
-  set_tests_properties(recording_service_integration PROPERTIES TIMEOUT 180)
+  set_tests_properties(recording_service_integration PROPERTIES TIMEOUT 240)
   # Text recognition (#1428) non-persistence and secret-code withholding, with a fake backend.
   add_executable(test_text_service tests/integration/test_text_service.cpp)
   target_link_libraries(test_text_service PRIVATE putgd_app Qt6::Network Qt6::Test)

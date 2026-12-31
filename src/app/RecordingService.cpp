@@ -172,15 +172,26 @@ RecordingService::CopyPlacement tryRenameSameFs(
     if (::rename(src.constData(), dst.constData()) == 0) return RecordingService::CopyPlacement::Moved;
     return errno == EXDEV ? RecordingService::CopyPlacement::CrossDevice : RecordingService::CopyPlacement::Failed;
 }
+struct CopyOptions {
+    RecordingService::NoReplaceFallbackMode noReplaceMode = RecordingService::NoReplaceFallbackMode::Normal;
+    RecordingService::SaveCopyChunkHook chunkHook;
+    RecordingService::SaveCopyCloseHook closeHook;
+    std::atomic_int64_t* bytesWrittenOut = nullptr;
+    std::atomic_int64_t* lastProgressMsOut = nullptr;
+    // Invoked right after ::open(part, O_CREAT | O_EXCL) succeeds; returning false cancels immediately.
+    std::function<bool(const QString& partPath)> onPartCreated;
+    // Invoked right after all bytes are written (got == 0), before fchmod/close/rename;
+    // returning false cancels without committing or renaming.
+    std::function<bool()> onAllBytesWritten;
+    // Invoked once the part file has been committed or cleaned up before returning.
+    std::function<void()> onPartReleased;
+};
 // Cross-filesystem fallback: copies `srcFd` into a private sibling temp file beside `to`
 // and moves it into place only once the whole copy finishes, so a full disk, cancellation
 // or lost drive leaves any existing destination untouched.
 CopyResult copyFdToDestination(
     int srcFd, mode_t mode, const QString& to, bool replace, const std::atomic_bool* cancel,
-    RecordingService::NoReplaceFallbackMode noReplaceMode = RecordingService::NoReplaceFallbackMode::Normal,
-    const RecordingService::SaveCopyChunkHook& chunkHook = {},
-    std::atomic_int64_t* bytesWrittenOut = nullptr,
-    std::atomic_int64_t* lastProgressMsOut = nullptr) {
+    const CopyOptions& opts = {}) {
     if (cancel && cancel->load()) return CopyResult::Cancelled;
     const QByteArray dstBytes = QFile::encodeName(to);
     if (!replace) {
@@ -196,7 +207,9 @@ CopyResult copyFdToDestination(
     const auto cleanup = qScopeGuard([&] {
         if (dstFd >= 0) ::close(dstFd);
         if (!committed) ::unlink(partBytes.constData());
+        if (opts.onPartReleased) opts.onPartReleased();
     });
+    if (opts.onPartCreated && !opts.onPartCreated(part)) return CopyResult::Cancelled;
     // 128 KiB chunks align with Linux FUSE max_write and keep progress timestamps
     // advancing well within the 10 s shutdown stall bound even on very slow (~20-50 KB/s) folders.
     std::vector<char> buffer(128 * 1024);
@@ -219,17 +232,20 @@ CopyResult copyFdToDestination(
             if (n <= 0) return CopyResult::Failed;
             written += n;
             totalWritten += n;
-            if (bytesWrittenOut) bytesWrittenOut->store(totalWritten, std::memory_order_relaxed);
-            if (lastProgressMsOut) lastProgressMsOut->store(steadyNowMs(), std::memory_order_relaxed);
+            if (opts.bytesWrittenOut) opts.bytesWrittenOut->store(totalWritten, std::memory_order_relaxed);
+            if (opts.lastProgressMsOut) opts.lastProgressMsOut->store(steadyNowMs(), std::memory_order_relaxed);
         }
-        if (chunkHook) chunkHook(part, totalWritten);
+        if (opts.chunkHook) opts.chunkHook(part, totalWritten);
     }
+    if (cancel && cancel->load()) return CopyResult::Cancelled;
+    if (opts.onAllBytesWritten && !opts.onAllBytesWritten()) return CopyResult::Cancelled;
     if (mode != 0 && ::fchmod(dstFd, mode & mode_t(0777)) != 0) {}
+    if (opts.closeHook) opts.closeHook(part, totalWritten);
     const int closeRc = ::close(dstFd);
     dstFd = -1;
     if (closeRc != 0) return CopyResult::Failed;
     if (cancel && cancel->load()) return CopyResult::Cancelled;
-    if (tryRenameSameFs(part, to, replace, noReplaceMode) != RecordingService::CopyPlacement::Moved)
+    if (tryRenameSameFs(part, to, replace, opts.noReplaceMode) != RecordingService::CopyPlacement::Moved)
         return CopyResult::Failed;
     committed = true;
     return CopyResult::Copied;
@@ -486,10 +502,11 @@ void RecordingService::shutdown() {
         std::lock_guard<std::mutex> lock(saveCopyGate_->mutex);
         saveCopyGate_->service = nullptr;
     }
-    // Wait for any in-flight cross-FS Save a copy worker as long as bytes keep advancing.
-    // A progressing copy finishes and commits cleanly (unlinking its pending handoff);
-    // a stalled folder (no progress for saveCopyStallTimeoutMs_) is detached with its
-    // pending-copies/ handoff intact so next startup recovers the full recording without hanging Quit.
+    // Wait for any in-flight cross-FS Save a copy worker as long as bytes keep advancing,
+    // and without a time limit once all bytes are written (so a slow remote close() + rename()
+    // finishes cleanly). A stalled write (no progress for saveCopyStallTimeoutMs_) is detached
+    // with its pending-copies/ handoff intact and its .part file unlinked on a bounded helper
+    // thread so next startup recovers the full recording without hanging Quit.
     const qint64 shutdownStartMs = steadyNowMs();
     for (auto& worker : saveCopyWorkers_) {
         if (!worker.thread.joinable()) continue;
@@ -497,10 +514,16 @@ void RecordingService::shutdown() {
         const bool discarded = task->discardPending.load();
         const qint64 stallLimit = discarded ? 100 : std::max(0, saveCopyStallTimeoutMs_);
         bool finished = false;
+        QString partToRemove;
         {
             std::unique_lock<std::mutex> lock(task->mutex);
             for (;;) {
                 if (task->finished) {
+                    finished = true;
+                    break;
+                }
+                if (!discarded && task->allBytesWritten.load(std::memory_order_acquire)) {
+                    task->cv.wait(lock, [&] { return task->finished; });
                     finished = true;
                     break;
                 }
@@ -510,18 +533,59 @@ void RecordingService::shutdown() {
                     discarded
                         ? (nowMs - shutdownStartMs)
                         : (nowMs - task->lastProgressMs.load(std::memory_order_relaxed)));
-                if (stallElapsed >= stallLimit) break;
+                if (stallElapsed >= stallLimit) {
+                    task->cancel.store(true);
+                    partToRemove = task->partPath;
+                    break;
+                }
                 const qint64 remainingStall = stallLimit - stallElapsed;
                 const qint64 sliceMs = std::min<qint64>(200, remainingStall);
-                if (sliceMs <= 0) break;
-                task->cv.wait_for(lock, std::chrono::milliseconds(sliceMs), [&] { return task->finished; });
+                if (sliceMs <= 0) {
+                    task->cancel.store(true);
+                    partToRemove = task->partPath;
+                    break;
+                }
+                task->cv.wait_for(lock, std::chrono::milliseconds(sliceMs), [&] {
+                    return task->finished || (!discarded && task->allBytesWritten.load(std::memory_order_acquire));
+                });
             }
         }
         if (finished) {
             worker.thread.join();
         } else {
-            task->cancel.store(true);
             worker.thread.detach();
+            if (!partToRemove.isEmpty()) {
+                struct UnlinkState {
+                    std::mutex mutex;
+                    std::condition_variable cv;
+                    bool done = false;
+                };
+                auto unlinkState = std::make_shared<UnlinkState>();
+                const auto unlinkHook = saveCopyUnlinkHookForTesting_;
+                const QByteArray partBytes = QFile::encodeName(partToRemove);
+                std::thread unlinkThread([unlinkState, unlinkHook, partToRemove, partBytes]() {
+                    const auto doUnlink = [partBytes]() { ::unlink(partBytes.constData()); };
+                    if (unlinkHook) unlinkHook(partToRemove, doUnlink);
+                    else doUnlink();
+                    {
+                        std::lock_guard<std::mutex> lock(unlinkState->mutex);
+                        unlinkState->done = true;
+                    }
+                    unlinkState->cv.notify_all();
+                });
+                bool unlinkDone = false;
+                {
+                    std::unique_lock<std::mutex> lock(unlinkState->mutex);
+                    unlinkDone = unlinkState->cv.wait_for(
+                        lock, std::chrono::milliseconds(500),
+                        [&] { return unlinkState->done; });
+                }
+                if (unlinkDone) {
+                    unlinkThread.join();
+                } else {
+                    unlinkThread.detach();
+                }
+            }
         }
     }
     saveCopyWorkers_.clear();
@@ -762,11 +826,12 @@ void RecordingService::fail(Error error) {
     auto s = std::move(*session_);
     session_.reset();
     if (s.saveCopy) {
-        s.saveCopy->cancel.store(true);
-        if (cancelled) {
-            s.saveCopy->discardPending.store(true);
-            unlinkPendingCopy(s.saveCopy->pendingJson, s.saveCopy->pendingFile);
+        {
+            std::lock_guard<std::mutex> lock(s.saveCopy->mutex);
+            s.saveCopy->cancel.store(true);
+            if (cancelled) s.saveCopy->discardPending.store(true);
         }
+        if (cancelled) unlinkPendingCopy(s.saveCopy->pendingJson, s.saveCopy->pendingFile);
     }
     if (cancelled) clearRetainedPendingCopy(s);
     backend_->discard(s.op.id);
@@ -790,8 +855,11 @@ void RecordingService::cancelActive(JsonReply reply) {
     auto s = std::move(*session_);
     session_.reset();
     if (s.saveCopy) {
-        s.saveCopy->cancel.store(true);
-        s.saveCopy->discardPending.store(true);
+        {
+            std::lock_guard<std::mutex> lock(s.saveCopy->mutex);
+            s.saveCopy->cancel.store(true);
+            s.saveCopy->discardPending.store(true);
+        }
         unlinkPendingCopy(s.saveCopy->pendingJson, s.saveCopy->pendingFile);
     }
     clearRetainedPendingCopy(s);
@@ -1555,11 +1623,16 @@ void RecordingService::commandSession(const QString& command, const QJsonObject&
         const bool cancelExport = reviewAction == "cancelExport";
         if (s.state == RecordingState::Exporting && !inspect && !cancelExport) { reply({"recording_state", putgd::strings::resident::recording_service::the_review_controls_are_disabled(), {{"state", recording::stateName(s.state)}}}, {}); return; }
         if (cancelExport && s.saveCopy) {
-            s.saveCopy->cancel.store(true);
-            if (!s.saveCopy->preserveOnCancel) {
-                s.saveCopy->discardPending.store(true);
-                unlinkPendingCopy(s.saveCopy->pendingJson, s.saveCopy->pendingFile);
+            bool discard = false;
+            {
+                std::lock_guard<std::mutex> lock(s.saveCopy->mutex);
+                s.saveCopy->cancel.store(true);
+                if (!s.saveCopy->preserveOnCancel) {
+                    s.saveCopy->discardPending.store(true);
+                    discard = true;
+                }
             }
+            if (discard) unlinkPendingCopy(s.saveCopy->pendingJson, s.saveCopy->pendingFile);
             reply({}, {{"action", reviewAction}, {"state", recording::stateName(s.state)}, {"edit", s.edit.toJson()}});
             return;
         }
@@ -1770,15 +1843,40 @@ void RecordingService::exportTo(const QString& command, const QJsonObject& param
             auto gate = saveCopyGate_;
             auto workerHook = saveCopyWorkerHookForTesting_;
             auto chunkHook = saveCopyChunkHookForTesting_;
+            auto closeHook = saveCopyCloseHookForTesting_;
             auto exitHook = saveCopyWorkerExitHookForTesting_;
-            std::thread worker([gate, generation, fdGuard, destination, overwrite, bytes, durationUs, edit, config, done, task, workerHook, chunkHook, noReplaceMode, exitHook]() {
+            std::thread worker([gate, generation, fdGuard, destination, overwrite, bytes, durationUs, edit, config, done, task, workerHook, chunkHook, closeHook, noReplaceMode, exitHook]() {
                 const auto onExit = qScopeGuard([exitHook] {
                     if (exitHook) exitHook();
                 });
                 if (workerHook) workerHook(QThread::currentThread(), task->cancel);
+                CopyOptions copyOpts;
+                copyOpts.noReplaceMode = noReplaceMode;
+                copyOpts.chunkHook = chunkHook;
+                copyOpts.closeHook = closeHook;
+                copyOpts.bytesWrittenOut = &task->bytesWritten;
+                copyOpts.lastProgressMsOut = &task->lastProgressMs;
+                copyOpts.onPartCreated = [task](const QString& partPath) {
+                    std::lock_guard<std::mutex> lock(task->mutex);
+                    if (task->cancel.load()) return false;
+                    task->partPath = partPath;
+                    return true;
+                };
+                copyOpts.onAllBytesWritten = [task]() {
+                    {
+                        std::lock_guard<std::mutex> lock(task->mutex);
+                        if (task->cancel.load()) return false;
+                        task->allBytesWritten.store(true, std::memory_order_release);
+                    }
+                    task->cv.notify_all();
+                    return true;
+                };
+                copyOpts.onPartReleased = [task]() {
+                    std::lock_guard<std::mutex> lock(task->mutex);
+                    task->partPath.clear();
+                };
                 const CopyResult outcome = copyFdToDestination(
-                    *fdGuard, S_IRUSR | S_IWUSR, destination, overwrite, &task->cancel,
-                    noReplaceMode, chunkHook, &task->bytesWritten, &task->lastProgressMs);
+                    *fdGuard, S_IRUSR | S_IWUSR, destination, overwrite, &task->cancel, copyOpts);
                 if (*fdGuard >= 0) {
                     ::close(*fdGuard);
                     *fdGuard = -1;
