@@ -1,3 +1,0 @@
-# Catalog text compared with a stored value. Delete an entry with its site.
-# path<TAB>sha1 of the match<TAB>reason.
-src/ui/SettingsWindow.cpp	77acc408b740fc8f610912eec784896e45cf6346	An .sxcu import renames a Custom uploader destination whose saved label is still custom_uploader_default (#2483): the profile's saved name is the default name put.gd itself saved when it created the destination; old configs hold the English default.

@@ -85,11 +85,6 @@ def substitute(template, entries):
     return script
 
 
-def ids(template):
-    """The catalog ids a template names."""
-    return [m.group("single") or m.group("double") or m.group("raw") for m in MARKER.finditer(template)]
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--catalog", required=True, type=Path, help="src/strings/en")

@@ -39,9 +39,8 @@ This script validates the catalog, then writes, byte for byte the same on every 
   --python F        strings.py for the MCP helper
 
 A file whose bytes are unchanged is not rewritten, so the build recompiles only
-what includes a changed area. --list-areas prints the C++ areas for CMake, and
---check F compares a committed output (the MCP helper's strings.py) with what
-the catalog generates now.
+what includes a changed area. --check F compares a committed output (the MCP
+helper's strings.py) with what the catalog generates now.
 
 en.cat, little-endian:
   0   8   magic "PUTGDSTR"
@@ -689,7 +688,6 @@ def outputs(entries, names=()):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--catalog", required=True, type=Path, help="src/strings/en, or one TOML file")
-    parser.add_argument("--list-areas", action="store_true", help="print the areas, one per line, and stop")
     parser.add_argument("--headers", type=Path)
     for option in ("catalog-cpp", "cat", "js", "sh", "c-header", "python"):
         parser.add_argument("--" + option, type=Path)
@@ -702,9 +700,6 @@ def main(argv=None):
         print(error, file=sys.stderr)
         return 1
     names = areas(args.catalog)
-    if args.list_areas:
-        print("\n".join(names))
-        return 0
     result = outputs(entries, names)
     if args.check:
         if not args.check.is_file() or args.check.read_text(encoding="utf-8") != result["python"]:
