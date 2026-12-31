@@ -613,8 +613,8 @@ private slots:
   PUTGD_TRY_COMPARE(operations_->diagnostics()["activeOperations"].toInt(),0);
  }
  void albumWaitsForTheGate() {
-  const QByteArray bytes("made-up album item");const auto path=write(files("album.txt"),bytes);std::atomic_bool reading{true};
-  provider_->pageable=true;QJsonObject returned;
+  const QByteArray bytes("made-up album item");const auto path=write(files("album.txt"),bytes);std::atomic_bool reading{false};
+  provider_->pageable=true;QJsonObject returned;operations_->setEncryptHelperForTesting(QCoreApplication::applicationDirPath()+"/putgd-cli");
   const auto leave=qScopeGuard([this]{operations_->setUploadGate({});operations_->setEncryptHooks({},{});operations_->setPageDraftReturn({},{});provider_->pageable=false;provider_->bind={};});
   operations_->setUploadGate([&reading]{return reading?Error{"initializing","put.gd is reading its saved credentials",{}}:Error{};});
   operations_->setEncryptHooks([](const QString&,const QJsonObject&){return QJsonObject{{"state","passed"}};},{});
@@ -624,14 +624,19 @@ private slots:
    if(reading)return Error{"credential_setup_required","Unlock the saved credentials",{}};
    destination.binding={{"accountId","made-up"}};return Error{};};
   const auto phase=[this](const QString& id){return wait([&](JsonReply reply){operations_->inspect(id,std::move(reply));})["phase"].toString();};
+  // An album holds History items: one is uploaded before the wait.
+  const auto item=wait([&](JsonReply reply){operations_->uploadFiles({path},{},"system",std::move(reply));})["operationId"].toString();
+  QCOMPARE(finished(item)["state"].toString(),QString("completed"));
+  Error error;const auto kept=HistoryStore(operations_->databasePath()).operation(item,&error).items.value(0).artifact;QVERIFY(!kept.id.isEmpty());
+  reading=true;
   const auto share=[&](const QString& title){
    OperationService::PageAdmission admission;OperationService::PageSource source;
-   source.path=path;source.name="album.txt";source.type="text/plain";source.bytes=bytes.size();source.sha256=QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());
+   source.path=kept.path;source.historyId=kept.id;source.operationId=item;source.name="album.txt";source.type="text/plain";source.bytes=bytes.size();source.sha256=QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());
    admission.sources={source};admission.title=title;admission.profileId=operations_->defaultProfileId();admission.composer=true;
    admission.manifest={{"v",1},{"title",title},{"items",QJsonArray{QJsonObject{{"name",source.name},{"type",source.type},{"size",double(source.bytes)},{"caption",""}}}}};
    admission.contentBytes=OperationService::pageBundleBytes(admission.manifest);admission.encrypt={{"enabled",false}};admission.draft={{"title",title},{"rows",QJsonArray{}}};
-   Error error;const auto accepted=wait([&](JsonReply reply){operations_->sharePage(std::move(admission),std::move(reply));},&error);
-   if(error)qWarning("%s",qPrintable(error.message));return accepted["operationId"].toString();};
+   Error refused;const auto accepted=wait([&](JsonReply reply){operations_->sharePage(std::move(admission),std::move(reply));},&refused);
+   if(refused)qWarning("%s",qPrintable(refused.message));return accepted["operationId"].toString();};
   const auto cancelled=share("Cancelled album"),shared=share("Shared album");QVERIFY(!cancelled.isEmpty()&&!shared.isEmpty());
   PUTGD_COMPARE_STEADY(phase(shared),QString("queued"),300);
   // Cancel gives the album back to its window.
@@ -641,7 +646,7 @@ private slots:
   reading=false;
   const auto done=finished(shared);
   QVERIFY2(done["state"].toString()=="completed",qPrintable(done["error"].toObject()["message"].toString()));
-  Error error;QCOMPARE(HistoryStore(operations_->databasePath()).operation(shared,&error).destination.binding["accountId"].toString(),QString("made-up"));
+  QCOMPARE(HistoryStore(operations_->databasePath()).operation(shared,&error).destination.binding["accountId"].toString(),QString("made-up"));
   PUTGD_TRY_COMPARE(operations_->diagnostics()["activeOperations"].toInt(),0);
  }
  void cgroupLeaf() {

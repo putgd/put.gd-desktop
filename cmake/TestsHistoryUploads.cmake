@@ -46,6 +46,7 @@
  add_executable(test_file_uploads tests/unit/test_file_uploads.cpp)
  target_include_directories(test_file_uploads PRIVATE src tests)
  target_link_libraries(test_file_uploads PRIVATE putgd_app putgd_upload_client Qt6::Test)
+ add_dependencies(test_file_uploads putgd-cli)
  add_test(NAME file_uploads COMMAND test_file_uploads)
  # #490: a resident ends with its login session; fake logind.
  add_executable(test_resident_session tests/unit/test_resident_session.cpp)
