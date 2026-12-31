@@ -17,13 +17,17 @@ class HelperProcess;
 // user's own ssh and speaks SFTP v3 over it; the resident links no SSH or network code.
 // Each worker serves one request at a time and keeps its connection for up to 50 s of reuse
 // (ending itself after a minute idle). The first sign-in for an unseen destination key is
-// serialized so askpass-detected interactive auth (e.g. FIDO touch prompts) or a slow first
-// connect (likely an agent-held touch/confirm key) caps that key at one warm worker;
-// non-interactive destinations pool up to 4 concurrent workers, falling back to 1 warm
-// worker if a server refuses extra concurrent SSH sessions or an extra worker hits an
-// auth/key refusal (e.g. ssh-agent FIDO or `ssh-add -c` confirm keys) while a sibling is
-// already active or warm. Lowered caps expire after a bounded cooldown. Calls block the
-// calling worker thread.
+// serialized and stays at 1 warm worker unless sign-in is proven non-interactive (stored
+// password answered via askpass, encrypted non-SK local key decrypted via stored passphrase,
+// or unencrypted non-SK local key with no SSH agent). Agent keys (including FIDO keys,
+// `ssh-add -c`, password-manager agents, and explicit keys when an agent may be used),
+// local FIDO/sk-* keys, proxies, PKCS#11, GSSAPI, and unknown auth stay strictly at 1 warm
+// worker so extra connections can never repeat a user prompt. Proven non-interactive
+// destinations pool up to 4 concurrent workers, locking extra connections to `IdentityAgent=none`
+// (and `PubkeyAuthentication=no` for password auth) and falling back to 1 warm worker if a
+// server refuses extra concurrent SSH sessions or rejects the locked non-interactive mode.
+// Lowered caps expire after a bounded cooldown and re-probe serialized before raising again.
+// Calls block the calling worker thread.
 class SftpProvider final : public StorageProvider {
 public:
     // knownHostsFile: put.gd's own known_hosts, which Trust writes and every connection reads
@@ -64,8 +68,8 @@ private:
         int active = 0;
         bool probing = false;
         bool probed = false;
-        bool interactive = false;
-        int maxConcurrent = 4;
+        int maxConcurrent = 1;
+        QString extraAuth;
         std::chrono::steady_clock::time_point limitUntil{};
         std::chrono::steady_clock::time_point lastUsed{};
     };

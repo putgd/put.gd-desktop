@@ -266,6 +266,161 @@ private slots:
         QCOMPARE(parse(*two.next(&error), &error)->code, quint32(Eof));
         QVERIFY(!two.next(&error));
     }
+    void privateKeyInspectionClassifiesFormats() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        auto marker = [](const char* edge, const char* kind) {
+            QByteArray out = "-----";
+            out += edge;
+            out += ' ';
+            if (kind && *kind) { out += kind; out += ' '; }
+            out += "PRIVATE";
+            out += ' ';
+            out += "KEY-----";
+            return out;
+        };
+        auto sshStr = [&](const QByteArray& s) { return u32(quint32(s.size())) + s; };
+        auto makeOpenSshKey = [&](const QByteArray& cipher, const QByteArray& kdf, const QList<QByteArray>& types) {
+            QByteArray blob("openssh-key-v1", 15);  // includes NUL terminator
+            blob += sshStr(cipher) + sshStr(kdf) + sshStr({}) + u32(quint32(types.size()));
+            for (const auto& t : types) blob += sshStr(sshStr(t) + sshStr("pubdata"));
+            blob += sshStr("private-padding");
+            return marker("BEGIN", "OPENSSH") + "\n" + blob.toBase64() + "\n" + marker("END", "OPENSSH") + "\n";
+        };
+        auto writeKey = [&](const QString& name, const QByteArray& content) {
+            const auto path = dir.filePath(name);
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QCOMPARE(f.write(content), content.size());
+            f.close();
+            QVERIFY(QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+            return path;
+        };
+
+        using sftp::PrivateKeyKind;
+        QCOMPARE(sftp::inspectPrivateKey(writeKey("ed25519_plain", makeOpenSshKey("none", "none", {"ssh-ed25519"}))), PrivateKeyKind::SoftwarePlain);
+        QCOMPARE(sftp::inspectPrivateKey(writeKey("ed25519_enc", makeOpenSshKey("aes256-ctr", "bcrypt", {"ssh-ed25519"}))), PrivateKeyKind::SoftwareEncrypted);
+        QCOMPARE(sftp::inspectPrivateKey(writeKey("rsa_plain", makeOpenSshKey("none", "none", {"ssh-rsa"}))), PrivateKeyKind::SoftwarePlain);
+        QCOMPARE(sftp::inspectPrivateKey(writeKey("ecdsa_plain", makeOpenSshKey("none", "none", {"ecdsa-sha2-nistp256"}))), PrivateKeyKind::SoftwarePlain);
+        QCOMPARE(sftp::inspectPrivateKey(writeKey("sk_ed25519_plain", makeOpenSshKey("none", "none", {"sk-ssh-ed25519@openssh.com"}))), PrivateKeyKind::SecurityKey);
+        QCOMPARE(sftp::inspectPrivateKey(writeKey("sk_ed25519_enc", makeOpenSshKey("aes256-ctr", "bcrypt", {"sk-ssh-ed25519@openssh.com"}))), PrivateKeyKind::SecurityKey);
+        QCOMPARE(sftp::inspectPrivateKey(writeKey("sk_ecdsa", makeOpenSshKey("none", "none", {"sk-ecdsa-sha2-nistp256@openssh.com"}))), PrivateKeyKind::SecurityKey);
+        QCOMPARE(sftp::inspectPrivateKey(writeKey("mixed_sk", makeOpenSshKey("none", "none", {"ssh-ed25519", "sk-ssh-ed25519@openssh.com"}))), PrivateKeyKind::SecurityKey);
+        QCOMPARE(sftp::inspectPrivateKey(writeKey("unknown_alg", makeOpenSshKey("none", "none", {"custom-hw-key@example.com"}))), PrivateKeyKind::Unknown);
+
+        QCOMPARE(sftp::inspectPrivateKey(writeKey("pem_rsa_plain", marker("BEGIN", "RSA") + "\nQUFBQQ==\n" + marker("END", "RSA") + "\n")), PrivateKeyKind::SoftwarePlain);
+        QCOMPARE(sftp::inspectPrivateKey(writeKey("pem_rsa_enc", marker("BEGIN", "RSA") + "\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\nQUFBQQ==\n" + marker("END", "RSA") + "\n")), PrivateKeyKind::SoftwareEncrypted);
+        QCOMPARE(sftp::inspectPrivateKey(writeKey("pkcs8_plain", marker("BEGIN", "") + "\nQUFBQQ==\n" + marker("END", "") + "\n")), PrivateKeyKind::SoftwarePlain);
+        QCOMPARE(sftp::inspectPrivateKey(writeKey("pkcs8_enc", marker("BEGIN", "ENCRYPTED") + "\nQUFBQQ==\n" + marker("END", "ENCRYPTED") + "\n")), PrivateKeyKind::SoftwareEncrypted);
+
+        QCOMPARE(sftp::inspectPrivateKey(writeKey("pub.pub", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA alice@host\n")), PrivateKeyKind::Unknown);
+        QCOMPARE(sftp::inspectPrivateKey(writeKey("truncated", marker("BEGIN", "OPENSSH") + "\nQUFBQQ==\n")), PrivateKeyKind::Unknown);
+        QCOMPARE(sftp::inspectPrivateKey(writeKey("garbage", "not a key\n")), PrivateKeyKind::Unknown);
+        QCOMPARE(sftp::inspectPrivateKey(dir.filePath("missing")), PrivateKeyKind::Unknown);
+    }
+    void poolAuthClassificationProtectsInteractiveAndAgentKeys() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        auto marker = [](const char* edge, const char* kind) {
+            QByteArray out = "-----";
+            out += edge;
+            out += ' ';
+            if (kind && *kind) { out += kind; out += ' '; }
+            out += "PRIVATE";
+            out += ' ';
+            out += "KEY-----";
+            return out;
+        };
+        auto sshStr = [&](const QByteArray& s) { return u32(quint32(s.size())) + s; };
+        auto writeOpenSshKey = [&](const QString& name, const QByteArray& cipher, const QByteArray& kdf, const QByteArray& type) {
+            QByteArray blob("openssh-key-v1", 15);
+            blob += sshStr(cipher) + sshStr(kdf) + sshStr({}) + u32(1) + sshStr(sshStr(type) + sshStr("pubdata")) + sshStr("priv");
+            const auto path = dir.filePath(name);
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(marker("BEGIN", "OPENSSH") + "\n" + blob.toBase64() + "\n" + marker("END", "OPENSSH") + "\n");
+            f.close();
+            QVERIFY(QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+            return path;
+        };
+
+        const auto plainKey = writeOpenSshKey("plain_ed25519", "none", "none", "ssh-ed25519");
+        const auto encKey = writeOpenSshKey("enc_ed25519", "aes256-ctr", "bcrypt", "ssh-ed25519");
+        const auto skPlain = writeOpenSshKey("sk_plain", "none", "none", "sk-ssh-ed25519@openssh.com");
+        const auto skEnc = writeOpenSshKey("sk_enc", "aes256-ctr", "bcrypt", "sk-ecdsa-sha2-nistp256@openssh.com");
+
+        using sftp::ExtraAuthMode;
+        sftp::Resolved base;
+        base.host = "files.example.com";
+        base.user = "alice";
+        base.agent = false;
+
+        // Stored password answered via askpass: safe with or without a desktop agent.
+        QCOMPARE(sftp::classifyPoolAuth(base, {}, true, false, {"password"}, {}), ExtraAuthMode::PasswordOnly);
+        auto withAgent = base;
+        withAgent.agent = true;
+        QCOMPARE(sftp::classifyPoolAuth(withAgent, {}, true, false, {"password"}, {}), ExtraAuthMode::PasswordOnly);
+        // 2FA (passphrase + password) or any interactive notice fails closed.
+        QCOMPARE(sftp::classifyPoolAuth(base, {encKey}, true, true, {"passphrase", "password"}, encKey), ExtraAuthMode::None);
+        QCOMPARE(sftp::classifyPoolAuth(base, {}, true, false, {"touch", "password"}, {}), ExtraAuthMode::None);
+        QCOMPARE(sftp::classifyPoolAuth(base, {}, true, false, {"other", "password"}, {}), ExtraAuthMode::None);
+
+        // Plain non-SK key: safe ONLY when no agent is available.
+        QCOMPARE(sftp::classifyPoolAuth(base, {plainKey}, false, false, {}, {}), ExtraAuthMode::LocalKeyOnly);
+        QCOMPARE(sftp::classifyPoolAuth(withAgent, {plainKey}, false, false, {}, {}), ExtraAuthMode::None);
+        auto unresolvedAgent = base;
+        unresolvedAgent.agentUnresolved = true;
+        QCOMPARE(sftp::classifyPoolAuth(unresolvedAgent, {plainKey}, false, false, {}, {}), ExtraAuthMode::None);
+
+        // Encrypted non-SK key with stored passphrase answered directly by askpass: safe even with desktop agent.
+        QCOMPARE(sftp::classifyPoolAuth(withAgent, {encKey}, false, true, {"passphrase"}, encKey), ExtraAuthMode::LocalKeyOnly);
+        // Encrypted key NOT decrypted via askpass (unlocked in agent) or without stored passphrase stays single-worker.
+        QCOMPARE(sftp::classifyPoolAuth(withAgent, {encKey}, false, true, {}, {}), ExtraAuthMode::None);
+        QCOMPARE(sftp::classifyPoolAuth(withAgent, {encKey}, false, false, {}, {}), ExtraAuthMode::None);
+        QCOMPARE(sftp::classifyPoolAuth(base, {encKey}, false, false, {}, {}), ExtraAuthMode::None);
+
+        // FIDO/sk-* keys ALWAYS stay single-worker, even without an agent or with a stored passphrase.
+        QCOMPARE(sftp::classifyPoolAuth(base, {skPlain}, false, false, {}, {}), ExtraAuthMode::None);
+        QCOMPARE(sftp::classifyPoolAuth(base, {skEnc}, false, true, {"passphrase"}, skEnc), ExtraAuthMode::None);
+        QCOMPARE(sftp::classifyPoolAuth(base, {plainKey, skPlain}, false, false, {}, {}), ExtraAuthMode::None);
+
+        // Agent-only, empty/unknown, proxy, PKCS#11, GSSAPI, hostbased, or unresolved IdentityFile stay single-worker.
+        QCOMPARE(sftp::classifyPoolAuth(withAgent, {}, false, false, {}, {}), ExtraAuthMode::None);
+        QCOMPARE(sftp::classifyPoolAuth(base, {}, false, false, {}, {}), ExtraAuthMode::None);
+        for (const auto mutate : std::initializer_list<std::function<void(sftp::Resolved&)>>{
+                 [](auto& r) { r.proxyKind = "ProxyJump"; },
+                 [](auto& r) { r.proxyKind = "ProxyCommand"; },
+                 [](auto& r) { r.pkcs11 = true; },
+                 [](auto& r) { r.gssapi = true; },
+                 [](auto& r) { r.hostbased = true; },
+                 [](auto& r) { r.identityUnresolved = true; }}) {
+            auto r = base;
+            mutate(r);
+            QCOMPARE(sftp::classifyPoolAuth(r, {plainKey}, false, false, {}, {}), ExtraAuthMode::None);
+            if (!r.identityUnresolved)
+                QCOMPARE(sftp::classifyPoolAuth(r, {}, true, false, {"password"}, {}), ExtraAuthMode::None);
+        }
+
+        // Extra-worker ssh arguments strictly lock out the agent and unrelated auth methods.
+        auto s = settings("files.example.com:2222");
+        s["user"] = "alice";
+        s["keyFile"] = plainKey;
+        const auto pwArgs = sftp::connectionArguments(s, "none", false, ExtraAuthMode::PasswordOnly);
+        QVERIFY(pwArgs.contains("IdentityAgent=none"));
+        QVERIFY(pwArgs.contains("PubkeyAuthentication=no"));
+        QVERIFY(pwArgs.contains("GSSAPIAuthentication=no"));
+        QVERIFY(pwArgs.contains("HostbasedAuthentication=no"));
+        QVERIFY(pwArgs.contains("PreferredAuthentications=password"));
+        QVERIFY(!pwArgs.contains("-i"));
+
+        const auto keyArgs = sftp::connectionArguments(s, "none", false, ExtraAuthMode::LocalKeyOnly);
+        QVERIFY(keyArgs.contains("IdentityAgent=none"));
+        QVERIFY(keyArgs.contains("PasswordAuthentication=no"));
+        QVERIFY(keyArgs.contains("GSSAPIAuthentication=no"));
+        QVERIFY(keyArgs.contains("HostbasedAuthentication=no"));
+        QVERIFY(keyArgs.contains("PreferredAuthentications=publickey"));
+        QVERIFY(keyArgs.contains("-i"));
+    }
 };
 QTEST_APPLESS_MAIN(SftpRulesTest)
 #include "test_sftp_rules.moc"

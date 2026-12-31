@@ -139,7 +139,8 @@ Resolved resolve(const QString& ssh, const QProcessEnvironment& env, const QJson
         else if (key == QLatin1String("hostkeyalias") && value != QLatin1String("none")) resolved.hostKeyAlias = value;
         else if (key == QLatin1String("identityfile")) {
             const auto path = expandHome(value, env);
-            if (QFileInfo(path).isFile() && !resolved.identityFiles.contains(path)) resolved.identityFiles.append(path);
+            if (path.contains('%') || path.contains(QLatin1String("${")) || path.startsWith('~')) resolved.identityUnresolved = true;
+            else if (QFileInfo(path).isFile() && !resolved.identityFiles.contains(path)) resolved.identityFiles.append(path);
         } else if (key == QLatin1String("userknownhostsfile")) {
             // Paths are split on spaces, as ssh -G prints them; a path with a space in it isn't supported.
             if (value.compare(QLatin1String("none"), Qt::CaseInsensitive) == 0) resolved.userKnownHostsNone = true;
@@ -147,13 +148,21 @@ Resolved resolve(const QString& ssh, const QProcessEnvironment& env, const QJson
         } else if (key == QLatin1String("globalknownhostsfile")) {
             for (const auto& file : value.split(' ', Qt::SkipEmptyParts)) if (file != QLatin1String("none")) resolved.globalKnownHosts.append(expandHome(file, env));
         } else if (key == QLatin1String("identityagent")) agentSetting = value;
-        else if (key == QLatin1String("proxyjump") && value != QLatin1String("none")) resolved.proxyKind = QStringLiteral("ProxyJump");
-        else if (key == QLatin1String("proxycommand") && value != QLatin1String("none") && resolved.proxyKind.isEmpty()) resolved.proxyKind = QStringLiteral("ProxyCommand");
+        else if (key == QLatin1String("proxyjump") && value.compare(QLatin1String("none"), Qt::CaseInsensitive) != 0 && !value.isEmpty()) resolved.proxyKind = QStringLiteral("ProxyJump");
+        else if (key == QLatin1String("proxycommand") && value.compare(QLatin1String("none"), Qt::CaseInsensitive) != 0 && !value.isEmpty() && resolved.proxyKind.isEmpty()) resolved.proxyKind = QStringLiteral("ProxyCommand");
+        else if (key == QLatin1String("pkcs11provider") && value.compare(QLatin1String("none"), Qt::CaseInsensitive) != 0 && !value.isEmpty()) resolved.pkcs11 = true;
+        else if (key == QLatin1String("gssapiauthentication") && value.compare(QLatin1String("yes"), Qt::CaseInsensitive) == 0) resolved.gssapi = true;
+        else if (key == QLatin1String("hostbasedauthentication") && value.compare(QLatin1String("yes"), Qt::CaseInsensitive) == 0) resolved.hostbased = true;
     }
     if (agentSetting.compare(QLatin1String("none"), Qt::CaseInsensitive) == 0) resolved.agent = false;
     else if (!agentSetting.isEmpty() && agentSetting != QLatin1String("SSH_AUTH_SOCK")) {
         resolved.identityAgent = expandHome(agentSetting, env);
-        resolved.agent = isSocket(resolved.identityAgent);
+        if (agentSetting.startsWith('$') || resolved.identityAgent.contains('%') || resolved.identityAgent.contains(QLatin1String("${")) || resolved.identityAgent.startsWith('~')) {
+            resolved.agentUnresolved = true;
+            resolved.agent = false;
+        } else {
+            resolved.agent = isSocket(resolved.identityAgent);
+        }
     } else resolved.agent = !agentSocket(env).isEmpty();
     if (resolved.userKnownHosts.isEmpty() && !resolved.userKnownHostsNone)
         resolved.userKnownHosts = {expandHome("~/.ssh/known_hosts", env), expandHome("~/.ssh/known_hosts2", env)};
@@ -481,7 +490,63 @@ void Askpass::serve() {
     }
 }
 
-QStringList connectionArguments(const QJsonObject& settings, const QString& knownHostsOption, bool pinnedOnly) {
+QString extraAuthName(ExtraAuthMode mode) {
+    switch (mode) {
+    case ExtraAuthMode::PasswordOnly: return QStringLiteral("password");
+    case ExtraAuthMode::LocalKeyOnly: return QStringLiteral("local_key");
+    case ExtraAuthMode::None: break;
+    }
+    return QStringLiteral("single");
+}
+ExtraAuthMode parseExtraAuth(const QString& name) {
+    if (name == QLatin1String("password")) return ExtraAuthMode::PasswordOnly;
+    if (name == QLatin1String("local_key")) return ExtraAuthMode::LocalKeyOnly;
+    return ExtraAuthMode::None;
+}
+ExtraAuthMode classifyPoolAuth(const Resolved& resolved, const QStringList& keyFiles, bool hadPassword, bool hadPassphrase,
+                               const QStringList& asked, const QString& passphraseKey) {
+    if (!resolved.proxyKind.isEmpty() || resolved.pkcs11 || resolved.gssapi || resolved.hostbased)
+        return ExtraAuthMode::None;
+    for (const auto& item : asked)
+        if (item != QLatin1String("password") && item != QLatin1String("passphrase"))
+            return ExtraAuthMode::None;
+
+    const bool askedPassword = asked.contains(QLatin1String("password"));
+    const bool askedPassphrase = asked.contains(QLatin1String("passphrase"));
+
+    // Stored password answered via putgd-sftp-askpass (and no passphrase prompt for 2FA).
+    // Extra workers run with IdentityAgent=none and PubkeyAuthentication=no, so even when a
+    // desktop agent is running (or the server requires publickey,password 2FA), extra workers
+    // can never touch the agent or prompt a person.
+    if (askedPassword && hadPassword && !askedPassphrase)
+        return ExtraAuthMode::PasswordOnly;
+
+    // Every candidate local key file must be a verified non-SK software private key.
+    if (resolved.identityUnresolved || keyFiles.isEmpty())
+        return ExtraAuthMode::None;
+    bool hasPlainSoftwareKey = false;
+    for (const auto& file : keyFiles) {
+        const auto kind = inspectPrivateKey(file);
+        if (kind == PrivateKeyKind::SoftwarePlain) hasPlainSoftwareKey = true;
+        else if (kind != PrivateKeyKind::SoftwareEncrypted) return ExtraAuthMode::None;
+    }
+
+    // Encrypted non-SK local key decrypted directly by ssh using put.gd's stored passphrase.
+    // Answering its passphrase prompt proves ssh read the file directly instead of ssh-agent.
+    if (askedPassphrase && hadPassphrase && !askedPassword && !passphraseKey.isEmpty() &&
+        inspectPrivateKey(passphraseKey) == PrivateKeyKind::SoftwareEncrypted)
+        return ExtraAuthMode::LocalKeyOnly;
+
+    // Unencrypted non-SK local key file with no SSH agent available. Whenever an agent socket
+    // exists (or is unresolved), OpenSSH may sign via ssh-agent (e.g. `ssh-add -c`, FIDO key
+    // in agent, or a password manager agent) even with `-i` and `IdentitiesOnly=yes`, so keep
+    // a single connection.
+    if (!resolved.agent && !resolved.agentUnresolved && !askedPassword && !askedPassphrase && hasPlainSoftwareKey)
+        return ExtraAuthMode::LocalKeyOnly;
+
+    return ExtraAuthMode::None;
+}
+QStringList connectionArguments(const QJsonObject& settings, const QString& knownHostsOption, bool pinnedOnly, ExtraAuthMode extraAuth) {
     auto args = baseOptions() + QStringList{"-o", "StrictHostKeyChecking=yes", "-o", "NumberOfPasswordPrompts=1", "-o", "BatchMode=no",
                                             "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "-o", "ConnectTimeout=20",
                                             "-o", "UserKnownHostsFile=" + knownHostsOption};
@@ -489,6 +554,15 @@ QStringList connectionArguments(const QJsonObject& settings, const QString& know
     // global known_hosts nor a KnownHostsCommand from the user's ssh settings. (Certificate
     // authorities come only from known_hosts files, so the recorded lines are all of them.)
     if (pinnedOnly) args << "-o" << "GlobalKnownHostsFile=/dev/null" << "-o" << "KnownHostsCommand=none";
+    if (extraAuth == ExtraAuthMode::PasswordOnly) {
+        args << "-o" << "IdentityAgent=none" << "-o" << "PubkeyAuthentication=no" << "-o" << "GSSAPIAuthentication=no"
+             << "-o" << "HostbasedAuthentication=no" << "-o" << "PreferredAuthentications=password";
+        return args + QStringList{"-s"} + destinationArguments(settings) + QStringList{"sftp"};
+    }
+    if (extraAuth == ExtraAuthMode::LocalKeyOnly) {
+        args << "-o" << "IdentityAgent=none" << "-o" << "PasswordAuthentication=no" << "-o" << "GSSAPIAuthentication=no"
+             << "-o" << "HostbasedAuthentication=no" << "-o" << "PreferredAuthentications=publickey";
+    }
     return args + identityArguments(settings) + QStringList{"-s"} + destinationArguments(settings) + QStringList{"sftp"};
 }
 Error classify(const QByteArray& raw, const FailureContext& c) {

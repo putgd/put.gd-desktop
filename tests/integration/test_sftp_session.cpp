@@ -20,8 +20,13 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUuid>
+#include <QtEndian>
 #include <atomic>
+#include <cstring>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 using namespace putgd;
 namespace {
@@ -45,16 +50,36 @@ class SftpSessionTest final : public QObject {
     int sftpPort2_ = 0;
     int ctrlPort_ = 0;
     QString knownHosts_;
+    QString plainKey_;
+    QString encKey_;
+    QString skKey_;
+    QString agentSock_;
+    int agentFd_ = -1;
     QString shimModeFile_;
+    QString shimLogFile_;
     QString authLockFile_;
     QString authRefusedFile_;
 
     QString ctrlUrl(const QString& path) const { return QStringLiteral("http://127.0.0.1:%1%2").arg(ctrlPort_).arg(path); }
     QJsonObject serverState() const { return httpJson(ctrlUrl(QStringLiteral("/state"))); }
     void serverCtrl(const QJsonObject& cmd) const { httpJson(ctrlUrl(QStringLiteral("/ctrl")), QJsonDocument(cmd).toJson(QJsonDocument::Compact)); }
-    void setShimMode(const QString& mode) const {
+    void setShimConfig(const QJsonObject& cfg) const {
         QFile f(shimModeFile_);
-        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) f.write(mode.toUtf8());
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) f.write(QJsonDocument(cfg).toJson(QJsonDocument::Compact));
+    }
+    void setShimMode(const QString& mode) const {
+        setShimConfig({{"mode", mode}, {"identityAgent", QStringLiteral("none")}, {"identityFiles", QJsonArray{plainKey_}}});
+    }
+    void clearShimLog() const { QFile::remove(shimLogFile_); }
+    QList<QJsonObject> readShimLog() const {
+        QList<QJsonObject> entries;
+        QFile f(shimLogFile_);
+        if (!f.open(QIODevice::ReadOnly)) return entries;
+        for (const auto& line : f.readAll().split('\n')) {
+            if (line.trimmed().isEmpty()) continue;
+            entries.append(QJsonDocument::fromJson(line).object());
+        }
+        return entries;
     }
     int authRefusedCount() const {
         QFile f(authRefusedFile_);
@@ -357,17 +382,54 @@ private slots:
         sftpPort2_ = serverState()["sftp_port2"].toInt();
         QVERIFY(sftpPort2_ > 0 && sftpPort2_ != sftpPort_);
 
-        // Generate a real synthetic ed25519 host key for known_hosts verification via ssh-keygen -F.
+        // Generate real synthetic ed25519 keys (plain + passphrase-encrypted) and a synthetic
+        // FIDO sk-ssh-ed25519 key file plus a real listening Unix socket for agent tests.
         const QString shimDir = dir_.filePath(QStringLiteral("shim"));
         QVERIFY(QDir().mkpath(shimDir));
         const QString keyBase = shimDir + QStringLiteral("/host_ed25519");
         QProcess kg;
         kg.start(QStringLiteral("ssh-keygen"), {QStringLiteral("-t"), QStringLiteral("ed25519"), QStringLiteral("-N"), QString(), QStringLiteral("-f"), keyBase});
         QVERIFY(kg.waitForFinished(10000) && kg.exitCode() == 0);
+        plainKey_ = keyBase;
         QFile pubFile(keyBase + QStringLiteral(".pub"));
         QVERIFY(pubFile.open(QIODevice::ReadOnly));
         const auto pubParts = QString::fromUtf8(pubFile.readAll()).trimmed().split(' ');
         QVERIFY(pubParts.size() >= 2);
+
+        encKey_ = shimDir + QStringLiteral("/client_enc_ed25519");
+        QProcess kgEnc;
+        kgEnc.start(QStringLiteral("ssh-keygen"), {QStringLiteral("-t"), QStringLiteral("ed25519"), QStringLiteral("-N"), QStringLiteral("synth-pp"), QStringLiteral("-f"), encKey_});
+        QVERIFY(kgEnc.waitForFinished(10000) && kgEnc.exitCode() == 0);
+
+        skKey_ = shimDir + QStringLiteral("/client_sk_ed25519");
+        {
+            auto u32 = [](quint32 v) { QByteArray out(4, '\0'); qToBigEndian(v, out.data()); return out; };
+            auto sshStr = [&](const QByteArray& s) { return u32(quint32(s.size())) + s; };
+            QByteArray blob("openssh-key-v1", 15);
+            blob += sshStr("none") + sshStr("none") + sshStr({}) + u32(1) +
+                    sshStr(sshStr("sk-ssh-ed25519@openssh.com") + sshStr("pubdata")) + sshStr("priv");
+            const QByteArray begin = QByteArray("-----BEGIN OPENSSH ") + "PRIVATE " + "KEY-----\n";
+            const QByteArray end = QByteArray("\n-----END OPENSSH ") + "PRIVATE " + "KEY-----\n";
+            QFile skFile(skKey_);
+            QVERIFY(skFile.open(QIODevice::WriteOnly));
+            const QByteArray content = begin + blob.toBase64() + end;
+            QCOMPARE(skFile.write(content), content.size());
+            skFile.close();
+            QVERIFY(QFile::setPermissions(skKey_, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+        }
+
+        agentSock_ = dir_.filePath(QStringLiteral("agent.sock"));
+        {
+            const auto encoded = QFile::encodeName(agentSock_);
+            sockaddr_un addr{};
+            QVERIFY(size_t(encoded.size()) < sizeof(addr.sun_path));
+            agentFd_ = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+            QVERIFY(agentFd_ >= 0);
+            addr.sun_family = AF_UNIX;
+            std::memcpy(addr.sun_path, encoded.constData(), size_t(encoded.size()));
+            QVERIFY(::bind(agentFd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+            QVERIFY(::listen(agentFd_, 4) == 0);
+        }
 
         knownHosts_ = dir_.filePath(QStringLiteral("ssh/known_hosts"));
         QVERIFY(QDir().mkpath(dir_.filePath(QStringLiteral("ssh"))));
@@ -379,7 +441,8 @@ private slots:
         kh.close();
         QVERIFY(QFile::setPermissions(knownHosts_, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
 
-        shimModeFile_ = dir_.filePath(QStringLiteral("shim_mode.txt"));
+        shimModeFile_ = dir_.filePath(QStringLiteral("shim_mode.json"));
+        shimLogFile_ = dir_.filePath(QStringLiteral("shim_invocations.jsonl"));
         authLockFile_ = dir_.filePath(QStringLiteral("auth_confirm.lock"));
         authRefusedFile_ = dir_.filePath(QStringLiteral("auth_refused.count"));
         setShimMode(QStringLiteral("normal"));
@@ -387,28 +450,40 @@ private slots:
         const QString sshShim = shimDir + QStringLiteral("/ssh");
         const QByteArray shimPy = QStringLiteral(
             "#!/usr/bin/env python3\n"
-            "import fcntl, os, select, socket, subprocess, sys\n"
+            "import fcntl, json, os, select, socket, subprocess, sys\n"
             "args = sys.argv[1:]\n"
             "port, user, host = 22, 'synth', '127.0.0.1'\n"
             "is_g = '-G' in args\n"
+            "cli_identities = []\n"
+            "cli_opts = []\n"
             "i = 0\n"
             "while i < len(args):\n"
             "    if args[i] == '-p' and i + 1 < len(args): port = int(args[i+1]); i += 2; continue\n"
             "    if args[i] == '-l' and i + 1 < len(args): user = args[i+1]; i += 2; continue\n"
+            "    if args[i] == '-i' and i + 1 < len(args): cli_identities.append(args[i+1]); i += 2; continue\n"
+            "    if args[i] == '-o' and i + 1 < len(args): cli_opts.append(args[i+1]); i += 2; continue\n"
             "    if args[i] == '--' and i + 1 < len(args): host = args[i+1]; i += 2; continue\n"
             "    i += 1\n"
+            "cfg = {'mode': 'normal', 'identityAgent': 'none', 'identityFiles': []}\n"
+            "try:\n"
+            "    with open('%2', 'r') as f: cfg.update(json.load(f))\n"
+            "except OSError: pass\n"
             "if is_g:\n"
             "    print(f'hostname {host}')\n"
             "    print(f'port {port}')\n"
             "    print(f'user {user}')\n"
             "    print('userknownhostsfile %1')\n"
             "    print('globalknownhostsfile none')\n"
-            "    print('identityagent none')\n"
+            "    print('identityagent ' + str(cfg.get('identityAgent', 'none')))\n"
+            "    ids = cli_identities if cli_identities else list(cfg.get('identityFiles', []))\n"
+            "    for p in ids:\n"
+            "        print(f'identityfile {p}')\n"
+            "    if cfg.get('proxyJump'):\n"
+            "        print('proxyjump ' + str(cfg['proxyJump']))\n"
             "    sys.exit(0)\n"
-            "mode = ''\n"
-            "try:\n"
-            "    with open('%2', 'r') as f: mode = f.read().strip()\n"
-            "except OSError: pass\n"
+            "with open('%5', 'a') as lf:\n"
+            "    lf.write(json.dumps({'args': args, 'opts': cli_opts, 'hasAuthSock': bool(os.environ.get('SSH_AUTH_SOCK'))}) + '\\n')\n"
+            "mode = str(cfg.get('mode', 'normal'))\n"
             "auth_lock_fd = None\n"
             "if mode == 'auth_refuse_all':\n"
             "    sys.stderr.write(f'{user}@{host}: Permission denied (publickey).\\n')\n"
@@ -423,12 +498,33 @@ private slots:
             "        sys.stderr.write(f'{user}@{host}: Permission denied (publickey).\\n')\n"
             "        sys.stderr.flush()\n"
             "        sys.exit(255)\n"
+            "if cfg.get('requirePubkey') and ('PubkeyAuthentication=no' in cli_opts or 'IdentityAgent=none' in cli_opts):\n"
+            "    sys.stderr.write(f'{user}@{host}: Permission denied (publickey).\\n')\n"
+            "    sys.stderr.flush()\n"
+            "    sys.exit(255)\n"
             "if mode == 'touch':\n"
             "    ap = os.environ.get('SSH_ASKPASS', '')\n"
             "    if ap:\n"
             "        env = dict(os.environ)\n"
             "        env['SSH_ASKPASS_PROMPT'] = 'none'\n"
             "        subprocess.run([ap, 'Confirm user presence for key ED25519-SK'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+            "if cfg.get('askPassword'):\n"
+            "    ap = os.environ.get('SSH_ASKPASS', '')\n"
+            "    res = subprocess.run([ap, f\"{user}@{host}'s password: \"], env=dict(os.environ), capture_output=True) if ap else None\n"
+            "    got = res.stdout.decode('utf-8', 'replace').rstrip('\\r\\n') if res and res.returncode == 0 else ''\n"
+            "    if got != str(cfg.get('expectedPassword', '')):\n"
+            "        sys.stderr.write(f'{user}@{host}: Permission denied (password).\\n')\n"
+            "        sys.stderr.flush()\n"
+            "        sys.exit(255)\n"
+            "if cfg.get('askPassphraseKey'):\n"
+            "    ap = os.environ.get('SSH_ASKPASS', '')\n"
+            "    kp = str(cfg['askPassphraseKey']).encode('utf-8')[:100].decode('utf-8', 'ignore')\n"
+            "    res = subprocess.run([ap, f\"Enter passphrase for key '{kp}': \"], env=dict(os.environ), capture_output=True) if ap else None\n"
+            "    got = res.stdout.decode('utf-8', 'replace').rstrip('\\r\\n') if res and res.returncode == 0 else ''\n"
+            "    if got != str(cfg.get('expectedPassphrase', '')):\n"
+            "        sys.stderr.write(f'{user}@{host}: Permission denied (publickey).\\n')\n"
+            "        sys.stderr.flush()\n"
+            "        sys.exit(255)\n"
             "s = socket.create_connection((host, port), timeout=10.0)\n"
             "s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)\n"
             "in_fd, out_fd, s_fd = sys.stdin.fileno(), sys.stdout.fileno(), s.fileno()\n"
@@ -458,7 +554,7 @@ private slots:
             "        if out_fd in w and to_out:\n"
             "            n = os.write(out_fd, to_out); del to_out[:n]\n"
             "except OSError: pass\n"
-            "finally: s.close()\n").arg(knownHosts_, shimModeFile_, authLockFile_, authRefusedFile_).toUtf8();
+            "finally: s.close()\n").arg(knownHosts_, shimModeFile_, authLockFile_, authRefusedFile_, shimLogFile_).toUtf8();
         QFile shimFile(sshShim);
         QVERIFY(shimFile.open(QIODevice::WriteOnly));
         QCOMPARE(shimFile.write(shimPy), shimPy.size());
@@ -468,6 +564,7 @@ private slots:
     }
 
     void cleanupTestCase() {
+        if (agentFd_ >= 0) { ::close(agentFd_); agentFd_ = -1; }
         qputenv("PATH", origPath_.toUtf8());
         test::stopFixtureServer(server_);
     }
@@ -1032,6 +1129,287 @@ private slots:
                 tHold.join();
                 QCOMPARE(provider.diagnostics()["activeRequests"].toInt(), 0);
             }
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+    }
+
+    void agentKeyFastConnectStaysSingleWorker() {
+        CredentialStore store;
+        Credentials creds;
+        creds.values = {{sftp::passwordKey(), QString()}, {sftp::passphraseKey(), QString()}};
+        store.setSession(QStringLiteral("sftp-sess"), creds);
+        const auto restore = qScopeGuard([this] {
+            setShimMode(QStringLiteral("normal"));
+            serverCtrl({{"write_delay_s", 0.0}, {"max_conns", 0}});
+        });
+
+        // 1. Agent-only key with fast (< 3 s) connect (models ssh-add -c, FIDO key in agent,
+        //    or password-manager agent answered quickly): strictly 1 connection for a 4-file batch.
+        setShimConfig({{"mode", QStringLiteral("normal")}, {"identityAgent", agentSock_}, {"identityFiles", QJsonArray{}}});
+        serverCtrl({{"reset", true}, {"folder_exists", true}, {"drop_after_writes", 0}, {"write_delay_s", 0.08}, {"limits_mode", "normal"}, {"max_conns", 0}});
+        {
+            SftpProvider provider(store, knownHosts_);
+            const auto dest = destination();
+            std::vector<std::thread> threads;
+            std::vector<UploadResult> results(4);
+            std::vector<Artifact> arts;
+            for (int i = 0; i < 4; ++i) arts.push_back(artifact(QStringLiteral("agent-fast-%1.txt").arg(i), QByteArray("agent-") + QByteArray::number(i)));
+            for (int i = 0; i < 4; ++i) threads.emplace_back([&, i] { results[i] = upload(provider, dest, arts[i]); });
+            for (auto& t : threads) t.join();
+            for (int i = 0; i < 4; ++i)
+                QVERIFY2(results[i].status == QLatin1String("uploaded"), qPrintable(results[i].error.code + ": " + results[i].error.message));
+            const auto st = serverState();
+            QCOMPARE(st["conns"].toInt(), 1);
+            QCOMPARE(st["peak_writes"].toInt(), 1);
+            QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), 1);
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+
+        // 2. Explicit local keyFile (-i + IdentitiesOnly=yes) WHILE an agent is available:
+        //    OpenSSH still signs via ssh-agent when the agent holds that key, so keep 1 worker.
+        setShimConfig({{"mode", QStringLiteral("normal")}, {"identityAgent", agentSock_}, {"identityFiles", QJsonArray{plainKey_}}});
+        serverCtrl({{"reset", true}, {"write_delay_s", 0.08}});
+        {
+            SftpProvider provider(store, knownHosts_);
+            auto dest = destination();
+            dest.settings["keyFile"] = plainKey_;
+            std::vector<std::thread> threads;
+            std::vector<UploadResult> results(4);
+            std::vector<Artifact> arts;
+            for (int i = 0; i < 4; ++i) arts.push_back(artifact(QStringLiteral("agent-chosen-%1.txt").arg(i), QByteArray("chosen-") + QByteArray::number(i)));
+            for (int i = 0; i < 4; ++i) threads.emplace_back([&, i] { results[i] = upload(provider, dest, arts[i]); });
+            for (auto& t : threads) t.join();
+            for (int i = 0; i < 4; ++i)
+                QVERIFY2(results[i].status == QLatin1String("uploaded"), qPrintable(results[i].error.code + ": " + results[i].error.message));
+            const auto st = serverState();
+            QCOMPARE(st["conns"].toInt(), 1);
+            QCOMPARE(st["peak_writes"].toInt(), 1);
+            QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), 1);
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+
+        // 3. Encrypted key file without stored passphrase (unlocked in agent): strictly 1 worker.
+        setShimConfig({{"mode", QStringLiteral("normal")}, {"identityAgent", agentSock_}, {"identityFiles", QJsonArray{encKey_}}});
+        serverCtrl({{"reset", true}, {"write_delay_s", 0.08}});
+        {
+            SftpProvider provider(store, knownHosts_);
+            auto dest = destination();
+            dest.settings["keyFile"] = encKey_;
+            std::vector<std::thread> threads;
+            std::vector<UploadResult> results(4);
+            std::vector<Artifact> arts;
+            for (int i = 0; i < 4; ++i) arts.push_back(artifact(QStringLiteral("agent-enc-%1.txt").arg(i), QByteArray("enc-") + QByteArray::number(i)));
+            for (int i = 0; i < 4; ++i) threads.emplace_back([&, i] { results[i] = upload(provider, dest, arts[i]); });
+            for (auto& t : threads) t.join();
+            for (int i = 0; i < 4; ++i)
+                QVERIFY2(results[i].status == QLatin1String("uploaded"), qPrintable(results[i].error.code + ": " + results[i].error.message));
+            const auto st = serverState();
+            QCOMPARE(st["conns"].toInt(), 1);
+            QCOMPARE(st["peak_writes"].toInt(), 1);
+            QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), 1);
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+    }
+
+    void securityKeyAndProxyStaySingleWorkerWithoutAgent() {
+        CredentialStore store;
+        Credentials creds;
+        creds.values = {{sftp::passwordKey(), QString()}, {sftp::passphraseKey(), QString()}};
+        store.setSession(QStringLiteral("sftp-sess"), creds);
+        const auto restore = qScopeGuard([this] {
+            setShimMode(QStringLiteral("normal"));
+            serverCtrl({{"write_delay_s", 0.0}, {"max_conns", 0}});
+        });
+
+        // 1. Local FIDO sk-* key file even with IdentityAgent=none and fast connect (no touch notice).
+        setShimConfig({{"mode", QStringLiteral("normal")}, {"identityAgent", QStringLiteral("none")}, {"identityFiles", QJsonArray{skKey_}}});
+        serverCtrl({{"reset", true}, {"folder_exists", true}, {"drop_after_writes", 0}, {"write_delay_s", 0.08}, {"limits_mode", "normal"}, {"max_conns", 0}});
+        {
+            SftpProvider provider(store, knownHosts_);
+            auto dest = destination();
+            dest.settings["keyFile"] = skKey_;
+            std::vector<std::thread> threads;
+            std::vector<UploadResult> results(4);
+            std::vector<Artifact> arts;
+            for (int i = 0; i < 4; ++i) arts.push_back(artifact(QStringLiteral("sk-local-%1.txt").arg(i), QByteArray("sk-") + QByteArray::number(i)));
+            for (int i = 0; i < 4; ++i) threads.emplace_back([&, i] { results[i] = upload(provider, dest, arts[i]); });
+            for (auto& t : threads) t.join();
+            for (int i = 0; i < 4; ++i)
+                QVERIFY2(results[i].status == QLatin1String("uploaded"), qPrintable(results[i].error.code + ": " + results[i].error.message));
+            const auto st = serverState();
+            QCOMPARE(st["conns"].toInt(), 1);
+            QCOMPARE(st["peak_writes"].toInt(), 1);
+            QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), 1);
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+
+        // 2. ProxyJump destination even with non-SK key and IdentityAgent=none: jump host may prompt.
+        setShimConfig({{"mode", QStringLiteral("normal")}, {"identityAgent", QStringLiteral("none")},
+                       {"identityFiles", QJsonArray{plainKey_}}, {"proxyJump", QStringLiteral("bastion.example.com")}});
+        serverCtrl({{"reset", true}, {"write_delay_s", 0.08}});
+        {
+            SftpProvider provider(store, knownHosts_);
+            const auto dest = destination();
+            std::vector<std::thread> threads;
+            std::vector<UploadResult> results(4);
+            std::vector<Artifact> arts;
+            for (int i = 0; i < 4; ++i) arts.push_back(artifact(QStringLiteral("proxy-%1.txt").arg(i), QByteArray("proxy-") + QByteArray::number(i)));
+            for (int i = 0; i < 4; ++i) threads.emplace_back([&, i] { results[i] = upload(provider, dest, arts[i]); });
+            for (auto& t : threads) t.join();
+            for (int i = 0; i < 4; ++i)
+                QVERIFY2(results[i].status == QLatin1String("uploaded"), qPrintable(results[i].error.code + ": " + results[i].error.message));
+            const auto st = serverState();
+            QCOMPARE(st["conns"].toInt(), 1);
+            QCOMPARE(st["peak_writes"].toInt(), 1);
+            QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), 1);
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+    }
+
+    void passwordAuthPoolsWithDesktopAgentAndFallsBackOn2fa() {
+        CredentialStore store;
+        Credentials creds;
+        creds.values = {{sftp::passwordKey(), QStringLiteral("synth-pass")}, {sftp::passphraseKey(), QString()}};
+        store.setSession(QStringLiteral("sftp-sess"), creds);
+        const QByteArray origAuthSock = qgetenv("SSH_AUTH_SOCK");
+        qputenv("SSH_AUTH_SOCK", agentSock_.toUtf8());
+        const auto restore = qScopeGuard([this, origAuthSock] {
+            if (origAuthSock.isEmpty()) qunsetenv("SSH_AUTH_SOCK");
+            else qputenv("SSH_AUTH_SOCK", origAuthSock);
+            setShimMode(QStringLiteral("normal"));
+            serverCtrl({{"write_delay_s", 0.0}, {"max_conns", 0}});
+        });
+
+        // 1. Stored password auth with desktop SSH_AUTH_SOCK present: pools across concurrent
+        //    workers, and every extra worker locks out the agent and pubkey auth.
+        clearShimLog();
+        setShimConfig({{"mode", QStringLiteral("normal")}, {"identityAgent", agentSock_}, {"identityFiles", QJsonArray{}},
+                       {"askPassword", true}, {"expectedPassword", QStringLiteral("synth-pass")}});
+        serverCtrl({{"reset", true}, {"folder_exists", true}, {"drop_after_writes", 0}, {"write_delay_s", 0.25}, {"limits_mode", "normal"}, {"max_conns", 0}});
+        {
+            SftpProvider provider(store, knownHosts_);
+            const auto dest = destination();
+            std::vector<std::thread> threads;
+            std::vector<UploadResult> results(4);
+            std::vector<Artifact> arts;
+            for (int i = 0; i < 4; ++i) arts.push_back(artifact(QStringLiteral("pw-pool-%1.txt").arg(i), QByteArray("pw-") + QByteArray::number(i)));
+            for (int i = 0; i < 4; ++i) threads.emplace_back([&, i] { results[i] = upload(provider, dest, arts[i]); });
+            for (auto& t : threads) t.join();
+            for (int i = 0; i < 4; ++i)
+                QVERIFY2(results[i].status == QLatin1String("uploaded"), qPrintable(results[i].error.code + ": " + results[i].error.message));
+            const auto st = serverState();
+            QVERIFY2(st["peak_writes"].toInt() >= 2, qPrintable(QString::number(st["peak_writes"].toInt())));
+
+            const auto log = readShimLog();
+            QVERIFY2(log.size() >= 2 && log.size() <= 4, qPrintable(QString::number(log.size())));
+            QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), int(log.size()));
+            int lockedExtras = 0;
+            for (qsizetype i = 1; i < log.size(); ++i) {
+                const auto opts = log[i]["opts"].toArray();
+                QVERIFY(opts.contains(QStringLiteral("IdentityAgent=none")));
+                QVERIFY(opts.contains(QStringLiteral("PubkeyAuthentication=no")));
+                QVERIFY(opts.contains(QStringLiteral("PreferredAuthentications=password")));
+                QVERIFY(!log[i]["hasAuthSock"].toBool());
+                ++lockedExtras;
+            }
+            QCOMPARE(lockedExtras, int(log.size()) - 1);
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+
+        // 2. publickey,password 2FA server: extra workers run with IdentityAgent=none +
+        //    PubkeyAuthentication=no (zero extra agent touches/prompts), get refused, cap at 1,
+        //    and fall back cleanly to the warm worker so all uploads succeed.
+        clearShimLog();
+        setShimConfig({{"mode", QStringLiteral("normal")}, {"identityAgent", agentSock_}, {"identityFiles", QJsonArray{}},
+                       {"askPassword", true}, {"expectedPassword", QStringLiteral("synth-pass")}, {"requirePubkey", true}});
+        serverCtrl({{"reset", true}, {"write_delay_s", 0.25}});
+        {
+            SftpProvider provider(store, knownHosts_);
+            const auto dest = destination();
+            std::vector<std::thread> threads;
+            std::vector<UploadResult> results(4);
+            std::vector<Artifact> arts;
+            for (int i = 0; i < 4; ++i) arts.push_back(artifact(QStringLiteral("pw-2fa-%1.txt").arg(i), QByteArray("2fa-") + QByteArray::number(i)));
+            for (int i = 0; i < 4; ++i) threads.emplace_back([&, i] { results[i] = upload(provider, dest, arts[i]); });
+            for (auto& t : threads) t.join();
+            for (int i = 0; i < 4; ++i)
+                QVERIFY2(results[i].status == QLatin1String("uploaded"), qPrintable(results[i].error.code + ": " + results[i].error.message));
+            QCOMPARE(serverState()["conns"].toInt(), 1);
+            QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), 1);
+
+            // Every invocation after the first must have had agent disabled and no SSH_AUTH_SOCK.
+            const auto log = readShimLog();
+            QVERIFY(log.size() >= 2);
+            for (qsizetype i = 1; i < log.size(); ++i) {
+                const auto opts = log[i]["opts"].toArray();
+                QVERIFY(opts.contains(QStringLiteral("IdentityAgent=none")));
+                QVERIFY(opts.contains(QStringLiteral("PubkeyAuthentication=no")));
+                QVERIFY(!log[i]["hasAuthSock"].toBool());
+            }
+
+            // Second burst stays capped at 1 with zero additional ssh invocations.
+            const auto invocationsBefore = log.size();
+            serverCtrl({{"write_delay_s", 0.05}});
+            std::vector<std::thread> threads2;
+            std::vector<UploadResult> results2(3);
+            std::vector<Artifact> arts2;
+            for (int i = 0; i < 3; ++i) arts2.push_back(artifact(QStringLiteral("pw-2fa2-%1.txt").arg(i), QByteArray("2fa2-") + QByteArray::number(i)));
+            for (int i = 0; i < 3; ++i) threads2.emplace_back([&, i] { results2[i] = upload(provider, dest, arts2[i]); });
+            for (auto& t : threads2) t.join();
+            for (int i = 0; i < 3; ++i)
+                QVERIFY2(results2[i].status == QLatin1String("uploaded"), qPrintable(results2[i].error.code + ": " + results2[i].error.message));
+            QCOMPARE(serverState()["conns"].toInt(), 1);
+            QCOMPARE(readShimLog().size(), invocationsBefore);
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+    }
+
+    void encryptedNonSkKeyWithStoredPassphrasePoolsWithDesktopAgent() {
+        CredentialStore store;
+        Credentials creds;
+        creds.values = {{sftp::passwordKey(), QString()}, {sftp::passphraseKey(), QStringLiteral("synth-pp")}};
+        store.setSession(QStringLiteral("sftp-sess"), creds);
+        const QByteArray origAuthSock = qgetenv("SSH_AUTH_SOCK");
+        qputenv("SSH_AUTH_SOCK", agentSock_.toUtf8());
+        const auto restore = qScopeGuard([this, origAuthSock] {
+            if (origAuthSock.isEmpty()) qunsetenv("SSH_AUTH_SOCK");
+            else qputenv("SSH_AUTH_SOCK", origAuthSock);
+            setShimMode(QStringLiteral("normal"));
+            serverCtrl({{"write_delay_s", 0.0}, {"max_conns", 0}});
+        });
+
+        clearShimLog();
+        setShimConfig({{"mode", QStringLiteral("normal")}, {"identityAgent", agentSock_}, {"identityFiles", QJsonArray{encKey_}},
+                       {"askPassphraseKey", encKey_}, {"expectedPassphrase", QStringLiteral("synth-pp")}});
+        serverCtrl({{"reset", true}, {"folder_exists", true}, {"drop_after_writes", 0}, {"write_delay_s", 0.25}, {"limits_mode", "normal"}, {"max_conns", 0}});
+        {
+            SftpProvider provider(store, knownHosts_);
+            auto dest = destination();
+            dest.settings["keyFile"] = encKey_;
+            std::vector<std::thread> threads;
+            std::vector<UploadResult> results(4);
+            std::vector<Artifact> arts;
+            for (int i = 0; i < 4; ++i) arts.push_back(artifact(QStringLiteral("enc-pool-%1.txt").arg(i), QByteArray("encp-") + QByteArray::number(i)));
+            for (int i = 0; i < 4; ++i) threads.emplace_back([&, i] { results[i] = upload(provider, dest, arts[i]); });
+            for (auto& t : threads) t.join();
+            for (int i = 0; i < 4; ++i)
+                QVERIFY2(results[i].status == QLatin1String("uploaded"), qPrintable(results[i].error.code + ": " + results[i].error.message));
+            const auto st = serverState();
+            QVERIFY2(st["peak_writes"].toInt() >= 2, qPrintable(QString::number(st["peak_writes"].toInt())));
+
+            const auto log = readShimLog();
+            QVERIFY2(log.size() >= 2 && log.size() <= 4, qPrintable(QString::number(log.size())));
+            QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), int(log.size()));
+            int lockedExtras = 0;
+            for (qsizetype i = 1; i < log.size(); ++i) {
+                const auto opts = log[i]["opts"].toArray();
+                QVERIFY(opts.contains(QStringLiteral("IdentityAgent=none")));
+                QVERIFY(opts.contains(QStringLiteral("PasswordAuthentication=no")));
+                QVERIFY(opts.contains(QStringLiteral("PreferredAuthentications=publickey")));
+                QVERIFY(!log[i]["hasAuthSock"].toBool());
+                ++lockedExtras;
+            }
+            QCOMPARE(lockedExtras, int(log.size()) - 1);
         }
         PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
     }

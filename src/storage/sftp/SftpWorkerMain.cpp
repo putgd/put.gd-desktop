@@ -142,7 +142,7 @@ struct Connection {
     Resolved resolved;
     QString home;
     bool homeValid = false;  // the login folder's path came back as UTF-8
-    bool interactiveAuth = false;  // true if sign-in triggered a user-presence/confirm prompt
+    ExtraAuthMode poolAuth = ExtraAuthMode::None;  // proven non-interactive mode for extra pooled workers
     QString cachedFolderInput, cachedCanonicalFolder;
     QStringList knownLines;
     Error knownError;
@@ -156,7 +156,7 @@ struct Connection {
         if (ssh) ssh->finish(2000);
         ssh.reset();
         pinFolder.reset();
-        interactiveAuth = false;
+        poolAuth = ExtraAuthMode::None;
         clearFolderCache();
     }
     // Ends ssh at once: what it still holds for the server (a cancelled upload's writes) is dropped.
@@ -165,7 +165,7 @@ struct Connection {
         if (ssh) ssh->kill();
         ssh.reset();
         pinFolder.reset();
-        interactiveAuth = false;
+        poolAuth = ExtraAuthMode::None;
         clearFolderCache();
     }
     // The fingerprint shown for the server: computed from the recorded line, for display only.
@@ -184,7 +184,7 @@ public:
     QJsonObject run(const QJsonObject& request, QJsonObject& secrets, Error& error, bool& uncertain) {
         request_ = request;
         id_ = qint64(request["id"].toDouble());
-        interactiveAuth_ = false;
+        poolAuth_ = ExtraAuthMode::None;
         connectAttempted_ = false;
         connectSucceeded_ = false;
         destination_ = Destination::fromJson(request["destination"].toObject());
@@ -227,7 +227,8 @@ public:
         return {};
     }
     void closeConnection() { connection_.close(); }
-    bool interactiveAuth() const { return interactiveAuth_; }
+    ExtraAuthMode poolAuth() const { return poolAuth_; }
+    bool connectSucceeded() const { return connectSucceeded_; }
     bool connectFailed() const { return connectAttempted_ && !connectSucceeded_; }
 
 private:
@@ -236,7 +237,8 @@ private:
     QString knownHosts_, password_, passphrase_;
     QByteArray requestKey_;
     bool hadPassword_ = false, hadPassphrase_ = false, keepSecrets_ = false;
-    bool interactiveAuth_ = false, connectAttempted_ = false, connectSucceeded_ = false;
+    ExtraAuthMode poolAuth_ = ExtraAuthMode::None;
+    bool connectAttempted_ = false, connectSucceeded_ = false;
     // What stops this request's SFTP calls: the cancel, except while a cancelled upload cleans up.
     const std::atomic_bool* cancel_ = &io.cancelled;
     qint64 id_ = 0;
@@ -259,8 +261,8 @@ private:
         if (connection_.key == key && connection_.alive()) {
             connection_.client->setCancellation(cancel_);
             connectSucceeded_ = true;
-            interactiveAuth_ = connection_.interactiveAuth;
-            io.emitLine({{"id", double(id_)}, {"event", "connected"}, {"interactiveAuth", interactiveAuth_}, {"reused", true}});
+            poolAuth_ = connection_.poolAuth;
+            io.emitLine({{"id", double(id_)}, {"event", "connected"}, {"poolAuth", extraAuthName(poolAuth_)}, {"reused", true}});
             return true;
         }
         connection_.close();
@@ -274,8 +276,36 @@ private:
             if (auto e = keyFileProblem(key)) { error = e; return false; }
         auto resolved = resolve(program, env, settings_, error);
         if (error) return false;
-        if (!env.contains("SSH_AUTH_SOCK") || env.value("SSH_AUTH_SOCK").isEmpty())
+        const auto extraAuth = parseExtraAuth(request_["extraAuth"].toString());
+        // The chosen key's prompt names it exactly as given, which ssh -G's output may not keep (a
+        // trailing space).
+        auto keyFiles = resolved.identityFiles;
+        if (!resolved.chosenKey.isEmpty() && !keyFiles.contains(resolved.chosenKey)) keyFiles.prepend(resolved.chosenKey);
+        if (extraAuth != ExtraAuthMode::None) {
+            // Re-verify non-interactive preconditions right before launching an extra pooled worker
+            // so a mid-batch ~/.ssh/config or key-file change can never touch an agent or FIDO key.
+            bool safeExtra = resolved.proxyKind.isEmpty() && !resolved.pkcs11 && !resolved.gssapi && !resolved.hostbased;
+            if (safeExtra && extraAuth == ExtraAuthMode::PasswordOnly) {
+                safeExtra = hadPassword_;
+            } else if (safeExtra && extraAuth == ExtraAuthMode::LocalKeyOnly) {
+                bool hasPlain = false;
+                safeExtra = !resolved.identityUnresolved && !keyFiles.isEmpty();
+                for (const auto& file : keyFiles) {
+                    const auto kind = inspectPrivateKey(file);
+                    if (kind == PrivateKeyKind::SoftwarePlain) hasPlain = true;
+                    else if (kind != PrivateKeyKind::SoftwareEncrypted) { safeExtra = false; break; }
+                }
+                if (safeExtra && !hasPlain && !hadPassphrase_) safeExtra = false;
+            }
+            if (!safeExtra) {
+                connectAttempted_ = true;
+                error = {"ssh_auth_failed", putgd::strings::storage::sftp_ssh::keys_refused(resolved.user), {}};
+                return false;
+            }
+            env.remove("SSH_AUTH_SOCK");
+        } else if (!env.contains("SSH_AUTH_SOCK") || env.value("SSH_AUTH_SOCK").isEmpty()) {
             if (const auto socket = agentSocket(env); !socket.isEmpty()) env.insert("SSH_AUTH_SOCK", socket);
+        }
         QString knownHosts;
         KnownLookup user;
         QStringList checked;  // the files this connection's ssh checks
@@ -302,20 +332,14 @@ private:
         }
         QStringList hosts{resolved.host};
         if (!resolved.hostKeyAlias.isEmpty()) hosts.prepend(resolved.hostKeyAlias);
-        // The chosen key's prompt names it exactly as given, which ssh -G's output may not keep (a
-        // trailing space).
-        auto keyFiles = resolved.identityFiles;
-        if (!resolved.chosenKey.isEmpty() && !keyFiles.contains(resolved.chosenKey)) keyFiles.prepend(resolved.chosenKey);
         Askpass askpass(password_, passphrase_, resolved.user, hosts, keyFiles);
         // A FIDO key waits for a touch while ssh signs in; the resident shows this while it waits.
         askpass.onTouch = [id = id_] { io.emitLine({{"id", double(id)}, {"event", "notice"}, {"notice", "touch"}, {"message", putgd::strings::storage::sftp_worker_main::touch_your_security_key()}}); };
         QString why;
         if (!askpass.start(env, askpassProgram(), &why)) { error = {"ssh_failed", putgd::strings::storage::sftp_worker_main::askpass_failed(why), {}}; return false; }
         connectAttempted_ = true;
-        QElapsedTimer connectClock;
-        connectClock.start();
         auto ssh = std::make_unique<SshProcess>();
-        if (!ssh->start(program, connectionArguments(settings_, knownHosts, !pinned.isEmpty()), env, &why)) {
+        if (!ssh->start(program, connectionArguments(settings_, knownHosts, !pinned.isEmpty(), extraAuth), env, &why)) {
             error = {"ssh_failed", putgd::strings::storage::sftp_worker_main::ssh_start_failed(why), {}};
             return false;
         }
@@ -325,17 +349,16 @@ private:
         QByteArray home;
         Client::Status homeStatus;
         const auto failed = client->handshake(noise, &home, &homeStatus);
-        const qint64 connectMs = connectClock.elapsed();
         // Signing in is over either way: nothing more is answered, and both secrets are forgotten
         // (an upload's at its end).
         askpass.stop();
         const auto asked = askpass.asked();
-        const bool interactive = asked.contains(QLatin1String("touch")) || asked.contains(QLatin1String("notice")) || asked.contains(QLatin1String("other"));
+        const auto passphraseKey = askpass.passphraseKey();
         if (!keepSecrets_) forgetSecrets();
         if (failed) {
             if (failed.code == QLatin1String("cancelled")) { error = failed; return false; }
             ssh->finish(3000);
-            FailureContext context{resolved, hadPassword_, hadPassphrase_, asked, askpass.passphraseKey(), user.file, !pinned.isEmpty(), noise, ssh->exitCode()};
+            FailureContext context{resolved, hadPassword_, hadPassphrase_, asked, passphraseKey, user.file, !pinned.isEmpty(), noise, ssh->exitCode()};
             error = classify(ssh->errorText(), context);
             if (error.code == QLatin1String("ssh_failed") && failed.code == QLatin1String("sftp_protocol")) error.message = failed.message;
             if (asked.contains(QLatin1String("touch"))) error.details["touched"] = true;
@@ -365,16 +388,17 @@ private:
             connection_.knownLines = lookup.lines;
             connection_.knownError = lookup.error ? lookup.error : lookup.lines.isEmpty() ? Error{"sftp_failed", putgd::strings::storage::sftp_worker_main::couldnt_find_the_known_hosts(), {}} : Error{};
         }
+        const auto poolAuth = classifyPoolAuth(resolved, keyFiles, hadPassword_, hadPassphrase_, asked, passphraseKey);
         connection_.ssh = std::move(ssh);
         connection_.client = std::move(client);
         connection_.resolved = resolved;
-        connection_.interactiveAuth = interactive;
+        connection_.poolAuth = poolAuth;
         connection_.clearFolderCache();
         connection_.homeValid = homeStatus.code == wire::Ok && !home.isEmpty() && utf8RoundTrip(home);
         connection_.home = connection_.homeValid ? textOf(home) : QString();
         connectSucceeded_ = true;
-        interactiveAuth_ = interactive;
-        io.emitLine({{"id", double(id_)}, {"event", "connected"}, {"interactiveAuth", interactiveAuth_}, {"reused", false}, {"connectMs", double(connectMs)}});
+        poolAuth_ = poolAuth;
+        io.emitLine({{"id", double(id_)}, {"event", "connected"}, {"poolAuth", extraAuthName(poolAuth_)}, {"reused", false}});
         return true;
     }
     void forgetSecrets() {
@@ -1118,8 +1142,11 @@ int main(int argc, char** argv) {
         if (error)
             io.emitLine({{"id", double(id)}, {"ok", false}, {"error", QJsonObject{{"code", error.code}, {"message", error.message}, {"details", error.details}}},
                          {"uncertain", uncertain}, {"connectFailed", worker.connectFailed()}, {"result", result}});
-        else
-            io.emitLine({{"id", double(id)}, {"ok", true}, {"interactiveAuth", worker.interactiveAuth()}, {"result", result}});
+        else {
+            QJsonObject done{{"id", double(id)}, {"ok", true}, {"result", result}};
+            if (worker.connectSucceeded()) done["poolAuth"] = extraAuthName(worker.poolAuth());
+            io.emitLine(done);
+        }
         io.current = 0;
     }
     worker.closeConnection();

@@ -53,6 +53,11 @@ QString keyFile(const QJsonObject& settings);
 // a PuTTY key, a file other users can read (ssh refuses those), a file that isn't there.
 // `privateKey`, when given, gets the private key next to a picked .pub file, if there is one.
 Error keyFileProblem(const QString& path, QString* privateKey = nullptr);
+// Classifies a private key file on disk to decide whether ssh can use it non-interactively
+// without a hardware token or user-presence prompt. Any unreadable, public, FIDO/sk-* or
+// unrecognized key format fails closed (SecurityKey or Unknown).
+enum class PrivateKeyKind { Unknown, SecurityKey, SoftwarePlain, SoftwareEncrypted };
+PrivateKeyKind inspectPrivateKey(const QString& path);
 // The credential-store names of the two optional secrets.
 inline QString passwordKey() { return QStringLiteral("password"); }
 inline QString passphraseKey() { return QStringLiteral("passphrase"); }
