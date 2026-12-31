@@ -76,6 +76,8 @@ public:
     // Where the desktop reports pointer presses for click highlights (#1364);
     // not owned. Unset on X11, where the helper reads them from the X server.
     void setClicks(RecordingClicks* clicks) { clicks_ = clicks; }
+    // #4597: restore the shell's recording frame and click watch when GNOME's extension returns.
+    void restoreShell();
     QJsonObject capabilities() const;
     bool active() const { return session_.has_value(); }
     QString activeId() const { return session_ ? session_->op.id : QString{}; }

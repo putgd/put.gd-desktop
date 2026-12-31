@@ -395,6 +395,19 @@ void RecordingService::closeShell(Session& s) {
     if (s.selector == "shell") { ++s.selection; s.selector.clear(); shell_->cancelSelection(); }
     if (s.shellFrame) { s.shellFrame = false; shell_->hideFrame(); }
 }
+void RecordingService::restoreShell() {
+    if (stopping_ || !session_) return;
+    auto& s = *session_;
+    if (s.shellFrame && shell_ && s.screenClears == 0
+        && (s.state == RecordingState::Ready || s.state == RecordingState::Recording || s.state == RecordingState::Paused))
+        shell_->showFrame(shellFrame(s, s.state), [](Error, QJsonObject) {});
+    if (clicks_ && s.config.clickHighlights
+        && (s.state == RecordingState::Recording || s.state == RecordingState::Paused)) {
+        clicksWatched_ = false;
+        s.clickWatchTried = false;
+        watchClicks(s);
+    }
+}
 void RecordingService::fail(Error error) {
     if (!session_) return;
     // A user cancellation reported by the helper (Escape during selection,
