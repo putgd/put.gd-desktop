@@ -1076,19 +1076,22 @@ void ScrollCapture::raiseAutoSurfaces() {
     if (surfaceMode() == SurfaceMode::LayerShell && job_->rest) {
         // The wheel points as the session finds them (ScrollSession::wheelPoints),
         // in desktop logical pixels: the entry just inside the edge the pointer
-        // rests beyond, and the three park points.
+        // rests beyond, the three park points, and the margin across from the entry.
         const int above = insideBar_.top() - rect_.top() - insideBarMargin();
         const int rows = barInside_ && above > rect_.height() / 4 ? above : rect_.height();
         const QPoint at = *job_->rest - rect_.topLeft();
         QList<QPointF> holes;
+        std::optional<RunPoint> other;
         if (!QRect(QPoint(), rect_.size()).contains(at)) {
-            const RunPoint e = ScrollSession::entryPoint({at.x(), at.y()}, 48, rect_.width(), rows);
+            const RunPoint e = ScrollSession::entryPoint({at.x(), at.y()}, edgeInsetPx, 48, rect_.width(), rows);
             holes << QPointF(rect_.topLeft()) + QPointF(e.x, e.y);
+            other = ScrollSession::otherMargin(e, edgeInsetPx, rect_.width());
         }
         for (int position = 0; position < 3; ++position) {
             const RunPoint p = ScrollSession::parkPoint(position, rect_.width(), rows);
             holes << QPointF(rect_.topLeft()) + QPointF(p.x, p.y);
         }
+        if (other) holes << QPointF(rect_.topLeft()) + QPointF(other->x, other->y);
         if (!watch_) showWatch(holes);
         else { watch_->show(); watchWindow_ = watch_->windowHandle(); }
         // Plasma Wayland (#2717): for any wheel point far from the outside rest,
@@ -1580,6 +1583,7 @@ void ScrollCapture::work(std::shared_ptr<Job> job) {
             if (job->kwinStream) options.barLeftOut = kwinHidesRequester;
         }
         options.pointer = true;
+        options.edgeInset = std::max(edgeInsetPx, int(std::lround(edgeInsetPx * sx)));
         options.entryInset = std::max(24, int(std::lround(48 * sy)));
         // Hyprland paints the pointer into the frames whatever was asked: the
         // frames of a wheel step's visit are not the page's.
@@ -1707,6 +1711,7 @@ void ScrollCapture::work(std::shared_ptr<Job> job) {
                              .arg(QString::fromLatin1(scroll::toString(tr.state))).arg(tr.recovered ? QStringLiteral(" recovered") : QString()));
             };
             options.onStep = [](int notches, RunPoint at) { debugLog(QStringLiteral("scroll step: %1 notches at %2,%3").arg(notches).arg(at.x).arg(at.y)); };
+            options.onMarginEnd = [](bool still, int changedRows, bool cutShort) { debugLog(QStringLiteral("scroll end: from the margin, still %1, %2 rows changed, the last step cut short %3").arg(still).arg(changedRows).arg(cutShort)); };
         }
         debugLog(QStringLiteral("scroll: frames %1x%2 for %3x%4, cap %5 rows, excluded %6, driver %7").arg(width).arg(height).arg(r.width()).arg(r.height()).arg(applied)
                      .arg(excluded.empty() ? QStringLiteral("none") : QStringLiteral("%1,%2 %3x%4").arg(excluded.x).arg(excluded.y).arg(excluded.w).arg(excluded.h))

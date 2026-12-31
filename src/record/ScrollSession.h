@@ -175,6 +175,10 @@ struct SessionStats {
     std::string lastError;
 };
 
+// How far inside the side edge the wheel is turned first, in desktop pixels: in the page's margin, where no box
+// that scrolls by itself takes it, and with the whole of the watch's hole (8 px across) inside the area.
+inline constexpr int edgeInsetPx = 5;
+
 struct SessionOptions {
     scroll::TrackerOptions tracker;
     // The driver at the start.
@@ -249,7 +253,7 @@ struct SessionOptions {
     // The frames show the pointer (Hyprland paints it whatever was asked):
     // frames from a wheel step's visit, and the next, do not go to the tracker.
     bool blindVisits = false;
-    int entryInset = 48, pointerSettleMs = 60, leaveDelayMs = 30;
+    int edgeInset = edgeInsetPx, entryInset = 48, pointerSettleMs = 60, leaveDelayMs = 30;
     // The user took the pointer, or auto-scroll is off on the helper's side:
     // nothing may be injected while it returns true (#1514).
     std::function<bool()> paused;
@@ -281,6 +285,9 @@ struct SessionOptions {
     std::function<void(const scroll::TrackResult&, const scroll::TrackerHint&, int64_t t)> onFrame;
     // Every wheel step: notches, and where.
     std::function<void(int notches, RunPoint at)> onStep;
+    // The look at the page's end from a margin: whether the frame proved the page still, how many rows of the
+    // screen the last step changed, and whether the step before was cut short.
+    std::function<void(bool still, int changedRows, bool cutShort)> onMarginEnd;
 };
 
 class ScrollSession {
@@ -296,9 +303,12 @@ public:
     const SessionStats& stats() const { return stats_; }
     const scroll::ScrollTracker& tracker() const { return *tracker_; }
     // Where the wheel is turned: just inside the edge the pointer rests
-    // beyond, else the centre a third down, near the right edge, two thirds down.
+    // beyond, at a side edge in the page's margin, else the centre a third
+    // down, near the right edge, two thirds down.
     static RunPoint parkPoint(int position, int width, int height);
-    static RunPoint entryPoint(RunPoint away, int entryInset, int width, int height);
+    static RunPoint entryPoint(RunPoint away, int edgeInset, int entryInset, int width, int height);
+    // The margin across from an entry point in a margin, where the end of the page is proved.
+    static std::optional<RunPoint> otherMargin(RunPoint entry, int edgeInset, int width);
     // Where a visit first puts the pointer: this many pixels beside the wheel
     // point, inside the watch's hole around it (8 px across), so the move onto
     // the point is a motion the application sees (#2408).
@@ -338,6 +348,10 @@ private:
     bool injected(bool sent);
     RunPoint wheelPoint() const;
     int centreIndex() const;
+    int otherMarginIndex() const;  // -1 where there is none
+    bool inMargin() const;  // whether the wheel is turned in one of the two
+    bool endedOnTheWay() const;
+    void proveEndAt(int point, int64_t now);
     int planNotches() const;
     int responseWaitMs(int currentResponseMs = 0) const;
     void settled(int64_t t);
@@ -452,7 +466,10 @@ private:
     std::vector<uint64_t> watched_;
     int64_t changedAt_ = -1, visitedAt_ = -1;
     bool staying_ = false, stillSince_ = false, missedStep_ = false;
-    bool provesEnd_ = false;  // the wheel went to the centre to prove the end, and the page has not moved there yet
+    bool provesEnd_ = false;  // the wheel went elsewhere to prove the end, and the page has not moved there yet
+    std::vector<uint64_t> seenDigest_, marginDigest_;  // the screen in a step that has moved nothing yet, and after the last still one in a margin
+    double owed_ = 0, asked_ = 0;  // how far the steps since the page last rested have still to move it, and how far in all
+    bool cutShort_ = false;   // the last step that moved the page ended on the way: the page's end
     // The proof of the end then: rounds since the image last grew, whether the
     // page answered a step up in one, and the round under way.
     int proofs_ = 0, proofNotches_ = 0;
