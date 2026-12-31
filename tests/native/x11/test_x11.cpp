@@ -137,12 +137,9 @@ private slots:
   X11Capture capture;Error error;const auto target=capture.freeze("region",error);QVERIFY2(!error,qPrintable(error.message));
   X11SourceAdapter source;std::optional<RegionSelectionResult> result;
   source.selectRegionFrozen(target,{},[&](RegionSelectionResult value){result=std::move(value);});
-  const auto send=[&](uint8_t type,uint8_t detail,int16_t x,int16_t y){xcb_test_fake_input(c,type,detail,0,root,x,y,0);xcb_flush(c);QTest::qWait(50);};
-  if(mouse){
-   QTest::qWait(500);
-   QVERIFY(!result);
-   QVERIFY2(!shown(),"the selection must not ask for a drag that the menu gets");
-  }
+  const auto send=[&](uint8_t type,uint8_t detail,int16_t x,int16_t y){xcb_test_fake_input(c,type,detail,0,root,x,y,0);xcb_flush(c);putgd::test::settle(50);};
+  // The selection must not ask for a drag that the menu gets.
+  if(mouse)PUTGD_VERIFY_STEADY(!result&&!shown(),500);
   if(mouse&&!closes){
    PUTGD_TRY_VERIFY_WITH_TIMEOUT(result,5000);
    QCOMPARE(result->error.code,QString("capture_unavailable"));
@@ -150,14 +147,16 @@ private slots:
    return;
   }
   if(mouse){
-   // The click that closes the menu: the menu lets go before the button is up.
-   send(XCB_BUTTON_PRESS,1,0,0);menu.release();QTest::qWait(300);
-   QVERIFY2(!shown(),"the release of that click belongs to the menu");
-   send(XCB_BUTTON_RELEASE,1,0,0);
+   // The click that closes the menu: the menu lets go before the button is up,
+   // and the release belongs to the menu.
+   const auto up=qScopeGuard([&]{send(XCB_BUTTON_RELEASE,1,0,0);});
+   send(XCB_BUTTON_PRESS,1,0,0);menu.release();
+   PUTGD_VERIFY_STEADY(!shown(),300);
   }
-  PUTGD_TRY_VERIFY(shown());
+  // Less than the wait for a mouse that is taken: a taken keyboard delays nothing.
+  PUTGD_TRY_VERIFY_WITH_TIMEOUT(shown(),1000);
   // The first drag selects. Qt needs to have seen the window before the press.
-  QTest::qWait(100);
+  putgd::test::settle(100);
   send(XCB_MOTION_NOTIFY,0,60,50);send(XCB_BUTTON_PRESS,1,0,0);send(XCB_MOTION_NOTIFY,0,100,80);send(XCB_MOTION_NOTIFY,0,160,130);send(XCB_BUTTON_RELEASE,1,0,0);
   PUTGD_TRY_VERIFY(result);
   QVERIFY2(!result->error,qPrintable(result->error.message));
