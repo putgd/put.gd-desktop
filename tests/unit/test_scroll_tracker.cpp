@@ -13416,6 +13416,42 @@ void testBoxAtPageEnd() {
     }
 }
 
+// #4555: two boxes with their own scroll bars lie in the first screen. The
+// wheel turns the lower one, then the upper one, and the page never moves.
+void testTwoBoxesAtStart() {
+  constexpr int inside = 1200;
+  const Buf rows = makePage(320, 9000);
+  for (const int pace : {20, 40, 5000})
+    for (const int from : {3000, 4300, 5600, 6900}) {
+      Page page;
+      page.pace = pace;
+      struct Box { int top, tall, first, at = 0, owed = 0; } boxes[] = {{100, 230, from}, {360, 230, from + 1300}};
+      page.drawOver = [&] {
+        for (Box& b : boxes) {
+          const int by = std::clamp(b.owed, -pace, pace);
+          b.owed -= by;
+          b.at = std::clamp(b.at + by, 0, inside - b.tall);
+          for (int y = 0; y < b.tall; ++y)
+            if (const int at = b.top + y - page.at; at >= 0 && at < height)
+              std::memcpy(&page.shot.px[(size_t(at) * 320 + 8) * 4], &rows.px[(size_t(b.first + b.at + y) * 320 + 8) * 4], size_t(304) * 4);
+        }
+      };
+      page.hears = [&](int n) {
+        const int y = page.at + page.pointer.y;
+        for (Box& b : boxes)
+          if (y >= b.top && y < b.top + b.tall && b.at < inside - b.tall) {
+            b.owed += 100 * n;
+            return false;
+          }
+        return true;
+      };
+      const Result r = run(page, true);
+      std::printf("  two boxes, pace %d, text %d: turned by %d and %d, page at %d, %lld rows\n", pace, from, boxes[0].at, boxes[1].at, page.at, r.rows);
+      check("the wheel turned both boxes", boxes[0].at > 0 && boxes[1].at > 0);
+      check("no row of a box is added while the page stands", r.rows <= height + page.at);
+    }
+}
+
 void testSessionEndsWhereThePageIs() {
   // A person: to each place in turn by 60 rows a frame, a rest at each, then Done.
   const auto person = [&](int start, const std::vector<int>& places, const Buf* drawn = nullptr) {
@@ -13757,7 +13793,7 @@ constexpr Group groups[] = {
     {"veil", testSeeThroughBars},
     {"end", testEndByHand},
     {"endsession", session_end::testSessionEndsWhereThePageIs},
-    {"endbox", session_end::testBoxAtPageEnd},
+    {"endbox", [] { session_end::testBoxAtPageEnd(); session_end::testTwoBoxesAtStart(); }},
     {"endpointer", session_end::testPointerAtEnd},
     {"endbar", session_end::testPageUnderBar},
     {"endback", session_end::testWayBackAtEnd},

@@ -3017,6 +3017,11 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       if (!onlyExactStep(c.d)) return skip(SkipReason::Ambiguous);
     }
   }
+  // Nor where part of the page changed in place just before, and stands since:
+  // two boxes that scroll by themselves, one after the other.
+  if (pick >= 0 && !wholeMove && cands[size_t(pick)].d > 0 && prevHasPos_ && prevPos_ == lastPos_ && !prevIsLast_ && !prevViewMoved_ &&
+      prevSig() && boxAfterChange(cands[size_t(pick)], cur, *prevSig()) && !wholeAgrees(cands[size_t(pick)].d))
+    return noMovement(true);
   // The image's say on a place. Lenient while following (what changes in
   // place is taken as first seen); after skipped frames the frame must show
   // what the image holds there (recoverKeepShare): the page may be anywhere

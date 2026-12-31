@@ -339,6 +339,50 @@ bool ScrollTracker::betweenStillLines(const Candidate& c) const {
   return above > 0 && below > 0 && above + below > kBars;
 }
 
+// Whether a box moves with a candidate and not the page: PREV, a later look at
+// the page where REF shows it, already had what changed there since. A second
+// box that was scrolled before disagrees with REF and, unlike a page that
+// moved, stands as PREV has it. Counted with what stood still, as `coverage`.
+bool ScrollTracker::boxAfterChange(const Candidate& c, const Signature& cur, const Signature& prev) const {
+  const size_t B = bandLo_.size() - 1, rows = c.moving.size() / B;
+  std::vector<uint16_t> agree(c.moving.size(), 0), inf(c.moving.size(), 0);
+  for (int y = 0; y < height_; ++y) {
+    const uint16_t* pin = &closed16_[size_t(std::min(y / opts_.blockRows, blockRowCount_ - 1)) * cells_];
+    for (size_t k = 0; k < B; ++k)
+      for (int x = bandLo_[k]; x < bandLo_[k + 1]; ++x) {
+        if (pin[x] || !(cur.cellTexRow(y)[x] | prev.cellTexRow(y)[x])) continue;
+        const size_t i = size_t(y / kTileRows) * B + k;
+        ++inf[i];
+        agree[i] += cur.cellRow(y)[x] == prev.cellRow(y)[x];
+      }
+  }
+  const auto rests = [&](size_t i) { return inf[i] >= 2 && 10 * agree[i] >= 9 * inf[i]; };
+  std::vector<int> moves(B, 0);
+  int moving = 0, resting = 0;
+  for (size_t i = 0; i < c.moving.size(); ++i) {
+    if (c.moving[i] != 1) continue;
+    ++moves[i % B];
+    ++moving;
+    resting += rests(i);
+  }
+  if (2 * resting > moving) return false;  // the page moved before PREV, or nothing did
+  int movedRows = 0, stillRows = 0, changedRows = 0;
+  for (size_t r = 0; r < rows; ++r) {
+    int m = 0, still = 0, changed = 0;
+    for (size_t k = 0; k < B; ++k) {
+      const size_t i = r * B + k;
+      if (moves[k] < 2) continue;
+      if (c.moving[i] == 1) ++m;
+      else if (stillTile(i)) ++still;
+      else changed += rests(i);
+    }
+    movedRows += m > still + changed;
+    stillRows += still + changed > m;
+    changedRows += changed > m + still;
+  }
+  return changedRows >= 2 && movedRows < opts_.stillCoverage * (movedRows + stillRows);
+}
+
 // Rows of a frame that show something outside what is pinned or excluded
 // (two textured bands or more).
 int ScrollTracker::texturedRowCount(const Signature& sig) const {

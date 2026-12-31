@@ -495,6 +495,7 @@ class ScrollTracker {
   bool stillTile(size_t i) const;
   bool boxed(const Candidate& c) const;
   bool betweenStillLines(const Candidate& c) const;
+  bool boxAfterChange(const Candidate& c, const Signature& cur, const Signature& prev) const;
   int texturedRowCount(const Signature& sig) const;
   double coarseShare(const Signature& cur, const Signature& ref, int d, double abortBelow,
                      const std::vector<uint16_t>& incl) const;
