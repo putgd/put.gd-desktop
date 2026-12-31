@@ -203,7 +203,7 @@ private:
     static bool aboveUhd30(const GstCaps*);
     static GstPadProbeReturn configureVaReferences(GstPad*, GstPadProbeInfo*, gpointer);
     static GstPadProbeReturn followSize(GstPad*, GstPadProbeInfo*, gpointer);
-    struct SizeFollow { GstElement* crop = nullptr; QSize stated; QRect wanted; std::atomic<bool>* mismatch = nullptr; };
+    struct SizeFollow { GstElement *crop = nullptr, *size = nullptr; QSize stated; QRect wanted; std::atomic<bool>* mismatch = nullptr; bool fixed = false; };
     SizeFollow sizeFollow_;
     static GstPadProbeReturn notePictureSize(GstPad*, GstPadProbeInfo*, gpointer);
     static GstPadProbeReturn stampFrame(GstPad*, GstPadProbeInfo*, gpointer);

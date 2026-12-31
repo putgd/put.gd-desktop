@@ -20,6 +20,7 @@
 #include <gst/app/gstappsink.h>
 #include <gst/app/gstappsrc.h>
 #include <gst/base/gstbasesrc.h>
+#include <gst/video/video.h>
 #include <mutex>
 #include <vector>
 extern "C" {
@@ -91,13 +92,14 @@ void ImageCopySource::stop() { d_->stopping = true; if (d_->thread.joinable()) d
 
 // #4553: a stand-in for PipeWire's source, whose frames have the size the desktop chose. It takes the
 // real one's properties and ignores them.
-static QSize streamed;
+static std::atomic<QSize> streamed;
 static GTypeClass* testPictures = nullptr;
 static GstCaps* fixateStreamed(GstBaseSrc* source, GstCaps* caps) {
     caps = gst_caps_make_writable(caps);
     GstStructure* format = gst_caps_get_structure(caps, 0);
-    gst_structure_fixate_field_nearest_int(format, "width", streamed.width());
-    gst_structure_fixate_field_nearest_int(format, "height", streamed.height());
+    const QSize size = streamed;
+    gst_structure_fixate_field_nearest_int(format, "width", size.width());
+    gst_structure_fixate_field_nearest_int(format, "height", size.height());
     return GST_BASE_SRC_CLASS(testPictures)->fixate(source, caps);
 }
 QString noSyncPipeWireSource() {
@@ -303,6 +305,24 @@ private slots:
         QVERIFY2(!error, qPrintable(error.message));
         PUTGD_TRY_VERIFY(pipeline.video_.passed > 5);
         QCOMPARE(pipeline.pictureSize(), recorded);
+        // The display's scale changes while it records: the clip keeps its size.
+        for (const QSize& later : {arrives * 2, arrives / 2}) {
+            streamed = later;
+            GstElement* source = gst_bin_get_by_name(GST_BIN(pipeline.pipeline_), "src");
+            GstPad* pad = gst_element_get_static_pad(source, "src");
+            gst_pad_mark_reconfigure(pad);
+            const auto now = [pad] {
+                int width = 0;
+                GstCaps* caps = gst_pad_get_current_caps(pad);
+                if (caps) { gst_structure_get_int(gst_caps_get_structure(caps, 0), "width", &width); gst_caps_unref(caps); }
+                return width;
+            };
+            PUTGD_TRY_COMPARE(now(), later.width());
+            const auto before = pipeline.video_.passed.load();
+            PUTGD_TRY_VERIFY(pipeline.video_.passed > before + 20);
+            gst_object_unref(pad); gst_object_unref(source);
+            QCOMPARE(pipeline.pictureSize(), recorded);
+        }
         bool stopped = false;
         pipeline.stop([&](Error e, qint64) { stopped = !e; });
         PUTGD_TRY_VERIFY(stopped);

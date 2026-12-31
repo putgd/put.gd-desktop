@@ -622,7 +622,7 @@ GstPadProbeReturn RecordingPipeline::configureVaReferences(GstPad*, GstPadProbeI
 
 // The margins are set before videocrop reads the caps.
 GstPadProbeReturn RecordingPipeline::followSize(GstPad*, GstPadProbeInfo* info, gpointer user) {
-    const auto* follow = static_cast<const SizeFollow*>(user);
+    auto* follow = static_cast<SizeFollow*>(user);
     if (follow->mismatch->load()) return GST_PAD_PROBE_DROP;
     if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM)) return GST_PAD_PROBE_OK;
     const QSize size = namedSize(GST_PAD_PROBE_INFO_EVENT(info));
@@ -634,6 +634,12 @@ GstPadProbeReturn RecordingPipeline::followSize(GstPad*, GstPadProbeInfo* info, 
         const QByteArray message = putgd::strings::record::recording_pipeline::stream_frame_size_mismatch().toUtf8();
         GST_ELEMENT_ERROR(follow->crop, STREAM, FORMAT, ("%s", message.constData()), ("nothing to record in %dx%d", size.width(), size.height()));
         return GST_PAD_PROBE_DROP;
+    }
+    if (!follow->fixed) {
+        follow->fixed = true;
+        GstCaps* first = gst_caps_new_simple("video/x-raw", "width", G_TYPE_INT, part.width(), "height", G_TYPE_INT, part.height(), "pixel-aspect-ratio", GST_TYPE_FRACTION, 1, 1, nullptr);
+        g_object_set(follow->size, "caps", first, nullptr);
+        gst_caps_unref(first);
     }
     const auto margins = cropMargins(size, part);
     g_object_set(follow->crop, "left", margins.left, "top", margins.top, "right", margins.right, "bottom", margins.bottom, nullptr);
@@ -681,7 +687,9 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
         // the colour conversion, so only the recorded pixels are converted.
         description = pipewireSourceDescription(frameSource.isEmpty() ? QStringLiteral("pipewiresrc") : frameSource, options.pipewireNode, pipewireFd, frameSource.isEmpty(), true)
             + (unthrottled ? pipewireUnthrottledCaps() : QString()) + captureQueue();
-        if (options.followSize) description += QStringLiteral(" ! videocrop name=scrop");
+        // Frames that change size while recording, with the display's scale, are fitted into the first one's:
+        // a clip with pictures of two sizes can't be saved everywhere (AMD's decoder resets).
+        if (options.followSize) description += QStringLiteral(" ! videocrop name=scrop ! video/x-raw,pixel-aspect-ratio=1/1 ! videoscale n-threads=%1 add-borders=true ! capsfilter name=ssize").arg(cpuThreads(2, 4, options.allCores));
         else if (options.crop.isValid()) description += cropDescription(options.rect.size(), options.crop);
         // A window stream: square pixels, the window's place in each frame
         // (Mutter), then its frames, whatever their size after a resize,
@@ -819,7 +827,10 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
     }
     sizeFollow_ = {};
     if (GstElement* crop = options.followSize ? gst_bin_get_by_name(GST_BIN(pipeline), "scrop") : nullptr) {
-        sizeFollow_ = {crop, options.rect.size(), options.crop, &streamSizeMismatch_};
+        // The pipeline owns both elements; the pointers are dropped at teardown.
+        GstElement* size = gst_bin_get_by_name(GST_BIN(pipeline), "ssize");
+        sizeFollow_ = {crop, size, options.rect.size(), options.crop, &streamSizeMismatch_};
+        gst_object_unref(size);
         if (GstPad* pad = gst_element_get_static_pad(crop, "sink")) { gst_pad_add_probe(pad, GstPadProbeType(GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_BUFFER), &RecordingPipeline::followSize, &sizeFollow_, nullptr); gst_object_unref(pad); }
         gst_object_unref(crop);
     }
