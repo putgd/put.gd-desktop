@@ -2752,7 +2752,9 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       return skip(SkipReason::Ambiguous);
     return noMovement(true);
   }
-  const auto spansPage = [&](const Candidate& c) {
+  // Whether auto-scroll's own wheel step can still take the page as far as C.
+  const auto owedStep = [&](const Candidate& c) { return hint.driven && c.d > 0 && c.d <= hint.stepLeft; };
+  const auto spansPage = [&](const Candidate& c, bool owed = false) {
     const int bands = int(bandLo_.size()) - 1;
     int first = bands, last = -1;
     for (size_t i = 0; i < c.moving.size(); ++i) {
@@ -2766,7 +2768,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     // number of stripes (#3121). Count the unchanged part towards the width
     // only when the same background changes run across the entire page.
     // Plain gutters and independently striped side panes cannot supply them.
-    if (2 * (last - first) <= bands || !fitsStep(c.d)) return false;
+    if (2 * (last - first) <= bands || !(fitsStep(c.d) || (owed && owedStep(c)))) return false;
     int boundaries = 0;
     for (int y = 1; y < height_ - c.d; ++y) {
       const auto* before = cur.sampleRow(y - 1);
@@ -2979,8 +2981,25 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     // between blank or repeating margins can also match exactly.
     const Candidate& c = cands[size_t(pick)];
     if (!hinted || c.d <= 0 || 2 * c.d > height_ || c.cells != 1.0 || c.bands != 1.0 ||
-        !spansPage(c) || !resolvesWeakMatches(c.d, true))
-      return noMovement(true);
+        !spansPage(c) || !resolvesWeakMatches(c.d, true)) {
+      // Not still where the page moved on by rows of a table that are alike but
+      // for their text, sooner than the timing says. A desktop that sends one
+      // picture twice within a wheel step takes the speed away, and on Hyprland a
+      // step is first seen once the pointer is back; the next frame, some table
+      // rows on, looked boxed. Taken as still, it became the reference and those
+      // rows were missing in the image (#4465). The wheel step says how far the
+      // page can have gone. A pane that scrolls inside the page doesn't span it,
+      // or the page around it disagrees.
+      if (!owedStep(c) || c.cells != 1.0 || c.bands != 1.0 || !spansPage(c, true) || !changedInMostRows() ||
+          !matches(0, c.d, height_ - c.d, true))
+        return noMovement(true);
+      // Placed only where the margins agree, too, and nothing else fits as well.
+      // Else refused: the next frame is matched against the last placed one.
+      const auto exact = [&](int step) { return matches(std::max(0, -step), std::max(0, step), height_ - std::abs(step), true, true); };
+      if (2 * c.d > height_ || !exact(c.d) || cachedRepeats(c.d, true) ||
+          std::any_of(cands.begin(), cands.end(), [&](const Candidate& other) { return other.d != c.d && exact(other.d); }))
+        return skip(SkipReason::Ambiguous);
+    }
   }
   // The image's say on a place. Lenient while following (what changes in
   // place is taken as first seen); after skipped frames the frame must show
