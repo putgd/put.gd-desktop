@@ -89,15 +89,15 @@ private slots:
   QVERIFY(service.save(Settings::defaults(),{}));UiSessionFixture fixture(service,secrets);
   QStringList tested;fixture.client.beforeDispatch=[&](const QString& method,const QJsonObject& params){if(method=="setup.testShortener")tested<<params["profileId"].toString();};
   MainWindow window(fixture.session);window.navigate("settings");window.show();QVERIFY(window.settings()->showPage("Shorteners"));
-  const auto add=[&]{
+  const auto add=[&](const char* label){
    window.findChild<QPushButton*>("shortenerAdd")->click();
    auto* kind=window.findChild<QComboBox*>("shortenerService");kind->setCurrentIndex(kind->findData("shlink"));emit kind->activated(kind->currentIndex());
-   for(const auto& [name,text]:{std::pair{"shortenerBase","https://short.example"},std::pair{"shortenerToken","made-up-key"}}){auto* edit=window.findChild<QLineEdit*>(name);edit->setText(text);emit edit->textEdited(edit->text());}
+   for(const auto& [name,text]:{std::pair{"shortenerLabel",label},std::pair{"shortenerBase","https://short.example"},std::pair{"shortenerToken","made-up-key"}}){auto* edit=window.findChild<QLineEdit*>(name);edit->setText(text);emit edit->textEdited(edit->text());}
    // The answer doesn't matter here, only the ID.
    const auto before=tested.size();fixture.client.failOnce["setup.testShortener"]=Error{"synthetic","Synthetic.",{}};
    window.findChild<QPushButton*>("shortenerTest")->click();
    return putgd::test::waitFor([&]{return tested.size()>before&&window.findChild<QPushButton*>("shortenerSave")->isEnabled();});};
-  for(int i=0;i<2;++i){QVERIFY(add());window.findChild<QPushButton*>("shortenerSave")->click();
+  for(int i=0;i<2;++i){QVERIFY(add(i?"Second":"First"));window.findChild<QPushButton*>("shortenerSave")->click();
    PUTGD_TRY_COMPARE(service.document()["shorteners"].toArray().size(),qsizetype(i+1));
    QCOMPARE(service.document()["shorteners"].toArray().at(i).toObject()["id"].toString(),tested.last());
    PUTGD_TRY_VERIFY(window.findChild<QPushButton*>("shortenerAdd")->isEnabled());}

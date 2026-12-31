@@ -117,8 +117,20 @@ SetupService::SetupService(SettingsService& settings,CredentialStore& credential
    if(service&&service->auth!=shorteners::Auth::None&&shorteners::reference(def)!=shorteners::reference(replacement))
     credentials_.erase("shortener:"+id,shorteners::reference(def),[](Error){});
   }
+  const auto passed=passedDraft_.definition["id"].toString();
+  if(!passed.isEmpty()&&shorteners::find({{"shorteners",previous}},passed)!=shorteners::find(current,passed))usePassedDraft();
   previous=current["shorteners"].toArray();
  });
+}
+// Runs when the shortener is saved and when it gets its key, whichever comes last. After that only its own tests count.
+void SetupService::usePassedDraft() {
+ const auto id=passedDraft_.definition["id"].toString();
+ const auto def=shorteners::find(settings_.document(),id);
+ if(checkedPart(def)!=passedDraft_.definition) {passedDraft_={};return;}
+ const auto* service=shorteners::service(def["service"].toString());
+ const auto key=service&&service->auth!=shorteners::Auth::None?shorteners::key(def,credentials_):QString{};
+ if(passedDraft_.key!=keyHash(passedDraft_.salt,key))return;   // the key it was tested with may be stored next
+ shortenerStates_[id]=QStringLiteral("passed");passedDraft_={};
 }
 SetupService::~SetupService() {
  {
@@ -498,8 +510,7 @@ QJsonObject SetupService::shortenerStatus() const {
   const auto* service=shorteners::service(def["service"].toString());
   const auto key=service&&service->auth!=shorteners::Auth::None?shorteners::key(def,credentials_):QString{};
   const bool locked=service&&service->auth!=shorteners::Auth::None&&key.isEmpty();
-  const bool passed=passedDraft_.definition==checkedPart(def)&&passedDraft_.key==keyHash(passedDraft_.salt,key);
-  states[id]=locked?QStringLiteral("locked"):shortenerStates_.value(id,passed?"passed":"untested");
+  states[id]=locked?QStringLiteral("locked"):shortenerStates_.value(id,"untested");
  }
  return states;
 }
@@ -671,6 +682,7 @@ void SetupService::finish(const QString& id,Error error,QJsonObject result) {
  const auto shortenerId=record["profileId"].toString();
  if(record["kind"]=="testShortener"){
   const auto definition=shortenerTests_.take(id);
+  if(!definition.isEmpty()&&passedDraft_.definition["id"]==shortenerId)passedDraft_={};
   if(!definition.isEmpty()&&definition==shorteners::find(settings_.document(),shortenerId))
    shortenerStates_[shortenerId]=error?"failed":"passed";
   if(const auto tried=shortenerDrafts_.take(id);!tried.definition.isEmpty()) {
@@ -678,7 +690,10 @@ void SetupService::finish(const QString& id,Error error,QJsonObject result) {
    else if(passedDraft_.definition["id"]==shortenerId)passedDraft_={};
   }
  }
- if(record["kind"]=="storeShortenerKey"&&!error)shortenerStates_.remove(shortenerId);
+ if(record["kind"]=="storeShortenerKey"&&!error) {
+  shortenerStates_.remove(shortenerId);
+  if(passedDraft_.definition["id"]==shortenerId)usePassedDraft();
+ }
  active_.remove(activeKey(record["profileId"].toString(),record["kind"].toString()));
  if(const auto entry=entrySlots_.take(id);!entry.isEmpty()) {
   active_.remove(entry);
