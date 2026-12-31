@@ -322,6 +322,20 @@ void ScrollTracker::applyExcluded() {
   closeMask();
 }
 
+// A run of stuck blocks narrower than a third of the screen, as in finish().
+void ScrollTracker::noteSideColumns() {
+  const int C = cells_;
+  const auto stuck = [](uint8_t block) { return block != 0; };
+  for (int r = 0; r < blockRowCount_; ++r) {
+    const uint8_t *row = &blocked_[size_t(r) * C], *end = row + C;
+    for (const uint8_t* from = std::find_if(row, end, stuck); from != end;) {
+      const uint8_t* to = std::find(from, end, 0);
+      if ((to - from) * 3 < C) std::fill(sideColumn_.begin() + (from - row), sideColumn_.begin() + (to - row), 1);
+      from = std::find_if(to, end, stuck);
+    }
+  }
+}
+
 // The topmost and the bottommost frames are kept for what is pinned, which
 // is in the image once, as they show it. While the mask is young the whole
 // frame is kept; afterwards only its blocks that are pinned or stood still
@@ -437,7 +451,9 @@ void ScrollTracker::keepCopy(const FrameView& f, const Signature& cur, FrameCopy
     const size_t bi = size_t(r) * C + size_t(c);
     // A moving cell can still touch a pinned neighbour. Finish closes
     // that margin again, so retain its pixels even on a moving step.
-    return (blocked_[bi] || closed_[bi]) && !excl_[bi] && !ghost_[bi] &&
+    // A side menu that sticks lies loose at the top of the page, and so do
+    // the gaps between its entries: its columns are kept whole (#4365).
+    return (blocked_[bi] || closed_[bi] || (!bottomSide && sideColumn_[size_t(c)])) && !excl_[bi] && !ghost_[bi] &&
            !(bottomSide && weakHold_[bi] && !closed_[bi] && !stillNow_[bi] && !hasBottomClosed(r, c));
   };
   for (int r = std::max(0, fromRow) / BR; r < R; ++r)
@@ -1669,6 +1685,7 @@ void ScrollTracker::placeFrame(const FrameView& f, Signature& cur, const Signatu
     activeBgCell_ = pageCell_;
   }
   const bool young = learnedSteps_ < opts_.pinAfterSteps + 1;
+  noteSideColumns();
   // Nor the first or the last screen: a frame of a move of the whole view
   // shows what stays on the screen out of place.
   if (first || (!viewMoved_ && pos <= topCopy_.pos)) keepCopy(f, cur, topCopy_, pos, first || young, 0);
@@ -1762,6 +1779,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     stillNow_.assign(blocks, 0);
     closed16_.assign(blocks, 0);
     blocked_.assign(blocks, 0);
+    sideColumn_.assign(size_t(cells_), 0);
     thinStayed_.assign(blocks, 0);
     weakHold_.assign(blocks, 0);
     ghost_.assign(blocks, 0);

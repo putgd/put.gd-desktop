@@ -9840,7 +9840,48 @@ void testLatePlayerAndSlideshowOverPlaceholder() {
   }
 }
 
+// #4365: a side menu that slides with the page at its top and then sticks.
+// The page goes back up to the top while it is captured.
+void testMenuBackAtTop() {
+  constexpr int W = 960, H = 560, slide = 24;
+  const Buf page = makePage(W, 1400);
+  const auto frameAt = [&](int pos) {
+    Buf f = cropFrame(page, pos, H);
+    fillBox(f, 0, 0, 280, H, 0xf5f5f5);
+    fillBox(f, 0, 0, W, 40, 0x203040);
+    const int top = 60 + std::max(0, slide - pos);
+    for (int j = 0; j < 14; ++j)
+      drawLetters(f, 24, top + j * 30, std::to_string(2654435761u * unsigned(j + 1)), 0x202020, 12, 16);
+    return f;
+  };
+  const Buf first = frameAt(0);
+  for (int start : {0, 400}) {
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    int pos = start, frames = 0;
+    bool followed = tracker.addFrame(frameAt(pos).view(), {}, 0).status == TrackStatus::Placed;
+    const auto go = [&](int to) {
+      while (pos != to) {
+        const int step = frames % 3 == 0 ? 14 : frames % 3 == 1 ? 38 : 62;
+        pos = to > pos ? std::min(to, pos + step) : std::max(to, pos - step);
+        const auto r = tracker.addFrame(frameAt(pos).view(), {}, ++frames * 50);
+        followed &= r.status == TrackStatus::Placed && r.position == pos - start;
+      }
+    };
+    if (start == 0) go(page.h - H);
+    go(0);
+    go(page.h - H);
+    const auto t = tracker.finish();
+    check("menu back at the top: every frame placed", followed && t.top == -start && t.bottom - t.top == page.h);
+    const auto image = canvas.image(t.top, t.top + H);
+    int wrong = 0;
+    for (int y = 0; y < H; ++y) wrong += std::memcmp(&image[size_t(y) * W * 4], &first.px[size_t(y) * W * 4], 270 * 4) != 0;
+    check("menu back at the top: saved once, as the top of the page shows it", wrong == 0);
+  }
+}
+
 void testSidebars() {
+  testMenuBackAtTop();
   testLivePanelWarning();
   testStickySideColumnThinBorders();
   testSideSlideshowDoesNotOverwriteSavedRows();
