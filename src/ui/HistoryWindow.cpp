@@ -1569,7 +1569,7 @@ void HistoryWindow::applyFilters(){
  auto q=model_->query();q.offset=0;q.category=category_=="failed"?QString{}:category_;
  q.search=findChild<QLineEdit*>("historySearch")->text();q.from=findChild<QLineEdit*>("historyFilterfrom")->text();q.to=findChild<QLineEdit*>("historyFilterto")->text();q.mime=findChild<QLineEdit*>("historyFiltermime")->text();q.profileId=findChild<QLineEdit*>("historyFilterprofileId")->text();q.uploadStatus=findChild<QLineEdit*>("historyFilteruploadStatus")->text();q.localStatus=findChild<QLineEdit*>("historyFilterlocalStatus")->text();q.remoteStatus=findChild<QLineEdit*>("historyFilterremoteStatus")->text();updateHeading();
  // #4505: other results start at the newest one, unless they are fetched to show one item. The same search again (Enter) keeps the place.
- if(!(q==model_->query())&&restoreSelection_.isEmpty()){listScroll_=galleryScroll_=0;restoreScroll_=true;}
+ if(!(q==model_->query())&&!showingItem_){listScroll_=galleryScroll_=0;restoreScroll_=true;}
  model_->setQuery(q);updateFilterSummary();emit viewStateChanged();}
 // The heading names what the list shows: the category, and failed uploads
 // when only those are shown (the category menu or the Upload state filter).
@@ -3206,6 +3206,7 @@ void HistoryWindow::showNoticeItem(const QString& historyId){
  if(historyId.isEmpty())return;
  // What a notice is about is new, so the first page has it: the list stays whole, not narrowed to one item.
  noticeItem_=historyId;restoreScroll_=false;
+ const QScopedValueRollback<bool> showing(showingItem_,true);
  restoreSelection_={historyId};restoringSelection_=true;selectedItemId_=historyId;clearFilters(true);
 }
 // The item an error log entry names, found with filters cleared (Show in History, #1753).
@@ -3216,6 +3217,7 @@ void HistoryWindow::showItem(const QString& historyId){
   if(e){g->notify(e);return;}
   // Filters cleared, then narrowed to the moment it was stored (its operation's files), so the row
   // is on the first page whatever its name; the item is selected within its row.
+  const QScopedValueRollback<bool> showing(g->showingItem_,true);g->restoreScroll_=false;
   g->restoreSelection_={historyId};g->restoringSelection_=true;g->selectedItemId_=historyId;g->clearFilters(true);
   const auto created=data["created"].toString();
   if(!created.isEmpty()){for(const auto& key:{"from","to"}){auto* field=g->findChild<QLineEdit*>(QStringLiteral("historyFilter")+key);const QSignalBlocker block(field);field->setText(created);}

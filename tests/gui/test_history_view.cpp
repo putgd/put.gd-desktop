@@ -532,7 +532,7 @@ private slots:
   auto* list=view.findChild<QListView*>("historyList");auto* search=view.findChild<QLineEdit*>("historySearch");QVERIFY(list&&search);
   auto* model=qobject_cast<HistoryModel*>(list->model());QVERIFY(model);auto* bar=list->verticalScrollBar();
   for(const auto& mode:{QString("list"),QString("gallery")})for(const bool chosen:{false,true}){
-   view.chooseView(mode);search->clear();QTest::keyClick(search,Qt::Key_Return);list->clearSelection();
+   view.chooseView(mode);list->clearSelection();search->clear();QTest::keyClick(search,Qt::Key_Return);
    PUTGD_TRY_VERIFY(!model->busy()&&model->query().search.isEmpty()&&model->rowCount()==Rows);
    // At rest first: a list that is still being laid out would lose its place by itself.
    putgd::test::settle(500);
