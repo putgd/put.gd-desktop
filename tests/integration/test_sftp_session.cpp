@@ -133,8 +133,33 @@ private slots:
             "import collections, http.server, json, socket, socketserver, stat, struct, threading, time\n"
             "lock = threading.Lock()\n"
             "live_socks = set()\n"
-            "state = {'folder_exists': True, 'drop_after_writes': 0, 'write_delay_s': 0.0, 'lstat_delay_s': 0.0, 'drop_lstats': 0, 'limits_mode': 'normal', 'max_conns': 0, 'active_conns': 0, 'refused_conns': 0, 'files': {}, 'pkts': collections.Counter(), 'conns': 0, 'active_writes': 0, 'peak_writes': 0, 'active_lstats': 0, 'peak_lstats': 0}\n"
+            "state = {'folder_exists': True, 'extra_dirs': set(), 'symlinks': {}, 'drop_after_writes': 0, 'write_delay_s': 0.0, 'lstat_delay_s': 0.0, 'drop_lstats': 0, 'limits_mode': 'normal', 'max_conns': 0, 'active_conns': 0, 'refused_conns': 0, 'files': {}, 'pkts': collections.Counter(), 'conns': 0, 'active_writes': 0, 'peak_writes': 0, 'active_lstats': 0, 'peak_lstats': 0}\n"
             "PKTS = {1:'INIT',3:'OPEN',4:'CLOSE',5:'READ',6:'WRITE',7:'LSTAT',8:'FSTAT',13:'REMOVE',14:'MKDIR',16:'REALPATH',17:'STAT',200:'EXTENDED'}\n"
+            "def resolve_path(ps, symlinks, extra_dirs, folder_exists):\n"
+            "    if ps == '.': return '/home/synth'\n"
+            "    if not ps.startswith('/'): ps = '/home/synth/' + ps\n"
+            "    parts = [seg for seg in ps.split('/') if seg and seg != '.']\n"
+            "    resolved, idx, hops = [], 0, 0\n"
+            "    while idx < len(parts):\n"
+            "        seg = parts[idx]\n"
+            "        if seg == '..':\n"
+            "            if resolved: resolved.pop()\n"
+            "            idx += 1\n"
+            "            continue\n"
+            "        cur = '/' + '/'.join(resolved + [seg])\n"
+            "        if cur in symlinks:\n"
+            "            hops += 1\n"
+            "            if hops > 16: return None\n"
+            "            tparts = [t for t in symlinks[cur].split('/') if t and t != '.']\n"
+            "            parts = tparts + parts[idx + 1:]\n"
+            "            resolved, idx = [], 0\n"
+            "            continue\n"
+            "        resolved.append(seg)\n"
+            "        idx += 1\n"
+            "    out = '/' + '/'.join(resolved)\n"
+            "    if out == '/srv/shots': return out if folder_exists else None\n"
+            "    if out in ('/', '/srv', '/home/synth') or out in extra_dirs: return out\n"
+            "    return None\n"
             "def sstr(b): return struct.pack('>I', len(b)) + b\n"
             "def spkt(t, p): return struct.pack('>IB', len(p) + 1, t) + p\n"
             "def sstat(rid, code): return spkt(101, struct.pack('>II', rid, code) + sstr(b'') + sstr(b''))\n"
@@ -190,23 +215,22 @@ private slots:
             "                ps = p.decode()\n"
             "                with lock:\n"
             "                    state['pkts'][f'REALPATH:{ps}'] += 1\n"
-            "                    exists = state['folder_exists']\n"
-            "                if ps == '.':\n"
-            "                    rb = b'/home/synth'\n"
-            "                    sock.sendall(spkt(104, struct.pack('>II', rid, 1) + sstr(rb) + sstr(rb) + sattrs(0, True)))\n"
-            "                elif ps.rstrip('/') == '/srv/shots' and exists:\n"
-            "                    rb = b'/srv/shots'\n"
+            "                    rp = resolve_path(ps, state['symlinks'], state['extra_dirs'], state['folder_exists'])\n"
+            "                if rp is not None:\n"
+            "                    rb = rp.encode()\n"
             "                    sock.sendall(spkt(104, struct.pack('>II', rid, 1) + sstr(rb) + sstr(rb) + sattrs(0, True)))\n"
             "                else:\n"
             "                    sock.sendall(sstat(rid, 2))\n"
             "            elif pt in (7, 17):\n"
             "                p, _ = rstr(body, off)\n"
             "                ps = p.decode()\n"
-            "                is_file_lstat = pt == 7 and ps not in ('/srv/shots', '/srv', '/home/synth')\n"
             "                with lock:\n"
-            "                    state['pkts'][f'{pn}:{ps}' if ps in ('/srv/shots', '/srv', '/home/synth') else f'{pn}:file'] += 1\n"
+            "                    is_dir_probe = ps in ('/', '/srv', '/srv/shots', '/home/synth') or ps in state['extra_dirs']\n"
+            "                    is_known_dir = ps in ('/', '/srv', '/home/synth') or (ps == '/srv/shots' and state['folder_exists']) or ps in state['extra_dirs']\n"
+            "                    is_file_lstat = pt == 7 and not is_dir_probe\n"
+            "                    state['pkts'][f'{pn}:{ps}' if is_dir_probe else f'{pn}:file'] += 1\n"
             "                    exists = state['folder_exists']\n"
-            "                    rec = state['files'].get(ps) if exists else None\n"
+            "                    rec = state['files'].get(ps) if (exists or not ps.startswith('/srv/shots/')) else None\n"
             "                    lstat_delay = state['lstat_delay_s'] if is_file_lstat else 0.0\n"
             "                    should_drop = False\n"
             "                    if is_file_lstat:\n"
@@ -223,7 +247,7 @@ private slots:
             "                    except OSError: pass\n"
             "                    sock.close()\n"
             "                    return\n"
-            "                if ps == '/srv' or ps == '/home/synth' or (ps == '/srv/shots' and exists):\n"
+            "                if is_known_dir:\n"
             "                    sock.sendall(spkt(105, struct.pack('>I', rid) + sattrs(0, True)))\n"
             "                elif rec is not None:\n"
             "                    sock.sendall(spkt(105, struct.pack('>I', rid) + sattrs(len(rec['data']), False)))\n"
@@ -242,7 +266,9 @@ private slots:
             "                ps = p.decode()\n"
             "                with lock:\n"
             "                    state['pkts']['OPEN'] += 1\n"
-            "                    if not state['folder_exists']:\n"
+            "                    parent = ps.rsplit('/', 1)[0] or '/'\n"
+            "                    parent_ok = (parent == '/srv/shots' and state['folder_exists']) or parent in ('/', '/srv', '/home/synth') or parent in state['extra_dirs']\n"
+            "                    if not parent_ok:\n"
             "                        sock.sendall(sstat(rid, 2))\n"
             "                        continue\n"
             "                    if (pflags & 0x20) and ps in state['files']:\n"
@@ -372,7 +398,10 @@ private slots:
             "        close_socks = []\n"
             "        with lock:\n"
             "            if body.get('reset'): state['pkts'].clear(); state['peak_writes'] = 0; state['peak_lstats'] = 0; state['conns'] = 0; state['refused_conns'] = 0\n"
+            "            if body.get('clear_files'): state['files'].clear()\n"
             "            if 'folder_exists' in body: state['folder_exists'] = bool(body['folder_exists'])\n"
+            "            if 'extra_dirs' in body: state['extra_dirs'] = set(str(d) for d in body['extra_dirs'])\n"
+            "            if 'symlinks' in body: state['symlinks'] = {str(k): str(v) for k, v in body['symlinks'].items()}\n"
             "            if 'drop_after_writes' in body: state['drop_after_writes'] = int(body['drop_after_writes'])\n"
             "            if 'write_delay_s' in body: state['write_delay_s'] = float(body['write_delay_s'])\n"
             "            if 'lstat_delay_s' in body: state['lstat_delay_s'] = float(body['lstat_delay_s'])\n"
@@ -1812,6 +1841,235 @@ private slots:
             QCOMPARE(recState["peak_lstats"].toInt(), 1);
             QCOMPARE(provider.diagnostics()["activeRequests"].toInt(), 0);
             QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), 1);
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+    }
+
+    void symlinkFoldersNeverCacheWhileNonSymlinkFoldersStayCached() {
+        CredentialStore store;
+        Credentials creds;
+        creds.values = {{sftp::passwordKey(), QString()}, {sftp::passphraseKey(), QString()}};
+        store.setSession(QStringLiteral("sftp-sess"), creds);
+
+        setShimMode(QStringLiteral("normal"));
+        const auto restore = qScopeGuard([this] {
+            setShimMode(QStringLiteral("normal"));
+            serverCtrl({{"reset", true}, {"clear_files", true}, {"folder_exists", true},
+                        {"extra_dirs", QJsonArray{}}, {"symlinks", QJsonObject{}},
+                        {"write_delay_s", 0.0}, {"lstat_delay_s", 0.0}, {"drop_lstats", 0}, {"max_conns", 0}});
+        });
+
+        // 1. Direct symlink upload folder swapped mid-session on the same open connection:
+        //    file 1 lands in dirA, symlink swaps to dirB, file 2 lands in dirB on the same
+        //    worker connection (ssh_spawns == 1, conns == 1) with REALPATH running on both.
+        clearShimLog();
+        serverCtrl({{"reset", true}, {"clear_files", true}, {"folder_exists", true},
+                    {"extra_dirs", QJsonArray{QStringLiteral("/srv/dirA"), QStringLiteral("/srv/dirB")}},
+                    {"symlinks", QJsonObject{{QStringLiteral("/srv/link"), QStringLiteral("/srv/dirA")}}}});
+        {
+            SftpProvider provider(store, knownHosts_);
+            auto dest = destination();
+            dest.settings["folder"] = QStringLiteral("/srv/link");
+
+            const auto up1 = upload(provider, dest, artifact(QStringLiteral("sym-1.txt"), "payload-a"));
+            QVERIFY2(up1.status == QLatin1String("uploaded"), qPrintable(up1.error.code + ": " + up1.error.message));
+            QCOMPARE(up1.receipt.objectReference["path"].toString(), QStringLiteral("/srv/dirA/sym-1.txt"));
+
+            auto st = serverState();
+            QCOMPARE(st["conns"].toInt(), 1);
+            QCOMPARE(int(readShimLog().size()), 1);
+            QCOMPARE(st["pkts"].toObject()["REALPATH:/srv/link"].toInt(), 1);
+            QCOMPARE(st["pkts"].toObject()["STAT:/srv/dirA"].toInt(), 1);
+            QCOMPARE(st["files"].toObject()["/srv/dirA/sym-1.txt"].toString(), QStringLiteral("payload-a"));
+            QVERIFY(!st["files"].toObject().contains(QStringLiteral("/srv/dirB/sym-1.txt")));
+
+            // Retarget /srv/link -> /srv/dirB while the worker connection stays open.
+            serverCtrl({{"symlinks", QJsonObject{{QStringLiteral("/srv/link"), QStringLiteral("/srv/dirB")}}}});
+            const auto up2 = upload(provider, dest, artifact(QStringLiteral("sym-2.txt"), "payload-b"));
+            QVERIFY2(up2.status == QLatin1String("uploaded"), qPrintable(up2.error.code + ": " + up2.error.message));
+            QCOMPARE(up2.receipt.objectReference["path"].toString(), QStringLiteral("/srv/dirB/sym-2.txt"));
+
+            st = serverState();
+            QCOMPARE(st["conns"].toInt(), 1);
+            QCOMPARE(int(readShimLog().size()), 1);
+            QCOMPARE(st["pkts"].toObject()["REALPATH:/srv/link"].toInt(), 2);
+            QCOMPARE(st["pkts"].toObject()["STAT:/srv/dirA"].toInt(), 1);
+            QCOMPARE(st["pkts"].toObject()["STAT:/srv/dirB"].toInt(), 1);
+            QCOMPARE(st["files"].toObject()["/srv/dirA/sym-1.txt"].toString(), QStringLiteral("payload-a"));
+            QVERIFY(!st["files"].toObject().contains(QStringLiteral("/srv/dirB/sym-1.txt")));
+            QCOMPARE(st["files"].toObject()["/srv/dirB/sym-2.txt"].toString(), QStringLiteral("payload-b"));
+            QVERIFY(!st["files"].toObject().contains(QStringLiteral("/srv/dirA/sym-2.txt")));
+            QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), 1);
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+
+        // 2. Symlink in a parent directory (/srv/linkParent/sub where linkParent -> realParentA
+        //    then swapped to realParentB) re-resolves on both uploads over the same connection.
+        clearShimLog();
+        serverCtrl({{"reset", true}, {"clear_files", true}, {"folder_exists", true},
+                    {"extra_dirs", QJsonArray{QStringLiteral("/srv/realParentA"), QStringLiteral("/srv/realParentA/sub"),
+                                              QStringLiteral("/srv/realParentB"), QStringLiteral("/srv/realParentB/sub")}},
+                    {"symlinks", QJsonObject{{QStringLiteral("/srv/linkParent"), QStringLiteral("/srv/realParentA")}}}});
+        {
+            SftpProvider provider(store, knownHosts_);
+            auto dest = destination();
+            dest.settings["folder"] = QStringLiteral("/srv/linkParent/sub");
+
+            const auto up1 = upload(provider, dest, artifact(QStringLiteral("par-1.txt"), "parent-a"));
+            QVERIFY2(up1.status == QLatin1String("uploaded"), qPrintable(up1.error.code + ": " + up1.error.message));
+            QCOMPARE(up1.receipt.objectReference["path"].toString(), QStringLiteral("/srv/realParentA/sub/par-1.txt"));
+
+            serverCtrl({{"symlinks", QJsonObject{{QStringLiteral("/srv/linkParent"), QStringLiteral("/srv/realParentB")}}}});
+            const auto up2 = upload(provider, dest, artifact(QStringLiteral("par-2.txt"), "parent-b"));
+            QVERIFY2(up2.status == QLatin1String("uploaded"), qPrintable(up2.error.code + ": " + up2.error.message));
+            QCOMPARE(up2.receipt.objectReference["path"].toString(), QStringLiteral("/srv/realParentB/sub/par-2.txt"));
+
+            const auto st = serverState();
+            QCOMPARE(st["conns"].toInt(), 1);
+            QCOMPARE(int(readShimLog().size()), 1);
+            QCOMPARE(st["pkts"].toObject()["REALPATH:/srv/linkParent/sub"].toInt(), 2);
+            QCOMPARE(st["pkts"].toObject()["STAT:/srv/realParentA/sub"].toInt(), 1);
+            QCOMPARE(st["pkts"].toObject()["STAT:/srv/realParentB/sub"].toInt(), 1);
+            QCOMPARE(st["files"].toObject()["/srv/realParentA/sub/par-1.txt"].toString(), QStringLiteral("parent-a"));
+            QCOMPARE(st["files"].toObject()["/srv/realParentB/sub/par-2.txt"].toString(), QStringLiteral("parent-b"));
+            QVERIFY(!st["files"].toObject().contains(QStringLiteral("/srv/realParentA/sub/par-2.txt")));
+            QVERIFY(!st["files"].toObject().contains(QStringLiteral("/srv/realParentB/sub/par-1.txt")));
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+
+        // 3. checkName followed by symlink swap followed by upload on the same connection:
+        //    checkName must not cache the symlinked folder, so upload resolves the new target.
+        clearShimLog();
+        serverCtrl({{"reset", true}, {"clear_files", true}, {"folder_exists", true},
+                    {"extra_dirs", QJsonArray{QStringLiteral("/srv/dirA"), QStringLiteral("/srv/dirB")}},
+                    {"symlinks", QJsonObject{{QStringLiteral("/srv/link"), QStringLiteral("/srv/dirA")}}}});
+        {
+            SftpProvider provider(store, knownHosts_);
+            auto dest = destination();
+            dest.settings["folder"] = QStringLiteral("/srv/link");
+
+            NameCheck nc;
+            provider.checkName(dest, QStringLiteral("checked.txt"), [&](NameCheck r) { nc = std::move(r); });
+            QVERIFY2(!nc.error, qPrintable(nc.error.code + ": " + nc.error.message));
+            QCOMPARE(nc.status, QStringLiteral("absent"));
+            QCOMPARE(nc.objectReference["path"].toString(), QStringLiteral("/srv/dirA/checked.txt"));
+
+            serverCtrl({{"symlinks", QJsonObject{{QStringLiteral("/srv/link"), QStringLiteral("/srv/dirB")}}}});
+            const auto up = upload(provider, dest, artifact(QStringLiteral("checked.txt"), "after-check-swap"));
+            QVERIFY2(up.status == QLatin1String("uploaded"), qPrintable(up.error.code + ": " + up.error.message));
+            QCOMPARE(up.receipt.objectReference["path"].toString(), QStringLiteral("/srv/dirB/checked.txt"));
+
+            const auto st = serverState();
+            QCOMPARE(st["conns"].toInt(), 1);
+            QCOMPARE(int(readShimLog().size()), 1);
+            QCOMPARE(st["pkts"].toObject()["REALPATH:/srv/link"].toInt(), 2);
+            QCOMPARE(st["pkts"].toObject()["STAT:/srv/dirA"].toInt(), 1);
+            QCOMPARE(st["pkts"].toObject()["STAT:/srv/dirB"].toInt(), 1);
+            QCOMPARE(st["files"].toObject()["/srv/dirB/checked.txt"].toString(), QStringLiteral("after-check-swap"));
+            QVERIFY(!st["files"].toObject().contains(QStringLiteral("/srv/dirA/checked.txt")));
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+
+        // 4. Relative symlink folder and '..' traversal across a symlink with a same-parent
+        //    target (/srv/parent/link/../real where link -> /srv/parent/sub -> /srv/other/sub)
+        //    both skip the folder cache and track mid-session retargets over 1 connection.
+        clearShimLog();
+        serverCtrl({{"reset", true}, {"clear_files", true}, {"folder_exists", true},
+                    {"extra_dirs", QJsonArray{QStringLiteral("/srv/dirA"), QStringLiteral("/srv/dirB"),
+                                              QStringLiteral("/srv/parent"), QStringLiteral("/srv/parent/sub"), QStringLiteral("/srv/parent/real"),
+                                              QStringLiteral("/srv/other"), QStringLiteral("/srv/other/sub"), QStringLiteral("/srv/other/real")}},
+                    {"symlinks", QJsonObject{{QStringLiteral("/home/synth/link-rel"), QStringLiteral("/srv/dirA")},
+                                             {QStringLiteral("/srv/parent/link"), QStringLiteral("/srv/parent/sub")}}}});
+        {
+            SftpProvider provider(store, knownHosts_);
+            auto relDest = destination();
+            relDest.settings["folder"] = QStringLiteral("link-rel");
+            const auto r1 = upload(provider, relDest, artifact(QStringLiteral("rel-sym-1.txt"), "rel-a"));
+            QVERIFY2(r1.status == QLatin1String("uploaded"), qPrintable(r1.error.code + ": " + r1.error.message));
+            QCOMPARE(r1.receipt.objectReference["path"].toString(), QStringLiteral("/srv/dirA/rel-sym-1.txt"));
+
+            serverCtrl({{"symlinks", QJsonObject{{QStringLiteral("/home/synth/link-rel"), QStringLiteral("/srv/dirB")},
+                                                 {QStringLiteral("/srv/parent/link"), QStringLiteral("/srv/parent/sub")}}}});
+            const auto r2 = upload(provider, relDest, artifact(QStringLiteral("rel-sym-2.txt"), "rel-b"));
+            QVERIFY2(r2.status == QLatin1String("uploaded"), qPrintable(r2.error.code + ": " + r2.error.message));
+            QCOMPARE(r2.receipt.objectReference["path"].toString(), QStringLiteral("/srv/dirB/rel-sym-2.txt"));
+            QCOMPARE(serverState()["conns"].toInt(), 1);
+            QCOMPARE(serverState()["pkts"].toObject()["REALPATH:/home/synth/link-rel"].toInt(), 2);
+
+            auto ddDest = destination();
+            ddDest.settings["folder"] = QStringLiteral("/srv/parent/link/../real");
+            const auto d1 = upload(provider, ddDest, artifact(QStringLiteral("dd-1.txt"), "dd-a"));
+            QVERIFY2(d1.status == QLatin1String("uploaded"), qPrintable(d1.error.code + ": " + d1.error.message));
+            QCOMPARE(d1.receipt.objectReference["path"].toString(), QStringLiteral("/srv/parent/real/dd-1.txt"));
+
+            serverCtrl({{"symlinks", QJsonObject{{QStringLiteral("/home/synth/link-rel"), QStringLiteral("/srv/dirB")},
+                                                 {QStringLiteral("/srv/parent/link"), QStringLiteral("/srv/other/sub")}}}});
+            const auto d2 = upload(provider, ddDest, artifact(QStringLiteral("dd-2.txt"), "dd-b"));
+            QVERIFY2(d2.status == QLatin1String("uploaded"), qPrintable(d2.error.code + ": " + d2.error.message));
+            QCOMPARE(d2.receipt.objectReference["path"].toString(), QStringLiteral("/srv/other/real/dd-2.txt"));
+            const auto st = serverState();
+            QCOMPARE(st["conns"].toInt(), 2);
+            QCOMPARE(st["pkts"].toObject()["REALPATH:/srv/parent/link/../real"].toInt(), 2);
+            QVERIFY(!st["files"].toObject().contains(QStringLiteral("/srv/parent/real/dd-2.txt")));
+            QCOMPARE(st["files"].toObject()["/srv/other/real/dd-2.txt"].toString(), QStringLiteral("dd-b"));
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+
+        // 5. Non-symlink folders STILL hit the folder cache (0 extra REALPATH/STAT on upload 2):
+        //    tested for absolute with trailing slash, absolute with redundant slashes + '.',
+        //    and relative non-symlink paths.
+        serverCtrl({{"reset", true}, {"clear_files", true}, {"folder_exists", true},
+                    {"extra_dirs", QJsonArray{QStringLiteral("/home/synth/uploads")}},
+                    {"symlinks", QJsonObject{}}});
+        {
+            SftpProvider provider(store, knownHosts_);
+
+            // 5a. Absolute path with trailing slash (/srv/shots/).
+            clearShimLog();
+            auto absSlash = destination();
+            absSlash.settings["folder"] = QStringLiteral("/srv/shots/");
+            for (int i = 0; i < 2; ++i) {
+                const auto up = upload(provider, absSlash, artifact(QStringLiteral("abs-slash-%1.txt").arg(i), QByteArray("as-") + QByteArray::number(i)));
+                QVERIFY2(up.status == QLatin1String("uploaded"), qPrintable(up.error.code + ": " + up.error.message));
+                QCOMPARE(up.receipt.objectReference["path"].toString(), QStringLiteral("/srv/shots/abs-slash-%1.txt").arg(i));
+            }
+            auto st = serverState();
+            QCOMPARE(st["conns"].toInt(), 1);
+            QCOMPARE(int(readShimLog().size()), 1);
+            QCOMPARE(st["pkts"].toObject()["REALPATH:/srv/shots"].toInt(), 1);
+            QCOMPARE(st["pkts"].toObject()["STAT:/srv/shots"].toInt(), 1);
+
+            // 5b. Absolute path with redundant slashes and '.' (/srv//./shots/).
+            serverCtrl({{"reset", true}});
+            clearShimLog();
+            auto absDirty = destination();
+            absDirty.settings["folder"] = QStringLiteral("/srv//./shots/");
+            for (int i = 0; i < 2; ++i) {
+                const auto up = upload(provider, absDirty, artifact(QStringLiteral("abs-dirty-%1.txt").arg(i), QByteArray("ad-") + QByteArray::number(i)));
+                QVERIFY2(up.status == QLatin1String("uploaded"), qPrintable(up.error.code + ": " + up.error.message));
+                QCOMPARE(up.receipt.objectReference["path"].toString(), QStringLiteral("/srv/shots/abs-dirty-%1.txt").arg(i));
+            }
+            st = serverState();
+            QCOMPARE(st["conns"].toInt(), 1);
+            QCOMPARE(int(readShimLog().size()), 1);
+            QCOMPARE(st["pkts"].toObject()["REALPATH:/srv//./shots"].toInt(), 1);
+            QCOMPARE(st["pkts"].toObject()["STAT:/srv/shots"].toInt(), 1);
+
+            // 5c. Relative non-symlink folder (uploads -> /home/synth/uploads).
+            serverCtrl({{"reset", true}});
+            clearShimLog();
+            auto relClean = destination();
+            relClean.settings["folder"] = QStringLiteral("uploads");
+            for (int i = 0; i < 2; ++i) {
+                const auto up = upload(provider, relClean, artifact(QStringLiteral("rel-clean-%1.txt").arg(i), QByteArray("rc-") + QByteArray::number(i)));
+                QVERIFY2(up.status == QLatin1String("uploaded"), qPrintable(up.error.code + ": " + up.error.message));
+                QCOMPARE(up.receipt.objectReference["path"].toString(), QStringLiteral("/home/synth/uploads/rel-clean-%1.txt").arg(i));
+            }
+            st = serverState();
+            QCOMPARE(st["conns"].toInt(), 1);
+            QCOMPARE(int(readShimLog().size()), 1);
+            QCOMPARE(st["pkts"].toObject()["REALPATH:/home/synth/uploads"].toInt(), 1);
+            QCOMPARE(st["pkts"].toObject()["STAT:/home/synth/uploads"].toInt(), 1);
         }
         PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
     }

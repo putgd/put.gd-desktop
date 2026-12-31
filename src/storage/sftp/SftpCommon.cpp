@@ -220,6 +220,21 @@ QString remoteFolder(const QString& folder) {
     while (path.size() > 1 && path.endsWith('/')) path.chop(1);
     return path;
 }
+QString normalizeRemoteFolderForCache(const QString& path) {
+    if (!path.startsWith('/')) return {};
+    QStringList parts;
+    const auto segments = path.split('/', Qt::SkipEmptyParts);
+    for (const auto& segment : segments) {
+        if (segment == QLatin1String(".")) continue;
+        if (segment == QLatin1String("..")) return {};
+        parts.append(segment);
+    }
+    return parts.isEmpty() ? QStringLiteral("/") : QStringLiteral("/") + parts.join('/');
+}
+bool canCacheRemoteFolder(const QString& requested, const QString& canonical) {
+    const auto normalized = normalizeRemoteFolderForCache(requested);
+    return !normalized.isEmpty() && normalized == canonical;
+}
 QString linkFor(const QJsonObject& settings, const QString& name) {
     if (!settings["publicUrlBase"].isString()) return {};
     auto base = settings["publicUrlBase"].toString();

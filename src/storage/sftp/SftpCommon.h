@@ -40,6 +40,16 @@ Error validate(const QJsonObject& settings, bool forUse = false);
 // The folder as SFTP takes it: "~" and a leading "~/" mean the login folder, which is
 // where a relative path starts; empty is the login folder itself.
 QString remoteFolder(const QString& folder);
+// Normalizes a POSIX absolute remote folder path for cache-safety comparison: collapses
+// redundant '/' separators and '.' segments and strips any trailing '/' (keeping "/").
+// Returns empty when `path` is not absolute or contains any '..' segment, because '..' can
+// traverse a symlink whose target shares the same parent (e.g. /a/link/../b when
+// link -> /a/sub), so lexical collapse cannot prove no symlink was crossed.
+QString normalizeRemoteFolderForCache(const QString& path);
+// True when the server's REALPATH result `canonical` matches `requested` without crossing
+// any symlink or '..' traversal, so caching `canonical` on this connection cannot mask a
+// mid-session symlink retarget.
+bool canCacheRemoteFolder(const QString& requested, const QString& canonical);
 // The link for a stored file: Link address + the percent-encoded name, or empty
 // when the destination has no Link address.
 QString linkFor(const QJsonObject& settings, const QString& name);

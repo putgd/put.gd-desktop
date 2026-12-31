@@ -91,6 +91,58 @@ private slots:
         QCOMPARE(sftp::linkFor(s, "a b#?.png"), QString("https://files.example.com/shots/a%20b%23%3F.png"));
         QCOMPARE(sftp::location(s, "/srv/shots/a.png"), QString("[2001:db8::7]:/srv/shots/a.png"));
     }
+    void remoteFolderCacheSafetyHandlesLexicalEdgeCases() {
+        // Root, trailing slashes, redundant slashes, and '.' segments normalize cleanly.
+        QCOMPARE(sftp::normalizeRemoteFolderForCache("/"), QString("/"));
+        QCOMPARE(sftp::normalizeRemoteFolderForCache("//"), QString("/"));
+        QCOMPARE(sftp::normalizeRemoteFolderForCache("///"), QString("/"));
+        QCOMPARE(sftp::normalizeRemoteFolderForCache("/."), QString("/"));
+        QCOMPARE(sftp::normalizeRemoteFolderForCache("/./."), QString("/"));
+        QCOMPARE(sftp::normalizeRemoteFolderForCache("/srv/shots"), QString("/srv/shots"));
+        QCOMPARE(sftp::normalizeRemoteFolderForCache("/srv/shots/"), QString("/srv/shots"));
+        QCOMPARE(sftp::normalizeRemoteFolderForCache("/srv/shots///"), QString("/srv/shots"));
+        QCOMPARE(sftp::normalizeRemoteFolderForCache("//srv//shots//sub/"), QString("/srv/shots/sub"));
+        QCOMPARE(sftp::normalizeRemoteFolderForCache("/a/./b"), QString("/a/b"));
+        QCOMPARE(sftp::normalizeRemoteFolderForCache("/a/./b/."), QString("/a/b"));
+        // Dot-prefixed or dot-containing names are ordinary directory names, not '.' or '..'.
+        QCOMPARE(sftp::normalizeRemoteFolderForCache("/srv/.shots/..archive/v1..2"), QString("/srv/.shots/..archive/v1..2"));
+        // Any '..' segment or non-absolute path is refused for caching.
+        QCOMPARE(sftp::normalizeRemoteFolderForCache("/a/../b"), QString());
+        QCOMPARE(sftp::normalizeRemoteFolderForCache("/a/link/../real"), QString());
+        QCOMPARE(sftp::normalizeRemoteFolderForCache("/.."), QString());
+        QCOMPARE(sftp::normalizeRemoteFolderForCache("/a/b/.."), QString());
+        QCOMPARE(sftp::normalizeRemoteFolderForCache(""), QString());
+        QCOMPARE(sftp::normalizeRemoteFolderForCache("."), QString());
+        QCOMPARE(sftp::normalizeRemoteFolderForCache("uploads"), QString());
+        QCOMPARE(sftp::normalizeRemoteFolderForCache("./uploads"), QString());
+        QCOMPARE(sftp::normalizeRemoteFolderForCache("../uploads"), QString());
+
+        // Direct non-symlink matches are cacheable.
+        QVERIFY(sftp::canCacheRemoteFolder("/srv/shots", "/srv/shots"));
+        QVERIFY(sftp::canCacheRemoteFolder("/srv/shots/", "/srv/shots"));
+        QVERIFY(sftp::canCacheRemoteFolder("/srv//shots///", "/srv/shots"));
+        QVERIFY(sftp::canCacheRemoteFolder("/a/./b/.", "/a/b"));
+        QVERIFY(sftp::canCacheRemoteFolder("/", "/"));
+        QVERIFY(sftp::canCacheRemoteFolder("///", "/"));
+        QVERIFY(sftp::canCacheRemoteFolder("/.", "/"));
+        QVERIFY(sftp::canCacheRemoteFolder("/home/synth/uploads", "/home/synth/uploads"));
+        QVERIFY(sftp::canCacheRemoteFolder("/home/synth/./uploads", "/home/synth/uploads"));
+
+        // Symlinked folders (leaf or parent), '..' traversals, relative inputs, and empty/unnormalized
+        // canonical paths are never cacheable.
+        QVERIFY(!sftp::canCacheRemoteFolder("/srv/link", "/srv/dirA"));
+        QVERIFY(!sftp::canCacheRemoteFolder("/srv/link/", "/srv/dirA"));
+        QVERIFY(!sftp::canCacheRemoteFolder("/srv/linkParent/sub", "/srv/realParentA/sub"));
+        QVERIFY(!sftp::canCacheRemoteFolder("/home/synth/uploads", "/mnt/volA/uploads"));
+        QVERIFY(!sftp::canCacheRemoteFolder("/a/../b", "/b"));
+        QVERIFY(!sftp::canCacheRemoteFolder("/a/link/../real", "/a/real"));
+        QVERIFY(!sftp::canCacheRemoteFolder("/..", "/"));
+        QVERIFY(!sftp::canCacheRemoteFolder("uploads", "/home/synth/uploads"));
+        QVERIFY(!sftp::canCacheRemoteFolder("./uploads", "/home/synth/uploads"));
+        QVERIFY(!sftp::canCacheRemoteFolder("", "/home/synth"));
+        QVERIFY(!sftp::canCacheRemoteFolder("/srv/shots", ""));
+        QVERIFY(!sftp::canCacheRemoteFolder("/srv/shots", "/srv/shots/"));
+    }
     void aPassphraseIsNeverAPasswordAndBothAreOptional() {
         const QJsonObject profile{{"provider", "sftp"}};
         QStringList names;

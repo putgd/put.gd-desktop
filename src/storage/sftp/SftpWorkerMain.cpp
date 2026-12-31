@@ -479,8 +479,10 @@ private:
         return {"sftp_failed", refused(action, path, statusName(status.code)), {{"path", path}, {"status", double(status.code)}}};
     }
     // The destination folder, as the server resolves it (realpath): the canonical path every
-    // name check, upload, receipt and deletion uses. Cached per connection and invalidated on
-    // any folder-missing/open error so a mid-session folder deletion is detected cleanly.
+    // name check, upload, receipt and deletion uses. Cached per connection only when the
+    // server's canonical path matches the requested path without crossing any symlink or '..'
+    // traversal (canCacheRemoteFolder), and invalidated on any folder-missing/open error so
+    // mid-session symlink retargets and folder deletions are both detected cleanly.
     bool folderReady(Error& error, QString& canonical, bool allowCache = true, bool* usedCache = nullptr) {
         if (usedCache) *usedCache = false;
         const auto folder = namedFolder();
@@ -514,8 +516,10 @@ private:
             return false;
         }
         canonical = textOf(resolved);
-        connection_.cachedFolderInput = folder;
-        connection_.cachedCanonicalFolder = canonical;
+        if (canCacheRemoteFolder(folder, canonical)) {
+            connection_.cachedFolderInput = folder;
+            connection_.cachedCanonicalFolder = canonical;
+        }
         return true;
     }
     QJsonObject inspect(Error& error) {
