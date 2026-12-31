@@ -1977,6 +1977,152 @@ private slots:
   const QRectF b1=textOutputBounds(moved);
   QCOMPARE(b1,b0.translated(37,-19));
  }
+
+ // #4522: 100% in the image editor draws 1 image pixel per 1 physical screen
+ // pixel across 125/150/175%, Fit counts in physical pixels, monitor DPR
+ // changes update Fit without jumping custom zoom, and exports stay byte-identical.
+ void scaledDisplayPhysicalPixelZoom(){
+  const auto resetScale=qScopeGuard([]{EditorCanvas::setDisplayScaleOverrideForTesting(0.0);});
+  QImage base(900,500,QImage::Format_RGB32);
+  base.fill(QColor(30,34,44));
+  {
+   QPainter p(&base);
+   p.fillRect(100,100,200,100,QColor(255,0,255));
+   for(int x=100;x<500;++x)p.fillRect(x,240,1,80,(x%2)==0?Qt::white:Qt::black);
+  }
+  auto renderAt=[](EditorCanvas& canvas,double dpr){
+   QImage out(qRound(canvas.width()*dpr),qRound(canvas.height()*dpr),QImage::Format_ARGB32_Premultiplied);
+   out.setDevicePixelRatio(dpr);
+   out.fill(Qt::transparent);
+   QPainter p(&out);
+   canvas.render(&p);
+   return out;
+  };
+  for(const double dpr:{1.0,1.25,1.5,1.75}){
+   EditorCanvas::setDisplayScaleOverrideForTesting(dpr);
+   EditDocument doc(base);
+   EditorCanvas canvas(doc);
+   canvas.resize(960,600);
+   canvas.actualSize();
+   QVERIFY(std::abs(canvas.zoom()-1.0)<1e-6);
+   const QImage frame=renderAt(canvas,dpr);
+   int minX=frame.width(),minY=frame.height(),maxX=-1,maxY=-1;
+   for(int y=0;y<frame.height();++y){
+    const auto* row=reinterpret_cast<const QRgb*>(frame.constScanLine(y));
+    for(int x=0;x<frame.width();++x){
+     if(qRed(row[x])>240&&qGreen(row[x])<15&&qBlue(row[x])>240){
+      minX=std::min(minX,x);maxX=std::max(maxX,x);
+      minY=std::min(minY,y);maxY=std::max(maxY,y);
+     }
+    }
+   }
+   QCOMPARE(maxX-minX+1,200);
+   QCOMPARE(maxY-minY+1,100);
+   // 1px alternating stripes 140 px below magenta top must stay crisp 0/255 with no blur.
+   const int stripeY=minY+160;
+   const auto* stripeRow=reinterpret_cast<const QRgb*>(frame.constScanLine(stripeY));
+   for(int i=0;i<400;++i){
+    const int expected=(i%2)==0?255:0;
+    QCOMPARE(qRed(stripeRow[minX+i]),expected);
+   }
+  }
+
+  // Fit on a large image counts physical pixels; small images cap at 100% physical.
+  QImage large(1920,1080,QImage::Format_RGB32);large.fill(QColor(24,28,36));
+  EditDocument largeDoc(large);
+  EditorWindow window(largeDoc);
+  window.resize(1100,600);
+  EditorCanvas::setDisplayScaleOverrideForTesting(1.0);
+  window.show();
+  QVERIFY(putgd::test::waitForWindowExposed(&window));
+  window.canvas().fit();
+  const double fit1x=window.canvas().zoom();
+  const QSize canvasSz=window.canvas().size();
+  const double expected1x=std::min({1.0,(canvasSz.width()-32.0)/1920.0,(canvasSz.height()-32.0)/1080.0});
+  QVERIFY(std::abs(fit1x-expected1x)<1e-6);
+
+  // Moving from 100% to 150% updates Fit percentage and toolbar button text.
+  EditorCanvas::setDisplayScaleOverrideForTesting(1.5);
+  emit window.windowHandle()->screenChanged(window.screen());
+  const double fit15x=window.canvas().zoom();
+  const double expected15x=std::min({1.0,((canvasSz.width()-32.0)*1.5)/1920.0,((canvasSz.height()-32.0)*1.5)/1080.0});
+  QVERIFY(std::abs(fit15x-expected15x)<1e-6);
+  QVERIFY(fit15x>fit1x*1.4);
+  auto* zoomButton=window.findChild<QToolButton*>("editorZoom");
+  QVERIFY(zoomButton);
+  QCOMPARE(zoomButton->text(),putgd::strings::editor::editor_window::fit_percent(int(std::lround(fit15x*100))));
+
+  // Small image at 150% Fit caps at 100% physical (never enlarges past 1:1).
+  {
+   QImage small(400,200,QImage::Format_RGB32);small.fill(Qt::black);
+   EditDocument smallDoc(small);
+   EditorCanvas smallCanvas(smallDoc);
+   smallCanvas.resize(800,480);
+   smallCanvas.fit();
+   QCOMPARE(smallCanvas.zoom(),1.0);
+  }
+
+  // Remembered custom zoom (!fitted) must not jump across 100% <-> 150% monitor changes.
+  window.canvas().setZoom(1.35);
+  QVERIFY(!window.canvas().fitted());
+  const QPoint beforeCenter=window.canvas().visibleImageRect().center();
+  EditorCanvas::setDisplayScaleOverrideForTesting(1.0);
+  window.canvas().handleDevicePixelRatioChange();
+  QVERIFY(std::abs(window.canvas().zoom()-1.35)<1e-6);
+  QVERIFY(!window.canvas().fitted());
+  QCOMPARE(zoomButton->text(),QStringLiteral("135%"));
+  QVERIFY(std::abs(window.canvas().visibleImageRect().center().x()-beforeCenter.x())<=2);
+  QVERIFY(std::abs(window.canvas().visibleImageRect().center().y()-beforeCenter.y())<=2);
+  EditorCanvas::setDisplayScaleOverrideForTesting(1.5);
+  window.canvas().handleDevicePixelRatioChange();
+  QVERIFY(std::abs(window.canvas().zoom()-1.35)<1e-6);
+  QCOMPARE(zoomButton->text(),QStringLiteral("135%"));
+
+  // Wheel zoom at 150% updates physical zoom smoothly.
+  const double beforeWheel=window.canvas().zoom();
+  QWheelEvent wheel(QPointF(window.canvas().width()/2.0,window.canvas().height()/2.0),
+                    window.canvas().mapToGlobal(QPointF(window.canvas().width()/2.0,window.canvas().height()/2.0)),
+                    QPoint(),QPoint(0,120),Qt::NoButton,Qt::ControlModifier,Qt::NoScrollPhase,false);
+  QCoreApplication::sendEvent(&window.canvas(),&wheel);
+  QVERIFY(window.canvas().zoom()>beforeWheel);
+
+  // Same edits (arrow, text, redaction, blur, crop) produce byte-for-byte identical saved PNG at 100% and 150%.
+  auto exportAt=[&](double dpr,QByteArray& bytes){
+   EditorCanvas::setDisplayScaleOverrideForTesting(dpr);
+   EditDocument doc(base);
+   EditorCanvas canvas(doc);
+   canvas.resize(960,600);
+   canvas.actualSize();
+   canvas.setTool(Tool::Arrow);
+   const quint64 aId=canvas.placeMark();
+   QVERIFY(aId);
+   QVERIFY(canvas.setSelectionGeometry(QRect(120,120,160,60)));
+   canvas.setTool(Tool::Text);
+   canvas.placeMark();
+   auto* textEdit=canvas.findChild<QLineEdit*>("annotationText");
+   QVERIFY(textEdit);
+   QTest::keyClicks(textEdit,"Sample note");
+   QTest::keyClick(textEdit,Qt::Key_Return);
+   canvas.setTool(Tool::Redact);
+   const quint64 rId=canvas.placeMark();
+   QVERIFY(rId);
+   QVERIFY(canvas.setSelectionGeometry(QRect(120,110,80,40)));
+   canvas.setTool(Tool::Blur);
+   const quint64 bId=canvas.placeMark();
+   QVERIFY(bId);
+   QVERIFY(canvas.setSelectionGeometry(QRect(240,240,140,70)));
+   canvas.setTool(Tool::Crop);
+   QVERIFY(canvas.setSelectionGeometry(QRect(50,50,600,350)));
+   QVERIFY(canvas.applyCrop());
+   QBuffer buf(&bytes);QVERIFY(buf.open(QIODevice::WriteOnly));
+   QVERIFY(doc.render().save(&buf,"PNG"));
+  };
+  QByteArray png150,png100;
+  exportAt(1.5,png150);
+  exportAt(1.0,png100);
+  QVERIFY(!png150.isEmpty());
+  QCOMPARE(png150,png100);
+ }
 };
 QTEST_MAIN(EditorWindowTest)
 #include "test_editor_window.moc"
