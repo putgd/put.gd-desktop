@@ -1591,15 +1591,17 @@ screen, and one of these must hold as well
 ([#4583](https://github.com/putgd/put.gd-desktop/issues/4583)):
 
 - The last step that moved the page was cut short: what it left is no whole number of
-  notches (by more than 4 px and 5%). Only the page's end stops a step on its way, and a part
-  that takes the wheel takes whole ones. No other wheel point is visited.
+  notches (it is off by more than 4 px, 5% of a notch and 1.5% of the distance asked for).
+  Only the page's end stops a step on its way, and a part that takes the wheel takes whole
+  ones. No other wheel point is visited.
 - Two steps in the page's other margin, 5 px from the opposite edge, change nothing either.
 
 Where something did change (a side list, a box that reaches to the edge, a picture that
-moves by itself), and from every other wheel point, the steps are made again at the centre,
-which keeps the wheel from then on. That stays the last resort: a box that scrolls by itself
-may lie there. The wheel that was to prove the end turned a log at the foot of a forum topic,
-and the image got rows of it.
+moves by itself), and from every other wheel point, the steps are made again at the centre.
+Where the page does move at the other margin or at the centre, it was not the end, and the
+wheel stays at the centre from then on. The centre stays the last resort, because a box that
+scrolls by itself may lie there: the wheel that was to prove the end turned a log at the
+foot of a forum topic, and the image got rows of it.
 
 The stream alone does not prove the end: one that sent no frame (a damage-driven stream
 while the screen is still) has nothing from after the steps, and one that went stale sends
