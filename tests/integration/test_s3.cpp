@@ -156,6 +156,36 @@ private slots:
         QVERIFY(f.events("HEAD").isEmpty());
         for(const auto& versions:f.state()["objects"].toObject())QVERIFY(versions.toArray().isEmpty());
     }
+    // #4445: a request that Cancel cut, or that broke off on the way, reported finalizing. The
+    // tray icon shows that as full, so a cancelled upload looked finished.
+    void uploadCutOnTheWayNeverReportsFinalizing_data() {
+        QTest::addColumn<bool>("cancel");QTest::addColumn<QJsonObject>("pace");
+        QTest::newRow("cancelled")<<true<<QJsonObject{{"bytesPerSecond",2*1024*1024}};
+        QTest::newRow("broke off")<<false<<QJsonObject{{"stallAfter",65536},{"stallSeconds",3}};
+    }
+    void uploadCutOnTheWayNeverReportsFinalizing() {
+        QFETCH(bool,cancel);QFETCH(QJsonObject,pace);
+        S3Fixture f;
+        f.reset({{"putPace",pace}});
+        if(!cancel)f.destination.settings["lowSpeedTimeSeconds"]=1;
+        // Larger than the socket buffers, so most of the file is still unread when the request ends.
+        auto request=f.request("cut.bin",QByteArray(16*1024*1024,'c'));
+        request.cancellation=std::make_shared<std::atomic_bool>(false);
+        auto mutex=std::make_shared<std::mutex>();auto seen=std::make_shared<QList<UploadProgress>>();
+        request.progress=[mutex,seen,cancel,flag=request.cancellation](const UploadProgress& value){
+            {std::lock_guard lock(*mutex);seen->append(value);}
+            if(cancel&&value.bytesTransferred.value_or(0)>0)flag->store(true);
+        };
+        const auto result=f.upload(request);
+        QCOMPARE(result.status,QString("failed"));
+        QCOMPARE(result.error.code,cancel?QString("cancelled"):QString("s3_upload_interrupted"));
+        std::lock_guard lock(*mutex);
+        QVERIFY(std::any_of(seen->cbegin(),seen->cend(),[](const auto& value){return value.bytesTransferred.value_or(0)>0;}));
+        for(const auto& value:std::as_const(*seen)){
+            QCOMPARE(value.phase,QString("uploading"));
+            QVERIFY(value.bytesTransferred.value_or(0)<request.artifact.bytes);
+        }
+    }
     void failedNameHeadRetainsSafeTransportDiagnostics() {
         S3Fixture f;
         f.process.terminate();

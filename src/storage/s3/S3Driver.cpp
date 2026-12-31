@@ -1543,7 +1543,9 @@ void NetworkS3Driver::upload(const UploadRequest& request, std::function<void(Up
         if (synthetic) once.emplace();
         const auto outcome = client->PutObject(put);
         once.reset();
-        report("finalizing", transferred);
+        // Finalizing shows as a full tray icon, so only a file that was sent whole gets there:
+        // never one whose request Cancel cut or that broke off on the way (#4445).
+        if (!cut && transferred == request.artifact.bytes) report("finalizing", transferred);
         if (outcome.IsSuccess()) {
             if (!conditional) state_->refused.add(request.destination, RefusedConditions::Put, header);
             reply({"uploaded", receipt(request.destination, key, request.publicationId, request.artifact.sha256, request.artifact.bytes,
