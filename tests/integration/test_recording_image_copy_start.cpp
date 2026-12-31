@@ -1,4 +1,6 @@
+#include "record/ClipExporter.h"
 #include "record/ImageCopySource.h"
+#include "record/PipeWireSource.h"
 #include "record/RecordingPipeline.h"
 #include "fixtures/Waits.h"
 #include <QDir>
@@ -17,6 +19,7 @@
 #include <cstring>
 #include <gst/app/gstappsink.h>
 #include <gst/app/gstappsrc.h>
+#include <gst/base/gstbasesrc.h>
 #include <mutex>
 #include <vector>
 extern "C" {
@@ -85,6 +88,39 @@ void ImageCopySource::attach(GstElement* appsrc, std::function<void(Error)>) {
     d_->thread = std::thread([d = d_.get()] { d->run(); });
 }
 void ImageCopySource::stop() { d_->stopping = true; if (d_->thread.joinable()) d_->thread.join(); }
+
+// #4553: a stand-in for PipeWire's source, whose frames have the size the desktop chose. It takes the
+// real one's properties and ignores them.
+static QSize streamed;
+static GTypeClass* testPictures = nullptr;
+static GstCaps* fixateStreamed(GstBaseSrc* source, GstCaps* caps) {
+    caps = gst_caps_make_writable(caps);
+    GstStructure* format = gst_caps_get_structure(caps, 0);
+    gst_structure_fixate_field_nearest_int(format, "width", streamed.width());
+    gst_structure_fixate_field_nearest_int(format, "height", streamed.height());
+    return GST_BASE_SRC_CLASS(testPictures)->fixate(source, caps);
+}
+QString noSyncPipeWireSource() {
+    static const QString name = QStringLiteral("putgdteststream");
+    if (testPictures) return name;
+    GstElementFactory* factory = gst_element_factory_find("videotestsrc");
+    if (!factory) return {};
+    gst_object_unref(gst_element_factory_create(factory, nullptr));
+    const GType parent = gst_element_factory_get_element_type(factory);
+    gst_object_unref(factory);
+    testPictures = static_cast<GTypeClass*>(g_type_class_ref(parent));
+    GTypeQuery query{};
+    g_type_query(parent, &query);
+    const GTypeInfo info{guint16(query.class_size), nullptr, nullptr, [](gpointer klass, gpointer) {
+        G_OBJECT_CLASS(klass)->set_property = [](GObject*, guint, const GValue*, GParamSpec*) {};
+        guint id = 0;
+        for (const char* number : {"fd", "path", "min-buffers", "keepalive-time"}) g_object_class_install_property(G_OBJECT_CLASS(klass), ++id, g_param_spec_int(number, number, number, 0, G_MAXINT, 0, G_PARAM_WRITABLE));
+        for (const char* yesNo : {"always-copy", "resend-last"}) g_object_class_install_property(G_OBJECT_CLASS(klass), ++id, g_param_spec_boolean(yesNo, yesNo, yesNo, false, G_PARAM_WRITABLE));
+        GST_BASE_SRC_CLASS(klass)->fixate = fixateStreamed;
+    }, nullptr, nullptr, guint16(query.instance_size), 0, [](GTypeInstance* instance, gpointer) { gst_base_src_set_live(GST_BASE_SRC(instance), true); }, nullptr};
+    const GType type = g_type_register_static(parent, "PutgdTestStream", &info, GTypeFlags(0));
+    return gst_element_register(nullptr, "putgdteststream", GST_RANK_NONE, type) ? name : QString();
+}
 
 class RecordingImageCopyStart : public QObject {
     Q_OBJECT
@@ -239,6 +275,41 @@ private slots:
         pipeline.stop([&](Error e, qint64) { stopped = !e; });
         PUTGD_TRY_VERIFY(stopped);
         QCOMPARE(framesIn(clip()), pipeline.video_.passed.load());
+    }
+    // #4553: a scaled GNOME display sends more pixels than the desktop units the recording was asked for
+    // in. The clip had the size of the frames, everything after it went by the units, and nothing could be saved.
+    void aStreamIsRecordedAtTheSizeItArrivesWith_data() {
+        QTest::addColumn<QSize>("stated"); QTest::addColumn<QRect>("part"); QTest::addColumn<QSize>("arrives"); QTest::addColumn<QSize>("recorded");
+        QTest::newRow("a region at 100 %") << QSize(780, 420) << QRect() << QSize(780, 420) << QSize(780, 420);
+        QTest::newRow("a region at 125 %, without the odd last column") << QSize(780, 420) << QRect() << QSize(975, 525) << QSize(974, 524);
+        QTest::newRow("a region at 150 %") << QSize(780, 420) << QRect() << QSize(1170, 630) << QSize(1170, 630);
+        QTest::newRow("a region of a shared display at 150 %") << QSize(1280, 720) << QRect(100, 51, 640, 360) << QSize(1920, 1080) << QSize(960, 540);
+    }
+    void aStreamIsRecordedAtTheSizeItArrivesWith() {
+        QFETCH(QSize, stated); QFETCH(QRect, part); QFETCH(QSize, arrives); QFETCH(QSize, recorded);
+        streamed = arrives;
+        RecordingPipeline::Options options;
+        options.pipewireNode = 42;
+        QFile connection("/dev/null");   // only passed on, to the stand-in
+        QVERIFY(connection.open(QIODevice::ReadOnly));
+        options.pipewireFd = connection.handle();
+        options.rect = QRect(QPoint(0, 0), stated);
+        options.crop = part;
+        options.followSize = true;
+        options.output = clip();
+        options.encoders = QStringList{encoder_};
+        RecordingPipeline pipeline;
+        const auto error = pipeline.start(options);
+        QVERIFY2(!error, qPrintable(error.message));
+        PUTGD_TRY_VERIFY(pipeline.video_.passed > 5);
+        QCOMPARE(pipeline.pictureSize(), recorded);
+        bool stopped = false;
+        pipeline.stop([&](Error e, qint64) { stopped = !e; });
+        PUTGD_TRY_VERIFY(stopped);
+        qint64 durationUs = 0; QSize inClip;
+        const auto unreadable = probeClip(clip(), durationUs, inClip);
+        QVERIFY2(!unreadable, qPrintable(unreadable.message));
+        QCOMPARE(inClip, recorded);
     }
     // #3519: modern VA encoders map to vapostproc; legacy vaapih264enc and CPU encoders stay on videoconvert.
     void gpuConverterMatchesHardwareEncoders() {
