@@ -486,7 +486,8 @@ PageComposer::PageComposer(UiSession& session,QWidget* parent):QWidget(parent,Qt
  connect(&session_,&UiSession::pageDraftChanged,this,[this]{
   // Read at once: the person's unsaved edits ride on whatever it brings. A window that hasn't read the draft yet (its
   // first read failed) reads it now (#2179 Sol S34).
-  if(!loaded_){if(isVisible())load();return;}if(session_.pageDraft().value("revision").toInteger(-1)==revision_)return;
+  if(!loaded_){if(isVisible())load();return;}// News of an older draft than this one brings nothing (#4502).
+  if(session_.pageDraft().value("revision").toInteger(-1)<=revision_)return;
   // Most likely this window's own save, whose answer brings that revision. Reading the draft now would turn Share off
   // for a moment, and a click on it that caused the save would be lost (#4502). saved() looks again.
   if(saving_){movedWhileSaving_=true;return;}
@@ -1243,7 +1244,7 @@ void PageComposer::saved(quint64 count,Error error,const QJsonObject& answer){
   if(!saving_&&!saveDelay_->isActive()&&(dirty_||pendingEdits()))save();else{updateLines();updateBand();}
  }
  // The draft moved while the save was on its way, and not by the save alone: read what it is now.
- if(!saving_&&std::exchange(movedWhileSaving_,false)&&session_.pageDraft().value("revision").toInteger(-1)!=revision_)load();
+ if(!saving_&&std::exchange(movedWhileSaving_,false)&&session_.pageDraft().value("revision").toInteger(-1)>revision_)load();
  // Waiting work (Share, an agent's command) hears a failed save at once; otherwise once every edit is saved.
  // A conflict fails it too: what the window showed was never saved, so Share must not go ahead with the
  // resident's draft (#2179 council: content the user never reviewed).

@@ -312,6 +312,27 @@ private slots:
   PUTGD_TRY_COMPARE(h.captions()[0]->toPlainText(),QString("Theirs"));PUTGD_TRY_VERIFY(share->isEnabled());
   QVERIFY(h.resident.shared.isEmpty());QCOMPARE(title->text(),QString("Demo"));
  }
+ // #4502: news of a draft while a save is on its way is looked at once the save is answered. An older draft than the window's
+ // is never read again, also when a second save followed at once. A newer one is.
+ void newsOfADraftDuringASaveIsReadOnlyIfItIsNewer(){
+  Harness h;QVERIFY(h.open());PUTGD_TRY_COMPARE(h.captions().size(),3);
+  const auto announce=[&](int revision){h.session.applySnapshot(QJsonObject{{"pageDraft",QJsonObject{{"revision",double(revision)},{"rows",3},{"typed",true}}}});};
+  const auto reads=[&]{return h.resident.methods().count("page.draft:get");};const auto before=reads();
+  auto* title=h.composer.findChild<QLineEdit*>("pageTitle");auto* share=h.composer.findChild<QPushButton*>("pageShare");
+  const auto leave=[&]{QFocusEvent out(QEvent::FocusOut);QCoreApplication::sendEvent(title,&out);};
+  h.resident.holdSets=true;title->setFocus();QTest::keyClicks(title,"De");leave();PUTGD_TRY_COMPARE(int(h.resident.held.size()),1);
+  const int first=h.resident.revision;announce(first);QTest::keyClicks(title,"mo");leave();
+  h.resident.held.takeFirst()();PUTGD_TRY_COMPARE(int(h.resident.held.size()),1);QVERIFY(h.resident.revision>first);
+  h.resident.held.takeFirst()();QCoreApplication::processEvents();
+  QVERIFY(share->isEnabled());QCOMPARE(reads(),before);QCOMPARE(h.composer.state().value("revision").toInteger(),qint64(h.resident.revision));
+  // The same news, late.
+  announce(first-1);announce(first);QVERIFY(share->isEnabled());QCOMPARE(reads(),before);
+  // Another writer's change that comes during a save is read after it.
+  QTest::keyClicks(title,"!");leave();PUTGD_TRY_COMPARE(int(h.resident.held.size()),1);
+  h.resident.changeElsewhere("Theirs");announce(h.resident.revision);QCOMPARE(reads(),before);
+  h.resident.holdSets=false;h.resident.held.takeFirst()();
+  PUTGD_TRY_COMPARE(h.captions()[0]->toPlainText(),QString("Theirs"));QCOMPARE(reads(),before+1);QCOMPARE(title->text(),QString("Demo!"));
+ }
  // #2179 Sol S20: Discard waits on a save; another writer adds an item and the window reads it; then the save answers.
  // The newer draft is never discarded unseen: the person is asked again.
  void aDiscardNeverEmptiesADraftChangedWhileItWaited(){
