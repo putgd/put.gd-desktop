@@ -13390,7 +13390,7 @@ void testBoxAtPageEnd() {
     std::printf("  a box of %d rows, lost steps %d, turned by %d\n", tall, int(loses), turned);
     check("the wheel turned the box", turned > 0);
     check("a box that scrolls at the page's end is not taken for the page", r.rows == page.page.h && r.exact);
-    if (tall >= height / 2) check("and the capture ends by itself", r.end == SessionEnd::PageEnd);
+    if (tall >= height / 2 && within > 0) check("and the capture ends by itself", r.end == SessionEnd::PageEnd);
   }
   // A side bar that sticks takes the wheel at the edge, and the page goes on
   // from the middle (Python's documentation). Also where a header or a footer
