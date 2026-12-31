@@ -856,8 +856,11 @@ void ScrollCapture::begin(const FrameTap::Source& source, Reply reply) {
         QMetaObject::invokeMethod(guard, [guard, weak, away] {
             const auto current = [guard, weak] { const auto job = weak.lock(); return guard && job && guard->job_ == job && guard->state_ == State::Capturing && !guard->cancelRequested_; };
             if (!current()) return;
-            if (away) { if (guard->bar_) guard->bar_->hide(); }
-            else QTimer::singleShot(barBackMs, guard.data(), [guard, current] { if (current()) guard->showBar(); });
+            if (away) {
+                // The session has ended: the pointer that leaves the bar as it goes pauses nothing.
+                guard->restWindow_.clear();
+                if (guard->bar_) { guard->bar_->setState(QStringLiteral("finishing")); guard->bar_->hide(); }
+            } else QTimer::singleShot(barBackMs, guard.data(), [guard, current] { if (current()) guard->showBar(); });
         }, Qt::QueuedConnection);
     };
     job_->gate.tookPointer = [guard] { QMetaObject::invokeMethod(guard, [guard] { if (guard) guard->pause(QStringLiteral("pointer")); }, Qt::QueuedConnection); };
