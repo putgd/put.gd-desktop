@@ -52,10 +52,10 @@ DESKTOP_ASSETS = ("share/applications/putgd.desktop", "share/applications/putgd-
                   # extension.js imports its English from here (src/strings/en/, cmake/Strings.cmake).
                   "share/gnome-shell/extensions/putgd@put.gd/strings.js",
                   "share/putgd/autostart/putgd.desktop",
-                  # Tells a put.gd that is still running about the update (#4571).
-                  "share/putgd/package-updated.sh",
                   # AppStream: software centres list put.gd and its updates as an application.
                   "share/metainfo/gd.put.Putgd.metainfo.xml")
+# Tells a put.gd that is still running about the update (#4571). An AppImage has no install step to run it.
+UPDATE_SCRIPT = "usr/share/putgd/package-updated.sh"
 
 
 OCR_LIBRARIES = ("libtesseract", "liblept", "libZXing")
@@ -80,7 +80,7 @@ def sha256(path: Path) -> str:
 
 def validate_inventory(root: Path, expected_manifest: dict | None = None, *, require_kde=False,
                        require_proton=False, expected_proton_manifest: dict | None = None,
-                       require_ort=False, expected_ort_manifest: dict | None = None) -> dict:
+                       require_ort=False, expected_ort_manifest: dict | None = None, appimage=False) -> dict:
     root = root.resolve()
     files = sorted(path for path in root.rglob("*") if not path.is_dir())
     for path in files:
@@ -103,6 +103,8 @@ def validate_inventory(root: Path, expected_manifest: dict | None = None, *, req
         programs.append("putgd-record")  # optional screen-recording helper (docs/design/recording.md)
     required = ["usr/bin/" + name for name in programs] + keeper
     required += ["usr/" + name for name in DESKTOP_ASSETS]
+    if not appimage:
+        required.append(UPDATE_SCRIPT)
     required += ["usr/share/putgd/" + name for name in
                  ("build-info.json", "dependency-lock.json", "aws-runtime-manifest.json", "strings/en.cat")]
     required += ["usr/share/doc/putgd/" + name for name in

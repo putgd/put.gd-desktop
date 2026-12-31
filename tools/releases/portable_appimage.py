@@ -810,7 +810,7 @@ def main() -> int:
     from audit_native import validate_inventory
     proton_expected = json.loads(args.proton_manifest.read_text()) if args.proton_manifest else None
     inventory = validate_inventory(args.stage, require_kde=True, require_proton=args.require_proton,
-                                   expected_proton_manifest=proton_expected)
+                                   expected_proton_manifest=proton_expected, appimage=True)
     if inventory["manifest"]["version"] != args.version:
         raise ValueError("Requested AppImage version differs from installed build")
     if args.release_tag and parse_tag(args.release_tag).version != args.version:
