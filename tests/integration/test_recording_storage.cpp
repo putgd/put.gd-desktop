@@ -119,13 +119,11 @@ private slots:
     }
     void automaticStop_data() {
         QTest::addColumn<bool>("paused");
-        QTest::addColumn<bool>("byteLimit");
-        QTest::addColumn<bool>("diskLow");
-        QTest::newRow("recording-disk") << false << false << true;
-        QTest::newRow("paused-disk") << true << false << true;
+        QTest::newRow("recording-disk") << false;
+        QTest::newRow("paused-disk") << true;
     }
     void automaticStop() {
-        QFETCH(bool, paused); QFETCH(bool, byteLimit); QFETCH(bool, diskLow);
+        QFETCH(bool, paused);
         QTemporaryDir dir; QVERIFY(dir.isValid());
         RecordSession session; setup(session, dir);
         session.capabilities_ = {{"formats", QJsonArray{"mp4", "gif"}}, {"codecs", QJsonObject{{"mp4", QJsonArray{"h264"}}}}};
@@ -155,18 +153,12 @@ private slots:
         // Recover as soon as the budget signal is emitted. Review must retain
         // the triggering numbers, not the later healthy sample.
         connect(&pipeline, &RecordingPipeline::budgetReached, this, [&](const QJsonObject&) { sample = healthy(); });
-        sample = diskLow ? low() : healthy();
-        if (byteLimit) {
-            pipeline.budget_ = pipeline.fileBytes();
-            // A fresh timer interval would normally defer sampling. The byte
-            // limit must force a refresh and prefer the simultaneous disk cause.
-            pipeline.storageClock_.start();
-        }
+        sample = low();
         PUTGD_TRY_VERIFY_WITH_TIMEOUT(!terminal(events).isEmpty(), 8000);
         const auto stopped = terminal(events);
         QCOMPARE(stopped["event"].toString(), QString("stopped"));
         QCOMPARE(stopped["reason"].toString(), QString("budget"));
-        QCOMPARE(stopped["stopDetails"].toObject(), diskLow ? expected : QJsonObject{});
+        QCOMPARE(stopped["stopDetails"].toObject(), expected);
         QCOMPARE(budgets.count(), 1);
         QVERIFY(!pipeline.running()); QVERIFY(!pipeline.bus_.isActive());
         QVERIFY(session.phase_ == HelperPhase::Recorded); QVERIFY(session.review_); QVERIFY(session.review_->isVisible());

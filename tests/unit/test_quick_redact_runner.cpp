@@ -126,7 +126,6 @@ private slots:
   std::optional<quickRedact::Result> result;
   ui::runQuickRedact(this,candidates,{"list"},quickRedact::Sources{{},{},{"Hammond"},{R"(JIRA-\d)"}},[&](quickRedact::Result r){result=std::move(r);});
   PUTGD_TRY_VERIFY(result.has_value());
-  ui::setQuickRedactMatcherProgram(QStringLiteral(PUTGD_UI_BINARY));
   QCOMPARE(found(candidates,*result),QStringList{"list: Hammond"});QCOMPARE(result->skippedPatterns,QList<int>{0});
  }
  // Round 4 (S1): every outcome line is checked whole. A finished pattern with
@@ -149,7 +148,6 @@ private slots:
   std::optional<quickRedact::Result> result;
   ui::runQuickRedact(this,candidates,{"list"},quickRedact::Sources{{},{},{},{"a","b","c","d","e","f"}},[&](quickRedact::Result r){result=std::move(r);},1500);
   PUTGD_TRY_VERIFY_WITH_TIMEOUT(result.has_value(),5000);
-  ui::setQuickRedactMatcherProgram(QStringLiteral(PUTGD_UI_BINARY));
   QCOMPARE(found(candidates,*result),QStringList{"list: JIRA-9"});
   QCOMPARE(result->skippedPatterns,(QList<int>{0,1,2,3,5}));
  }
@@ -168,7 +166,6 @@ private slots:
   std::optional<quickRedact::Result> result;
   ui::runQuickRedact(this,candidates,{"list"},quickRedact::Sources{{},{},{},{"a","b","c"}},[&](quickRedact::Result r){result=std::move(r);},1500);
   PUTGD_TRY_VERIFY_WITH_TIMEOUT(result.has_value(),5000);
-  ui::setQuickRedactMatcherProgram(QStringLiteral(PUTGD_UI_BINARY));
   QCOMPARE(found(candidates,*result),QStringList{"list: JIRA-9"});
   QCOMPARE(result->skippedPatterns,(QList<int>{0,1}));
  }

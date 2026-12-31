@@ -5,24 +5,19 @@
 #include <QFocusEvent>
 #include <QFontInfo>
 #include <QJsonArray>
-#include <QJsonDocument>
-#include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QDropEvent>
-#include <QUrl>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRawFont>
 #include <QScopeGuard>
 #include <QScrollArea>
 #include <QScrollBar>
-#include <QSignalSpy>
 #include <QTest>
 #include <QTextEdit>
 #include <QTimer>
-#include <QToolButton>
 #include "ui/Fonts.h"
 #include "ui/PageComposer.h"
 #include "ui/Ui.h"
@@ -39,15 +34,12 @@ public:
  QJsonArray destinations;QString defaultProfile;int revision=1;
  QHash<QString,QJsonObject> items; // historyId → resolved row (available, uploadedName, encryptedSource…) plus name/type/bytes
  QList<std::pair<QString,QJsonObject>> calls;
- QJsonObject pageInspect,historyDetail;
  QList<QJsonObject> shared; // the drafts page.share took
  // With holdSets, each page.draft set is decided at once but its answer waits in `held` until the test sends it.
  bool holdSets=false;QList<std::function<void()>> held;
  // With holdGets, each page.draft get reads the draft at once (as the resident answers in order) but its answer
  // waits in `held` too.
  bool holdGets=false;
- // The next reads fail (the resident's journal couldn't be read).
- int failGets=0;
  // Answers held by "method" or "method:action": decided at once, or when released for those also in decideLater.
  QSet<QString> hold,decideLater;
  // Another writer (an agent, History) changes the draft behind the window's back.
@@ -77,21 +69,14 @@ private:
  QJsonObject handle(const QString& method,const QJsonObject& p,Error& error){
   if(method=="page.draft"){
    const auto action=p.value("action").toString();
-   if(action=="get"){if(failGets>0){--failGets;error={"history_io","Couldn't read the page draft.",{}};return {};}return answer();}
+   if(action=="get")return answer();
    if(action=="discard"){if((p.contains("revision")||p.contains("expectRevision"))&&!at(p,revision)){error={"page_draft_conflict","The draft changed.",{{"current",answer()}}};return {};}draft=QJsonObject{{"title",""},{"profileId",""},{"encrypt",QJsonValue::Null},{"rows",QJsonArray{}},{"fromPage",""},{"editKind",""}};++revision;return {{"revision",double(revision)}};}
    if(action=="set"){if(!at(p,revision)){error={"page_draft_conflict","The draft changed.",{{"current",answer()}}};return {};}draft=p.value("draft").toObject();++revision;return answer();}
-  }
-  if(method=="page.addToDraft"){
-   auto rows=draft.value("rows").toArray();int added=0;
-   for(const auto& id:p.value("historyIds").toArray()){const auto item=items.value(id.toString());rows.append(QJsonObject{{"historyId",id.toString()},{"caption",""},{"name",item.value("name").toString()},{"type",item.value("type").toString()},{"bytes",item.value("bytes").toInteger()},{"sha256",QString(64,'0')}});++added;}
-   draft["rows"]=rows;++revision;auto out=answer();out["added"]=added;out["leftOut"]=QJsonArray{};return out;
   }
   // As the resident: a share names the revision the window showed, and a changed draft is refused.
   if(method=="page.share"){if(!at(p,revision)){error={"page_draft_conflict","The draft changed.",{{"current",answer()}}};return {};}shared.append(draft);
    // As the resident: the shared draft is emptied, and the answer says at which revision.
    draft=QJsonObject{{"title",""},{"profileId",""},{"encrypt",QJsonValue::Null},{"rows",QJsonArray{}},{"fromPage",""},{"editKind",""}};++revision;return {{"operationId","page-operation"},{"draftRevision",double(revision)}};}
-  if(method=="page.inspect")return pageInspect;
-  if(method=="history.detail")return historyDetail;
   error={"unknown_method","Not part of this test.",{}};return {};
  }
  RequestId next_=0;

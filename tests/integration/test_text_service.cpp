@@ -4,7 +4,6 @@
 #include "fixtures/FakeTextBackend.h"
 #include "fixtures/Waits.h"
 #include "core/Log.h"
-#include "core/PaddleModel.h"
 #include "app/LocalServer.h"
 #include "app/OcrModelService.h"
 #include <QLocalSocket>
@@ -28,20 +27,6 @@ TextService::Request request(bool copy,bool keepResult) {
  request.acquire=[](TextService::Deliver deliver){deliver({},[](Error&){QImage image(32,16,QImage::Format_RGB32);image.fill(Qt::white);return image;});};
  return request;
 }
-// A desktop that cannot capture a window, for a reason of its own, and would
-// deliver pixels for anything it is asked all the same.
-class LimitedDesktop final:public SourceAdapter {
-public:
- int reads=0;
- quint64 clipboardRevision() const override {return 0;}
- QJsonObject capabilities() const override {
-  const QJsonObject available{{"available",true}};
-  return {{"capture",QJsonObject{{"window",QJsonObject{{"available",false},{"code","capture_cleanup_pending"},{"error","Log out once to finish an earlier capture"}}},{"monitor",available},{"desktop",available}}}};
- }
- void acquire(const QString&,const ResourceLimits&,std::function<void(PayloadResult)> reply) override {++reads;ClipboardPayload payload;payload.kind="image";payload.image=QImage(16,8,QImage::Format_RGB32);payload.image.fill(Qt::white);reply({payload,{}});}
- void cancelAcquisition() override {}
- void copy(const CopyPayload&,std::function<void(Error)> reply) override {reply({});}
-};
 // A resident's services over a private data folder, with the fake backend installed.
 struct Resident {
  QTemporaryDir dir{QStringLiteral("/tmp/ts-XXXXXX")};ProviderRegistry registry;Source source;SourceAdapter* desktop=&source;

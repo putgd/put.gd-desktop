@@ -1,11 +1,6 @@
 #include "fixtures/U2Fixtures.h"
 #include "app/LocalServer.h"
 #include "app/SetupService.h"
-#include "app/DestinationStatus.h"
-#include "core/DestinationCheck.h"
-#include "core/BuildInfo.h"
-#include <QLocalSocket>
-#include <QElapsedTimer>
 #include <QSignalSpy>
 #include <tuple>
 #include "fixtures/Waits.h"
@@ -33,13 +28,6 @@ class UiEndpointsTest : public QObject {
  };
  static void request(LocalServer& server,const QString& method,const QJsonObject& params,JsonReply reply) {
   server.dispatch({{"schemaVersion",1},{"requestId","ui-endpoint-test"},{"session",server.socketPath()},{"method",method},{"params",params}},std::move(reply));
- }
- static QJsonObject wire(LocalServer& server,const QString& method,const QJsonObject& params) {
-  QLocalSocket socket;socket.connectToServer(server.socketPath());if(!socket.waitForConnected(1000))return {};
-  socket.write(QJsonDocument(QJsonObject{{"schemaVersion",1},{"requestId","wire-setup-test"},{"session",server.socketPath()},{"method",method},{"params",params}}).toJson(QJsonDocument::Compact)+'\n');
-  QElapsedTimer timer;timer.start();QByteArray response;
-  while(timer.elapsed()<putgd::test::scaled(3000)&&!response.contains('\n')){QCoreApplication::processEvents();response+=socket.readAll();putgd::test::settle(1);}
-  return QJsonDocument::fromJson(response).object();
  }
 private slots:
  void previewRequestsRequireExplicitConsent(){

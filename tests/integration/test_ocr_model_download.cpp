@@ -10,14 +10,12 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
-#include <QJsonDocument>
 #include <QScopeGuard>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
-#include <QTimer>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -45,9 +43,6 @@ class ModelServer final : public QObject {
  Q_OBJECT
 public:
  QHash<QByteArray, QByteArray> files;
- QHash<QByteArray, QByteArray> statusOverride;
- QHash<QByteArray, qint64> declaredLengthOverride;
- QSet<QByteArray> stallAfterPartial;
  QList<QByteArray> requestedPaths;
 
  ModelServer() {
@@ -72,13 +67,6 @@ private:
     const auto path = parts.value(1);
     requestedPaths.append(path);
 
-    if (statusOverride.contains(path)) {
-     const auto status = statusOverride.value(path);
-     socket->write("HTTP/1.1 " + status + "\r\nContent-Length: 5\r\nConnection: close\r\n\r\nerror");
-     socket->disconnectFromHost();
-     return;
-    }
-
     const auto it = files.constFind(path);
     if (it == files.cend()) {
      socket->write("HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\nConnection: close\r\n\r\nmissing");
@@ -87,14 +75,7 @@ private:
     }
 
     const QByteArray& body = *it;
-    const qint64 length = declaredLengthOverride.contains(path) ? declaredLengthOverride.value(path) : body.size();
-    if (stallAfterPartial.contains(path)) {
-     socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(length) + "\r\nConnection: close\r\n\r\n" + body.left(qMin<qsizetype>(body.size(), 64)));
-     socket->flush();
-     return;
-    }
-
-    socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(length) + "\r\nConnection: close\r\n\r\n" + body);
+    socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
     socket->disconnectFromHost();
    });
   }

@@ -1,13 +1,9 @@
 #include "fixtures/U2Fixtures.h"
 #include "app/LocalServer.h"
-#include "client/SessionClient.h"
 #include <QLocalSocket>
 #include <QLocalServer>
 #include <QProcess>
-#include <QImage>
-#include <QScopeGuard>
 #include <QElapsedTimer>
-#include <QProcessEnvironment>
 #include <QDir>
 #include <QFileInfo>
 #include "fixtures/Waits.h"

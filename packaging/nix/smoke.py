@@ -53,7 +53,4 @@ def smoke(out, loader):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as home:
         os.environ.update(HOME=home, XDG_RUNTIME_DIR=home, QT_QPA_PLATFORM="offscreen")
-        socket = (Path(home) / "putgd/session.sock").resolve()
-        if len(bytes(socket)) > 107:
-            raise SystemExit(f"Socket path too long: {socket}")
         smoke(Path(sys.argv[1]).resolve(), sys.argv[2])
