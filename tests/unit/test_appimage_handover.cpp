@@ -5,6 +5,7 @@
 #include "app/LoginStartup.h"
 #include "app/OcrModelService.h"
 #include "app/OperationService.h"
+#include "app/PackageUpdate.h"
 #include "app/PageService.h"
 #include "app/SetupService.h"
 #include "app/UiProcessController.h"
@@ -18,6 +19,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUuid>
@@ -116,6 +118,46 @@ private slots:
   QCOMPARE(requestLegacyRestart([&](const QString& method) { calls.append(method); return QJsonObject{}; }),
            Restart::Busy);
   QCOMPARE(calls, QStringList{"ui.snapshot"});
+ }
+
+ // #4571: the new version, started by the package's script, runs with the environment put.gd was
+ // started with, but not with what belonged to that one start.
+ void packageUpdateTakesOverTheSession() {
+  const QList<QByteArray> block{"WAYLAND_DISPLAY=wayland-0", "XDG_CURRENT_DESKTOP=KDE", "EMPTY=", "ODD=a=b", "INVOCATION_ID=1",
+                                "NOTIFY_SOCKET=/x", "XDG_ACTIVATION_TOKEN=t", "PUTGD_RESTART_CHOSEN=1", "broken", "=x", ""};
+  const QList<QPair<QByteArray, QByteArray>> expected{
+   {"WAYLAND_DISPLAY", "wayland-0"}, {"XDG_CURRENT_DESKTOP", "KDE"}, {"EMPTY", ""}, {"ODD", "a=b"}};
+  QCOMPARE(packageUpdate::sessionEnvironment(block.join('\0')), expected);
+ }
+
+ // #4571: whoever notices the update first asks, once, and Not now lasts until that put.gd is gone.
+ void packageUpdateAsksOnce() {
+  using packageUpdate::Mark;
+  QTemporaryDir runtime;
+  QVERIFY(QDir(runtime.path()).mkpath("putgd"));
+  const auto before = qgetenv("XDG_RUNTIME_DIR");
+  const auto restore = qScopeGuard([&] {
+   if (before.isNull()) qunsetenv("XDG_RUNTIME_DIR"); else qputenv("XDG_RUNTIME_DIR", before);
+  });
+  qputenv("XDG_RUNTIME_DIR", QFile::encodeName(runtime.path()));
+  QDir().mkpath(QFileInfo(LocalServer::defaultSocketPath()).path());
+  LocalPeer resident, next;
+  resident.pid = next.pid = 4571;
+  resident.start = 10;
+  next.start = 11; // The same PID, given to a later put.gd.
+  QVERIFY(!packageUpdate::marked(resident, Mark::Shown));
+  QVERIFY(packageUpdate::setMark(resident, Mark::Shown));
+  QVERIFY(!packageUpdate::setMark(resident, Mark::Shown));
+  QVERIFY(!packageUpdate::marked(resident, Mark::Declined));
+  QVERIFY(packageUpdate::setMark(resident, Mark::Declined));
+  QVERIFY(packageUpdate::marked(resident, Mark::Declined));
+  QVERIFY(packageUpdate::setMark(next, Mark::Shown));
+  QVERIFY(!packageUpdate::marked(next, Mark::Declined));
+
+  QVERIFY(packageUpdate::isDowngrade("26.1231.12966-nightly", "26.1221.9027"));
+  QVERIFY(!packageUpdate::isDowngrade("26.1221.9027", "26.1231.12966-nightly"));
+  QVERIFY(!packageUpdate::isDowngrade("26.1221.9027", "26.1221.9027"));
+  QVERIFY(!packageUpdate::isDowngrade("", "26.1221.9027"));
  }
 
  void eligibilityRules_data() {

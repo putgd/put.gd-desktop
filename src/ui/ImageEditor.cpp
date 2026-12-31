@@ -10,6 +10,7 @@
 #include "StagingDirectory.h"
 #include "ipc/UiControl.h"
 #include "core/BuildInfo.h"
+#include "core/NativeUpgrade.h"
 #include "core/FastPng.h"
 #include "editor/EditDocument.h"
 #include "editor/EditorCommands.h"
@@ -650,6 +651,7 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
  QObject::connect(&control,&UiControl::failed,&app,[&](Error){fail();});
  QObject::connect(&control,&UiControl::frame,&app,[&](const QString& type,const QString&,const QJsonObject& object){
   if(type=="bootstrap"&&!bootstrapped){
+   nativeUpgrade::offerRestart(object,build);
    nonce=object["nonce"].toString();const auto limits=object["limits"].toObject();destination=object["destination"].toString();links=object["links"].toBool(false);
    // The route as data (EditorJob::withRoute): the destination's name and how it shares, never read from the summary.
    destinationLabel=object["destinationLabel"].toString();sharingMode=object["sharingMode"].toString();

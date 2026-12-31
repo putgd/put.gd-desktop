@@ -1256,6 +1256,10 @@ text = "Couldn't check for sensitive text, so the upload didn't start. %{message
 params = {message = "string"}
 context = "User feedback and command results for sensitive text checks before upload."
 
+[resident.operation_service.sensitive_check_updated]
+text = "put.gd was updated, so the upload didn't start. Restart put.gd, then upload this from History."
+context = "Why a capture stayed on this device: the package was updated while this version was running, so it couldn't check for sensitive text."
+
 [resident.operation_service.sensitive_check_failed]
 text = "Couldn't check for sensitive text, so the upload didn't start."
 context = "User feedback and command results for sensitive text checks before upload."
@@ -4023,6 +4027,10 @@ context = "Fail-closed handover busy reason when a busy check probe was not wire
 [resident.handover.updated]
 text = "put.gd was updated"
 context = "Title of the confirmation shown when an older running app needs to restart after a system package update."
+
+[resident.handover.updated_notice]
+text = "Restart put.gd to use the new version. Until then, screenshots, recordings and uploads can fail. Your settings and History will stay in place."
+context = "Notification and restart question after a system package update, while the older version is still running."
 
 [resident.handover.restart]
 text = "Restart put.gd"

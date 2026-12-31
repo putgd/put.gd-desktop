@@ -58,7 +58,7 @@
  # #2976: AppImage handover eligibility, central busy guard per part, and legacy 9027 warning.
  add_executable(test_appimage_handover tests/unit/test_appimage_handover.cpp)
  target_include_directories(test_appimage_handover PRIVATE tests)
- target_link_libraries(test_appimage_handover PRIVATE putgd_app putgd_ui_supervisor Qt6::Test)
+ target_link_libraries(test_appimage_handover PRIVATE putgd_app putgd_upload_client putgd_ui_supervisor Qt6::Test)
  add_test(NAME appimage_handover_contract COMMAND test_appimage_handover)
   add_executable(test_local_ipc tests/integration/test_local_ipc.cpp)
   target_include_directories(test_local_ipc PRIVATE tests)
