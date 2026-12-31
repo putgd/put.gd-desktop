@@ -2987,6 +2987,11 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       byExp = false;
       break;
     }
+  // At the page's end the wheel can turn a box in the middle of the area, as
+  // tall as most of it and with nothing beside it: a table or a code sample
+  // with its own scroll bar. The page's own lines above and below stand still.
+  if (pick >= 0 && hint.provesEnd && cands[size_t(pick)].coverage < opts_.endCoverage && !wholeAgrees(cands[size_t(pick)].d))
+    return noMovement(true);
   // Most of the frame stood still and what moved does not span it: an inner
   // scroll area under the pointer (a page's code block), not the page.
   // (Not a movement the whole overlap agrees with: that is no box. A box's

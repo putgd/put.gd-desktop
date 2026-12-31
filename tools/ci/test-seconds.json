@@ -125,6 +125,7 @@
  "scroll_tracker_contract_controls": 0.6,
  "scroll_tracker_contract_end": 8.9,
  "scroll_tracker_contract_endback": 37.2,
+ "scroll_tracker_contract_endbox": 2.0,
  "scroll_tracker_contract_endpointer": 8.0,
  "scroll_tracker_contract_endsession": 0.9,
  "scroll_tracker_contract_kwin": 3.2,

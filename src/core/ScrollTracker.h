@@ -155,6 +155,10 @@ struct TrackerOptions {
   double stillCoverage = 0.70;
   double stillMostly = 0.70;
   double stillCoverageMostly = 0.80;
+  // The same where the driver proves the page's end in the middle of the area
+  // (TrackerHint::provesEnd). The page has moved before, so its bars are known
+  // as pinned and a page that goes on there moves in nearly all of its rows.
+  double endCoverage = 0.85;
   // Candidates below this share of agreeing bands are given up after a
   // coarse look.
   double coarseFloor = 0.30;
@@ -251,6 +255,9 @@ struct TrackerHint {
   // How far the driver's own wheel steps can still take the page from where the
   // last placed frame had it, whenever that is (0: not known) (#4465).
   int stepLeft = 0;
+  // The page stood still twice and the driver now turns the wheel in the middle
+  // of the area, where a box that scrolls by itself may take it (#4526).
+  bool provesEnd = false;
 };
 
 // A rectangle of the frame in frame pixels: x, y its top left corner. Empty

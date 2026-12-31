@@ -452,6 +452,7 @@ private:
     std::vector<uint64_t> watched_;
     int64_t changedAt_ = -1, visitedAt_ = -1;
     bool staying_ = false, stillSince_ = false, missedStep_ = false;
+    bool provesEnd_ = false;  // the wheel went to the centre to prove the end, and the page has not moved there yet
     // The proof of the end then: rounds since the image last grew, whether the
     // page answered a step up in one, and the round under way.
     int proofs_ = 0, proofNotches_ = 0;
