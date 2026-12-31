@@ -196,7 +196,7 @@ namespace {
 void addFormat(QComboBox* box, const QString& format, const QString& codec) {
     box->addItem(formatLabel(format, codec), QStringList{format, codec});
     const int index = box->count() - 1;
-    box->setItemData(index, formatLabel(format, codec) + "\n" + formatHint(format, codec), Qt::ToolTipRole);
+    box->setItemData(index, formatTitle(format, codec) + "\n" + formatHint(format, codec), Qt::ToolTipRole);
     box->setItemData(index, formatTitle(format, codec), FormatBox::TitleRole);
     box->setItemData(index, formatPurpose(format, codec), FormatBox::PurposeRole);
 }

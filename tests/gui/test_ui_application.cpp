@@ -7,6 +7,7 @@
 #include "ui/SettingsWindow.h"
 #include "core/CommandText.h"
 #include <QCheckBox>
+#include <QAbstractItemView>
 #include <QComboBox>
 #include <QElapsedTimer>
 #include <QFile>
@@ -287,6 +288,21 @@ private slots:
     QCOMPARE(style->hitTestComplexControl(QStyle::CC_ToolButton,&option,QPoint(arrow.left()-1,arrow.center().y()),button),QStyle::SC_ToolButton);
    }
   }
+ }
+ // #4509: the entries of a drop-down list start where the text in the closed box does, not at the list's edge.
+ void dropDownEntriesLineUpWithTheField(){
+  QWidget window;window.resize(500,300);auto* box=Ui::choiceBox(&window);box->addItems({"Every day","Every week","Every month"});box->setGeometry(60,40,240,36);
+  window.show();QVERIFY(putgd::test::waitForWindowExposed(&window));
+  // Where the text starts: the first column inside AREA with something other than the background, in screen pixels.
+  const auto textStart=[](QWidget* widget,const QRect& area){const auto image=widget->grab(area).toImage().convertToFormat(QImage::Format_RGB32);const qreal ratio=image.devicePixelRatio();const auto back=QColor(image.pixel(image.width()-1,image.height()/2));
+   for(int x=0;x<image.width();++x)for(int y=image.height()/4;y<image.height()*3/4;++y)if(std::abs(qGray(image.pixel(x,y))-qGray(back.rgb()))>60)return widget->mapToGlobal(QPoint(area.left()+int(x/ratio),0)).x();
+   return -1;};
+  const int field=textStart(box,QRect(4,4,150,box->height()-8));QVERIFY(field>=0);
+  box->showPopup();auto* list=box->view();PUTGD_TRY_VERIFY(list->isVisible());
+  // The second entry: no frame or highlight around it.
+  const auto row=list->visualRect(box->model()->index(1,0));const int entry=textStart(list->viewport(),row.adjusted(0,2,-60,-2));
+  QVERIFY2(std::abs(entry-field)<=1,qPrintable(QString("The field's text starts at %1, the entry's at %2").arg(field).arg(entry)));
+  box->hidePopup();
  }
  // #3042: opened wider than a small screen, the window's close button was on the next monitor or nowhere. It opens
  // within the screen's room (1280x720, 1366x768 and 1280x720 at 125% and 150%), with every command inside it.
