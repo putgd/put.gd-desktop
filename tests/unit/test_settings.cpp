@@ -81,6 +81,24 @@ private slots:
         QCOMPARE(PinGeometry::initialRect({400, 220}, avail100, -1.5).size(), QSize(400, 220));
         QCOMPARE(PinGeometry::initialRect({400, 220}, avail100, std::numeric_limits<qreal>::quiet_NaN()).size(), QSize(400, 220));
     }
+    void pinInitialScaleFallsBackOnOlderWaylandQt() {
+        using putgd::PinGeometry;
+        // Qt < 6.5 on Wayland has no fractional-scale protocol and reports 2 at 125%/150%;
+        // keep 1.0 so pins never shrink smaller than the picture's real pixel size.
+        QCOMPARE(PinGeometry::initialScale(2.0, true, QT_VERSION_CHECK(6, 4, 2)), 1.0);
+        QCOMPARE(PinGeometry::initialRect({400, 220}, QRect(0, 0, 1280, 690),
+                                          PinGeometry::initialScale(2.0, true, QT_VERSION_CHECK(6, 4, 2))).size(),
+                 QSize(400, 220));
+        // X11 on Qt 6.4.2 and Wayland on Qt >= 6.5 keep the reported scale.
+        QCOMPARE(PinGeometry::initialScale(2.0, false, QT_VERSION_CHECK(6, 4, 2)), 2.0);
+        QCOMPARE(PinGeometry::initialScale(1.5, false, QT_VERSION_CHECK(6, 4, 2)), 1.5);
+        QCOMPARE(PinGeometry::initialScale(1.5, true, QT_VERSION_CHECK(6, 5, 0)), 1.5);
+        QCOMPARE(PinGeometry::initialScale(2.0, true, QT_VERSION_CHECK(6, 10, 0)), 2.0);
+        // Invalid scales fall back safely to 1.0.
+        QCOMPARE(PinGeometry::initialScale(0.0, false, QT_VERSION_CHECK(6, 10, 0)), 1.0);
+        QCOMPARE(PinGeometry::initialScale(-2.0, true, QT_VERSION_CHECK(6, 10, 0)), 1.0);
+        QCOMPARE(PinGeometry::initialScale(std::numeric_limits<qreal>::quiet_NaN(), true, QT_VERSION_CHECK(6, 10, 0)), 1.0);
+    }
     void pinOneToOneMatchesUnscaledLogicalSizes() {
         using putgd::PinGeometry;
         QVERIFY(PinGeometry::isOneToOne({400, 220}, {400, 220}, 1.0, 100));

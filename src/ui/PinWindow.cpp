@@ -345,9 +345,10 @@ int runPin(QApplication& app,QIODevice& pipe){
    auto* primary=app.primaryScreen();
    if(!primary){app.exit(2);return;}
    if(g.rect.isEmpty()){
-    pin.autoSized=true;
+    const bool wayland=pin.layer||pin.gnome;
+    pin.autoSized=!wayland||QT_VERSION>=QT_VERSION_CHECK(6,5,0);
     pin.autoScreen=primary;
-    pin.autoScale=primary->devicePixelRatio();
+    pin.autoScale=PinGeometry::initialScale(primary->devicePixelRatio(),wayland);
     g.rect=PinGeometry::initialRect(pin.image.size(),primary->availableGeometry(),pin.autoScale);
    }
    g.original=g.rect.size();

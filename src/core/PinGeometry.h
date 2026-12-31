@@ -2,6 +2,7 @@
 #include <QRect>
 #include <QList>
 #include <QString>
+#include <QtGlobal>
 #include <algorithm>
 #include <cmath>
 
@@ -20,6 +21,13 @@ struct PinGeometry {
  QRect rect;
  QSize original;
  int zoom=100,opacity=100;
+ static qreal initialScale(qreal reportedScale,bool wayland,int qtVersion=QT_VERSION) {
+  // Qt older than 6.5 lacks wp_fractional_scale_v1 and reports the rounded-up
+  // integer wl_output scale (for example 2 at 125% or 150%), which would shrink
+  // pinned images below their actual pixel size. Keep today's 1.0 sizing there.
+  if(wayland&&qtVersion<QT_VERSION_CHECK(6,5,0))return 1.0;
+  return (std::isfinite(reportedScale)&&reportedScale>0.0)?reportedScale:1.0;
+ }
  static QRect initialRect(const QSize& imagePixels,const QRect& available,qreal scale) {
   const qreal dpr=(std::isfinite(scale)&&scale>0.0)?scale:1.0;
   QSize size(std::max(1,int(std::ceil(imagePixels.width()/dpr-1e-6))),
