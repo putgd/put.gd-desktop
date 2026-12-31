@@ -267,7 +267,7 @@ private:
  // Unset until the first refresh, which tints for the panel.
  QColor iconColor_;
  PanelTone panel_;
- void retintMenu();
+ void setMenuIcons();
  int iconPercent_=-1;
  int iconRecording_=0;
  bool iconDone_=false;

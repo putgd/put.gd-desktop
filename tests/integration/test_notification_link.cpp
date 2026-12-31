@@ -2,8 +2,10 @@
 #include "ui/TrayController.h"
 #include "record/RaiseWatch.h"
 #include "platform/HostOpen.h"
+#include "ui/Theme.h"
 #include "fixtures/U2Fixtures.h"
 #include "fixtures/Waits.h"
+#include <QAction>
 #include <QDBusArgument>
 #include <QDBusConnection>
 #include <QDBusMessage>
@@ -13,7 +15,9 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonObject>
+#include <QMenu>
 #include <QScopeGuard>
+#include <QSystemTrayIcon>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QWindow>
@@ -376,6 +380,36 @@ private slots:
         QVERIFY(send(8u, "show-sensitive") && send(8u, "default"));
         PUTGD_TRY_COMPARE(desktop.closedIds, (QList<uint>{7u, 8u}));
         PUTGD_COMPARE_STEADY(desktop.closedIds.size(), 2, 150);
+        operations.shutdown();
+    }
+    // #4452: the desktop draws this menu, often light over a dark panel, and tells no one its colour.
+    void fallbackTrayMenuIconsReadOnLightAndDarkMenus() {
+        const auto grey = Theme::trayMenuIcon();
+        // White, Kubuntu's menu, GNOME's dark one, Breeze Dark's and a nearly black one.
+        for (const auto menu : {0xffffff, 0xf4f5f5, 0x383838, 0x2a2e32, 0x141414})
+            QVERIFY2(Theme::contrast(grey, QColor(menu)) >= 3.0, qPrintable(QColor(menu).name()));
+
+        QTemporaryDir dir;
+        ProviderRegistry registry;
+        SettingsService settings(dir.filePath("config.json"), [&registry](auto id, auto value) { return registry.validate(id, value); });
+        Source source;
+        QVERIFY(settings.save(configuration(dir.path(), true), {}));
+        OperationService operations(dir.filePath("data"), settings, registry, source);
+        TrayController tray(operations, [](const QString&, const QString&) {}, [] {});
+        PUTGD_TRY_VERIFY(operations.ready());
+        const auto* icon = tray.findChild<QSystemTrayIcon*>();
+        QVERIFY(icon && icon->contextMenu());
+        int icons = 0;
+        for (const auto* action : icon->contextMenu()->findChildren<QAction*>()) {
+            if (action->icon().isNull()) continue;
+            const auto image = action->icon().pixmap(action->icon().availableSizes().constFirst()).toImage().convertToFormat(QImage::Format_ARGB32);
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x)
+                    if (const auto pixel = image.pixelColor(x, y); pixel.alpha() == 255)
+                        QVERIFY2(pixel == grey, qPrintable(action->text() + ' ' + pixel.name()));
+            ++icons;
+        }
+        QVERIFY(icons > 10);
         operations.shutdown();
     }
     // #4438: on X11 put.gd uses Qt's tray icon, and a failed save's notice came without its Save diagnostics button.
