@@ -341,7 +341,8 @@ class ScrollSelection(unittest.TestCase):
         inputs = scroll_test_inputs()
         self.assertLessEqual({'tests/unit/test_scroll_tracker.cpp', 'src/core/ScrollTracker.cpp',
                               'src/core/ScrollTracker.h', 'src/record/ScrollSession.cpp', 'src/core/Strings.cpp',
-                              'src/strings/en/record.toml', 'tests/fixtures/scroll-video-step.qz'}, inputs)
+                              'src/strings/en/record.toml', 'tests/fixtures/scroll-chat-first-step.qz',
+                              'tests/fixtures/scroll-video-step.qz'}, inputs)
         missing = sorted(path for path in inputs if not self.scroll(path))
         self.assertEqual(missing, [], 'Add these to SCROLL_FILES in tools/ci/changes.py')
         self.assertEqual(sorted(changes.SCROLL_FILES - inputs), [],

@@ -84,7 +84,7 @@ SCROLL_FILES = frozenset({
     'src/core/MovingScreen.cpp', 'src/core/MovingScreen.h', 'src/core/SideStep.cpp', 'src/core/SideStep.h',
     'src/core/UnevenLines.cpp', 'src/core/UnevenLines.h', 'src/record/ScrollPointerHistory.h',
     'src/record/ScrollSession.cpp', 'src/record/ScrollSession.h', 'tests/unit/test_scroll_tracker.cpp',
-    'tests/fixtures/RepeatPageRows.h', 'tests/fixtures/scroll-video-step.qz',
+    'tests/fixtures/RepeatPageRows.h', 'tests/fixtures/scroll-chat-first-step.qz', 'tests/fixtures/scroll-video-step.qz',
     # The string library and the log it writes to.
     'src/core/ByteSize.cpp', 'src/core/ByteSize.h', 'src/core/CrashRecord.cpp', 'src/core/CrashRecord.h',
     'src/core/Error.h', 'src/core/ImageTypes.cpp', 'src/core/ImageTypes.h', 'src/core/Log.cpp', 'src/core/Log.h',
