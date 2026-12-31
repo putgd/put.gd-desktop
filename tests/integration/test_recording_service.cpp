@@ -3182,6 +3182,58 @@ for line in sys.stdin:
    restarted2.shutdown();
   }
  }
+ void recordingKeepsScreenAwakeOnlyWhileCapturing(){
+  struct FakeInhibit final:RecordingInhibit {
+   int acquires=0,releases=0;bool active=false;QString lastReason;
+   void acquire(const QString& reason)override{++acquires;active=true;lastReason=reason;}
+   void release()override{++releases;active=false;}
+  } inhibit;
+  Harness h;PUTGD_TRY_VERIFY(h.operations->ready());
+  h.operations->recording().setInhibit(&inhibit);
+
+  // Ready and cancelled before recording: never inhibited.
+  const auto early=h.prepareReady();QVERIFY(!early.isEmpty());
+  QCOMPARE(inhibit.acquires,0);QVERIFY(!inhibit.active);
+  QVERIFY(!h.rec("cancel",{{"id",early}}).error);
+  QCOMPARE(inhibit.acquires,0);QCOMPARE(inhibit.releases,0);
+
+  // Recording -> paused -> resumed -> stopped -> reviewing: held once, kept across pause, released on stop.
+  const auto id=h.prepareReady();QVERIFY(!id.isEmpty());
+  QVERIFY(!h.rec("start",{{"id",id}}).error);
+  QCOMPARE(inhibit.acquires,1);QCOMPARE(inhibit.releases,0);QVERIFY(inhibit.active);
+  QCOMPARE(inhibit.lastReason,putgd::strings::resident::recording_service::stay_awake_reason());
+  QVERIFY(!h.rec("pause",{{"id",id}}).error);
+  QCOMPARE(inhibit.acquires,1);QCOMPARE(inhibit.releases,0);QVERIFY(inhibit.active);
+  QVERIFY(!h.rec("resume",{{"id",id}}).error);
+  QCOMPARE(inhibit.acquires,1);QCOMPARE(inhibit.releases,0);QVERIFY(inhibit.active);
+  QVERIFY(!h.rec("stop",{{"id",id}}).error);
+  QCOMPARE(inhibit.releases,1);QVERIFY(!inhibit.active);
+  QVERIFY(!h.rec("cancel",{{"id",id}}).error);
+  QCOMPARE(inhibit.releases,1);
+
+  // Helper failure while recording releases.
+  const auto failedId=h.prepareReady();QVERIFY(!failedId.isEmpty());
+  QVERIFY(!h.rec("start",{{"id",failedId}}).error);
+  QCOMPARE(inhibit.acquires,2);QVERIFY(inhibit.active);
+  h.backend->sink({{"id",failedId},{"event","failed"},{"error",QJsonObject{{"code","recording_failed"},{"message","boom"}}}});
+  PUTGD_TRY_VERIFY(!inhibit.active);
+  QCOMPARE(inhibit.releases,2);
+
+  // Cancel while recording releases.
+  const auto cancelId=h.prepareReady();QVERIFY(!cancelId.isEmpty());
+  QVERIFY(!h.rec("start",{{"id",cancelId}}).error);
+  QCOMPARE(inhibit.acquires,3);QVERIFY(inhibit.active);
+  QVERIFY(!h.rec("cancel",{{"id",cancelId}}).error);
+  QCOMPARE(inhibit.releases,3);QVERIFY(!inhibit.active);
+
+  // Quit (shutdown) while paused releases.
+  const auto quitId=h.prepareReady();QVERIFY(!quitId.isEmpty());
+  QVERIFY(!h.rec("start",{{"id",quitId}}).error);
+  QVERIFY(!h.rec("pause",{{"id",quitId}}).error);
+  QCOMPARE(inhibit.acquires,4);QVERIFY(inhibit.active);
+  h.operations->shutdown();
+  QCOMPARE(inhibit.releases,4);QVERIFY(!inhibit.active);
+ }
 };
 
 QTEST_GUILESS_MAIN(RecordingServiceContract)

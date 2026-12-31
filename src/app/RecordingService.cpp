@@ -525,6 +525,7 @@ void RecordingService::shutdown() {
     stopping_ = true;
     silence_.stop();
     unwatchClicks();
+    setScreenAwake(false);
     if (saveCopyGate_) {
         std::lock_guard<std::mutex> lock(saveCopyGate_->mutex);
         saveCopyGate_->service = nullptr;
@@ -813,6 +814,9 @@ void RecordingService::transition(Session& s, RecordingState state, const QStrin
     // Click highlights (#1364) follow the capture: on at Record, kept across a pause, off once it stops.
     if (state == RecordingState::Recording) watchClicks(s);
     else if (state != RecordingState::Paused) unwatchClicks();
+    // Stay awake from the first recorded second until capture stops, including while paused (#4604).
+    if (state == RecordingState::Recording) setScreenAwake(true);
+    else if (state != RecordingState::Paused) setScreenAwake(false);
     // The shell's ring and dim stay from ready through recording, pause and stop.
     if (s.shellFrame && shell_ && (state == RecordingState::Recording || state == RecordingState::Paused)) shell_->showFrame(shellFrame(s, state), [](Error, QJsonObject) {});
     else if (s.shellFrame && state != RecordingState::Ready && state != RecordingState::Starting && state != RecordingState::Stopping) closeShell(s);
@@ -862,6 +866,7 @@ void RecordingService::fail(Error error) {
     const bool cancelled = error.code == "cancelled" || error.code == "source_cancelled";
     checkStep(*session_, cancelled ? RecordingState::Cancelled : RecordingState::Failed);
     unwatchClicks();
+    setScreenAwake(false);
     closeShell(*session_);
     auto s = std::move(*session_);
     session_.reset();
@@ -891,6 +896,7 @@ void RecordingService::fail(Error error) {
 void RecordingService::cancelActive(JsonReply reply) {
     checkStep(*session_, RecordingState::Cancelled);
     unwatchClicks();
+    setScreenAwake(false);
     closeShell(*session_);
     auto s = std::move(*session_);
     session_.reset();
@@ -1302,6 +1308,12 @@ void RecordingService::watchClicks(Session& s, std::function<void()> then) {
 void RecordingService::unwatchClicks() {
     if (!std::exchange(clicksWatched_, false) || !clicks_) return;
     clicks_->unwatchClicks();
+}
+void RecordingService::setScreenAwake(bool on) {
+    if (!inhibit_ || screenAwake_ == on) return;
+    screenAwake_ = on;
+    if (on) inhibit_->acquire(putgd::strings::resident::recording_service::stay_awake_reason());
+    else inhibit_->release();
 }
 void RecordingService::prepareSession(const QJsonObject& params, JsonReply reply, bool remembered) {
     if (session_) { reply({"recording_active", putgd::strings::resident::failure::recording_active(), {{"recordingId", session_->op.id}}}, {}); return; }
