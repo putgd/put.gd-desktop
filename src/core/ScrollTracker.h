@@ -1084,6 +1084,10 @@ class ScrollTracker {
   // pinned, and of the last one placed above the bottommost (cutTo); the
   // first screen's most common colour.
   FrameCopy topCopy_, bottomCopy_, lastCopy_;
+  // Per cell column: something narrow, a side menu, was stuck in it in some
+  // placed frame. topCopy_ keeps these columns whole (keepCopy, #4365).
+  std::vector<uint8_t> sideColumn_;
+  void noteSideColumns();
   uint32_t pageColour_ = 0;
   unsigned pageCell_ = 0;  // its cell value
   int learnedSteps_ = 0;
