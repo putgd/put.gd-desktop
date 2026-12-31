@@ -215,10 +215,10 @@ void ScrollTracker::noteStatic(const FrameView& f, int d, const FrameView* raw) 
       for (const PaneEdge& e : paneEdges_) {
         if (!e.dynamic || e.sharedCell < 0 || e.xFrom >= e.xTo) continue;
         const int c = e.sharedCell;
-        const size_t span = size_t(e.xTo - e.xFrom) * 4;
+        const size_t span = size_t(e.xTo - e.xFrom) * 4, column = shift_->columnAt(e.xFrom);
         for (int y = 0; y < H; ++y) {
-          const bool gone = y == shift_->gone;
-          const int from = gone ? y : std::clamp(y + shift_->from[size_t(y)], 0, H - 1);
+          const bool gone = shift_->goneAt(y, column);
+          const int from = gone ? y : shift_->fromAt(y, column);
           if (from == y && !gone) continue;
           if (!shift_->stays[size_t(y) * C + size_t(c)] && !shift_->stays[size_t(from) * C + size_t(c)]) continue;
           const uint8_t* src = gone && !goneRow_.empty() ? goneRow_.data() : raw->row(from);

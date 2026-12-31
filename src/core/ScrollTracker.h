@@ -646,6 +646,7 @@ class ScrollTracker {
   // their rows, and the frame that gave. Empty where nothing had to be.
   std::vector<uint16_t> given_;
   std::optional<LineShift> shift_;
+  ColumnRounding rounding_;
   LineSplit pendingSplit_;
   int skippedInsert_ = 0;
   bool shiftOfLast_ = false;  // shift_ was found against the frame that is still last_

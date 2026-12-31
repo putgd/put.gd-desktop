@@ -13,6 +13,8 @@
 // halves never add up over a long page.
 #pragma once
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -35,6 +37,30 @@ struct LineShift {
   std::vector<int8_t> from;   // row y of the straightened frame is row y + from[y] of the given one
   int gone = -1;              // the row of it, at one end, that the given frame doesn't show any more: only the one before does
   std::vector<uint8_t> stays;  // rows * cells: 1 where the frame shows what stands still and is not to be moved
+  // Where the columns of a list moved unevenly each on its own (#2708), the pixel each
+  // begins at. `from` then has the rows of one after those of the other, and `gone` is
+  // only gone from those marked in `lacks`.
+  std::vector<int> columns = {0};
+  std::vector<uint8_t> lacks = {1};
+  size_t columnAt(int x) const { return size_t(std::upper_bound(columns.begin() + 1, columns.end(), x) - columns.begin() - 1); }
+  bool goneAt(int y, size_t column) const { return y == gone && lacks[column]; }
+  int fromAt(int y, size_t column) const {
+    const int H = int(from.size() / columns.size());
+    return std::clamp(y + from[column * size_t(H) + size_t(y)], 0, H - 1);
+  }
+};
+
+// What the frames so far say about the columns of a page: whether they round each on
+// their own. They do once lines of one took turns, or once two columns that show the
+// same lines were a row apart in two places.
+struct ColumnRounding {
+  bool proved = false;
+  int after = 0, upTo = 1 << 30;  // the one place so far: right of pixel `after`, up to `upTo`
+  void changes(int left, int right) {
+    after = std::max(after, left);
+    upTo = std::min(upTo, right);
+    proved |= after >= upTo;
+  }
 };
 
 struct LineFrames {
@@ -42,6 +68,10 @@ struct LineFrames {
   CellRows before;                      // the last one the tracker placed, as it took it: straightened itself
   const uint16_t* beforeGiven = nullptr;  // the cells of that one as it came
   const uint16_t* onScreen = nullptr;   // the cells of the last frame as it came: what is the same there may stand still
+  const uint8_t* pixels = nullptr;     // of the new frame, four bytes each, rows `stride` apart
+  std::ptrdiff_t stride = 0;
+  int width = 0, cellPx = 8;
+  ColumnRounding* rounding = nullptr;  // without it every line is one column
 };
 
 struct LineSplit {
