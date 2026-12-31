@@ -11635,7 +11635,7 @@ void testLostWheelStepsToTop() {
   for (int held : {40, 70, 87, 200, 347}) for (int rest : {0, 90}) {
     const Outcome late = LostWheelHarness::run("the screen is late at the top", [&](Page& p, SessionOptions& opts) {
       toTop(p, opts);
-      p.page = makePage(320, 7000);
+      p.page = makePage(320, 2600);
       p.rail = 0;
       p.tick = [&p, held, rest] {
         const bool down = p.steps > p.ups;
@@ -11652,7 +11652,7 @@ void testLostWheelStepsToTop() {
     int64_t drawnAt = -1;
     const Outcome early = LostWheelHarness::run("the pointer draws the top", [&](Page& p, SessionOptions& opts) {
       toTop(p, opts);
-      p.page = makePage(320, 7000);
+      p.page = makePage(320, 2600);
       p.rail = 0;
       p.tick = [&, held, parts] {
         if (drawnAt < 0 && p.begun && p.here && p.steps == p.ups) drawnAt = p.time;
@@ -11670,7 +11670,7 @@ void testLostWheelStepsToTop() {
   for (int held : {40, 87}) {
     const Outcome unseen = LostWheelHarness::run("the late top is never seen", [&](Page& p, SessionOptions& opts) {
       toTop(p, opts);
-      p.page = makePage(320, 7000);
+      p.page = makePage(320, 2600);
       p.rail = 0;
       p.tick = [&p, held] {
         if (p.steps == p.ups) p.held = held;
@@ -11686,7 +11686,7 @@ void testLostWheelStepsToTop() {
     bool up = false;
     const Outcome person = LostWheelHarness::run("the person scrolls at the top", [&](Page& p, SessionOptions& opts) {
       toTop(p, opts);
-      p.page = makePage(320, 7000);
+      p.page = makePage(320, 2600);
       p.rail = 0;
       p.tick = [&, before, back] {
         if (downAt < 0 && (before ? p.begun : p.steps > p.ups)) { downAt = p.time; p.turn(400); }
