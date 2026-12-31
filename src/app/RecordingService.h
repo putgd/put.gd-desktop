@@ -5,14 +5,22 @@
 #include "core/RecordingClicks.h"
 #include "core/Operation.h"
 #include <QElapsedTimer>
+#include <QJsonArray>
 #include <QMap>
 #include <QObject>
 #include <QPointer>
 #include <QThreadPool>
 #include <QTimer>
+#include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <thread>
+#include <vector>
+
+class QThread;
 
 namespace putgd {
 // Owns the one active recording session: its durable intent (an operation in
@@ -64,6 +72,9 @@ public:
         // Moves the operation, not yet admitted, to the saved destination `profileId` for this upload;
         // an error says why it can't, and the operation is unchanged. Optional.
         std::function<Error(Operation&, const QString& profileId)> rebind;
+        // #4598: called when the user starts Upload from Review (before export begins), so clipboard
+        // eligibility is measured from the click rather than from when recording started. Optional.
+        std::function<void(Operation&, const QString& profileId)> uploadStarted;
     };
     RecordingService(QString stagingRoot, Host, QObject* parent = nullptr);
     ~RecordingService() override;
@@ -76,6 +87,8 @@ public:
     // Where the desktop reports pointer presses for click highlights (#1364);
     // not owned. Unset on X11, where the helper reads them from the X server.
     void setClicks(RecordingClicks* clicks) { clicks_ = clicks; }
+    // #4597: restore the shell's recording frame and click watch when GNOME's extension returns.
+    void restoreShell();
     QJsonObject capabilities() const;
     bool active() const { return session_.has_value(); }
     QString activeId() const { return session_ ? session_->op.id : QString{}; }
@@ -99,21 +112,84 @@ public:
     std::function<void()> holdScreen();
     static constexpr int screenClearMs = 250;
     void shutdown();
-    // Abandoned exports never survive their resident.
+    // Abandoned exports never survive their resident. Pending cross-FS Save a copy
+    // handoffs under pending-copies/ are preserved for startup recovery.
     static void discardStaging(const QString& root);
+    // Moves unfinished cross-FS Save a copy files from <stagingRoot>/pending-copies/
+    // into <recoveredRoot>/ (0700) via atomic same-FS rename (0600 preserved) and
+    // unlinks each sidecar once moved so subsequent restarts never re-offer it.
+    static QJsonArray recoverPendingCopies(const QString& stagingRoot, const QString& recoveredRoot);
     static RecordingLimits limits(const Settings&);
     // The smallest budget a recording starts with; prepare refuses below it (#213).
     static constexpr qint64 minimumBudgetBytes = 64LL * 1024 * 1024;
+    enum class CopyPlacement {
+        Moved,
+        CrossDevice,
+        Failed
+    };
+    enum class NoReplaceFallbackMode {
+        Normal,
+        NoRenameat2,
+        NoRenameat2OrLink
+    };
+    using SaveCopyRenameHook = std::function<CopyPlacement(const QString& from, const QString& to, bool replace)>;
+    using SaveCopyWorkerHook = std::function<void(QThread* thread, const std::atomic_bool& cancel)>;
+    using SaveCopyChunkHook = std::function<void(const QString& partPath, qint64 bytesWritten)>;
+    using SaveCopyCloseHook = std::function<void(const QString& partPath, qint64 bytesWritten)>;
+    using SaveCopyUnlinkHook = std::function<void(const QString& partPath, std::function<void()> doUnlink)>;
+    void setSaveCopyHooksForTesting(SaveCopyRenameHook renameHook, SaveCopyWorkerHook workerHook = {},
+                                    SaveCopyChunkHook chunkHook = {}, SaveCopyCloseHook closeHook = {}) {
+        saveCopyRenameHookForTesting_ = std::move(renameHook);
+        saveCopyWorkerHookForTesting_ = std::move(workerHook);
+        saveCopyChunkHookForTesting_ = std::move(chunkHook);
+        saveCopyCloseHookForTesting_ = std::move(closeHook);
+    }
+    void setSaveCopyShutdownStallTimeoutForTesting(int stallMs) {
+        saveCopyStallTimeoutMs_ = stallMs;
+    }
+    void setSaveCopyWorkerExitHookForTesting(std::function<void()> hook) {
+        saveCopyWorkerExitHookForTesting_ = std::move(hook);
+    }
+    void setSaveCopyUnlinkHookForTesting(SaveCopyUnlinkHook hook) {
+        saveCopyUnlinkHookForTesting_ = std::move(hook);
+    }
+    void setNoReplaceFallbackForTesting(NoReplaceFallbackMode mode) { saveCopyNoReplaceModeForTesting_ = mode; }
+    static CopyPlacement tryPlaceSameFsForTesting(const QString& from, const QString& to, bool replace,
+                                                  NoReplaceFallbackMode mode = NoReplaceFallbackMode::Normal);
 signals:
     void changed(const QString& operationId);
-    // The capture ended itself on its byte budget (#225); `stop` is recording.inspect's stopDetails.
-    void budgetStopped(const QString& operationId, const QJsonObject& stop);
+    // The capture ended itself on its byte budget (#225) or on an error (#4589), and what was recorded is in review.
+    // `code` names it for the error log, `stop` is recording.inspect's stopDetails.
+    void stoppedEarly(const QString& operationId, const QString& code, const QJsonObject& stop);
     // #3156: the review window was asked for (invoke) and the desktop kept it behind another one, or it came forward since.
     void reviewBehind(const QString& operationId, bool behind);
 private:
     struct DiagnosticCopy {
         bool finished = false;
         QList<std::function<void()>> replies;
+    };
+    struct ServiceGate {
+        std::mutex mutex;
+        RecordingService* service = nullptr;
+    };
+    struct SaveCopyTask {
+        std::atomic_bool cancel{false};
+        std::atomic_bool discardPending{false};
+        std::atomic_bool allBytesWritten{false};
+        std::atomic_int64_t bytesWritten{0};
+        std::atomic_int64_t lastProgressMs{0};
+        std::atomic_bool failed{false};
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool finished = false;
+        bool preserveOnCancel = false;
+        QString partPath;
+        QString pendingFile;
+        QString pendingJson;
+    };
+    struct SaveCopyWorker {
+        std::shared_ptr<SaveCopyTask> task;
+        std::thread thread;
     };
     struct Session {
         Operation op;
@@ -164,6 +240,11 @@ private:
         // Finalization survives later review/edit/export state transitions.
         bool captureStopped = false;
         std::shared_ptr<DiagnosticCopy> diagnosticCopy;
+        std::shared_ptr<SaveCopyTask> saveCopy;
+        // Kept handoff in pending-copies/ from a failed Save a copy in this session:
+        // stays until the recording is saved, uploaded, or explicitly discarded.
+        QString retainedPendingFile;
+        QString retainedPendingJson;
         // Capture capability survives silent export formats during review.
         bool capturedSystemAudio = false;
         // #1364: the track also (or only) holds the microphone.
@@ -199,6 +280,7 @@ private:
     void keepDiagnosticClip(Session&);
     void replyToStop(const Session&, JsonReply);
     void stoppedOnBudget(Session&, const QJsonObject& observed = {});
+    void stoppedOnError(Session&, const QJsonObject& observed);
     // `remembered`: the tray, dashboard and shortcut entry, whose microphone
     // and click-highlight choices are preferences, not requests: where one is
     // unavailable the recording prepares without it instead of failing.
@@ -245,8 +327,20 @@ private:
     // A start the helper stalled in after its PipeWire source failed: pipewire_stopped when
     // the daemon hung up, source_failed otherwise; `error` when nothing failed first.
     static Error stalledStart(const Session&, Error error);
+    void reapFinishedSaveCopyWorkers();
+    static void clearRetainedPendingCopy(Session&);
     QTimer silence_;
     QThreadPool diagnosticCopies_{this};
+    std::shared_ptr<ServiceGate> saveCopyGate_;
+    std::vector<SaveCopyWorker> saveCopyWorkers_;
+    int saveCopyStallTimeoutMs_ = 10000;
+    SaveCopyRenameHook saveCopyRenameHookForTesting_;
+    SaveCopyWorkerHook saveCopyWorkerHookForTesting_;
+    SaveCopyChunkHook saveCopyChunkHookForTesting_;
+    SaveCopyCloseHook saveCopyCloseHookForTesting_;
+    SaveCopyUnlinkHook saveCopyUnlinkHookForTesting_;
+    std::function<void()> saveCopyWorkerExitHookForTesting_;
+    NoReplaceFallbackMode saveCopyNoReplaceModeForTesting_ = NoReplaceFallbackMode::Normal;
     QString stagingRoot_;
     Host host_;
     std::unique_ptr<RecordingBackend> backend_;

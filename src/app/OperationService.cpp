@@ -295,6 +295,7 @@ OperationService::OperationService(QString root,SettingsService& settings,Provid
   return link?link->profileId:QString();
  };
  host.rebind=[this](Operation& op,const QString& profileId){return rebindDestination(op,profileId);};
+ host.uploadStarted=[this](Operation& op,const QString& profileId){const auto route=routeOf(op);refreshCopyAtSubmission(op,!profileId.isEmpty()||(route.destination=="upload"&&!op.destination.profileId.isEmpty()));};
  host.followed=[](Operation& op,const QString& from,const QString& fileName){routed(op,op.settings,from,FileUploads::typeBecause({fileName},false));};
  host.settings=[this]{return settings_.snapshot();};
  host.accept=[this](Operation& op){return acceptRecording(op);};
@@ -381,6 +382,15 @@ void OperationService::recoverJournal() {
   // #1820: covered copies of a selection's files wait here only until their upload acquires them.
   EditorJob::discardStaging(root_+"/covered");
   EditorJob::discardStaging(root_+"/styled");
+  const auto recoveredCopies=RecordingService::recoverPendingCopies(root_+"/recording",root_+"/recovered-recordings");
+  if(!recoveredCopies.isEmpty()) {
+   logging::info(logRecording(),"Recovered unfinished recording copies",{{"count",int(recoveredCopies.size())}});
+   QMetaObject::invokeMethod(this,[this,recoveredCopies]{
+    if(stopping_)return;
+    for(const auto& item:recoveredCopies)recoveredRecordingCopies_.append(item);
+    emit recordingCopiesRecovered(recoveredCopies);
+   },Qt::QueuedConnection);
+  }
   RecordingService::discardStaging(root_+"/recording");
   const auto scroll=root_+"/scroll";
   if(!QFileInfo(scroll).isSymLink()&&QDir().mkpath(scroll)){
@@ -401,13 +411,27 @@ void OperationService::recoverJournal() {
   if(ready_) {heapReclamationPending_=true;scheduleHeapReclamation();}
 #endif
   emit initialized();
-  if(ready_) {cleanupTimer_.start();QTimer::singleShot(cleanupSchedule_.startupDelayMs,this,&OperationService::cleanupExpired);}
-  else if(!stopping_) {
+  if(ready_&&!stopping_) {cleanupTimer_.start();QTimer::singleShot(cleanupSchedule_.startupDelayMs,this,&OperationService::cleanupExpired);scheduleQueryIndexes();}
+  else if(!ready_&&!stopping_) {
    const int pause=std::min(recoveryRetryMs_<<std::min(recoveryAttempts_,4),30000);
    ++recoveryAttempts_;
    QTimer::singleShot(pause,this,&OperationService::recoverJournal);
   }
  });
+}
+void OperationService::scheduleQueryIndexes(int attempt) {
+ if(!ready_||stopping_||workersClosed_)return;
+ const auto path=databasePath();
+ const auto cancel=shutdownCancel_;
+ background([path,cancel](Error& e) {
+  HistoryStore store(path);
+  const bool done=store.ensureQueryIndexes(&e,cancel);
+  return QJsonObject{{"done",done}};
+ },[this,attempt](Error e,QJsonObject result) {
+  if(stopping_||e||result.value("done").toBool())return;
+  if(attempt>=3)return;
+  QTimer::singleShot(2000<<attempt,this,[this,next=attempt+1]{scheduleQueryIndexes(next);});
+ },QThread::LowPriority);
 }
 OperationService::~OperationService() {shutdown();}
 void OperationService::shutdown() {if(stopping_)return;stopping_=true;closePins();shutdownCancel_->store(true);cleanupTimer_.stop();if(cleanupStop_)cleanupStop_->store(true);heapReclamationTimer_.stop();imagePageTimer_.stop();observationTimer_.stop();for(auto it=active_.cbegin();it!=active_.cend();++it){if(!it.value()->load())if(const auto intr=activeInterrupted_.value(it.key()))intr->store(true);it.value()->store(true);}{std::lock_guard lock(itemCancelsMutex_);for(auto opIt=itemCancels_.cbegin();opIt!=itemCancels_.cend();++opIt){const auto& intrItems=itemInterrupted_.value(opIt.key());for(auto it=opIt.value().cbegin();it!=opIt.value().cend();++it){if(!it.value()->load())if(const auto intr=intrItems.value(it.key()))intr->store(true);it.value()->store(true);}}}uploadSlots_.close();if(scroll_)scroll_->shutdown();if(text_)text_->shutdown();if(recording_)recording_->shutdown();if(ocrModels_)ocrModels_->shutdown();if(editor_)editor_->cancel();for(const auto& check:std::as_const(checkSessions_))check->cancel();checkQueue_.clear();invalidateCopyEligibility();source_.cancelAcquisition();
@@ -435,7 +459,7 @@ void OperationService::requestImagePageRelease() {
  // schedules it when it drains.
  if(!heapReclamationPending_&&!imagePageTimer_.isActive()&&heapReclamationIdle())imagePageTimer_.start(imagePageDelayMs);
 }
-void OperationService::background(std::function<QJsonObject(Error&)> work,JsonReply reply) {
+void OperationService::background(std::function<QJsonObject(Error&)> work,JsonReply reply,QThread::Priority priority) {
  if(workersClosed_)return;
  heapReclamationTimer_.stop();imagePageTimer_.stop();
  QPointer<OperationService> self(this);auto* thread=QThread::create([self,work=std::move(work),reply=std::move(reply)] {Error error;auto result=work(error);if(self) QMetaObject::invokeMethod(self,[self,reply,error,result] {if(self&&!self->stopping_) reply(error,result);},Qt::QueuedConnection);});
@@ -448,7 +472,7 @@ void OperationService::background(std::function<QJsonObject(Error&)> work,JsonRe
   // here so no caller has to remember to; failed startup has nothing to return.
   if(ready_&&!stopping_)heapReclamationPending_=true;
   scheduleHeapReclamation();
- });thread->start();
+ });thread->start(priority);
 }
 std::shared_ptr<std::timed_mutex> OperationService::objectLock(const Destination& d,const QJsonObject& object,const QString& name) {
  // Adapters supply their real destination/object identity, independent of profile revisions.
@@ -1407,6 +1431,7 @@ void OperationService::checkFinished(const QString& id,std::shared_ptr<Job> shar
   const bool fromEditor=op.state()==OperationState::Editing;
   // #2407: the editor's Upload to choice, as for Edit & upload; only an edit made in the editor has one.
   const bool keepOnly=fromEditor?applyEditorDestination(op):(destinationChoices_.remove(op.id),false);
+  if(fromEditor){const auto route=routeOf(op);refreshCopyAtSubmission(op,!keepOnly&&route.destination=="upload"&&!op.destination.profileId.isEmpty());}
   ClipboardPayload original;
   if(!outcome->covered.isEmpty()){recordCovered(outcome->covered);if(op.settings.archive.keepUploads)original=std::move(job.payload);}
   job.payload={};
@@ -1799,6 +1824,8 @@ void OperationService::startEditing(Operation op,std::shared_ptr<std::atomic_boo
    // The capture's own note (a height cap, lost track) stays; this one follows it.
    if(edited->check=="upload_original"){const auto width=QLocale(QLocale::English).toString(edited->width),height=QLocale(QLocale::English).toString(edited->height);const auto note=routeOf(op).destination=="upload"&&!op.destination.profileId.isEmpty()?putgd::strings::resident::operation_service::too_large_to_edit_sent(width,height):putgd::strings::resident::operation_service::too_large_to_edit_kept(width,height);op.note=op.note.isEmpty()?note:putgd::strings::resident::operation_service::notes(op.note,note);}
    const bool keepOnly=applyEditorDestination(op);
+   const auto route=routeOf(op);
+   refreshCopyAtSubmission(op,!keepOnly&&route.destination=="upload"&&!op.destination.profileId.isEmpty());
    ClipboardPayload finalized;finalized.kind="png";finalized.bytes=std::move(edited->png);finalized.mime="image/png";
    op.advance(OperationState::Acquiring);op.phase="queued";
    // The editor is gone, but the sanitized bytes are not an artifact yet.

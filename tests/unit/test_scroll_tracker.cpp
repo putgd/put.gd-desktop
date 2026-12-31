@@ -13,6 +13,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -3869,11 +3870,11 @@ void testOneRedrawPerStep() {
   check("one redraw per step keeps every row and no pointer",
         scrolls.bottom() - scrolls.top() == scrolls.page.h && scrolls.canvas.image(scrolls.top(), scrolls.bottom()) == scrolls.page.px);
   check("a step found by a fresh look does not slow the next ones", stats.maxResponseMs < 300 && scrolls.time < 1000 * (stats.steps + 1));
-  // The fifth look at the page's end is the last still step's; the sixth proves the end.
+  // The third look at the page's end is the last still step's; the fourth proves the end.
   Page done;
   done.page = makePage(1280, 1000);
   done.notch = 80;
-  done.stopAt = 5;
+  done.stopAt = 3;
   check("Done during the look at the end is Done", run(done) == SessionEnd::Finished);
   // Nothing scrolls under the wheel: given back as before, and as soon as
   // where no frame was dropped.
@@ -3895,14 +3896,14 @@ void testKwinWatchRestAndFallbackVisits() {
   using namespace putgd::record;
   const WatchRect screen{0, 0, 1920, 1080};
   const WatchPoint padRest{104, 412};  // 16 px left of a rect at x=120..1740
-  const WatchPoint entryHole{168, 412};
+  const WatchPoint entryHole{125, 412};
   const WatchPoint park0Hole{930, 412};
   const WatchPoint park1Hole{1538, 412};
   const WatchPoint park2Hole{930, 709};
   const WatchRect barCutout{600, 1010, 420, 48};
   const WatchRect padCutout{88, 396, 32, 32};
   const std::vector<WatchRect> cutouts{
-      {164, 408, 8, 8}, {926, 408, 8, 8}, {1534, 408, 8, 8}, {926, 705, 8, 8},
+      {121, 408, 8, 8}, {926, 408, 8, 8}, {1534, 408, 8, 8}, {926, 705, 8, 8},
       barCutout, padCutout,
   };
 
@@ -4063,6 +4064,7 @@ void testKwinWatchRestAndFallbackVisits() {
     opts.autoScroll = true;
     opts.pointer = true;
     opts.away = awayStream;
+    opts.edgeInset = int(std::lround(edgeInsetPx * sim.sx));
     opts.entryInset = std::max(24, int(std::lround(48 * sim.sy)));
     opts.settleMs = 60;
     opts.restQuietMs = 0;
@@ -4082,8 +4084,9 @@ void testKwinWatchRestAndFallbackVisits() {
       // Wire the exact Plasma Wayland logical-hole -> watch-rest lookup.
       std::vector<WatchPoint> holes;
       if (mode != Mode::BarInside) {
-        const RunPoint e = ScrollSession::entryPoint({int(initRest.x - rectX), int(initRest.y - rectY)}, 48, logW, logH);
+        const RunPoint e = ScrollSession::entryPoint({int(initRest.x - rectX), int(initRest.y - rectY)}, edgeInsetPx, 48, logW, logH);
         holes.push_back({double(rectX + e.x), double(rectY + e.y)});
+        if (const auto o = ScrollSession::otherMargin(e, edgeInsetPx, logW)) holes.push_back({double(rectX + o->x), double(rectY + o->y)});
       }
       for (int pos = 0; pos < 3; ++pos) {
         const RunPoint p = ScrollSession::parkPoint(pos, logW, logH);
@@ -4117,11 +4120,11 @@ void testKwinWatchRestAndFallbackVisits() {
             pausedBy == HandBack::Pointer && sim.wheelSteps == 5 && !sim.shake.triggered &&
                 !sim.moves.empty() && sim.moves.back().x == park0.x && sim.moves.back().y == park0.y);
     } else if (mode == Mode::Point0Scrollable) {
-      // Every scrolling step before the end-of-page centre verification stays on
-      // entryPoint (x=48) and returns to the outside rest (awayStream).
+      // Every scrolling step before the end of the page is verified stays on
+      // entryPoint (in the margin) and returns to the outside rest (awayStream).
       bool firstTenOnEntry = sim.wheelAts.size() >= 10;
       for (size_t i = 0; firstTenOnEntry && i < 10; ++i) {
-        if (sim.wheelAts[i].x != 48) firstTenOnEntry = false;
+        if (sim.wheelAts[i].x != edgeInsetPx) firstTenOnEntry = false;
       }
       // Initial move is to awayStream, then each visit does beside -> at -> return.
       bool firstTenRestOutside = sim.moves.size() >= 1 + 10 * 3;
@@ -11766,6 +11769,7 @@ struct LostWheelHarness {
     int64_t time = 0, wheeled = -1000, grewAt = 0, firstUpAt = -1;
     int height = 480, from = 0, to = 0, steps = 0, ups = 0, more = 0, film = 0;
     int rail = 0, over = 0;            // the page's left part that takes no wheel, and where the pointer is
+    int box = 1 << 20;                 // from here on a box that scrolls by itself takes the wheel
     bool plays = false;                // a video that stays in place
     bool glows = false;                // a part lights up under the pointer, and goes out 100 ms after it left
     int64_t litUntil = -1;
@@ -11801,7 +11805,7 @@ struct LostWheelHarness {
     bool scroll(int n) override {
       ++steps;
       if (n < 0 && ups++ == 0) firstUpAt = time;
-      if (const int ms = readAfter ? readAfter(steps) : 0; ms >= 0 && over >= rail) due.push_back({time + ms, n});
+      if (const int ms = readAfter ? readAfter(steps) : 0; ms >= 0 && over >= rail && over < box) due.push_back({time + ms, n});
       return true;
     }
     int offset() const { return from + int(std::lround((to - from) * std::clamp((time - wheeled) / glide, 0.0, 1.0))); }
@@ -11913,6 +11917,16 @@ void testLostWheelStepsBusy() {
   check("a page at its end from the start is handed back as before", LostWheelHarness::handedBack(atEnd) && atEnd.ups == 0 && atEnd.steps == 8);
   const Outcome small = LostWheelHarness::run("a page that fits", [](Page& p, SessionOptions&) { p.page = makePage(320, 480); });
   check("so is one that fits the region", LostWheelHarness::handedBack(small) && small.ups == 0 && small.steps == 8);
+
+  // #4583: a box that scrolls by itself fills the page but for its margins. The wheel is turned in the margin,
+  // as near to where the pointer rests as before.
+  const Outcome boxed = LostWheelHarness::run("a box beside the margin", [](Page& p, SessionOptions&) { p.box = 10; });
+  check("a box that begins 10 px from the page's side does not take the wheel", boxed.whole);
+  const auto entry = [](int x, int y) { const RunPoint e = ScrollSession::entryPoint({x, y}, edgeInsetPx, 48, 1000, 700); return std::pair(e.x, e.y); };
+  check("from the left, and from under the bar's left end, the wheel is turned in the left margin",
+        entry(-16, 233) == std::pair(5, 233) && entry(16, 734) == std::pair(5, 651));
+  check("from the right in the right margin", entry(1016, 233) == std::pair(994, 233));
+  check("from above or below the middle the way in stays short", entry(500, -16) == std::pair(500, 48) && entry(500, 716) == std::pair(500, 651));
 
   // The page reads a step only after it was busy, and has lost it if the pointer is gone by then.
   for (int busy : {60, 250, 700}) {
@@ -13180,13 +13194,15 @@ struct Result {
   bool exact = false;
   long long rows = 0;
 };
-Result run(Page& page, bool autoScroll, bool mayLose = false) {
+// away: where the pointer rests.
+constexpr RunPoint fromLeft{16, -34}, fromAbove{160, -34};
+Result run(Page& page, bool autoScroll, bool mayLose = false, RunPoint away = fromLeft) {
   std::atomic<bool> discard{false};
   SessionOptions opts;
   Result out;
   const int start = page.at;
   opts.autoScroll = opts.pointer = autoScroll;
-  opts.away = RunPoint{16, -34};
+  opts.away = away;
   opts.paused = [&] { return page.paused; };
   opts.blindVisits = page.blind;
   page.wish = {0, autoScroll};
@@ -13344,13 +13360,19 @@ void testPageUnderBar() {
 }
 
 // #4526: a box with its own scroll bar lies in the middle of the area when the
-// page ends, and the wheel that proves the end there turns the box.
+// page ends, and the wheel that proves the end there turns the box. It reaches
+// to the right edge, so the page's other margin does not prove the end first, and
+// the page ends with a whole step, or its last one cut short would do (#4583).
 void testBoxAtPageEnd() {
-  constexpr int left = 60, right = 260, within = 60, inside = 2000;
+  constexpr int left = 60, right = 320, inside = 2000;
   const Buf rows = makePage(320, 9000);
   // loses: the first wheel step in the box is lost, after one on the way there.
-  for (const auto& [tall, loses] : {std::pair(180, false), std::pair(240, false), std::pair(240, true)}) {
+  // within: how far below the area's top the box begins, or how much of it lies above (#4583).
+  for (const auto& [tall, loses, within] : {std::tuple(180, false, 40), std::tuple(240, false, 40), std::tuple(240, true, 40),
+                                            std::tuple(240, false, -30), std::tuple(210, false, -10)}) {
     Page page;
+    page.page = makePage(320, 4980);
+    page.pace = 40;  // one that jumps a step in one frame is never seen to move at the foot of the area
     const int top = page.page.h - height + within;
     int turned = 0;
     bool lostThere = false, lostInside = false;
@@ -13361,7 +13383,7 @@ void testBoxAtPageEnd() {
     for (int y = 0; y < tall; ++y) draw(page.page, top + y, y);
     page.drawOver = [&] {
       for (int y = 0; y < tall; ++y)
-        if (const int at = top + y - page.at; at < height) draw(page.shot, at, turned + y);
+        if (const int at = top + y - page.at; at >= 0 && at < height) draw(page.shot, at, turned + y);
     };
     page.hears = [&](int n) {
       const int y = page.at + page.pointer.y - top;
@@ -13375,7 +13397,7 @@ void testBoxAtPageEnd() {
     std::printf("  a box of %d rows, lost steps %d, turned by %d\n", tall, int(loses), turned);
     check("the wheel turned the box", turned > 0);
     check("a box that scrolls at the page's end is not taken for the page", r.rows == page.page.h && r.exact);
-    if (tall >= height / 2) check("and the capture ends by itself", r.end == SessionEnd::PageEnd);
+    if (tall >= height / 2 && within > 0) check("and the capture ends by itself", r.end == SessionEnd::PageEnd);
   }
   // A side bar that sticks takes the wheel at the edge, and the page goes on
   // from the middle (Python's documentation). Also where a header or a footer
@@ -13383,11 +13405,17 @@ void testBoxAtPageEnd() {
   // with bars above and below that were always there: plain ones with a thin
   // border, coloured ones, and a header that sticks late with a small button.
   // The last: a header and a footer that both stick when the side bar does, on
-  // a page that scrolls smoothly.
-  constexpr int menu = 100, bar = 44;
+  // a page that scrolls smoothly. And with a contents list at the other edge
+  // that sticks as well and takes the wheel there, or has nothing left to
+  // scroll and keeps the wheel from the page all the same (#4583). In the last
+  // two that list sticks 1,000 rows later: the page has gone on from the middle by then.
+  constexpr int bar = 44, list = 250;
   for (const int sticks : {200, 1100})
-    for (const int kind : {0, 1, 2, 3, 4, 5, 6, 7}) {
+    for (const int kind : {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}) {
       Page page;
+      const int listSticks = kind >= 10 ? sticks + 1000 : sticks;
+      const int menu = kind == 9 ? 56 : 100;  // one that is seen to scroll is as narrow as on a real page
+      int listed = 0, browsed = 0;  // how far the contents list and the side bar are scrolled
       if (kind == 7) page.pace = 20;
       if (kind == 3)
         for (int y = 40; y < page.page.h; ++y)
@@ -13396,7 +13424,9 @@ void testBoxAtPageEnd() {
         const auto put = [&](int y, int from, int width) {
           std::memcpy(&page.shot.px[size_t(y) * 320 * 4], &page.page.px[size_t(from) * 320 * 4], size_t(width) * 4);
         };
-        for (int y = 0; y < height; ++y) put(y, std::min(page.at, sticks) + y, menu);
+        for (int y = 0; y < height; ++y) put(y, std::min(page.at, sticks) + browsed + y, menu);
+        for (int y = 0; y < height && kind >= 8; ++y)
+          std::memcpy(&page.shot.px[(size_t(y) * 320 + list) * 4], &page.page.px[(size_t(std::min(page.at, listSticks) + listed + y) * 320 + list) * 4], size_t(320 - list) * 4);
         for (int y = 0; y < bar && page.at >= sticks; ++y) {
           if (kind == 1 || kind == 7) put(y, sticks + y, 320);
           if (kind == 2 || kind == 7) put(height - bar + y, sticks + height - bar + y, 320);
@@ -13409,11 +13439,113 @@ void testBoxAtPageEnd() {
           if (kind == 6 && y >= 16) fill(height - y, 200, 304, y % 8 < 4 ? 60 : 200);
         }
       };
-      page.hears = [&](int) { return page.at < sticks || page.pointer.x >= menu; };
+      page.hears = [&](int n) {
+        if (page.at < sticks) return true;
+        const bool inList = kind >= 8 && page.pointer.x >= list && page.at >= listSticks;
+        if (kind == 9 && page.pointer.x < menu) browsed = std::clamp(browsed + 100 * n, 0, 2000);
+        if ((kind == 8 || kind == 10) && inList) listed = std::clamp(listed + 100 * n, 0, 2000);
+        return page.pointer.x >= menu && !inList;
+      };
       const Result r = run(page, true);
       std::printf("  a side bar that sticks at %d, kind %d\n", sticks, kind);
       check("a page that goes on in the middle is followed to its end", r.end == SessionEnd::PageEnd && r.rows == page.page.h);
     }
+}
+
+// #4583: as a forum topic with two logs ends. The upper box reaches past the
+// area's top, and only the page's text and the lower box stand still. From the
+// page's margin the end is proved in the other margin, and no box is turned.
+// Where the boxes reach to that edge, the wheel turns one there and in the middle,
+// but only if the page's last step was a whole one.
+void testCutBoxAtPageEnd() {
+  constexpr int left = 8, pitch = 13, inside = 1300;
+  for (const auto& [pace, seed, margin] : {std::tuple(20, 1, false), std::tuple(20, 2, false), std::tuple(40, 1, false), std::tuple(40, 2, false),
+                                           std::tuple(5000, 1, false), std::tuple(5000, 2, false), std::tuple(20, 1, true), std::tuple(5000, 2, true)}) {
+    Page page;
+    const int right = margin ? 312 : 320;
+    if (!margin) page.page = makePage(320, 4980);
+    page.pace = pace;
+    const auto line = [&](Buf& to, int y, int from, int text) {  // one row of pixels of a box's text
+      const uint32_t n = uint32_t(text * 1000 + from / pitch) * 2654435761u;
+      const int glyph = from % pitch, length = 90 + int(n >> 24) * 3 / 5;
+      for (int x = left; x < right; ++x) {
+        const uint32_t h = (x < left + 36 ? 7919u : n) ^ uint32_t((x / 5) * 40503u + unsigned(glyph / 3) * 9176u);
+        const bool ink = glyph > 2 && glyph < 11 && x > left + 4 && x < left + length && ((h * 2246822519u) >> 28) < 6;
+        std::memset(&to.px[(size_t(y) * 320 + size_t(x)) * 4], ink ? 40 : 236, 3);
+      }
+    };
+    struct Box { int top, tall, text; } boxes[] = {{page.page.h - height - 6, 232, seed}, {page.page.h - height + 254, 226, seed + 50}};
+    std::memset(&page.page.px[size_t(boxes[0].top - 20) * 320 * 4], 250, size_t(height + 26) * 320 * 4);
+    for (int y = 0; y < 12; ++y) std::memcpy(&page.page.px[(size_t(page.page.h - height + 234 + y) * 320 + 4) * 4], &page.page.px[(size_t(1000 + y) * 320 + 4) * 4], size_t(200) * 4);
+    for (const Box& b : boxes)
+      for (int y = 0; y < b.tall; ++y) line(page.page, b.top + y, y, b.text);
+    int turned = 0, owes = 0;
+    page.drawOver = [&] {
+      const int by = std::clamp(owes, -pace, pace);
+      owes -= by;
+      turned = std::clamp(turned + by, 0, inside - boxes[0].tall);
+      for (int y = 0; y < boxes[0].tall; ++y)
+        if (const int at = boxes[0].top + y - page.at; at >= 0 && at < height) line(page.shot, at, turned + y, boxes[0].text);
+    };
+    page.hears = [&](int n) {
+      const int y = page.at + page.pointer.y - boxes[0].top;
+      if (page.pointer.x < left || page.pointer.x >= right || y < 0 || y >= boxes[0].tall) return true;
+      owes += 100 * n;
+      return false;
+    };
+    const Result r = run(page, true, true);
+    std::printf("  a cut box, pace %d, text %d, a margin beside it %d: turned by %d, %lld rows\n", pace, seed, int(margin), turned, r.rows);
+    check("only a wheel over the cut box turns it", (turned > 0) == !margin);
+    if (margin) check("the end is proved in the other margin", r.end == SessionEnd::PageEnd);
+    check("a box that reaches past the area is not taken for the page", r.rows == page.page.h && r.exact);
+  }
+}
+
+// #4583: the page's last step is cut short, so its end needs no other proof. The
+// box reaches to the right edge and lies at the centre, and no wheel turns it.
+void testEndOfCutStep() {
+  constexpr int tall = 340;
+  for (const int pace : {20, 40, 5000})
+    for (const int more : {30, 50, 70}) {  // how far the last step moves the page
+      Page page;
+      page.pace = pace;
+      page.page = makePage(320, 4880 + more);
+      const int top = page.page.h - height + 40;
+      int turned = 0;
+      page.hears = [&](int n) {
+        const int y = page.at + page.pointer.y;
+        if (page.pointer.x < 20 || y < top || y >= top + tall) return true;
+        turned += n;
+        return false;
+      };
+      const Result r = run(page, true);
+      std::printf("  a last step of %d, pace %d: the box got %d notches\n", more, pace, turned);
+      check("the end is seen from the page's margin alone", r.end == SessionEnd::PageEnd && r.rows == page.page.h && r.exact);
+      check("no box is turned at the page's end", turned == 0);
+    }
+  // The page answers its last step late, some of the times just after that step counted as still.
+  for (int late = 200; late <= 1400; late += 20) {
+    Page page;
+    page.page = makePage(320, 1730);
+    const int end = page.page.h - height, top = end + 40;
+    int turned = 0;
+    bool answersLate = false;
+    page.hears = [&](int n) {
+      const int y = page.at + page.pointer.y;
+      if (page.pointer.x >= 20 && y >= top && y < top + tall) {
+        turned += n;
+        return false;
+      }
+      if (!answersLate && page.at < end && page.at + 100 * n >= end) {
+        answersLate = true;
+        page.due = page.time + late;
+      }
+      return true;
+    };
+    const Result r = run(page, true);
+    std::printf("  the last step answered after %d ms: the box got %d notches\n", late, turned);
+    check("a last step answered late is no change on the screen", answersLate && r.end == SessionEnd::PageEnd && r.rows == page.page.h && r.exact && turned == 0);
+  }
 }
 
 // #4555: two boxes with their own scroll bars lie in the first screen. The
@@ -13447,7 +13579,7 @@ void testTwoBoxesAtStart() {
           }
         return true;
       };
-      const Result r = run(page, true, true);
+      const Result r = run(page, true, true, fromAbove);
       std::printf("  two boxes, pace %d, text %d: turned by %d and %d, page at %d, %lld rows\n", pace, from, boxes[0].at, boxes[1].at, page.at, r.rows);
       check("the wheel turned a box", boxes[0].at > 0);
       check("a page that stands is not at its end", page.at > start || r.end != SessionEnd::PageEnd);
@@ -13796,7 +13928,7 @@ constexpr Group groups[] = {
     {"veil", testSeeThroughBars},
     {"end", testEndByHand},
     {"endsession", session_end::testSessionEndsWhereThePageIs},
-    {"endbox", [] { session_end::testBoxAtPageEnd(); session_end::testTwoBoxesAtStart(); }},
+    {"endbox", [] { session_end::testBoxAtPageEnd(); session_end::testCutBoxAtPageEnd(); session_end::testEndOfCutStep(); session_end::testTwoBoxesAtStart(); }},
     {"endpointer", session_end::testPointerAtEnd},
     {"endbar", session_end::testPageUnderBar},
     {"endback", session_end::testWayBackAtEnd},

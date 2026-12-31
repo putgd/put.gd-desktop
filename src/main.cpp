@@ -662,7 +662,7 @@ int main(int argc,char* argv[]) {
  // GNOME keeps clients from placing their own windows: the Shell extension
  // selects recording regions, frames them and moves the control bar.
  if(gnome)operations.scroll().setShell(gnome->scrollShell());
- if(gnome)operations.recording().setShell(gnome);
+ if(gnome){operations.recording().setShell(gnome);QObject::connect(gnome,&putgd::GnomeAdapter::shellRecovered,&operations.recording(),&putgd::RecordingService::restoreShell);}
  // Window recordings follow a window Mutter names by id (#1278).
  if(gnome)operations.recording().setWindows(gnome);
  // Click highlights (#1364): the extension reports presses; the recorder draws the rings.

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include "EffectiveAudio.h"
+#include "ExportProcess.h"
 #include "DebugLog.h"
 #include "KdeRegionPlan.h"
 #include "MediaProbe.h"
@@ -86,16 +87,8 @@ RecordSession::RecordSession(QObject* parent) : QObject(parent), pipeline_(this)
     });
     progress_.setInterval(1000);
     connect(&progress_, &QTimer::timeout, this, &RecordSession::emitProgress);
-    connect(&pipeline_, &RecordingPipeline::failed, this, [this](Error error) {
-        if (targetClosed_) return;
-        enterPhase(HelperPhase::Failed);
-        progress_.stop();
-        closeMicrophone();
-        bounds_.hideAll();
-        if (bar_) bar_->hide();
-        releaseAcquisition();
-        emit event({{"event", "failed"}, {"error", error.toJson()}});
-    });
+    connect(&pipeline_, &RecordingPipeline::finishing, this, [this] { enterPhase(HelperPhase::Stopping); showBar("stopping"); });
+    connect(&pipeline_, &RecordingPipeline::failed, this, [this](const Error& error, qint64 retainedUs) { if (!targetClosed_) endedByError(error, retainedUs); });
     connect(&pipeline_, &RecordingPipeline::sourceLost, this, [this](Error error) { sourceLost(error); });
     // Written to the resident at once: the teardown that follows can stall this thread (#1994).
     connect(&pipeline_, &RecordingPipeline::sourceFailedAtStart, this, [this](const QString& failure, bool daemonGone) { emit event({{"event", "sourceTrouble"}, {"message", failure.left(512)}, {"daemonGone", daemonGone}}); });
@@ -147,7 +140,8 @@ RecordSession::RecordSession(QObject* parent) : QObject(parent), pipeline_(this)
     });
 }
 void RecordSession::targetLost() {
-    if (targetClosed_ || phase_ == HelperPhase::Cancelled || phase_ == HelperPhase::Recorded || phase_ == HelperPhase::Failed) return;
+    // While the clip is being closed, whatever ended the capture says why.
+    if (targetClosed_ || phase_ == HelperPhase::Stopping || phase_ == HelperPhase::Cancelled || phase_ == HelperPhase::Recorded || phase_ == HelperPhase::Failed) return;
     targetClosed_ = true;
     const bool isWindow = target_.kind == "window";
     debugLog(isWindow ? "window: the compositor ended the stream (the window closed)" : "screencast: the desktop ended the stream");
@@ -169,15 +163,10 @@ void RecordSession::sourceLost(const Error& error) {
     QTimer::singleShot(sourceReopenDelayMs, this, [guard, error] {
         if (!guard || guard->targetClosed_ || !guard->pipeline_.running() || guard->pipeline_.stopping()) return;
         if (guard->target_.kind != "window") {
-            // Not the desktop closing the stream: surface the real pipeline error.
-            guard->pipeline_.cancel();
-            guard->enterPhase(HelperPhase::Failed);
-            guard->progress_.stop();
-            guard->closeMicrophone();
-            guard->bounds_.hideAll();
-            if (guard->bar_) guard->bar_->hide();
-            guard->releaseAcquisition();
-            emit guard->event({{"event", "failed"}, {"error", error.toJson()}});
+            // Not the desktop closing the stream: end with the real pipeline error.
+            guard->enterPhase(HelperPhase::Stopping);
+            guard->showBar("stopping");
+            guard->pipeline_.stop([guard, error](Error, qint64 durationUs) { if (guard) guard->endedByError(error, durationUs); });
             return;
         }
         if (guard->sourceReopens_ < sourceReopenLimit && guard->pipeline_.reopenSource()) { ++guard->sourceReopens_; return; }
@@ -185,6 +174,29 @@ void RecordSession::sourceLost(const Error& error) {
         debugLog("window: the stream could not be reopened: " + error.message);
         guard->endCapture(QStringLiteral("source_lost"));
     });
+}
+// The capture failed (#4589). A clip that can be played opens in review with the reason; only without one is it a failure.
+void RecordSession::endedByError(Error error, qint64 retainedUs) {
+    progress_.stop();
+    takePictureSize();
+    closeMicrophone();
+    bounds_.hideAll();
+    if (bar_) bar_->hide();
+    releaseAcquisition();
+    QImage first;
+    if (retainedUs < 1 || !QFileInfo(workingClip_).isFile() || previewFrame(workingClip_, {}, config_, 0, 64, resolved_.canvas, first)) {
+        enterPhase(HelperPhase::Failed);
+        emit event({{"event", "failed"}, {"error", error.toJson()}});
+        return;
+    }
+    // The frames that were still in the failed element are not in the file. A file that could not be closed doesn't know its length.
+    qint64 written = 0;
+    QSize inClip;
+    durationUs_ = !probeClip(workingClip_, written, inClip) && written > 0 ? std::min(written, retainedUs) : retainedUs;
+    enterPhase(HelperPhase::Recorded);
+    noteCaptured();
+    openReview();
+    emit event({{"event", "stopped"}, {"durationUs", double(durationUs_)}, {"canvas", sizeJson(resolved_.canvas)}, {"audioEncoder", pipeline_.audioEncoder()}, {"audioSources", audioSources()}, {"reason", "error"}, {"stopDetails", QJsonObject{{"cause", error.toJson()}}}});
 }
 void RecordSession::endCapture(const QString& reason) {
     enterPhase(HelperPhase::Stopping);
@@ -286,7 +298,7 @@ void RecordSession::command(const QString& command, const QJsonObject& params, R
     }
     if (command == "setEdit") {
         RecordingEdit edit;
-        if (!parseEdit(params["edit"].toObject(), edit)) { reply({"invalid_request", putgd::strings::record::record_session::invalid_edit(), {}}, {}); return; }
+        if (!parseEdit(params["edit"].toObject(), durationUs_, resolved_.canvas, edit)) { reply({"invalid_request", putgd::strings::record::record_session::invalid_edit(), {}}, {}); return; }
         auto configJson = params["config"].toObject();
         for (const auto* key : {"mime", "budgetBytes"}) configJson.remove(key);
         RecordingConfig config;
@@ -1123,19 +1135,19 @@ void RecordSession::emitProgress() {
     if (bar_) { status["recordingAudio"] = bar_->audioState(); status["recordingMicrophone"] = bar_->microphoneState(); }
     emit event(status);
 }
-bool RecordSession::parseEdit(const QJsonObject& json, RecordingEdit& edit) const {
+bool RecordSession::parseEdit(const QJsonObject& json, qint64 durationUs, const QSize& canvas, RecordingEdit& edit) {
     qint64 start = 0, end = 0, revision = 0;
-    if (!integer(json["trimStart"], 0, durationUs_, &start) || !integer(json["revision"], 1, 1LL << 52, &revision) || !json["masks"].isArray()) return false;
+    if (!integer(json["trimStart"], 0, durationUs, &start) || !integer(json["revision"], 1, 1LL << 52, &revision) || !json["masks"].isArray()) return false;
     edit.trimStart = start;
     edit.revision = quint64(revision);
     if (json["trimEnd"].isNull() || json["trimEnd"].isUndefined()) edit.trimEnd.reset();
-    else if (integer(json["trimEnd"], 0, durationUs_, &end)) edit.trimEnd = end;
+    else if (integer(json["trimEnd"], 0, durationUs, &end)) edit.trimEnd = end;
     else return false;
     for (const auto& value : json["masks"].toArray()) {
         auto m = value.toObject();
         RecordingMask mask;
         mask.id = m.take("id").toString();
-        if (recording::parseMask(m, mask, durationUs_, resolved_.canvas)) return false;
+        if (recording::parseMask(m, mask, durationUs, canvas)) return false;
         edit.masks.append(mask);
     }
     // #1613: cuts are optional so an older resident's edit still parses.
@@ -1145,7 +1157,7 @@ bool RecordSession::parseEdit(const QJsonObject& json, RecordingEdit& edit) cons
             if (!value.isObject()) return false;
             const auto c = value.toObject();
             RecordingCut cut;
-            if (!c["id"].isString() || !integer(c["start"], 0, durationUs_, &cut.start) || !integer(c["end"], 0, durationUs_, &cut.end) || cut.end <= cut.start) return false;
+            if (!c["id"].isString() || !integer(c["start"], 0, durationUs, &cut.start) || !integer(c["end"], 0, durationUs, &cut.end) || cut.end <= cut.start) return false;
             cut.id = c["id"].toString();
             edit.cuts.append(cut);
         }
@@ -1159,7 +1171,7 @@ void RecordSession::preview(const QJsonObject& params, Reply reply) {
     if (phase_ != HelperPhase::Recorded) { reply({"recording_state", putgd::strings::record::record_session::nothing_to_preview_before_stop(), {}}, {}); return; }
     RecordingEdit edit;
     qint64 time = 0, maxEdge = 1024;
-    if (!parseEdit(params["edit"].toObject(), edit) || !integer(params["time"], 0, std::max<qint64>(0, durationUs_), &time) || !integer(params["maxEdge"], 16, 8192, &maxEdge)) { reply({"invalid_request", putgd::strings::record::record_session::invalid_preview_request(), {}}, {}); return; }
+    if (!parseEdit(params["edit"].toObject(), durationUs_, resolved_.canvas, edit) || !integer(params["time"], 0, std::max<qint64>(0, durationUs_), &time) || !integer(params["maxEdge"], 16, 8192, &maxEdge)) { reply({"invalid_request", putgd::strings::record::record_session::invalid_preview_request(), {}}, {}); return; }
     QImage image;
     qint64 actual = 0;
     if (auto e = previewFrame(workingClip_, edit, config_, time, int(maxEdge), resolved_.canvas, image, &actual)) { reply(e, {}); return; }
@@ -1177,7 +1189,7 @@ void RecordSession::exportClip(const QJsonObject& params, Reply reply) {
     request.canvas = resolved_.canvas;
     auto configJson = params["config"].toObject();
     for (const auto* key : {"mime", "budgetBytes"}) configJson.remove(key);
-    if (!parseEdit(params["edit"].toObject(), request.edit) || request.output.isEmpty() || recording::parseConfig(configJson, request.config)) { reply({"invalid_request", putgd::strings::record::record_session::invalid_request(), {{"namesStep", true}}}, {}); return; }
+    if (!parseEdit(params["edit"].toObject(), durationUs_, resolved_.canvas, request.edit) || request.output.isEmpty() || recording::parseConfig(configJson, request.config)) { reply({"invalid_request", putgd::strings::record::record_session::invalid_request(), {{"namesStep", true}}}, {}); return; }
     request.labels = freezeLabels(request.edit.masks);
     // The clip's one track holds whatever was captured; an export keeps it or drops it whole.
     const bool keep = effectiveAudio(request.config, audioCaptured_, request.config.audio.any());
@@ -1192,7 +1204,7 @@ void RecordSession::exportClip(const QJsonObject& params, Reply reply) {
         // The exporter reports every frame; a GPU export runs hundreds a second, more
         // than the control channel accepts, so forward at most ten updates a second.
         QElapsedTimer sinceReport;
-        *error = record::exportClip(request, *result, *cancel, [guard, cancel, &sinceReport](double fraction) {
+        *error = exportInProcess(request, *result, *cancel, [guard, cancel, &sinceReport](double fraction) {
             if (!guard || cancel->load()) return;
             if (sinceReport.isValid() && sinceReport.elapsed() < 100 && fraction < 1.0) return;
             sinceReport.start();
@@ -1216,7 +1228,7 @@ void RecordSession::exportClip(const QJsonObject& params, Reply reply) {
         if (review_) review_->setExporting(false, {});
         if (review_ && *error && error->code != "cancelled") review_->showExportError(error->message);
         if (*error) { QFile::remove(request.output); reply(*error, {}); return; }
-        reply({}, {{"bytes", double(result->bytes)}, {"durationUs", double(result->durationUs)}, {"frames", result->frames}, {"videoEncoder", result->videoEncoder}, {"audioEncoder", result->audioEncoder}, {"size", sizeJson(result->size)}});
+        reply({}, resultJson(*result));
     });
     thread->start();
 }
