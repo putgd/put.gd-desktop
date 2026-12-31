@@ -891,10 +891,12 @@ General contains notifications, launch at login and Appearance (Match the deskto
 
 On a [Nix install](#install-on-nixos), update through your profile or system configuration. On other installs, **Settings → General → Updates** checks `app.put.gd` once a day. The request is the same from every computer and sends no version, account, locale or ID. The comparison happens on your computer, and put.gd never installs anything on its own. **Check now** works even with the daily check turned off. While you follow Stable, put.gd shows a notification once for each new release, when notifications are on. It shows none when your system's updater follows put.gd's repository, because that updater already tells you. While you follow Nightly, new versions show only in Settings. **Channel** starts as the channel of the running build. A nightly build follows Nightly, and a release or release candidate follows Stable. Choosing the other channel installs nothing. On an AppImage it offers to switch to that channel's newest release, and you start the switch yourself. A DEB or RPM that updates from put.gd's apt or dnf repository follows that repository's channel, which only you can change, in a terminal. The status line shows the result of the last check and when the next one runs. **Download** opens the new package in your browser. For a repository install, **Open software updates** opens your system's updater instead.
 
-**After a package update**, open put.gd from your apps or the tray. If you see
-**put.gd was updated**, the previous version is still running. Choose **Restart put.gd**
-to use the new version. If put.gd asks you to log out and back in to finish the
-update, save your work first.
+**After a package update**, put.gd shows a notification: **put.gd was updated**. The
+previous version is still running, and its screenshots, recordings and uploads can
+fail until you choose **Restart put.gd**. put.gd never restarts by itself. If you
+dismissed the notification, open put.gd from your apps. Your settings and History stay
+in place. If put.gd asks you to log out and back in to finish the update, save your
+work first.
 
 If put.gd is busy, follow the message. You may need to finish an edit, stop and
 save a recording, let an upload finish, or save your changes and close the old
