@@ -623,7 +623,7 @@ putgd-cli setup.testShortener '{"profileId":"team","expectedRevision":"REVISION"
 putgd-cli setup.inspect '{"id":"SETUP_ID"}'
 ```
 
-To test before saving, include `input.definition` with the same fields as a saved definition. Its ID must match `profileId`. Use `--key-file` for a new key. Without a file the test can reuse a loaded key only for the same ID, service and server. A draft test saves neither the definition nor the key and leaves the saved service’s test result alone.
+To test before saving, include `input.definition` with the same fields as a saved definition. Its ID must match `profileId`. Use `--key-file` for a new key. Without a file the test can reuse a loaded key only for the same ID, service and server. A draft test saves neither the definition nor the key and leaves the saved service’s test result alone. If you then save exactly what passed, under the same ID and with the same key, it counts as `passed`. Only the label may differ. A key the service refuses (401 or 403) answers `shortener_key_refused`.
 
 Store and unlock apply only to services with keys. Test creates no links. Follow the returned `setupId` with `setup.inspect`. The `shortenerStatus` map in `settings.get` reports `locked`, `untested`, `passed` or `failed` for this session. For is.gd and v.gd a pass means the site responded.
 
