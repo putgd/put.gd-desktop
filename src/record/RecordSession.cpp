@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include "EffectiveAudio.h"
+#include "ExportProcess.h"
 #include "DebugLog.h"
 #include "KdeRegionPlan.h"
 #include "MediaProbe.h"
@@ -286,7 +287,7 @@ void RecordSession::command(const QString& command, const QJsonObject& params, R
     }
     if (command == "setEdit") {
         RecordingEdit edit;
-        if (!parseEdit(params["edit"].toObject(), edit)) { reply({"invalid_request", putgd::strings::record::record_session::invalid_edit(), {}}, {}); return; }
+        if (!parseEdit(params["edit"].toObject(), durationUs_, resolved_.canvas, edit)) { reply({"invalid_request", putgd::strings::record::record_session::invalid_edit(), {}}, {}); return; }
         auto configJson = params["config"].toObject();
         for (const auto* key : {"mime", "budgetBytes"}) configJson.remove(key);
         RecordingConfig config;
@@ -1123,19 +1124,19 @@ void RecordSession::emitProgress() {
     if (bar_) { status["recordingAudio"] = bar_->audioState(); status["recordingMicrophone"] = bar_->microphoneState(); }
     emit event(status);
 }
-bool RecordSession::parseEdit(const QJsonObject& json, RecordingEdit& edit) const {
+bool RecordSession::parseEdit(const QJsonObject& json, qint64 durationUs, const QSize& canvas, RecordingEdit& edit) {
     qint64 start = 0, end = 0, revision = 0;
-    if (!integer(json["trimStart"], 0, durationUs_, &start) || !integer(json["revision"], 1, 1LL << 52, &revision) || !json["masks"].isArray()) return false;
+    if (!integer(json["trimStart"], 0, durationUs, &start) || !integer(json["revision"], 1, 1LL << 52, &revision) || !json["masks"].isArray()) return false;
     edit.trimStart = start;
     edit.revision = quint64(revision);
     if (json["trimEnd"].isNull() || json["trimEnd"].isUndefined()) edit.trimEnd.reset();
-    else if (integer(json["trimEnd"], 0, durationUs_, &end)) edit.trimEnd = end;
+    else if (integer(json["trimEnd"], 0, durationUs, &end)) edit.trimEnd = end;
     else return false;
     for (const auto& value : json["masks"].toArray()) {
         auto m = value.toObject();
         RecordingMask mask;
         mask.id = m.take("id").toString();
-        if (recording::parseMask(m, mask, durationUs_, resolved_.canvas)) return false;
+        if (recording::parseMask(m, mask, durationUs, canvas)) return false;
         edit.masks.append(mask);
     }
     // #1613: cuts are optional so an older resident's edit still parses.
@@ -1145,7 +1146,7 @@ bool RecordSession::parseEdit(const QJsonObject& json, RecordingEdit& edit) cons
             if (!value.isObject()) return false;
             const auto c = value.toObject();
             RecordingCut cut;
-            if (!c["id"].isString() || !integer(c["start"], 0, durationUs_, &cut.start) || !integer(c["end"], 0, durationUs_, &cut.end) || cut.end <= cut.start) return false;
+            if (!c["id"].isString() || !integer(c["start"], 0, durationUs, &cut.start) || !integer(c["end"], 0, durationUs, &cut.end) || cut.end <= cut.start) return false;
             cut.id = c["id"].toString();
             edit.cuts.append(cut);
         }
@@ -1159,7 +1160,7 @@ void RecordSession::preview(const QJsonObject& params, Reply reply) {
     if (phase_ != HelperPhase::Recorded) { reply({"recording_state", putgd::strings::record::record_session::nothing_to_preview_before_stop(), {}}, {}); return; }
     RecordingEdit edit;
     qint64 time = 0, maxEdge = 1024;
-    if (!parseEdit(params["edit"].toObject(), edit) || !integer(params["time"], 0, std::max<qint64>(0, durationUs_), &time) || !integer(params["maxEdge"], 16, 8192, &maxEdge)) { reply({"invalid_request", putgd::strings::record::record_session::invalid_preview_request(), {}}, {}); return; }
+    if (!parseEdit(params["edit"].toObject(), durationUs_, resolved_.canvas, edit) || !integer(params["time"], 0, std::max<qint64>(0, durationUs_), &time) || !integer(params["maxEdge"], 16, 8192, &maxEdge)) { reply({"invalid_request", putgd::strings::record::record_session::invalid_preview_request(), {}}, {}); return; }
     QImage image;
     qint64 actual = 0;
     if (auto e = previewFrame(workingClip_, edit, config_, time, int(maxEdge), resolved_.canvas, image, &actual)) { reply(e, {}); return; }
@@ -1177,7 +1178,7 @@ void RecordSession::exportClip(const QJsonObject& params, Reply reply) {
     request.canvas = resolved_.canvas;
     auto configJson = params["config"].toObject();
     for (const auto* key : {"mime", "budgetBytes"}) configJson.remove(key);
-    if (!parseEdit(params["edit"].toObject(), request.edit) || request.output.isEmpty() || recording::parseConfig(configJson, request.config)) { reply({"invalid_request", putgd::strings::record::record_session::invalid_request(), {{"namesStep", true}}}, {}); return; }
+    if (!parseEdit(params["edit"].toObject(), durationUs_, resolved_.canvas, request.edit) || request.output.isEmpty() || recording::parseConfig(configJson, request.config)) { reply({"invalid_request", putgd::strings::record::record_session::invalid_request(), {{"namesStep", true}}}, {}); return; }
     request.labels = freezeLabels(request.edit.masks);
     // The clip's one track holds whatever was captured; an export keeps it or drops it whole.
     const bool keep = effectiveAudio(request.config, audioCaptured_, request.config.audio.any());
@@ -1192,7 +1193,7 @@ void RecordSession::exportClip(const QJsonObject& params, Reply reply) {
         // The exporter reports every frame; a GPU export runs hundreds a second, more
         // than the control channel accepts, so forward at most ten updates a second.
         QElapsedTimer sinceReport;
-        *error = record::exportClip(request, *result, *cancel, [guard, cancel, &sinceReport](double fraction) {
+        *error = exportInProcess(request, *result, *cancel, [guard, cancel, &sinceReport](double fraction) {
             if (!guard || cancel->load()) return;
             if (sinceReport.isValid() && sinceReport.elapsed() < 100 && fraction < 1.0) return;
             sinceReport.start();
@@ -1216,7 +1217,7 @@ void RecordSession::exportClip(const QJsonObject& params, Reply reply) {
         if (review_) review_->setExporting(false, {});
         if (review_ && *error && error->code != "cancelled") review_->showExportError(error->message);
         if (*error) { QFile::remove(request.output); reply(*error, {}); return; }
-        reply({}, {{"bytes", double(result->bytes)}, {"durationUs", double(result->durationUs)}, {"frames", result->frames}, {"videoEncoder", result->videoEncoder}, {"audioEncoder", result->audioEncoder}, {"size", sizeJson(result->size)}});
+        reply({}, resultJson(*result));
     });
     thread->start();
 }
