@@ -315,10 +315,10 @@ OperationService::OperationService(QString root,SettingsService& settings,Provid
  auto scrollHost=host;
  scrollHost.shortcuts=[this]{return shortcutStatus();};
  scrollHost.accept=[this](Operation& op){return acceptScroll(op);};
- scrollHost.admit=[this,admit=host.admit](Operation op,ClipboardPayload payload,std::function<void()> released){
-  if(op.action=="edit") {editingId_=op.id;editor_=std::make_shared<EditorSession>();scrollEditorReleases_[op.id]=std::move(released);if(op.settings.captureStyle.enabled)styledEdits_.insert(op.id);startEditing(op,active_.value(op.id),std::move(payload));}
+ scrollHost.admit=[this,admit=host.admit](Operation op,ClipboardPayload payload,std::function<void(bool stored)> released){
+  if(op.action=="edit") {editingId_=op.id;editor_=std::make_shared<EditorSession>();scrollEditorReleases_[op.id]=[released=std::move(released)]{released(true);};if(op.settings.captureStyle.enabled)styledEdits_.insert(op.id);startEditing(op,active_.value(op.id),std::move(payload));}
   // One scrolling capture at a time: the mode is the one its invoke or scroll.prepare set (#1804).
-  else {if(!sensitiveModes_.contains(op.id))sensitiveModes_.insert(op.id,scrollSensitiveMode_);admit(op,std::move(payload),[released=std::move(released)](bool){released();});}
+  else {if(!sensitiveModes_.contains(op.id))sensitiveModes_.insert(op.id,scrollSensitiveMode_);admit(op,std::move(payload),std::move(released));}
  };
  scroll_=std::make_unique<ScrollCaptureService>(root_+"/scroll",std::move(scrollHost),this);
  TextService::Host textHost;

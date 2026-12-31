@@ -169,7 +169,7 @@ private slots:
         host.persist = [](const Operation&, std::function<void(Error)> done) { done({}); };
         host.observe = [](const Operation&) {};
         host.finish = [&](Operation op) { finished = op; };
-        host.admit = [&](Operation op, ClipboardPayload, std::function<void()> done) { admitted = op; done(); };
+        host.admit = [&](Operation op, ClipboardPayload, std::function<void(bool)> done) { admitted = op; done(true); };
         ScrollCaptureService service(dir.path(), host);
         auto backend = std::make_unique<FakeBackend>();
         FakeBackend* fake = backend.get();
