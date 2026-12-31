@@ -80,6 +80,29 @@ private slots:
   QCOMPARE(secret->text(),QString("synthetic-pending-input"));
   QVERIFY(!QJsonDocument(service.document()).toJson().contains("synthetic-pending-input"));
  }
+ // #4501: a new shortener is saved under the ID it was tested under, so its result is found again.
+ void aNewShortenerIsSavedUnderTheIdItWasTestedUnder(){
+  struct TestStore final:CredentialStore {
+   void save(const QString&,const QJsonObject&,Credentials,std::function<void(Error)> reply)override{reply({});}
+  } secrets;
+  QTemporaryDir dir;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  QVERIFY(service.save(Settings::defaults(),{}));UiSessionFixture fixture(service,secrets);
+  QStringList tested;fixture.client.beforeDispatch=[&](const QString& method,const QJsonObject& params){if(method=="setup.testShortener")tested<<params["profileId"].toString();};
+  MainWindow window(fixture.session);window.navigate("settings");window.show();QVERIFY(window.settings()->showPage("Shorteners"));
+  const auto add=[&](const char* label){
+   window.findChild<QPushButton*>("shortenerAdd")->click();
+   auto* kind=window.findChild<QComboBox*>("shortenerService");kind->setCurrentIndex(kind->findData("shlink"));emit kind->activated(kind->currentIndex());
+   for(const auto& [name,text]:{std::pair{"shortenerLabel",label},std::pair{"shortenerBase","https://short.example"},std::pair{"shortenerToken","made-up-key"}}){auto* edit=window.findChild<QLineEdit*>(name);edit->setText(text);emit edit->textEdited(edit->text());}
+   // The answer doesn't matter here, only the ID.
+   const auto before=tested.size();fixture.client.failOnce["setup.testShortener"]=Error{"synthetic","Synthetic.",{}};
+   window.findChild<QPushButton*>("shortenerTest")->click();
+   return putgd::test::waitFor([&]{return tested.size()>before&&window.findChild<QPushButton*>("shortenerSave")->isEnabled();});};
+  for(int i=0;i<2;++i){QVERIFY(add(i?"Second":"First"));window.findChild<QPushButton*>("shortenerSave")->click();
+   PUTGD_TRY_COMPARE(service.document()["shorteners"].toArray().size(),qsizetype(i+1));
+   QCOMPARE(service.document()["shorteners"].toArray().at(i).toObject()["id"].toString(),tested.last());
+   PUTGD_TRY_VERIFY(window.findChild<QPushButton*>("shortenerAdd")->isEnabled());}
+  QVERIFY(tested.first()!=tested.last());
+ }
  // #1762: removing the default destination leaves no unsaved edits behind, so a change made
  // elsewhere afterwards updates the window quietly instead of showing "Settings changed elsewhere".
  // Each file holds routes the form would write differently: actions naming the destination with no

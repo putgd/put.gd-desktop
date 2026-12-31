@@ -175,7 +175,10 @@ void ShortenersPanel::closeForm() {
 void ShortenersPanel::load(const QString& id) {
     removed_->hide();
     editing_ = shorteners::find(session_.document(), id);
-    if (id.isEmpty()) saved_->setCurrentRow(-1);
+    if (id.isEmpty()) {
+        saved_->setCurrentRow(-1);
+        newId_ = QUuid::createUuid().toString(QUuid::Id128);
+    }
     if (heading_) heading_->setText(id.isEmpty() ? label::add() : label::edit());
     card_->show();
     service_->setCurrentIndex(qMax(0, service_->findData(editing_.value("service").toString())));
@@ -231,7 +234,7 @@ void ShortenersPanel::save(bool remove) {
     auto doc = session_.document().isEmpty() ? Settings::defaults() : session_.document();
     auto defs = doc.value("shorteners").toArray();
     auto def = definition();
-    if (editing_.isEmpty()) def["id"] = QUuid::createUuid().toString(QUuid::Id128);
+    if (editing_.isEmpty()) def["id"] = newId_;
     const auto id = def["id"].toString();
     if (editing_ != shorteners::find(doc, id)) return finish(label::changed(), true);
     int index = 0;
@@ -263,7 +266,7 @@ void ShortenersPanel::setup(const QString& kind, const QString& token) {
     QJsonObject params{{"profileId", editing_.value("id")}, {"expectedRevision", session_.revision()}};
     if (kind == "testShortener" && (definition() != editing_ || !token_->text().isEmpty())) {
         auto def = definition();
-        if (editing_.isEmpty()) def["id"] = QUuid::createUuid().toString(QUuid::Id128);
+        if (editing_.isEmpty()) def["id"] = newId_;
         if (shorteners::retiredHost(def)) return finish(strings::core::shorteners::retired_host(), true);
         if (!shorteners::valid(def)) return finish(strings::core::shorteners::invalid(), true);
         params["profileId"] = def["id"];

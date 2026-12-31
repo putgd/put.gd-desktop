@@ -99,6 +99,13 @@ private:
  QHash<QString,QJsonObject> jobs_;
  QHash<QString,QJsonObject> shortenerTests_;
  QHash<QString,QString> shortenerStates_;
+ // A shortener checked before it was saved, without its name, and which key was used. Only a hash of the key is kept, with
+ // a salt of its own.
+ struct ShortenerDraft {QJsonObject definition;QByteArray salt,key;};
+ QHash<QString,ShortenerDraft> shortenerDrafts_; // by setup ID, while the check runs
+ // The last one that passed, until it is saved. Saved exactly like that, the shortener counts as tested (#4501).
+ ShortenerDraft passedDraft_;
+ void usePassedDraft();
  QQueue<QString> completed_;
  QSet<QString> active_;
  QHash<QString,QString> entrySlots_;  // setup ID → the keychain entry its store holds
