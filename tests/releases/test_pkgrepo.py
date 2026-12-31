@@ -1,7 +1,6 @@
 """The package signer only publishes verified releases, in a safe order, and the feed only afterwards (#293)."""
 import gzip
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -223,19 +222,6 @@ class FakeS3:
         self.calls.append(('delete', Key))
 
 
-class FakeCloudFront:
-    def __init__(self):
-        self.batches, self.polls = [], 0
-
-    def create_invalidation(self, DistributionId, InvalidationBatch):
-        self.batches.append((DistributionId, InvalidationBatch['Paths']['Items']))
-        return {'Invalidation': {'Id': f'I{len(self.batches)}'}}
-
-    def get_invalidation(self, DistributionId, Id):
-        self.polls += 1
-        return {'Invalidation': {'Status': 'Completed' if self.polls % 2 == 0 else 'InProgress'}}
-
-
 def config(root, **changes):
     values = dict(state=root / 'state', gnupghome=root / 'gnupg', minisign_key=root / 'minisign.key', keys=KEYS,
                   nightly_fingerprint='A' * 40, stable_fingerprint='B' * 40, delete_after=3600)
@@ -270,7 +256,7 @@ class Publishing(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.tree = self.root / 'tree'
         write_tree(self.tree, TREE)
-        self.s3, self.cloudfront, self.now = FakeS3(), FakeCloudFront(), [1000.0]
+        self.s3, self.cloudfront, self.now = FakeS3(), None, [1000.0]
         self.receipt = pkgrepo.new_receipt({'tag': TAG}, 'lab')
 
     def publisher(self, scope='lab', http=None):
@@ -333,7 +319,7 @@ class AppImageMirror(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='pgmirror-') as directory:
             root = Path(directory)
             cfg = config(root)
-            signer = pkgrepo.Signer(cfg, github=FakeGitHub({}), clients=(FakeS3(), FakeCloudFront()))
+            signer = pkgrepo.Signer(cfg, github=FakeGitHub({}), clients=(FakeS3(), None))
             workspace = pkgrepo.Workspace(root / 'ws', 'nightly', cfg)
             for number in (598, 599, 600):
                 tag, version = f'v0.1.1-nightly.{number}', f'0.1.1-nightly.{number}'
@@ -480,11 +466,6 @@ def tool_fixture(root, version, package_version):
     return settings, env, assets, fingerprints
 
 
-class CompletedCloudFront(FakeCloudFront):
-    def get_invalidation(self, DistributionId, Id):
-        return {'Invalidation': {'Status': 'Completed'}}
-
-
 class RealTools(unittest.TestCase):
     """Builds and signs real repositories from fake packages with throwaway keys; no network or AWS."""
 
@@ -574,7 +555,7 @@ class StableRoundTrip(unittest.TestCase):
                       'release': release, 'sums': sums, 'sumsPath': assets / 'SHA256SUMS', 'packages': packages,
                       'checks': [], 'source': 'test'}
             s3 = FakeS3()
-            signer = pkgrepo.Signer(settings, github=object(), clients=(s3, CompletedCloudFront()), log=lambda line: None,
+            signer = pkgrepo.Signer(settings, github=object(), clients=(s3, None), log=lambda line: None,
                                     http=lambda url: s3.objects[url.split('pkg.put.gd/', 1)[1]][0])
             stage = signer.stage_stable('lab', inputs)
             manifest = json.loads((stage / 'manifest.json').read_text())

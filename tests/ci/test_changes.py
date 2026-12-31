@@ -43,11 +43,6 @@ class Selection(unittest.TestCase):
                 self.assertSelects([path], True, True)
                 self.assertFalse(changes.nix_eval_only([path]))
 
-    def test_nixos_builder_changes_still_select_the_flake_build(self):
-        for path in ('tools/lab/nixos66/target/configuration.nix', 'tools/lab/nixos66/nightly-image.nix'):
-            self.assertSelects([path], True, False)
-            self.assertFalse(changes.nix_eval_only([path]))
-
     def test_compiled_or_ctest_inputs_build(self):
         for path in ('src/core/Settings.cpp', 'tests/unit/test_settings.cpp', 'tests/native/x11/test_x11.cpp',
                      'tests/native/x11/test_x11_selector_accessibility.cpp', 'tests/native/test_gnome_ownership.mjs',

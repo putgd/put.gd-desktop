@@ -1,10 +1,6 @@
 {
  "schemaVersion": 1,
  "notes": "Inventory of every surface and interaction of put.gd for acceptance coverage. Kinds: button, menu-item, field, key, shortcut, gesture, state, cli, mcp, event, edge. `control` names an objectName (or text:LABEL, text-glob:PATTERN, glob:NAME-PATTERN, class:QtClass; one or a list) in the interaction's `capture` state (a name or list of names), falling back to the surface's catalog capture; `keys` are Qt portable key names; `method` is the resident method; `to` is the surface the interaction leads to. Visual applies unless `visual` is false (cli and mcp default to false). `desktops` lists the release matrix. `droppedDesktops` are outside the release matrix. A release record may still name them unless `containerOnly` is true. `containerLabel` registers an ID for container results. Hostless v1 coverage stays unspecified.",
- "builds": {
-  "cc9d9410d6e982dd93d58bcfda82f112c44a82f6": "v26.1030.3203-nightly",
-  "b5613bfc3a6c": "v26.1030.2516-nightly"
- },
  "desktops": [
   {"id": "mint-cinnamon-x11", "label": "Mint Cinnamon/X11", "required": true, "rows": [{"host": "m74", "placement": "native"}]},
   {"id": "ubuntu-gnome-wayland", "label": "Ubuntu GNOME/Wayland", "required": true, "rows": [{"host": "d69", "placement": "guest"}]},
@@ -654,79 +650,5 @@
   {"id": "page.notes", "surface": "page-composer", "kind": "state", "label": "Notes that don't stop Share: what was just added (Replace the earlier N when items were already in the album) and what was left out, Adding N images… while images from this computer are copied, a destination without deletion", "control": "pageNoteAction", "capture": ["page-composer-custom-uploader", "page-composer-adding", "page-composer-unfinished"], "source": "src/ui/PageComposer.cpp"},
   {"id": "page.privacy-warning", "surface": "page-composer", "kind": "state", "label": "Warning when the album isn't encrypted but holds items that were private where they were uploaded: items uploaded encrypted, and items uploaded to Proton Drive, each named (This album isn't encrypted. Anyone with the link can open it.)", "capture": ["page-composer-problems", "page-composer-theme-switched", "page-composer-encrypted-note"], "source": "src/ui/PageComposer.cpp"},
   {"id": "page.key-esc", "surface": "page-composer", "kind": "key", "label": "Close the composer; the draft stays", "keys": ["Esc"], "source": "src/ui/PageComposer.cpp"}
- ],
- "receipts": {
-  "edit_acceptance": {
-   "checks.editShortcutBound": ["shortcut.edit"],
-   "checks.editorOpenedWithSelection": ["region.drag", "region.to-editor"],
-   "checks.editorFitsWholeImage": ["editor.opens-fit"],
-   "checks.mouseDrawnRedaction": ["editor.tool-redact", "editor.mouse-draw"],
-   "checks.mouseRedactionGeometry": ["editor.mouse-draw"],
-   "checks.keyboardText": ["editor.tool-text", "editor.text-typing"],
-   "checks.plainEnterDidNotSubmit": ["editor.key-edit-text"],
-   "checks.keyboardUndo": ["editor.undo"],
-   "checks.keyboardRedo": ["editor.redo"],
-   "checks.drawingToolMovedMark": ["editor.mouse-move-mark"],
-   "checks.moveUndone": ["editor.undo"],
-   "checks.agentApply": ["cli.editor"],
-   "checks.agentAtomicRejection": ["cli.editor"],
-   "checks.agentPreview": ["cli.editor"],
-   "checks.operationCompleted": ["editor.upload"],
-   "checks.independentPasteMatchesArtifact": ["editor.upload"]
-  },
-  "tray_progress": {
-   "protocolPassed": ["tray.icon-idle", "tray.icon-uploading", "tray.icon-complete", "tray.tooltip", "tray.menu-upload-status", "cli.action-invoke"],
-   "scenario:cancel": ["tray.menu-cancel-upload"],
-   "scenario:local-failure": ["tray.icon-attention", "notification.local-save-failed"],
-   "scenario:local-retry": ["history.retry-upload"],
-   "scenario:retry": ["history.retry-upload"]
-  },
-  "native_acceptance": {
-   "command:tray activate": ["tray.activate"],
-   "command:tray quit": ["tray.menu-quit"],
-   "command:tray menu": ["tray.context-menu"],
-   "command:login-check": ["event.autostart-login"]
-  },
-  "lab_run": {
-   "scenario:region": ["shortcut.region", "region.drag", "region.to-upload", "region.hint-pill"],
-   "scenario:window": ["shortcut.window"],
-   "scenario:desktop": ["shortcut.desktop"],
-   "scenario:clipboard-text": ["shortcut.clipboard"],
-   "scenario:clipboard-image": ["shortcut.clipboard"],
-   "scenario:clipboard-files": ["shortcut.clipboard"],
-   "scenario:region-cancel-escape": ["region.key-esc"],
-   "scenario:region-cancel-right-click": ["region.right-click"],
-   "scenario:region-cancel-zero-area": ["region.drag"]
-  },
-  "mcp_editor_e2e": {
-   "checks.editorToolsDiscovered": ["mcp.editor"],
-   "checks.editorAvailable": ["mcp.editor"],
-   "checks.secondOpenRaisesExisting": ["mcp.editor"],
-   "checks.editorOpenOnDesktopCapture": ["mcp.editor", "mcp.perform-action"],
-   "checks.allShapeKindsAndCrop": ["mcp.editor"],
-   "checks.updateAndRemove": ["mcp.editor"],
-   "checks.invalidShapeRejected": ["mcp.editor"],
-   "checks.previewIsMcpImage": ["mcp.editor"],
-   "checks.saveCopy": ["mcp.editor-output"],
-   "checks.saveCopyRefusesOverwrite": ["mcp.editor-output"],
-   "checks.submittedOperationCompleted": ["mcp.editor-output"],
-   "checks.cancelAccepted": ["mcp.editor-output"],
-   "checks.cancelStoresNothing": ["mcp.editor-output"]
-  },
-  "editor_tools_check": {
-   "checks.every new kind was created": ["cli.editor"],
-   "checks.tool step": ["editor.tool-step"],
-   "checks.tool pen": ["editor.tool-pen"],
-   "checks.tool ellipse": ["editor.tool-ellipse"],
-   "checks.tool line": ["editor.tool-line"],
-   "checks.Next number sets the placed step": ["editor.step-number"],
-   "checks.blur style pixelate": ["editor.blur-style"],
-   "checks.clipboard bytes are the copied PNG": ["editor.copy-image"],
-   "checks.redacted token is black in the paste": ["editor.copy-image"],
-   "checks.upload completed": ["editor.upload"]
-  },
-  "record_run": {
-   "rounds": ["cli.recording", "bar.record", "bar.pause", "bar.stop", "review.format"]
-  }
- }
+ ]
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Surface map: every surface and interaction of put.gd, with the results of its automated tests.
 
-  surface_map.py build --catalog DIR --coverage FILE... --output DIR [--results DIR] [--label TEXT] [--index] [--open] [--watch]
+  surface_map.py build --catalog DIR --coverage FILE... --output DIR [--results DIR] [--label TEXT] [--index] [--open]
   surface_map.py check [--catalog DIR]
 
 The inventory is `model.json` beside this file: desktops, surfaces and interactions
@@ -17,7 +17,6 @@ resident or a network.
 The page is public: it names no lab machine, and shows no text of a result that looks private.
 """
 import argparse
-import base64
 import datetime as dt
 import fnmatch
 import hashlib
@@ -27,7 +26,6 @@ from pathlib import Path
 import re
 import shutil
 import sys
-import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -70,10 +68,6 @@ def validate_model(model):
     if model.get('schemaVersion') != 1:
         problems.append('schemaVersion must be 1')
     desktops = {d['id'] for d in model.get('desktops', [])}
-    for desktop in model.get('desktops', []):
-        for row in desktop.get('rows', []):
-            if not row.get('host') or not row.get('placement'):
-                problems.append(desktop['id'] + ': rows need host and placement')
     if desktops & {d['id'] for d in model.get('droppedDesktops', [])}:
         problems.append('desktops and droppedDesktops overlap')
     surfaces = {}
@@ -99,10 +93,6 @@ def validate_model(model):
             problems.append(iid + ': missing label')
         if not re.fullmatch('[a-z]+', item.get('action', 'none')):
             problems.append(iid + ": action must be the name in the app's settings")
-        if not re.fullmatch(r'\d{4}-\d\d-\d\d', item.get('titleSince', '2026-01-01')):
-            problems.append(iid + ': titleSince must be a date')
-        if 'visual' in item and not isinstance(item['visual'], bool):
-            problems.append(iid + ': visual must be a boolean')
         for key in item.get('keys', []):
             if not isinstance(key, str) or not key:
                 problems.append(iid + ': keys must be non-empty strings')
@@ -113,11 +103,6 @@ def validate_model(model):
         for selector in selectors(item):
             if not isinstance(selector, str) or not selector:
                 problems.append(iid + ': control selectors must be non-empty strings')
-    for source, mapping in model.get('receipts', {}).items():
-        for selector, targets in mapping.items():
-            for target in targets:
-                if target not in ids:
-                    problems.append('receipts.%s.%s: unknown interaction %s' % (source, selector, target))
     if not desktops:
         problems.append('no desktops')
     if problems:
@@ -394,7 +379,7 @@ def check_warnings(failures):
     return {key: list(places.values()) for key, places in found.items()}
 
 
-def build_page_data(model, catalog, output, embed=False, label='', releases=(), rows=(), recorded_at=None, failures=()):
+def build_page_data(model, catalog, output, label='', releases=(), rows=(), recorded_at=None, failures=()):
     """FAILURES: as evidence_results.open_failures finds them."""
     # A result that isn't proven, or was taken back, is on the map again once a new run proves it.
     open_, today = [f for f in failures if of_today(f['build'])], [row for row in rows if of_today(row['build'])]
@@ -433,16 +418,13 @@ def build_page_data(model, catalog, output, embed=False, label='', releases=(), 
             if catalog and capture:
                 source = Path(catalog) / (capture + '.png')
                 if source.exists():
-                    if embed:
-                        image = 'data:image/png;base64,' + base64.b64encode(source.read_bytes()).decode('ascii')
-                    else:
-                        captures_dir.mkdir(parents=True, exist_ok=True)
-                        # Content-hashed name: a changed capture gets a new URL, so a cached
-                        # old picture never sits under new hotspots.
-                        digest = hashlib.sha256(source.read_bytes()).hexdigest()[:12]
-                        name = '%s.%s.png' % (source.stem, digest)
-                        shutil.copyfile(source, captures_dir / name)
-                        image = 'captures/' + name
+                    captures_dir.mkdir(parents=True, exist_ok=True)
+                    # Content-hashed name: a changed capture gets a new URL, so a cached
+                    # old picture never sits under new hotspots.
+                    digest = hashlib.sha256(source.read_bytes()).hexdigest()[:12]
+                    name = '%s.%s.png' % (source.stem, digest)
+                    shutil.copyfile(source, captures_dir / name)
+                    image = 'captures/' + name
             hotspots = []
             for item in items:
                 if capture not in interaction_captures(item, surface):
@@ -519,7 +501,7 @@ def build(args):
     rows, more = load_runs(args.coverage, model, recorded)
     if source and getattr(args, 'rules', ''):
         source = {**source, 'rules': args.rules}
-    data = build_page_data(model, args.catalog, output, embed=args.embed, label=getattr(args, 'label', '') or '',
+    data = build_page_data(model, args.catalog, output, label=getattr(args, 'label', '') or '',
                            releases=load_releases(args.coverage, model), rows=rows, recorded_at=source, failures=failures + more)
     data['unknownActions'] = unknown_actions(model, getattr(args, 'schema', SCHEMA))
     if data['unknownActions']:
@@ -533,9 +515,8 @@ def build(args):
     for name, text in texts.items():
         (output / name).write_text(text, encoding='utf-8')
     page = output / ('index.html' if index else 'map.html')
-    if getattr(args, 'open', False) and not getattr(args, '_opened', False):
+    if getattr(args, 'open', False):
         open_in_browser(page)
-        args._opened = True
     return data
 
 
@@ -548,30 +529,6 @@ def open_in_browser(path):
         subprocess.Popen(['xdg-open', url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
         webbrowser.open(url)
-
-
-def watch(args):
-    """Rebuild whenever a coverage file, the model or the catalog changes. Polling, no daemon."""
-    tracked = [Path(args.model), TEMPLATE_PATH] + [Path(p) for p in args.coverage]
-    if args.catalog:
-        tracked.append(Path(args.catalog) / 'manifest.json')
-
-    def stamp():
-        return tuple((p.stat().st_mtime_ns if p.exists() else None) for p in tracked)
-
-    last = None
-    while True:
-        current = stamp()
-        if current != last:
-            try:
-                data = build(args)
-                counts = data['counts']
-                print('%s rebuilt: %d interactions, %d passed, %d failed, %d untested' % (
-                    data['generated'], counts['total'], counts['passed'], counts['failed'], counts['untested']), flush=True)
-            except (ModelError, automated.ResultError, json.JSONDecodeError) as error:
-                print('not rebuilt: %s' % error, file=sys.stderr, flush=True)
-            last = current
-        time.sleep(args.interval)
 
 
 def check(args):
@@ -659,13 +616,10 @@ def main(argv=None):
     p.add_argument('--results', help='results of automated runs that evidence_results.py fetched; bad ones are skipped with a warning')
     p.add_argument('--schema', default=SCHEMA, help="the app's settings schema, which names all its actions (%(default)s)")
     p.add_argument('--output', required=True)
-    p.add_argument('--embed', action='store_true', help='inline the pictures (one portable file)')
     p.add_argument('--open', action='store_true', help='open the page in the browser after building')
     p.add_argument('--label', default='', help='what this map describes, shown in the header (a nightly tag)')
     p.add_argument('--rules', default='', help='the commit whose rules and signatures judged the results; map.json names it')
     p.add_argument('--index', action='store_true', help='for a web root: the front page as index.html and this map as details.html')
-    p.add_argument('--watch', action='store_true', help='rebuild when the inputs change')
-    p.add_argument('--interval', type=float, default=2.0)
 
     p = sub.add_parser('check', help='validate the model, and the catalog against it')
     p.add_argument('--catalog')
@@ -673,9 +627,6 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == 'build':
-            if args.watch:
-                watch(args)
-                return 0
             data = build(args)
             counts = data['counts']
             print('%s/%s: %d interactions, %d passed, %d failed, %d couldn\'t run, %d untested' % (

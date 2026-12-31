@@ -91,7 +91,6 @@ HOSTS = {host: (ADDRESSES.get(host), desktop) for host, desktop in {  # the addr
 }.items()}
 GNOME_HOSTS = frozenset(host for host, (_, desktop) in HOSTS.items() if 'GNOME' in desktop)
 USER = os.environ.get('PUTGD_LAB_USER') or os.environ.get('USER', '')
-CONTAINER = Path('/etc/lab/session.env')     # every desktop image of https://github.com/putgd/lab has it
 IDENTITY = Path(os.environ['PUTGD_LAB_SSH_KEY']).expanduser() if os.environ.get('PUTGD_LAB_SSH_KEY') else None
 PINS = Path.home() / 'work/put.gd/work/remote-builders'  # <host>/known_hosts
 LOCK_DIR = '~/putgd-lab/locks'
@@ -126,11 +125,6 @@ HOST_SERVICES = ('putgd-signer.service',)
 LEFTOVER_PATHS = ('.local/share/applications/*putgd*.desktop',
                   '.local/share/gnome-shell/extensions/putgd@put.gd',
                   '.local/share/putgd', '.cache/putgd', '.config/putgd')
-
-
-def in_container():
-    """True in a desktop container of the lab's cluster. It is one run's alone, so it has no lock."""
-    return CONTAINER.is_file()
 
 
 class LockError(Exception):
@@ -853,47 +847,6 @@ def quiet_holder(directory=None, session=None, clock=None):
     return (f'{record["owner"]} ({record["session"]}) holds this host\'s quiet lease for "{record["purpose"]}" '
             f'({current["state"]}, expires in {expiry}). Do other work and retry later; never sleep waiting '
             f'for it. Your own lease: set {SESSION_VARIABLE} to its session')
-
-
-def refuse_while_quiet(what, directory=None, session=None):
-    """The one check the lab's recording, replay, benchmark and race-loop helpers make before they start:
-    exit with the reason while another session holds this host's quiet lease."""
-    reason = quiet_holder(directory, session)
-    if reason:
-        raise SystemExit(f'{what} not started: {reason}')
-
-
-def lock_problem(directory=None, session=None, clock=None, resource='desktop'):
-    """Return why this host's lock is not the caller's, or None.
-
-    The caller is `session`, by default $PUTGD_LAB_SESSION (which `run` sets). A host with no lock
-    directory is not a shared builder (a VM guest, a sandbox) and has no lock to hold: None."""
-    session = os.environ.get(SESSION_VARIABLE, '') if session is None else session
-    directory = Path(directory or LOCK_DIR).expanduser()
-    if not directory.is_dir():
-        return None
-    if not session:
-        return f'{SESSION_VARIABLE} is not set to the session that holds this host\'s {RESOURCES[resource]} lock'
-    try:
-        Desktop(directory, socket.gethostname(), clock or now_utc, resource=resource).held(session)
-    except LockError as error:
-        return str(error)
-    return None
-
-
-def refuse_unless_held(what, directory=None, session=None, resource='desktop'):
-    """The check the lab's package-installing and desktop-driving helpers make before they change
-    anything on a builder: exit with the reason unless the caller holds this host's lock."""
-    reason = lock_problem(directory, session, resource=resource)
-    if reason:
-        raise SystemExit(f'{what} not started: {reason}. Run it through desktop_lock.py run HOST ... -- CMD')
-
-
-def held_check_script(session, resource='desktop'):
-    """A shell script printing lock_problem() for `session` as JSON on the host it runs on, for a
-    workstation driver to send through its own transport to the host it will change."""
-    check = f'print(json.dumps({{"problem": lock_problem(session={session!r}, resource={resource!r})}}))'
-    return "python3 - <<'PUTGD_LOCK'\n" + Path(__file__).read_text() + '\n' + check + '\nPUTGD_LOCK\n'
 
 
 def remote(payload):

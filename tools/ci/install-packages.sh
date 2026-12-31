@@ -8,23 +8,6 @@
 # so a later attempt sees a settled mirror sync or other mirrors:
 #   PUTGD_PKG_ATTEMPTS  online attempts (default 4)
 #   PUTGD_PKG_BACKOFF   seconds before the first retry (default 30)
-#   PUTGD_PKG_CACHE     optional snapshot directory, restored and saved by
-#                       actions/cache. Online attempts work in PUTGD_PKG_CACHE.live,
-#                       seeded from the snapshot, so cached packages are not
-#                       downloaded again. After an online success the snapshot is
-#                       replaced by that metadata and exactly the installed
-#                       packages. When every online attempt fails, one more attempt
-#                       installs offline from the snapshot's metadata and packages.
-#                       On apt the snapshot also keeps the sources it was built with:
-#                       apt names its metadata files after the source URI, so the
-#                       offline attempt reads them through those sources, not the
-#                       host's, and a snapshot made in a container serves a runner.
-#   PUTGD_PKG_ATTEMPTS=0 skips the online attempts and installs from the snapshot.
-#   PUTGD_PKG_REUSE_METADATA=true (apt) never refreshes the indexes: every attempt uses the
-#                       ones an earlier install of the same job downloaded, and fails when
-#                       there are none or a package can't be downloaded against them. Adding
-#                       packages to a snapshot this way keeps its indexes matching its .debs.
-# With --download-only (adding packages to a snapshot) there is no offline fallback.
 #   PUTGD_PKG_TIMEOUT   seconds one attempt may take (default 900)
 #   PUTGD_PKG_STALL     seconds an attempt may print nothing (default 600)
 # A stalled mirror connection can hang apt or dnf for good (#467): an attempt
@@ -55,8 +38,6 @@ attempts=${PUTGD_PKG_ATTEMPTS:-4}
 delay=${PUTGD_PKG_BACKOFF:-30}
 limit=${PUTGD_PKG_TIMEOUT:-900}
 stall=${PUTGD_PKG_STALL:-600}
-snapshot=${PUTGD_PKG_CACHE:-}
-live=${snapshot:+$snapshot.live}
 options=() packages=()
 for arg in "$@"; do
   case "$arg" in -*) options+=("$arg") ;; *) packages+=("$arg") ;; esac
@@ -73,16 +54,6 @@ apt_root=${PUTGD_APT_ROOT:-/etc/apt}
 mirror_list=$apt_root/putgd-mirrors.txt
 apt_network=(-o Acquire::Retries=3 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60)
 dnf_network=(--setopt=retries=10 --setopt=timeout=60 --setopt=minrate=1000)
-
-# dnf/apt-get options that keep metadata and packages in DIR.
-cache_options() {
-  if [ "$manager" = dnf ]; then
-    printf '%s\n' --setopt=keepcache=True "--setopt=cachedir=$1" "--setopt=system_cachedir=$1"
-  else
-    mkdir -p "$1/lists/partial" "$1/archives/partial"
-    printf '%s\n' -o "Dir::State::Lists=$1/lists/" -o "Dir::Cache::Archives=$1/archives/"
-  fi
-}
 
 # bounded COMMAND...: run COMMAND until the attempt's deadline, or until it has
 # printed nothing for $stall seconds. Why it was stopped goes to $log.stopped.
@@ -114,7 +85,6 @@ bounded() {
 # One online attempt; $1 is the attempt number.
 online() {
   local extra=()
-  [ -z "$live" ] || mapfile -t extra < <(cache_options "$live")
   if [ "$manager" = dnf ]; then
     [ "$1" -eq 1 ] || extra+=(--refresh)
     if [ ${#packages[@]} -eq 0 ]; then
@@ -125,71 +95,12 @@ online() {
   else
     # A stopped attempt can leave dpkg half done; apt-get refuses to install until it is finished.
     [ -z "$interrupted" ] || bounded dpkg --configure -a || return
-    if [ -z "${PUTGD_PKG_REUSE_METADATA:-}" ]; then
-      bounded apt-get update --error-on=any "${apt_network[@]}" "${extra[@]}" || return
-    elif ! compgen -G "$live/lists/*Packages*" >/dev/null; then
-      echo 'E: no package indexes of an earlier install to reuse'
-      return 1
-    fi
+    bounded apt-get update --error-on=any "${apt_network[@]}" "${extra[@]}" || return
     [ ${#packages[@]} -gt 0 ] || return 0
     # Two phases, so the time limit can never stop dpkg halfway: a stopped download leaves the system
     # untouched and the snapshot fallback starts from the state it was in, while a started install runs to the end.
     DEBIAN_FRONTEND=noninteractive bounded apt-get install -y --download-only "${apt_network[@]}" \
       "${extra[@]}" "${options[@]}" "${packages[@]}" || return
-    [[ " ${options[*]} " == *" --download-only "* ]] ||
-      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-download "${extra[@]}" "${options[@]}" "${packages[@]}"
-  fi
-}
-
-# Keep the apt sources beside the metadata that was downloaded through them.
-save_sources() {
-  local file list=$apt_root/sources.list parts=$apt_root/sources.list.d
-  # The sources apt really reads, so a custom APT_CONFIG is followed (PUTGD_APT_ROOT overrides, for tests).
-  if [ -z "${PUTGD_APT_ROOT:-}" ] && command -v apt-config >/dev/null; then
-    eval "$(apt-config shell list Dir::Etc::sourcelist/f parts Dir::Etc::sourceparts/d)"
-    parts=${parts%/}
-  fi
-  mkdir -p "$1/sources"
-  rm -f "$1"/sources/*
-  # apt picks the parser by the file name's extension: keep .sources for a deb822 main file.
-  if [ -s "$list" ]; then
-    case "$list" in *.sources) cp "$list" "$1/sources/00-sources-list.sources" ;; *) cp "$list" "$1/sources/00-sources-list.list" ;; esac
-  fi
-  for file in "$parts"/*.list "$parts"/*.sources; do
-    [ ! -f "$file" ] || cp "$file" "$1/sources/"
-  done
-  # No sources found: save none, so the offline install keeps the host's own instead of an empty set.
-  rmdir "$1/sources" 2>/dev/null || true
-}
-
-# Install from the snapshot. On apt, packages its indexes name but it has no archive of (a snapshot
-# restored from an older package list) are downloaded first, against those same indexes, so the
-# whole transaction comes from one index generation. Returns 2 when it failed before dpkg started,
-# so a fresh online transaction can still run.
-offline() {
-  local extra=() uris lacking
-  mapfile -t extra < <(cache_options "$snapshot")
-  if [ "$manager" = apt-get ] && [ -d "$snapshot/sources" ]; then
-    extra+=(-o Dir::Etc::sourcelist=/dev/null -o "Dir::Etc::sourceparts=$snapshot/sources")
-  fi
-  if [ "$manager" = dnf ]; then
-    bounded dnf install -y --cacheonly "${extra[@]}" "${options[@]}" "${packages[@]}"
-  else
-    [ -z "$interrupted" ] || dpkg --configure -a || return
-    # The archives the transaction needs that the snapshot lacks; it fails here, before anything is
-    # installed, when its indexes can't satisfy the list at all.
-    uris=$(DEBIAN_FRONTEND=noninteractive apt-get install -y --print-uris -qq "${extra[@]}" "${options[@]}" "${packages[@]}") ||
-      { printf '%s\n' "$uris"; return 2; }
-    if [ -n "$uris" ]; then
-      lacking=$(cut -d' ' -f2 <<< "$uris" | tr '\n' ' ')
-      echo "$(wc -l <<< "$uris") $lacking" > "$log.lacking"
-      echo "The package snapshot lacks $(wc -l <<< "$uris") archives; downloading them against its own indexes: $lacking"
-      use_last_resort_mirrors || true
-      DEBIAN_FRONTEND=noninteractive bounded apt-get install -y --download-only "${apt_network[@]}" \
-        "${extra[@]}" "${options[@]}" "${packages[@]}" ||
-        { echo "E: could not download the archives the package snapshot lacks: $lacking"; return 2; }
-    fi
-    # Nothing is downloaded, so no time limit that could stop dpkg halfway.
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-download "${extra[@]}" "${options[@]}" "${packages[@]}"
   fi
 }
@@ -232,31 +143,6 @@ use_last_resort_mirrors() {
   echo "Last-resort mirrors from $PUTGD_APT_LAST_RESORT_MIRRORS, fastest first: $(tr '\n' ' ' <<< "$ranked")"
 }
 
-# Replace the snapshot with the live metadata and the installed packages only.
-refresh_snapshot() {
-  if [ "$manager" = dnf ]; then
-    find "$live" -path '*/packages/*.rpm' -printf '%f\n' | sort > "$log.cached"
-    rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm\n' | sort > "$log.installed"
-    comm -23 "$log.cached" "$log.installed" | while read -r stale; do
-      find "$live" -path "*/packages/$stale" -delete
-    done
-    rm -f "$log.cached" "$log.installed"
-  else
-    local extra=()
-    mapfile -t extra < <(cache_options "$live")
-    apt-get autoclean "${extra[@]}" >/dev/null
-    save_sources "$live"
-  fi
-  rm -rf "$snapshot.new"
-  # Hard links: nothing writes to the live cache after this.
-  cp -al "$live" "$snapshot.new"
-  echo "$(date -u +%FT%RZ)${GITHUB_RUN_ID:+ by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID}" \
-    > "$snapshot.new/putgd-snapshot"
-  rm -rf "$snapshot"
-  mv "$snapshot.new" "$snapshot"
-  [ -z "${GITHUB_ENV:-}" ] || echo 'PUTGD_PKG_CACHE_REFRESHED=true' >> "$GITHUB_ENV"
-}
-
 reported=
 # report LEVEL ATTEMPT OUTCOME [DETAIL]
 report() {
@@ -289,18 +175,12 @@ failure() {
   fi
 }
 
-if [ -n "$snapshot" ] && [ -d "$snapshot" ] && [ ! -e "$live" ]; then
-  cp -a "$snapshot" "$live"
-  rm -f "$live/putgd-snapshot"
-fi
-
 interrupted=
 for ((attempt = 1; attempt <= attempts; attempt++)); do
   rm -f "$log.stopped"
   deadline=$((SECONDS + limit))
   if online "$attempt" 2>&1 | tee "$log"; then
     [ "$attempt" -eq 1 ] || report notice "$attempt of $attempts" '**passed on retry**'
-    [ -z "$snapshot" ] || [ ${#packages[@]} -eq 0 ] || refresh_snapshot
     exit 0
   fi
   error=$(failure)
@@ -324,35 +204,6 @@ done
 if [ ${#packages[@]} -eq 0 ]; then
   report error '-' '**failed**: package metadata could not be refreshed'
   exit 1
-elif [[ " ${options[*]} " == *" --download-only "* ]]; then
-  report error '-' '**failed**: the packages could not be downloaded into the snapshot'
-  exit 1
-fi
-if [ -n "$snapshot" ] && [ -f "$snapshot/putgd-snapshot" ]; then
-  saved=$(cat "$snapshot/putgd-snapshot")
-  rm -f "$log.stopped" "$log.lacking"
-  deadline=$((SECONDS + limit))
-  status=0
-  offline 2>&1 | tee "$log" || status=$?
-  if [ "$status" -eq 0 ]; then
-    if [ -e "$log.lacking" ]; then
-      read -r count lacking < "$log.lacking"
-      report warning snapshot "**installed offline from the package snapshot** saved $saved; archives it lacked, downloaded against its indexes: $count" "$lacking"
-    else
-      report warning snapshot "**installed offline from the package snapshot** saved $saved"
-    fi
-    exit 0
-  fi
-  if [ -e "$log.lacking" ]; then
-    read -r count lacking < "$log.lacking"
-    report error snapshot "**failed**; archives it lacked: $count: $lacking" "$(failure)"
-  else
-    report error snapshot '**failed**' "$(failure)"
-  fi
-  # dpkg started: never run a second transaction over a half-done one.
-  [ "$status" -eq 2 ] || exit 1
-else
-  report error snapshot '**failed**: no package snapshot to install from'
 fi
 if [ "$manager" = apt-get ] && [ -n "${PUTGD_APT_LAST_RESORT_MIRRORS:-}" ]; then
   rm -f "$log.stopped"
