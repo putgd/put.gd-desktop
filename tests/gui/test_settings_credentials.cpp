@@ -20,6 +20,7 @@
 #include "ui/CustomUploaderPanel.h"
 #include "ui/EncryptedLinksPanel.h"
 #include "app/DestinationStatus.h"
+#include "app/ErrorLog.h"
 #include "app/SetupService.h"
 #include "core/DestinationCheck.h"
 #include <QAccessible>
@@ -36,6 +37,7 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QToolTip>
+#include <QTreeWidget>
 // Secrets typed, stored or revealed in Settings never reach the configuration,
 // saved view state, a credential hint reply or another destination.
 class SettingsGui:public QObject {
@@ -375,8 +377,9 @@ private slots:
   QJsonArray profiles;for(const auto& [kind,settings]:kinds)profiles.append(QJsonObject{{"id","demo-"+kind},{"label",kind},{"provider",kind},{"settings",settings},{"credentials",kind=="s3"?login:none}});
   auto doc=Settings::defaults();doc["profiles"]=profiles;const auto saved=service.save(doc,{});QVERIFY2(saved,qPrintable(saved.error.message));
   UiSessionFixture fixture(service,secrets);fixture.setup.setNamedCredentials(sftp::namedCredentials);
+  ErrorLog log(fixture.operations());fixture.server.setErrorLog(&log);QVERIFY(!log.record("upload",{"s3_network","Upload failed.",{}}).isEmpty());
   MainWindow window(fixture.session);window.resize(1000,640);window.show();window.activateWindow();QVERIFY(putgd::test::waitForWindowActive(&window));
-  auto* header=window.findChild<Ui::WindowHeader*>("windowHeader");auto* menu=header->menuButton();QStringList wrong;QHash<QString,QList<QWidget*>> orders;
+  auto* header=window.findChild<Ui::WindowHeader*>("windowHeader");auto* menu=header->menuButton();QStringList wrong;QHash<QString,QList<QPointer<QWidget>>> orders;
   const auto name=[](QWidget* w){for(auto* at=w;at;at=at->parentWidget())if(!at->objectName().isEmpty())return at->objectName();return QString(w->metaObject()->className());};
   const auto press=[&](Qt::Key key,const QString& page){QList<QWidget*> stops;menu->setFocus(Qt::TabFocusReason);
    do{QTest::keyClick(window.focusWidget(),key,key==Qt::Key_Backtab?Qt::ShiftModifier:Qt::NoModifier);stops.append(window.focusWidget());}while(stops.last()&&stops.last()!=menu&&stops.size()<200);
@@ -390,11 +393,11 @@ private slots:
    putgd::test::settle(20);auto there=press(again?Qt::Key_Backtab:Qt::Key_Tab,page);
    for(auto* control:body->findChildren<QWidget*>())if(control->isVisible()&&control->isEnabled()&&(control->focusPolicy()&Qt::TabFocus)&&!control->focusProxy()&&!there.contains(control))wrong.append(QString("%1: %2 never reaches %3").arg(page,key,name(control)));
    if(again){
-    std::reverse(there.begin(),there.end());
+    std::reverse(there.begin(),there.end());QList<QWidget*> first;for(const auto& stop:std::as_const(orders[page]))if(stop)first.append(stop);
     // A page can show more or fewer controls by then. Those it had both times keep their order.
-    auto first=orders[page],second=there;first.removeIf([&](QWidget* stop){return !there.contains(stop);});second.removeIf([&](QWidget* stop){return !orders[page].contains(stop);});
+    auto second=there;second.removeIf([&](QWidget* stop){return !first.contains(stop);});first.removeIf([&](QWidget* stop){return !there.contains(stop);});
     if(first.size()<8||first!=second)wrong.append(page+": Shift+Tab goes another way back");
-   }else orders[page]=there;
+   }else for(auto* stop:there)orders[page].append(stop);
    // The parts in the order they come: the header, the list and its button, the page, what stands below it, and the header's window buttons.
    QString parts;QRect before;QWidget* last=nullptr;for(auto* stop:there){const QChar part=header->isAncestorOf(stop)?'h':list->parentWidget()->isAncestorOf(stop)&&!shown->isAncestorOf(stop)?'l':below.contains(stop->objectName())?'b':stop!=shown&&shown->isAncestorOf(stop)?'p':'-';if(part!='-'&&!parts.endsWith(part))parts.append(part);
     if(part!='p')continue;
@@ -404,7 +407,10 @@ private slots:
    if(!parts.startsWith("hlpb")||parts.count('p')!=1||parts.count('b')!=1)wrong.append(QString("%1: with %2 the parts come as %3").arg(page,key,parts));};
   for(int time=0;time<2;++time){
    window.navigate("settings");auto* tabs=window.findChild<QTabWidget*>("settingsTabs");
-   for(const char* page:{"General","Capture","Output","Shorteners","Text","Shortcuts","Advanced","Errors"}){window.settings()->showPage(page);walk(window.findChild<QWidget*>("settingsNavigation"),tabs->currentWidget(),page,{"reloadConflict","retryAutosave"});}
+   for(const char* page:{"General","Capture","Output","Shorteners","Text","Shortcuts","Advanced","Errors"}){window.settings()->showPage(page);
+    // A selected entry's facts are made when it is selected.
+    if(QString(page)=="Errors"){auto* table=window.findChild<QTreeWidget*>("errorLogTable");PUTGD_TRY_COMPARE(table->topLevelItemCount(),1);table->setCurrentItem(table->topLevelItem(0));PUTGD_TRY_VERIFY(window.findChild<QWidget*>("errorLogFact_When"));}
+    walk(window.findChild<QWidget*>("settingsNavigation"),tabs->currentWidget(),page,{"reloadConflict","retryAutosave"});}
    window.navigate("destinations");auto* scroll=window.findChild<QScrollArea*>("destinationScroll");auto* advanced=window.findChild<QToolButton*>("advancedSettings");
    for(const auto& [kind,settings]:kinds){QVERIFY(window.settings()->selectDestination("demo-"+kind));
     if(kind==http::providerId)for(const char* add:{"uploaderAddHeader","uploaderAddParameter","uploaderAddField","uploaderAddSecret"})window.findChild<QPushButton*>(add)->click();
