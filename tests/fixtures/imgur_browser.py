@@ -20,23 +20,17 @@ Browser.close, ends on SIGTERM), stubborn (ignores both), nopage (Vivaldi: no fi
 it opens answers nothing until it navigates), killworker (SIGKILLs its worker on the first navigation,
 then hangs until a signal ends it).
 """
-import base64
-import hashlib
 import http.server
 import json
 import os
 import random
 import re
-import signal
-import socket
 import string
 import sys
 import threading
 
 STATE = os.environ.get('IMGUR_FAKE_STATE', '')
-MODE = os.environ.get('IMGUR_FAKE_MODE', 'ok')
 NAME = 'chromium'
-VISIBLE = False
 
 
 def state(*parts):
@@ -50,15 +44,6 @@ def note(name, line):
         f.write(line + '\n')
 
 
-def vanish():
-    """A person closing the window: the browser ends at once (its pid file goes with it)."""
-    try:
-        os.remove(state('pids', str(os.getpid())))
-    except OSError:
-        pass
-    os._exit(0)
-
-
 def token(n=7):
     return ''.join(random.choice(string.ascii_letters + string.digits) for _ in range(n))
 
@@ -69,17 +54,12 @@ class Page:
     def __init__(self, emit):
         # Each call is reported as it starts and again with its answer, as the page hook does.
         self.emit = lambda report: (emit({'m': report['m'], 'u': report['u'], 'p': 'start', 'a': report.get('a', '')}), emit(report))
-        self.start = lambda m, u, a='': emit({'m': m, 'u': u, 'p': 'start', 'a': a})
         self.url = ''
         self.base = ''
-        self.uploads = []
         self.notice = ''
 
     def navigate(self, url, intercept):
         self.url = url
-        # A person closing the visible window instead of signing in.
-        if MODE == 'closes' and VISIBLE and url.endswith('/signin'):
-            vanish()
         scheme_host = url.split('/upload')[0] if '/upload' in url else url.rsplit('/', 1)[0]
         self.base = scheme_host
         # The page loads its own scripts and an ad; the worker decides each.
@@ -88,13 +68,12 @@ class Page:
         intercept('https://ads.example.net/track.js')
 
     def state_json(self):
-        text = 'Content not available in your region' if MODE == 'region' else (self.notice or 'Upload images')
-        return json.dumps({'ready': MODE not in ('layout', 'region'), 'state': 'complete', 'authed': MODE == 'signedin',
-                           'large': False, 'captcha': False, 'text': text, 'origin': self.base})
+        return json.dumps({'ready': True, 'state': 'complete', 'authed': False,
+                           'large': False, 'captcha': False, 'text': self.notice or 'Upload images', 'origin': self.base})
 
     def evaluate(self, expression):
         if 'is_authed' in expression and 'JSON.stringify(/' in expression:
-            return json.dumps(MODE == 'signedin')
+            return json.dumps(False)
         if 'readyState' in expression:
             return self.state_json()
         if 'putgd-handoff' in expression:
@@ -127,48 +106,12 @@ class Page:
         # or a client_id in the call's address (played as Firefox).
         auth = 'Client-ID fixtureclient1' if not NAME.startswith('firefox') else ''
         query = '?client_id=fixtureclient1' if NAME.startswith('firefox') else ''
-        if MODE == 'noclient':
-            auth, query = '', ''
-        if MODE == 'captchaupload':
-            # The check's answer arrives while the upload call is already out; then the browser dies.
-            self.emit({'m': 'POST', 'u': api + 'album' + query, 's': 200, 'b': json.dumps({'data': {'id': 'alb' + token(4), 'deletehash': 'albdel' + token(8)}}), 'a': auth})
-            self.start('POST', api + 'upload' + query, auth)
-            self.emit({'m': 'POST', 'u': api + 'upload/checkcaptcha' + query, 's': 200, 'b': json.dumps({'data': {'OverLimit': 1}}), 'a': auth})
-            import time
-            time.sleep(0.5)
-            vanish()
-        if MODE in ('challenge', 'challengeclosed'):
-            # Imgur asks for a check before the upload. Headless, that is all; in put.gd's visible window a
-            # person completes it (played here after a moment) and the page goes on with the upload, or
-            # (challengeclosed) closes the window instead.
-            note('challenges.log', 'visible' if VISIBLE else 'headless')
-            self.emit({'m': 'POST', 'u': api + 'album' + query, 's': 200, 'b': json.dumps({'data': {'id': 'alb' + token(4), 'deletehash': 'albdel' + token(8)}}), 'a': auth})
-            self.emit({'m': 'POST', 'u': api + 'upload/checkcaptcha' + query, 's': 200, 'b': json.dumps({'data': {'OverLimit': 1, 'UploadCount': 51}}), 'a': auth})
-            if not VISIBLE:
-                return
-            if MODE == 'challengeclosed':
-                vanish()
-            import time
-            time.sleep(1)
-        if MODE == 'ratelimit':
-            self.emit({'m': 'POST', 'u': api + 'album', 's': 429, 'b': '{"data":{"error":"Too Many Requests"}}', 'a': auth})
-            return
         album = {'id': 'alb' + token(4), 'deletehash': 'albdel' + token(8)}
         self.emit({'m': 'POST', 'u': api + 'album' + query, 's': 200, 'b': json.dumps({'data': album, 'success': True}), 'a': auth})
         self.emit({'m': 'POST', 'u': api + 'upload/checkcaptcha', 's': 200, 'b': json.dumps({'data': {'OverLimit': 0, 'UploadCount': 1}}), 'a': auth})
-        if MODE == 'refuse':
-            self.emit({'m': 'POST', 'u': api + 'upload', 's': 400, 'b': json.dumps({'data': {'error': "We don't support that file type!"}}), 'a': auth})
-            return
-        if MODE == 'uploadlost':
-            # The upload call goes out, and the browser dies before its answer.
-            self.start('POST', api + 'upload' + query, auth)
-            import time
-            time.sleep(0.3)
-            vanish()
         image = token(7)
         with open(state('uploaded', image), 'wb') as f:
             f.write(data)
-        self.uploads.append(image)
         deletehash = 'del' + token(12)
         with open(state('hashes', deletehash), 'w') as f:
             f.write(image)
@@ -176,11 +119,6 @@ class Page:
         self.emit({'m': 'POST', 'u': api + 'upload' + query, 's': 200, 'a': auth,
                    'b': json.dumps({'data': {'id': image, 'deletehash': deletehash, 'link': link, 'type': 'image/png', 'size': len(data)}, 'success': True})})
         self.emit({'m': 'PUT', 'u': api + 'album/' + album['deletehash'], 's': 200, 'b': '{"success":true}', 'a': auth})
-
-
-def allowed(url):
-    host = url.split('://', 1)[-1].split('/', 1)[0].split(':', 1)[0]
-    return host == '127.0.0.1' or host == 'imgur.com' or host.endswith('.imgur.com')
 
 
 # ---- Chromium: DevTools over fds 3 and 4 ----
@@ -211,19 +149,13 @@ def run_cdp():
             message = json.loads(raw)
             method, params, mid = message.get('method'), message.get('params', {}), message.get('id')
             result = {}
-            if MODE == 'nopage' and 'sessionId' in message and method != 'Page.navigate' and not page.url:
-                continue  # unanswered, as Vivaldi leaves a new tab
             if method == 'Target.getTargets':
-                result = {'targetInfos': [] if MODE == 'nopage' else [{'targetId': 'T1', 'type': 'page', 'url': 'about:blank'}]}
+                result = {'targetInfos': [{'targetId': 'T1', 'type': 'page', 'url': 'about:blank'}]}
             elif method == 'Target.createTarget':
                 result = {'targetId': 'T1'}
             elif method == 'Target.attachToTarget':
                 result = {'sessionId': 'S1'}
             elif method == 'Page.navigate':
-                if MODE == 'killworker':
-                    os.kill(os.getppid(), signal.SIGKILL)
-                    while True:
-                        signal.pause()  # a hung browser: only a signal ends it
                 send({'id': mid, 'sessionId': 'S1', 'result': {'frameId': 'F1'}})
                 page.navigate(params['url'], intercept)
                 continue
@@ -233,7 +165,7 @@ def run_cdp():
             elif method == 'Runtime.evaluate':
                 expression = params.get('expression', '')
                 if expression.startswith('document.querySelector('):
-                    result = {'result': {'type': 'object', 'objectId': 'O1'}} if MODE != 'layout' else {'result': {'type': 'object', 'subtype': 'null'}}
+                    result = {'result': {'type': 'object', 'objectId': 'O1'}}
                 else:
                     result = {'result': {'type': 'string', 'value': page.evaluate(expression)}}
             elif method == 'DOM.setFileInputFiles':
@@ -241,128 +173,12 @@ def run_cdp():
                 page.set_file(params['files'][0])
                 continue
             elif method == 'Browser.close':
-                if MODE in ('noclose', 'stubborn'):
-                    continue
                 send({'id': mid, 'result': {}})
                 return
             reply = {'id': mid, 'result': result}
             if 'sessionId' in message:
                 reply['sessionId'] = message['sessionId']
             send(reply)
-
-
-# ---- Firefox: WebDriver BiDi over a WebSocket ----
-def ws_read(sock, buffer):
-    def need(n):
-        nonlocal buffer
-        while len(buffer) < n:
-            chunk = sock.recv(65536)
-            if not chunk:
-                raise EOFError
-            buffer += chunk
-    while True:
-        need(2)
-        b0, b1 = buffer[0], buffer[1]
-        length, at = b1 & 0x7f, 2
-        if length == 126:
-            need(4); length = int.from_bytes(buffer[2:4], 'big'); at = 4
-        elif length == 127:
-            need(10); length = int.from_bytes(buffer[2:10], 'big'); at = 10
-        masked = b1 & 0x80
-        mask = b''
-        if masked:
-            need(at + 4); mask = buffer[at:at + 4]; at += 4
-        need(at + length)
-        payload = bytearray(buffer[at:at + length])
-        buffer = buffer[at + length:]
-        if masked:
-            for i in range(len(payload)):
-                payload[i] ^= mask[i % 4]
-        opcode = b0 & 0x0f
-        if opcode == 0x8:
-            raise EOFError
-        if opcode == 0x1:
-            return bytes(payload), buffer
-
-
-def ws_send(sock, lock, text):
-    data = text.encode()
-    header = bytearray([0x81])
-    if len(data) < 126:
-        header.append(len(data))
-    elif len(data) < 65536:
-        header.append(126); header += len(data).to_bytes(2, 'big')
-    else:
-        header.append(127); header += len(data).to_bytes(8, 'big')
-    with lock:
-        sock.sendall(bytes(header) + data)
-
-
-def run_bidi():
-    server = socket.socket()
-    server.bind(('127.0.0.1', 0))
-    server.listen(1)
-    port = server.getsockname()[1]
-    sys.stderr.write(f'WebDriver BiDi listening on ws://127.0.0.1:{port}\n')
-    sys.stderr.flush()
-    conn, _ = server.accept()
-    head = b''
-    while b'\r\n\r\n' not in head:
-        head += conn.recv(4096)
-    key = [line.split(b':', 1)[1].strip() for line in head.split(b'\r\n') if line.lower().startswith(b'sec-websocket-key:')][0]
-    accept = base64.b64encode(hashlib.sha1(key + b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest())
-    conn.sendall(b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + b'\r\n\r\n')
-    lock = threading.Lock()
-
-    def send(message):
-        ws_send(conn, lock, json.dumps(message))
-
-    page = Page(lambda report: send({'type': 'event', 'method': 'script.message', 'params': {'channel': 'putgd', 'data': {'type': 'string', 'value': json.dumps(report)}}}))
-    pending = {}
-
-    def intercept(url):
-        rid = 'r' + token(5)
-        pending[rid] = url
-        send({'type': 'event', 'method': 'network.beforeRequestSent', 'params': {'isBlocked': True, 'request': {'request': rid, 'url': url}}})
-
-    buffer = b''
-    while True:
-        try:
-            raw, buffer = ws_read(conn, buffer)
-        except EOFError:
-            return
-        message = json.loads(raw)
-        method, params, mid = message.get('method'), message.get('params', {}), message.get('id')
-        result = {}
-        if method == 'session.new':
-            result = {'sessionId': 'BS1', 'capabilities': {}}
-        elif method == 'browsingContext.getTree':
-            result = {'contexts': [{'context': 'C1', 'url': 'about:blank', 'children': []}]}
-        elif method == 'script.addPreloadScript':
-            result = {'script': 'P1'}
-        elif method == 'network.addIntercept':
-            result = {'intercept': 'I1'}
-        elif method == 'browsingContext.navigate':
-            send({'type': 'success', 'id': mid, 'result': {'navigation': 'N1', 'url': params['url']}})
-            page.navigate(params['url'], intercept)
-            continue
-        elif method in ('network.continueRequest', 'network.failRequest'):
-            url = pending.pop(params.get('request'), '?')
-            note('decisions.log', ('allow ' if method == 'network.continueRequest' else 'refuse ') + url)
-        elif method == 'script.evaluate':
-            expression = params.get('expression', '')
-            if expression.startswith('document.querySelector('):
-                result = {'type': 'success', 'result': {'type': 'node', 'sharedId': 'E1'} if MODE != 'layout' else {'type': 'null'}}
-            else:
-                result = {'type': 'success', 'result': {'type': 'string', 'value': page.evaluate(expression)}}
-        elif method == 'input.setFiles':
-            send({'type': 'success', 'id': mid, 'result': {}})
-            page.set_file(params['files'][0])
-            continue
-        elif method == 'browser.close':
-            send({'type': 'success', 'id': mid, 'result': {}})
-            return
-        send({'type': 'success', 'id': mid, 'result': result})
 
 
 # ---- The image host the links point at ----
@@ -416,27 +232,10 @@ def main():
     name, arguments = os.path.basename(sys.argv[0]), sys.argv[1:]
     if len(arguments) >= 2 and arguments[0] == '--as':
         name, arguments = arguments[1], arguments[2:]
-    global NAME, VISIBLE
+    global NAME
     NAME = name
-    VISIBLE = not any(a.startswith('--headless') for a in arguments)
     note('launches.log', name + ' ' + ' '.join(arguments))
-    open(state('pids', str(os.getpid())), 'w').close()
-
-    def terminated(signum, frame):
-        note('signals.log', 'TERM ' + name + (' ignored' if MODE == 'stubborn' else ''))
-        if MODE != 'stubborn':
-            vanish()
-    signal.signal(signal.SIGTERM, terminated)
-    try:
-        if name.startswith('firefox'):
-            run_bidi()
-        else:
-            run_cdp()
-    finally:
-        try:
-            os.remove(state('pids', str(os.getpid())))
-        except OSError:
-            pass
+    run_cdp()
 
 
 if __name__ == '__main__':
