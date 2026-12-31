@@ -649,7 +649,9 @@ private slots:
         // An upload no other one overlaps is still one check and one PUT.
         PUTGD_TRY_COMPARE(operations.diagnostics()["activeOperations"].toInt(), 0);
         f.reset({{"ignoreConditions", true}});
-        QCOMPARE(waitOperation(operations, start("alone")).items[0].candidate, name);
+        const auto alone = start("alone");
+        QVERIFY(!alone.isEmpty());
+        QCOMPARE(waitOperation(operations, alone).items[0].candidate, name);
         QCOMPARE(f.events("HEAD").size(), 1);
         QCOMPARE(f.events("PUT").size(), 1);
     }

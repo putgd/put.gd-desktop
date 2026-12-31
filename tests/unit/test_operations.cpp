@@ -59,7 +59,8 @@ struct IgnoringProvider final : public StorageProvider {
  QString serializationKey(const Destination& d, const QJsonObject& o, const QString& n) const override { return inner.serializationKey(d, o, n); }
  Error validateSettings(const QJsonObject& s) const override { return inner.validateSettings(s); }
  void stat(const StorageReceipt& r, std::function<void(StatResult)> cb) override { inner.stat(r, std::move(cb)); }
- void reconcile(const UploadRequest& r, std::function<void(StatResult)> cb) override { inner.reconcile(r, std::move(cb)); }
+ // Like Backblaze B2: only this item's own copy is looked for.
+ void reconcile(const UploadRequest& r, std::function<void(StatResult)> cb) override { inner.reconcile(r, [cb](StatResult s) { if (s.status == "foreign") s.status = "missing"; cb(s); }); }
  void remove(const DeleteRequest& r, DurableCheckpoint d, std::function<void(DeleteResult)> cb) override { inner.remove(r, std::move(d), std::move(cb)); }
  void checkName(const Destination& d, const QString& name, std::function<void(NameCheck)> cb, std::shared_ptr<std::atomic_bool> c = {}) override {
   NameCheck result;
@@ -75,11 +76,11 @@ struct IgnoringProvider final : public StorageProvider {
   inner.upload(request, std::move(cb));
  }
 };
-QJsonObject originalNames(const QString& root) {
+QJsonObject originalNames(const QString& root, const QString& policy = "rename") {
  auto doc = configuration(root, false);
  auto naming = doc["naming"].toObject();
  naming["mode"] = "original";
- naming["collisionPolicy"] = "rename";
+ naming["collisionPolicy"] = policy;
  doc["naming"] = naming;
  return doc;
 }
@@ -2151,14 +2152,29 @@ private slots:
  }
  // The second operation, an album's worth of files, gets its "free" answer, and the first one's upload of that name
  // ends before the second reaches its own: it never waits for the first, and still may not replace it.
+ void nameTakenBetweenCheckAndUploadIsNotReplaced_data() {
+  QTest::addColumn<QString>("policy");
+  QTest::addColumn<bool>("cancel");
+  QTest::addColumn<QString>("status");
+  QTest::newRow("rename") << "rename" << false << "uploaded";
+  QTest::newRow("skip") << "skip" << false << "skipped";
+  QTest::newRow("cancelled-while-checked-again") << "skip" << true << "cancelled";
+ }
  void nameTakenBetweenCheckAndUploadIsNotReplaced() {
+  QFETCH(QString, policy);
+  QFETCH(bool, cancel);
+  QFETCH(QString, status);
   QTemporaryDir d;
   QDir().mkpath(d.filePath("second"));
   auto provider = std::make_shared<IgnoringProvider>();
   std::atomic_int shotChecks{0};
-  std::atomic_bool firstEnded{false};
+  std::atomic_bool firstEnded{false}, cancelSent{!cancel};
   const auto wait = [](auto done) { for (int i = 0; i < 1000 && !done(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10)); };
-  provider->afterCheck = [&] { if (++shotChecks == 2) wait([&] { return firstEnded.load(); }); };
+  provider->afterCheck = [&] {
+   const int check = ++shotChecks;
+   if (check == 2) wait([&] { return firstEnded.load(); });
+   if (check == 3) wait([&] { return cancelSent.load(); });
+  };
   provider->beforeUpload = [&] { wait([&] { return shotChecks.load() >= 2; }); };
   ProviderRegistry registry;
   registry.add("opaque", provider);
@@ -2176,16 +2192,23 @@ private slots:
   ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); second = r["operationId"].toString(); });
   PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 1);
   firstEnded = true;
+  if (cancel) {
+   PUTGD_TRY_COMPARE(shotChecks.load(), 3);
+   ops.cancel(second, [](Error e, QJsonObject) { QVERIFY(!e); });
+   cancelSent = true;
+  }
   PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
   HistoryStore journal(ops.databasePath());
   const auto one = journal.operation(first), two = journal.operation(second);
   QCOMPARE(one.stateName(), QString("completed"));
-  QCOMPARE(two.stateName(), QString("completed"));
   QCOMPARE(one.items[0].candidate, QString("shot.txt"));
-  QVERIFY(two.items[0].candidate != QString("shot.txt"));
+  QCOMPARE(provider->inner.objects.value(OpaqueProvider::fileId("shot.txt")).publicationId, one.items[0].publicationId);
+  QCOMPARE(two.items[0].uploadStatus, status);
+  QCOMPARE(two.items[0].candidate != QString("shot.txt"), policy == "rename");
+  if (policy != "rename") return;
+  QCOMPARE(two.stateName(), QString("completed"));
   QCOMPARE(two.items[1].candidate, QString("other.txt"));
   QCOMPARE(provider->inner.objects.size(), 3);
-  QCOMPARE(provider->inner.objects.value(OpaqueProvider::fileId("shot.txt")).publicationId, one.items[0].publicationId);
   // One check for each of the three files, then the taken name again and the new name.
   QCOMPARE(provider->inner.checks.load(), 5);
   QCOMPARE(provider->inner.uploads.load(), 3);

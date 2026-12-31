@@ -1548,8 +1548,14 @@ private slots:
         QCOMPARE(result["cleanupStatus"].toString(), QStringLiteral("removed"));
     }
     // #4426: a WebDAV server that ignores If-None-Match. The second of two overlapping uploads of one name checks it while
-    // the first is still being sent; neither may replace the other.
+    // the first is still being sent; neither may replace the other, nor claim the other's file as its own.
+    void overlappingUploadsOfOneNameKeepBothFiles_data() {
+        QTest::addColumn<QByteArray>("secondBytes");
+        QTest::newRow("different") << QByteArray("second");
+        QTest::newRow("identical") << QByteArray("first");
+    }
     void overlappingUploadsOfOneNameKeepBothFiles() {
+        QFETCH(QByteArray, secondBytes);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QByteArray serverPy = R"PY(
@@ -1568,7 +1574,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
     def do_GET(self):
         if self.path == '/__release': release.set()
-        with lock: self.reply(200, json.dumps(state).encode())
+        with lock: body = state['files'].get(self.path) or json.dumps(state)
+        self.reply(200, body.encode())
     def do_PROPFIND(self):
         self.rfile.read(int(self.headers.get('Content-Length', '0')))
         if self.path in ('/dav', '/dav/'): prop = '<d:resourcetype><d:collection/></d:resourcetype>'
@@ -1623,8 +1630,8 @@ srv.serve_forever()
         test::Source source;
         OperationService operations(dir.filePath("data"), settings, registry, source);
         PUTGD_TRY_VERIFY(operations.ready());
-        const auto start = [&](const QByteArray& bytes) {
-            const auto folder = dir.filePath(QString::fromUtf8(bytes));
+        const auto start = [&](const QString& label, const QByteArray& bytes) {
+            const auto folder = dir.filePath(label);
             QDir().mkpath(folder);
             source.payload.kind = "files";
             source.payload.files = {test::fixture(folder, "capture.txt", bytes)};
@@ -1632,9 +1639,11 @@ srv.serve_forever()
             operations.invoke("clipboard", [&](auto error, auto value) { if (!error) id = value["operationId"].toString(); });
             return test::waitFor([&] { return !id.isEmpty(); }, 5000) ? id : QString();
         };
-        const auto first = start("first");
+        const auto first = start("one", "first");
+        QVERIFY(!first.isEmpty());
         PUTGD_TRY_COMPARE(state()["puts"].toInt(), 1);
-        const auto second = start("second");
+        const auto second = start("two", secondBytes);
+        QVERIFY(!second.isEmpty());
         PUTGD_TRY_COMPARE(state()["checks"].toInt(), 2);
         fetch(QUrl(base + "/__release"));
         PUTGD_TRY_COMPARE(operations.diagnostics()["activeOperations"].toInt(), 0);
@@ -1644,10 +1653,12 @@ srv.serve_forever()
         QCOMPARE(two.uploadStatus, QString("uploaded"));
         const auto files = state()["files"].toObject();
         QCOMPARE(files["/dav/" + one.candidate].toString(), QString("first"));
-        QCOMPARE(files["/dav/" + two.candidate].toString(), QString("second"));
+        QCOMPARE(files["/dav/" + two.candidate].toString(), QString::fromUtf8(secondBytes));
         QCOMPARE(one.candidate, QString("capture.txt"));
         QVERIFY(two.candidate != one.candidate);
         QCOMPARE(state()["puts"].toInt(), 2);
+        // Each name check and each receipt asks once: the second upload checks its name, checks it again, then the new one.
+        QCOMPARE(state()["checks"].toInt(), 6);
         operations.shutdown();
     }
 };

@@ -3564,8 +3564,9 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
    if(capabilities.serverNamesObjects||(nameChecked&&!sentNames.since(nameKey(),*nameChecked)))return {};
    item.phase="preflight";show(item,index);
    const auto check=storageRequest<NameCheck>([&](auto cb) {provider->checkName(op.destination,item.candidate,cb,cancel);});
-   if(check.error||check.status=="inconclusive"||check.objectReference.isEmpty())return UploadResult{"failed",{},check.error?check.error:Error{"existence_unknown",putgd::strings::resident::operation_service::couldnt_check_whether_the_file(),{}}};
-   if(item.condition=="match"?check.status=="present"&&check.concurrencyToken==item.concurrencyToken:check.status=="absent")return {};
+   // A Cancel or quit meanwhile ends the attempt as one that failed, whatever the check found.
+   if(cancel->load()||check.error||check.status=="inconclusive"||check.objectReference.isEmpty())return UploadResult{"failed",{},check.error?check.error:Error{"existence_unknown",putgd::strings::resident::operation_service::couldnt_check_whether_the_file(),{}}};
+   if(item.condition=="match"?check.status=="present"&&check.concurrencyToken==item.concurrencyToken:check.status=="absent") {item.objectReference=check.objectReference;return {};}
    return UploadResult{"collision",{},{"precondition_changed",putgd::strings::resident::operation_service::couldnt_replace_the_existing_file(),{}}};
   };
   for(int attempts=0;attempts<32;++attempts) {
@@ -3639,8 +3640,9 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
    if(uploaded.status!="collision") {item.uploadStatus=undone;if(!commit(item,index))return;break;}
    // Reconcile our publication before changing any proposed target after a race, unless
    // the provider already did: its collision means another object holds the key (#1627).
+   // So does one found before anything was sent (#4426).
    item.phase="reconciling";show(item,index);
-   auto stat=capabilities.settlesUploads?StatResult{"foreign",{},{}}:storageRequest<StatResult>([&](auto cb) {auto request=item.uploadRequest(op.destination,op.requestTimeoutMs);request.cancellation=cancel;provider->reconcile(request,cb);});
+   auto stat=unsent||capabilities.settlesUploads?StatResult{"foreign",{},{}}:storageRequest<StatResult>([&](auto cb) {auto request=item.uploadRequest(op.destination,op.requestTimeoutMs);request.cancellation=cancel;provider->reconcile(request,cb);});
    if(stat.status=="own"&&!stat.receipt.validate()&&stat.receipt.publicationId==item.publicationId&&stat.receipt.destination.toJson()==op.destination.toJson()) {item.receipt=stat.receipt;item.uploadStatus="uploaded";item.error={};item.uploadJournal={};settledLink(item);if(!commit(item,index))return;break;}
    const bool unpublishedDraft=stat.status=="missing"&&uploaded.error.code=="upload_draft_conflict";
    if(stat.status!="foreign"&&!unpublishedDraft) {item.uploadStatus="unknown";item.phase="unknown";item.error=stat.error?stat.error:Error{"publication_unknown",putgd::strings::resident::operation_service::a_file_with_name_already(),{}};if(!commit(item,index))return;break;}
