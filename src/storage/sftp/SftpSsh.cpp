@@ -21,6 +21,7 @@
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -162,6 +163,35 @@ Resolved resolve(const QString& ssh, const QProcessEnvironment& env, const QJson
     for (const auto& file : resolved.userKnownHosts + resolved.globalKnownHosts)
         if (file.contains('%') || file.contains(QLatin1String("${")) || file.startsWith('~')) resolved.knownHostsUnresolved = true;
     return resolved;
+}
+bool agentIsEmpty(const Resolved& r, const QProcessEnvironment& env) { return agentIsEmpty(r.identityAgent.isEmpty() ? agentSocket(env) : r.identityAgent); }
+bool agentIsEmpty(const QString& socket) {
+    const auto path = QFile::encodeName(socket);
+    sockaddr_un address {};
+    address.sun_family = AF_UNIX;
+    if (path.isEmpty() || size_t(path.size()) >= sizeof address.sun_path) return false;
+    std::memcpy(address.sun_path, path.constData(), size_t(path.size()));
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return false;
+    // An agent that doesn't answer keeps what the line said before: it may hold keys.
+    const timeval limit {1, 0};
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
+    ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof limit);
+    // The agent protocol: a 4-byte length, then SSH_AGENTC_REQUEST_IDENTITIES (11). The answer is a length,
+    // SSH_AGENT_IDENTITIES_ANSWER (12) and the number of keys.
+    const char ask[] = {0, 0, 0, 1, 11};
+    const char none[] = {0, 0, 0, 5, 12, 0, 0, 0, 0};
+    char answer[sizeof none];
+    size_t got = 0;
+    if (::connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof address) == 0 && ::send(fd, ask, sizeof ask, MSG_NOSIGNAL) == ssize_t(sizeof ask))
+        while (got < sizeof answer) {
+            const auto n = ::recv(fd, answer + got, sizeof answer - got, 0);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            got += size_t(n);
+        }
+    ::close(fd);
+    return got == sizeof answer && std::memcmp(answer, none, sizeof none) == 0;
 }
 QString resolvedLine(const Resolved& r, bool password) {
     const auto address = (r.host.contains(':') ? "[" + r.host + "]" : r.host) + (r.port != 22 ? ":" + QString::number(r.port) : QString());

@@ -4424,6 +4424,9 @@ void SettingsWindow::showS3SettingsProblems(){
  if(field->property("shownFor")!=profileId_->text()){
   field->setProperty("shownFor",profileId_->text());field->setProperty("revealedFor",{});
   for(const auto* name:{"customEndpoint","advancedSettings"})if(auto* toggle=findControl<QAbstractButton*>(name);toggle&&toggle->property("openedForProblem").toBool()){toggle->setProperty("openedForProblem",false);toggle->setChecked(false);}
+  // #4507: ticked for a destination on a server of its own, whose address is in the field below. For the one shown, the box
+  // stays as the person set it.
+  if(auto* custom=findControl<QAbstractButton*>("customEndpoint"))custom->setChecked(providerType_->currentData()=="s3"&&!field->text().isEmpty()&&!s3AmazonEndpoint(field->text()));
  }
  updateRegionFeedback();
  const auto endpoint=providerType_->currentData()=="s3"?s3EndpointProblem(s3_["endpoint"]->text()):QString();
@@ -5436,6 +5439,12 @@ void SettingsWindow::saveRefused(SaveOperation op,const Error& error,const QJson
   if(!destinationsBuilt_||id!=profileId_->text()){
    for(auto* line:{status_,destinationStatus_}){plain(line);line->setProperty("errorCode",error.code);Ui::feedback(line,putgd::strings::settings::settings_window::not_saved_reason(label,error.message),true);}
    return;
+  }
+  // #4500: a new destination without a bucket is unfinished, not wrong. The page says so at the top and under Bucket, and the
+  // login's row says what is missing. What the footer said about an earlier value goes.
+  if(QStringList{"s3","backblaze-b2",gcs::providerId}.contains(submitted["provider"].toString())&&settingsInvalid(error.code)&&!acceptedHas(id)&&submitted["settings"].toObject()["bucket"].toString().isEmpty()){
+   for(auto* line:{status_,destinationStatus_})if(settingsInvalid(line->property("errorCode").toString()))Ui::feedback(plain(line),{});
+   placeConflictBanners();return;
   }
   // The shown destination: the footer says why, about the values that were sent. A field's own
   // message stays the form's, so a refusal never lands under a value being typed.
