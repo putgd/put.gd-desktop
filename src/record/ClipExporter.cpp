@@ -1394,12 +1394,13 @@ Error runExport(const ExportRequest& request, ExportResult& result, const std::a
 
 Error exportClip(const ExportRequest& request, ExportResult& result, const std::atomic_bool& cancelled, const std::function<void(double)>& progress) {
     ExportRun run;
+    run.softwareOnly = request.softwareOnly;
     auto error = runExport(request, result, cancelled, progress, run);
     // A card's encoder can open for a size it then refuses to encode: FFmpeg
     // checks the size rounded up to whole blocks, so on an AMD card 120 lines
     // pass for the 128 it needs (#4575). Nothing is encoded yet, so the export
     // starts over without the card.
-    if (error && run.refused && !cancelled.load()) {
+    if (error && run.refused && !run.softwareOnly && !cancelled.load()) {
         debugLog(QStringLiteral("export starts over in software: %1").arg(error.message));
         ExportRun software;
         software.softwareOnly = true;

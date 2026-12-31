@@ -34,6 +34,7 @@ struct ExportRequest {
     RecordingConfig config;
     qint64 durationUs = 0;
     QSize canvas;
+    bool softwareOnly = false;  // leave the graphics card out
     // Test-only: the first encoder stands in for a graphics card that refuses
     // the picture with this number, counted from 0.
     int simulatedCardRefusesAt = -1;
