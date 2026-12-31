@@ -130,8 +130,12 @@ public:
  QImage analysisSource() const;
  QRect snapHighlight(const QRect& box) const;
  // Axis-aligned display sampling, with sanitized edge patches and no retained source copy.
+ // When `scaledBase` is supplied (already rasterized in device pixels for `target` at
+ // the painter's exact device transform and sub-pixel phase), it replaces the unredacted
+ // base pass while keeping full-resolution edge sanitization.
  void paintPreviewSource(QPainter&,const QRectF& target,const QRectF& source,
-                         const std::function<void(QPainter&,const QRectF&)>& backdrop={},const QRect& samplingBounds={}) const;
+                         const std::function<void(QPainter&,const QRectF&)>& backdrop={},const QRect& samplingBounds={},
+                         const QImage* scaledBase=nullptr) const;
  QImage previewSource(const QRect& area,const QSize& displaySize) const;
  QSize size() const {return base_.size();}
  QRect imageRect() const {return base_.rect();}
