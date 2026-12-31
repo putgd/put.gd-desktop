@@ -698,10 +698,10 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                 if (auto_ && phase_ != Phase::Off) {
                     // A screen that still showed the page further down when its top was proved (#4473: Firefox on Budgie
                     // X11) jumps up, above the row the image began with, where a person who scrolls down and up again
-                    // does not get. If that comes with the pointer, before the wheel turns, it is no answer to the step.
+                    // does not get. It comes with the pointer or the wheel, and is no answer to the step.
                     const long long lateUp = topUndrawn_ && d < 0 ? std::min<long long>(-d, r.addedTop) : 0;
-                    const bool beforeWheel = lateUp > 0 && stats_.steps == stats_.toTopSteps;
-                    if (!beforeWheel) stepMoved_ += d;
+                    const bool lateOnly = lateUp > 0 && lateUp == -d;
+                    stepMoved_ += d + lateUp;
                     lastStepMove_ = std::abs(d);
                     if (r.joinedVideo) {
                         // This distance can span several notches. Measure the next one.
@@ -710,7 +710,7 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                         recoverTries_ = 0;
                     }
                     lastMoveAt_ = t;
-                    if (stepFirstMoveAt_ < 0 && stepSentAt_ >= 0 && !beforeWheel) stepFirstMoveAt_ = t;
+                    if (stepFirstMoveAt_ < 0 && stepSentAt_ >= 0 && !lateOnly) stepFirstMoveAt_ = t;
                     if (d > 0) {
                         missedStep_ = missedStep_ || stillSince_;
                         stillSince_ = false;

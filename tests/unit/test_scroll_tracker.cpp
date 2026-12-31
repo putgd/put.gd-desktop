@@ -11663,13 +11663,32 @@ void testLostWheelStepsToTop() {
         if (!answered && p.steps > p.ups) { answered = true; p.wheeled += answer; }
       };
     });
-    // Drawn before the wheel turned, it is no answer to it: two notches would pass for one.
-    const bool notch = early.perNotch > 60 && (parts == 2 || early.perNotch < 120);
+    // The jump is no answer to the wheel: two notches would pass for one.
+    const bool notch = early.perNotch > 60 && early.perNotch < 120;
     if (drawnAt < 0 || early.by != HandBack::None || !early.whole || !notch)
       std::printf("the pointer draws the top, held %d parts %d answer %d: drawn at %lld ms, top after %lld ms, %s by '%s' reached %d top %d whole %d gapless %d, %.1f px per notch, %d steps, %d up\n", held, parts, answer,
                   static_cast<long long>(drawnAt), static_cast<long long>(early.topMs), toString(early.end), toString(early.by), early.reached, early.top, early.whole, early.gapless, early.perNotch, early.steps, early.ups);
     check("a top drawn when the pointer comes is not the person's scrolling", drawnAt >= 0 && early.by == HandBack::None);
     check("nor loses a row or a part of the notch", early.top && LostWheelHarness::ended(early) && early.whole && notch);
+  }
+  // It is drawn in two parts after the wheel turned, further apart than the picture has to rest.
+  for (int held : {87, 200, 347}) {
+    int64_t turnedAt = -1;
+    const Outcome apart = LostWheelHarness::run("the late top comes in two parts", [&](Page& p, SessionOptions& opts) {
+      toTop(p, opts);
+      p.page = makePage(320, 2600);
+      p.rail = 0;
+      p.tick = [&, held] {
+        if (turnedAt < 0 && p.steps > p.ups) { turnedAt = p.time; p.wheeled += 400; }
+        p.held = turnedAt < 0 ? held : p.time < turnedAt + 300 ? held / 2 : 0;
+      };
+    });
+    const bool notch = apart.perNotch > 60 && apart.perNotch < 120;
+    if (apart.by != HandBack::None || !apart.whole || !notch)
+      std::printf("the late top comes in two parts, held %d: %s by '%s' whole %d gapless %d, %.1f px per notch, %d steps, %d up\n", held, toString(apart.end), toString(apart.by), apart.whole, apart.gapless,
+                  apart.perNotch, apart.steps, apart.ups);
+    check("a late top in two parts is not the person's scrolling", apart.by == HandBack::None);
+    check("nor a part of the notch, and loses no row", apart.top && LostWheelHarness::ended(apart) && apart.whole && notch);
   }
   // No frame shows the jump: the first one after the step is already below the place the screen stood at. What the
   // screen never showed above it is not in the image, but nothing is left out from there on.
