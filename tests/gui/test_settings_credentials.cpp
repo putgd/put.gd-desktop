@@ -291,6 +291,59 @@ private slots:
   answer();PUTGD_TRY_VERIFY(says("Password stored"));PUTGD_VERIFY_STEADY(places()==start,300);
   again();PUTGD_VERIFY_STEADY(says("Password stored")&&places()==start,300);
  }
+ // #4368: while the desktop asks for a keyring's password, the typed login stays in the form, masked and locked. It goes once it
+ // is stored, and is still there after Cancel or an error. A late answer never touches what is typed for another destination.
+ void typedLoginStaysUntilItIsStored_data(){QTest::addColumn<QString>("kind");for(const char* kind:{"s3","webdav","sftp"})QTest::newRow(kind)<<kind;}
+ void typedLoginStaysUntilItIsStored(){
+  QFETCH(QString,kind);
+  // A keychain whose question stays open until the test answers it.
+  struct AskingStore final:CredentialStore{
+   int asked=0;std::function<void(Error)> reply;
+   void save(const QString&,const QJsonObject&,Credentials,std::function<void(Error)> done)override{++asked;reply=std::move(done);}
+   void answer(const Error& error={}){std::exchange(reply,{})(error);}
+  } secrets;
+  const Error cancelled{"credential_access_denied","Synthetic cancel.",{}},refused{"credential_store_unavailable","Synthetic trouble.",{}};
+  const auto keychain=[](const char* name){return QJsonObject{{"mode","keychain"},{"reference",name}};};
+  const QJsonObject dav{{"address","https://dav.example.com/shots/"},{"linkBase",QJsonValue::Null},{"allowInsecureHttp",false}};
+  auto profile=Settings::developmentTemplate()["profiles"].toArray().first().toObject();
+  if(kind!="s3")profile=QJsonObject{{"label","Synthetic"},{"provider",kind},{"settings",kind=="webdav"?dav
+   :QJsonObject{{"server","127.0.0.1:2222"},{"user","anna"},{"folder","captures"},{"publicUrlBase",QJsonValue::Null},{"hostKeyFingerprint",QJsonValue::Null}}}};
+  profile["id"]="typed-here";profile["credentials"]=keychain("putgd/typed-here");auto doc=Settings::defaults();
+  doc["profiles"]=QJsonArray{profile,QJsonObject{{"id","other-one"},{"label","Another"},{"provider","webdav"},{"settings",dav},{"credentials",keychain("putgd/other-one")}}};
+  QTemporaryDir dir;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});QVERIFY(service.save(doc,{}));
+  UiSessionFixture fixture(service,secrets);fixture.setup.setNamedCredentials(sftp::namedCredentials);
+  fixture.setup.setProviderSetup([](const QString&,const Destination&,const QJsonObject&,JsonReply reply,auto){reply({},{{"line","Connects as anna"}});});
+  MainWindow window(fixture.session);window.resize(1120,900);window.navigate("destinations");window.show();
+  const auto fields=[](MainWindow& in,bool named){QList<QLineEdit*> all;for(const char* name:named?std::initializer_list<const char*>{"sftpPassword"}:std::initializer_list<const char*>{"credentialAccessKey","credentialSecretKey"})all.append(in.findChild<QLineEdit*>(name));return all;};
+  const auto here=fields(window,kind=="sftp"),other=fields(window,false);auto* save=window.findChild<QPushButton*>("storeCredentials");auto* list=window.findChild<QListWidget*>("destinationList");
+  const auto type=[](const QList<QLineEdit*>& into,const QString& text){for(auto* field:into)field->setText(text);};
+  const auto holds=[](const QList<QLineEdit*>& all,const QString& text){return std::all_of(all.begin(),all.end(),[&](auto* field){return field->text()==text;});};
+  const auto idle=[&]{const auto state=window.settings()->saveViewState();return !state.contains("stateError")&&state["setupJobs"].toArray().isEmpty()&&save->isEnabled();};
+  // Presses Save twice, as an impatient person does, and waits until the desktop asks.
+  const auto press=[&]{const int before=secrets.asked;save->click();save->click();
+   return waitFor([&]{return bool(secrets.reply)&&!window.settings()->saveViewState()["setupJobs"].toArray().isEmpty();})&&secrets.asked==before+1&&!save->isEnabled();};
+  PUTGD_TRY_VERIFY(idle());type(here,"synthetic-login");
+  if(kind=="s3"){window.findChild<QPushButton*>("showCredentialSecret")->click();QCOMPARE(here.last()->echoMode(),QLineEdit::Normal);}
+  QVERIFY(press());
+  PUTGD_VERIFY_STEADY(holds(here,"synthetic-login")&&secrets.asked==1&&here.last()->echoMode()==QLineEdit::Password&&!here.first()->isEnabled(),300);
+  // Nothing but the form has it: not the state a crashed window comes back with, and not the configuration.
+  {const auto state=window.settings()->saveViewState();QVERIFY(!QJsonDocument(state).toJson().contains("synthetic-login"));QVERIFY(!QJsonDocument(service.document()).toJson().contains("synthetic-login"));
+   MainWindow again(fixture.session);QVERIFY(again.settings()->restoreViewState(state));QVERIFY(holds(fields(again,kind=="sftp"),{}));}
+  secrets.answer(cancelled);PUTGD_TRY_VERIFY(idle());QVERIFY(holds(here,"synthetic-login"));
+  QVERIFY(press());secrets.answer(refused);PUTGD_TRY_VERIFY(idle());QVERIFY(holds(here,"synthetic-login"));
+  QVERIFY(press());secrets.answer();PUTGD_TRY_VERIFY(idle());QVERIFY(holds(here,{}));
+  // Another destination is opened while the desktop still asks.
+  list->setCurrentRow(1);PUTGD_TRY_VERIFY(idle());type(other,"synthetic-other");
+  for(const auto& outcome:{Error{},cancelled}){
+   list->setCurrentRow(0);PUTGD_TRY_VERIFY(idle());type(here,"synthetic-second");QVERIFY(press());
+   list->setCurrentRow(1);QVERIFY(holds(other,"synthetic-other"));
+   secrets.answer(outcome);PUTGD_TRY_VERIFY(idle());QVERIFY(holds(other,"synthetic-other"));
+   list->setCurrentRow(0);PUTGD_TRY_VERIFY(idle());QVERIFY(holds(here,outcome?QString("synthetic-second"):QString()));
+  }
+  // Closing the page clears it as before, and a late Cancel doesn't bring it back.
+  QVERIFY(press());window.settings()->close();QVERIFY(holds(here,{}));
+  secrets.answer(cancelled);PUTGD_VERIFY_STEADY(holds(here,{}),300);
+ }
  // #4342: after Trust key, and after Create folder for SFTP and WebDAV, put.gd asks for another test. It says so beside Test upload,
  // brings that row into view and covers nothing of the button.
  void testAgainIsSaidBesideTheButton(){
