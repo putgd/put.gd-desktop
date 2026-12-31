@@ -76,6 +76,8 @@ public:
  QString poster(const Artifact&,qint64 budget,qint64 maximumPixels,std::shared_ptr<std::atomic_bool> cancelled={},Error* failure=nullptr,bool allCores=false,bool keep=true);
  // Tests may substitute the poster helper (empty: putgd-record beside the app).
  static void setPosterHelperForTesting(const QString& path);
+ // Tests may observe the lock-free preview scan (empty: none).
+ static void setPreviewScanHookForTesting(std::function<void(bool)> hook);
  void clearPreviews(bool everything=false);
  static void removePreviews(const QString& root,const QStringList& ids);
  bool restoreThumbnail(const Artifact&,qint64 budget,bool keep);

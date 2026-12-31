@@ -11,6 +11,11 @@
 #include <QFileInfo>
 #include <QUuid>
 #include <QTest>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include "fixtures/FileSizeLimit.h"
 using namespace putgd;
 class PayloadTest: public QObject {
@@ -78,6 +83,129 @@ private slots:
   QVERIFY(!QFileInfo::exists(thumbs.last()));QVERIFY(!QFileInfo::exists(details.last()));
   store.trimPreviews(1,false);QVERIFY(!QFileInfo::exists(thumbs.first()));
   QVERIFY(QFileInfo::exists(a.path));
+ }
+ void trimPreviewsScansOutsideLockAndMergesConcurrentCache(){
+  constexpr qint64 oldBytes=2000;
+  auto writeOld=[&](const QString& folder,int ageSecs){
+   const auto id=QUuid::createUuid().toString(QUuid::WithoutBraces);
+   const auto path=folder+"/"+id+".png";
+   QFile f(path);if(!f.open(QIODevice::WriteOnly))return QPair<QString,QString>{};
+   if(f.write(QByteArray(oldBytes,'p'))!=oldBytes)return QPair<QString,QString>{};
+   f.close();
+   QFile t(path);
+   if(!t.open(QIODevice::ReadWrite)||!t.setFileTime(QDateTime::currentDateTimeUtc().addSecs(-ageSecs),QFileDevice::FileModificationTime))return QPair<QString,QString>{};
+   t.close();
+   return qMakePair(id,path);
+  };
+  struct ScanGuard {
+   std::mutex& m;std::condition_variable& cv;bool& release;std::thread& worker;
+   ~ScanGuard(){
+    {std::lock_guard lk(m);release=true;}
+    cv.notify_all();
+    if(worker.joinable())worker.join();
+    ArtifactStore::setPreviewScanHookForTesting({});
+   }
+  };
+  // Verify concurrent cache() and removePreviews() both before and after the directory scan sees disk.
+  for(bool pauseAfterScan:{true,false}){
+   QTemporaryDir dir;ArtifactStore store(dir.filePath("artifacts"));
+   const auto previews=dir.filePath("previews");QVERIFY(QDir().mkpath(previews));
+   const auto old0=writeOld(previews,40),old1=writeOld(previews,30),old2=writeOld(previews,20),removed=writeOld(previews,10);
+   QVERIFY(!old0.second.isEmpty()&&!old1.second.isEmpty()&&!old2.second.isEmpty()&&!removed.second.isEmpty());
+   Artifact fresh;fresh.id=QUuid::createUuid().toString(QUuid::WithoutBraces);fresh.category="images";fresh.path=dir.filePath("fresh.png");
+   QImage image(128,128,QImage::Format_RGB32);image.fill(Qt::darkGreen);QVERIFY(image.save(fresh.path,"PNG"));
+   std::mutex gateMutex;std::condition_variable gateCv;bool inScan=false,releaseScan=false;
+   ArtifactStore::setPreviewScanHookForTesting([&](bool after){
+    if(after!=pauseAfterScan)return;
+    std::unique_lock lk(gateMutex);inScan=true;gateCv.notify_all();
+    gateCv.wait(lk,[&]{return releaseScan;});
+   });
+   std::thread trimmer([&]{store.trimPreviews(10*1024*1024,false);});
+   ScanGuard guard{gateMutex,gateCv,releaseScan,trimmer};
+   {std::unique_lock lk(gateMutex);QVERIFY(gateCv.wait_for(lk,std::chrono::seconds(5),[&]{return inScan;}));}
+   // cache() and removePreviews() must finish without waiting for trimPreviews()'s scan.
+   const auto freshPath=store.preview(fresh,10*1024*1024,256*256,false,false);
+   QVERIFY(!freshPath.isEmpty());QVERIFY(QFileInfo::exists(freshPath));
+   ArtifactStore::removePreviews(dir.path(),{removed.first});
+   QVERIFY(!QFileInfo::exists(removed.second));
+   {std::lock_guard lk(gateMutex);releaseScan=true;}
+   gateCv.notify_all();trimmer.join();
+   ArtifactStore::setPreviewScanHookForTesting({});
+   const qint64 freshBytes=QFileInfo(freshPath).size();QVERIFY(freshBytes>0);
+   // Exact byte accounting proves fresh is neither lost nor double-counted and removed is not retained.
+   store.trimPreviews(3*oldBytes+freshBytes-1,false);
+   QVERIFY(!QFileInfo::exists(old0.second));QVERIFY(QFileInfo::exists(old1.second));QVERIFY(QFileInfo::exists(old2.second));QVERIFY(QFileInfo::exists(freshPath));
+   store.trimPreviews(2*oldBytes+freshBytes,false);
+   QVERIFY(QFileInfo::exists(old1.second));QVERIFY(QFileInfo::exists(old2.second));QVERIFY(QFileInfo::exists(freshPath));
+   store.trimPreviews(oldBytes+freshBytes,false);
+   QVERIFY(!QFileInfo::exists(old1.second));QVERIFY(QFileInfo::exists(old2.second));QVERIFY(QFileInfo::exists(freshPath));
+   store.trimPreviews(freshBytes,false);
+   QVERIFY(!QFileInfo::exists(old2.second));QVERIFY(QFileInfo::exists(freshPath));
+  }
+  // Verify keep=true preserves thumbnails while trimming details in LRU order.
+  {
+   QTemporaryDir dir;ArtifactStore store(dir.filePath("artifacts"));
+   const auto previews=dir.filePath("previews"),details=previews+"/detail";
+   QVERIFY(QDir().mkpath(details));
+   const auto t0=writeOld(previews,40),t1=writeOld(previews,30),t2=writeOld(previews,20);
+   const auto d0=writeOld(details,40),d1=writeOld(details,30),d2=writeOld(details,20);
+   QVERIFY(!t0.second.isEmpty()&&!t1.second.isEmpty()&&!t2.second.isEmpty()&&!d0.second.isEmpty()&&!d1.second.isEmpty()&&!d2.second.isEmpty());
+   store.trimPreviews(oldBytes,true);
+   QVERIFY(!QFileInfo::exists(d0.second));QVERIFY(!QFileInfo::exists(d1.second));QVERIFY(QFileInfo::exists(d2.second));
+   QVERIFY(QFileInfo::exists(t0.second));QVERIFY(QFileInfo::exists(t1.second));QVERIFY(QFileInfo::exists(t2.second));
+  }
+  // Verify a stale scan for an older root never overwrites a newer root's index.
+  {
+   QTemporaryDir dirA,dirB;ArtifactStore storeA(dirA.filePath("artifacts")),storeB(dirB.filePath("artifacts"));
+   QVERIFY(QDir().mkpath(dirA.filePath("previews")));QVERIFY(QDir().mkpath(dirB.filePath("previews")));
+   const auto a0=writeOld(dirA.filePath("previews"),40);
+   const auto b0=writeOld(dirB.filePath("previews"),30),b1=writeOld(dirB.filePath("previews"),20);
+   QVERIFY(!a0.second.isEmpty()&&!b0.second.isEmpty()&&!b1.second.isEmpty());
+   std::mutex gateMutex;std::condition_variable gateCv;bool inScan=false,releaseScan=false;
+   std::atomic_bool paused{false};
+   ArtifactStore::setPreviewScanHookForTesting([&](bool after){
+    if(!after||paused.exchange(true))return;
+    std::unique_lock lk(gateMutex);inScan=true;gateCv.notify_all();
+    gateCv.wait(lk,[&]{return releaseScan;});
+   });
+   std::thread workerA([&]{storeA.trimPreviews(10*1024*1024,false);});
+   ScanGuard guard{gateMutex,gateCv,releaseScan,workerA};
+   {std::unique_lock lk(gateMutex);QVERIFY(gateCv.wait_for(lk,std::chrono::seconds(5),[&]{return inScan;}));}
+   storeB.trimPreviews(10*1024*1024,false);
+   int rescans=0;
+   ArtifactStore::setPreviewScanHookForTesting([&](bool after){if(!after)++rescans;});
+   {std::lock_guard lk(gateMutex);releaseScan=true;}
+   gateCv.notify_all();workerA.join();
+   storeB.trimPreviews(oldBytes,false);
+   ArtifactStore::setPreviewScanHookForTesting({});
+   QCOMPARE(rescans,0);
+   QVERIFY(QFileInfo::exists(a0.second));QVERIFY(!QFileInfo::exists(b0.second));QVERIFY(QFileInfo::exists(b1.second));
+  }
+  // Verify clearPreviews(true) is never cancelled by a concurrent cache(keep=true) during its scan.
+  {
+   QTemporaryDir dir;ArtifactStore store(dir.filePath("artifacts"));
+   const auto previews=dir.filePath("previews"),details=previews+"/detail";
+   QVERIFY(QDir().mkpath(details));
+   const auto t0=writeOld(previews,40),d0=writeOld(details,40);
+   QVERIFY(!t0.second.isEmpty()&&!d0.second.isEmpty());
+   Artifact fresh;fresh.id=QUuid::createUuid().toString(QUuid::WithoutBraces);fresh.category="images";fresh.path=dir.filePath("fresh.png");
+   QImage image(128,128,QImage::Format_RGB32);image.fill(Qt::darkGreen);QVERIFY(image.save(fresh.path,"PNG"));
+   std::mutex gateMutex;std::condition_variable gateCv;bool inScan=false,releaseScan=false;
+   ArtifactStore::setPreviewScanHookForTesting([&](bool after){
+    if(!after)return;
+    std::unique_lock lk(gateMutex);inScan=true;gateCv.notify_all();
+    gateCv.wait(lk,[&]{return releaseScan;});
+   });
+   std::thread clearer([&]{store.clearPreviews(true);});
+   ScanGuard guard{gateMutex,gateCv,releaseScan,clearer};
+   {std::unique_lock lk(gateMutex);QVERIFY(gateCv.wait_for(lk,std::chrono::seconds(5),[&]{return inScan;}));}
+   const auto freshPath=store.preview(fresh,10*1024*1024,256*256,false,true);
+   QVERIFY(!freshPath.isEmpty());
+   {std::lock_guard lk(gateMutex);releaseScan=true;}
+   gateCv.notify_all();clearer.join();
+   ArtifactStore::setPreviewScanHookForTesting({});
+   QVERIFY(!QFileInfo::exists(t0.second));QVERIFY(!QFileInfo::exists(d0.second));QVERIFY(!QFileInfo::exists(freshPath));
+  }
  }
  void highPreviewsRespectBothCodecPathsAndTheCacheLimit() {
   QTemporaryDir dir;ArtifactStore store(dir.filePath("spool"));
