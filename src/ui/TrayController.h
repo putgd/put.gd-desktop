@@ -52,6 +52,8 @@ public:
  static QString chooseOtherUploadsLabel();
  static constexpr const char* refusalCode = "upload_refused";
  static constexpr const char* chooseOtherUploadsKey = "choose-other-uploads";
+ static constexpr const char* saveDiagnosticsKey = "save-diagnostics";
+ static constexpr const char* showInFolderKey = "show-in-folder";
  // The Show button of a recording waiting for review (#3156).
  static constexpr const char* showRecordingKey = "show-recording";
  // Opens Destinations → that destination with its Other uploads "Go to" box focused, or Destinations
@@ -171,6 +173,7 @@ private:
  int trayMessagesInFlight_ = 0, trayClosesInFlight_ = 0;
  // Its buttons, by notification id: the server shows them and reports the click.
  QHash<uint,QHash<QString,QString>> trayActions_;
+ QString trayServer_; // GetServerInformation's name, asked with each notice that has buttons
  bool trayBalloon_ = false;
  quint64 trayNoticeGeneration_ = 0;
  QList<uint> trayOpen_; // the newest few it sent, for closeOwnNotifications()
