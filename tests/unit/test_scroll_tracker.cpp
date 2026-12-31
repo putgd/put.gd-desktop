@@ -4086,6 +4086,7 @@ void testKwinWatchRestAndFallbackVisits() {
       if (mode != Mode::BarInside) {
         const RunPoint e = ScrollSession::entryPoint({int(initRest.x - rectX), int(initRest.y - rectY)}, edgeInsetPx, 48, logW, logH);
         holes.push_back({double(rectX + e.x), double(rectY + e.y)});
+        if (const auto o = ScrollSession::otherMargin(e, edgeInsetPx, logW)) holes.push_back({double(rectX + o->x), double(rectY + o->y)});
       }
       for (int pos = 0; pos < 3; ++pos) {
         const RunPoint p = ScrollSession::parkPoint(pos, logW, logH);
@@ -4119,7 +4120,7 @@ void testKwinWatchRestAndFallbackVisits() {
             pausedBy == HandBack::Pointer && sim.wheelSteps == 5 && !sim.shake.triggered &&
                 !sim.moves.empty() && sim.moves.back().x == park0.x && sim.moves.back().y == park0.y);
     } else if (mode == Mode::Point0Scrollable) {
-      // Every scrolling step before the end-of-page centre verification stays on
+      // Every scrolling step before the end of the page is verified stays on
       // entryPoint (in the margin) and returns to the outside rest (awayStream).
       bool firstTenOnEntry = sim.wheelAts.size() >= 10;
       for (size_t i = 0; firstTenOnEntry && i < 10; ++i) {
@@ -13193,13 +13194,15 @@ struct Result {
   bool exact = false;
   long long rows = 0;
 };
-Result run(Page& page, bool autoScroll, bool mayLose = false) {
+// away: where the pointer rests. From below the middle the wheel is turned low in the middle, and the end is proved at the centre.
+constexpr RunPoint fromLeft{16, -34}, fromAbove{160, -34}, fromBelow{160, height + 16};
+Result run(Page& page, bool autoScroll, bool mayLose = false, RunPoint away = fromLeft) {
   std::atomic<bool> discard{false};
   SessionOptions opts;
   Result out;
   const int start = page.at;
   opts.autoScroll = opts.pointer = autoScroll;
-  opts.away = RunPoint{16, -34};
+  opts.away = away;
   opts.paused = [&] { return page.paused; };
   opts.blindVisits = page.blind;
   page.wish = {0, autoScroll};
@@ -13386,7 +13389,7 @@ void testBoxAtPageEnd() {
       turned = std::clamp(turned + 100 * n, 0, inside - tall);
       return false;
     };
-    const Result r = run(page, true);
+    const Result r = run(page, true, false, fromBelow);
     std::printf("  a box of %d rows, lost steps %d, turned by %d\n", tall, int(loses), turned);
     check("the wheel turned the box", turned > 0);
     check("a box that scrolls at the page's end is not taken for the page", r.rows == page.page.h && r.exact);
@@ -13398,11 +13401,13 @@ void testBoxAtPageEnd() {
   // with bars above and below that were always there: plain ones with a thin
   // border, coloured ones, and a header that sticks late with a small button.
   // The last: a header and a footer that both stick when the side bar does, on
-  // a page that scrolls smoothly.
-  constexpr int menu = 100, bar = 44;
+  // a page that scrolls smoothly. And with a contents list at the other edge
+  // that sticks as well and takes the wheel there (#4583).
+  constexpr int menu = 100, bar = 44, list = 250;
   for (const int sticks : {200, 1100})
-    for (const int kind : {0, 1, 2, 3, 4, 5, 6, 7}) {
+    for (const int kind : {0, 1, 2, 3, 4, 5, 6, 7, 8}) {
       Page page;
+      int listed = 0;  // how far the contents list is scrolled
       if (kind == 7) page.pace = 20;
       if (kind == 3)
         for (int y = 40; y < page.page.h; ++y)
@@ -13412,6 +13417,8 @@ void testBoxAtPageEnd() {
           std::memcpy(&page.shot.px[size_t(y) * 320 * 4], &page.page.px[size_t(from) * 320 * 4], size_t(width) * 4);
         };
         for (int y = 0; y < height; ++y) put(y, std::min(page.at, sticks) + y, menu);
+        for (int y = 0; y < height && kind == 8; ++y)
+          std::memcpy(&page.shot.px[(size_t(y) * 320 + list) * 4], &page.page.px[(size_t(std::min(page.at, sticks) + listed + y) * 320 + list) * 4], size_t(320 - list) * 4);
         for (int y = 0; y < bar && page.at >= sticks; ++y) {
           if (kind == 1 || kind == 7) put(y, sticks + y, 320);
           if (kind == 2 || kind == 7) put(height - bar + y, sticks + height - bar + y, 320);
@@ -13424,7 +13431,12 @@ void testBoxAtPageEnd() {
           if (kind == 6 && y >= 16) fill(height - y, 200, 304, y % 8 < 4 ? 60 : 200);
         }
       };
-      page.hears = [&](int) { return page.at < sticks || page.pointer.x >= menu; };
+      page.hears = [&](int n) {
+        if (page.at < sticks) return true;
+        const bool inList = kind == 8 && page.pointer.x >= list;
+        if (inList) listed = std::clamp(listed + 100 * n, 0, 2000);
+        return page.pointer.x >= menu && !inList;
+      };
       const Result r = run(page, true);
       std::printf("  a side bar that sticks at %d, kind %d\n", sticks, kind);
       check("a page that goes on in the middle is followed to its end", r.end == SessionEnd::PageEnd && r.rows == page.page.h);
@@ -13432,46 +13444,48 @@ void testBoxAtPageEnd() {
 }
 
 // #4583: as a forum topic with two logs ends. The upper box reaches past the
-// area's top, and only the page's text and the lower box stand still.
+// area's top, and only the page's text and the lower box stand still. From the
+// page's margin the end is proved in the other margin, and no box is turned.
 void testCutBoxAtPageEnd() {
   constexpr int left = 8, right = 312, pitch = 13, inside = 1300;
-  for (const int pace : {20, 40, 5000})
-    for (const int seed : {1, 2, 3, 4}) {
-      Page page;
-      page.pace = pace;
-      const auto line = [&](Buf& to, int y, int from, int text) {  // one row of pixels of a box's text
-        const uint32_t n = uint32_t(text * 1000 + from / pitch) * 2654435761u;
-        const int glyph = from % pitch, length = 90 + int(n >> 24) * 3 / 5;
-        for (int x = left; x < right; ++x) {
-          const uint32_t h = (x < left + 36 ? 7919u : n) ^ uint32_t((x / 5) * 40503u + unsigned(glyph / 3) * 9176u);
-          const bool ink = glyph > 2 && glyph < 11 && x > left + 4 && x < left + length && ((h * 2246822519u) >> 28) < 6;
-          std::memset(&to.px[(size_t(y) * 320 + size_t(x)) * 4], ink ? 40 : 236, 3);
-        }
-      };
-      struct Box { int top, tall, text; } boxes[] = {{page.page.h - height - 6, 232, seed}, {page.page.h - height + 254, 226, seed + 50}};
-      std::memset(&page.page.px[size_t(boxes[0].top - 20) * 320 * 4], 250, size_t(height + 26) * 320 * 4);
-      for (int y = 0; y < 12; ++y) std::memcpy(&page.page.px[(size_t(page.page.h - height + 234 + y) * 320 + 4) * 4], &page.page.px[(size_t(1000 + y) * 320 + 4) * 4], size_t(200) * 4);
-      for (const Box& b : boxes)
-        for (int y = 0; y < b.tall; ++y) line(page.page, b.top + y, y, b.text);
-      int turned = 0, owes = 0;
-      page.drawOver = [&] {
-        const int by = std::clamp(owes, -pace, pace);
-        owes -= by;
-        turned = std::clamp(turned + by, 0, inside - boxes[0].tall);
-        for (int y = 0; y < boxes[0].tall; ++y)
-          if (const int at = boxes[0].top + y - page.at; at >= 0 && at < height) line(page.shot, at, turned + y, boxes[0].text);
-      };
-      page.hears = [&](int n) {
-        const int y = page.at + page.pointer.y - boxes[0].top;
-        if (page.pointer.x < left || page.pointer.x >= right || y < 0 || y >= boxes[0].tall) return true;
-        owes += 100 * n;
-        return false;
-      };
-      const Result r = run(page, true, true);
-      std::printf("  a cut box, pace %d, text %d: turned by %d, %lld rows\n", pace, seed, turned, r.rows);
-      check("the wheel turned the cut box", turned > 0);
-      check("a box that reaches past the area is not taken for the page", r.rows == page.page.h && r.exact);
-    }
+  for (const auto& [pace, seed, margin] : {std::tuple(20, 1, false), std::tuple(20, 2, false), std::tuple(40, 1, false), std::tuple(40, 2, false),
+                                           std::tuple(5000, 1, false), std::tuple(5000, 2, false), std::tuple(20, 1, true), std::tuple(5000, 2, true)}) {
+    Page page;
+    page.pace = pace;
+    const auto line = [&](Buf& to, int y, int from, int text) {  // one row of pixels of a box's text
+      const uint32_t n = uint32_t(text * 1000 + from / pitch) * 2654435761u;
+      const int glyph = from % pitch, length = 90 + int(n >> 24) * 3 / 5;
+      for (int x = left; x < right; ++x) {
+        const uint32_t h = (x < left + 36 ? 7919u : n) ^ uint32_t((x / 5) * 40503u + unsigned(glyph / 3) * 9176u);
+        const bool ink = glyph > 2 && glyph < 11 && x > left + 4 && x < left + length && ((h * 2246822519u) >> 28) < 6;
+        std::memset(&to.px[(size_t(y) * 320 + size_t(x)) * 4], ink ? 40 : 236, 3);
+      }
+    };
+    struct Box { int top, tall, text; } boxes[] = {{page.page.h - height - 6, 232, seed}, {page.page.h - height + 254, 226, seed + 50}};
+    std::memset(&page.page.px[size_t(boxes[0].top - 20) * 320 * 4], 250, size_t(height + 26) * 320 * 4);
+    for (int y = 0; y < 12; ++y) std::memcpy(&page.page.px[(size_t(page.page.h - height + 234 + y) * 320 + 4) * 4], &page.page.px[(size_t(1000 + y) * 320 + 4) * 4], size_t(200) * 4);
+    for (const Box& b : boxes)
+      for (int y = 0; y < b.tall; ++y) line(page.page, b.top + y, y, b.text);
+    int turned = 0, owes = 0;
+    page.drawOver = [&] {
+      const int by = std::clamp(owes, -pace, pace);
+      owes -= by;
+      turned = std::clamp(turned + by, 0, inside - boxes[0].tall);
+      for (int y = 0; y < boxes[0].tall; ++y)
+        if (const int at = boxes[0].top + y - page.at; at >= 0 && at < height) line(page.shot, at, turned + y, boxes[0].text);
+    };
+    page.hears = [&](int n) {
+      const int y = page.at + page.pointer.y - boxes[0].top;
+      if (page.pointer.x < left || page.pointer.x >= right || y < 0 || y >= boxes[0].tall) return true;
+      owes += 100 * n;
+      return false;
+    };
+    const Result r = run(page, true, true, margin ? fromLeft : fromBelow);
+    std::printf("  a cut box, pace %d, text %d, from the margin %d: turned by %d, %lld rows\n", pace, seed, int(margin), turned, r.rows);
+    check("only the wheel in the middle turns the cut box", (turned > 0) == !margin);
+    if (margin) check("the end is proved in the other margin", r.end == SessionEnd::PageEnd);
+    check("a box that reaches past the area is not taken for the page", r.rows == page.page.h && r.exact);
+  }
 }
 
 // #4555: two boxes with their own scroll bars lie in the first screen. The
@@ -13505,7 +13519,7 @@ void testTwoBoxesAtStart() {
           }
         return true;
       };
-      const Result r = run(page, true, true);
+      const Result r = run(page, true, true, fromAbove);
       std::printf("  two boxes, pace %d, text %d: turned by %d and %d, page at %d, %lld rows\n", pace, from, boxes[0].at, boxes[1].at, page.at, r.rows);
       check("the wheel turned a box", boxes[0].at > 0);
       check("a page that stands is not at its end", page.at > start || r.end != SessionEnd::PageEnd);

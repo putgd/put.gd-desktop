@@ -304,6 +304,8 @@ public:
     // down, near the right edge, two thirds down.
     static RunPoint parkPoint(int position, int width, int height);
     static RunPoint entryPoint(RunPoint away, int edgeInset, int entryInset, int width, int height);
+    // The margin across from an entry point in a margin, where the end of the page is proved.
+    static std::optional<RunPoint> otherMargin(RunPoint entry, int edgeInset, int width);
     // Where a visit first puts the pointer: this many pixels beside the wheel
     // point, inside the watch's hole around it (8 px across), so the move onto
     // the point is a motion the application sees (#2408).
@@ -343,6 +345,8 @@ private:
     bool injected(bool sent);
     RunPoint wheelPoint() const;
     int centreIndex() const;
+    int otherMarginIndex() const;  // -1 where there is none
+    void proveEndAt(int point, int64_t now);
     int planNotches() const;
     int responseWaitMs(int currentResponseMs = 0) const;
     void settled(int64_t t);
@@ -457,7 +461,8 @@ private:
     std::vector<uint64_t> watched_;
     int64_t changedAt_ = -1, visitedAt_ = -1;
     bool staying_ = false, stillSince_ = false, missedStep_ = false;
-    bool provesEnd_ = false;  // the wheel went to the centre to prove the end, and the page has not moved there yet
+    bool provesEnd_ = false;  // the wheel went elsewhere to prove the end, and the page has not moved there yet
+    std::vector<uint64_t> marginDigest_;  // the screen then
     // The proof of the end then: rounds since the image last grew, whether the
     // page answered a step up in one, and the round under way.
     int proofs_ = 0, proofNotches_ = 0;

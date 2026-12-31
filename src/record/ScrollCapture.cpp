@@ -1076,19 +1076,22 @@ void ScrollCapture::raiseAutoSurfaces() {
     if (surfaceMode() == SurfaceMode::LayerShell && job_->rest) {
         // The wheel points as the session finds them (ScrollSession::wheelPoints),
         // in desktop logical pixels: the entry just inside the edge the pointer
-        // rests beyond, and the three park points.
+        // rests beyond, the three park points, and the margin across from the entry.
         const int above = insideBar_.top() - rect_.top() - insideBarMargin();
         const int rows = barInside_ && above > rect_.height() / 4 ? above : rect_.height();
         const QPoint at = *job_->rest - rect_.topLeft();
         QList<QPointF> holes;
+        std::optional<RunPoint> other;
         if (!QRect(QPoint(), rect_.size()).contains(at)) {
             const RunPoint e = ScrollSession::entryPoint({at.x(), at.y()}, edgeInsetPx, 48, rect_.width(), rows);
             holes << QPointF(rect_.topLeft()) + QPointF(e.x, e.y);
+            other = ScrollSession::otherMargin(e, edgeInsetPx, rect_.width());
         }
         for (int position = 0; position < 3; ++position) {
             const RunPoint p = ScrollSession::parkPoint(position, rect_.width(), rows);
             holes << QPointF(rect_.topLeft()) + QPointF(p.x, p.y);
         }
+        if (other) holes << QPointF(rect_.topLeft()) + QPointF(other->x, other->y);
         if (!watch_) showWatch(holes);
         else { watch_->show(); watchWindow_ = watch_->windowHandle(); }
         // Plasma Wayland (#2717): for any wheel point far from the outside rest,
