@@ -1,5 +1,7 @@
 #include "MutterScreenCast.h"
 #include "DebugLog.h"
+#include "MutterDisplays.h"
+#include <QDBusArgument>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
@@ -7,6 +9,7 @@
 #include <QDBusReply>
 #include <QDBusVariant>
 #include <QPointer>
+#include <algorithm>
 #include "putgd/strings/record.h"
 
 namespace putgd::record {
@@ -20,6 +23,51 @@ constexpr auto remoteRootPath = "/org/gnome/Mutter/RemoteDesktop";
 constexpr auto remoteSessionInterface = "org.gnome.Mutter.RemoteDesktop.Session";
 // Mutter's cursor modes: 0 hidden, 1 embedded in the frames, 2 as metadata.
 uint cursorMode(bool hidden) { return hidden ? 0u : 1u; }
+// What org.gnome.Mutter.DisplayConfig's GetCurrentState answers with.
+struct MonitorId { QString connector, vendor, product, serial; };
+struct MonitorMode { QString id; int width = 0, height = 0; double refresh = 0, preferredScale = 0; QList<double> scales; QVariantMap properties; };
+struct Monitor { MonitorId id; QList<MonitorMode> modes; QVariantMap properties; };
+struct LogicalMonitor { int x = 0, y = 0; double scale = 1; uint transform = 0; bool primary = false; QList<MonitorId> monitors; QVariantMap properties; };
+const QDBusArgument& operator>>(const QDBusArgument& from, MonitorId& to) {
+    from.beginStructure(); from >> to.connector >> to.vendor >> to.product >> to.serial; from.endStructure();
+    return from;
+}
+const QDBusArgument& operator>>(const QDBusArgument& from, MonitorMode& to) {
+    from.beginStructure(); from >> to.id >> to.width >> to.height >> to.refresh >> to.preferredScale >> to.scales >> to.properties; from.endStructure();
+    return from;
+}
+const QDBusArgument& operator>>(const QDBusArgument& from, Monitor& to) {
+    from.beginStructure(); from >> to.id >> to.modes >> to.properties; from.endStructure();
+    return from;
+}
+const QDBusArgument& operator>>(const QDBusArgument& from, LogicalMonitor& to) {
+    from.beginStructure(); from >> to.x >> to.y >> to.scale >> to.transform >> to.primary >> to.monitors >> to.properties; from.endStructure();
+    return from;
+}
+// Empty when Mutter does not answer as expected; the recording then goes on as if nothing were scaled.
+QList<MutterDisplay> mutterDisplays() {
+    const QDBusMessage reply = QDBusConnection::sessionBus().call(QDBusMessage::createMethodCall(
+        "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig", "org.gnome.Mutter.DisplayConfig", "GetCurrentState"), QDBus::Block, 5000);
+    if (reply.type() != QDBusMessage::ReplyMessage || reply.signature() != QLatin1String("ua((ssss)a(siiddada{sv})a{sv})a(iiduba(ssss)a{sv})a{sv}")) {
+        debugLog("mutter screencast: no list of displays: " + reply.errorMessage());
+        return {};
+    }
+    const auto monitors = qdbus_cast<QList<Monitor>>(reply.arguments().at(1));
+    const bool physicalLayout = qdbus_cast<QVariantMap>(reply.arguments().at(3)).value(QStringLiteral("layout-mode"), 1U).toUInt() == 2;
+    QList<MutterDisplay> displays;
+    for (const auto& logical : qdbus_cast<QList<LogicalMonitor>>(reply.arguments().at(2))) {
+        QStringList connectors;
+        for (const auto& id : logical.monitors) connectors.append(id.connector);
+        for (const auto& monitor : monitors) {
+            if (!connectors.contains(monitor.id.connector)) continue;
+            const auto mode = std::find_if(monitor.modes.begin(), monitor.modes.end(), [](const MonitorMode& m) { return m.properties.value(QStringLiteral("is-current")).toBool(); });
+            if (mode == monitor.modes.end()) continue;
+            displays.append(mutterDisplay({logical.x, logical.y}, {mode->width, mode->height}, logical.scale, logical.transform % 2 == 1, physicalLayout, connectors));
+            break;
+        }
+    }
+    return displays;
+}
 class NodeSink final : public QObject {
     Q_OBJECT
 public:
@@ -55,7 +103,7 @@ bool MutterScreenCast::remoteDesktopAvailable(QString* reason) {
     return true;
 }
 
-void MutterScreenCast::create(const char* method, const QList<QVariant>& arguments, const QRect& logical, const Error& refused, const QString& label, bool linked) {
+void MutterScreenCast::create(const char* method, const QList<QVariant>& arguments, const Stream& expected, const Error& refused, const QString& label, bool linked) {
     auto bus = QDBusConnection::sessionBus();
     closed_.store(false);
     QVariantMap options;
@@ -79,19 +127,19 @@ void MutterScreenCast::create(const char* method, const QList<QVariant>& argumen
     const QDBusReply<QDBusObjectPath> stream = bus.call(record, QDBus::Block, 10000);
     if (!stream.isValid()) { auto error = refused; error.message += ": " + stream.error().message(); fail(error); return; }
     debugLog(QStringLiteral("mutter screencast: session %1 %2").arg(session_, label));
-    start(stream.value().path(), logical);
+    start(stream.value().path(), expected);
 }
 
 void MutterScreenCast::recordMonitor(const QString& connector, const QRect& logical, Done done, bool cursorHidden) {
     if (done_ || !session_.isEmpty()) { done({"recording_state", putgd::strings::record::mutter_screen_cast::a_mutter_screen_cast_is(), {}}, {}); return; }
     done_ = std::move(done);
-    create("RecordMonitor", {connector, QVariantMap{{"cursor-mode", cursorMode(cursorHidden)}}}, logical, {"recording_target", putgd::strings::record::mutter_screen_cast::mutter_has_no_monitor_with(), {{"identity", connector}}}, putgd::strings::record::mutter_screen_cast::monitor_connector(connector));
+    create("RecordMonitor", {connector, QVariantMap{{"cursor-mode", cursorMode(cursorHidden)}}}, {0, logical, mutterStreamSize(connector, mutterDisplays())}, {"recording_target", putgd::strings::record::mutter_screen_cast::mutter_has_no_monitor_with(), {{"identity", connector}}}, putgd::strings::record::mutter_screen_cast::monitor_connector(connector));
 }
 
 void MutterScreenCast::recordArea(const QRect& logical, Done done, bool cursorHidden) {
     if (done_ || !session_.isEmpty()) { done({"recording_state", putgd::strings::record::mutter_screen_cast::a_mutter_screen_cast_is(), {}}, {}); return; }
     done_ = std::move(done);
-    create("RecordArea", {logical.x(), logical.y(), logical.width(), logical.height(), QVariantMap{{"cursor-mode", cursorMode(cursorHidden)}}}, logical, {"recording_target", putgd::strings::record::mutter_screen_cast::mutter_refused_the_area(), {}},
+    create("RecordArea", {logical.x(), logical.y(), logical.width(), logical.height(), QVariantMap{{"cursor-mode", cursorMode(cursorHidden)}}}, {0, logical, mutterStreamSize(logical, mutterDisplays())}, {"recording_target", putgd::strings::record::mutter_screen_cast::mutter_refused_the_area(), {}},
            QStringLiteral("area %1,%2 %3x%4").arg(logical.x()).arg(logical.y()).arg(logical.width()).arg(logical.height()));
 }
 
@@ -99,7 +147,7 @@ void MutterScreenCast::recordAreaLinked(const QRect& logical, Done done) {
     if (done_ || !session_.isEmpty() || !remote_.isEmpty()) { done({"recording_state", putgd::strings::record::mutter_screen_cast::a_mutter_screen_cast_is(), {}}, {}); return; }
     done_ = std::move(done);
     // The cursor is hidden: the stitcher must never see the pointer.
-    create("RecordArea", {logical.x(), logical.y(), logical.width(), logical.height(), QVariantMap{{"cursor-mode", cursorMode(true)}}}, logical, {"recording_target", putgd::strings::record::mutter_screen_cast::mutter_refused_the_area(), {}},
+    create("RecordArea", {logical.x(), logical.y(), logical.width(), logical.height(), QVariantMap{{"cursor-mode", cursorMode(true)}}}, {0, logical, {}}, {"recording_target", putgd::strings::record::mutter_screen_cast::mutter_refused_the_area(), {}},
            QStringLiteral("linked area %1,%2 %3x%4").arg(logical.x()).arg(logical.y()).arg(logical.width()).arg(logical.height()), true);
 }
 
@@ -135,7 +183,7 @@ bool MutterScreenCast::pointerAxis(int steps) {
 void MutterScreenCast::recordWindow(quint64 windowId, const QRect& logical, Done done, bool cursorHidden) {
     if (done_ || !session_.isEmpty()) { done({"recording_state", putgd::strings::record::mutter_screen_cast::a_mutter_screen_cast_is(), {}}, {}); return; }
     done_ = std::move(done);
-    create("RecordWindow", {QVariantMap{{"window-id", QVariant::fromValue<qulonglong>(windowId)}, {"cursor-mode", cursorMode(cursorHidden)}}}, logical,
+    create("RecordWindow", {QVariantMap{{"window-id", QVariant::fromValue<qulonglong>(windowId)}, {"cursor-mode", cursorMode(cursorHidden)}}}, {0, logical, {}},
            {"recording_target", putgd::strings::record::mutter_screen_cast::mutter_has_no_window_with(), {{"identity", QString::number(windowId)}}}, putgd::strings::record::mutter_screen_cast::window_window_id(windowId));
 }
 
@@ -151,16 +199,16 @@ void MutterScreenCast::sessionClosed() {
     if (streaming) emit lost();
 }
 
-void MutterScreenCast::start(const QString& stream, const QRect& logical) {
+void MutterScreenCast::start(const QString& stream, const Stream& expected) {
     { std::lock_guard lock(paths_); stream_ = stream; }
     auto* sink = new NodeSink;
     sink->setParent(this);
     QPointer<MutterScreenCast> guard(this);
-    sink->handler = [guard, logical, sink](uint node) {
+    sink->handler = [guard, expected, sink](uint node) {
         sink->deleteLater();
         if (!guard) return;
         debugLog(QStringLiteral("mutter screencast: PipeWire node %1").arg(node));
-        if (auto done = std::exchange(guard->done_, {})) done({}, {node, logical});
+        if (auto done = std::exchange(guard->done_, {})) done({}, {node, expected.logical, expected.size});
     };
     QDBusConnection::sessionBus().connect(service, stream_, streamInterface, "PipeWireStreamAdded", sink, SLOT(added(uint)));
     // A linked cast is started by its RemoteDesktop session, never on its own.

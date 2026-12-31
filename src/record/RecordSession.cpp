@@ -694,7 +694,7 @@ void RecordSession::prepareNative(Reply reply) {
         auto done = [guard, reply, acquisition](Error error, MutterScreenCast::Stream stream) {
             if (!guard) return;
             if (error) { reply(error, {}); return; }
-            guard->finishWayland(stream.node, -1, stream.logical, stream.logical, acquisition, reply);
+            guard->finishWayland(stream.node, -1, stream.logical, stream.logical, acquisition, reply, stream.size);
         };
         if (region) mutter_.recordArea(rect, done);
         else {
@@ -780,8 +780,8 @@ void RecordSession::prepareImageCopy(Reply reply) {
 }
 // `shared` is the monitor or area the stream covers; `streamRect` is what the
 // stream frames show (equal unless a region is cropped out of a portal share).
-// When `streamSize` is valid (a KWin physical-pixel output or region stream,
-// #3455, #3518), it names the PipeWire buffer size in physical pixels and
+// When `streamSize` is valid (an output or region that KWin or Mutter streams in
+// physical pixels, #3455, #3518, #4553), it names the PipeWire buffer size in physical pixels and
 // `streamCrop` (if valid) names the selected region inside it; `resolved.rect`
 // stays in logical desktop coordinates while `resolved.canvas` and `portalCrop_`
 // use physical pixels.
