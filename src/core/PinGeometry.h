@@ -56,7 +56,7 @@ struct PinGeometry {
   }
   keepVisible(order);kept_=rect;
  }
-private:
+ // Kept by remember() and arrange().
  QString home_;
  QPoint offset_;
  QRect kept_;
