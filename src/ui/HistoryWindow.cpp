@@ -2907,7 +2907,7 @@ QMessageBox* HistoryWindow::localDeleteConfirmation(QWidget* parent,const QJsonO
  const auto targets=preparation["targets"].toArray();QHash<QString,QStringList> paths;QStringList online,names;QList<QJsonArray> onPages;int stays=0,permanent=0;
  for(const auto& value:targets){
   const auto target=value.toObject();names<<target["name"].toString();onPages<<target["onPages"].toArray();
-  for(const auto& file:target["files"].toArray()){auto& same=paths[file.toObject()["state"].toString()];if(const auto path=file.toObject()["path"].toString();!same.contains(path))same<<path;}
+  for(const auto& file:target["files"].toArray()){QStringList& same=paths[file.toObject()["state"].toString()];if(const auto path=file.toObject()["path"].toString();!same.contains(path))same<<path;}
   if(target["onlineCopyStays"].toBool()){++stays;if(const auto where=target["destinationLabel"].toString();!online.contains(where))online<<where;}
   if(target["permanent"].toBool())++permanent;
  }
