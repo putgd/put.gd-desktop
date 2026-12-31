@@ -60,6 +60,7 @@
 #include <unistd.h>
 #endif
 #include <QTest>
+#include <QWheelEvent>
 #include "fixtures/Waits.h"
 #include "fixtures/WheelProbe.h"
 using namespace putgd;using namespace putgd::editor;
@@ -949,6 +950,38 @@ private slots:
   QVERIFY(smallWin.canvas().rect().contains(smallText->geometry()));
   QCOMPARE(QFontMetrics(smallText->font()).elidedText(smallText->placeholderText(),Qt::ElideRight,textAreaWidth(smallText)),smallText->placeholderText());
   smallWin.allowClose();smallWin.close();
+ }
+ // #4388: wheel-panning moves an open inline text box along with its anchor, like drag-panning and Alt+arrows.
+ void wheelPanMovesOpenInlineTextEditor(){
+  QImage large(2000,1500,QImage::Format_RGB32);large.fill(QColor("#20242c"));
+  EditDocument doc(large);EditorWindow window(doc);window.resize(1060,720);window.show();
+  QVERIFY(putgd::test::waitForWindowExposed(&window));
+  auto& canvas=window.canvas();
+  canvas.actualSize();
+  QVERIFY(canvas.visibleImageRect().width()<large.width());
+  QVERIFY(canvas.visibleImageRect().height()<large.height());
+  window.selectTool(Tool::Text);
+  const QPoint clickAt(canvas.width()/2-40,canvas.height()/2);
+  QTest::mouseClick(&canvas,Qt::LeftButton,{},clickAt);
+  auto* text=canvas.findChild<QLineEdit*>("annotationText");
+  QVERIFY(text&&text->isVisible());
+  QTest::keyClicks(text,"Hello");
+  const QRect before=text->geometry();
+  const QRect visibleBefore=canvas.visibleImageRect();
+  const QPointF at(20,20);
+  QWheelEvent vertical(at,canvas.mapToGlobal(at),QPoint(),QPoint(0,-120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+  QApplication::sendEvent(&canvas,&vertical);
+  QVERIFY(canvas.visibleImageRect().top()>visibleBefore.top());
+  QCOMPARE(text->geometry(),before.translated(0,-60));
+  QWheelEvent horizontal(at,canvas.mapToGlobal(at),QPoint(),QPoint(0,-120),Qt::NoButton,Qt::ShiftModifier,Qt::NoScrollPhase,false);
+  QApplication::sendEvent(&canvas,&horizontal);
+  QVERIFY(canvas.visibleImageRect().left()>visibleBefore.left());
+  QCOMPARE(text->geometry(),before.translated(-60,-60));
+  QVERIFY(canvas.editingText());
+  QTest::keyClick(text,Qt::Key_Return);
+  QCOMPARE(doc.shapes().size(),1);
+  QCOMPARE(doc.shapes().first().text,QStringLiteral("Hello"));
+  window.allowClose();window.close();
  }
  // #3752: switching to Style with a mark selected deselects it and shows only Style's controls
  // (by click, key, and CLI), and selecting a mark while in Style never mixes Style into its panel.
