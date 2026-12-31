@@ -170,8 +170,10 @@ logs or diagnostics packages (they read `[redacted]`).
 ## Agents
 
 [cli.md](../automation/cli.md) and [MCP](../automation/mcp.md) list the Imgur destination's
-commands. Setup runs through `setup.start` kinds: `testDestination` (Test upload and link),
-`inspectAccount` (Check browser), `connectAccount` (Sign in) and `signOut`. `ui.imgurDestination`
+commands. Setup runs through the session methods `setup.testDestination` (Test upload and link),
+`setup.inspectAccount` (Check browser), `setup.connectAccount` (Sign in) and `setup.signOut`
+(Sign out), each taking `{"profileId":"…","expectedRevision":"…"}` and returning a `setupId` to
+poll with `setup.inspect`. `ui.imgurDestination`
 (MCP `drive_imgur_destination`) works the panel and the Other uploads card as a person does, and
 `ui.show` `{"view":"otherUploads","profileId":…}` opens the card the way **Choose what happens**
 does. The failure codes are
