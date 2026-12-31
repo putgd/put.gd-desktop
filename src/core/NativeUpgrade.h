@@ -21,8 +21,8 @@ inline void askToRestart() {
  host::startDetached("/usr/bin/putgd-launcher", {"--package-updated", "ask"});
 }
 // Old residents start the installed helper directly: for the tray, a recording,
-// the image editor, the sensitive text check and Cinnamon captures. They will
-// reap it on a mismatch. Ask in a process of its own, without accepting any
+// the image editor and a screenshot. They will reap it on a mismatch. The text
+// helper is confined and can't ask; its resident does (OperationService). Ask in a process of its own, without accepting any
 // incompatible protocol frames.
 inline void offerRestart(const QJsonObject& bootstrap, const QJsonObject& build) {
  if (bootstrap["build"].isObject() && bootstrap["build"].toObject() != build &&

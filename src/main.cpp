@@ -213,12 +213,15 @@ int askPackageRestart(int argc,char** argv) {
  using putgd::packageUpdate::Mark;
  const auto resident=putgd::packageUpdate::replacedResident();
  if(!resident.pid||putgd::packageUpdate::marked(resident,Mark::Declined))return 0;
+ // The helper that asks took variables such as QT_QPA_PLATFORMTHEME away from itself.
+ putgd::packageUpdate::adoptEnvironment(resident.pid);
  QApplication app(argc,argv);
  {
   // The same lock as the question above, so there is one at a time.
   QLockFile dialog(putgd::LocalServer::defaultSocketPath()+QStringLiteral(".restart-%1").arg(resident.pid));
   dialog.setStaleLockTime(0);
   if(!dialog.tryLock())return 0;
+  putgd::packageUpdate::setMark(resident,Mark::Shown); // No notice beside the question.
   app.setDesktopFileName("putgd");
   app.setWindowIcon(putgd::Ui::icon("brand"));
   putgd::Ui::apply(app);

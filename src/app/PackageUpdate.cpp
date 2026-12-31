@@ -135,6 +135,7 @@ int runNotice(int argc,char** argv) {
  if(marked(resident,Mark::Declined)||!setMark(resident,Mark::Shown))return 0;
  Notice notice(resident);
  if(!notice.show()) {
+  QFile::remove(markPath(resident,Mark::Shown)); // Nobody saw it, so whoever notices next may try again.
   std::fprintf(stderr,"%s\n",qUtf8Printable(strings::resident::handover::updated_notice()));
   return 1;
  }

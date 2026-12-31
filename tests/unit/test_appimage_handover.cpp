@@ -19,6 +19,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUuid>
@@ -135,6 +136,9 @@ private slots:
   QTemporaryDir runtime;
   QVERIFY(QDir(runtime.path()).mkpath("putgd"));
   const auto before = qgetenv("XDG_RUNTIME_DIR");
+  const auto restore = qScopeGuard([&] {
+   if (before.isNull()) qunsetenv("XDG_RUNTIME_DIR"); else qputenv("XDG_RUNTIME_DIR", before);
+  });
   qputenv("XDG_RUNTIME_DIR", QFile::encodeName(runtime.path()));
   QDir().mkpath(QFileInfo(LocalServer::defaultSocketPath()).path());
   LocalPeer resident, next;
@@ -149,7 +153,6 @@ private slots:
   QVERIFY(packageUpdate::marked(resident, Mark::Declined));
   QVERIFY(packageUpdate::setMark(next, Mark::Shown));
   QVERIFY(!packageUpdate::marked(next, Mark::Declined));
-  if (before.isNull()) qunsetenv("XDG_RUNTIME_DIR"); else qputenv("XDG_RUNTIME_DIR", before);
 
   QVERIFY(packageUpdate::isDowngrade("26.1231.12966-nightly", "26.1221.9027"));
   QVERIFY(!packageUpdate::isDowngrade("26.1221.9027", "26.1231.12966-nightly"));

@@ -1,5 +1,4 @@
 """packaging/linux/package-updated.sh runs as root on every update (#4571)."""
-import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -22,6 +21,7 @@ class PackageUpdatedTests(unittest.TestCase):
         self.program("systemd-run", f'echo "$@" >> "{self.calls}"')
         # The script itself takes no paths from outside, so its two fixed roots are moved here.
         text = SCRIPT.read_text().replace("/proc/", f"{self.root}/proc/").replace("/run/", f"{self.root}/run/")
+        text = text.replace("PATH=/usr/sbin:", f"PATH={self.root}/bin:/usr/sbin:")
         self.script = self.root / "script"
         self.script.write_text(text)
 
@@ -38,7 +38,7 @@ class PackageUpdatedTests(unittest.TestCase):
             (self.root / f"run/user/{owner}").mkdir(exist_ok=True)
 
     def run_script(self):
-        done = subprocess.run(["sh", self.script], env={"PATH": f"{self.root}/bin:{os.environ['PATH']}"},
+        done = subprocess.run(["sh", self.script],
                               capture_output=True, text=True, timeout=20)
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
         return self.calls.read_text().splitlines()
@@ -79,7 +79,7 @@ class PackageUpdatedTests(unittest.TestCase):
         self.program("systemd-run", "exec sleep 30")
         self.process(101, "putgd", 1000)
         start = time.monotonic()
-        done = subprocess.run(["timeout", "-k", "1", "1", "sh", self.script], env={"PATH": f"{self.root}/bin:{os.environ['PATH']}"},
+        done = subprocess.run(["timeout", "-k", "1", "1", "sh", self.script],
                               capture_output=True, timeout=20)
         self.assertEqual(done.returncode, 124)
         self.assertLess(time.monotonic() - start, 10)
@@ -87,7 +87,8 @@ class PackageUpdatedTests(unittest.TestCase):
     def test_every_package_sets_the_limit(self):
         repository = SCRIPT.parents[2]
         for name in ("packaging/linux/CMakeLists.txt", "packaging/arch/putgd-updated.hook"):
-            self.assertRegex((repository / name).read_text(), r"timeout -k 1 1 (/bin/)?sh /usr/share/putgd/package-updated\.sh")
+            self.assertIn("/usr/bin/timeout -k 1 1 /bin/sh /usr/share/putgd/package-updated.sh >/dev/null 2>&1 </dev/null || :",
+                          (repository / name).read_text())
 
 
 if __name__ == "__main__":
