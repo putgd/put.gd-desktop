@@ -195,7 +195,8 @@ FrameView ScrollTracker::onSameRows(const FrameView& given, LineSplit& split) {
           goneRow_.assign(&taken_[size_t(row) * bytes], &taken_[size_t(row) * bytes] + bytes);
           const size_t block = size_t(row / opts_.blockRows) * cells_;
           for (int c = 0; c < cells_; ++c)
-            shift_->stays[size_t(shift_->gone) * cells_ + c] |= shift_->stays[size_t(row) * cells_ + c] | hidden[block + c] | closed_[block + c];
+            if (shift_->lacks[shift_->columnAt(c * opts_.cellPx)])
+              shift_->stays[size_t(shift_->gone) * cells_ + c] |= shift_->stays[size_t(row) * cells_ + c] | hidden[block + c] | closed_[block + c];
         }
       }
     }

@@ -470,8 +470,9 @@ std::vector<uint8_t> lines(const Rows& rows, const Fit& pick, int from, int to) 
 }
 
 // Where row y of the frame with its lines put back comes from, as LineShift::from.
-// Returns the row that the frame doesn't show any more, or -1.
-int putBack(const Rows& rows, const std::vector<uint8_t>& second, int base, int8_t* from) {
+// Returns the row that the frame doesn't show any more, or -1: at the end where lines
+// leave it. A column can also lack one where they come in.
+int putBack(const Rows& rows, const std::vector<uint8_t>& second, int base, bool down, int8_t* from) {
   const int top = rows.top, bottom = rows.bottom;
   int gone = -1;
   std::vector<uint8_t> have(second.size(), 0);
@@ -485,7 +486,7 @@ int putBack(const Rows& rows, const std::vector<uint8_t>& second, int base, int8
   // isn't on it any more.
   for (int y = top; y < bottom; ++y)
     if (!have[size_t(y)]) {
-      if (y == top || y == bottom - 1) gone = y;
+      if (y == (down ? top : bottom - 1)) gone = y;
       if (y > top) from[y] = int8_t(from[y - 1] - 1);
     }
   return gone;
@@ -592,10 +593,11 @@ std::vector<Column> columns(const Rows& r, const LineFrames& f) {
       const int start = to > from ? to : x, begin = out.empty() ? 0 : start - start % P >= from ? start - start % P : start;
       if (!out.empty()) out.back().hi = begin / P;
       // A thin letter without a cell of its own goes with the letter that is nearer.
-      if (out.size() > 1 && out.back().lo >= out.back().hi && out.back().gap > gap) {
+      const bool thin = !out.empty() && out.back().lo >= out.back().hi;
+      if (thin && (out.size() == 1 || out.back().gap > gap)) {
         out.back().hi = C;
       } else {
-        if (out.size() > 1 && out.back().lo >= out.back().hi) {
+        if (thin) {
           out.pop_back();
           out.back().hi = begin / P;
         }
@@ -673,7 +675,8 @@ std::optional<LineShift> unevenColumns(const Rows& rows, const LineFrames& frame
       Column both = pick.back();
       both.hi = c.hi;
       fitColumn(both, d);
-      // Nor are they one where a row that fits in each doesn't fit in both.
+      // Nor are they one where a row that fits in each doesn't fit in both, so together
+      // they leave no more rows unexplained than the pieces did.
       const auto was = [&](int y) { return (pick.back().fit.row[size_t(y)] & 7) && (c.fit.row[size_t(y)] & 7); };
       bool one = true;
       for (int y = c.fit.lo; y < c.fit.hi && one; ++y) one = both.fit.row[size_t(y)] || !was(y);
@@ -729,7 +732,7 @@ std::optional<LineShift> unevenColumns(const Rows& rows, const LineFrames& frame
   out.lacks.clear();
   for (size_t i = 0; i < pick.size(); ++i) {
     out.columns.push_back(pick[i].x);
-    const int gone = putBack(rows, pick[i].second, base, &out.from[i * size_t(H)]);
+    const int gone = putBack(rows, pick[i].second, base, down, &out.from[i * size_t(H)]);
     out.lacks.push_back(gone >= 0);
     if (gone >= 0) out.gone = gone;
   }
@@ -811,7 +814,7 @@ std::optional<LineShift> unevenLines(const LineFrames& frames, int lo, int hi, c
   const int base = second[size_t(pick.d > 0 ? bottom - 1 : top)];
   out.offset = pick.d + base;
   out.from.assign(size_t(H), 0);
-  out.gone = putBack(rows, second, base, out.from.data());
+  out.gone = putBack(rows, second, base, pick.d > 0, out.from.data());
   return out;
 }
 

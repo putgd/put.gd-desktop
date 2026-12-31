@@ -10375,6 +10375,7 @@ struct FileList {
   std::vector<Item> items = {{60, 84, 4.0, 0}, {87, 386, 4.4, 5}, {600, 680, 4.7, 7}, {760, 900, 4.7, 11}};
   double pitch = 27.5;
   int pane = 0;  // columns at the right that scroll by themselves
+  int head = 0;  // rows at the top that stay
   int top(int i, const Item& item, double pos) const { return int(std::floor(i * pitch + item.down - pos + 0.5)); }
   void draw(Buf& f, int i, const Item& item, int y, int to) const {
     const auto dot = [&](int x, int row, uint8_t v) {
@@ -10403,6 +10404,10 @@ struct FileList {
     for (int i = 0; i < files; ++i)
       for (const Item& item : items) draw(f, i, item, top(i, item, pos), end(i, item));
     for (int i = 0; i < files && pane; ++i) draw(f, i, {w - pane + 20, w - 60, 0, 3}, i * 19 - panePos, w - 60);
+    if (head) {
+      std::memset(f.px.data(), 225, size_t(head) * size_t(w) * 4);
+      for (const Item& item : items) draw(f, 99, {item.from, item.to, 0, 13}, 5, std::min(item.to, item.from + 70));
+    }
     return f;
   }
 };
@@ -10414,26 +10419,29 @@ bool samePixels(const uint8_t* a, const uint8_t* b, int n) {
   return true;
 }
 
+// Down the list, or up it with a negative step.
 void checkFileList(const char* name, const FileList& list, double step, int steps) {
   MemoryCanvas canvas(FileList::w);
   ScrollTracker tracker(canvas);
   int refused = 0;
   long long last = 0;
+  const double from = std::max(0.0, -steps * step);
   for (int i = 0; i <= steps; ++i) {
-    const TrackResult r = tracker.addFrame(list.at(i * step).view(), {}, i * 50);
+    const TrackResult r = tracker.addFrame(list.at(from + i * step).view(), {}, i * 50);
     refused += r.status == TrackStatus::Skipped;
     last = r.position;
   }
   const TrackTotals totals = tracker.finish();
-  const long long rows = std::lround(steps * step) + FileList::h;
+  const long long end = std::lround(steps * step), rows = std::llabs(end) + FileList::h;
   check((std::string(name) + ": every step is followed").c_str(), refused == 0);
-  check((std::string(name) + ": the place doesn't drift").c_str(), std::llabs(last - std::lround(steps * step)) <= 1);
+  check((std::string(name) + ": the place doesn't drift").c_str(), std::llabs(last - end) <= 1);
   check((std::string(name) + ": nothing is reported as doubtful").c_str(), totals.mismatched == 0);
-  const Buf got{FileList::w, int(rows), canvas.image(0, rows)};
+  const Buf got{FileList::w, int(rows), canvas.image(std::min(end, 0LL), rows)};
   int items = 0, whole = 0;
   for (int i = 0; std::lround((i + 1) * list.pitch) < rows; ++i)
     for (const FileList::Item& item : list.items) {
       const int y = list.top(i, item, 0), tall = FileList::tall + 2;
+      if (list.head && y < list.head + 3) continue;
       Buf want{FileList::w, tall, std::vector<uint8_t>(size_t(FileList::w) * size_t(tall) * 4, 255)};
       list.draw(want, i, item, 1, list.end(i, item));
       bool found = false;
@@ -10883,6 +10891,10 @@ void testUnevenLines() {
   checkFileList("a list of files at 125%, a page at a time", files, 211.7, 15);
   checkFileList("a list of files at 150%", files150, 41.3, 90);
   checkFileList("a list of files at 175%", files175, 58.6, 80);
+  files.head = files150.head = files175.head = 30;
+  checkFileList("a list of files at 125% under a header, upwards", files, -33.4, 60);
+  checkFileList("a list of files at 150% under a header", files150, 41.3, 60);
+  checkFileList("a list of files at 175% under a header, upwards", files175, -58.625, 50);
   checkPaneBesidePage("a pane a row ahead of the page", 1);
   checkPaneBesidePage("a pane a row behind the page", -1);
 
