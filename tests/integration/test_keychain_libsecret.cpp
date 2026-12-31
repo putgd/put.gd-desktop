@@ -606,6 +606,7 @@ private slots:
         QTest::addColumn<QVariant>("dismissal");
         QTest::newRow("oo7-cancel") << QVariant::fromValue(QList<QDBusObjectPath>{});
         QTest::newRow("string-cancel") << QVariant(QString());
+        QTest::newRow("path-cancel") << QVariant::fromValue(QDBusObjectPath("/"));
     }
     void cancelledCreateItemReleasesSaveAndAllowsRetry() {
         QFETCH(QVariant, dismissal);
