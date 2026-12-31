@@ -469,12 +469,15 @@ QByteArray fileStamp(const QString& path) {
 // folder that isn't ours, a name too long for the ending); Qt 6.8 reports success for a file in a read-only folder.
 bool trashRefuses(const QString& path) {
  const QFileInfo file(path);const auto cannotWrite=[](const QString& folder){return ::access(QFile::encodeName(folder).constData(),W_OK|X_OK)!=0;};
+ // An encrypted home folder allows shorter names than the usual 255 bytes.
+ const auto longest=[](const QString& folder){const long bytes=::pathconf(QFile::encodeName(folder).constData(),_PC_NAME_MAX);return bytes>0?bytes:255L;};
  const auto home=QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)+"/Trash";
- if(cannotWrite(file.absolutePath())||QFile::encodeName(file.fileName()).size()+int(sizeof("-0000.trashinfo"))>255)return true;
  if(!QFileInfo(home).isDir()&&::mkdir(QFile::encodeName(home).constData(),0700))return true;
- const auto disk=QStorageInfo(path).rootPath(),user=QString::number(::getuid());
- for(const auto& trash:QStringList{home,disk+"/.Trash/"+user,disk+"/.Trash-"+user})
-  for(const auto& folder:QStringList{trash,trash+"/info",trash+"/files"})if(QFileInfo::exists(folder)&&cannotWrite(folder))return true;
+ if(cannotWrite(file.absolutePath())||long(QFile::encodeName(file.fileName()).size()+sizeof("-0000.trashinfo"))>std::min(longest(home),longest(file.absolutePath())))return true;
+ QStringList trashes{home};
+ if(const QStorageInfo disk(path);disk!=QStorageInfo(QDir::home()))for(const auto* trash:{"/.Trash/","/.Trash-"})trashes<<disk.rootPath()+trash+QString::number(::getuid());
+ for(const auto& trash:std::as_const(trashes))
+  for(const auto& folder:QStringList{trash,trash+"/info",trash+"/files"})if(QFileInfo::exists(folder)&&(!QFileInfo(folder).isDir()||cannotWrite(folder)))return true;
  return false;
 }
 // Moves an item's files to the desktop's trash, the originals first. The first that can't go stops it: what moved
@@ -496,10 +499,11 @@ Error trashSavedFiles(const ArtifactStore& artifacts,const QJsonArray& files,QSe
  }
  return {};
 }
-// put.gd's own copies of one item: its operation's whole folder once no other item of it is in History.
-Error removeWorkingCopy(const HistoryStore& store,ArtifactStore& artifacts,const QString& root,const Operation* op,const QString& operationId,const QString& id) {
+// put.gd's own copies of one item: its operation's whole folder once no other item of it is in History or, `needed`,
+// in an album.
+Error removeWorkingCopy(const HistoryStore& store,ArtifactStore& artifacts,const QString& root,const Operation* op,const QString& operationId,const QString& id,bool needed) {
  if(QUuid(operationId).isNull())return {};
- bool last=op;QStringList names{id};
+ bool last=op&&!needed;QStringList names{id};
  if(op)for(const auto& item:op->items) {
   if(item.artifact.id==id){names<<item.encrypt.value("page").toObject().value("id").toString()<<item.encrypt.value("data").toObject().value("artifact").toObject().value("id").toString();continue;}
   Error found;store.detail(item.artifact.id,&found);if(found.code!="history_not_found")last=false;
@@ -648,7 +652,7 @@ HistoryService::LocalHolds HistoryService::localHolds() const {
  holds.album=draft.value("title").toString();
  for(const auto& id:draft.value("ids").toArray())holds.drafted.insert(id.toString());
  // What only the draft pins is asked for by item; any other pin is an album being shared.
- for(const auto& id:draft.value("operations").toArray())holds.pinned.remove(id.toString());
+ for(const auto& id:draft.value("operations").toArray())if(operations_.pinCount(id.toString())<2)holds.pinned.remove(id.toString());
  return holds;
 }
 Error HistoryService::LocalHolds::refusal(const QString& id,const QString& name,const QString& operationId,const QJsonArray& files) const {
@@ -733,7 +737,7 @@ void HistoryService::deleteLocalConfirmed(const QStringList& ids,const QString& 
    }
    if(refused){release(held);reply(refused,{});return;}
   }
-  operations_.background([targets,running=holds.running,database=operations_.databasePath()](Error& e) {
+  operations_.background([this,targets,running=holds.running,database=operations_.databasePath()](Error& e) {
    const auto root=QFileInfo(database).absolutePath()+"/artifacts";
    HistoryStore store(database);ArtifactStore artifacts(root);OperationCache operations(store);
    QJsonArray items;QStringList removed;QSet<QString> gone;Error first;
@@ -743,7 +747,7 @@ void HistoryService::deleteLocalConfirmed(const QStringList& ids,const QString& 
     Error error;
     if(!store.forgetBlocker(id,running).isEmpty())error={"history_record_retained",putgd::strings::resident::local_server::deletion_in_progress(),{}};
     if(!error)error=trashSavedFiles(artifacts,target["files"].toArray(),gone);
-    if(!error)error=removeWorkingCopy(store,artifacts,root,operations.find(operationId),operationId,id);
+    if(!error)error=removeWorkingCopy(store,artifacts,root,operations.find(operationId),operationId,id,operations_.cleanupMustKeep(operationId));
     QStringList taken;
     if(!error)error=store.forget({id},running,nullptr,&taken);
     if(!error&&taken.isEmpty())error={"history_record_retained",putgd::strings::resident::local_server::deletion_in_progress(),{}};

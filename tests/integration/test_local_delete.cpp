@@ -125,7 +125,7 @@ private slots:
  }
  // Where the trash can't take the file, nothing is deleted. Qt 6.4 never returns from two of these, and Qt 6.8 calls
  // the read-only folder a success.
- void withoutATrashNothingIsDeleted_data() {QTest::addColumn<QString>("kind");for(const auto* kind:{"read-only folder","trash is a file","trash isn't ours","long name","other disk"})QTest::newRow(kind)<<kind;}
+ void withoutATrashNothingIsDeleted_data() {QTest::addColumn<QString>("kind");for(const auto* kind:{"read-only folder","trash is a file","trash isn't ours","long name","other disk","info is a file"})QTest::newRow(kind)<<kind;}
  void withoutATrashNothingIsDeleted() {
   QFETCH(QString,kind);Desk desk;QVERIFY(desk.ready());auto folder=desk.d.filePath("archive");const bool permissions=kind=="read-only folder"||kind=="trash isn't ours";
   if(permissions&&::geteuid()==0)QSKIP("root may write anywhere");
@@ -137,6 +137,7 @@ private slots:
    blocked=desk.write(own,"");folder=elsewhere="/dev/shm/putgd-"+QUuid::createUuid().toString(QUuid::WithoutBraces);QVERIFY(QDir().mkdir(folder));
   }
   if(kind=="trash is a file")desk.write(trash,"");
+  if(kind=="info is a file"){QVERIFY(QDir().mkpath(trash+"/files"));desk.write(trash+"/info","");::chmod(QFile::encodeName(trash+"/info").constData(),0700);}
   if(kind=="trash isn't ours"){QVERIFY(QDir().mkpath(trash+"/info")&&QDir().mkpath(trash+"/files"));::chmod(QFile::encodeName(trash+"/info").constData(),0500);}
   const auto path=desk.write(folder+"/"+(kind=="long name"?QString(246,'n')+".png":QString("shot.png")),"picture");QVERIFY(!path.isEmpty());
   const auto op=desk.capture({Desk::item(path,"picture")});const auto id=op.items[0].artifact.id;if(kind=="read-only folder")::chmod(QFile::encodeName(folder).constData(),0500);
@@ -210,6 +211,16 @@ private slots:
   const auto prepared=desk.prepare({id});QCOMPARE(desk.error.code,offered?QString{}:QString("delete_target_invalid"));if(!offered){QCOMPARE(desk.read(path),QByteArray("picture"));return;}
   QCOMPARE(prepared["targets"].toArray()[0].toObject()["onlineCopyStays"].toBool(),onlineStays);desk.confirm({id},prepared);QVERIFY2(!desk.error,qPrintable(desk.error.message));
   QCOMPARE(desk.trash().size(),1);QVERIFY(!desk.listed(id));QCOMPARE(desk.provider->deletes.load(),0);
+ }
+ // An album keeps the working copies of an operation's other items, and one being shared keeps the item itself.
+ void whatAnAlbumNeedsStays() {
+  Desk desk;QVERIFY(desk.ready());const auto one=desk.write(desk.archive("one.png"),"one"),two=desk.write(desk.archive("two.png"),"two");
+  const auto op=desk.capture({Desk::item(one,"one"),Desk::item(two,"two")});const auto first=op.items[0].artifact.id,second=op.items[1].artifact.id;
+  desk.history->setDraftHold([&]{return QJsonObject{{"title",""},{"ids",QJsonArray{first}},{"operations",QJsonArray{op.id}}};});desk.ops->pinSources({op.id});
+  QVERIFY(!HistoryStore(desk.ops->databasePath()).forget({first},{}));
+  desk.ops->pinSources({op.id});desk.prepare({second});QCOMPARE(desk.error.code,QString("history_busy"));desk.ops->unpinSources({op.id});
+  desk.remove({second});QVERIFY2(!desk.error,qPrintable(desk.error.message));QVERIFY(!desk.listed(second));
+  QVERIFY(!QFileInfo::exists(desk.working(op.id)+"/"+second)&&QFileInfo::exists(desk.working(op.id)+"/"+first));
  }
  // While an operation runs, or its file is open in the editor, its item is refused.
  void aRunningItemIsRefused() {

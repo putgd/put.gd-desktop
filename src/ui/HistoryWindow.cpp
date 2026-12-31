@@ -2884,16 +2884,17 @@ void HistoryWindow::prepareDelete(){
 }
 // Delete… (#4550), from a menu or the Delete key. A row that is still running, or an item the resident refuses, says why.
 void HistoryWindow::deleteLocal(){
- if(model_->busy())return;
+ if(model_->busy()||localDeleteAsking_)return;
  const auto rows=table_->selectionModel()->selectedRows();const auto files=selectedFiles();
  if(std::any_of(rows.cbegin(),rows.cend(),[](const QModelIndex& row){return row.data(HistoryModel::ActiveRole).toBool();})){notice(strings::history::local_delete::active(rows.size()));return;}
  if(files.isEmpty()||std::any_of(files.cbegin(),files.cend(),[](const QJsonObject& file){return file["kind"]=="shortenedLink"||(HistoryModel::remoteDeletable(file)&&!file["localDeletable"].toBool());}))return;
  QJsonArray ids;for(const auto& file:files)ids.append(file["id"]);
  // A refusal is an answer, not a failure for the error log.
  const auto failed=[](HistoryWindow* window,const Error& e){if(e.code=="history_busy"||e.code=="history_in_album"||e.code=="delete_target_invalid")window->notice(e.message);else window->notify(e);};
+ localDeleteAsking_=true;
  session_.request("history.prepareDelete",{{"ids",ids}},this,[g=QPointer<HistoryWindow>(this),ids,failed](Error e,QJsonObject preparation){
-  if(!g)return;if(e){failed(g,e);return;}
-  QPointer<QMessageBox> box=localDeleteConfirmation(g,preparation);const int answer=box->exec();delete box.data();if(!g||answer!=QMessageBox::Yes)return;
+  if(!g)return;if(e){g->localDeleteAsking_=false;failed(g,e);return;}
+  QPointer<QMessageBox> box=localDeleteConfirmation(g,preparation);const int answer=box->exec();delete box.data();if(!g)return;g->localDeleteAsking_=false;if(answer!=QMessageBox::Yes)return;
   g->session_.request("history.confirmDelete",{{"ids",ids},{"acknowledgement",preparation["acknowledgement"]}},g,[g,failed](Error e,QJsonObject result){
    if(!g)return;g->refresh();if(e){failed(g,e);return;}
    const auto items=result["items"].toArray();const int removed=result["removed"].toInt();

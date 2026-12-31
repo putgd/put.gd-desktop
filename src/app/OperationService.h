@@ -189,6 +189,7 @@ public:
  void pinSources(const QStringList& operationIds);
  void unpinSources(const QStringList& operationIds);
  QStringList pinnedSources() const {std::lock_guard lock(pinsMutex_);return pins_.keys();}
+ int pinCount(const QString& operationId) const {std::lock_guard lock(pinsMutex_);return pins_.value(operationId);}
  // A draft is being saved and its pins looked up (#2179 Sol P6): from before its write until its pins are taken,
  // cleanup removes no operation folder at all, since it can't yet know which ones the draft will hold.
  void beginPinning() {std::lock_guard lock(pinsMutex_);++pinsPending_;}

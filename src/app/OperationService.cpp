@@ -1569,8 +1569,8 @@ void OperationService::keepOriginals(Job& job,Operation& op) {
   const auto copy=LocalArchive::save(artifact,op.settings.archive);if(copy.status!="saved"){++failed;return;}
   paths.append(copy.path);
   // #4550: whose original it is and its bytes, so Delete… can tell it from a file someone changed or put there.
-  QFile source(path);QCryptographicHash hash(QCryptographicHash::Sha256);
-  if(source.open(QIODevice::ReadOnly)&&hash.addData(&source))files.append(QJsonObject{{"itemId",artifact.id},{"path",copy.path},{"bytes",double(source.size())},{"sha256",QString::fromLatin1(hash.result().toHex())}});
+  QFile saved(copy.path);QCryptographicHash hash(QCryptographicHash::Sha256);const bool read=saved.open(QIODevice::ReadOnly)&&hash.addData(&saved);
+  files.append(QJsonObject{{"itemId",artifact.id},{"path",copy.path},{"bytes",double(saved.size())},{"sha256",read?QString::fromLatin1(hash.result().toHex()):QString{}}});
  };
  if(!job.originalPath.isEmpty()){
   // A capture: its PNG, written privately when the check ended; removed once copied.
@@ -4534,7 +4534,7 @@ void OperationService::startCleanup(bool automatic,JsonReply reply) {
  // Retry is refused or waits while cleanup runs, and active operations are skipped,
  // so no upload aborted here is one a Retry is about to resume (#146).
  // #2179: the sources pinned by a page draft or a page job are skipped like active operations.
- auto skipped=active_.keys();for(const auto& id:pinnedSources())if(!skipped.contains(id))skipped.append(id);
+ auto skipped=active_.keys()+held_.values();for(const auto& id:pinnedSources())if(!skipped.contains(id))skipped.append(id);
  CleanupPass pass{automatic,settings_.snapshot().failedArtifactDays,cleanupSchedule_.batch,clock_(),skipped,cleanupStop_};
  background([this,pass](Error& e){return cleanArtifacts(pass,e);},[this,automatic,reply=std::move(reply)](Error e,QJsonObject result){
   if(e)logging::warning(logOperation(),"Artifact cleanup failed",{{"trigger",automatic?"automatic":"manual"},{"error",logging::errorFields(e)}});

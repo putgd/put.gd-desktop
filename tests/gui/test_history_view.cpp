@@ -98,7 +98,8 @@ private slots:
   auto* key=view.findChild<QAction*>("historyDeleteKey");QVERIFY(key);QSignalSpy pressed(key,&QAction::triggered);
   // The key goes to the active window only, and a closed question doesn't hand that back here: count that it arrived.
   const auto pressDelete=[&](const QList<int>& rows){view.activateWindow();QVERIFY(waitForWindowActive(&view));asked.clear();pressed.clear();list->clearSelection();for(const int row:rows)list->selectionModel()->select(list->model()->index(row,0),QItemSelectionModel::Select|QItemSelectionModel::Rows);list->setFocus();answer.start();QTest::keyClick(list,Qt::Key_Delete);QCOMPARE(pressed.size(),1);};
-  pressDelete({0,1});PUTGD_TRY_VERIFY(!asked.isEmpty());for(const auto* part:{"Delete 2 items from this computer?","saved.png","kept.png","Uguu"})QVERIFY2(asked.contains(part)||asked.contains(d.filePath(part)),part);
+  // Pressed again before the question is there, the key doesn't ask twice.
+  pressDelete({0,1});QTest::keyClick(list,Qt::Key_Delete);PUTGD_TRY_VERIFY(!asked.isEmpty());PUTGD_VERIFY_STEADY(!QApplication::activeModalWidget(),300);for(const auto* part:{"Delete 2 items from this computer?","saved.png","kept.png","Uguu"})QVERIFY2(asked.contains(part)||asked.contains(d.filePath(part)),part);
   QCOMPARE(list->model()->rowCount(),3);QVERIFY(QFile::exists(d.filePath("saved.png"))&&QFile::exists(d.filePath("kept.png")));
   // On an upload that can be deleted online the key does nothing, as before.
   pressDelete({2});PUTGD_VERIFY_STEADY(asked.isEmpty(),300);answer.stop();
