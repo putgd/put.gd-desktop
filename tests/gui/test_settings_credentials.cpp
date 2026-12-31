@@ -12,6 +12,7 @@
 #include "storage/dropbox/DropboxCommon.h"
 #include "storage/gdrive/GDriveCommon.h"
 #include "ui/ViewState.h"
+#include "ui/CustomUploaderPanel.h"
 #include "ui/EncryptedLinksPanel.h"
 #include "app/DestinationStatus.h"
 #include "app/SetupService.h"
@@ -19,6 +20,7 @@
 #include <QAccessible>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
@@ -987,6 +989,50 @@ private slots:
    if(c.provider==dav::nextcloudId){window.findChild<QPushButton*>("nextcloudUseAppPassword")->click();follow(name+" app password","credentialAccessKey");}
   }
   QVERIFY2(missed.isEmpty(),qPrintable(missed.join("\n")));
+ }
+ // #4392: after importing an .sxcu with a JSON/XML secret body, the body is held waiting for Store,
+ // so "Add credentials…" focuses Store instead of the empty Body text box.
+ void addCredentialsFocusesStoreAfterImportingSecretBody(){
+  QTemporaryDir dir;CredentialStore secrets;
+  SettingsService service(dir.filePath("config.json"),[](auto provider,auto value){return provider==http::providerId?http::validateSettings(value):Error{};});
+  auto doc=Settings::defaults();
+  doc["profiles"]=QJsonArray{QJsonObject{{"id","synthetic-http"},{"label","Custom HTTP"},{"provider",http::providerId},
+   {"settings",http::defaults()},{"credentials",QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}}}}};
+  const auto saved=service.save(doc,{});QVERIFY2(saved,qPrintable(saved.error.message));
+  UiSessionFixture fixture(service,secrets);
+  fixture.setup.setNamedCredentials(http::namedCredentials);
+  MainWindow window(fixture.session);window.resize(1060,680);window.navigate("destinations");window.show();window.activateWindow();
+  auto* panel=window.findChild<CustomUploaderPanel*>("customUploaderEditor");
+  auto* data=window.findChild<QPlainTextEdit*>("uploaderData");
+  auto* link=window.findChild<QPushButton*>("addDestinationCredentials");
+  auto* store=window.findChild<QPushButton*>("storeCredentials");
+  auto* list=window.findChild<QListWidget*>("destinationList");
+  auto* hint=window.findChild<QLabel*>("storedCredentialHint");
+  QVERIFY(panel&&data&&link&&store&&list&&hint);
+  const QByteArray sxcu=QJsonDocument(QJsonObject{{"Version","15.0.0"},{"Name","Paste host"},{"DestinationType","TextUploader"},
+   {"RequestMethod","POST"},{"RequestURL","https://paste.example.test/api"},{"Body","JSON"},
+   {"Data","{\"token\":\"synthetic-body-token-1234\",\"text\":\"{input}\"}"},{"URL","https://paste.example.test/{json:id}"}}).toJson();
+  const auto imported=panel->importBytes(sxcu);QVERIFY2(!imported,qPrintable(imported.message));
+  PUTGD_TRY_VERIFY(window.settings()->flushAutosave());
+  PUTGD_TRY_VERIFY(!hint->text().isEmpty()&&hint->text()!=QStringLiteral("Checking…"));
+  PUTGD_TRY_VERIFY(link->isVisible()&&store->isVisible()&&store->isEnabled());
+  QVERIFY(panel->missingSecrets().isEmpty());
+  QVERIFY(data->toPlainText().isEmpty());
+  QVERIFY(data->placeholderText().contains("imported",Qt::CaseInsensitive));
+
+  // The imported secret body is already held: Add credentials… jumps to Store.
+  list->setFocus();
+  link->click();
+  PUTGD_TRY_VERIFY2(window.focusWidget()==store&&store->visibleRegion().contains(store->rect().center()),
+   qPrintable(QString("expected storeCredentials, got %1").arg(window.focusWidget()?window.focusWidget()->objectName():QString("nothing"))));
+
+  // Once the held body is cleared, the body is missing again and Add credentials… jumps to it.
+  panel->clearTypedSecrets();
+  PUTGD_TRY_VERIFY(!panel->missingSecrets().isEmpty());
+  list->setFocus();
+  link->click();
+  PUTGD_TRY_VERIFY2(window.focusWidget()==data&&data->visibleRegion().contains(data->rect().center()),
+   qPrintable(QString("expected uploaderData, got %1").arg(window.focusWidget()?window.focusWidget()->objectName():QString("nothing"))));
  }
 };
 QTEST_MAIN(SettingsGui)

@@ -269,20 +269,33 @@ void DiagnosticsBundles::check(const QString& profileId,std::function<void(Error
  const auto snapshot=operations_.settingsSnapshot();const auto revision=operations_.settingsRevision();
  const auto profile=snapshot.profiles.value(profileId);
  if(profile.isEmpty()){done({"profile_not_found",putgd::strings::resident::failure::unknown_destination(),{{"profileId",profileId}}},{});return;}
- const auto provider=profile["provider"].toString();const bool proton=provider=="proton-drive";const bool gdrive=provider=="google-drive";const bool dropbox=provider=="dropbox";const bool uguu=provider=="uguu";
+ const auto provider=profile["provider"].toString();const bool proton=provider=="proton-drive";const bool gdrive=provider=="google-drive";const bool dropbox=provider=="dropbox";const bool uguu=provider=="uguu";const bool nextcloud=provider=="nextcloud";
+ const bool bucket=provider=="s3"||provider=="cloudflare-r2"||provider=="backblaze-b2"||provider=="gcs";
  const auto settings=profile["settings"].toObject();const bool authorizedB2=(provider=="backblaze-b2"&&settings["linkMode"]=="authorized")||((provider=="s3"||provider=="cloudflare-r2")&&settings["linkMode"]=="presigned")||(provider=="gcs"&&settings["linkMode"]=="signed");
- QJsonObject target{{"profileId",profileId},{"label",profile["label"].toString()},{"provider",provider},{"publicLink",true},
+ const auto impl=operations_.providers().find(provider);
+ const auto caps=impl?std::optional<ProviderCapabilities>(impl->capabilities(Destination{provider,profileId,revision,settings,profile["credentials"].toObject()})):std::nullopt;
+ const bool canLink=(caps?caps->urls:true)&&!(provider=="sftp"&&settings["publicUrlBase"].toString().isEmpty());
+ const bool acceptsZip=!(caps&&caps->fileProblem(QStringLiteral("putgd-diagnostics.zip"),0,profile["label"].toString()))
+  &&provider!="imgur"
+  &&!(provider=="custom-http"&&settings.contains("accepts")&&!settings["accepts"].toArray().contains(QStringLiteral("file")));
+ const bool customHttpNoDelete=provider=="custom-http"&&settings["deletionUrl"].toString().isEmpty();
+ QJsonObject target{{"profileId",profileId},{"label",profile["label"].toString()},{"provider",provider},{"publicLink",canLink},
   {"warning",provider=="catbox"?putgd::strings::resident::diagnostics_bundle::anyone_with_the_catbox_link()
    :provider=="litterbox"?(settings["expiry"].toString("24h")=="1h"?putgd::strings::resident::diagnostics_bundle::litterbox_1h():settings["expiry"].toString("24h")=="12h"?putgd::strings::resident::diagnostics_bundle::litterbox_12h():settings["expiry"].toString("24h")=="72h"?putgd::strings::resident::diagnostics_bundle::litterbox_72h():putgd::strings::resident::diagnostics_bundle::litterbox_24h())
    :proton?putgd::strings::resident::diagnostics_bundle::proton_link_expires(OperationService::diagnosticsShareDays)
+   :nextcloud?putgd::strings::resident::diagnostics_bundle::nextcloud_link_expires(OperationService::diagnosticsShareDays)
    :gdrive?putgd::strings::resident::diagnostics_bundle::anyone_with_the_google_drive()
    :dropbox?putgd::strings::resident::diagnostics_bundle::anyone_with_the_dropbox_link()
    :uguu?putgd::strings::resident::diagnostics_bundle::uguu_link_access()
+   :customHttpNoDelete?putgd::strings::resident::diagnostics_bundle::custom_http_no_delete()
    :authorizedB2?putgd::strings::resident::diagnostics_bundle::link_expires_in(settings["linkValidityDays"].toInt(7))
-   :putgd::strings::resident::diagnostics_bundle::on_a_read_bucket_anyone()}};
- if(proton)target["shareExpirationDays"]=OperationService::diagnosticsShareDays;
+   :bucket?putgd::strings::resident::diagnostics_bundle::on_a_read_bucket_anyone()
+   :putgd::strings::resident::diagnostics_bundle::anyone_with_the_link()}};
+ if(proton||nextcloud)target["shareExpirationDays"]=OperationService::diagnosticsShareDays;
  // A package on a public host has to be deletable or expire: an anonymous Catbox upload is neither.
  if(provider=="catbox"&&!settings["useUserhash"].toBool()){done({"diagnostics_destination_unsuitable",putgd::strings::resident::diagnostics_bundle::anonymous_catbox_uploads_cant_be(),{{"profileId",profileId}}},target);return;}
+ if(!acceptsZip){done({"diagnostics_destination_unsuitable",putgd::strings::resident::diagnostics_bundle::destination_doesnt_accept_zip(),{{"profileId",profileId}}},target);return;}
+ if(!canLink){done({"diagnostics_destination_unsuitable",putgd::strings::resident::diagnostics_bundle::destination_doesnt_create_links(),{{"profileId",profileId}}},target);return;}
  const auto database=operations_.databasePath();QPointer<DiagnosticsBundles> guarded(this);
  const auto credentials=profile["credentials"].toObject();
  operations_.background([database,profileId,settings,credentials](Error& error){
