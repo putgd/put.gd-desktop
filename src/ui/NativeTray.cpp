@@ -554,8 +554,7 @@ NativeTray::Notice NativeTray::notice(const QString& server, const QString& titl
   names<<"default"<<putgd::strings::tray::menu::open_putgd();
   values.insert("default",QString(NativeTray::openWindowKey)+'\n'+(open==actions.cend()?QString():open->value));
  }
- const auto icon=putgd::notifications::appIcon();
- putgd::notifications::addPicture(hints,server,icon);
+ const auto icon=putgd::notifications::iconFor(server,putgd::notifications::appIcon(),putgd::notifications::desktopEntry(),hints);
  notice.call.setArguments({QString("put.gd"), uint(0), icon, title.left(512), message.left(4096), names, hints, timeout});
  return notice;
 }

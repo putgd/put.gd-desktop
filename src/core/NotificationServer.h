@@ -42,11 +42,14 @@ inline QString appIcon(const QProcessEnvironment& env, const QString& executable
 inline QString appIcon() {
     return appIcon(QProcessEnvironment::systemEnvironment(), QFileInfo(QStringLiteral("/proc/self/exe")).canonicalFilePath());
 }
-// #4549: Omarchy's shell draws app_icon only when it names an icon. The AppImage installs none and sends a file (above), so its
-// notices showed the letter "P" there. That shell does draw a file sent as the notice's own picture. Only there: Plasma
-// would show such a picture a second time, beside the icon.
-inline void addPicture(QVariantMap& hints, const QString& server, const QString& icon) {
-    if (server == QLatin1String("quickshell") && QDir::isAbsolutePath(icon)) hints.insert("image-path", icon);
+// #4549: the app_icon to send to this server. Omarchy's shell takes only a name there and showed the letter "P" for the
+// AppImage, which installs no icon and sends a file (above). That shell draws a file sent as the notice's picture, but its
+// list of past notices keeps only the name, and finds the logo by the desktop entry's. Only there: Plasma would show such
+// a picture a second time, beside the icon.
+inline QString iconFor(const QString& server, const QString& icon, const QString& entry, QVariantMap& hints) {
+    if (server != QLatin1String("quickshell") || !QDir::isAbsolutePath(icon)) return icon;
+    hints.insert("image-path", QDir::cleanPath(icon));
+    return entry;
 }
 // The hints every notice of put.gd's carries. A warning has the same urgency as
 // the rest: it says what already happened, and the error log keeps it. Critical

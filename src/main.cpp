@@ -127,9 +127,12 @@ void notifyLauncherNotice(const QString& title,const QString& body,bool urgent) 
   auto call=QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","Notify");
   auto hints=putgd::notifications::noticeHints(urgent);
   hints.insert("desktop-entry",putgd::notifications::desktopEntry());
-  const auto icon=putgd::notifications::appIcon();
-  const auto server=bus.call(QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","GetServerInformation"),QDBus::Block,1000);
-  putgd::notifications::addPicture(hints,server.arguments().value(0).toString(),icon);
+  auto icon=putgd::notifications::appIcon();
+  // Only Omarchy needs more than a file, so only an AppImage asks who shows the notice.
+  if(QDir::isAbsolutePath(icon)) {
+   const auto server=bus.call(QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","GetServerInformation"),QDBus::Block,1000);
+   if(server.type()==QDBusMessage::ReplyMessage)icon=putgd::notifications::iconFor(server.arguments().value(0).toString(),icon,putgd::notifications::desktopEntry(),hints);
+  }
   call.setArguments({QStringLiteral("put.gd"),uint(0),icon,title.left(512),body.left(4096),QStringList{},hints,10000});
   const auto reply=bus.call(call,QDBus::Block,5000);
   sent=reply.type()==QDBusMessage::ReplyMessage&&!reply.arguments().isEmpty();
