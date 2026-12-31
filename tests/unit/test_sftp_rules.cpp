@@ -389,12 +389,13 @@ private slots:
         // Agent-only, empty/unknown, proxy, PKCS#11, hostbased, or unresolved IdentityFile stay single-worker.
         QCOMPARE(sftp::classifyPoolAuth(withAgent, {}, false, false, {}, {}), ExtraAuthMode::None);
         QCOMPARE(sftp::classifyPoolAuth(base, {}, false, false, {}, {}), ExtraAuthMode::None);
-        const QByteArray pubkeyVerbose = "debug1: Connecting to files.example.com\r\ndebug1: Authentication succeeded (publickey).\r\n";
-        const QByteArray passwordVerbose = "debug1: Authentication succeeded (password).\r\n";
-        const QByteArray gssapiVerbose = "debug1: Authentication succeeded (gssapi-with-mic).\r\n";
-        const QByteArray partialPubkeyVerbose = "Authenticated with partial success.\r\ndebug1: Authentication succeeded (publickey).\r\n";
-        const QByteArray partialPasswordVerbose = "Authenticated with partial success.\r\ndebug1: Authentication succeeded (password).\r\n";
-        const QByteArray conflictingVerbose = "debug1: Authentication succeeded (publickey).\r\ndebug1: Authentication succeeded (gssapi-with-mic).\r\n";
+        const QByteArray pubkeyVerbose = "debug1: Connecting to sftp.example\r\nAuthenticated to sftp.example ([203.0.113.10]:22) using \"publickey\".\r\n";
+        const QByteArray pubkeyProxyVerbose = "debug1: Connecting to sftp.example\r\nAuthenticated to sftp.example (via proxy) using \"publickey\".\r\n";
+        const QByteArray passwordVerbose = "Authenticated to sftp.example ([203.0.113.10]:22) using \"password\".\r\n";
+        const QByteArray gssapiVerbose = "Authenticated to sftp.example ([203.0.113.10]:22) using \"gssapi-with-mic\".\r\n";
+        const QByteArray partialPubkeyVerbose = "Authenticated using \"gssapi-with-mic\" with partial success.\r\nAuthenticated to sftp.example ([203.0.113.10]:22) using \"publickey\".\r\n";
+        const QByteArray partialPasswordVerbose = "Authenticated using \"publickey\" with partial success.\r\nAuthenticated to sftp.example ([203.0.113.10]:22) using \"password\".\r\n";
+        const QByteArray conflictingVerbose = "Authenticated to sftp.example ([203.0.113.10]:22) using \"publickey\".\r\nAuthenticated to sftp.example ([203.0.113.10]:22) using \"gssapi-with-mic\".\r\n";
 
         // Debian/Ubuntu/Fedora enable GSSAPIAuthentication yes by default: password and encrypted
         // local keys still pool (askpass already proved GSSAPI wasn't used), and plain local keys
@@ -407,11 +408,13 @@ private slots:
         QCOMPARE(sftp::classifyPoolAuth(distroGssapiAgent, {}, true, false, {"password"}, {}, passwordVerbose), ExtraAuthMode::PasswordOnly);
         QCOMPARE(sftp::classifyPoolAuth(distroGssapiAgent, {encKey}, false, true, {"passphrase"}, encKey, pubkeyVerbose), ExtraAuthMode::LocalKeyOnly);
         QCOMPARE(sftp::classifyPoolAuth(distroGssapi, {plainKey}, false, false, {}, {}, pubkeyVerbose), ExtraAuthMode::LocalKeyOnly);
+        QCOMPARE(sftp::classifyPoolAuth(distroGssapi, {plainKey}, false, false, {}, {}, pubkeyProxyVerbose), ExtraAuthMode::LocalKeyOnly);
         // Real Kerberos/GSSAPI login, missing -v proof, partial-auth 2FA, or conflicting lines stay single-worker.
         QCOMPARE(sftp::classifyPoolAuth(distroGssapi, {plainKey}, false, false, {}, {}, gssapiVerbose), ExtraAuthMode::None);
         QCOMPARE(sftp::classifyPoolAuth(distroGssapi, {plainKey}, false, false, {}, {}, {}), ExtraAuthMode::None);
         QCOMPARE(sftp::classifyPoolAuth(distroGssapi, {plainKey}, false, false, {}, {}, partialPubkeyVerbose), ExtraAuthMode::None);
         QCOMPARE(sftp::classifyPoolAuth(distroGssapi, {}, true, false, {"password"}, {}, partialPasswordVerbose), ExtraAuthMode::None);
+        QCOMPARE(sftp::classifyPoolAuth(base, {}, true, false, {"password"}, {}, partialPasswordVerbose), ExtraAuthMode::None);
         QCOMPARE(sftp::classifyPoolAuth(distroGssapi, {plainKey}, false, false, {}, {}, conflictingVerbose), ExtraAuthMode::None);
         // Agent, unresolved agent, and SK/FIDO keys remain strictly single-worker even with gssapi + pubkey proof.
         QCOMPARE(sftp::classifyPoolAuth(distroGssapiAgent, {plainKey}, false, false, {}, {}, pubkeyVerbose), ExtraAuthMode::None);
@@ -422,7 +425,7 @@ private slots:
         QCOMPARE(sftp::classifyPoolAuth(distroGssapi, {skEnc}, false, true, {"passphrase"}, skEnc, pubkeyVerbose), ExtraAuthMode::None);
         // Even with gssapi=false, non-publickey / partial / conflicting verbose auth fails closed.
         QCOMPARE(sftp::classifyPoolAuth(base, {plainKey}, false, false, {}, {}, gssapiVerbose), ExtraAuthMode::None);
-        QCOMPARE(sftp::classifyPoolAuth(base, {plainKey}, false, false, {}, {}, "debug1: Authentication succeeded (none).\r\n"), ExtraAuthMode::None);
+        QCOMPARE(sftp::classifyPoolAuth(base, {plainKey}, false, false, {}, {}, "Authenticated to sftp.example ([203.0.113.10]:22) using \"none\".\r\n"), ExtraAuthMode::None);
         QCOMPARE(sftp::classifyPoolAuth(base, {plainKey}, false, false, {}, {}, partialPubkeyVerbose), ExtraAuthMode::None);
         QCOMPARE(sftp::classifyPoolAuth(base, {plainKey}, false, false, {}, {}, conflictingVerbose), ExtraAuthMode::None);
 
@@ -435,11 +438,13 @@ private slots:
             auto r = base;
             mutate(r);
             QCOMPARE(sftp::classifyPoolAuth(r, {plainKey}, false, false, {}, {}, pubkeyVerbose), ExtraAuthMode::None);
+            QCOMPARE(sftp::classifyPoolAuth(r, {plainKey}, false, false, {}, {}, pubkeyProxyVerbose), ExtraAuthMode::None);
             if (!r.identityUnresolved)
                 QCOMPARE(sftp::classifyPoolAuth(r, {}, true, false, {"password"}, {}, passwordVerbose), ExtraAuthMode::None);
         }
 
-        // Primary ssh arguments pass -v for auth method proof (stripped by classify()).
+        // Primary ssh arguments pass -v for auth method proof (debug lines stripped by classify();
+        // non-debug OpenSSH `Authenticated ...` lines stay harmless to classify()).
         auto s = settings("files.example.com:2222");
         s["user"] = "alice";
         s["keyFile"] = plainKey;
@@ -447,8 +452,10 @@ private slots:
         QVERIFY(primaryArgs.contains("-v"));
         sftp::FailureContext verboseFail;
         verboseFail.resolved.user = "alice";
-        QCOMPARE(sftp::classify("debug1: Connecting to files.example.com\r\nalice@files.example.com: Permission denied (publickey).\r\n", verboseFail).code,
+        QCOMPARE(sftp::classify("debug1: Connecting to sftp.example\r\nAuthenticated using \"publickey\" with partial success.\r\nalice@sftp.example: Permission denied (password).\r\n", verboseFail).code,
                  QString("ssh_auth_failed"));
+        QCOMPARE(sftp::classify("debug1: Connecting to sftp.example\r\nAuthenticated to sftp.example ([203.0.113.10]:22) using \"publickey\".\r\nsubsystem request failed on channel 0\r\n", verboseFail).code,
+                 QString("ssh_no_sftp"));
 
         // Extra-worker ssh arguments strictly lock out the agent and unrelated auth methods.
         const auto pwArgs = sftp::connectionArguments(s, "none", false, ExtraAuthMode::PasswordOnly);

@@ -531,12 +531,12 @@ private slots:
             "        sys.exit(255)\n"
             "if verbose:\n"
             "    if cfg.get('partialAuth'):\n"
-            "        sys.stderr.write('Authenticated with partial success.\\r\\n')\n"
+            "        sys.stderr.write('Authenticated using \"publickey\" with partial success.\\r\\n')\n"
             "    auth_method = cfg.get('authMethod')\n"
             "    if auth_method != 'omit':\n"
             "        if not auth_method:\n"
             "            auth_method = 'password' if cfg.get('askPassword') else 'publickey'\n"
-            "        sys.stderr.write(f'debug1: Authentication succeeded ({auth_method}).\\r\\n')\n"
+            "        sys.stderr.write(f'Authenticated to {host} ([127.0.0.1]:{port}) using \"{auth_method}\".\\r\\n')\n"
             "    sys.stderr.flush()\n"
             "s = socket.create_connection((host, port), timeout=10.0)\n"
             "s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)\n"
@@ -1446,8 +1446,8 @@ private slots:
             serverCtrl({{"write_delay_s", 0.0}, {"max_conns", 0}});
         });
 
-        // 1. Real Kerberos/GSSAPI server (gssapiauthentication yes + Authentication succeeded
-        //    (gssapi-with-mic).) with a plain local key also present: MUST stay strictly at 1
+        // 1. Real Kerberos/GSSAPI server (gssapiauthentication yes + `Authenticated to ... using
+        //    "gssapi-with-mic".`) with a plain local key also present: MUST stay strictly at 1
         //    worker with ZERO extra ssh invocations and ZERO failed login attempts (fail2ban-safe).
         clearShimLog();
         setShimConfig({{"mode", QStringLiteral("normal")}, {"identityAgent", QStringLiteral("none")},
@@ -1474,8 +1474,8 @@ private slots:
         }
         PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
 
-        // 2. Multi-factor partial auth (e.g., gssapi-with-mic,publickey): `Authenticated with
-        //    partial success.` on primary keeps max 1 worker with ZERO extra ssh invocations.
+        // 2. Multi-factor partial auth (e.g., publickey,password): `Authenticated using "publickey"
+        //    with partial success.` on primary keeps max 1 worker with ZERO extra ssh invocations.
         clearShimLog();
         setShimConfig({{"mode", QStringLiteral("normal")}, {"identityAgent", QStringLiteral("none")},
                        {"identityFiles", QJsonArray{plainKey_}}, {"gssapi", QStringLiteral("yes")},

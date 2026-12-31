@@ -574,8 +574,7 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
             // request. This handles server session caps (MaxStartups/MaxSessions) and servers
             // (such as publickey,password 2FA) that reject the locked non-interactive extra mode.
             const bool authFallbackCode = error.code == QLatin1String("ssh_auth_failed") ||
-                                          error.code == QLatin1String("ssh_needs_one_time_code") ||
-                                          error.code == QLatin1String("ssh_passphrase_needed");
+                                          error.code == QLatin1String("ssh_needs_one_time_code");
             const bool capacityCode = error.code == QLatin1String("ssh_connection_refused") ||
                                       error.code == QLatin1String("ssh_connection_timeout") ||
                                       error.code == QLatin1String("ssh_failed") ||

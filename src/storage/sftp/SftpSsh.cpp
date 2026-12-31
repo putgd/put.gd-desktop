@@ -72,27 +72,37 @@ struct SshAuthObservation {
     QString method;
 };
 // Reads the final OpenSSH authentication method from `ssh -v` stderr
-// (`debug1: Authentication succeeded (<method>).`). Flags multi-factor partial auth and
-// conflicting success lines so callers fail closed to a single worker.
+// (`Authenticated to <host> ([<ip>]:<port>) using "<method>".` or
+// `Authenticated to <host> (via proxy) using "<method>".`). Flags multi-factor partial auth
+// (`Authenticated using "<method>" with partial success.`) and conflicting success lines so
+// callers fail closed to a single worker.
 SshAuthObservation observeSshAuth(const QByteArray& raw) {
     SshAuthObservation obs;
-    const QLatin1String prefix("debug1: Authentication succeeded (");
-    const QLatin1String suffix(").");
+    const QLatin1String fullPrefix("Authenticated to ");
+    const QLatin1String usingMarker(" using \"");
+    const QLatin1String fullSuffix("\".");
     const auto lines = QString::fromUtf8(raw).split('\n');
     for (const auto& item : lines) {
         const auto line = item.trimmed();
-        if (line.contains(QLatin1String("Authenticated with partial success."))) {
+        if (line.contains(QLatin1String("with partial success."))) {
             obs.partial = true;
             return obs;
         }
-        if (line.startsWith(prefix) && line.endsWith(suffix) && line.size() > prefix.size() + suffix.size()) {
-            const auto found = line.mid(prefix.size(), line.size() - prefix.size() - suffix.size());
-            if (!obs.method.isEmpty() && obs.method != found) {
-                obs.ambiguous = true;
-                obs.method.clear();
-                return obs;
+        if (line.startsWith(fullPrefix) && line.endsWith(fullSuffix)) {
+            const auto marker = line.lastIndexOf(usingMarker);
+            if (marker > fullPrefix.size()) {
+                const auto methodStart = marker + usingMarker.size();
+                const auto methodEnd = line.size() - fullSuffix.size();
+                if (methodEnd > methodStart) {
+                    const auto found = line.mid(methodStart, methodEnd - methodStart);
+                    if (!obs.method.isEmpty() && obs.method != found) {
+                        obs.ambiguous = true;
+                        obs.method.clear();
+                        return obs;
+                    }
+                    obs.method = found;
+                }
             }
-            obs.method = found;
         }
     }
     return obs;
@@ -583,8 +593,9 @@ ExtraAuthMode classifyPoolAuth(const Resolved& resolved, const QStringList& keyF
     // exists (or is unresolved), OpenSSH may sign via ssh-agent (e.g. `ssh-add -c`, FIDO key
     // in agent, or a password manager agent) even with `-i` and `IdentitiesOnly=yes`, so keep
     // a single connection. When GSSAPIAuthentication is enabled (Debian/Ubuntu/Fedora default),
-    // require `ssh -v` stderr to prove `publickey` succeeded so a real Kerberos/GSSAPI server
-    // stays at 1 worker with zero extra failed login attempts.
+    // require `ssh -v` stderr (`Authenticated to ... using "publickey".`, with no
+    // `Authenticated using "<method>" with partial success.`) to prove `publickey` succeeded so a
+    // real Kerberos/GSSAPI server stays at 1 worker with zero extra failed login attempts.
     if (!resolved.agent && !resolved.agentUnresolved && !askedPassword && !askedPassphrase && hasPlainSoftwareKey) {
         if (resolved.gssapi) {
             if (obs.method != QLatin1String("publickey"))
@@ -606,9 +617,11 @@ QStringList connectionArguments(const QJsonObject& settings, const QString& know
     // authorities come only from known_hosts files, so the recorded lines are all of them.)
     if (pinnedOnly) args << "-o" << "GlobalKnownHostsFile=/dev/null" << "-o" << "KnownHostsCommand=none";
     if (extraAuth == ExtraAuthMode::None) {
-        // Primary connection logs `debug1: Authentication succeeded (<method>).` to stderr
-        // (stripped by withoutDebug() before classify()) so classifyPoolAuth() can prove
-        // publickey/password succeeded rather than GSSAPI/Kerberos before pooling extra workers.
+        // Primary connection runs with -v so OpenSSH logs `Authenticated to ... using "<method>".`
+        // (and `Authenticated using "<method>" with partial success.` for 2FA) to stderr, allowing
+        // classifyPoolAuth() to prove publickey/password succeeded rather than GSSAPI/Kerberos
+        // before pooling extra workers. Debug lines (`debug*`) are stripped by withoutDebug() before
+        // classify().
         args << "-v";
     }
     if (extraAuth == ExtraAuthMode::PasswordOnly) {
