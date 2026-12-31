@@ -72,6 +72,15 @@ pictures show.
 its input, the same mechanism Qt uses for its own native dialogs. Close
 requests are refused in the meantime.
 
+**Focus afterwards (X11):** Plasma gives the window the keyboard within a few
+milliseconds of the portal's answer, often before put.gd has read that answer. Qt
+drops a focus change that reaches a blocked window, and X11 never repeats it, so the
+window would ignore its shortcuts until someone clicked its title bar (#4437). When
+the block ends, put.gd reads the X server's input focus. If its own window has it and
+Qt doesn't know, put.gd sends that focus change to itself
+(`noticeRegainedFocus` in `src/ui/WindowActivation.cpp`). It never asks for the focus,
+so a program the person moved to keeps it.
+
 **Memory:** no Qt platform theme is involved. The resident and the editor keep
 Qt's `generic` theme and `putgd-record` and `putgd-capture` keep
 desktop-settings awareness off ([memory-strategy.md](memory-strategy.md)). The
@@ -137,17 +146,12 @@ applied.
 
 ## Tests
 
-- **`file_dialog_integration`** runs against a fake `org.freedesktop.portal.FileChooser`
-  on a private bus that can activate nothing (`dbus-run-session
-  --config-file=tests/fixtures/dbus-session-isolated.conf`). It refuses to run
-  where the real portal could be started. It covers:
-  - the request options and the URI-to-path conversion;
-  - cancel, the modal stand-in, and `Request.Close` on cancel and on destruction;
-  - a late `Response` 2 in open, save and folder modes as a cancel with no fallback;
-  - every fallback trigger, including an immediate `Response` 2 and an error reply;
-  - the fallback's contrast and surfaces in Dark and Light, and a scheme switch while open;
-  - the open-many mode returning every chosen path (`openManyReturnsEveryChosenPath`).
-- **`file_dialog_x11_parent`** checks the `x11:<xid>` handle under Xvfb.
+- **`x11_isolated`** (`tests/native/x11/test_x11.cpp`) runs under Xvfb against a fake
+  `org.freedesktop.portal.FileChooser` on a private bus that can activate nothing
+  (`tests/fixtures/dbus-session-isolated.conf`). It checks that shortcuts work after the
+  chooser closes, saved or cancelled, and that another program in use keeps the keyboard.
+- No unit test covers the request options, the URI conversion, a late `Response` 2 or the
+  fallback's triggers and colors.
 - The session methods and MCP tools above have no automated test; desktop acceptance drives them.
 
 ### Native cancellation preconditions (GNOME 50, #847)

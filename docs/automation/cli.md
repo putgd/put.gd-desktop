@@ -49,11 +49,13 @@ a new request: it faces the usual checks (`queue_full`, `artifact_missing`,
 (`operation_busy`).
 
 In the first seconds after put.gd starts, a request can be refused with `initializing`:
-put.gd is still reading its journal or, for `upload.files` and `page.share`, its saved
-credentials. The second lasts for as long as the keyring prompt of that start is open.
+put.gd is still reading its journal or, for `page.share`, its saved credentials. The
+second lasts for as long as the keyring prompt of that start is open.
 Nothing has started then, so sending the same request again is safe. The exception is
 `page.draft` with `action: "set"`: the draft can already be saved, so read it with
-`action: "get"` before you send the change again.
+`action: "get"` before you send the change again. `upload.files` is accepted while the
+saved credentials are still being read. Its operation stays in phase `queued` until they
+are read, and `operation.cancel` ends it.
 
 The CLI waits 3 s to connect, 3 s to send and then a bounded time for the whole
 reply, at most 16 MiB: 15 s for most methods. Screen-recording and scrolling
