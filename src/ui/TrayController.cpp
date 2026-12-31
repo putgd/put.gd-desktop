@@ -277,7 +277,7 @@ TrayController::TrayController(OperationService& operations,
  connect(&operations_.scroll(),&ScrollCaptureService::preparing,this,[this]{
   holdNotices_=true;
   const auto id=operations_.scroll().activeId();
-  const int closed=closeOwnNotifications([this,id]{if(operations_.scroll().activeId()==id)operations_.scroll().holdStart(noticeGoneMs,true);});
+  const int closed=closeOwnNotifications([this,id]{if(operations_.scroll().activeId()==id)operations_.scroll().holdStart(noticeGoneMs,true);},NativeTray::plasmaPopupCloseWindowMs);
   if(closed){
    operations_.scroll().holdStart(noticeConfirmMs+noticeGoneMs);
    logging::info(logUi(),"Notifications closed for a scroll capture",{{"count",closed}});
@@ -1409,12 +1409,14 @@ bool TrayController::dismissOwnBannersForCapture(const QString& source, std::fun
  return false;
 #endif
 }
-int TrayController::closeOwnNotifications(std::function<void()> gone) {
+int TrayController::closeOwnNotifications(std::function<void()> gone,int plasmaPopupWindowMs) {
 #ifdef Q_OS_LINUX
- if(native_)return native_->closeNotifications(std::move(gone));
+ if(native_)return native_->closeNotifications(std::move(gone),plasmaPopupWindowMs);
  ++trayNoticeGeneration_;
  auto bus=QDBusConnection::sessionBus();
- const auto open=std::exchange(trayOpen_,{});
+ QList<uint> open;
+ // Once its popup is gone, a notice in Plasma's list stays there with its button (#3960).
+ for(const uint id:std::exchange(trayOpen_,{}))(trayListed_.contains(id)&&trayListed_[id].elapsed()>=plasmaPopupWindowMs?trayOpen_:open).append(id);
  const bool balloon=std::exchange(trayBalloon_,false);
  if(balloon&&tray_){
   // Qt's X11 fallback removes its balloon when its tray icon is hidden.
@@ -1436,7 +1438,7 @@ int TrayController::closeOwnNotifications(std::function<void()> gone) {
  }
  return pending;
 #else
- Q_UNUSED(gone);
+ Q_UNUSED(gone);Q_UNUSED(plasmaPopupWindowMs);
  return 0;
 #endif
 }
@@ -1502,7 +1504,7 @@ void TrayController::closeTrayNotification(uint id,int attempt) {
 }
 void TrayController::trayNotificationClosed(uint id,uint reason) {
  Q_UNUSED(reason);
- trayOpen_.removeAll(id);trayActions_.remove(id);
+ trayOpen_.removeAll(id);trayListed_.remove(id);trayActions_.remove(id);
  if(trayClosingIds_.contains(id)||trayMessagesInFlight_){
   if(!trayKnownClosed_.contains(id))trayKnownClosed_.append(id);
   if(trayKnownClosed_.size()>256)trayKnownClosed_.removeFirst();
@@ -1516,17 +1518,18 @@ void TrayController::showTrayMessage(const QString& title, const QString& messag
 }
 void TrayController::askCapabilities(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions) {
  auto bus=QDBusConnection::sessionBus();
- if(actions.isEmpty()||!bus.isConnected()){sendTrayMessage(title,message,warning,actions);return;}
+ if(!bus.isConnected()||(actions.isEmpty()&&!trayServer_.isEmpty())){sendTrayMessage(title,message,warning,actions);return;}
  if(!trayServerWatcher_){
   // A server that is gone took its notices along: their numbers mean other apps' notices to the next one.
   trayServerWatcher_=new QDBusServiceWatcher("org.freedesktop.Notifications",bus,QDBusServiceWatcher::WatchForOwnerChange,this);
-  connect(trayServerWatcher_,&QDBusServiceWatcher::serviceOwnerChanged,this,[this](const QString&,const QString& before,const QString&){if(!before.isEmpty()){trayActions_.clear();trayOpen_.clear();}});
+  connect(trayServerWatcher_,&QDBusServiceWatcher::serviceOwnerChanged,this,[this](const QString&,const QString& before,const QString&){if(!before.isEmpty()){trayServer_.clear();trayActions_.clear();trayOpen_.clear();trayListed_.clear();}});
  }
- // The server's name says how long it needs to show a notice with buttons.
+ // The server's name says how long it needs to show a notice with buttons, and what a click on one without does.
  auto* named=new QDBusPendingCallWatcher(bus.asyncCall(QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","GetServerInformation")),this);
  connect(named,&QDBusPendingCallWatcher::finished,this,[this,title,message,warning,actions](QDBusPendingCallWatcher* p) {
   p->deleteLater();
   const QDBusPendingReply<QString,QString,QString,QString> server=*p;trayServer_=server.isValid()?server.argumentAt<0>():QString();
+  if(actions.isEmpty()){sendTrayMessage(title,message,warning,actions);return;}
   // A server with no buttons, like UKUI's, would keep the notice up with nothing to press.
   auto* asked=new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","GetCapabilities")),this);
   connect(asked,&QDBusPendingCallWatcher::finished,this,[this,title,message,warning,actions](QDBusPendingCallWatcher* p) {
@@ -1583,8 +1586,7 @@ void TrayController::sendTrayMessage(const QString& title, const QString& messag
   if(reply.isValid()&&trayKnownClosed_.contains(reply.value()))return;
   if(reply.isValid()&&!values.isEmpty())trayActions_.insert(reply.value(),values);
   if(reply.isValid()){trayOpen_.append(reply.value());if(trayOpen_.size()>16)trayOpen_.removeFirst();}
-  // Its popup is gone by then and the notice with its button is in Plasma's list, where a scroll capture leaves it (#3960).
-  if(reply.isValid()&&listed)QTimer::singleShot(NativeTray::plasmaPopupCloseWindowMs,this,[this,id=reply.value()]{trayOpen_.removeAll(id);});
+  if(reply.isValid()){if(listed)trayListed_[reply.value()].start();else trayListed_.remove(reply.value());}
   const auto error=p->error().type();
   if(error==QDBusError::ServiceUnknown||error==QDBusError::UnknownObject||error==QDBusError::UnknownInterface||error==QDBusError::UnknownMethod)fallback();
  });

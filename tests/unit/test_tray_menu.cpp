@@ -46,6 +46,22 @@ private slots:
   const auto lost = notice("credential_setup_required", {});
   QVERIFY2(lost.contains(strings::tray::reason::setup_again()), qPrintable(lost));
  }
+ // #4511: only under the title that says the same does the local save's text go straight to what to do.
+ void failedLocalSaveSaysWhatToDo() {
+  const auto item = [](const QString& code) {
+   return QJsonObject{{"uploadStatus", "local_only"}, {"local", QJsonObject{{"status", "failed"}, {"error", QJsonObject{{"code", code}, {"message", "synthetic"}}}}}};
+  };
+  const auto operation = [](const QString& state, const QJsonArray& items) { return QJsonObject{{"state", state}, {"items", items}}; };
+  const auto one = operation("failed", {item("archive_failed")});
+  QCOMPARE(TrayController::completionTitle(one), strings::tray::completion::local_save_failed());
+  QCOMPARE(TrayController::completionMessage(one, false), strings::tray::completion::local_failed_retry());
+  for (const auto& other : {operation("failed", {item("archive_failed"), item("archive_failed")}),
+                            operation("failed", {item("synthetic_other")}),
+                            operation("partial", {QJsonObject{{"uploadStatus", "uploaded"}}, item("archive_failed")})}) {
+   const auto text = TrayController::completionMessage(other, false);
+   QVERIFY2(!text.isEmpty() && !text.contains(strings::tray::completion::local_failed_retry()), qPrintable(text));
+  }
+ }
  // #3663: when an outdated GNOME extension just needs a re-login, the notice title
  // names the updated extension instead of the generic "Finished with errors".
  void gnomeExtensionUpdatedTitle() {

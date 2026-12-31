@@ -549,6 +549,74 @@ private slots:
         PUTGD_TRY_COMPARE(desktop.closedIds.size(), 5);
         QVERIFY(!desktop.closedIds.contains(8u));
     }
+    // #4510: the server is asked for before the first notice, with or without a button, and again once another took over.
+    void fallbackTrayNoticesFollowTheServer() {
+        auto bus = QDBusConnection::connectToBus(QDBusConnection::SessionBus, "desktop-server");
+        DesktopFixture desktop;
+        desktop.server = "quickshell";
+        const auto leave = qScopeGuard([&bus] {
+            bus.unregisterService("org.freedesktop.Notifications");
+            bus.unregisterObject("/org/freedesktop/Notifications");
+            QDBusConnection::disconnectFromBus("desktop-server");
+        });
+        QVERIFY(bus.registerVirtualObject("/org/freedesktop/Notifications", &desktop) && bus.registerService("org.freedesktop.Notifications"));
+        QTemporaryDir dir;
+        ProviderRegistry registry;
+        SettingsService settings(dir.filePath("config.json"), [&registry](auto id, auto value) { return registry.validate(id, value); });
+        Source source;
+        QVERIFY(settings.save(configuration(dir.path(), true), {}));
+        OperationService operations(dir.filePath("data"), settings, registry, source);
+        TrayController tray(operations, [](const QString&, const QString&) {}, [] {});
+        PUTGD_TRY_VERIFY(operations.ready());
+        const auto takeOver = [&](const QString& server, uint nextId) {
+            const bool left = bus.unregisterService("org.freedesktop.Notifications");
+            const bool forgotten = QTest::qWaitFor([&] { return tray.openNotificationIds().isEmpty(); });
+            desktop.server = server;
+            desktop.nextId = nextId;
+            return left && forgotten && bus.registerService("org.freedesktop.Notifications");
+        };
+
+        // #4457: on Omarchy even the first notice, without a button, says what a click on it does.
+        tray.notifyNoTrayRunning();
+        PUTGD_TRY_COMPARE(tray.openNotificationIds(), QList<uint>{7u});
+        QCOMPARE(desktop.actions, (QStringList{"default", "Open put.gd"}));
+        QCOMPARE(desktop.appName, QStringLiteral("put.gd"));
+        QCOMPARE(desktop.appIcon, QStringLiteral("putgd"));
+        QCOMPARE(desktop.hints["desktop-entry"].toString(), QStringLiteral("putgd"));
+
+        QVERIFY(takeOver("Plasma", 7));
+        tray.notifyNoTrayRunning();
+        PUTGD_TRY_COMPARE(tray.openNotificationIds(), QList<uint>{7u});
+        QVERIFY(desktop.actions.isEmpty());
+        emit operations.sensitivePromptShown("op-listed");
+        PUTGD_TRY_COMPARE(tray.openNotificationIds(), (QList<uint>{7u, 8u}));
+        // Once the popups are gone, a scrolling capture leaves the one with a button in Plasma's list (#3960).
+        QCOMPARE(tray.closeOwnNotifications({}, 0), 1);
+        PUTGD_TRY_COMPARE(desktop.closedIds, QList<uint>{7u});
+        QCOMPARE(tray.openNotificationIds(), QList<uint>{8u});
+        // While its popup can still be on the screen, the capture closes it.
+        QVERIFY(tray.closeOwnNotifications({}, 60000) > 0);
+        PUTGD_TRY_COMPARE(desktop.closedIds, (QList<uint>{7u, 8u}));
+
+        // The next server uses the same number again, for a notice that isn't in Plasma's list.
+        emit operations.sensitivePromptShown("op-before");
+        PUTGD_TRY_COMPARE(tray.openNotificationIds(), QList<uint>{9u});
+        QVERIFY(takeOver("gnome-shell", 9));
+        tray.notifyNoTrayRunning();
+        PUTGD_TRY_COMPARE(tray.openNotificationIds(), QList<uint>{9u});
+        QCOMPARE(tray.closeOwnNotifications({}, 0), 1);
+        PUTGD_TRY_COMPARE(desktop.closedIds, (QList<uint>{7u, 8u, 9u}));
+        operations.shutdown();
+    }
+    // Budgie shows a notification for 6 to 12 s whatever is asked, and drops the buttons in its list.
+    void budgieGetsItsLongestTimeForAButton() {
+        const auto arguments = [](const QList<NotificationAction>& actions) {
+            const auto notice = NativeTray::notice("Budgie Notification Server", "Local save failed", "Synthetic.", true, {}, actions);
+            return std::pair(notice.call.arguments().value(7).toInt(), notice.resident);
+        };
+        QCOMPARE(arguments({{"save-diagnostics", "Save diagnostics for this upload", "op-budgie"}}), std::pair(12000, false));
+        QCOMPARE(arguments({}), std::pair(10000, false));
+    }
     // #3960: Plasma 6.3 strips an expired notification's buttons unless it is resident.
     // Send resident with the 10 s timeout for notifications with buttons on Plasma, and
     // close them once a button is clicked; leave buttonless notices and other servers unchanged.
