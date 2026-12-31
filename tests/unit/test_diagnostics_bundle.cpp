@@ -276,7 +276,8 @@ private slots:
   QFile file(dir_.filePath("not-a-folder"));QVERIFY(file.open(QIODevice::WriteOnly));file.close();
   auto context=this->context();context.defaultFolder=dir_.filePath("not-a-folder/diagnostics");context.fallbackFolder=dir_.filePath("data/diagnostics");
   Error error;BundleRequest request;request.preview=true;
-  QCOMPARE(build(context,request,error)["folder"].toString(),context.fallbackFolder);QVERIFY(!error);QVERIFY(!QFileInfo::exists(context.fallbackFolder));
+  const auto preview=build(context,request,error);QVERIFY(!error);QCOMPARE(preview["folder"].toString(),context.fallbackFolder);
+  QVERIFY(!preview["defaultFolder"].toBool());QVERIFY(!QFileInfo::exists(context.fallbackFolder));
   request.preview=false;const auto result=build(context,request,error);
   QVERIFY2(!error,qPrintable(error.message));QCOMPARE(QFileInfo(result["path"].toString()).path(),context.fallbackFolder);
   QVERIFY(QFileInfo::exists(result["path"].toString()));QVERIFY(!result["defaultFolder"].toBool());
@@ -287,6 +288,9 @@ private slots:
    context.defaultFolder=locked+"/other";
    const auto saved=build(context,request,error);QVERIFY2(!error,qPrintable(error.message));QCOMPARE(QFileInfo(saved["path"].toString()).path(),context.fallbackFolder);
   }
+  // A place the person chose is never swapped for another one.
+  request.output=dir_.filePath("not-a-folder/mine.zip");build(context,request,error);QCOMPARE(error.code,QString("diagnostics_output_unavailable"));
+  request.output.clear();error={};
   // Neither works: the error names the folder for saved files.
   context.defaultFolder=dir_.filePath("not-a-folder/diagnostics");context.fallbackFolder=dir_.filePath("not-a-folder/data");
   build(context,request,error);QCOMPARE(error.code,QString("diagnostics_output_unavailable"));QCOMPARE(error.details["path"].toString(),context.defaultFolder);
@@ -529,6 +533,14 @@ private slots:
    [&](Error e,QJsonObject r){error=e;result=r;done=true;});
   PUTGD_TRY_VERIFY_WITH_TIMEOUT(done,30000);QVERIFY2(!error,qPrintable(error.message));QCOMPARE(result["path"].toString(),custom);
   QVERIFY(bundles.saved(custom));QVERIFY(bundles.saved(out.path()+"/./putgd-diagnostics-r9.zip"));QVERIFY(!bundles.saved(out.filePath("other.zip")));
+  // #4449: a file is where the folder for diagnostics should be, so the package goes to the data folder of this resident.
+  {const auto usual=dir_.filePath("archive/diagnostics"),aside=dir_.filePath("archive/diagnostics-aside");const bool had=QFileInfo::exists(usual);
+   if(had)QVERIFY(QDir().rename(usual,aside));
+   QVERIFY(QDir().mkpath(dir_.filePath("archive")));QFile block(usual);QVERIFY(block.open(QIODevice::WriteOnly));block.close();
+   const auto back=qScopeGuard([&]{QFile::remove(usual);if(had)QDir().rename(aside,usual);});
+   done=false;server.dispatch({{"schemaVersion",1},{"requestId","broken"},{"session",server.socketPath()},{"method","diagnostics.bundle"},{"params",QJsonObject{{"since","1d"}}}},[&](Error e,QJsonObject r){error=e;result=r;done=true;});
+   PUTGD_TRY_VERIFY_WITH_TIMEOUT(done,30000);QVERIFY2(!error,qPrintable(error.message));
+   QCOMPARE(QFileInfo(result["path"].toString()).path(),dir_.filePath("data/diagnostics"));QVERIFY(bundles.saved(result["path"].toString()));}
   done=false;server.dispatch({{"schemaVersion",1},{"requestId","bad"},{"session",server.socketPath()},{"method","diagnostics.bundle"},{"params",QJsonObject{{"since","forever"}}}},[&](Error e,QJsonObject){error=e;done=true;});
   PUTGD_TRY_VERIFY(done);QCOMPARE(error.code,QString("invalid_request"));
   // #2134: the logs.clear session method also removes the false-alarm reports and says how many. Here, with the one

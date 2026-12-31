@@ -440,7 +440,7 @@ namespace {
 bool folderUsable(const QString& folder) {
  QFileInfo info(folder);
  while(!info.exists()&&!info.isSymLink()&&info.absolutePath()!=info.absoluteFilePath())info=QFileInfo(info.absolutePath());
- return info.isDir()&&info.isWritable();
+ return info.isDir()&&info.isWritable()&&info.isExecutable();
 }
 }
 int DiagnosticsBundles::prune(const QString& folder,const QDateTime& now) {
@@ -623,9 +623,10 @@ QJsonObject DiagnosticsBundles::build(const Context& context,const BundleRequest
   QJsonArray names;names.append("manifest.json");for(const auto& entry:entries)names.append(entry.first);
   QJsonArray summaries;for(const auto& value:std::as_const(operationList)){const auto op=value.toObject();summaries.append(QJsonObject{{"id",op["id"]},{"action",op["action"]},{"state",op["state"]},{"created",op["created"]},{"items",op["items"].toArray().size()}});}
   const QFileInfo output(request.output);
-  const auto folder=request.output.isEmpty()?context.fallbackFolder.isEmpty()||folderUsable(context.defaultFolder)?context.defaultFolder:context.fallbackFolder:output.isDir()?output.absoluteFilePath():output.absolutePath();
+  const bool inDefaultFolder=request.output.isEmpty()&&(context.fallbackFolder.isEmpty()||folderUsable(context.defaultFolder));
+  const auto folder=inDefaultFolder?context.defaultFolder:request.output.isEmpty()?context.fallbackFolder:output.isDir()?output.absoluteFilePath():output.absolutePath();
   return {{"preview",true},{"files",names},{"redaction",request.includeNames?"names":"hashed"},{"scope",scope},{"operations",operationList.size()},
-   {"operationList",summaries},{"logRecords",selected.size()},{"droppedLogRecords",dropped},{"folder",folder},{"defaultFolder",request.output.isEmpty()},
+   {"operationList",summaries},{"logRecords",selected.size()},{"droppedLogRecords",dropped},{"folder",folder},{"defaultFolder",inDefaultFolder},
    {"maximumBytes",maximumBytes},{"falseAlarmReports",reportSummary}};
  }
  ZipWriter zip(now);zip.add("manifest.json",QJsonDocument(manifest).toJson(QJsonDocument::Indented));
