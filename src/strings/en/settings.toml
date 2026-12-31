@@ -6941,6 +6941,14 @@ context = "Destination credentials hint, one part of a · separated line."
 text = "For this session"
 context = "Destination credentials hint: where credentials are kept, one part of a · separated line."
 
+[settings.settings_window.cred.checking]
+text = "Checking…"
+context = "Destination credentials hint, until put.gd knows which login is stored."
+
+[settings.settings_window.cred.not_checked]
+text = "Couldn't check"
+context = "Destination credentials hint when put.gd couldn't find out which login is stored."
+
 [settings.settings_window.cred.none_stored]
 text = "None stored"
 context = "Destination credentials hint."

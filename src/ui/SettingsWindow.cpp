@@ -5113,19 +5113,28 @@ Error SettingsWindow::moveToCloudflareR2(){
  loadProfile();dirty();queueEdit(providerType_,"/profiles/{profile}");return {};
 }
 
+// Nothing is known of the shown destination's stored login. STATE says why, in the row that says what is stored; empty: no such row.
+void SettingsWindow::clearCredentialHint(const QString& state){
+ credentialHintFor_.clear();
+ findControl<QPushButton*>("unlockCredentials")->hide();Ui::feedback(credentialHint_,state);credentialForm_->setRowVisible(PreferenceRows::rowFor(credentialHint_),!state.isEmpty());access_->setPlaceholderText({});secret_->setPlaceholderText({});token_->setPlaceholderText(putgd::strings::settings::settings_window::paste_a_session_token_optional());
+ uploader_->setStored({},false);sftpPanel_->setStored({},false);gcsPanel_->setStored(false,false);gdrivePanel_->setStored(false,false,false);dropboxPanel_->setStored(false,false,false);catboxPanel_->setStored(false,false);
+}
 void SettingsWindow::refreshCredentialHint(){
  if(!credentialHint_)return;
- findControl<QPushButton*>("unlockCredentials")->hide();credentialHint_->clear();credentialForm_->setRowVisible(PreferenceRows::rowFor(credentialHint_),false);access_->setPlaceholderText({});secret_->setPlaceholderText({});token_->setPlaceholderText(putgd::strings::settings::settings_window::paste_a_session_token_optional());
- uploader_->setStored({},false);sftpPanel_->setStored({},false);gcsPanel_->setStored(false,false);gdrivePanel_->setStored(false,false,false);dropboxPanel_->setStored(false,false,false);catboxPanel_->setStored(false,false);
- if(!QStringList{"s3","backblaze-b2",r2::providerId,gcs::providerId,gdrive::providerId,dropbox::providerId,catbox::catboxId,dav::nextcloudId,dav::webdavId,CustomUploaderPanel::provider(),SftpPanel::provider()}.contains(providerType_->currentData().toString())||initialProfile_||profileIndex_<0)return;
- const auto id=profileId_->text();const auto revision=settings_.revision();
+ const auto id=profileId_->text(),provider=providerType_->currentData().toString();const auto revision=settings_.revision();
  // The saved credentials are this destination's only while it is saved as the service shown: a
  // switch not saved yet (such as S3 to Cloudflare R2) shows no other service's key (#1699).
  const auto savedAs=[this](const QString& profileId){for(const auto& value:settings_.document()["profiles"].toArray())if(value.toObject()["id"]==profileId)return value.toObject()["provider"].toString();return QString();};
- if(savedAs(id)!=providerType_->currentData().toString())return;
- settings_.request("setup.credentialHint",{{"profileId",id},{"expectedRevision",revision}},this,[g=QPointer<SettingsWindow>(this),id,revision,savedAs](Error error,QJsonObject hint){
+ const bool stores=QStringList{"s3","backblaze-b2",r2::providerId,gcs::providerId,gdrive::providerId,dropbox::providerId,catbox::catboxId,dav::nextcloudId,dav::webdavId,CustomUploaderPanel::provider(),SftpPanel::provider()}.contains(provider)&&!initialProfile_&&profileIndex_>=0&&savedAs(id)==provider;
+ // Asked again for the same destination, such as after each saved edit, what is shown stays until the answer: hidden for that
+ // moment, the row would move Save and everything below it out from under a press (#4366). SFTP's fields say it instead (#1892).
+ const auto destination=provider+'/'+id;const bool row=stores&&provider!=SftpPanel::provider();
+ if(!stores||credentialHintFor_!=destination)clearCredentialHint(row?putgd::strings::settings::settings_window::cred::checking():QString());
+ if(!stores)return;
+ settings_.request("setup.credentialHint",{{"profileId",id},{"expectedRevision",revision}},this,[g=QPointer<SettingsWindow>(this),id,revision,savedAs,destination,row](Error error,QJsonObject hint){
   if(!g||g->profileId_->text()!=id||g->settings_.revision()!=revision||!QStringList{"s3","backblaze-b2",r2::providerId,gcs::providerId,gdrive::providerId,dropbox::providerId,catbox::catboxId,dav::nextcloudId,dav::webdavId,CustomUploaderPanel::provider(),SftpPanel::provider()}.contains(g->providerType_->currentData().toString())||savedAs(id)!=g->providerType_->currentData().toString())return;
-  if(error)return;
+  if(error){g->clearCredentialHint(row?putgd::strings::settings::settings_window::cred::not_checked():QString());return;}
+  g->credentialHintFor_=destination;
   // #2079: whether this destination's Encrypted links passphrase is loaded, never the passphrase; only a current answer counts.
   if(g->encryptPanel_)g->encryptPanel_->setPassphraseLoaded(hint["encryptPassphraseLoaded"].toBool());
   // Catbox: whether a userhash is stored, never the userhash.
@@ -5244,8 +5253,9 @@ void SettingsWindow::refreshCredentialHint(){
   if(loaded){
    // Only the short identifying prefix, never the key.
    {QStringList parts{hint["accessKeyHint"].toString()+QStringLiteral(" · ")+(g->providerType_->currentData()==dav::nextcloudId?putgd::strings::settings::settings_window::cred::app_password_stored():g->providerType_->currentData()==dav::webdavId?putgd::strings::settings::settings_window::cred::password_stored():putgd::strings::settings::settings_window::cred::secret_key_stored())};if(hint["tokenStored"].toBool()&&!dav::isDav(g->providerType_->currentData().toString()))parts<<putgd::strings::settings::settings_window::cred::session_token_stored();parts<<(keychain?putgd::strings::settings::settings_window::in_the_system_keychain():putgd::strings::settings::settings_window::cred::for_this_session());Ui::feedback(g->credentialHint_,parts.join(QStringLiteral(" · ")));}
-   g->access_->setPlaceholderText(putgd::strings::settings::settings_window::cred::type_new_key_id());g->secret_->setPlaceholderText(putgd::strings::settings::settings_window::cred::type_new_secret());if(hint["tokenStored"].toBool())g->token_->setPlaceholderText(putgd::strings::settings::settings_window::cred::type_new_token());
   }else Ui::feedback(g->credentialHint_,locked?putgd::strings::settings::settings_window::locked_in_the_system_keychain():putgd::strings::settings::settings_window::cred::none_stored());
+  g->access_->setPlaceholderText(loaded?putgd::strings::settings::settings_window::cred::type_new_key_id():QString());g->secret_->setPlaceholderText(loaded?putgd::strings::settings::settings_window::cred::type_new_secret():QString());
+  g->token_->setPlaceholderText(loaded&&hint["tokenStored"].toBool()?putgd::strings::settings::settings_window::cred::type_new_token():putgd::strings::settings::settings_window::paste_a_session_token_optional());
  });
 }
 void SettingsWindow::refreshDestinationList(const QJsonObject& document){
