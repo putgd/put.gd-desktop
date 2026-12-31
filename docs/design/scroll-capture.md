@@ -1707,7 +1707,8 @@ when all of these hold:
   frame, and its shadow goes with it.
 - Less than a tenth of the bar's own edges is left in it. This refuses a bar that stopped halfway.
 - The rest of the screen, without its side margins, shows the same page at the same place as the
-  last placed frame: at most one cell differs for every 20 that show something.
+  last placed frame: at least 48 cells show something, and at most one cell differs for every
+  20 of them.
 - On Hyprland, which paints the pointer into the frames, the pointer is outside the region.
 
 The frame fills only cells under the bar that no other frame wrote. The columns that stay on the
@@ -1721,7 +1722,7 @@ it is. "Saving…" comes back when writing the image takes longer than another 4
 Cells still covered get their column's plain colour. The result counts them in `hiddenCells` and
 `hiddenRows`, and `mismatched` is at least 1, so the usual warning says that parts may be missing.
 A blank page under the bar warns too: nobody saw that it was blank. The height cap has its own message and
-adds no warning for this.
+adds no warning for this, nor does it raise `mismatched`.
 
 ### A video over the first screen
 
@@ -1818,7 +1819,7 @@ helper exit until the resident has admitted them.
 | `note` | Why, for `lost_track`, `top_not_reached`, the idle bound and auto-scroll stopped at a blank stretch |
 | `hiddenCells`, `hiddenRows` | Cells of the page that only the bar inside the region ever covered (filled with their column's plain colour), and the rows that hold them. `hiddenRows` also counts rows that no placed frame covered (since a frame is placed on the hint only where it overlaps the image, none should occur). Absent when there are none |
 | `foundAgain` | Times the tracker lost the page while the user scrolled and found it again; included in the helper result, `scroll.inspect`, `putgd-cli` and MCP `get_scroll_capture` |
-| `mismatched` | Frames that did not show what the image holds at their place or that may be joined at the wrong one, or 1 when `finish()` finds contrasting wrong-colour fills in a section whose background changed colour and no frame mismatch was counted ([below](#comparing-the-image-with-the-screen)), or 1 when the page [under the bar](#the-page-under-the-bar) never showed; 0 when there are none. Reported in the same places as `foundAgain` |
+| `mismatched` | Frames that did not show what the image holds at their place or that may be joined at the wrong one, or 1 when `finish()` finds contrasting wrong-colour fills in a section whose background changed colour and no frame mismatch was counted ([below](#comparing-the-image-with-the-screen)), or 1 when the page [under the bar](#the-page-under-the-bar) never showed, no mismatch was counted and the capture did not end at the height cap; 0 when there are none. Reported in the same places as `foundAgain` |
 | `orderUnsure` | Frames that may belong on the other side of the one before ([below](#screens-that-may-be-in-the-wrong-order)); 0 when there are none. Reported in the same places as `foundAgain` |
 | `stats` | `steps`, `pixelsPerNotch` (auto-scroll's), `lowConfidenceSteps` (frames placed by expectation or on the hint), `elapsedMs`, `frames`, `recovered`, `pinnedRegions`, `framesPerSecond`, `rowsAtDone` (rows that Done's fresh frame added), and for X11 `sourceRate`: `asked` and `atEnd` (frames a second), `delivered` (the source's average frames a second while the session read, over both rates when it fell back; frames the tracker took are `framesPerSecond`), `fallback` (why it went down to 30, only when it did) and `atAsked` (while it ran at the rate asked for: `ms` and `framesTaken`, and `loopCpuMsPerFrame`, `loopWaitedMs`, `grabCpuMsPerFrame`, `grabWaitedMs`, `copyCpuMsPerFrame` and `copyWaitedMs`, the waits being time ready to run without a CPU) and `fallbackWindows` (the same fields over the two pace windows that made it go down, only when it did and both windows were measured). Either is absent when no time was measured. Their six thread-time fields are absent unless every read of the threads' times succeeded, the loop took at least one frame, and at least two grabs and two copies were measured (in `fallbackWindows`, each window needs a measurable grab interval and copy interval: one new grab and one new copy in the window when that thread had a frame before it began, or two when it had none) |
 
