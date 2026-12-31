@@ -3034,9 +3034,13 @@ void SettingsWindow::updateR2Feedback(){
  const bool r2=providerType_->currentData()==r2::providerId;
  const auto settings=r2?editedProfile()["settings"].toObject():QJsonObject{};
  const QList<QPair<QString,QWidget*>> fields{{"accountId",r2AccountId_},{"jurisdiction",r2Jurisdiction_},{"bucket",s3_["bucket"]},{"publicUrlBase",s3_["publicUrlBase"]}};
+ // #4530: what a destination that was never saved still misses is unfinished, not wrong. The page says so at the top and
+ // under Bucket, and the login's row names what is missing.
+ const bool added=r2&&!acceptedHas(profileId_->text());bool unfinished=false;
  QString problem;
  for(const auto& [key,control]:fields){
-  const auto message=r2?r2::problem(settings,key):QString();if(problem.isEmpty())problem=message;
+  const bool missing=added&&QStringList{"accountId","bucket"}.contains(key)&&settings[key].toString().isEmpty();unfinished|=missing;
+  const auto message=r2&&!missing?r2::problem(settings,key):QString();if(problem.isEmpty())problem=message;
   // Only this check writes or clears these messages while the destination is Cloudflare R2.
   if(r2||control->property("r2Feedback").toBool())inlineError(control,message);control->setProperty("r2Feedback",r2&&!message.isEmpty());
  }
@@ -3049,7 +3053,7 @@ void SettingsWindow::updateR2Feedback(){
   if(!reason.isEmpty())unitLine=localProblem(shown,r2Group()).isEmpty()?putgd::strings::settings::settings_window::r2_not_saved(reason):putgd::strings::settings::settings_window::account_id_jurisdiction_bucket_save();
  }
  r2UnitStatus_->setText(unitLine);r2UnitStatus_->setVisible(!unitLine.isEmpty());
- if(problem.isEmpty()&&!unitLine.isEmpty())problem=unitLine;
+ if(problem.isEmpty()&&!unfinished)problem=unitLine;
  if(conflict_)return;
  for(auto* label:{status_,destinationStatus_}){if(!label)continue;
   if(!problem.isEmpty()){plain(label);label->setProperty("errorCode",QStringLiteral("s3_settings_invalid"));label->setProperty("errorField",QStringLiteral("r2"));label->setToolTip(QStringLiteral("s3_settings_invalid"));Ui::feedback(label,problem,true);}

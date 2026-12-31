@@ -362,6 +362,25 @@ private slots:
   endpoint->setFocus();endpoint->setText(address);emit endpoint->textEdited(address);emit endpoint->editingFinished();
   PUTGD_TRY_COMPARE(footer->text(),problem);PUTGD_TRY_VERIFY(window.settings()->flushAutosave());PUTGD_VERIFY_STEADY(footer->text()==problem,300);
  }
+ // #4530: the same for a Cloudflare R2 destination, which also needs an Account ID. What is wrong is still said, and an
+ // emptied field of a saved destination is wrong.
+ void aNewR2DestinationIsNotCalledWrong(){
+  QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](const QString&,const QJsonObject& value){return r2::validate(value);});
+  QVERIFY(service.save(Settings::defaults(),{}));
+  UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.navigate("destinations");window.show();
+  auto* footer=window.findChild<QLabel*>("destinationStatus");auto* account=window.findChild<QLineEdit*>("r2AccountId");auto* bucket=window.findChild<QLineEdit*>("s3Bucket");auto* why=window.findChild<QLabel*>("credentialStoreReason");QVERIFY(footer&&account&&bucket&&why);
+  const auto red=[](QWidget* field){return field->property("invalid").toBool();};
+  const auto type=[&](QLineEdit* field,const QString& text){field->setFocus();field->setText(text);emit field->textEdited(text);emit field->editingFinished();};
+  window.settings()->r2Command({{"action","add"},{"label","Later"}},[](Error,QJsonObject){});
+  PUTGD_TRY_VERIFY(account->isVisible()&&!why->text().isEmpty());
+  PUTGD_VERIFY_STEADY(!red(account)&&!red(bucket)&&footer->text().isEmpty(),300);
+  type(account,"too short");PUTGD_TRY_VERIFY(red(account)&&!red(bucket)&&!footer->text().isEmpty());
+  type(account,"0123456789abcdef0123456789abcdef");PUTGD_TRY_VERIFY(!red(account)&&!red(bucket)&&footer->text().isEmpty());
+  type(bucket,"No Spaces Here");PUTGD_TRY_VERIFY(red(bucket)&&!footer->text().isEmpty());
+  type(bucket,"demo-pictures");PUTGD_TRY_VERIFY(window.settings()->flushAutosave()&&service.document()["profiles"].toArray().size()==1);
+  QVERIFY(!red(bucket)&&footer->text().isEmpty());
+  type(bucket,{});PUTGD_TRY_VERIFY(red(bucket)&&!footer->text().isEmpty());
+ }
  // #4498: how ssh signs in is asked again once a password is stored, without another destination being opened first.
  void aStoredPasswordChangesHowSftpSaysItSignsIn(){
   QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
