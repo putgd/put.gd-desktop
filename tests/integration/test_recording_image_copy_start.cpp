@@ -9,9 +9,14 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
+#include <gst/app/gstappsink.h>
 #include <gst/app/gstappsrc.h>
+#include <mutex>
+#include <vector>
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -445,6 +450,516 @@ private slots:
         pipeline.stop([&](Error e, qint64) { stopped = !e; });
         PUTGD_TRY_VERIFY(stopped);
         QCOMPARE(framesIn(clip()), pipeline.video_.passed.load());
+    }
+    // Shallow-copy stampFrame (pipewiresrc always-copy=true): re-sending the exact
+    // same refcounted GstBuffer on a still screen and distinct buffers on a moving
+    // screen must stamp distinct monotonic PTS/DTS without mutating earlier queued
+    // buffers or the source's cached buffer, and must produce bit-exact pixels.
+    // Image-copy mode (shallowCopy=false) must keep deep-copying its wl_shm slots.
+    void shallowCopyStampsRepeatedAndDistinctBuffersWithoutCorruptingQueuedFrames() {
+        constexpr int width = 64, height = 48;
+        struct Pattern { guint8 r, g, b, tag; };
+        const auto makePatternBuffer = [&](const Pattern& p) -> GstBuffer* {
+            GstBuffer* buf = gst_buffer_new_allocate(nullptr, size_t(width) * size_t(height) * 4, nullptr);
+            GstMapInfo map{};
+            if (buf && gst_buffer_map(buf, &map, GST_MAP_WRITE)) {
+                for (int y = 0; y < height; ++y) {
+                    auto* row = map.data + size_t(y) * size_t(width) * 4;
+                    for (int x = 0; x < width; ++x) {
+                        row[x * 4 + 0] = guint8((p.b + x * 3) & 0xff);
+                        row[x * 4 + 1] = guint8((p.g + y * 5) & 0xff);
+                        row[x * 4 + 2] = guint8((p.r + p.tag) & 0xff);
+                        row[x * 4 + 3] = 255;
+                    }
+                }
+                gst_buffer_unmap(buf, &map);
+            }
+            return buf;
+        };
+
+        GError* err = nullptr;
+        const QString desc = QStringLiteral(
+            "appsrc name=src is-live=true format=time do-timestamp=false "
+            "caps=\"video/x-raw,format=BGRx,width=%1,height=%2,framerate=0/1\" "
+            "! queue name=cq max-size-buffers=32 max-size-bytes=0 max-size-time=0 "
+            "! videoconvert ! video/x-raw,format=RGB "
+            "! appsink name=sink sync=false max-buffers=32 drop=false").arg(width).arg(height);
+        GstElement* pipe = gst_parse_launch(desc.toUtf8().constData(), &err);
+        QVERIFY2(pipe && !err, err ? err->message : "gst_parse_launch failed");
+        if (err) g_error_free(err);
+
+        RecordingPipeline::FrameClock clock{};
+        clock.locked = true;
+        clock.lock = frameLock(30);
+        clock.ownFrames = false;
+        clock.shallowCopy = true;
+
+        struct Recorded {
+            GstBuffer* ref = nullptr;
+            GstMemory* mem0 = nullptr;
+            GstClockTime initialPts = GST_CLOCK_TIME_NONE;
+            GstClockTime initialDts = GST_CLOCK_TIME_NONE;
+        };
+        struct Capture {
+            std::mutex mutex;
+            std::condition_variable cv;
+            std::vector<Recorded> frames;
+        } capture;
+
+        GstElement* src = gst_bin_get_by_name(GST_BIN(pipe), "src");
+        GstElement* cq = gst_bin_get_by_name(GST_BIN(pipe), "cq");
+        GstElement* sink = gst_bin_get_by_name(GST_BIN(pipe), "sink");
+        GstPad* srcPad = gst_element_get_static_pad(src, "src");
+        GstPad* cqSinkPad = gst_element_get_static_pad(cq, "sink");
+        GstBuffer* stillBuf = nullptr;
+        GstBuffer* simulatedLast = nullptr;
+
+        const auto cleanup = qScopeGuard([&] {
+            if (pipe) gst_element_set_state(pipe, GST_STATE_NULL);
+            gst_buffer_replace(&clock.lastKept, nullptr);
+            if (stillBuf) { gst_buffer_unref(stillBuf); stillBuf = nullptr; }
+            if (simulatedLast) { gst_buffer_unref(simulatedLast); simulatedLast = nullptr; }
+            for (auto& rec : capture.frames) {
+                if (rec.ref) gst_buffer_unref(rec.ref);
+            }
+            capture.frames.clear();
+            if (cqSinkPad) gst_object_unref(cqSinkPad);
+            if (srcPad) gst_object_unref(srcPad);
+            if (sink) gst_object_unref(sink);
+            if (cq) gst_object_unref(cq);
+            if (src) gst_object_unref(src);
+            if (pipe) gst_object_unref(pipe);
+        });
+
+        GstClock* sysClock = gst_system_clock_obtain();
+        gst_pipeline_use_clock(GST_PIPELINE(pipe), sysClock);
+        gst_object_unref(sysClock);
+
+        gst_pad_add_probe(srcPad, GST_PAD_PROBE_TYPE_BUFFER, &RecordingPipeline::stampFrame, &clock, nullptr);
+        gst_pad_add_probe(cqSinkPad, GST_PAD_PROBE_TYPE_BUFFER, [](GstPad*, GstPadProbeInfo* info, gpointer user) {
+            auto* cap = static_cast<Capture*>(user);
+            if (GstBuffer* buf = GST_PAD_PROBE_INFO_BUFFER(info)) {
+                Recorded rec;
+                rec.ref = gst_buffer_ref(buf);
+                rec.mem0 = gst_buffer_n_memory(buf) > 0 ? gst_buffer_peek_memory(buf, 0) : nullptr;
+                rec.initialPts = GST_BUFFER_PTS(buf);
+                rec.initialDts = GST_BUFFER_DTS(buf);
+                {
+                    std::lock_guard lock(cap->mutex);
+                    cap->frames.push_back(rec);
+                }
+                cap->cv.notify_all();
+            }
+            return GST_PAD_PROBE_OK;
+        }, &capture, nullptr);
+
+        QVERIFY(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE);
+        g_usleep(15000);
+
+        const auto waitForCount = [&](size_t target) -> bool {
+            std::unique_lock lock(capture.mutex);
+            return capture.cv.wait_for(lock, std::chrono::seconds(5), [&] { return capture.frames.size() >= target; });
+        };
+
+        std::vector<Pattern> expectedPatterns;
+        // Phase 1: still screen — push the exact same refcounted GstBuffer 4 times
+        // (refcount >= 2 every time, simulating pipewiresrc resend-last=true).
+        const Pattern stillPattern{40, 180, 90, 1};
+        stillBuf = makePatternBuffer(stillPattern);
+        QVERIFY(stillBuf != nullptr);
+        const GstClockTime origStillPts = 777 * GST_MSECOND;
+        GST_BUFFER_PTS(stillBuf) = origStillPts;
+        GST_BUFFER_DTS(stillBuf) = GST_CLOCK_TIME_NONE;
+        GstMemory* const stillMem0 = gst_buffer_peek_memory(stillBuf, 0);
+        QVERIFY(stillMem0 != nullptr);
+
+        for (int i = 0; i < 4; ++i) {
+            if (i > 0) g_usleep(45000);
+            QCOMPARE(gst_app_src_push_buffer(GST_APP_SRC(src), gst_buffer_ref(stillBuf)), GST_FLOW_OK);
+            expectedPatterns.push_back(stillPattern);
+            QVERIFY(waitForCount(expectedPatterns.size()));
+        }
+
+        // Source's cached buffer must be untouched; all 4 stamped buffers must be distinct
+        // headers sharing stillMem0 with untouched strictly monotonic PTS/DTS.
+        QCOMPARE(GST_BUFFER_PTS(stillBuf), origStillPts);
+        QVERIFY(!GST_BUFFER_DTS_IS_VALID(stillBuf));
+        {
+            std::lock_guard lock(capture.mutex);
+            QCOMPARE(capture.frames.size(), size_t(4));
+            for (size_t i = 0; i < 4; ++i) {
+                QVERIFY(capture.frames[i].ref != stillBuf);
+                QCOMPARE(capture.frames[i].mem0, stillMem0);
+                QCOMPARE(GST_BUFFER_PTS(capture.frames[i].ref), capture.frames[i].initialPts);
+                QCOMPARE(GST_BUFFER_DTS(capture.frames[i].ref), capture.frames[i].initialDts);
+                QCOMPARE(capture.frames[i].initialDts, capture.frames[i].initialPts);
+                for (size_t j = 0; j < i; ++j) QVERIFY(capture.frames[i].ref != capture.frames[j].ref);
+                if (i > 0) QVERIFY(capture.frames[i].initialPts > capture.frames[i - 1].initialPts);
+            }
+        }
+
+        // Phase 2: moving screen — 6 distinct refcounted buffers with simulatedLast
+        // replaced on each new frame while earlier frames remain queued in appsink.
+        simulatedLast = stillBuf;
+        stillBuf = nullptr;
+        std::vector<GstMemory*> movingMems;
+        for (int k = 0; k < 6; ++k) {
+            g_usleep(45000);
+            const Pattern pat{guint8(20 + k * 35), guint8(220 - k * 30), guint8(50 + k * 25), guint8(k + 2)};
+            GstBuffer* frameBuf = makePatternBuffer(pat);
+            QVERIFY(frameBuf != nullptr);
+            GstMemory* const frameMem0 = gst_buffer_peek_memory(frameBuf, 0);
+            movingMems.push_back(frameMem0);
+            gst_buffer_replace(&simulatedLast, frameBuf);
+            QCOMPARE(gst_app_src_push_buffer(GST_APP_SRC(src), frameBuf), GST_FLOW_OK);
+            expectedPatterns.push_back(pat);
+            QVERIFY(waitForCount(expectedPatterns.size()));
+        }
+
+        // Phase 3: trailing keepalive resend of the final moving frame.
+        g_usleep(45000);
+        QCOMPARE(gst_app_src_push_buffer(GST_APP_SRC(src), gst_buffer_ref(simulatedLast)), GST_FLOW_OK);
+        expectedPatterns.push_back(expectedPatterns.back());
+        QVERIFY(waitForCount(expectedPatterns.size()));
+        gst_buffer_replace(&simulatedLast, nullptr);
+
+        QCOMPARE(gst_app_src_end_of_stream(GST_APP_SRC(src)), GST_FLOW_OK);
+
+        // Re-check all 11 emitted buffers after the full stream: zero PTS/DTS corruption
+        // and shallow-copy memory sharing on every moving frame + trailing repeat.
+        {
+            std::lock_guard lock(capture.mutex);
+            QCOMPARE(capture.frames.size(), expectedPatterns.size());
+            for (size_t i = 0; i < capture.frames.size(); ++i) {
+                QCOMPARE(GST_BUFFER_PTS(capture.frames[i].ref), capture.frames[i].initialPts);
+                QCOMPARE(GST_BUFFER_DTS(capture.frames[i].ref), capture.frames[i].initialDts);
+                QCOMPARE(capture.frames[i].initialDts, capture.frames[i].initialPts);
+                if (i > 0) QVERIFY(capture.frames[i].initialPts > capture.frames[i - 1].initialPts);
+                if (i >= 4 && i < 10) QCOMPARE(capture.frames[i].mem0, movingMems[i - 4]);
+                if (i == 10) QCOMPARE(capture.frames[i].mem0, movingMems.back());
+            }
+        }
+
+        // Pull every frame from appsink and verify bit-exact RGB pixels and exact PTS.
+        for (size_t i = 0; i < expectedPatterns.size(); ++i) {
+            GstSample* sample = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 5 * GST_SECOND);
+            QVERIFY2(sample != nullptr, qPrintable(QStringLiteral("missing appsink frame %1").arg(i)));
+            const auto unrefSample = qScopeGuard([sample] { gst_sample_unref(sample); });
+            GstBuffer* outBuf = gst_sample_get_buffer(sample);
+            QVERIFY(outBuf != nullptr);
+            {
+                std::lock_guard lock(capture.mutex);
+                QCOMPARE(GST_BUFFER_PTS(outBuf), capture.frames[i].initialPts);
+            }
+            GstMapInfo map{};
+            QVERIFY(gst_buffer_map(outBuf, &map, GST_MAP_READ));
+            const auto unmap = qScopeGuard([&] { gst_buffer_unmap(outBuf, &map); });
+            QCOMPARE(map.size, gsize(width) * gsize(height) * 3);
+            const Pattern& pat = expectedPatterns[i];
+            for (int y = 0; y < height; ++y) {
+                const guint8* row = map.data + size_t(y) * size_t(width) * 3;
+                for (int x = 0; x < width; ++x) {
+                    const guint8 expR = guint8((pat.r + pat.tag) & 0xff);
+                    const guint8 expG = guint8((pat.g + y * 5) & 0xff);
+                    const guint8 expB = guint8((pat.b + x * 3) & 0xff);
+                    QVERIFY2(row[x * 3 + 0] == expR && row[x * 3 + 1] == expG && row[x * 3 + 2] == expB,
+                             qPrintable(QStringLiteral("frame %1 pixel (%2,%3) expected (%4,%5,%6) got (%7,%8,%9)")
+                                            .arg(i).arg(x).arg(y).arg(expR).arg(expG).arg(expB)
+                                            .arg(row[x * 3 + 0]).arg(row[x * 3 + 1]).arg(row[x * 3 + 2])));
+                }
+            }
+        }
+        QVERIFY(gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 200 * GST_MSECOND) == nullptr);
+
+        // Phase 4: verify shallowCopy=false (ImageCopySource wl_shm ring mode) still deep-copies,
+        // and verify sub-period same-buffer resend drops cleanly when shallowCopy=true.
+        for (const bool shallow : {false, true}) {
+            GError* subErr = nullptr;
+            GstElement* subPipe = gst_parse_launch(
+                "appsrc name=src is-live=true format=time do-timestamp=false "
+                "caps=\"video/x-raw,format=BGRx,width=64,height=48,framerate=0/1\" "
+                "! fakesink name=sink sync=false", &subErr);
+            QVERIFY2(subPipe && !subErr, subErr ? subErr->message : "sub pipeline parse failed");
+            if (subErr) g_error_free(subErr);
+            RecordingPipeline::FrameClock subClock{};
+            subClock.locked = true;
+            subClock.lock = frameLock(2); // 500 ms period so immediate duplicate is always sub-period
+            subClock.shallowCopy = shallow;
+            GstElement* subSrc = gst_bin_get_by_name(GST_BIN(subPipe), "src");
+            GstElement* subSink = gst_bin_get_by_name(GST_BIN(subPipe), "sink");
+            GstPad* subSrcPad = gst_element_get_static_pad(subSrc, "src");
+            GstPad* subSinkPad = gst_element_get_static_pad(subSink, "sink");
+            struct SubCap { std::mutex m; std::condition_variable cv; std::vector<GstMemory*> mems; } subCap;
+            GstBuffer* inBuf = makePatternBuffer(stillPattern);
+            const auto subClean = qScopeGuard([&] {
+                gst_element_set_state(subPipe, GST_STATE_NULL);
+                gst_buffer_replace(&subClock.lastKept, nullptr);
+                if (inBuf) gst_buffer_unref(inBuf);
+                gst_object_unref(subSinkPad);
+                gst_object_unref(subSrcPad);
+                gst_object_unref(subSink);
+                gst_object_unref(subSrc);
+                gst_object_unref(subPipe);
+            });
+            GstClock* sc = gst_system_clock_obtain();
+            gst_pipeline_use_clock(GST_PIPELINE(subPipe), sc);
+            gst_object_unref(sc);
+            gst_pad_add_probe(subSrcPad, GST_PAD_PROBE_TYPE_BUFFER, &RecordingPipeline::stampFrame, &subClock, nullptr);
+            gst_pad_add_probe(subSinkPad, GST_PAD_PROBE_TYPE_BUFFER, [](GstPad*, GstPadProbeInfo* info, gpointer user) {
+                auto* cap = static_cast<SubCap*>(user);
+                if (GstBuffer* b = GST_PAD_PROBE_INFO_BUFFER(info)) {
+                    std::lock_guard l(cap->m);
+                    cap->mems.push_back(gst_buffer_n_memory(b) > 0 ? gst_buffer_peek_memory(b, 0) : nullptr);
+                    cap->cv.notify_all();
+                }
+                return GST_PAD_PROBE_OK;
+            }, &subCap, nullptr);
+            GstMemory* const inMem0 = gst_buffer_peek_memory(inBuf, 0);
+            QVERIFY(gst_element_set_state(subPipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE);
+            g_usleep(15000);
+            QCOMPARE(gst_app_src_push_buffer(GST_APP_SRC(subSrc), gst_buffer_ref(inBuf)), GST_FLOW_OK);
+            {
+                std::unique_lock l(subCap.m);
+                QVERIFY(subCap.cv.wait_for(l, std::chrono::seconds(5), [&] { return subCap.mems.size() >= 1; }));
+            }
+            // Immediate sub-period duplicate must be dropped cleanly.
+            QCOMPARE(gst_app_src_push_buffer(GST_APP_SRC(subSrc), gst_buffer_ref(inBuf)), GST_FLOW_OK);
+            QCOMPARE(gst_app_src_end_of_stream(GST_APP_SRC(subSrc)), GST_FLOW_OK);
+            GstBus* bus = gst_element_get_bus(subPipe);
+            GstMessage* end = gst_bus_timed_pop_filtered(bus, 5 * GST_SECOND, GstMessageType(GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+            QVERIFY(end && GST_MESSAGE_TYPE(end) == GST_MESSAGE_EOS);
+            if (end) gst_message_unref(end);
+            gst_object_unref(bus);
+            gst_element_set_state(subPipe, GST_STATE_NULL);
+            QCOMPARE(subCap.mems.size(), size_t(1));
+            QCOMPARE(subClock.sameContents, gint64(1));
+            if (shallow) QCOMPARE(subCap.mems[0], inMem0);
+            else QVERIFY(subCap.mems[0] != inMem0);
+        }
+    }
+    // End-to-end check with a real H.264 encoder + videorate + matroskamux: still-screen
+    // repeated refcounted GstBuffers followed by moving-screen distinct buffers decode
+    // cleanly with strictly monotonic PTS and accurate still/moving frame content.
+    void shallowCopyEncodesStillAndMovingScreenThroughRealEncoder() {
+        constexpr int width = 320, height = 240, fps = 30;
+        const QString outPath = clip();
+        const QString fmt = encoder_.startsWith("va") ? QStringLiteral("NV12") : QStringLiteral("I420");
+        QString encDesc = encoder_;
+        if (encoder_ == "x264enc") encDesc = QStringLiteral("x264enc speed-preset=ultrafast bitrate=1500 key-int-max=30 bframes=0");
+        else if (encoder_ == "openh264enc") encDesc = QStringLiteral("openh264enc bitrate=1500000 gop-size=30");
+        else if (encoder_.startsWith("va")) encDesc = QStringLiteral("%1 bitrate=1500 key-int-max=30 b-frames=0").arg(encoder_);
+
+        const QString desc = QStringLiteral(
+            "appsrc name=src is-live=true format=time do-timestamp=false "
+            "caps=\"video/x-raw,format=BGRx,width=%1,height=%2,framerate=0/1\" "
+            "! queue name=cq max-size-buffers=16 max-size-bytes=0 max-size-time=0 "
+            "! videoconvert ! videorate ! video/x-raw,format=%3,framerate=%4/1 "
+            "! queue name=eq max-size-buffers=16 max-size-bytes=0 max-size-time=0 "
+            "! %5 ! h264parse ! matroskamux ! filesink location=\"%6\"")
+            .arg(width).arg(height).arg(fmt).arg(fps).arg(encDesc, outPath);
+
+        GError* err = nullptr;
+        GstElement* pipe = gst_parse_launch(desc.toUtf8().constData(), &err);
+        QVERIFY2(pipe && !err, err ? err->message : "encoder pipeline parse failed");
+        if (err) g_error_free(err);
+
+        RecordingPipeline::FrameClock clock{};
+        clock.locked = true;
+        clock.lock = frameLock(fps);
+        clock.shallowCopy = true;
+
+        struct Counter { std::mutex m; std::condition_variable cv; size_t count = 0; } counter;
+        GstElement* src = gst_bin_get_by_name(GST_BIN(pipe), "src");
+        GstElement* cq = gst_bin_get_by_name(GST_BIN(pipe), "cq");
+        GstPad* srcPad = gst_element_get_static_pad(src, "src");
+        GstPad* cqSinkPad = gst_element_get_static_pad(cq, "sink");
+        GstBuffer* stillBuf = nullptr;
+        GstBuffer* lastBuf = nullptr;
+
+        const auto cleanup = qScopeGuard([&] {
+            if (pipe) gst_element_set_state(pipe, GST_STATE_NULL);
+            gst_buffer_replace(&clock.lastKept, nullptr);
+            if (stillBuf) gst_buffer_unref(stillBuf);
+            if (lastBuf) gst_buffer_unref(lastBuf);
+            if (cqSinkPad) gst_object_unref(cqSinkPad);
+            if (srcPad) gst_object_unref(srcPad);
+            if (cq) gst_object_unref(cq);
+            if (src) gst_object_unref(src);
+            if (pipe) gst_object_unref(pipe);
+        });
+
+        GstClock* sysClock = gst_system_clock_obtain();
+        gst_pipeline_use_clock(GST_PIPELINE(pipe), sysClock);
+        gst_object_unref(sysClock);
+
+        gst_pad_add_probe(srcPad, GST_PAD_PROBE_TYPE_BUFFER, &RecordingPipeline::stampFrame, &clock, nullptr);
+        gst_pad_add_probe(cqSinkPad, GST_PAD_PROBE_TYPE_BUFFER, [](GstPad*, GstPadProbeInfo*, gpointer user) {
+            auto* c = static_cast<Counter*>(user);
+            {
+                std::lock_guard l(c->m);
+                ++c->count;
+            }
+            c->cv.notify_all();
+            return GST_PAD_PROBE_OK;
+        }, &counter, nullptr);
+
+        QVERIFY(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE);
+        g_usleep(15000);
+
+        const auto waitEmit = [&](size_t target) -> bool {
+            std::unique_lock l(counter.m);
+            return counter.cv.wait_for(l, std::chrono::seconds(5), [&] { return counter.count >= target; });
+        };
+
+        // Phase A: still screen — left half green (0,255,0), right half red (255,0,0),
+        // pushed 5 times using the exact same refcounted GstBuffer.
+        stillBuf = gst_buffer_new_allocate(nullptr, size_t(width) * size_t(height) * 4, nullptr);
+        QVERIFY(stillBuf != nullptr);
+        {
+            GstMapInfo map{};
+            QVERIFY(gst_buffer_map(stillBuf, &map, GST_MAP_WRITE));
+            for (int y = 0; y < height; ++y) {
+                auto* row = map.data + size_t(y) * size_t(width) * 4;
+                for (int x = 0; x < width; ++x) {
+                    const bool left = x < width / 2;
+                    row[x * 4 + 0] = 0;
+                    row[x * 4 + 1] = left ? 255 : 0;
+                    row[x * 4 + 2] = left ? 0 : 255;
+                    row[x * 4 + 3] = 255;
+                }
+            }
+            gst_buffer_unmap(stillBuf, &map);
+        }
+
+        size_t sent = 0;
+        for (int i = 0; i < 5; ++i) {
+            if (i > 0) g_usleep(45000);
+            QCOMPARE(gst_app_src_push_buffer(GST_APP_SRC(src), gst_buffer_ref(stillBuf)), GST_FLOW_OK);
+            QVERIFY(waitEmit(++sent));
+        }
+
+        // Phase B: moving screen — blue background (0,0,200) with a white bar moving right.
+        lastBuf = stillBuf;
+        stillBuf = nullptr;
+        for (int k = 0; k < 8; ++k) {
+            g_usleep(45000);
+            GstBuffer* buf = gst_buffer_new_allocate(nullptr, size_t(width) * size_t(height) * 4, nullptr);
+            QVERIFY(buf != nullptr);
+            GstMapInfo map{};
+            QVERIFY(gst_buffer_map(buf, &map, GST_MAP_WRITE));
+            const int barX = k * 32;
+            for (int y = 0; y < height; ++y) {
+                auto* row = map.data + size_t(y) * size_t(width) * 4;
+                for (int x = 0; x < width; ++x) {
+                    const bool inBar = x >= barX && x < barX + 40;
+                    row[x * 4 + 0] = inBar ? 255 : 200;
+                    row[x * 4 + 1] = inBar ? 255 : 0;
+                    row[x * 4 + 2] = inBar ? 255 : 0;
+                    row[x * 4 + 3] = 255;
+                }
+            }
+            gst_buffer_unmap(buf, &map);
+            gst_buffer_replace(&lastBuf, buf);
+            QCOMPARE(gst_app_src_push_buffer(GST_APP_SRC(src), buf), GST_FLOW_OK);
+            QVERIFY(waitEmit(++sent));
+        }
+        // Trailing keepalive resend of the final moving frame so videorate always emits it before EOS.
+        g_usleep(45000);
+        QCOMPARE(gst_app_src_push_buffer(GST_APP_SRC(src), gst_buffer_ref(lastBuf)), GST_FLOW_OK);
+        QVERIFY(waitEmit(++sent));
+        gst_buffer_replace(&lastBuf, nullptr);
+
+        QCOMPARE(gst_app_src_end_of_stream(GST_APP_SRC(src)), GST_FLOW_OK);
+        GstBus* bus = gst_element_get_bus(pipe);
+        GstMessage* end = gst_bus_timed_pop_filtered(bus, 10 * GST_SECOND, GstMessageType(GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+        QVERIFY2(end && GST_MESSAGE_TYPE(end) == GST_MESSAGE_EOS, "encoder pipeline did not reach EOS cleanly");
+        if (end) gst_message_unref(end);
+        gst_object_unref(bus);
+        gst_element_set_state(pipe, GST_STATE_NULL);
+
+        // Decode every frame from the Matroska file and verify monotonic PTS + still & moving content.
+        AVFormatContext* format = nullptr;
+        QVERIFY(avformat_open_input(&format, outPath.toUtf8().constData(), nullptr, nullptr) >= 0);
+        const auto closeFmt = qScopeGuard([&] { avformat_close_input(&format); });
+        QVERIFY(avformat_find_stream_info(format, nullptr) >= 0);
+        int streamIndex = -1;
+        for (unsigned i = 0; i < format->nb_streams; ++i)
+            if (format->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) { streamIndex = int(i); break; }
+        QVERIFY(streamIndex >= 0);
+        const AVCodecParameters* par = format->streams[streamIndex]->codecpar;
+        const AVCodec* codec = avcodec_find_decoder(par->codec_id);
+        QVERIFY(codec != nullptr);
+        AVCodecContext* dec = avcodec_alloc_context3(codec);
+        QVERIFY(dec != nullptr);
+        const auto closeDec = qScopeGuard([&] { avcodec_free_context(&dec); });
+        QVERIFY(avcodec_parameters_to_context(dec, par) >= 0 && avcodec_open2(dec, codec, nullptr) >= 0);
+        AVPacket* pkt = av_packet_alloc();
+        AVFrame* frame = av_frame_alloc();
+        const auto freeMedia = qScopeGuard([&] { av_packet_free(&pkt); av_frame_free(&frame); });
+
+        int decodedCount = 0;
+        int64_t prevPts = AV_NOPTS_VALUE;
+        QImage firstImage, lastImage;
+        const auto frameToImage = [](const AVFrame* f) -> QImage {
+            int swsCs = SWS_CS_DEFAULT;
+            if (f->colorspace == AVCOL_SPC_BT709) swsCs = SWS_CS_ITU709;
+            else if (f->colorspace == AVCOL_SPC_SMPTE170M || f->colorspace == AVCOL_SPC_BT470BG) swsCs = SWS_CS_ITU601;
+            const int srcRange = (f->color_range == AVCOL_RANGE_JPEG) ? 1 : 0;
+            SwsContext* sws = sws_getContext(f->width, f->height, AVPixelFormat(f->format),
+                                             f->width, f->height, AV_PIX_FMT_BGRA, SWS_BILINEAR, nullptr, nullptr, nullptr);
+            if (!sws) return {};
+            const auto freeSws = qScopeGuard([&] { sws_freeContext(sws); });
+            const int* table = sws_getCoefficients(swsCs);
+            sws_setColorspaceDetails(sws, table, srcRange, table, 1, 0, 1 << 16, 1 << 16);
+            AVFrame* rgb = av_frame_alloc();
+            const auto freeRgb = qScopeGuard([&] { av_frame_free(&rgb); });
+            rgb->format = AV_PIX_FMT_BGRA;
+            rgb->width = f->width;
+            rgb->height = f->height;
+            if (av_frame_get_buffer(rgb, 64) < 0) return {};
+            sws_scale(sws, f->data, f->linesize, 0, f->height, rgb->data, rgb->linesize);
+            QImage img(f->width, f->height, QImage::Format_RGB32);
+            for (int y = 0; y < f->height; ++y)
+                std::memcpy(img.scanLine(y), rgb->data[0] + qint64(y) * rgb->linesize[0], size_t(f->width) * 4);
+            return img;
+        };
+        const auto consumeFrames = [&] {
+            while (avcodec_receive_frame(dec, frame) == 0) {
+                const int64_t pts = frame->best_effort_timestamp;
+                if (prevPts != AV_NOPTS_VALUE) QVERIFY2(pts > prevPts, qPrintable(QStringLiteral("non-monotonic PTS: %1 <= %2").arg(qint64(pts)).arg(qint64(prevPts))));
+                prevPts = pts;
+                QImage img = frameToImage(frame);
+                QVERIFY(!img.isNull());
+                if (decodedCount == 0) firstImage = img;
+                lastImage = img;
+                ++decodedCount;
+            }
+        };
+        while (av_read_frame(format, pkt) >= 0) {
+            if (pkt->stream_index == streamIndex && avcodec_send_packet(dec, pkt) >= 0) consumeFrames();
+            av_packet_unref(pkt);
+            if (QTest::currentTestFailed()) return;
+        }
+        avcodec_send_packet(dec, nullptr);
+        consumeFrames();
+        if (QTest::currentTestFailed()) return;
+
+        QVERIFY2(decodedCount >= 6, qPrintable(QStringLiteral("expected >= 6 decoded frames, got %1").arg(decodedCount)));
+        QVERIFY(!firstImage.isNull() && !lastImage.isNull());
+        // First decoded frame: still screen (green left, red right).
+        const QColor stillLeft = firstImage.pixelColor(80, 120);
+        const QColor stillRight = firstImage.pixelColor(240, 120);
+        QVERIFY2(stillLeft.green() > 200 && stillLeft.red() < 40 && stillLeft.blue() < 40,
+                 qPrintable(QStringLiteral("still left expected green, got (%1,%2,%3)").arg(stillLeft.red()).arg(stillLeft.green()).arg(stillLeft.blue())));
+        QVERIFY2(stillRight.red() > 200 && stillRight.green() < 40 && stillRight.blue() < 40,
+                 qPrintable(QStringLiteral("still right expected red, got (%1,%2,%3)").arg(stillRight.red()).arg(stillRight.green()).arg(stillRight.blue())));
+        // Last decoded frame: moving screen (blue background at x=16, white bar at x=7*32+20=244).
+        const QColor movingBg = lastImage.pixelColor(16, 120);
+        const QColor movingBar = lastImage.pixelColor(7 * 32 + 20, 120);
+        QVERIFY2(movingBg.blue() > 150 && movingBg.red() < 40 && movingBg.green() < 40,
+                 qPrintable(QStringLiteral("moving bg expected blue, got (%1,%2,%3)").arg(movingBg.red()).arg(movingBg.green()).arg(movingBg.blue())));
+        QVERIFY2(movingBar.red() > 200 && movingBar.green() > 200 && movingBar.blue() > 200,
+                 qPrintable(QStringLiteral("moving bar expected white, got (%1,%2,%3)").arg(movingBar.red()).arg(movingBar.green()).arg(movingBar.blue())));
     }
 };
 }
