@@ -1402,7 +1402,7 @@ void OperationService::checkFinished(const QString& id,std::shared_ptr<Job> shar
    if(!originalPath.isEmpty()){
     QByteArray png=original.kind=="png"?std::move(original.bytes):QByteArray();
     if(original.kind=="image"&&!original.encodedPng.isEmpty())png=std::move(original.encodedPng);
-    else if(original.kind=="image"){QBuffer buffer(&png);buffer.open(QIODevice::WriteOnly);if(!original.image.save(&buffer,"PNG"))png.clear();}
+    else if(original.kind=="image")png=fastpng::encode(original.image,{.preserveMetadata=true});
     original={};
     // The same reserve of free disk as any import: the PNG is written only where it fits.
     const auto reserved=png.isEmpty()?nullptr:ArtifactStore::reserveDisk(root,png.size());

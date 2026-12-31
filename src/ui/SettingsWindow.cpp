@@ -63,12 +63,11 @@
 #include <QCompleter>
 #include "FileDialog.h"
 #include "core/CaptureStyleRender.h"
+#include "core/FastPng.h"
 #include "Theme.h"
-#include <QBuffer>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
-#include <QImageWriter>
 #include <QPainter>
 #include <QSaveFile>
 #include <QScopedValueRollback>
@@ -3430,7 +3429,8 @@ void SettingsWindow::chooseStylePicture(){
   if(!result.chosen()){if(result.failed())stylePictureName_->setText(result.error);return;}
   const auto picture=style::loadPicture(result.path,QSize(style::maximumPictureEdge,style::maximumPictureEdge));
   if(picture.isNull()){stylePictureName_->setText(putgd::strings::settings::settings_window::couldnt_use_that_picture_choose());return;}
-  QByteArray png;{QBuffer buffer(&png);buffer.open(QIODevice::WriteOnly);QImageWriter writer(&buffer,"png");if(!writer.write(picture))png.clear();}
+  // style::loadPicture already converted pixels to sRGB; backdrops ignore PNG metadata.
+  const QByteArray png=putgd::fastpng::encode(picture);
   const auto folder=QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)+"/putgd/backdrops";
   const auto path=folder+"/"+QString::fromLatin1(QCryptographicHash::hash(png,QCryptographicHash::Sha256).toHex())+".png";
   QSaveFile file(path);

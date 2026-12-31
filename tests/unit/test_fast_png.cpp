@@ -11,6 +11,7 @@
 #include <QFileInfo>
 #include <QImage>
 #include <QImageReader>
+#include <QPoint>
 #include <QRgba64>
 #include <QTemporaryDir>
 #include <QTest>
@@ -155,6 +156,26 @@ QImage decodePng(const QByteArray& bytes) {
     QImageReader reader(&buf, "png");
     reader.setAutoDetectImageFormat(false);
     return reader.read();
+}
+
+QList<QByteArray> pngChunkTypes(const QByteArray& png) {
+    QList<QByteArray> types;
+    if (png.size() < 8) return types;
+    qsizetype offset = 8;
+    while (offset + 12 <= png.size()) {
+        const quint32 len = qFromBigEndian<quint32>(png.constData() + offset);
+        if (len > 0x7fffffffU || qint64(len) > qint64(png.size() - offset - 12)) return {};
+        types.append(png.mid(offset + 4, 4));
+        offset += 12 + qsizetype(len);
+    }
+    return offset == png.size() ? types : QList<QByteArray>{};
+}
+
+QByteArray encodeWithQt(const QImage& img) {
+    QByteArray out;
+    QBuffer buf(&out);
+    if (!buf.open(QIODevice::WriteOnly)) return {};
+    return img.save(&buf, "PNG") ? out : QByteArray{};
 }
 
 }  // namespace
@@ -613,6 +634,146 @@ private slots:
         QVERIFY(p3Eight.size() > 25);
         QCOMPARE(quint8(p3Eight[24]), quint8(8));
         QVERIFY(p3Eight.contains("iCCP"));
+    }
+
+    void preserveMetadataFastPathAndQtFallback() {
+        // Plain untagged default-DPI images with no text or offset take the fast path.
+        for (const auto fmt : {QImage::Format_RGB32, QImage::Format_ARGB32, QImage::Format_Grayscale8}) {
+            const QImage plain = makePhotoTile(37, 29, fmt);
+            QVERIFY(!plain.colorSpace().isValid());
+            QVERIFY(plain.textKeys().isEmpty());
+            QCOMPARE(plain.offset(), QPoint());
+
+            const QByteArray fast = fastpng::encode(plain, {.preserveMetadata = true});
+            QVERIFY(!fast.isEmpty());
+            QCOMPARE(fast, fastpng::encode(plain));
+            QVERIFY(!inspectSanitizedPng(fast));
+            const QList<QByteArray> chunks = pngChunkTypes(fast);
+            QVERIFY(!chunks.contains("iCCP"));
+            QVERIFY(!chunks.contains("pHYs"));
+            QVERIFY(!chunks.contains("tEXt"));
+
+            const QImage qtDecoded = decodePng(encodeWithQt(plain));
+            const QImage decoded = decodePng(fast);
+            QCOMPARE(decoded.size(), plain.size());
+            QVERIFY(!decoded.colorSpace().isValid());
+            QVERIFY(decoded.textKeys().isEmpty());
+            QCOMPARE(decoded.offset(), QPoint());
+            QCOMPARE(decoded.dotsPerMeterX(), qtDecoded.dotsPerMeterX());
+            QCOMPARE(decoded.dotsPerMeterY(), qtDecoded.dotsPerMeterY());
+            const QImage a = decoded.convertToFormat(fmt);
+            const size_t rowBytes = size_t(plain.width()) * (fmt == QImage::Format_Grayscale8 ? 1U : 4U);
+            for (int y = 0; y < plain.height(); ++y) {
+                QCOMPARE(std::memcmp(a.constScanLine(y), plain.constScanLine(y), rowBytes), 0);
+            }
+        }
+
+        // Any text key falls back to Qt's writer and preserves pre-IDAT text chunks.
+        QImage withText = makeUiTile(32, 24, QImage::Format_ARGB32);
+        withText.setText(QStringLiteral("putgd-duration-ms"), QStringLiteral("42500"));
+        withText.setText(QStringLiteral("Title"), QString::fromUtf8("日本語 — café"));
+        withText.setText(QStringLiteral("LongNote"), QString(120, QChar(u'z')));
+        const QByteArray qtText = encodeWithQt(withText);
+        const QByteArray fastText = fastpng::encode(withText, {.preserveMetadata = true});
+        QCOMPARE(fastText, qtText);
+        {
+            QBuffer buf;
+            buf.setData(fastText);
+            QVERIFY(buf.open(QIODevice::ReadOnly));
+            QImageReader reader(&buf, "png");
+            reader.setAutoDetectImageFormat(false);
+            QCOMPARE(reader.text(QStringLiteral("putgd-duration-ms")), QStringLiteral("42500"));
+            const QImage decoded = reader.read();
+            QCOMPARE(decoded.textKeys(), withText.textKeys());
+            for (const QString& key : withText.textKeys()) {
+                QCOMPARE(decoded.text(key), withText.text(key));
+            }
+        }
+        // Default Options{} still strips metadata (existing fast-path contract unchanged).
+        const QByteArray minimal = fastpng::encode(withText);
+        QVERIFY(!inspectSanitizedPng(minimal));
+        QVERIFY(decodePng(minimal).textKeys().isEmpty());
+
+        // Any valid color space (sRGB, Display P3, custom ICC) falls back to Qt's writer.
+        const QByteArray customIcc = QColorSpace(QColorSpace::Primaries::DciP3D65, 2.0f).iccProfile();
+        QVERIFY(!customIcc.isEmpty());
+        for (const QColorSpace& cs : {
+                 QColorSpace(QColorSpace::SRgb),
+                 QColorSpace(QColorSpace::DisplayP3),
+                 QColorSpace::fromIccProfile(customIcc),
+             }) {
+            QImage colored = makePhotoTile(24, 16, QImage::Format_RGB32);
+            colored.setColorSpace(cs);
+            const QByteArray qtPng = encodeWithQt(colored);
+            const QByteArray fast = fastpng::encode(colored, {.preserveMetadata = true});
+            QCOMPARE(fast, qtPng);
+            QVERIFY(pngChunkTypes(fast).contains("iCCP"));
+            const QImage qtDec = decodePng(qtPng);
+            const QImage dec = decodePng(fast);
+            QCOMPARE(dec.colorSpace(), qtDec.colorSpace());
+            QCOMPARE(dec.colorSpace().description(), qtDec.colorSpace().description());
+            QCOMPARE(dec.colorSpace().iccProfile(), qtDec.colorSpace().iccProfile());
+        }
+        // Default Options{} still omits iCCP for sRGB images.
+        QImage srgbDefault = makeUiTile(24, 16, QImage::Format_RGB32);
+        srgbDefault.setColorSpace(QColorSpace(QColorSpace::SRgb));
+        const QByteArray minimalSrgb = fastpng::encode(srgbDefault);
+        QVERIFY(!inspectSanitizedPng(minimalSrgb));
+        QVERIFY(!pngChunkTypes(minimalSrgb).contains("iCCP"));
+
+        // Custom DPI falls back to Qt's writer and preserves exact pHYs values.
+        QImage customDpi = makeUiTile(20, 14, QImage::Format_RGB32);
+        const int customX = customDpi.dotsPerMeterX() == 3780 ? 7560 : 3780;
+        const int customY = customDpi.dotsPerMeterY() == 5906 ? 7874 : 5906;
+        customDpi.setDotsPerMeterX(customX);
+        customDpi.setDotsPerMeterY(customY);
+        const QByteArray qtDpi = encodeWithQt(customDpi);
+        const QByteArray fastDpi = fastpng::encode(customDpi, {.preserveMetadata = true});
+        QCOMPARE(fastDpi, qtDpi);
+        QVERIFY(pngChunkTypes(fastDpi).contains("pHYs"));
+        const QImage decDpi = decodePng(fastDpi);
+        QCOMPARE(decDpi.dotsPerMeterX(), customX);
+        QCOMPARE(decDpi.dotsPerMeterY(), customY);
+
+        // Non-zero offset falls back to Qt's writer and preserves oFFs.
+        QImage withOffset = makeUiTile(20, 14, QImage::Format_RGB32);
+        withOffset.setOffset(QPoint(12, 34));
+        const QByteArray qtOffset = encodeWithQt(withOffset);
+        const QByteArray fastOffset = fastpng::encode(withOffset, {.preserveMetadata = true});
+        QCOMPARE(fastOffset, qtOffset);
+        QCOMPARE(decodePng(fastOffset).offset(), QPoint(12, 34));
+
+        // Strip flags still override preserveMetadata on both fast and fallback paths.
+        QImage p3 = makePhotoTile(24, 16, QImage::Format_RGB32);
+        p3.setColorSpace(QColorSpace(QColorSpace::DisplayP3));
+        p3.setText(QStringLiteral("Secret"), QStringLiteral("CANARY"));
+        const QByteArray strippedBoth = fastpng::encode(
+            p3, {.stripColorProfile = true, .stripTextMetadata = true, .preserveMetadata = true});
+        QVERIFY(!inspectSanitizedPng(strippedBoth));
+        QVERIFY(!pngChunkTypes(strippedBoth).contains("iCCP"));
+        QVERIFY(!strippedBoth.contains("CANARY"));
+
+        p3.setDotsPerMeterX(customX);
+        p3.setDotsPerMeterY(customY);
+        p3.setOffset(QPoint(5, 7));
+        const QByteArray noText = fastpng::encode(p3, {.stripTextMetadata = true, .preserveMetadata = true});
+        QVERIFY(pngChunkTypes(noText).contains("iCCP"));
+        QVERIFY(!noText.contains("CANARY"));
+        const QImage decNoText = decodePng(noText);
+        QVERIFY(decNoText.textKeys().isEmpty());
+        QCOMPARE(decNoText.colorSpace().primaries(), QColorSpace::Primaries::DciP3D65);
+        QCOMPARE(decNoText.dotsPerMeterX(), customX);
+        QCOMPARE(decNoText.dotsPerMeterY(), customY);
+        QCOMPARE(decNoText.offset(), QPoint(5, 7));
+
+        const QByteArray noProfile = fastpng::encode(p3, {.stripColorProfile = true, .preserveMetadata = true});
+        QVERIFY(!pngChunkTypes(noProfile).contains("iCCP"));
+        const QImage decNoProfile = decodePng(noProfile);
+        QVERIFY(!decNoProfile.colorSpace().isValid());
+        QCOMPARE(decNoProfile.text(QStringLiteral("Secret")), QStringLiteral("CANARY"));
+        QCOMPARE(decNoProfile.dotsPerMeterX(), customX);
+        QCOMPARE(decNoProfile.dotsPerMeterY(), customY);
+        QCOMPARE(decNoProfile.offset(), QPoint(5, 7));
     }
 
     void magicFormatHintsAndFallbacks() {
