@@ -738,15 +738,15 @@ private slots:
             service.locked = false;
         });
         qputenv("QTKEYCHAIN_BACKEND", "kwallet6");
-        QVERIFY(!lockedSecretServiceForWrite());
+        QVERIFY(!secretServiceAsksForWrite());
         qunsetenv("QTKEYCHAIN_BACKEND");
         qputenv("DESKTOP_SESSION", "kde4");
-        QVERIFY(!lockedSecretServiceForWrite());
+        QVERIFY(!secretServiceAsksForWrite());
         qunsetenv("DESKTOP_SESSION");
         qputenv("KDE_FULL_SESSION", "true");
-        QVERIFY(!lockedSecretServiceForWrite());
+        QVERIFY(!secretServiceAsksForWrite());
         qunsetenv("KDE_FULL_SESSION");
-        QVERIFY(lockedSecretServiceForWrite());
+        QVERIFY(secretServiceAsksForWrite());
     }
     // A sign-out that erased the entry while a refused store was in flight is not undone by
     // writing the store again.

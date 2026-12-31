@@ -395,7 +395,7 @@ void CredentialStore::updateIfGeneration(const QString& profile, const QJsonObje
 // session (#2305), unless the entry was erased (a sign-out) or its generation changed since the save began.
 void CredentialStore::write(const QString& name, const QByteArray& bytes, const QString& key, quint64 erasedBefore,
                             std::optional<quint64> expectedGeneration, bool again, std::function<void(Error)> reply) {
-    const bool guardedPrompt = lockedSecretServiceForWrite();
+    const bool guardedPrompt = secretServiceAsksForWrite();
     auto completed = [this, name, bytes, key, erasedBefore, expectedGeneration, again, guardedPrompt,
                       reply = std::move(reply)](QKeychain::Error error, bool prompted) {
         if (guardedPrompt && error == QKeychain::AccessDeniedByUser) {
