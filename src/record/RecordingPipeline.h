@@ -197,6 +197,10 @@ private:
     void loseMicrophone(const QString& reason);
     static GstPadProbeReturn restoreEncodedTime(GstPad*, GstPadProbeInfo*, gpointer);
     struct VaBoundedVbrProbe { bool amdDevice = false; bool supportsBoundedVbr = false; };
+    // The PCI vendor of a graphics device's node, such as "0x8086", or empty.
+    static QByteArray drmVendor(const QString& nodePath, const QString& sysDrmDir = QStringLiteral("/sys/class/drm"));
+    // The node a VA element works on, or empty.
+    static QString vaDevicePath(GstElement*);
     static bool isAmdDrmNode(const QString& nodePath, const QString& sysDrmDir = QStringLiteral("/sys/class/drm"));
     static VaBoundedVbrProbe probeVaBoundedVbr(const QString& name);
     static QString videoEncoderDescription(const QString& name, int kbps, int fps, const QSize& size, bool allCores, bool amdDevice, bool supportsBoundedVbr);
@@ -213,7 +217,7 @@ private:
     static GstPadProbeReturn dropSourceEos(GstPad*, GstPadProbeInfo*, gpointer);
     // GPU colour conversion (#3519): when an RGB source omits colorimetry, tag it
     // as sRGB on the postprocessor's sink pad so VA-API does not apply a bogus
-    // transfer-curve or primaries shift while converting RGB -> NV12.
+    // transfer-curve or primaries shift while converting RGB -> NV12. Intel is also given BGRx as BGRA (#4569).
     static GstPadProbeReturn tagRgbColorimetry(GstPad*, GstPadProbeInfo*, gpointer);
     // followCrop: sets the window crop from the frame's crop meta, on videocrop's sink pad.
     static GstPadProbeReturn applyCropMeta(GstPad*, GstPadProbeInfo*, gpointer);

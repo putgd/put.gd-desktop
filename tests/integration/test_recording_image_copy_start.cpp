@@ -454,12 +454,40 @@ private slots:
         QVERIFY(RecordingPipeline::isAmdDrmNode(QStringLiteral("/dev/dri/renderD129"), sysfs.path()));
         QVERIFY(!RecordingPipeline::isAmdDrmNode(QStringLiteral("/dev/dri/renderD130"), sysfs.path()));
         QVERIFY(RecordingPipeline::isAmdDrmNode(QStringLiteral("/dev/dri/renderD131"), sysfs.path()));
+        QCOMPARE(RecordingPipeline::drmVendor(QStringLiteral("/dev/dri/renderD128"), sysfs.path()), QByteArray("0x8086"));
+        QVERIFY(RecordingPipeline::drmVendor(QStringLiteral("/dev/dri/renderD132"), sysfs.path()).isEmpty());
         // Missing vendor file / unknown / malformed paths fail closed.
         QVERIFY(!RecordingPipeline::isAmdDrmNode(QStringLiteral("/dev/dri/renderD132"), sysfs.path()));
         QVERIFY(!RecordingPipeline::isAmdDrmNode(QStringLiteral("/dev/dri/"), sysfs.path()));
         QVERIFY(!RecordingPipeline::isAmdDrmNode(QString(), sysfs.path()));
         QVERIFY(!RecordingPipeline::isAmdDrmNode(QStringLiteral("."), sysfs.path()));
         QVERIFY(!RecordingPipeline::isAmdDrmNode(QStringLiteral(".."), sysfs.path()));
+    }
+    // #4569: Intel's converter garbles BGRx at about half of all widths, and takes the same bytes as BGRA.
+    void onlyIntelIsGivenBgrxAsBgra() {
+        const auto given = [](const char* format, bool intel, const char* colorimetry = nullptr) {
+            GstCaps* caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, format, "width", G_TYPE_INT, 780, "height", G_TYPE_INT, 420,
+                                                "framerate", GST_TYPE_FRACTION, 0, 1, nullptr);
+            if (colorimetry) gst_caps_set_simple(caps, "colorimetry", G_TYPE_STRING, colorimetry, nullptr);
+            GstPadProbeInfo info{};
+            info.type = GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM;
+            info.data = gst_event_new_caps(caps);
+            gst_caps_unref(caps);
+            RecordingPipeline::tagRgbColorimetry(nullptr, &info, GINT_TO_POINTER(intel));
+            GstCaps* out = nullptr;
+            gst_event_parse_caps(GST_EVENT(info.data), &out);
+            const GstStructure* s = gst_caps_get_structure(out, 0);
+            int width = 0;
+            gst_structure_get_int(s, "width", &width);
+            const QStringList result{QString::fromUtf8(gst_structure_get_string(s, "format")), QString::fromUtf8(gst_structure_get_string(s, "colorimetry")), QString::number(width)};
+            gst_event_unref(GST_EVENT(info.data));
+            return result;
+        };
+        QCOMPARE(given("BGRx", true), (QStringList{"BGRA", "sRGB", "780"}));
+        QCOMPARE(given("BGRx", true, "sRGB"), (QStringList{"BGRA", "sRGB", "780"}));
+        QCOMPARE(given("BGRx", false), (QStringList{"BGRx", "sRGB", "780"}));
+        QCOMPARE(given("RGBx", true), (QStringList{"RGBx", "sRGB", "780"}));
+        QCOMPARE(given("NV12", true, "bt709"), (QStringList{"NV12", "bt709", "780"}));
     }
     // #3519: when the GPU converter refuses the stream's format (not-negotiated), the pipeline
     // falls back to CPU videoconvert on the same encoder rather than failing or skipping it.

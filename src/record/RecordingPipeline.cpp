@@ -345,18 +345,23 @@ GstPadProbeReturn RecordingPipeline::dropSourceEos(GstPad*, GstPadProbeInfo* inf
     return event && GST_EVENT_TYPE(event) == GST_EVENT_EOS ? GST_PAD_PROBE_DROP : GST_PAD_PROBE_OK;
 }
 
-GstPadProbeReturn RecordingPipeline::tagRgbColorimetry(GstPad*, GstPadProbeInfo* info, gpointer) {
+GstPadProbeReturn RecordingPipeline::tagRgbColorimetry(GstPad*, GstPadProbeInfo* info, gpointer intel) {
     GstEvent* event = GST_PAD_PROBE_INFO_EVENT(info);
     if (!event || GST_EVENT_TYPE(event) != GST_EVENT_CAPS) return GST_PAD_PROBE_OK;
     GstCaps* caps = nullptr;
     gst_event_parse_caps(event, &caps);
     if (!caps || !gst_caps_is_fixed(caps)) return GST_PAD_PROBE_OK;
     GstStructure* s = gst_caps_get_structure(caps, 0);
-    if (!s || gst_structure_has_field(s, "colorimetry")) return GST_PAD_PROBE_OK;
     GstVideoInfo video;
-    if (!gst_video_info_from_caps(&video, caps) || !GST_VIDEO_INFO_IS_RGB(&video)) return GST_PAD_PROBE_OK;
+    if (!s || !gst_video_info_from_caps(&video, caps) || !GST_VIDEO_INFO_IS_RGB(&video)) return GST_PAD_PROBE_OK;
+    const bool untagged = !gst_structure_has_field(s, "colorimetry");
+    // On Intel, vapostproc reads BGRx with a wrong row length at about half of all widths, and the picture turns
+    // into slanted lines (#4569). BGRA is the same bytes, and the fourth one doesn't count in a conversion to NV12.
+    const bool rename = intel && GST_VIDEO_INFO_FORMAT(&video) == GST_VIDEO_FORMAT_BGRx;
+    if (!untagged && !rename) return GST_PAD_PROBE_OK;
     GstCaps* tagged = gst_caps_copy(caps);
-    gst_structure_set(gst_caps_get_structure(tagged, 0), "colorimetry", G_TYPE_STRING, "sRGB", nullptr);
+    if (untagged) gst_structure_set(gst_caps_get_structure(tagged, 0), "colorimetry", G_TYPE_STRING, "sRGB", nullptr);
+    if (rename) gst_structure_set(gst_caps_get_structure(tagged, 0), "format", G_TYPE_STRING, "BGRA", nullptr);
     GstEvent* replaced = gst_event_new_caps(tagged);
     gst_event_set_seqnum(replaced, gst_event_get_seqnum(event));
     gst_caps_unref(tagged);
@@ -522,12 +527,22 @@ QString RecordingPipeline::resolveGpuConverter(const QString& encoder) const {
     return hasGstElement(name) ? name : QString{};
 }
 
-bool RecordingPipeline::isAmdDrmNode(const QString& nodePath, const QString& sysDrmDir) {
+QByteArray RecordingPipeline::drmVendor(const QString& nodePath, const QString& sysDrmDir) {
     const QString name = QFileInfo(nodePath).fileName();
-    if (name.isEmpty() || name == QLatin1String(".") || name == QLatin1String("..")) return false;
+    if (name.isEmpty() || name == QLatin1String(".") || name == QLatin1String("..")) return {};
     QFile vendorFile(QStringLiteral("%1/%2/device/vendor").arg(sysDrmDir, name));
-    if (!vendorFile.open(QIODevice::ReadOnly)) return false;
-    return vendorFile.read(64).trimmed().toLower() == "0x1002";
+    if (!vendorFile.open(QIODevice::ReadOnly)) return {};
+    return vendorFile.read(64).trimmed().toLower();
+}
+bool RecordingPipeline::isAmdDrmNode(const QString& nodePath, const QString& sysDrmDir) { return drmVendor(nodePath, sysDrmDir) == "0x1002"; }
+QString RecordingPipeline::vaDevicePath(GstElement* element) {
+    GParamSpec* spec = g_object_class_find_property(G_OBJECT_GET_CLASS(element), "device-path");
+    if (!spec || !(spec->flags & G_PARAM_READABLE) || spec->value_type != G_TYPE_STRING) return {};
+    gchar* path = nullptr;
+    g_object_get(element, "device-path", &path, nullptr);
+    const QString out = QString::fromUtf8(path);
+    g_free(path);
+    return out;
 }
 
 RecordingPipeline::VaBoundedVbrProbe RecordingPipeline::probeVaBoundedVbr(const QString& name) {
@@ -535,15 +550,7 @@ RecordingPipeline::VaBoundedVbrProbe RecordingPipeline::probeVaBoundedVbr(const 
     GstElement* element = gst_element_factory_make(name.toUtf8().constData(), nullptr);
     if (!element) return result;
     GObjectClass* klass = G_OBJECT_GET_CLASS(element);
-    if (GParamSpec* devSpec = g_object_class_find_property(klass, "device-path");
-        devSpec && (devSpec->flags & G_PARAM_READABLE) && devSpec->value_type == G_TYPE_STRING) {
-        gchar* devicePath = nullptr;
-        g_object_get(element, "device-path", &devicePath, nullptr);
-        if (devicePath) {
-            result.amdDevice = isAmdDrmNode(QString::fromUtf8(devicePath));
-            g_free(devicePath);
-        }
-    }
+    result.amdDevice = isAmdDrmNode(vaDevicePath(element));
     if (result.amdDevice) {
         GParamSpec* spec = g_object_class_find_property(klass, "rate-control");
         if (spec && G_IS_PARAM_SPEC_ENUM(spec)) {
@@ -812,7 +819,8 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
     if (useGpuConvert) {
         if (GstElement* conv = gst_bin_get_by_name(GST_BIN(pipeline), "vconv")) {
             if (GstPad* pad = gst_element_get_static_pad(conv, "sink")) {
-                gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, &RecordingPipeline::tagRgbColorimetry, nullptr, nullptr);
+                const bool intel = drmVendor(vaDevicePath(conv)) == "0x8086";
+                gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, &RecordingPipeline::tagRgbColorimetry, GINT_TO_POINTER(intel), nullptr);
                 gst_object_unref(pad);
             }
             gst_object_unref(conv);
