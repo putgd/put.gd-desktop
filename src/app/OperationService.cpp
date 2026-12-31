@@ -295,6 +295,7 @@ OperationService::OperationService(QString root,SettingsService& settings,Provid
   return link?link->profileId:QString();
  };
  host.rebind=[this](Operation& op,const QString& profileId){return rebindDestination(op,profileId);};
+ host.uploadStarted=[this](Operation& op,const QString& profileId){const auto route=routeOf(op);refreshCopyAtSubmission(op,!profileId.isEmpty()||(route.destination=="upload"&&!op.destination.profileId.isEmpty()));};
  host.followed=[](Operation& op,const QString& from,const QString& fileName){routed(op,op.settings,from,FileUploads::typeBecause({fileName},false));};
  host.settings=[this]{return settings_.snapshot();};
  host.accept=[this](Operation& op){return acceptRecording(op);};
@@ -1407,6 +1408,7 @@ void OperationService::checkFinished(const QString& id,std::shared_ptr<Job> shar
   const bool fromEditor=op.state()==OperationState::Editing;
   // #2407: the editor's Upload to choice, as for Edit & upload; only an edit made in the editor has one.
   const bool keepOnly=fromEditor?applyEditorDestination(op):(destinationChoices_.remove(op.id),false);
+  if(fromEditor){const auto route=routeOf(op);refreshCopyAtSubmission(op,!keepOnly&&route.destination=="upload"&&!op.destination.profileId.isEmpty());}
   ClipboardPayload original;
   if(!outcome->covered.isEmpty()){recordCovered(outcome->covered);if(op.settings.archive.keepUploads)original=std::move(job.payload);}
   job.payload={};
@@ -1799,6 +1801,8 @@ void OperationService::startEditing(Operation op,std::shared_ptr<std::atomic_boo
    // The capture's own note (a height cap, lost track) stays; this one follows it.
    if(edited->check=="upload_original"){const auto width=QLocale(QLocale::English).toString(edited->width),height=QLocale(QLocale::English).toString(edited->height);const auto note=routeOf(op).destination=="upload"&&!op.destination.profileId.isEmpty()?putgd::strings::resident::operation_service::too_large_to_edit_sent(width,height):putgd::strings::resident::operation_service::too_large_to_edit_kept(width,height);op.note=op.note.isEmpty()?note:putgd::strings::resident::operation_service::notes(op.note,note);}
    const bool keepOnly=applyEditorDestination(op);
+   const auto route=routeOf(op);
+   refreshCopyAtSubmission(op,!keepOnly&&route.destination=="upload"&&!op.destination.profileId.isEmpty());
    ClipboardPayload finalized;finalized.kind="png";finalized.bytes=std::move(edited->png);finalized.mime="image/png";
    op.advance(OperationState::Acquiring);op.phase="queued";
    // The editor is gone, but the sanitized bytes are not an artifact yet.

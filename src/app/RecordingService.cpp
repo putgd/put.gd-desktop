@@ -1298,6 +1298,7 @@ void RecordingService::exportTo(const QString& command, const QJsonObject& param
     const auto edit = s.edit;
     const auto config = s.config;
     const auto generation = s.generation;
+    if (command == "upload" && host_.uploadStarted) host_.uploadStarted(s.op, profileId);
     transition(s, RecordingState::Exporting, command == "upload" ? QStringLiteral("encoding") : QString());
     s.pending = command;
     // An export may take minutes (the helper allows 600 s), longer than a client

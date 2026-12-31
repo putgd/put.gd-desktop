@@ -64,6 +64,9 @@ public:
         // Moves the operation, not yet admitted, to the saved destination `profileId` for this upload;
         // an error says why it can't, and the operation is unchanged. Optional.
         std::function<Error(Operation&, const QString& profileId)> rebind;
+        // #4598: called when the user starts Upload from Review (before export begins), so clipboard
+        // eligibility is measured from the click rather than from when recording started. Optional.
+        std::function<void(Operation&, const QString& profileId)> uploadStarted;
     };
     RecordingService(QString stagingRoot, Host, QObject* parent = nullptr);
     ~RecordingService() override;
