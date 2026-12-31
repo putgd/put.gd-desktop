@@ -691,16 +691,17 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                     unplacedNotches_ -= int(d / notchPixels_);
                 else
                     unplacedNotches_ = 0;
-                movedYet_ = true;
+                // A screen that still showed the page further down when its top was proved (#4473: Firefox on Budgie
+                // X11) jumps up, above the row the image began with, where a person who scrolls down and up again
+                // does not get. It comes with the pointer or the wheel, and is no answer to the step nor
+                // a sign that the page still answers.
+                const long long lateUp = topUndrawn_ && d < 0 ? std::min<long long>(-d, r.addedTop) : 0;
+                const bool lateOnly = lateUp > 0 && lateUp == -d;
+                if (!lateOnly) movedYet_ = true;
                 lastActivity_ = t;
                 if (auto_) ++stats_.movedByPutgd;
                 else ++stats_.movedByUser;
                 if (auto_ && phase_ != Phase::Off) {
-                    // A screen that still showed the page further down when its top was proved (#4473: Firefox on Budgie
-                    // X11) jumps up, above the row the image began with, where a person who scrolls down and up again
-                    // does not get. It comes with the pointer or the wheel, and is no answer to the step.
-                    const long long lateUp = topUndrawn_ && d < 0 ? std::min<long long>(-d, r.addedTop) : 0;
-                    const bool lateOnly = lateUp > 0 && lateUp == -d;
                     stepMoved_ += d + lateUp;
                     lastStepMove_ = std::abs(d);
                     if (r.joinedVideo) {
@@ -1339,6 +1340,13 @@ void ScrollSession::stillStep(int64_t now) {
     }
     if (tracker_->state() == TrackState::Lost) {
         if (!probeBelowVideo(now)) startRecover();
+        return;
+    }
+    // The picture moved, but only to the page's top (account): this step says nothing of the page's end. The image
+    // grows with every such jump, so they come to an end.
+    if (lastMoveAt_ >= 0) {
+        phase_ = Phase::Step;
+        nextStepAt_ = now + opts_.stepGapMs;
         return;
     }
     if (!movedDown_) {
