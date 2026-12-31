@@ -1184,6 +1184,8 @@ void OperationService::pumpChecks() {
 }
 void OperationService::runCheck(Job job) {
  const auto id=job.op.id;checkingId_=id;checkOperations_.insert(id,job.op);
+ // What Cancel does with an album, decided now: another one may have been started in its window while this one waited.
+ if(job.op.action==pageAction&&!job.op.items.isEmpty())job.pageMode=job.op.items.first().page.value("composer").toBool()&&(!pageDraftEmpty_||pageDraftEmpty_())?QStringLiteral("composer"):QStringLiteral("row");
  // #2079: Open in editor offers the Encrypt toggle too, until the checked image uploads.
  {std::lock_guard lock(encryptHooksMutex_);encryptOpen_.insert(id);}
  auto session=std::make_shared<EditorSession>();checkSessions_.insert(id,session);
@@ -2782,7 +2784,7 @@ void OperationService::sharePage(PageAdmission admission,JsonReply reply) {
  sensitiveModes_.insert(op.id,admission.sensitiveMode);beginUploadCopies(op,false);if(!uploadGate_||!uploadGate_())anticipate(op,true);
  // Edit page of a page that failed before it was shared: that page's row now says it was shared again.
  const auto earlier=admission.draft.value("editKind").toString()=="edit"?admission.draft.value("fromPage").toString():QString();
- const auto database=databasePath();const auto passphrase=admission.passphrase;const bool composer=admission.composer;
+ const auto database=databasePath();const auto passphrase=admission.passphrase;
  const auto folder=root_+"/artifacts/"+op.id;
  background([database,op,earlier,paths,folder](Error& e) mutable {
   // Slices of another page's bundle are copied into this page's own folder first, and each copy's SHA-256 must be
@@ -2807,7 +2809,7 @@ void OperationService::sharePage(PageAdmission admission,JsonReply reply) {
   if(!earlier.isEmpty()){Error ignored;const auto record=store.detail(earlier,&ignored);const auto id=record.value("operationId").toString();
    if(!id.isEmpty()){out["earlier"]=id;}}
   return out;
- },[this,op,flag,paths,labels,reply,passphrase,composer](Error e,QJsonObject result) mutable {
+ },[this,op,flag,paths,labels,reply,passphrase](Error e,QJsonObject result) mutable {
   if(e){abandonUploadCopies(op.id);releaseActive(op.id);reply(e,{});return;}
   // The saved operation, with any slices copied into its folder.
   {const auto saved=Operation::fromJson(result.value("internal").toObject());op.items=saved.items;paths.clear();for(const auto& path:result.value("paths").toArray())paths.append(path.toString());}
@@ -2816,7 +2818,6 @@ void OperationService::sharePage(PageAdmission admission,JsonReply reply) {
   logging::info(logOperation(),"Operation accepted",{{"operationId",op.id},{"action",op.action},{"output","upload"},{"provider",op.destination.providerId},{"profileId",op.destination.profileId},{"items",paths.size()},{"encrypt",op.encrypt}});
   ClipboardPayload payload;payload.kind="files";payload.files=paths;
   Job job{op,std::move(payload),false,flag,{}};job.encryptPassphrase=passphrase;job.pageLabels=labels;
-  job.pageMode=composer&&(!pageDraftEmpty_||pageDraftEmpty_())?QStringLiteral("composer"):QStringLiteral("row");
   job.op.advance(OperationState::Acquiring);job.op.phase="acquiring";admitWhenGateOpens(std::move(job));
  });
 }
