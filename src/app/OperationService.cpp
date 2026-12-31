@@ -1143,11 +1143,15 @@ bool OperationService::needsSensitiveCheck(const Job& job) const {
  // Which files are images is read on the check's worker.
  return job.payload.kind=="files"&&!job.payload.files.isEmpty();
 }
-// #4439: files chosen while put.gd still reads its saved credentials wait as a queued upload, which a cancel ends.
+// #4439: files or an album sent while put.gd still reads its saved credentials wait as a queued upload, which a cancel ends.
 void OperationService::admitWhenGateOpens(Job job) {
  if(stopping_)return;
  if(job.cancelled->load()){job.op.cancelled=true;job.op.advance(OperationState::Cancelled);finish(job.op);return;}
- if(!uploadGate_||!uploadGate_()){admitUpload(std::move(job));return;}
+ if(!uploadGate_||!uploadGate_()){
+  // No check runs (the setting is off): the page may build. A page whose check never finished never builds on Retry.
+  if(job.op.action==pageAction&&!needsSensitiveCheck(job)){job.payload={};job.op.items.first().page["checked"]=true;job.op.advance(OperationState::Stored);}
+  admitUpload(std::move(job));return;
+ }
  if(job.op.phase!="queued"){job.op.phase="queued";observe(job.op.publicJson());emit changed(job.op.id);emit observationsChanged();}
  QTimer::singleShot(100,this,[this,job=std::move(job)]()mutable{admitWhenGateOpens(std::move(job));});
 }
@@ -2735,7 +2739,6 @@ QJsonArray OperationService::pageDestinations() const {
 void OperationService::sharePage(PageAdmission admission,JsonReply reply) {
  const auto refuse=[this,pins=admission.pins,reply](const Error& error){unpinSources(pins);reply(error,{});};
  if(!ready_){refuse(notReadyError());return;}
- if(uploadGate_)if(auto error=uploadGate_()){refuse(error);return;}
  const auto snapshot=settings_.snapshot();const auto revision=settings_.revision();
  if(active_.size()>=snapshot.limits.pendingOperations+snapshot.limits.concurrentUploads){refuse({"queue_full",putgd::strings::resident::failure::action_limit(),{}});return;}
  if(!snapshot.profiles.contains(admission.profileId)){refuse({"profile_not_found",putgd::strings::resident::failure::unknown_destination(),{{"profileId",admission.profileId}}});return;}
@@ -2747,7 +2750,8 @@ void OperationService::sharePage(PageAdmission admission,JsonReply reply) {
  Operation op;op.id=uuid();op.action=pageAction;op.settings=Settings::fromValidated(document);op.settingsRevision=revision;
  op.created=QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);op.invocation=++invocation_;op.clipboardRevision=source_.clipboardRevision();
  op.destination={profile["provider"].toString(),admission.profileId,revision,profile["settings"].toObject(),profile["credentials"].toObject()};
- if(auto bindErr=acceptDestination(op.destination)){refuse(bindErr);return;}
+ // Bound to the account of its credentials, which run() does once they are read.
+ if(!uploadGate_||!uploadGate_())if(auto bindErr=acceptDestination(op.destination)){refuse(bindErr);return;}
  if(!admission.routedFrom.isEmpty()&&admission.routedFrom!=admission.profileId)routed(op,snapshot,admission.routedFrom,FileUploads::followedBecause(FileUploads::Capability::Albums),QStringLiteral("albums"));
  op.encrypt={{"requested",admission.encrypt.value("enabled").toBool()}};
  // The passphrase itself is never kept; a rebuild that needs it refuses without it.
@@ -2775,7 +2779,7 @@ void OperationService::sharePage(PageAdmission admission,JsonReply reply) {
  if(admission.composer)item.page["composer"]=true;
  op.items={item};
  auto flag=std::make_shared<std::atomic_bool>(false);active_.insert(op.id,flag);pagePins_.insert(op.id,admission.pins+QStringList{op.id});pinSources({op.id});
- sensitiveModes_.insert(op.id,admission.sensitiveMode);beginUploadCopies(op,false);anticipate(op,true);
+ sensitiveModes_.insert(op.id,admission.sensitiveMode);beginUploadCopies(op,false);if(!uploadGate_||!uploadGate_())anticipate(op,true);
  // Edit page of a page that failed before it was shared: that page's row now says it was shared again.
  const auto earlier=admission.draft.value("editKind").toString()=="edit"?admission.draft.value("fromPage").toString():QString();
  const auto database=databasePath();const auto passphrase=admission.passphrase;const bool composer=admission.composer;
@@ -2813,10 +2817,7 @@ void OperationService::sharePage(PageAdmission admission,JsonReply reply) {
   ClipboardPayload payload;payload.kind="files";payload.files=paths;
   Job job{op,std::move(payload),false,flag,{}};job.encryptPassphrase=passphrase;job.pageLabels=labels;
   job.pageMode=composer&&(!pageDraftEmpty_||pageDraftEmpty_())?QStringLiteral("composer"):QStringLiteral("row");
-  job.op.advance(OperationState::Acquiring);job.op.phase="acquiring";
-  if(needsSensitiveCheck(job)){admitUpload(std::move(job));return;}
-  // No check runs (the setting is off): the page may build. A page whose check never finished never builds on Retry.
-  job.payload={};job.op.items.first().page["checked"]=true;job.op.advance(OperationState::Stored);enqueue(std::move(job));
+  job.op.advance(OperationState::Acquiring);job.op.phase="acquiring";admitWhenGateOpens(std::move(job));
  });
 }
 bool OperationService::copySlice(const QString& from,qint64 offset,qint64 bytes,const QString& to,bool link) {

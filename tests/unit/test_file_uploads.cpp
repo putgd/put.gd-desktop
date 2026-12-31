@@ -612,6 +612,38 @@ private slots:
   QCOMPARE(finished(kept)["state"].toString(),QString("completed"));QCOMPARE(bound(kept),QString("made-up"));
   PUTGD_TRY_COMPARE(operations_->diagnostics()["activeOperations"].toInt(),0);
  }
+ void albumWaitsForTheGate() {
+  const QByteArray bytes("made-up album item");const auto path=write(files("album.txt"),bytes);std::atomic_bool reading{true};
+  provider_->pageable=true;QJsonObject returned;
+  const auto leave=qScopeGuard([this]{operations_->setUploadGate({});operations_->setEncryptHooks({},{});operations_->setPageDraftReturn({},{});provider_->pageable=false;provider_->bind={};});
+  operations_->setUploadGate([&reading]{return reading?Error{"initializing","put.gd is reading its saved credentials",{}}:Error{};});
+  operations_->setEncryptHooks([](const QString&,const QJsonObject&){return QJsonObject{{"state","passed"}};},{});
+  operations_->setPageDraftReturn([&returned](const QJsonObject& draft){returned=draft;return true;},[]{return true;});
+  // As with Dropbox: the album can be bound to its account only once the credentials are read.
+  provider_->bind=[&reading](Destination& destination){
+   if(reading)return Error{"credential_setup_required","Unlock the saved credentials",{}};
+   destination.binding={{"accountId","made-up"}};return Error{};};
+  const auto phase=[this](const QString& id){return wait([&](JsonReply reply){operations_->inspect(id,std::move(reply));})["phase"].toString();};
+  const auto share=[&](const QString& title){
+   OperationService::PageAdmission admission;OperationService::PageSource source;
+   source.path=path;source.name="album.txt";source.type="text/plain";source.bytes=bytes.size();source.sha256=QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());
+   admission.sources={source};admission.title=title;admission.profileId=operations_->defaultProfileId();admission.composer=true;
+   admission.manifest={{"v",1},{"title",title},{"items",QJsonArray{QJsonObject{{"name",source.name},{"type",source.type},{"size",double(source.bytes)},{"caption",""}}}}};
+   admission.contentBytes=OperationService::pageBundleBytes(admission.manifest);admission.encrypt={{"enabled",false}};admission.draft={{"title",title},{"rows",QJsonArray{}}};
+   Error error;const auto accepted=wait([&](JsonReply reply){operations_->sharePage(std::move(admission),std::move(reply));},&error);
+   if(error)qWarning("%s",qPrintable(error.message));return accepted["operationId"].toString();};
+  const auto cancelled=share("Cancelled album"),shared=share("Shared album");QVERIFY(!cancelled.isEmpty()&&!shared.isEmpty());
+  PUTGD_COMPARE_STEADY(phase(shared),QString("queued"),300);
+  // Cancel gives the album back to its window.
+  wait([&](JsonReply reply){operations_->cancel(cancelled,std::move(reply));});
+  QCOMPARE(finished(cancelled)["state"].toString(),QString("cancelled"));QCOMPARE(returned["title"].toString(),QString("Cancelled album"));
+  QCOMPARE(phase(shared),QString("queued"));
+  reading=false;
+  const auto done=finished(shared);
+  QVERIFY2(done["state"].toString()=="completed",qPrintable(done["error"].toObject()["message"].toString()));
+  Error error;QCOMPARE(HistoryStore(operations_->databasePath()).operation(shared,&error).destination.binding["accountId"].toString(),QString("made-up"));
+  PUTGD_TRY_COMPARE(operations_->diagnostics()["activeOperations"].toInt(),0);
+ }
  void cgroupLeaf() {
   QVERIFY(UploadClient::leafUnitIsService("0::/user.slice/user-1000.slice/user@1000.service/app.slice/dbus-:1.2-org.gnome.Nautilus@0.service\n"));
   QVERIFY(!UploadClient::leafUnitIsService("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-org.gnome.Terminal-1234.scope\n"));
