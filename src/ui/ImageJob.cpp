@@ -3,9 +3,9 @@
 #include "ipc/UiControl.h"
 #include "core/BuildInfo.h"
 #include "core/CaptureStyle.h"
+#include "core/FastPng.h"
 #include "core/ImageFormat.h"
 #include "core/PreviewSize.h"
-#include "core/PreviewImage.h"
 #include "core/CaptureStyleRender.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -13,7 +13,6 @@
 #include <QFileInfo>
 #include <QImage>
 #include <QImageReader>
-#include <QImageWriter>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -38,11 +37,23 @@ bool validEnvelope(const QJsonObject& object,const QString& nonce){return object
 class LimitedFile final:public QFile {
 public:
  qint64 maximum=0;bool excessive=false;
+ QByteArray inlineHash() const {return hashValid_?hash_.result().toHex():QByteArray{};}
+ qint64 hashedBytes() const {return hashedBytes_;}
 protected:
  qint64 writeData(const char* data,qint64 count)override{
   if(count<0||pos()<0||count>maximum-pos()){excessive=true;return -1;}
-  return QFile::writeData(data,count);
+  if(pos()!=hashedBytes_)hashValid_=false;
+  const qint64 written=QFile::writeData(data,count);
+  if(written>0&&hashValid_){
+   hash_.addData(QByteArrayView(data,qsizetype(written)));
+   hashedBytes_+=written;
+  }
+  return written;
  }
+private:
+ QCryptographicHash hash_{QCryptographicHash::Sha256};
+ qint64 hashedBytes_=0;
+ bool hashValid_=true;
 };
 class PrivateFiles final {
 public:
@@ -63,10 +74,22 @@ public:
  bool namesIntact(bool hasInput){
   return staging_.intact()&&staging_.outputIntact(output,"output.bin",outputIdentity)&&(!hasInput||staging_.inputIntact(input,"input.bin",inputIdentity));
  }
+ bool inputChangeUnchanged() const {
+  struct stat now{};
+  if(input.handle()<0||::fstat(input.handle(),&now))return false;
+#ifdef Q_OS_DARWIN
+  return now.st_ctimespec.tv_nsec!=0&&inputIdentity.st_ctimespec.tv_nsec!=0&&now.st_ctimespec.tv_sec==inputIdentity.st_ctimespec.tv_sec&&now.st_ctimespec.tv_nsec==inputIdentity.st_ctimespec.tv_nsec;
+#else
+  return now.st_ctim.tv_nsec!=0&&inputIdentity.st_ctim.tv_nsec!=0&&now.st_ctim.tv_sec==inputIdentity.st_ctim.tv_sec&&now.st_ctim.tv_nsec==inputIdentity.st_ctim.tv_nsec;
+#endif
+ }
  bool checkInput(){return staging::hashMatches(input,inputIdentity.st_size,inputHash);}
  QByteArray outputHash(){
+  const auto size=output.size();
+  const auto cached=output.inlineHash();
+  if(!cached.isEmpty()&&output.hashedBytes()==size)return cached;
   if(!output.seek(0))return {};
-  QCryptographicHash hash(QCryptographicHash::Sha256);qint64 total=0;const auto size=output.size();
+  QCryptographicHash hash(QCryptographicHash::Sha256);qint64 total=0;
   while(total<size){const auto chunk=output.read(std::min<qint64>(1024*1024,size-total));if(chunk.isEmpty())return {};hash.addData(chunk);total+=chunk.size();}
   return hash.result().toHex();
  }
@@ -92,8 +115,7 @@ QString styleCapture(PrivateFiles& files,const QJsonObject& styleObject,qint64 m
  const auto styled=style::render(capture,style,geometry,picture);
  if(styled.isNull())return "input_excessive";
  width=styled.width();height=styled.height();
- QImageWriter writer(&files.output,"png");writer.setQuality(capturePngQuality);
- if(!writer.write(styled))return files.output.excessive?"input_excessive":"image_job_io";
+ if(!fastpng::write(files.output,styled))return files.output.excessive?"input_excessive":"image_job_io";
  return {};
 }
 QString execute(const QString& task,PrivateFiles& files,qint64 maxPixels,qint64 imageBytes,int& width,int& height){
@@ -105,20 +127,35 @@ QString execute(const QString& task,PrivateFiles& files,qint64 maxPixels,qint64 
   if(encoded.size()>discoveryBudget||files.output.write(encoded)!=encoded.size())return files.output.excessive?"input_excessive":"image_job_io";
   width=0;height=0;return {};
  }
- QImageReader reader(&files.input);const auto original=reader.size();
- if(!original.isValid())return "source_unsupported";
- const auto pixels=qint64(original.width())*original.height();
- if(pixels>maxPixels||pixels>imageBytes/4)return "input_excessive";
  const int edge=preview::taskEdge(task);
- const auto target=edge?preview::target(original,edge):original;
- if(target!=original)reader.setScaledSize(target);
- auto image=reader.read();if(image.isNull())return "source_unsupported";
- if(task=="decode"&&(qint64(image.width())*image.height()>maxPixels||image.sizeInBytes()>imageBytes))return "input_excessive";
- if(edge&&image.size()!=target)image=image.scaled(target,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
- if(image.isNull())return "source_unsupported";
+ auto decodeWith=[&](const QByteArray& format,bool autoDetect,QImage& out,QString& failCode)->bool{
+  failCode.clear();
+  if(!files.input.seek(0)){failCode="image_job_io";return false;}
+  QImageReader reader(&files.input,format);
+  reader.setAutoDetectImageFormat(autoDetect);
+  const auto original=reader.size();
+  if(!original.isValid()){failCode="source_unsupported";return false;}
+  const auto pixels=qint64(original.width())*original.height();
+  if(pixels>maxPixels||pixels>imageBytes/4){failCode="input_excessive";return false;}
+  const auto target=edge?preview::target(original,edge):original;
+  if(target!=original)reader.setScaledSize(target);
+  auto image=reader.read();if(image.isNull()){failCode="source_unsupported";return false;}
+  if(task=="decode"&&(qint64(image.width())*image.height()>maxPixels||image.sizeInBytes()>imageBytes)){failCode="input_excessive";return false;}
+  if(edge&&image.size()!=target)image=image.scaled(target,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
+  if(image.isNull()){failCode="source_unsupported";return false;}
+  out=std::move(image);return true;
+ };
+ QImage image;QString failCode;bool decoded=false;
+ QByteArray magic;
+ if(files.input.seek(0))magic=files.input.read(12);
+ const auto hint=magicImageFormatHint(magic);
+ if(!hint.isEmpty()){
+  decoded=decodeWith(hint,false,image,failCode);
+  if(!decoded&&failCode=="input_excessive")return failCode;
+ }
+ if(!decoded&&!decodeWith({},true,image,failCode))return failCode;
  width=image.width();height=image.height();
- QImageWriter writer(&files.output,"png");
- if(!(edge?preview::writePixels(writer,image):writer.write(image)))return files.output.excessive?"input_excessive":"source_unsupported";
+ if(!fastpng::write(files.output,image,{.stripTextMetadata=(edge!=0),.forceEightBit=(edge!=0)}))return files.output.excessive?"input_excessive":"source_unsupported";
  return {};
 }
 }
@@ -149,9 +186,9 @@ int runImageJob(QCoreApplication& app,QIODevice& pipes){
   if(!bootstrapped||object.size()!=3||!validEnvelope(object,nonce)){fail();return;}
   if(type=="activate"&&!active&&!terminal){
    active=true;auto result=envelope(nonce);QString error;int width=0,height=0;
-   if(!files.namesIntact(task!="discover")||(task!="discover"&&!files.checkInput()))error="image_job_io";
+   if(!files.namesIntact(task!="discover")||(task!="discover"&&!files.inputChangeUnchanged()&&!files.checkInput()))error="image_job_io";
    else error=task=="style"?styleCapture(files,style,maxPixels,imageBytes,width,height,note):execute(task,files,maxPixels,imageBytes,width,height);
-   if(!files.output.flush()||!files.namesIntact(task!="discover")||(task!="discover"&&!files.checkInput()))error="image_job_io";
+   if(!files.output.flush()||!files.namesIntact(task!="discover")||(task!="discover"&&!files.inputChangeUnchanged()&&!files.checkInput()))error="image_job_io";
    if(error.isEmpty()){
     const auto digest=files.outputHash();const auto size=files.output.size();
     if(size<1||size>outputBytes||digest.size()!=64)error="image_job_io";

@@ -14,6 +14,7 @@
 #include <QMimeDatabase>
 #include <QImageReader>
 #include "ImageFormat.h"
+#include "FastPng.h"
 #include "PreviewSize.h"
 #include "PreviewImage.h"
 #include "ImageJob.h"
@@ -111,7 +112,8 @@ QString ArtifactStore::preview(const Artifact& artifact,qint64 budget,qint64 max
   auto image=reader.read();if(image.isNull())return {};
   if(image.size()!=target)image=image.scaled(target,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
   if(qMax(image.width(),image.height())>preview::lowEdge){small=thumbnail(image);if(small.isEmpty())return {};}
-  QBuffer buffer(&png);buffer.open(QIODevice::WriteOnly);QImageWriter writer(&buffer,"png");if(!preview::writePixels(writer,image)||png.size()>entryLimit)return {};
+  png=fastpng::encode(image,{.stripTextMetadata=true,.forceEightBit=true});
+  if(png.isEmpty()||png.size()>entryLimit)return {};
  }else{
   // Generic codecs may render text (SVG), which requires GUI font services.
   // The transient job preserves content sniffing without adding those services
@@ -188,8 +190,7 @@ bool publish(const QString& path,const QByteArray& bytes,bool charged){
  return true;
 }
 QByteArray thumbnail(const QImage& image){
- QByteArray bytes;QBuffer buffer(&bytes);buffer.open(QIODevice::WriteOnly);QImageWriter writer(&buffer,"png");
- return preview::writePixels(writer,image.scaled(preview::target(image.size(),preview::lowEdge),Qt::IgnoreAspectRatio,Qt::SmoothTransformation))?bytes:QByteArray{};
+ return fastpng::encode(image.scaled(preview::target(image.size(),preview::lowEdge),Qt::IgnoreAspectRatio,Qt::SmoothTransformation),{.stripTextMetadata=true,.forceEightBit=true});
 }
 }
 void ArtifactStore::trimPreviews(qint64 budget,bool keep){
@@ -255,8 +256,8 @@ bool ArtifactStore::adoptPreview(const QString& id,qint64 budget,bool keep,bool 
   return true;
  };
  if(high){
-  QByteArray bytes;QBuffer buffer(&bytes);buffer.open(QIODevice::WriteOnly);QImageWriter writer(&buffer,"png");
-  if(!preview::writePixels(writer,image))return false;
+  const QByteArray bytes=fastpng::encode(image,{.stripTextMetadata=true,.forceEightBit=true});
+  if(bytes.isEmpty())return false;
   if(bytes.size()<=budget-(keep?0:small.size())&&
      (!privateDirectory(dir+"/detail")||!publish(detail,bytes,true)||!preserveAge(detail,bytes.size())))return false;
  }
@@ -431,7 +432,7 @@ Acquisition ArtifactStore::acquire(const QString& op,const ClipboardPayload& p,c
    if(p.image.isNull()||qint64(p.image.width())*p.image.height()>limits.imagePixels||p.image.sizeInBytes()>limits.imageBytes) {fail("input_excessive",putgd::strings::core::artifact_store::the_image_is_larger_than(),i); return result;}
    // A capture that arrived as a verified PNG of exactly these pixels is stored as it is, not encoded again.
    if(!p.encodedPng.isEmpty())encoded=p.encodedPng;
-   else {QBuffer buffer(&encoded); buffer.open(QIODevice::WriteOnly); if(!p.image.save(&buffer,"PNG",capturePngQuality)) {fail("encoding_failed",putgd::strings::core::artifact_store::cannot_encode_image(),i); return result;}}
+   else {encoded=fastpng::encode(p.image); if(encoded.isEmpty()) {fail("encoding_failed",putgd::strings::core::artifact_store::cannot_encode_image(),i); return result;}}
    a.mime="image/png"; a.name="image.png";
   } else if(p.kind=="png") {
    // Finalized editor bytes are stored exactly as validated; never re-encoded.

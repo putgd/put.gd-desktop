@@ -50,6 +50,15 @@ bool sameModificationTime(const struct stat& a,const struct stat& b){
  return a.st_mtim.tv_sec==b.st_mtim.tv_sec&&a.st_mtim.tv_nsec==b.st_mtim.tv_nsec;
 #endif
 }
+bool sameChangeTime(const struct stat& a,const struct stat& b){
+ // Require sub-second timestamp granularity; on coarse 1s/2s filesystems
+ // (tv_nsec == 0) fall back to the full SHA-256 re-hash.
+#ifdef Q_OS_DARWIN
+ return a.st_ctimespec.tv_nsec!=0&&b.st_ctimespec.tv_nsec!=0&&a.st_ctimespec.tv_sec==b.st_ctimespec.tv_sec&&a.st_ctimespec.tv_nsec==b.st_ctimespec.tv_nsec;
+#else
+ return a.st_ctim.tv_nsec!=0&&b.st_ctim.tv_nsec!=0&&a.st_ctim.tv_sec==b.st_ctim.tv_sec&&a.st_ctim.tv_nsec==b.st_ctim.tv_nsec;
+#endif
+}
 using helperfiles::descriptor;
 bool snapshot(QFile& file,struct stat& s){return file.handle()>=0&&!::fstat(file.handle(),&s);}
 struct DirectoryGuard {
@@ -158,8 +167,12 @@ QByteArray ImageJob::run(const QString& task,const QByteArray* bytes,const QStri
  if(!snapshot(output,finalOutput)||!privateFile(finalOutput,0600)||!sameFile(outputIdentity,finalOutput)||::lstat(QFile::encodeName(outputPath).constData(),&namedOutput)||!sameFile(finalOutput,namedOutput)||!privateFile(namedOutput,0600)||finalOutput.st_size!=reply["bytes"].toString().toLongLong()||finalOutput.st_size>outputBytes){error=failure("image_job_io");return {};}
  if(task!="discover"){
   if(!snapshot(input,finalInput)||!privateFile(finalInput,0400)||!sameFile(inputIdentity,finalInput)||finalInput.st_size!=inputIdentity.st_size||!sameModificationTime(finalInput,inputIdentity)||::lstat(QFile::encodeName(inputPath).constData(),&namedInput)||!sameFile(inputIdentity,namedInput)||!privateFile(namedInput,0400)){error=failure("image_job_io");return {};}
-  const auto checked=helperfiles::digest(input,inputIdentity.st_size,stopped);if(error)return {};
-  if(checked!=inputHash){error=failure("image_job_io");return {};}
+  // An unprivileged child cannot modify data, permissions or timestamps without
+  // advancing st_ctim; only re-hash if the inode change time moved.
+  if(!sameChangeTime(finalInput,inputIdentity)){
+   const auto checked=helperfiles::digest(input,inputIdentity.st_size,stopped);if(error)return {};
+   if(checked!=inputHash){error=failure("image_job_io");return {};}
+  }
  }
  if(!output.seek(0)){error=failure("image_job_io");return {};}auto encoded=output.read(finalOutput.st_size+1);
  if(encoded.size()!=finalOutput.st_size||QString::fromLatin1(QCryptographicHash::hash(encoded,QCryptographicHash::Sha256).toHex())!=reply["sha256"].toString()){error=failure("image_job_io");return {};}

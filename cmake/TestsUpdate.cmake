@@ -52,6 +52,10 @@
   add_executable(test_system_updates tests/unit/test_system_updates.cpp)
   target_link_libraries(test_system_updates PRIVATE putgd_core Qt6::Test)
   add_test(NAME update_system_repository COMMAND test_system_updates)
+  add_executable(test_fast_png tests/unit/test_fast_png.cpp)
+  target_link_libraries(test_fast_png PRIVATE putgd_core Qt6::Test)
+  add_test(NAME fast_png_contract COMMAND test_fast_png)
+  set_tests_properties(fast_png_contract PROPERTIES TIMEOUT 30)
   # PaddleOCR model pack manifest, path safety, downloader and resident manager (#2364).
   add_executable(test_paddle_model tests/unit/test_paddle_model.cpp)
   target_link_libraries(test_paddle_model PRIVATE putgd_core Qt6::Test)

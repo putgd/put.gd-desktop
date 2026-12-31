@@ -55,6 +55,34 @@ private slots:
         Error error;QVERIFY(ImageJob(fixture(),60000).decode(imageBytes("PNG"),ResourceLimits{},error).isNull());
         QCOMPARE(error.code,QString("image_job_io"));verifyDrained(path);
     }
+    void formatHintAndAutoDetectFallbackWorkOnRealHelper(){
+        const QString helper=QString::fromUtf8(PUTGD_PRODUCT_UI_PATH);
+        Error error;
+        // 1. Magic-hinted JPEG decodes cleanly through the real putgd-ui helper.
+        const auto jpg=imageBytes("JPEG");QVERIFY(!jpg.isEmpty());
+        const auto decodedJpg=ImageJob(helper,60000).decode(jpg,ResourceLimits{},error);
+        QVERIFY2(!error,qPrintable(error.code));QCOMPARE(decodedJpg.size(),QSize(32,16));
+        // 2. Unknown magic bytes (raw PPM "P6", not in magicImageFormatHint) fall back
+        //    to full QImageReader auto-detection and still decode identically.
+        QByteArray ppm("P6\n4 3\n255\n");
+        for(int i=0;i<12;++i)ppm.append(QByteArray("\x10\x80\xf0",3));
+        const auto decodedPpm=ImageJob(helper,60000).decode(ppm,ResourceLimits{},error);
+        QVERIFY2(!error,qPrintable(error.code));QCOMPARE(decodedPpm.size(),QSize(4,3));
+        QCOMPARE(decodedPpm.pixelColor(2,1),QColor(0x10,0x80,0xf0));
+        // 3. Misleading extension (.jpg containing PPM bytes) on preview() falls back cleanly.
+        QTemporaryDir dir;QVERIFY(dir.isValid());
+        const auto fakeJpg=dir.filePath("misleading.jpg");
+        QFile f(fakeJpg);QVERIFY(f.open(QIODevice::WriteOnly));QCOMPARE(f.write(ppm),qint64(ppm.size()));f.close();
+        const auto prev=ImageJob(helper,60000).preview(fakeJpg,1000000,1024*1024,error,false);
+        QVERIFY2(!error,qPrintable(error.code));QVERIFY(!prev.isEmpty());
+        QCOMPARE(QImage::fromData(prev,"PNG").pixelColor(0,0),QColor(0x10,0x80,0xf0));
+        // 4. High-resolution JPEG preview preserves full 1280x720 detail resolution.
+        QImage hd(1600,900,QImage::Format_RGB32);hd.fill(QColor(40,90,160));
+        const auto realJpg=dir.filePath("hd.jpg");QVERIFY(hd.save(realJpg,"JPEG",85));
+        const auto highPrev=ImageJob(helper,60000).preview(realJpg,1600*900,8*1024*1024,error,true);
+        QVERIFY2(!error,qPrintable(error.code));
+        QCOMPARE(QImage::fromData(highPrev,"PNG").size(),QSize(1280,720));
+    }
 };
 QTEST_GUILESS_MAIN(ImageJobTest)
 #include "test_image_job.moc"
