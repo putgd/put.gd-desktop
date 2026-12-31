@@ -391,7 +391,9 @@ through the resident's native clipboard adapter, the one that copies links:
    sanitized-PNG chunk structure and the 24-megapixel admission, and hands the
    bytes to the native adapter as an explicit copy (it supersedes pending
    automatic link copies, like History's Copy image). It answers `copyResult`
-   with the same copy ID.
+   with the same copy ID. The link of this edit's own Upload still follows the
+   copy (#4464), also after Copy text and Copy path. It stays off the clipboard
+   when something was copied anywhere else afterwards, or when this copy failed.
 3. Nothing else keeps the bytes: no artifact, History item, archive copy or
    upload input, and the operation stays `editing`. A failed check or an
    unavailable clipboard (`clipboard_unavailable`) is reported to the window and
