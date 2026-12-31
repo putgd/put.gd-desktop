@@ -420,7 +420,8 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   the page moved between, two cells or more outside the excluded rectangle looked
   otherwise than the frame before showed them at the same place (by brightness or by
   their middle pixel's colour; a cell under the excluded rectangle in either frame does
-  not count). The rows above and under that span (a title bar, an
+  not count, and neither does one in the side margins, where a scroll bar moves beside a
+  header that stays: [#4373](https://github.com/putgd/put.gd-desktop/issues/4373)). The rows above and under that span (a title bar, an
   input bar, the desktop along the region's edge) are outside the part that shows the
   page too; until a first such pair is found, no row is ruled out. In those rows, and in
   the span's own first or last block where such rows lie beyond it (a bar's first or
