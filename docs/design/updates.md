@@ -482,17 +482,18 @@ put.gd never restarts by itself. It asks once, whoever notices first:
   all; the package manager never sees a failure. This is the only way to reach a version that
   doesn't know about updates and takes its KDE screenshots without a helper. The AppImage and the
   Nix flake don't carry the script.
-- **A helper that the old version starts** for a recording, the editor or a screenshot. It
-  finds another build in its first message and asks with a dialog. The text helper is confined
-  and can't ask, so put.gd does that for it.
+- **A helper that the old version starts** for a window, a recording, the editor or a
+  screenshot. It finds another build in its first message and asks with a dialog. The text
+  helper is confined and can't ask, so put.gd does that for it.
 - **put.gd itself.** It watches its executable, starts the same notice when the file is
   replaced, and says that a restart is needed instead of the usual message when a screenshot or
   recording fails for this reason.
 
 Two files beside the session socket, named after the running process, keep it to one question:
 one says the notice was shown, the other that it was dismissed or answered with **Not now**.
-Going back to an older version shows no notice. A restart waits while there is a recording,
-an edit, an upload or an unsaved change, and says which.
+Going back to an older version shows no notice. put.gd doesn't restart while there is a
+recording, an edit, an upload or an unsaved change. It says which, and the person chooses
+the restart again afterwards.
 
 ## CLI and MCP
 
