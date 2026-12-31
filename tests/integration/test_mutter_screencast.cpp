@@ -106,7 +106,13 @@ private slots:
         mutter_->layoutMode = 1;
         mutter_->listsDisplays = true;
     }
-    void cleanupTestCase() { QDBusConnection::disconnectFromBus("mutter"); thread_.quit(); thread_.wait(); }
+    void cleanupTestCase() {
+        // Qt keeps what is registered beyond the end of the connection, and the leak check of the nightly finds it.
+        QDBusConnection("mutter").unregisterObject("/org/gnome/Mutter", QDBusConnection::UnregisterTree);
+        QDBusConnection::disconnectFromBus("mutter");
+        thread_.quit();
+        thread_.wait();
+    }
 
     // #4553: the recording took the area's desktop units for the size of the frames, and nothing could be exported.
     void areaOnAScaledDisplayIsInPixels() {
