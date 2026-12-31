@@ -19,6 +19,9 @@ struct Options {
     // Downconvert >8-bit-per-channel images to 8-bit (used by cached previews
     // so 16-bit sources stay compact and within preview::maxBytes).
     bool forceEightBit = false;
+    // Optional zlib compression level (1..9). Default 0 keeps FastPng's
+    // built-in fast level (1) so normal captures and editor exports are unchanged.
+    int zlibLevel = 0;
 };
 
 // Losslessly encodes `image` as an 8-bit PNG containing only IHDR, IDAT and

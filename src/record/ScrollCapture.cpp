@@ -1736,7 +1736,11 @@ void ScrollCapture::work(std::shared_ptr<Job> job) {
             const int fd = createPrivate(job->pngPath);
             bool written = fd >= 0 && png.open(fd, QIODevice::WriteOnly | QIODevice::Unbuffered, QFileDevice::AutoCloseHandle);
             if (fd >= 0 && !written) ::close(fd);
-            if (written) written = putgd::fastpng::write(png, image) && png.flush();
+            if (written) {
+                putgd::fastpng::Options opts;
+                opts.zlibLevel = 4;
+                written = putgd::fastpng::write(png, image, opts) && png.flush();
+            }
             const qint64 bytes = written ? png.size() : 0;
             const QByteArray inlineHash = written ? png.inlineHash() : QByteArray{};
             const qint64 hashedBytes = png.hashedBytes();
