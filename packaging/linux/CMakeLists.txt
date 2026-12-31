@@ -353,7 +353,7 @@ if(PUTGD_PACKAGE_TARGET STREQUAL "archlinux")
   install(FILES "${PROJECT_SOURCE_DIR}/packaging/arch/putgd-updated.hook" DESTINATION "${CMAKE_INSTALL_DATADIR}/libalpm/hooks")
 endif()
 file(READ refresh-icon-cache.sh putgd_postinst)
-string(REPLACE "#!/bin/sh\n" "#!/bin/sh\nif [ -f /usr/share/putgd/package-updated.sh ]; then\n    timeout 2 sh /usr/share/putgd/package-updated.sh >/dev/null 2>&1 </dev/null || :\nfi\n"
+string(REPLACE "#!/bin/sh\n" "#!/bin/sh\nif [ -f /usr/share/putgd/package-updated.sh ]; then\n    timeout -k 1 1 sh /usr/share/putgd/package-updated.sh >/dev/null 2>&1 </dev/null || :\nfi\n"
   putgd_postinst "${putgd_postinst}")
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/package-inputs/postinst" "${putgd_postinst}")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS refresh-icon-cache.sh)
