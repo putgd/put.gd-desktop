@@ -1760,6 +1760,625 @@ private slots:
             }
         }
     }
+
+    // Verify exact filtergraph ordering:
+    // - Unmasked GIF/WebP drop frames (fps/trim) and scale before any RGB conversion,
+    //   preserving input color matrix/range tags.
+    // - Masked GIF/WebP/MP4 on limited-range YUV420P drop frames first, apply solid/blur
+    //   covers in native YUV with outward-even blur alignment and enable-gated avgblur
+    //   (no full-frame YUV->RGB24->YUV round-trip), and scale before RGB/BT.601 conversion.
+    // - Fallback RGB cover paths (tiny <8x8 blur, NV12, full-range, or BGRA drawings) still
+    //   drop frames (fps/trim) BEFORE format=rgb24 and gate avgblur with enable=.
+    void videoFilterGraphOrderingAndMaskPlacement() {
+        constexpr int w = 640, h = 360, fps = 60, totalFrames = 60;
+        auto writeSimpleClip = [&](const QString& path, AVCodecID codecId, AVPixelFormat pixFmt,
+                                   AVColorSpace tagSpace, AVColorRange tagRange, int encodeSwsCs) -> bool {
+            const AVCodec* enc = (codecId == AV_CODEC_ID_H264) ? avcodec_find_encoder_by_name("libx264") : nullptr;
+            if (!enc) enc = avcodec_find_encoder(codecId);
+            if (!enc) return false;
+            AVFormatContext* fmt = nullptr;
+            if (avformat_alloc_output_context2(&fmt, nullptr, "matroska", QFile::encodeName(path).constData()) < 0 || !fmt) return false;
+            const auto closeOut = qScopeGuard([&] { if (fmt->pb) avio_closep(&fmt->pb); avformat_free_context(fmt); });
+            AVCodecContext* c = avcodec_alloc_context3(enc);
+            if (!c) return false;
+            const auto freeEnc = qScopeGuard([&] { avcodec_free_context(&c); });
+            c->width = w; c->height = h; c->pix_fmt = pixFmt;
+            c->time_base = {1, fps}; c->framerate = {fps, 1}; c->gop_size = fps; c->max_b_frames = 0;
+            c->colorspace = tagSpace; c->color_range = tagRange;
+            if (tagSpace == AVCOL_SPC_BT709) { c->color_primaries = AVCOL_PRI_BT709; c->color_trc = AVCOL_TRC_IEC61966_2_1; }
+            else if (tagSpace == AVCOL_SPC_SMPTE170M) { c->color_primaries = AVCOL_PRI_SMPTE170M; c->color_trc = AVCOL_TRC_SMPTE170M; }
+            if (fmt->oformat->flags & AVFMT_GLOBALHEADER) c->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+            if (std::strcmp(enc->name, "libx264") == 0) { av_opt_set(c->priv_data, "preset", "ultrafast", 0); av_opt_set(c->priv_data, "crf", "18", 0); }
+            if (avcodec_open2(c, enc, nullptr) != 0) return false;
+            AVStream* st = avformat_new_stream(fmt, nullptr);
+            if (!st || avcodec_parameters_from_context(st->codecpar, c) < 0) return false;
+            st->time_base = c->time_base;
+            if (avio_open(&fmt->pb, QFile::encodeName(path).constData(), AVIO_FLAG_WRITE) < 0) return false;
+            if (avformat_write_header(fmt, nullptr) < 0) return false;
+
+            AVFrame* rgb = av_frame_alloc();
+            AVFrame* yuv = av_frame_alloc();
+            AVPacket* pkt = av_packet_alloc();
+            const auto freeMedia = qScopeGuard([&] { av_frame_free(&rgb); av_frame_free(&yuv); av_packet_free(&pkt); });
+            if (!rgb || !yuv || !pkt) return false;
+            rgb->format = AV_PIX_FMT_RGB24; rgb->width = w; rgb->height = h;
+            if (av_frame_get_buffer(rgb, 32) < 0) return false;
+            for (int y = 0; y < h; ++y) std::fill_n(rgb->data[0] + qint64(y) * rgb->linesize[0], w * 3, uint8_t(128));
+            SwsContext* sws = sws_getContext(w, h, AV_PIX_FMT_RGB24, w, h, pixFmt, SWS_BILINEAR, nullptr, nullptr, nullptr);
+            if (!sws) return false;
+            const auto freeSws = qScopeGuard([&] { sws_freeContext(sws); });
+            const int dstRange = (tagRange == AVCOL_RANGE_JPEG || pixFmt == AV_PIX_FMT_YUVJ420P) ? 1 : 0;
+            sws_setColorspaceDetails(sws, sws_getCoefficients(SWS_CS_DEFAULT), 1, sws_getCoefficients(encodeSwsCs), dstRange, 0, 1 << 16, 1 << 16);
+            yuv->format = pixFmt; yuv->width = w; yuv->height = h;
+            yuv->colorspace = tagSpace; yuv->color_range = tagRange;
+            if (av_frame_get_buffer(yuv, 32) < 0) return false;
+            sws_scale(sws, rgb->data, rgb->linesize, 0, h, yuv->data, yuv->linesize);
+
+            auto writeFrame = [&](AVFrame* f) -> bool {
+                if (avcodec_send_frame(c, f) < 0) return false;
+                while (avcodec_receive_packet(c, pkt) == 0) {
+                    av_packet_rescale_ts(pkt, c->time_base, st->time_base);
+                    pkt->stream_index = 0;
+                    if (av_interleaved_write_frame(fmt, pkt) < 0) { av_packet_unref(pkt); return false; }
+                    av_packet_unref(pkt);
+                }
+                return true;
+            };
+            for (int i = 0; i < totalFrames; ++i) { yuv->pts = i; if (!writeFrame(yuv)) return false; }
+            if (codecId != AV_CODEC_ID_RAWVIDEO && !writeFrame(nullptr)) return false;
+            return av_write_trailer(fmt) >= 0;
+        };
+
+        const QString bt709Clip = dir_.filePath("graph-bt709.mkv");
+        const QString bt601Clip = dir_.filePath("graph-bt601.mkv");
+        const QString nv12Clip = dir_.filePath("graph-nv12.mkv");
+        if (!writeSimpleClip(bt709Clip, AV_CODEC_ID_FFV1, AV_PIX_FMT_YUV420P, AVCOL_SPC_BT709, AVCOL_RANGE_MPEG, SWS_CS_ITU709))
+            QSKIP("FFV1 encoder unavailable");
+        QVERIFY(writeSimpleClip(bt601Clip, AV_CODEC_ID_FFV1, AV_PIX_FMT_YUV420P, AVCOL_SPC_SMPTE170M, AVCOL_RANGE_MPEG, SWS_CS_ITU601));
+        const bool haveRaw = writeSimpleClip(nv12Clip, AV_CODEC_ID_RAWVIDEO, AV_PIX_FMT_NV12, AVCOL_SPC_BT709, AVCOL_RANGE_MPEG, SWS_CS_ITU709);
+
+        auto baseReq = [&](const QString& clip, const QString& format, const QString& codec, int maxEdge) {
+            ExportRequest req;
+            req.input = clip;
+            req.output = dir_.filePath("unused." + format);
+            req.durationUs = 1'000'000;
+            req.canvas = {w, h};
+            req.edit.trimStart = 0;
+            req.edit.trimEnd = 1'000'000;
+            req.config.format = format;
+            req.config.codec = codec;
+            req.config.fps = fps;
+            req.config.maxEdge = maxEdge;
+            return req;
+        };
+        auto addBlur = [](ExportRequest& req, const QRect& rect, int strength = 16) {
+            putgd::RecordingMask blur;
+            blur.kind = "blur"; blur.rect = rect; blur.start = 200'000; blur.end = 600'000; blur.strength = strength;
+            req.edit.masks.append(blur);
+        };
+
+        // 1. Unmasked GIF (640x360 -> 320x180, 15 fps, BT.709 tv): fps/trim -> scale -> format=rgb24.
+        {
+            ExportVideoGraphsForTesting g;
+            const auto err = inspectExportVideoGraphsForTesting(baseReq(bt709Clip, "gif", "", 320), g);
+            QVERIFY2(!err, qPrintable(err.message));
+            QVERIFY(g.privacy.isEmpty());
+            QVERIFY(!g.usesTaggedScalers);
+            const qsizetype fpsPos = g.palette.indexOf("fps=15:start_time=0");
+            const qsizetype trimPos = g.palette.indexOf("trim=end_frame=");
+            const qsizetype scalePos = g.palette.indexOf("scale=w=320:h=180:flags=lanczos:in_color_matrix=bt709:in_range=tv");
+            const qsizetype rgbPos = g.palette.indexOf("format=rgb24");
+            QVERIFY(fpsPos >= 0 && trimPos > fpsPos && scalePos > trimPos && rgbPos > scalePos);
+            QCOMPARE(g.palette.count("format=rgb24"), qsizetype(1));
+            QVERIFY(g.palette.endsWith(",format=rgb24[out]"));
+            QVERIFY(!g.main.contains("format=rgb24"));
+            QVERIFY(g.main.indexOf("fps=15:start_time=0") < g.main.indexOf("scale=w=320:h=180:flags=lanczos:in_color_matrix=bt709:in_range=tv"));
+            QVERIFY(g.main.indexOf("scale=w=320:h=180:flags=lanczos:in_color_matrix=bt709:in_range=tv") < g.main.indexOf("paletteuse="));
+        }
+
+        // 2. Unmasked WebP (640x360 -> 320x180, 15 fps, BT.709 tv): fps/trim -> direct YUV scale -> yuv420p.
+        {
+            ExportVideoGraphsForTesting g;
+            const auto err = inspectExportVideoGraphsForTesting(baseReq(bt709Clip, "webp", "", 320), g);
+            QVERIFY2(!err, qPrintable(err.message));
+            QVERIFY(g.palette.isEmpty());
+            QVERIFY(!g.usesTaggedScalers);
+            QVERIFY(!g.main.contains("format=rgb24"));
+            QVERIFY(g.main.indexOf("fps=15:start_time=0") < g.main.indexOf("trim=end_frame="));
+            QVERIFY(g.main.endsWith(",scale=w=320:h=180:flags=lanczos:in_color_matrix=bt709:in_range=tv:out_color_matrix=bt601:out_range=tv,format=yuv420p[out]"));
+        }
+
+        // 3. Masked GIF (solid + odd blur rect, BT.709 tv, downscaled): fps/trim -> YUV covers -> scale -> format=rgb24.
+        {
+            auto req = baseReq(bt709Clip, "gif", "", 320);
+            req.edit.masks.append({"s", "solid", QRect(16, 16, 64, 48), 200'000, 600'000});
+            addBlur(req, QRect(101, 103, 121, 71), 16);
+            ExportVideoGraphsForTesting g;
+            const auto err = inspectExportVideoGraphsForTesting(req, g);
+            QVERIFY2(!err, qPrintable(err.message));
+            QVERIFY(!g.usesTaggedScalers);
+            QCOMPARE(g.palette.count("format=rgb24"), qsizetype(1));
+            QVERIFY(g.palette.endsWith(",scale=w=320:h=180:flags=lanczos:in_color_matrix=bt709:in_range=tv,format=rgb24[out]"));
+            QVERIFY(g.palette.indexOf("fps=15:start_time=0") < g.palette.indexOf("drawbox="));
+            QVERIFY(g.palette.indexOf("drawbox=") < g.palette.indexOf("crop=w=122:h=72:x=100:y=102,"));
+            QVERIFY(g.palette.contains("avgblur=sizeX=16:planes=1:enable='"));
+            QVERIFY(g.palette.contains("avgblur=sizeX=8:planes=6:enable='"));
+            QVERIFY(g.palette.contains("overlay=x=100:y=102:enable='"));
+            QVERIFY(g.palette.indexOf("overlay=x=100:y=102:enable='") < g.palette.indexOf("scale=w=320:h=180"));
+            QVERIFY(!g.main.contains("format=rgb24"));
+            QVERIFY(g.main.contains("scale=w=320:h=180:flags=lanczos:in_color_matrix=bt709:in_range=tv[pv];[pv][pal]paletteuse="));
+        }
+
+        // 4. Masked GIF without resize still preserves BT.709 tv explicitly in YUV->RGB conversion.
+        {
+            auto req = baseReq(bt709Clip, "gif", "", 0);
+            addBlur(req, QRect(100, 100, 120, 72), 16);
+            ExportVideoGraphsForTesting g;
+            const auto err = inspectExportVideoGraphsForTesting(req, g);
+            QVERIFY2(!err, qPrintable(err.message));
+            QCOMPARE(g.palette.count("format=rgb24"), qsizetype(1));
+            QVERIFY(g.palette.endsWith(",scale=in_color_matrix=bt709:in_range=tv,format=rgb24[out]"));
+            QVERIFY(!g.main.contains("format=rgb24"));
+            QVERIFY(g.main.contains(",scale=in_color_matrix=bt709:in_range=tv[pv];[pv][pal]paletteuse="));
+        }
+
+        // 5. Masked WebP (blur mask, BT.709 tv, downscaled): zero format=rgb24, enable-gated YUV blur before scale.
+        {
+            auto req = baseReq(bt709Clip, "webp", "", 320);
+            addBlur(req, QRect(100, 100, 120, 72), 16);
+            ExportVideoGraphsForTesting g;
+            const auto err = inspectExportVideoGraphsForTesting(req, g);
+            QVERIFY2(!err, qPrintable(err.message));
+            QVERIFY(!g.main.contains("format=rgb24"));
+            QVERIFY(g.main.indexOf("fps=15:start_time=0") < g.main.indexOf("crop=w=120:h=72:x=100:y=100,"));
+            QVERIFY(g.main.contains("avgblur=sizeX=16:planes=1:enable='"));
+            QVERIFY(g.main.contains("avgblur=sizeX=8:planes=6:enable='"));
+            QVERIFY(g.main.endsWith(",scale=w=320:h=180:flags=lanczos:in_color_matrix=bt709:in_range=tv:out_color_matrix=bt601:out_range=tv,format=yuv420p[out]"));
+        }
+
+        // 6. Masked MP4 (BT.709 tv, native size, sw and hw): native YUV covers, no taggedScalers double-convert, single final scale.
+        for (bool hw : {false, true}) {
+            auto req = baseReq(bt709Clip, "mp4", "h264", 0);
+            addBlur(req, QRect(100, 100, 120, 72), 16);
+            ExportVideoGraphsForTesting g;
+            const auto err = inspectExportVideoGraphsForTesting(req, g, hw);
+            QVERIFY2(!err, qPrintable(err.message));
+            QVERIFY(!g.usesTaggedScalers);
+            QVERIFY(!g.main.contains("format=rgb24"));
+            QVERIFY(g.main.contains("avgblur=sizeX=16:planes=1:enable='"));
+            QVERIFY(g.main.endsWith(hw ? ",scale=in_color_matrix=bt709:in_range=tv:out_color_matrix=bt601:out_range=tv,format=nv12[out]"
+                                       : ",scale=in_color_matrix=bt709:in_range=tv:out_color_matrix=bt601:out_range=tv,format=yuv420p[out]"));
+        }
+
+        // 7. Masked MP4 (BT.601 tv, native size, sw): zero format=rgb24 AND zero scale filter.
+        {
+            auto req = baseReq(bt601Clip, "mp4", "h264", 0);
+            addBlur(req, QRect(100, 100, 120, 72), 16);
+            ExportVideoGraphsForTesting g;
+            const auto err = inspectExportVideoGraphsForTesting(req, g, false);
+            QVERIFY2(!err, qPrintable(err.message));
+            QVERIFY(!g.usesTaggedScalers);
+            QVERIFY(!g.main.contains("format=rgb24"));
+            QVERIFY(!g.main.contains("scale="));
+            QVERIFY(g.main.endsWith(",format=yuv420p[out]"));
+        }
+
+        // 8. Fallback RGB cover paths (tiny <8x8 blur, NV12, BGRA drawings, full-range):
+        //    fps & trim MUST still precede format=rgb24, and avgblur MUST still carry enable=.
+        {
+            auto req = baseReq(bt709Clip, "gif", "", 320);
+            addBlur(req, QRect(100, 100, 4, 4), 2);
+            ExportVideoGraphsForTesting g;
+            const auto err = inspectExportVideoGraphsForTesting(req, g);
+            QVERIFY2(!err, qPrintable(err.message));
+            const qsizetype fpsPos = g.palette.indexOf("fps=15:start_time=0");
+            const qsizetype trimPos = g.palette.indexOf("trim=end_frame=");
+            const qsizetype rgbPos = g.palette.indexOf(",format=rgb24");
+            const qsizetype cropPos = g.palette.indexOf("crop=w=4:h=4:x=100:y=100,");
+            QVERIFY(fpsPos >= 0 && trimPos > fpsPos && rgbPos > trimPos && cropPos > rgbPos);
+            QVERIFY(g.palette.contains("avgblur=sizeX=2:enable='"));
+        }
+        if (haveRaw) {
+            auto req = baseReq(nv12Clip, "mp4", "h264", 0);
+            addBlur(req, QRect(100, 100, 120, 72), 16);
+            ExportVideoGraphsForTesting g;
+            const auto err = inspectExportVideoGraphsForTesting(req, g);
+            QVERIFY2(!err, qPrintable(err.message));
+            QVERIFY(g.usesTaggedScalers);
+            const qsizetype trimPos = g.main.indexOf("trim=end_frame=");
+            const qsizetype rgbPos = g.main.indexOf(",format=rgb24");
+            const qsizetype cropPos = g.main.indexOf("crop=w=120:h=72:x=100:y=100,");
+            QVERIFY(trimPos > g.main.indexOf("fps=60:start_time=0") && rgbPos > trimPos && cropPos > rgbPos);
+            QVERIFY(g.main.contains("avgblur=sizeX=16:enable='"));
+        }
+        {
+            auto req = baseReq(bt709Clip, "gif", "", 320);
+            addBlur(req, QRect(100, 100, 120, 72), 16);
+            putgd::RecordingMask ann;
+            ann.kind = "rectangle"; ann.rect = QRect(16, 16, 80, 60); ann.start = 0; ann.end = 1'000'000;
+            ann.mark.color = "#ff0000"; ann.mark.size = 6;
+            req.edit.masks.append(ann);
+            ExportVideoGraphsForTesting g;
+            const auto err = inspectExportVideoGraphsForTesting(req, g);
+            QVERIFY2(!err, qPrintable(err.message));
+            QVERIFY(!g.privacy.isEmpty());
+            const qsizetype trimPos = g.privacy.indexOf("trim=end_frame=");
+            const qsizetype rgbPos = g.privacy.indexOf(",format=rgb24");
+            const qsizetype cropPos = g.privacy.indexOf("crop=w=120:h=72:x=100:y=100,");
+            QVERIFY(trimPos > g.privacy.indexOf("fps=15:start_time=0") && rgbPos > trimPos && cropPos > rgbPos);
+            QVERIFY(g.privacy.contains("avgblur=sizeX=16:enable='"));
+            QVERIFY(g.privacy.endsWith(",format=bgra[out]"));
+        }
+        {
+            const QString fullRangeClip = dir_.filePath("graph-fullrange.mkv");
+            if (writeSimpleClip(fullRangeClip, AV_CODEC_ID_H264, AV_PIX_FMT_YUVJ420P, AVCOL_SPC_BT709, AVCOL_RANGE_JPEG, SWS_CS_ITU709)) {
+                auto req = baseReq(fullRangeClip, "mp4", "h264", 0);
+                addBlur(req, QRect(100, 100, 120, 72), 16);
+                ExportVideoGraphsForTesting g;
+                const auto err = inspectExportVideoGraphsForTesting(req, g);
+                QVERIFY2(!err, qPrintable(err.message));
+                QVERIFY(g.usesTaggedScalers);
+                const qsizetype trimPos = g.main.indexOf("trim=end_frame=");
+                const qsizetype rgbPos = g.main.indexOf(",format=rgb24");
+                QVERIFY(trimPos > g.main.indexOf("fps=60:start_time=0") && rgbPos > trimPos);
+                QVERIFY(g.main.contains("avgblur=sizeX=16:enable='"));
+            }
+        }
+    }
+
+    // End-to-end GIF and WebP export proof on a 60 fps BT.709 clip downscaled to 15 fps 320x180,
+    // both unmasked and with a partial-duration odd-coordinate blur mask:
+    // - Identical dimensions and frame counts.
+    // - Visual parity (mean abs RGB diff + luma SSIM) outside the mask window and outside the mask rect.
+    // - Sharp blur attenuation inside the mask rect while active, and zero residual blur once disabled.
+    // - Accurate BT.709 color rendering matching RGB previewFrame on unmasked patches.
+    void gifAndWebpExportVisualParityWithAndWithoutBlurMask() {
+        constexpr int w = 640, h = 360, srcFps = 60, totalFrames = 120;
+        constexpr qint64 durationUs = 2'000'000;
+        const QString clip = dir_.filePath("anim-parity-60fps.mkv");
+
+        // Write a 2 s 60 fps lossless BT.709 limited-range YUV420P clip with color patches,
+        // a moving bar (so every output tick is unique), and high-contrast stripes in the blur box.
+        {
+            const AVCodec* enc = avcodec_find_encoder(AV_CODEC_ID_FFV1);
+            if (!enc) QSKIP("FFV1 encoder unavailable");
+            AVFormatContext* fmt = nullptr;
+            QVERIFY(avformat_alloc_output_context2(&fmt, nullptr, "matroska", QFile::encodeName(clip).constData()) >= 0 && fmt);
+            const auto closeOut = qScopeGuard([&] { if (fmt->pb) avio_closep(&fmt->pb); avformat_free_context(fmt); });
+            AVCodecContext* c = avcodec_alloc_context3(enc);
+            QVERIFY(c != nullptr);
+            const auto freeEnc = qScopeGuard([&] { avcodec_free_context(&c); });
+            c->width = w; c->height = h; c->pix_fmt = AV_PIX_FMT_YUV420P;
+            c->time_base = {1, srcFps}; c->framerate = {srcFps, 1}; c->gop_size = 15; c->max_b_frames = 0;
+            c->colorspace = AVCOL_SPC_BT709; c->color_primaries = AVCOL_PRI_BT709;
+            c->color_trc = AVCOL_TRC_IEC61966_2_1; c->color_range = AVCOL_RANGE_MPEG;
+            if (fmt->oformat->flags & AVFMT_GLOBALHEADER) c->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+            QCOMPARE(avcodec_open2(c, enc, nullptr), 0);
+            AVStream* st = avformat_new_stream(fmt, nullptr);
+            QVERIFY(st && avcodec_parameters_from_context(st->codecpar, c) >= 0);
+            st->time_base = c->time_base;
+            QVERIFY(avio_open(&fmt->pb, QFile::encodeName(clip).constData(), AVIO_FLAG_WRITE) >= 0);
+            QVERIFY(avformat_write_header(fmt, nullptr) >= 0);
+
+            AVFrame* rgb = av_frame_alloc();
+            AVFrame* yuv = av_frame_alloc();
+            AVPacket* pkt = av_packet_alloc();
+            const auto freeMedia = qScopeGuard([&] { av_frame_free(&rgb); av_frame_free(&yuv); av_packet_free(&pkt); });
+            QVERIFY(rgb && yuv && pkt);
+            rgb->format = AV_PIX_FMT_RGB24; rgb->width = w; rgb->height = h;
+            QVERIFY(av_frame_get_buffer(rgb, 32) >= 0);
+            yuv->format = AV_PIX_FMT_YUV420P; yuv->width = w; yuv->height = h;
+            yuv->colorspace = AVCOL_SPC_BT709; yuv->color_range = AVCOL_RANGE_MPEG;
+            QVERIFY(av_frame_get_buffer(yuv, 32) >= 0);
+            SwsContext* sws = sws_getContext(w, h, AV_PIX_FMT_RGB24, w, h, AV_PIX_FMT_YUV420P, SWS_BICUBIC, nullptr, nullptr, nullptr);
+            QVERIFY(sws != nullptr);
+            const auto freeSws = qScopeGuard([&] { sws_freeContext(sws); });
+            sws_setColorspaceDetails(sws, sws_getCoefficients(SWS_CS_DEFAULT), 1, sws_getCoefficients(SWS_CS_ITU709), 0, 0, 1 << 16, 1 << 16);
+
+            auto writeFrame = [&](AVFrame* f) -> bool {
+                if (avcodec_send_frame(c, f) < 0) return false;
+                while (avcodec_receive_packet(c, pkt) == 0) {
+                    av_packet_rescale_ts(pkt, c->time_base, st->time_base);
+                    pkt->stream_index = 0;
+                    if (av_interleaved_write_frame(fmt, pkt) < 0) { av_packet_unref(pkt); return false; }
+                    av_packet_unref(pkt);
+                }
+                return true;
+            };
+            for (int i = 0; i < totalFrames; ++i) {
+                const int barX = 16 + 3 * i;
+                for (int y = 0; y < h; ++y) {
+                    auto* row = rgb->data[0] + qint64(y) * rgb->linesize[0];
+                    for (int x = 0; x < w; ++x) {
+                        uint8_t r = 140, g = 140, b = 140;
+                        if (x < 160) { r = 220; g = 40; b = 40; }
+                        else if (x < 320) { r = 40; g = 200; b = 60; }
+                        else if (x < 480) { r = 40; g = 80; b = 220; }
+                        else if (y >= 180) { const uint8_t v = ((x / 6) % 2) ? 230 : 30; r = g = b = v; }
+                        if (y >= 20 && y < 60 && x >= barX && x < barX + 16) { r = 245; g = 245; b = 245; }
+                        row[3 * x + 0] = r; row[3 * x + 1] = g; row[3 * x + 2] = b;
+                    }
+                }
+                sws_scale(sws, rgb->data, rgb->linesize, 0, h, yuv->data, yuv->linesize);
+                yuv->pts = i;
+                QVERIFY(writeFrame(yuv));
+            }
+            QVERIFY(writeFrame(nullptr));
+            QVERIFY(av_write_trailer(fmt) >= 0);
+        }
+
+        struct DecodedAnimFrame { qint64 startUs = 0; QImage rgb; };
+        auto decodeAnimationFrames = [](const QString& path, QList<DecodedAnimFrame>& out) -> QString {
+            out.clear();
+            {
+                QFile file(path);
+                if (file.open(QIODevice::ReadOnly)) {
+                    const auto bytes = file.readAll();
+                    if (bytes.startsWith("RIFF") && bytes.mid(8, 4) == "WEBP" && bytes.mid(12, 4) == "VP8X" && bytes.contains("ANMF")) {
+                        auto u24 = [&](qsizetype at) { return int(uchar(bytes[at])) | int(uchar(bytes[at + 1])) << 8 | int(uchar(bytes[at + 2])) << 16; };
+                        auto u32 = [&](qsizetype at) { return quint32(u24(at)) | quint32(uchar(bytes[at + 3])) << 24; };
+                        const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_WEBP);
+                        if (!codec) return "no webp decoder";
+                        auto chunk = [](const char* fourcc, const QByteArray& payload) {
+                            QByteArray c(fourcc, 4);
+                            const quint32 sz = quint32(payload.size());
+                            for (int i = 0; i < 4; ++i) c += char((sz >> (8 * i)) & 0xff);
+                            c += payload;
+                            if (payload.size() % 2) c += '\0';
+                            return c;
+                        };
+                        int cw = 0, ch = 0;
+                        std::vector<uint8_t> canvas;
+                        AVFrame* rgba = av_frame_alloc();
+                        AVFrame* decoded = av_frame_alloc();
+                        AVPacket* pkt = av_packet_alloc();
+                        SwsContext* toRgba = nullptr;
+                        const auto freeOwned = qScopeGuard([&] { av_frame_free(&rgba); av_frame_free(&decoded); av_packet_free(&pkt); sws_freeContext(toRgba); });
+                        qint64 us = 0;
+                        for (qsizetype at = 12; at + 8 <= bytes.size();) {
+                            const QByteArray fourcc = bytes.mid(at, 4);
+                            const qsizetype sz = qsizetype(u32(at + 4)), body = at + 8;
+                            if (body + sz > bytes.size()) return "truncated webp";
+                            at = body + sz + (sz % 2);
+                            if (fourcc == "VP8X") { cw = u24(body + 4) + 1; ch = u24(body + 7) + 1; canvas.assign(size_t(cw) * size_t(ch) * 4, 0); continue; }
+                            if (fourcc != "ANMF") continue;
+                            if (canvas.empty() || sz < 16) return "invalid anmf";
+                            const int x0 = 2 * u24(body), y0 = 2 * u24(body + 3), fw = u24(body + 6) + 1, fh = u24(body + 9) + 1, durMs = u24(body + 12);
+                            const uchar flags = uchar(bytes[body + 15]);
+                            const bool blend = !(flags & 2), dispose = flags & 1;
+                            QByteArray frameChunks = bytes.mid(body + 16, sz - 16), still;
+                            if (frameChunks.startsWith("ALPH")) {
+                                QByteArray vp8x(10, '\0');
+                                vp8x[0] = 0x10;
+                                for (int i = 0; i < 3; ++i) { vp8x[4 + i] = char(((fw - 1) >> (8 * i)) & 0xff); vp8x[7 + i] = char(((fh - 1) >> (8 * i)) & 0xff); }
+                                still = chunk("VP8X", vp8x) + frameChunks;
+                            } else still = frameChunks;
+                            QByteArray riff = "RIFF";
+                            const quint32 riffSz = quint32(still.size() + 4);
+                            for (int i = 0; i < 4; ++i) riff += char((riffSz >> (8 * i)) & 0xff);
+                            riff += "WEBP" + still;
+                            AVCodecContext* dec = avcodec_alloc_context3(codec);
+                            const auto freeDec = qScopeGuard([&] { avcodec_free_context(&dec); });
+                            if (!dec || avcodec_open2(dec, codec, nullptr) < 0) return "cannot open webp decoder";
+                            av_packet_unref(pkt);
+                            if (av_new_packet(pkt, int(riff.size())) < 0) return "cannot alloc webp pkt";
+                            std::memcpy(pkt->data, riff.constData(), size_t(riff.size()));
+                            if (avcodec_send_packet(dec, pkt) < 0 || avcodec_receive_frame(dec, decoded) < 0) return "webp decode failed";
+                            av_frame_unref(rgba);
+                            rgba->format = AV_PIX_FMT_RGBA; rgba->width = fw; rgba->height = fh;
+                            toRgba = sws_getCachedContext(toRgba, fw, fh, AVPixelFormat(decoded->format), fw, fh, AV_PIX_FMT_RGBA, SWS_POINT, nullptr, nullptr, nullptr);
+                            if (!toRgba || av_frame_get_buffer(rgba, 0) < 0) return "webp sws failed";
+                            sws_scale(toRgba, decoded->data, decoded->linesize, 0, fh, rgba->data, rgba->linesize);
+                            av_frame_unref(decoded);
+                            for (int y = 0; y < fh && y0 + y < ch; ++y) for (int x = 0; x < fw && x0 + x < cw; ++x) {
+                                const uint8_t* src = rgba->data[0] + qint64(y) * rgba->linesize[0] + 4 * x;
+                                uint8_t* dst = canvas.data() + (size_t(y0 + y) * size_t(cw) + size_t(x0 + x)) * 4;
+                                if (!blend || src[3] == 255) { std::copy_n(src, 4, dst); continue; }
+                                const double a = src[3] / 255.0, b = dst[3] / 255.0 * (1.0 - a), tot = a + b;
+                                for (int k = 0; k < 3; ++k) dst[k] = uint8_t(tot > 0 ? std::lround((src[k] * a + dst[k] * b) / tot) : 0);
+                                dst[3] = uint8_t(std::lround(tot * 255.0));
+                            }
+                            QImage img(cw, ch, QImage::Format_RGB888);
+                            for (int y = 0; y < ch; ++y) {
+                                auto* dstRow = img.scanLine(y);
+                                const uint8_t* srcRow = canvas.data() + size_t(y) * size_t(cw) * 4;
+                                for (int x = 0; x < cw; ++x) { dstRow[3 * x] = srcRow[4 * x]; dstRow[3 * x + 1] = srcRow[4 * x + 1]; dstRow[3 * x + 2] = srcRow[4 * x + 2]; }
+                            }
+                            out.append({us, img});
+                            us += qint64(durMs) * 1000;
+                            if (dispose) for (int y = y0; y < std::min(ch, y0 + fh); ++y) std::fill_n(canvas.data() + (size_t(y) * size_t(cw) + size_t(x0)) * 4, size_t(std::min(fw, cw - x0)) * 4, uint8_t(0));
+                        }
+                        return out.isEmpty() ? QStringLiteral("no webp frames") : QString();
+                    }
+                }
+            }
+            AVFormatContext* fmt = nullptr;
+            if (avformat_open_input(&fmt, QFile::encodeName(path).constData(), nullptr, nullptr) < 0 || avformat_find_stream_info(fmt, nullptr) < 0) return "cannot open export";
+            const auto closeFmt = qScopeGuard([&] { avformat_close_input(&fmt); });
+            const int si = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+            if (si < 0) return "no video stream";
+            const AVCodec* codec = avcodec_find_decoder(fmt->streams[si]->codecpar->codec_id);
+            AVCodecContext* dec = codec ? avcodec_alloc_context3(codec) : nullptr;
+            const auto freeDec = qScopeGuard([&] { avcodec_free_context(&dec); });
+            if (!dec || avcodec_parameters_to_context(dec, fmt->streams[si]->codecpar) < 0 || avcodec_open2(dec, codec, nullptr) < 0) return "cannot open decoder";
+            AVPacket* pkt = av_packet_alloc();
+            AVFrame* f = av_frame_alloc();
+            AVFrame* rgb = av_frame_alloc();
+            SwsContext* sws = nullptr;
+            const auto freeMedia = qScopeGuard([&] { av_packet_free(&pkt); av_frame_free(&f); av_frame_free(&rgb); sws_freeContext(sws); });
+            const auto tb = fmt->streams[si]->time_base;
+            auto pushDecoded = [&]() -> bool {
+                sws = sws_getCachedContext(sws, f->width, f->height, AVPixelFormat(f->format), f->width, f->height, AV_PIX_FMT_RGB24, SWS_POINT, nullptr, nullptr, nullptr);
+                av_frame_unref(rgb);
+                rgb->format = AV_PIX_FMT_RGB24; rgb->width = f->width; rgb->height = f->height;
+                if (!sws || av_frame_get_buffer(rgb, 32) < 0) return false;
+                sws_scale(sws, f->data, f->linesize, 0, f->height, rgb->data, rgb->linesize);
+                QImage img(f->width, f->height, QImage::Format_RGB888);
+                for (int y = 0; y < f->height; ++y) std::memcpy(img.scanLine(y), rgb->data[0] + qint64(y) * rgb->linesize[0], size_t(f->width) * 3);
+                const qint64 startUs = f->best_effort_timestamp != AV_NOPTS_VALUE ? av_rescale_q(f->best_effort_timestamp, tb, {1, 1000000}) : 0;
+                out.append({startUs, img});
+                return true;
+            };
+            while (av_read_frame(fmt, pkt) >= 0) {
+                if (pkt->stream_index == si && avcodec_send_packet(dec, pkt) >= 0)
+                    while (avcodec_receive_frame(dec, f) == 0) { if (!pushDecoded()) return "sws failed"; av_frame_unref(f); }
+                av_packet_unref(pkt);
+            }
+            avcodec_send_packet(dec, nullptr);
+            while (avcodec_receive_frame(dec, f) == 0) { if (!pushDecoded()) return "sws failed"; av_frame_unref(f); }
+            return out.isEmpty() ? QStringLiteral("no video frames") : QString();
+        };
+
+        auto frameAtUs = [](const QList<DecodedAnimFrame>& frames, qint64 targetUs) -> const QImage* {
+            const QImage* chosen = frames.isEmpty() ? nullptr : &frames.first().rgb;
+            for (const auto& f : frames) {
+                if (f.startUs <= targetUs) chosen = &f.rgb;
+                else break;
+            }
+            return chosen;
+        };
+        auto meanAbsDiff = [](const QImage& a, const QImage& b, const QRect& r) {
+            double sum = 0; qint64 n = 0;
+            for (int y = r.top(); y <= r.bottom(); ++y) {
+                const auto* ra = a.constScanLine(y);
+                const auto* rb = b.constScanLine(y);
+                for (int x = r.left(); x <= r.right(); ++x)
+                    for (int k = 0; k < 3; ++k) { sum += std::abs(int(ra[3 * x + k]) - int(rb[3 * x + k])); ++n; }
+            }
+            return n ? sum / double(n) : 0.0;
+        };
+        auto lumaSsim = [](const QImage& a, const QImage& b, const QRect& r) {
+            auto luma = [](const uchar* p) { return 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]; };
+            double meanA = 0, meanB = 0; qint64 n = 0;
+            for (int y = r.top(); y <= r.bottom(); ++y) {
+                const auto* ra = a.constScanLine(y); const auto* rb = b.constScanLine(y);
+                for (int x = r.left(); x <= r.right(); ++x) { meanA += luma(ra + 3 * x); meanB += luma(rb + 3 * x); ++n; }
+            }
+            meanA /= double(n); meanB /= double(n);
+            double varA = 0, varB = 0, cov = 0;
+            for (int y = r.top(); y <= r.bottom(); ++y) {
+                const auto* ra = a.constScanLine(y); const auto* rb = b.constScanLine(y);
+                for (int x = r.left(); x <= r.right(); ++x) {
+                    const double da = luma(ra + 3 * x) - meanA, db = luma(rb + 3 * x) - meanB;
+                    varA += da * da; varB += db * db; cov += da * db;
+                }
+            }
+            varA /= double(n); varB /= double(n); cov /= double(n);
+            constexpr double c1 = 6.5025, c2 = 58.5225;
+            return ((2.0 * meanA * meanB + c1) * (2.0 * cov + c2)) /
+                   ((meanA * meanA + meanB * meanB + c1) * (varA + varB + c2));
+        };
+        auto horizContrast = [](const QImage& img, const QRect& r) {
+            double sum = 0; int n = 0;
+            for (int y = r.top(); y <= r.bottom(); ++y) {
+                const auto* row = img.constScanLine(y);
+                for (int x = r.left(); x < r.right(); ++x) { sum += std::abs(int(row[3 * (x + 1)]) - int(row[3 * x])); ++n; }
+            }
+            return n ? sum / double(n) : 0.0;
+        };
+
+        QImage preview;
+        QVERIFY(!previewFrame(clip, {}, {}, 800'000, 320, {w, h}, preview));
+        preview = preview.convertToFormat(QImage::Format_RGB888);
+        QCOMPARE(preview.size(), QSize(320, 180));
+
+        int testedFormats = 0;
+        for (const QString& format : {QStringLiteral("gif"), QStringLiteral("webp")}) {
+            auto runExport = [&](const QString& tag, bool withBlur, ExportResult& res, QList<DecodedAnimFrame>& frames, bool& supported) {
+                supported = true;
+                ExportRequest req;
+                req.input = clip;
+                req.output = dir_.filePath(QStringLiteral("parity-%1-%2.%1").arg(format, tag));
+                req.durationUs = durationUs;
+                req.canvas = {w, h};
+                req.edit.trimStart = 0;
+                req.edit.trimEnd = durationUs;
+                req.config.format = format;
+                req.config.fps = srcFps;
+                req.config.maxEdge = 320;
+                if (withBlur) {
+                    putgd::RecordingMask blur;
+                    blur.kind = "blur"; blur.rect = QRect(495, 191, 129, 73);
+                    blur.start = 400'000; blur.end = 1'200'000; blur.strength = 16;
+                    req.edit.masks.append(blur);
+                }
+                std::atomic_bool cancelled{false};
+                const auto err = exportClip(req, res, cancelled);
+                if (err.code == "recording_unsupported") { supported = false; return; }
+                QVERIFY2(!err, qPrintable(QStringLiteral("%1 (%2): %3").arg(format, tag, err.message)));
+                const auto decErr = decodeAnimationFrames(req.output, frames);
+                QVERIFY2(decErr.isEmpty(), qPrintable(QStringLiteral("%1 (%2): %3").arg(format, tag, decErr)));
+            };
+
+            ExportResult unmaskedRes, maskedRes;
+            QList<DecodedAnimFrame> unmaskedFrames, maskedFrames;
+            bool supported = false;
+            runExport("unmasked", false, unmaskedRes, unmaskedFrames, supported);
+            if (QTest::currentTestFailed()) return;
+            if (!supported) continue;
+            ++testedFormats;
+
+            runExport("masked", true, maskedRes, maskedFrames, supported);
+            if (QTest::currentTestFailed()) return;
+            QVERIFY(supported);
+
+            // Identical dimensions and output frame counts (2 s at 15 fps = 30 frames).
+            QCOMPARE(unmaskedRes.size, QSize(320, 180));
+            QCOMPARE(maskedRes.size, QSize(320, 180));
+            QCOMPARE(unmaskedRes.frames, 30);
+            QCOMPARE(maskedRes.frames, 30);
+            QCOMPARE(unmaskedFrames.first().rgb.size(), QSize(320, 180));
+            QCOMPARE(maskedFrames.first().rgb.size(), QSize(320, 180));
+
+            const double maxMad = format == "gif" ? 8.0 : 5.0;
+            const QRect fullFrame(0, 0, 320, 180);
+            const QRect unmaskedSide(0, 0, 232, 180);
+            const QRect blurInterior(252, 100, 56, 28);
+            const QRect belowBlur(252, 144, 56, 24);
+
+            // Before (150 ms) and after (1650 ms) the blur window: full-frame visual parity
+            // and sharp stripes inside the blur rect (proving enable= turns avgblur/overlay off).
+            for (qint64 tUs : {qint64(150'000), qint64(1'650'000)}) {
+                const QImage* a = frameAtUs(unmaskedFrames, tUs);
+                const QImage* b = frameAtUs(maskedFrames, tUs);
+                QVERIFY(a && b);
+                const double mad = meanAbsDiff(*a, *b, fullFrame);
+                const double ssim = lumaSsim(*a, *b, fullFrame);
+                QVERIFY2(mad <= maxMad, qPrintable(QStringLiteral("%1 inactive t=%2 MAD=%3").arg(format).arg(tUs).arg(mad)));
+                QVERIFY2(ssim >= 0.95, qPrintable(QStringLiteral("%1 inactive t=%2 SSIM=%3").arg(format).arg(tUs).arg(ssim)));
+                const double cUnmasked = horizContrast(*a, blurInterior);
+                const double cMasked = horizContrast(*b, blurInterior);
+                QVERIFY2(cUnmasked > 15.0 && cMasked > cUnmasked * 0.75,
+                         qPrintable(QStringLiteral("%1 inactive t=%2 residual blur cUnmasked=%3 cMasked=%4").arg(format).arg(tUs).arg(cUnmasked).arg(cMasked)));
+            }
+
+            // During the blur window (800 ms): unmasked region matches closely, blur interior
+            // is strongly attenuated, and unmasked stripes below remain sharp.
+            {
+                const QImage* a = frameAtUs(unmaskedFrames, 800'000);
+                const QImage* b = frameAtUs(maskedFrames, 800'000);
+                QVERIFY(a && b);
+                const double mad = meanAbsDiff(*a, *b, unmaskedSide);
+                const double ssim = lumaSsim(*a, *b, unmaskedSide);
+                QVERIFY2(mad <= maxMad, qPrintable(QStringLiteral("%1 active unmasked-region MAD=%2").arg(format).arg(mad)));
+                QVERIFY2(ssim >= 0.95, qPrintable(QStringLiteral("%1 active unmasked-region SSIM=%2").arg(format).arg(ssim)));
+                const double sharpInside = horizContrast(*a, blurInterior);
+                const double blurredInside = horizContrast(*b, blurInterior);
+                const double sharpBelow = horizContrast(*b, belowBlur);
+                QVERIFY2(sharpInside > 15.0 && blurredInside < sharpInside * 0.45 && sharpBelow > 15.0,
+                         qPrintable(QStringLiteral("%1 active blur contrast sharpInside=%2 blurredInside=%3 sharpBelow=%4")
+                                        .arg(format).arg(sharpInside).arg(blurredInside).arg(sharpBelow)));
+
+                // Color parity against RGB previewFrame on the three BT.709 color patches (below the moving bar).
+                const QRect colorPatches(16, 80, 208, 80);
+                const double prevMadUnmasked = meanAbsDiff(preview, *a, colorPatches);
+                const double prevMadMasked = meanAbsDiff(preview, *b, colorPatches);
+                QVERIFY2(prevMadUnmasked <= 10.0 && prevMadMasked <= 10.0,
+                         qPrintable(QStringLiteral("%1 preview color MAD unmasked=%2 masked=%3").arg(format).arg(prevMadUnmasked).arg(prevMadMasked)));
+            }
+        }
+        QVERIFY2(testedFormats >= 1, "neither GIF nor WebP encoder available");
+    }
 };
 QTEST_MAIN(ExportAvSync)
 #include "test_export_av_sync.moc"

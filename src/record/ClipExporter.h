@@ -43,6 +43,14 @@ struct ExportResult {
 };
 // progress runs 0..1 over the output (kept) duration.
 Error exportClip(const ExportRequest&, ExportResult&, const std::atomic_bool& cancelled, const std::function<void(double)>& progress = {});
+// Filtergraph descriptions built for exportClip (unit tests only).
+struct ExportVideoGraphsForTesting {
+    QString privacy;   // non-empty only when annotations are present
+    QString palette;   // non-empty only for GIF
+    QString main;
+    bool usesTaggedScalers = false;
+};
+Error inspectExportVideoGraphsForTesting(const ExportRequest&, ExportVideoGraphsForTesting&, bool hardwareEncoder = false);
 // One decoded frame at clip time with the masks active at that time or at the
 // frame's own time applied (as the export covers it), scaled so the long edge
 // is at most maxEdge. Trimmed-out times still render.
