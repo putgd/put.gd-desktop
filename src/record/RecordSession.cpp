@@ -87,16 +87,8 @@ RecordSession::RecordSession(QObject* parent) : QObject(parent), pipeline_(this)
     });
     progress_.setInterval(1000);
     connect(&progress_, &QTimer::timeout, this, &RecordSession::emitProgress);
-    connect(&pipeline_, &RecordingPipeline::failed, this, [this](Error error) {
-        if (targetClosed_) return;
-        enterPhase(HelperPhase::Failed);
-        progress_.stop();
-        closeMicrophone();
-        bounds_.hideAll();
-        if (bar_) bar_->hide();
-        releaseAcquisition();
-        emit event({{"event", "failed"}, {"error", error.toJson()}});
-    });
+    connect(&pipeline_, &RecordingPipeline::finishing, this, [this] { enterPhase(HelperPhase::Stopping); showBar("stopping"); });
+    connect(&pipeline_, &RecordingPipeline::failed, this, [this](const Error& error, qint64 retainedUs) { if (!targetClosed_) endedByError(error, retainedUs); });
     connect(&pipeline_, &RecordingPipeline::sourceLost, this, [this](Error error) { sourceLost(error); });
     // Written to the resident at once: the teardown that follows can stall this thread (#1994).
     connect(&pipeline_, &RecordingPipeline::sourceFailedAtStart, this, [this](const QString& failure, bool daemonGone) { emit event({{"event", "sourceTrouble"}, {"message", failure.left(512)}, {"daemonGone", daemonGone}}); });
@@ -148,7 +140,8 @@ RecordSession::RecordSession(QObject* parent) : QObject(parent), pipeline_(this)
     });
 }
 void RecordSession::targetLost() {
-    if (targetClosed_ || phase_ == HelperPhase::Cancelled || phase_ == HelperPhase::Recorded || phase_ == HelperPhase::Failed) return;
+    // While the clip is being closed, whatever ended the capture says why.
+    if (targetClosed_ || phase_ == HelperPhase::Stopping || phase_ == HelperPhase::Cancelled || phase_ == HelperPhase::Recorded || phase_ == HelperPhase::Failed) return;
     targetClosed_ = true;
     const bool isWindow = target_.kind == "window";
     debugLog(isWindow ? "window: the compositor ended the stream (the window closed)" : "screencast: the desktop ended the stream");
@@ -170,15 +163,10 @@ void RecordSession::sourceLost(const Error& error) {
     QTimer::singleShot(sourceReopenDelayMs, this, [guard, error] {
         if (!guard || guard->targetClosed_ || !guard->pipeline_.running() || guard->pipeline_.stopping()) return;
         if (guard->target_.kind != "window") {
-            // Not the desktop closing the stream: surface the real pipeline error.
-            guard->pipeline_.cancel();
-            guard->enterPhase(HelperPhase::Failed);
-            guard->progress_.stop();
-            guard->closeMicrophone();
-            guard->bounds_.hideAll();
-            if (guard->bar_) guard->bar_->hide();
-            guard->releaseAcquisition();
-            emit guard->event({{"event", "failed"}, {"error", error.toJson()}});
+            // Not the desktop closing the stream: end with the real pipeline error.
+            guard->enterPhase(HelperPhase::Stopping);
+            guard->showBar("stopping");
+            guard->pipeline_.stop([guard, error](Error, qint64 durationUs) { if (guard) guard->endedByError(error, durationUs); });
             return;
         }
         if (guard->sourceReopens_ < sourceReopenLimit && guard->pipeline_.reopenSource()) { ++guard->sourceReopens_; return; }
@@ -186,6 +174,29 @@ void RecordSession::sourceLost(const Error& error) {
         debugLog("window: the stream could not be reopened: " + error.message);
         guard->endCapture(QStringLiteral("source_lost"));
     });
+}
+// The capture failed (#4589). A clip that can be played opens in review with the reason; only without one is it a failure.
+void RecordSession::endedByError(Error error, qint64 retainedUs) {
+    progress_.stop();
+    takePictureSize();
+    closeMicrophone();
+    bounds_.hideAll();
+    if (bar_) bar_->hide();
+    releaseAcquisition();
+    QImage first;
+    if (retainedUs < 1 || !QFileInfo(workingClip_).isFile() || previewFrame(workingClip_, {}, config_, 0, 64, resolved_.canvas, first)) {
+        enterPhase(HelperPhase::Failed);
+        emit event({{"event", "failed"}, {"error", error.toJson()}});
+        return;
+    }
+    // The frames that were still in the failed element are not in the file. A file that could not be closed doesn't know its length.
+    qint64 written = 0;
+    QSize inClip;
+    durationUs_ = !probeClip(workingClip_, written, inClip) && written > 0 ? std::min(written, retainedUs) : retainedUs;
+    enterPhase(HelperPhase::Recorded);
+    noteCaptured();
+    openReview();
+    emit event({{"event", "stopped"}, {"durationUs", double(durationUs_)}, {"canvas", sizeJson(resolved_.canvas)}, {"audioEncoder", pipeline_.audioEncoder()}, {"audioSources", audioSources()}, {"reason", "error"}, {"stopDetails", QJsonObject{{"cause", error.toJson()}}}});
 }
 void RecordSession::endCapture(const QString& reason) {
     enterPhase(HelperPhase::Stopping);
