@@ -1652,6 +1652,33 @@ private slots:
         discard->click(); QVERIFY(bar.confirming()); QCOMPARE(cancelled.size(), 0);
         bar.findChild<QPushButton*>("keepRecording")->click(); QVERIFY(!bar.confirming()); QCOMPARE(cancelled.size(), 0);
     }
+    // #4382: losing the microphone keeps its disconnect or open-failure reason on
+    // the recording summary label's tooltip instead of overwriting it in refresh().
+    void microphoneLostTooltipKeepsReasonAcrossRefresh() {
+        ControlBar::Options o;
+        o.targetLabel = "Region";
+        o.formats = {"mp4"};
+        o.codecs = {{"mp4", QJsonArray{"h264"}}};
+        o.microphoneAvailable = true;
+        o.microphoneLabel = "USB Mic";
+        RecordingConfig c = config();
+        c.audio.microphone = true;
+        ControlBar bar(o, c);
+        bar.setState("recording");
+        bar.show();
+        auto* facts = bar.findChild<QLabel*>("recordingFacts");
+        QVERIFY(facts && facts->isVisible());
+        QVERIFY(facts->toolTip().contains("Region"));
+
+        const QString reason = QStringLiteral("The microphone was unplugged while recording.");
+        bar.setMicrophoneLost(reason);
+        QCOMPARE(facts->toolTip(), reason);
+        QVERIFY(facts->text().contains(putgd::strings::record::overlays::microphone_disconnected()));
+
+        // Subsequent refreshes (e.g. pausing) must keep the disconnect reason.
+        bar.setState("paused");
+        QCOMPARE(facts->toolTip(), reason);
+    }
 
     // #3340: a folder chooser with no folder to start in opens in the home folder, never where the desktop likes.
     void aFolderChooserAlwaysStartsInAFolder() {
