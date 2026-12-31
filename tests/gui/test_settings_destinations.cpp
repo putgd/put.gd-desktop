@@ -13,6 +13,7 @@
 #include "storage/imgur/ImgurProvider.h"
 #include "ui/GDrivePanel.h"
 #include "ui/DropboxPanel.h"
+#include "storage/s3/PublicUrl.h"
 #include "storage/s3/R2Provider.h"
 #include "storage/s3/R2Settings.h"
 #include "storage/s3/S3Provider.h"

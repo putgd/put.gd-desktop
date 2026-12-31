@@ -207,6 +207,8 @@ private slots:
   answer("Connects as dora");
   const auto stored=[&]{return secrets.cached("sftp-typed",QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}});};
   PUTGD_TRY_VERIFY(stored().has_value());QCOMPARE(stored()->values.value("password"),QString("abcefghd"));QCOMPARE(stored()->values.value("passphrase"),QString("abcefghd"));
+  // A stored password can change how ssh signs in, so that is looked up again (#4498).
+  PUTGD_TRY_VERIFY(!lookups.isEmpty());answer("Connects as dora with a password");
   PUTGD_TRY_VERIFY(idle()&&password->isEnabled()&&password->text().isEmpty());
 
   // So is Test upload; a running test holds the fields.
