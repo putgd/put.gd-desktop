@@ -287,13 +287,13 @@ private slots:
             blob += sshStr("private-padding");
             return marker("BEGIN", "OPENSSH") + "\n" + blob.toBase64() + "\n" + marker("END", "OPENSSH") + "\n";
         };
-        auto writeKey = [&](const QString& name, const QByteArray& content) {
+        auto writeKey = [&](const QString& name, const QByteArray& content) -> QString {
             const auto path = dir.filePath(name);
             QFile f(path);
-            QVERIFY(f.open(QIODevice::WriteOnly));
-            QCOMPARE(f.write(content), content.size());
+            if (!f.open(QIODevice::WriteOnly)) return {};
+            if (f.write(content) != content.size()) return {};
             f.close();
-            QVERIFY(QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+            if (!QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner)) return {};
             return path;
         };
 
@@ -332,15 +332,16 @@ private slots:
             return out;
         };
         auto sshStr = [&](const QByteArray& s) { return u32(quint32(s.size())) + s; };
-        auto writeOpenSshKey = [&](const QString& name, const QByteArray& cipher, const QByteArray& kdf, const QByteArray& type) {
+        auto writeOpenSshKey = [&](const QString& name, const QByteArray& cipher, const QByteArray& kdf, const QByteArray& type) -> QString {
             QByteArray blob("openssh-key-v1", 15);
             blob += sshStr(cipher) + sshStr(kdf) + sshStr({}) + u32(1) + sshStr(sshStr(type) + sshStr("pubdata")) + sshStr("priv");
             const auto path = dir.filePath(name);
             QFile f(path);
-            QVERIFY(f.open(QIODevice::WriteOnly));
-            f.write(marker("BEGIN", "OPENSSH") + "\n" + blob.toBase64() + "\n" + marker("END", "OPENSSH") + "\n");
+            if (!f.open(QIODevice::WriteOnly)) return {};
+            const auto payload = marker("BEGIN", "OPENSSH") + "\n" + blob.toBase64() + "\n" + marker("END", "OPENSSH") + "\n";
+            if (f.write(payload) != payload.size()) return {};
             f.close();
-            QVERIFY(QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+            if (!QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner)) return {};
             return path;
         };
 
@@ -348,6 +349,7 @@ private slots:
         const auto encKey = writeOpenSshKey("enc_ed25519", "aes256-ctr", "bcrypt", "ssh-ed25519");
         const auto skPlain = writeOpenSshKey("sk_plain", "none", "none", "sk-ssh-ed25519@openssh.com");
         const auto skEnc = writeOpenSshKey("sk_enc", "aes256-ctr", "bcrypt", "sk-ecdsa-sha2-nistp256@openssh.com");
+        QVERIFY(!plainKey.isEmpty() && !encKey.isEmpty() && !skPlain.isEmpty() && !skEnc.isEmpty());
 
         using sftp::ExtraAuthMode;
         sftp::Resolved base;
@@ -387,7 +389,7 @@ private slots:
         // Agent-only, empty/unknown, proxy, PKCS#11, GSSAPI, hostbased, or unresolved IdentityFile stay single-worker.
         QCOMPARE(sftp::classifyPoolAuth(withAgent, {}, false, false, {}, {}), ExtraAuthMode::None);
         QCOMPARE(sftp::classifyPoolAuth(base, {}, false, false, {}, {}), ExtraAuthMode::None);
-        for (const auto mutate : std::initializer_list<std::function<void(sftp::Resolved&)>>{
+        for (const auto& mutate : std::initializer_list<std::function<void(sftp::Resolved&)>>{
                  [](auto& r) { r.proxyKind = "ProxyJump"; },
                  [](auto& r) { r.proxyKind = "ProxyCommand"; },
                  [](auto& r) { r.pkcs11 = true; },
