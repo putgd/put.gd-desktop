@@ -11658,6 +11658,9 @@ void testLostWheelStepsToTop() {
         p.held = drawnAt < 0 ? held : parts && p.time < drawnAt + 30 ? held / 2 : 0;
       };
     });
+    if (drawnAt < 0 || early.by != HandBack::None || !early.whole || early.perNotch <= 60)
+      std::printf("the pointer draws the top, held %d parts %d: drawn at %lld ms, top after %lld ms, %s by '%s' reached %d top %d whole %d gapless %d, %.1f px per notch, %d steps, %d up\n", held, parts,
+                  static_cast<long long>(drawnAt), static_cast<long long>(early.topMs), toString(early.end), toString(early.by), early.reached, early.top, early.whole, early.gapless, early.perNotch, early.steps, early.ups);
     check("a top drawn when the pointer comes is not the person's scrolling", drawnAt >= 0 && early.by == HandBack::None);
     check("nor loses a row or a part of the notch", early.top && LostWheelHarness::ended(early) && early.whole && early.perNotch > 60);
   }
