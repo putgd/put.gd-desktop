@@ -11270,7 +11270,49 @@ void testArticleInsert() {
   checkNoMismatch("#3659 next placement agrees with the wheel", automatic, 15);
 }
 
+// #4430: a chat beside the article gets a message in the frame the first step
+// shows. Real first steps of 41 and 3 px on X11 and 1 px on Wayland, counted
+// as 58, 20 and 22. The made-up page and the chat are stored as grey bytes.
+void testFirstStepBesideChat() {
+  QFile file(QFileInfo(QString::fromUtf8(__FILE__)).path() + "/../fixtures/scroll-chat-first-step.qz");
+  const QByteArray bytes = file.open(QIODevice::ReadOnly) ? qUncompress(file.readAll()) : QByteArray{};
+  constexpr int w = 1620, h = 892, article = 1256, chat = w - article, x11Rows = h + 41;
+  constexpr int x11Size = x11Rows * article + 3 * h * chat;
+  constexpr int size = x11Size + (h + 1) * article + 2 * h * chat;
+  check("the article and chat frames loaded", bytes.size() == size);
+  if (bytes.size() != size) return;
+  const auto* x11 = reinterpret_cast<const uint8_t*>(bytes.constData());
+  const auto* wayland = x11 + x11Size;
+  struct Step { const uint8_t* page; int rows, chat, d, ms; };
+  const Step steps[] = {{x11, x11Rows, 0, 41, 1275}, {x11, x11Rows, 1, 3, 2094}, {wayland, h + 1, 0, 1, 861}};
+  for (const auto& s : steps) {
+    for (const bool message : {true, false}) {
+      const auto frame = [&](int top, int state) {
+        Buf f{w, h, std::vector<uint8_t>(size_t(w) * h * 4)};
+        for (int y = 0; y < h; ++y)
+          for (int x = 0; x < w; ++x) {
+            const uint8_t v = x < article ? s.page[(top + y) * article + x]
+                                          : s.page[s.rows * article + (state * h + y) * chat + x - article];
+            std::fill_n(&f.px[(size_t(y) * w + x) * 4], 3, v);
+          }
+        return f;
+      };
+      const Buf from = frame(0, s.chat), to = frame(s.d, s.chat + message);
+      MemoryCanvas canvas(w);
+      ScrollTracker tracker(canvas);
+      tracker.addFrame(from.view(), {}, 0);
+      const auto step = tracker.addFrame(to.view(), {}, s.ms);
+      check(message ? "a new chat message does not change the first step" : "the first step beside a chat at rest",
+            step.status == TrackStatus::Placed && step.offset == s.d);
+      const auto screen = to.view();
+      const auto t = tracker.finish(&screen, true);
+      check("the first lines beside a chat are saved once", t.top == 0 && t.bottom == h + s.d);
+    }
+  }
+}
+
 void testAliases() {
+  testFirstStepBesideChat();
   testJumpInNumberedFiles();
   testFirstStepLookAlikeRows();
   testNumberedFilesAtRest();

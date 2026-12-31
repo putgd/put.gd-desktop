@@ -25,6 +25,10 @@ inline constexpr int kBetterTiles = 2;
 inline constexpr int kBetterTimes = 8;
 // And this many times where the driver expects the one and not the other.
 inline constexpr int kBetterTimesExpected = 2;
+// An exact step that agrees in this many times more cells than a rival is not
+// outvoted by the rival's share (choose). Where the rival is right, the exact
+// one had at most 2 times as many; beside a changing chat it had 10 to 15 (#4430).
+inline constexpr int kExactTimes = 4;
 // Offsets closer than this are the same place.
 inline constexpr int kSamePlaceRows = 8;
 // A frame that repeats itself within this share of bands of how well the
