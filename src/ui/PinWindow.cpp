@@ -31,7 +31,9 @@ struct Picture {
  bool layer=false,gnome=false,focusOnPress=false,placing=false,ack=false;
  bool mapped=false,correcting=false;
  QJsonObject queuedUpdate;
- std::vector<std::unique_ptr<Surface>> views;
+ std::vector<std::unique_ptr<Surface>> views,discarded;
+ QTimer settle;   // runs while the displays are changing
+ int refused=0;
  QByteArray output;
  explicit Picture(QIODevice& device):pipe(device){}
  void flush(){
@@ -51,7 +53,18 @@ struct Picture {
  void report();
  void apply(const QJsonObject& msg);
  void copy(){send({{"event","copy"}});}
+ bool arranging()const{return views.empty();}
+ void cover();
+ void layoutChanged();
+ void arrange();
 };
+
+QList<PinScreen> pinScreens(){
+ QList<PinScreen> list;
+ // Without any display Qt keeps one that has no size.
+ for(auto* screen:QGuiApplication::screens())if(!screen->geometry().isEmpty())list.append({screen->name(),screen->geometry()});
+ return list;
+}
 
 // A fixed coordinate system while dragging, even across outputs. Only the
 // painted part of a layer accepts input. The selector uses the higher Overlay
@@ -192,7 +205,11 @@ protected:
  }
  void enterEvent(QEnterEvent*)override{controls(true);}
  void leaveEvent(QEvent*)override{controls(false);}
- void closeEvent(QCloseEvent*)override{QCoreApplication::quit();}
+ void closeEvent(QCloseEvent*)override{
+  // A person closes a layer with its button, Escape or the middle button. The desktop closes it with its display.
+  if(!pin_.layer||++pin_.refused>5)QCoreApplication::quit();
+  else pin_.layoutChanged();
+ }
  void mousePressEvent(QMouseEvent* e)override{
   if(e->button()==Qt::MiddleButton){QCoreApplication::quit();return;}
   if(e->button()!=Qt::LeftButton)return;
@@ -232,7 +249,35 @@ protected:
  }
 };
 
+// A layer belongs to one display for life.
+void Picture::cover(){
+ for(auto* screen:QGuiApplication::screens()){
+  if(screen->geometry().isEmpty())continue;
+  views.push_back(std::make_unique<Surface>(*this,screen));
+  QObject::connect(screen,&QScreen::geometryChanged,views.back().get(),[this]{layoutChanged();});
+ }
+}
+
+// The old layers go at once: their input areas are wrong on the new layout. They are deleted later, for one of
+// them may be what brought us here. Displays report a change in several steps, so the new ones wait for the last.
+void Picture::layoutChanged(){
+ for(auto& view:views){view->hide();discarded.push_back(std::move(view));}
+ views.clear();
+ settle.start();
+}
+
+void Picture::arrange(){
+ discarded.clear();
+ const auto screens=pinScreens();
+ if(screens.isEmpty())return;   // until one is added
+ geometry.arrange(screens);
+ mapped=false;cover();
+ display();
+ if(!queuedUpdate.isEmpty())apply(std::exchange(queuedUpdate,{}));
+}
+
 void Picture::display(bool applied,bool placed){
+ if(layer&&arranging())return;
  QList<QRect> screens;
  for(auto* screen:QGuiApplication::screens())screens.append(screen->geometry());
  const auto before=geometry.rect;
@@ -243,6 +288,7 @@ void Picture::display(bool applied,bool placed){
    correcting=true;placed=false;
   }else correcting=false;
  }
+ if(layer)geometry.remember(pinScreens());
  for(auto& view:views)view->sync();
  ack|=applied;
  if(!mapped){
@@ -252,6 +298,7 @@ void Picture::display(bool applied,bool placed){
    QTimer::singleShot(25,&pipe,[this]{display();});
    return;
   }
+  refused=0;
  }
  if(gnome&&!placed){
   if(placing)return;
@@ -263,7 +310,7 @@ void Picture::display(bool applied,bool placed){
 }
 
 void Picture::apply(const QJsonObject& msg){
- if(placing){queuedUpdate=msg;return;}
+ if(placing||(layer&&arranging())){queuedUpdate=msg;return;}
  auto& g=geometry;
  if(msg.contains("zoom"))g.scale(msg["zoom"].toInt(),g.rect.center());
  if(msg.contains("x"))g.rect.moveTopLeft({msg["x"].toInt(),msg["y"].toInt()});
@@ -316,15 +363,12 @@ int runPin(QApplication& app,QIODevice& pipe){
    }
    g.original=g.rect.size();
    if(pin.layer){
-    // Layer roles are bound to one output for the life of a surface.
-    // Discard stale masks before they could intercept input on a new layout.
-    const auto layoutChanged=[&app]{app.quit();};
-    QObject::connect(&app,&QGuiApplication::screenAdded,&pipe,layoutChanged);
-    QObject::connect(&app,&QGuiApplication::screenRemoved,&pipe,layoutChanged);
-    for(auto* screen:app.screens()){
-     QObject::connect(screen,&QScreen::geometryChanged,&pipe,layoutChanged);
-     pin.views.push_back(std::make_unique<Surface>(pin,screen));
-    }
+    app.setQuitOnLastWindowClosed(false);   // the pin outlives its display
+    pin.settle.setSingleShot(true);pin.settle.setInterval(250);
+    QObject::connect(&pin.settle,&QTimer::timeout,&pipe,[&]{pin.arrange();});
+    QObject::connect(&app,&QGuiApplication::screenAdded,&pipe,[&]{pin.layoutChanged();});
+    QObject::connect(&app,&QGuiApplication::screenRemoved,&pipe,[&]{pin.layoutChanged();});
+    pin.cover();
    }else pin.views.push_back(std::make_unique<Surface>(pin,primary));
    pin.display();
   }
