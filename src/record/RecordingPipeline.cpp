@@ -119,7 +119,7 @@ QString captureBranch(const char* source, const char* tap, const QString& device
     return QStringLiteral(" pulsesrc name=%1 device=%2%5 ! audioconvert ! audioresample ! %3 ! identity name=%4 silent=true").arg(QString::fromLatin1(source), shellQuote(device), QString::fromLatin1(mixFormat), QString::fromLatin1(tap), pin);
 }
 QString audioEncodeBranch(const QString& audioEncoder) {
-    return QStringLiteral(" ! audioconvert ! audio/x-raw,rate=48000,channels=2 ! %1 name=aenc ! aacparse ! queue name=aq max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! mux.").arg(audioDescription(audioEncoder));
+    return QStringLiteral(" ! audioconvert ! audio/x-raw,rate=48000,channels=2 ! %1 name=aenc ! aacparse name=aacp ! queue name=aq max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! mux.").arg(audioDescription(audioEncoder));
 }
 // The element's running time now, or -1 before it has a clock.
 gint64 runningNow(GstElement* element) {
@@ -783,7 +783,7 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
                        .arg(encoderFormat(encoder),
                             colorimetry.isEmpty() ? QString() : QStringLiteral(",colorimetry=") + colorimetry,
                             QString::number(options.fps))
-                   + encodeQueue() + QStringLiteral(" ! %1 name=venc ! h264parse ! queue name=vq max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! matroskamux name=mux ! filesink name=sink location=%2")
+                   + encodeQueue() + QStringLiteral(" ! %1 name=venc ! h264parse name=h264p ! queue name=vq max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! matroskamux name=mux ! filesink name=sink location=%2")
                          .arg(videoEncoderDescription(encoder, kbps, options.fps, encoded, options.allCores, vaVbr.amdDevice, vaVbr.supportsBoundedVbr), shellQuote(options.output));
     const bool mixed = options.audio && options.microphone && !audioEncoder.isEmpty();
     if (mixed)
@@ -793,7 +793,7 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
     else if (options.microphone && !audioEncoder.isEmpty())
         description += captureBranch("msrc", "mtap", options.microphoneDevice) + audioEncodeBranch(audioEncoder);
     else if (options.audio && !audioEncoder.isEmpty())
-        description += QStringLiteral(" pulsesrc name=asrc device=%1 ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 ! %2 name=aenc ! aacparse ! queue name=aq max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! mux.")
+        description += QStringLiteral(" pulsesrc name=asrc device=%1 ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 ! %2 name=aenc ! aacparse name=aacp ! queue name=aq max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! mux.")
             .arg(shellQuote(options.audioDevice), audioDescription(audioEncoder));
     GError* error = nullptr;
     GstElement* pipeline = gst_parse_launch(description.toUtf8().constData(), &error);
@@ -1154,6 +1154,20 @@ QJsonObject RecordingPipeline::status() const {
 void RecordingPipeline::stop(std::function<void(Error, qint64)> done) {
     if (!pipeline_) { done({"recording_state", putgd::strings::record::recording_pipeline::nothing_is_recording(), {}}, 0); return; }
     if (stopping_) { done({"recording_busy", putgd::strings::record::recording_pipeline::already_stopping(), {}}, 0); return; }
+    // What is on its way through the encoders still belongs to the clip, so EOS starts behind the sources.
+    drain({"asrc", "msrc", "src"}, std::move(done));
+}
+// A failure in the middle of a capture (#4589): the file is closed properly, with its length and its index, by EOS from
+// the first place the failure did not reach, and the session hears of it once that is done.
+void RecordingPipeline::finishAfter(const Error& error, const QString& failed) {
+    debugLog("capture failed, closing the clip: " + error.message);
+    finishing_ = true;
+    auto done = [this, error](Error, qint64 retained) { emit this->failed(error, retained); };
+    if (failed == "src") drain({"asrc", "msrc", "src"}, done);
+    else drain({failed == "h264p" ? "h264p" : failed == "venc" ? "venc" : "eq", "aacp"}, done);
+    emit finishing();
+}
+void RecordingPipeline::drain(std::initializer_list<const char*> before, std::function<void(Error, qint64)> done) {
     stopping_ = true;
     stopCallback_ = std::move(done);
     // What is still in flight is encoded with its repeats, so the clip ends at
@@ -1172,7 +1186,7 @@ void RecordingPipeline::stop(std::function<void(Error, qint64)> done) {
     // EOS once the other branch's EOS lets the muxer drain it, and no wait reaches
     // the main thread.
     QList<GstPad*> entries;
-    for (const char* name : {"asrc", "msrc", "src"}) {
+    for (const char* name : before) {
         GstElement* source = gst_bin_get_by_name(GST_BIN(pipeline_), name);
         GstPad* pad = source ? gst_element_get_static_pad(source, "src") : nullptr;
         if (GstPad* peer = pad ? gst_pad_get_peer(pad) : nullptr) entries.append(peer);
@@ -1214,16 +1228,27 @@ void RecordingPipeline::poll() {
         }
         GError* e = nullptr; gchar* debug = nullptr;
         gst_message_parse_error(message, &e, &debug);
+        const QString srcName = GST_MESSAGE_SRC(message) ? QString::fromUtf8(GST_OBJECT_NAME(GST_MESSAGE_SRC(message))) : QString();
+        // The clip is being closed after a failure: the elements before the muxer may complain about it, and it goes on.
+        const bool writing = srcName == "mux" || srcName == "sink" || srcName == "vq" || srcName == "aq";
+        if (finishing_ && !writing) {
+            debugLog(QStringLiteral("closing the clip: %1: %2").arg(srcName, e ? QString::fromUtf8(e->message) : QString()));
+            if (e) g_error_free(e);
+            g_free(debug);
+            gst_message_unref(message);
+            continue;
+        }
         if (streamSizeMismatch_.load()) {
             if (e) g_error_free(e);
             g_free(debug);
             gst_message_unref(message);
             const auto retained = retainedUs();
+            Error error{"recording_failed", putgd::strings::record::recording_pipeline::stream_frame_size_mismatch(), {{"reason", "stream_size_mismatch"}, {"element", srcName}}};
+            if (!stopping_ && retained > 0) { gst_object_unref(bus); finishAfter(error, srcName); return; }
             tearDown();
             gst_object_unref(bus);
-            Error error{"recording_failed", putgd::strings::record::recording_pipeline::stream_frame_size_mismatch(), {{"reason", "stream_size_mismatch"}}};
             if (stopCallback_) { auto callback = std::move(stopCallback_); stopCallback_ = {}; callback(error, retained); }
-            else emit failed(error);
+            else emit failed(error, retained);
             return;
         }
         // A compositor that refused the unthrottled request after PLAYING, or a
@@ -1231,7 +1256,6 @@ void RecordingPipeline::poll() {
         // relaunch with the fallback while nothing has been encoded yet. Leave
         // microphone disconnects and closed-window source errors to their own
         // recovery handlers below.
-        const QString srcName = GST_MESSAGE_SRC(message) ? QString::fromUtf8(GST_OBJECT_NAME(GST_MESSAGE_SRC(message))) : QString();
         const bool notNegotiated = e && e->domain == GST_STREAM_ERROR && (e->code == GST_STREAM_ERROR_FORMAT || (debug && std::strstr(debug, "not-negotiated")));
         const bool skipFallback = srcName == "msrc" || (srcName == "src" && options_.reopenableSource && !notNegotiated && !unthrottled_);
         if (!skipFallback && (unthrottled_ || gpuConvert_) && !stopping_ && framesEncoded() == 0) {
@@ -1247,9 +1271,9 @@ void RecordingPipeline::poll() {
             gst_message_unref(message);
             gst_object_unref(bus);
             if (relaunchFallback(dropGpu, dropUnthrottled)) return;
-            if (pipewireUnreachable_) { emit failed(pipewireUnreachable(relaunchFailures_)); return; }
-            if (streamSizeMismatch_.load()) { emit failed({"recording_failed", putgd::strings::record::recording_pipeline::stream_frame_size_mismatch(), {{"reason", "stream_size_mismatch"}}}); return; }
-            emit failed({"recording_failed", putgd::strings::record::recording_pipeline::recording_failed_the_video_stream(), {{"attempts", QJsonArray::fromStringList(relaunchFailures_)}}});
+            if (pipewireUnreachable_) { emit failed(pipewireUnreachable(relaunchFailures_), 0); return; }
+            if (streamSizeMismatch_.load()) { emit failed({"recording_failed", putgd::strings::record::recording_pipeline::stream_frame_size_mismatch(), {{"reason", "stream_size_mismatch"}}}, 0); return; }
+            emit failed({"recording_failed", putgd::strings::record::recording_pipeline::recording_failed_the_video_stream(), {{"attempts", QJsonArray::fromStringList(relaunchFailures_)}}}, 0);
             return;
         }
         // #1364: a microphone that goes away must not end or damage the recording.
@@ -1264,7 +1288,7 @@ void RecordingPipeline::poll() {
             loseMicrophone(reason);
             continue;
         }
-        Error error{"recording_failed", putgd::strings::record::recording_pipeline::capture_failed_message(e ? QString::fromUtf8(e->message) : QString()), {{"debug", QString::fromUtf8(debug ? debug : "").left(512)}}};
+        Error error{"recording_failed", putgd::strings::record::recording_pipeline::capture_failed_message(e ? QString::fromUtf8(e->message) : QString()), {{"debug", QString::fromUtf8(debug ? debug : "").left(512)}, {"element", srcName}}};
         // A PipeWire stream source failing (the desktop's Stop Screen Sharing
         // indicator, a closed window, or an old pipewiresrc refusing KWin's
         // renegotiation after a resize) leaves the clip open so the session can
@@ -1299,10 +1323,11 @@ void RecordingPipeline::poll() {
         g_free(debug);
         gst_message_unref(message);
         const auto retained = retainedUs();
+        if (!stopping_ && !writing && retained > 0) { gst_object_unref(bus); finishAfter(error, srcName); return; }
         tearDown();
         gst_object_unref(bus);
         if (stopCallback_) { auto callback = std::move(stopCallback_); stopCallback_ = {}; callback(error, retained); }
-        else emit failed(error);
+        else emit failed(error, retained);
         return;
     }
     gst_object_unref(bus);
@@ -1485,6 +1510,6 @@ void RecordingPipeline::tearDown() {
     if (!microphone_.drift.isEmpty()) debugLog("audio tap microphone (buffer:ms from contiguous@ms): " + microphone_.drift.join(' '));
     if (!system_.drift.isEmpty()) debugLog("audio tap system (buffer:ms from contiguous@ms): " + system_.drift.join(' '));
     if (repeatSkip_.skipped.load()) debugLog(QStringLiteral("repeats: %1 skipped before the encoder").arg(repeatSkip_.skipped.load()));
-    stopping_ = false;
+    stopping_ = finishing_ = false;
 }
 }

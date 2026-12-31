@@ -65,6 +65,8 @@ private:
     void sourceLost(const Error&);
     // Finishes a running capture on its own and opens review, like a budget stop.
     void endCapture(const QString& reason);
+    // After a capture that failed: review with what was recorded, or the failure when there is nothing to play.
+    void endedByError(Error, qint64 retainedUs);
     QString portalTokenKey() const;
     QString loadPortalToken() const;
     void storePortalToken(const QString&) const;

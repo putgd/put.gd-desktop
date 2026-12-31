@@ -16,6 +16,7 @@
 #include <atomic>
 #include <deque>
 #include <functional>
+#include <initializer_list>
 #include <gst/gst.h>
 #include <mutex>
 #include <thread>
@@ -127,7 +128,10 @@ public:
     qint64 framesDropped() const;
     QJsonObject status() const;
 signals:
-    void failed(putgd::Error);
+    // The capture ended with an error. What was recorded before it (retainedUs, 0 for nothing) stays in the clip.
+    void failed(putgd::Error, qint64 retainedUs);
+    // It is about to: the clip is being closed after a failure, and failed() follows.
+    void finishing();
     // The PipeWire source failed while reopenableSource is set; once per failure.
     void sourceLost(putgd::Error);
     // A start attempt's native source failed with a resource error, emitted
@@ -252,6 +256,9 @@ private:
     // Tries every encoder (and converter / PipeWire request) for these options.
     bool launchAny(const Options&, const QString& audioEncoder, QStringList& failures, bool* microphoneFailed);
     void poll();
+    void finishAfter(const Error&, const QString& failed);
+    // Sends EOS into each branch behind the named elements and reports once the file is closed, or stopDrainMs is over.
+    void drain(std::initializer_list<const char*> before, std::function<void(Error, qint64)> done);
     void tearDown();
     RecordingStorage storage() const;
     // The pipeline's running time now, or -1 before it has a clock.
@@ -290,7 +297,7 @@ private:
     qint64 budget_ = 0;
     QElapsedTimer storageClock_;
     QJsonObject diskStop_;
-    bool stopping_ = false, budgetSignalled_ = false;
+    bool stopping_ = false, finishing_ = false, budgetSignalled_ = false;
     std::function<void(Error, qint64)> stopCallback_;
 };
 }

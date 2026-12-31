@@ -1275,7 +1275,7 @@ text = "The screen stream changed size and no longer matches the selected region
 context = "User feedback and command results for recording a screen or window."
 
 [record.recording_pipeline.the_disk_filled_up_before]
-text = "The disk filled up before the recording could finish saving. No reviewable recording was saved. Free up space and try again."
+text = "The disk filled up before the recording could finish saving. Free up space and try again."
 context = "User feedback and command results for recording a screen or window."
 
 [record.recording_pipeline.the_microphone_could_not_be]

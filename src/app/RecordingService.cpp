@@ -789,7 +789,23 @@ void RecordingService::stoppedOnBudget(Session& s, const QJsonObject& observed) 
     s.stopDetails = details;
     logging::warning(logRecording(), "Recording stopped on its budget", {{"operationId", s.op.id}, {"stop", details}});
     backend_->control(s.op.id, "notice", {{"text", details["message"]}}, [](Error, QJsonObject) {});
-    emit budgetStopped(s.op.id, details);
+    emit stoppedEarly(s.op.id, "recording_budget_stopped", details);
+}
+// The capture failed and the helper kept what was recorded until then (#4589): the same places say why it ended.
+void RecordingService::stoppedOnError(Session& s, const QJsonObject& observed) {
+    namespace label = putgd::strings::resident::recording_service;
+    const auto cause = observed["cause"].toObject();
+    const auto element = cause["details"].toObject()["element"].toString(), at = clockText(s.duration);
+    const bool diskFull = cause["code"].toString() == "recording_disk_full";
+    QJsonObject details{{"reason", diskFull ? "disk_space" : element == "venc" ? "encoder_failed" : element == "src" ? "source_failed" : "capture_failed"}, {"durationUs", double(s.duration)}, {"cause", cause}};
+    details["message"] = diskFull ? label::stopped_disk_full(at)
+        : element == "venc" ? label::stopped_encoder_failed(at)
+        : element == "src" ? label::stopped_source_failed(at)
+        : label::stopped_capture_failed(at, cause["message"].toString());
+    s.stopDetails = details;
+    logging::warning(logRecording(), "Recording ended by an error, clip kept", {{"operationId", s.op.id}, {"stop", details}});
+    backend_->control(s.op.id, "notice", {{"text", details["message"]}}, [](Error, QJsonObject) {});
+    emit stoppedEarly(s.op.id, "recording_stopped_early", details);
 }
 void RecordingService::noteCaptured(Session& s, const QJsonObject& result, bool required) {
     const auto sources = result["audioSources"].toObject();
@@ -1059,6 +1075,7 @@ void RecordingService::handleEvent(const QJsonObject& event) {
         updateCanvas(s.canvas, event["canvas"]);
         recording::clampAnimationSize(s.config, s.canvas, limits(s.op.settings));
         if (s.stopReason == "budget") stoppedOnBudget(s, event["stopDetails"].toObject());
+        else if (s.stopReason == "error") stoppedOnError(s, event["stopDetails"].toObject());
         if (s.stopReason == "user") keepDiagnosticClip(s);
         transition(s, RecordingState::Reviewing);
     } else if (kind == "reviewBehind" && s.state == RecordingState::Reviewing) {
