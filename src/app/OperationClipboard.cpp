@@ -200,6 +200,44 @@ void OperationService::beginUploadCopies(const Operation& op,bool importing) {
  }
  if(currentCopy_&&!currentCopy_->upload){if(currentCopy_->preparationState)currentCopy_->preparationState->cancelled->store(true);source_.invalidateCopyEligibility();}
 }
+void OperationService::refreshCopyAtSubmission(Operation& op,bool upload) {
+ windowCopies_.remove(op.id);
+ const auto revision=source_.clipboardRevision();
+ if(!upload) {
+  abandonUploadCopies(op.id);
+  op.invocation=invocation_;
+  op.clipboardRevision=revision;
+  return;
+ }
+ op.clipboardRevision=revision;
+ const auto state=uploadCopies_.value(op.id);
+ if(!state) {
+  auto created=std::make_shared<UploadCopy>();
+  created->operation=op;created->epoch=uploadCopyEpoch_;created->revision=revision;
+  created->cancellation=active_.value(op.id);
+  uploadCopies_.insert(op.id,created);
+  if(op.settings.uploadClipboardBehavior=="list")joinUploadList(created);
+  return;
+ }
+ if(state->recorded)return;
+ const bool unchanged=state->epoch==uploadCopyEpoch_&&state->revision==revision;
+ if(!unchanged) {
+  if(const auto group=state->group;group&&!state->finished) {
+   // One list with earlier uploads: those keep their own clipboard expectation, this upload starts fresh.
+   group->members.remove(state->operation.invocation);
+   --group->pending;
+   settleUploadGroup(group);
+   state->group.reset();
+   state->waitingForGroup=false;
+  }
+  state->operation=op;
+  state->epoch=uploadCopyEpoch_;
+  state->revision=revision;
+  if(op.settings.uploadClipboardBehavior=="list")joinUploadList(state);
+ } else {
+  state->operation=op;
+ }
+}
 // #4464: a copy made in the window that also uploads (the image editor, the recording review) belongs to that upload: its link still
 // follows it. Call right after invalidateCopyEligibility(). Nothing changes until that copy is on the clipboard, so when it fails or
 // put.gd copies something else after it, the upload still keeps off what is there. The answer comes before the next queued copy starts.

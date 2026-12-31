@@ -549,20 +549,59 @@ private slots:
   Operation op;QVERIFY(settled(h,id,op));QCOMPARE(op.stateName(),QString("completed"));
   const auto item=op.items.value(0);QCOMPARE(item.uploadStatus,QString("uploaded"));QCOMPARE(item.encrypted(),request);QCOMPARE(h.provider->uploads.load(),1);
  }
- // #4464: Copy path in the review, then Upload: the link follows. Copied elsewhere in between, it doesn't.
- void linkFollowsTheReviewsCopyPath_data(){QTest::addColumn<bool>("elsewhere");QTest::newRow("copy path")<<false;QTest::newRow("copy path, then copied elsewhere")<<true;}
+ // #4464, #4598: copies made before clicking Upload in Review (Copy path, during recording, or in another app while reviewing)
+ // still allow the uploaded recording's link to be copied.
+ void linkFollowsTheReviewsCopyPath_data(){
+  QTest::addColumn<QString>("when");
+  QTest::newRow("copy path")<<"copy_path";
+  QTest::newRow("copy path, then copied elsewhere before upload")<<"during_review";
+  QTest::newRow("copied elsewhere during recording")<<"during_recording";
+ }
  void linkFollowsTheReviewsCopyPath(){
-  QFETCH(bool,elsewhere);
+  QFETCH(QString,when);
   Harness h(false);uploadRecordings(h,{});PUTGD_TRY_VERIFY(h.operations->ready());
-  const auto id=reviewing(h);QVERIFY(!id.isEmpty());
-  // Nothing saved yet: nothing to copy.
-  h.backend->sink({{"id",id},{"event","copyPathRequested"}});QCOMPARE(h.source.copies,0);
-  const auto path=h.dir.filePath("copy.mp4");QVERIFY(!h.rec("saveCopy",{{"id",id},{"path",path}}).error);PUTGD_TRY_COMPARE(h.state(id),QString("reviewing"));
-  h.backend->sink({{"id",id},{"event","copyPathRequested"}});PUTGD_TRY_COMPARE(h.source.copied.text,path);putgd::test::settle(50);
-  if(elsewhere)++h.source.revision;
+  QString id;
+  if(when=="during_recording"){
+   id=h.prepareReady();QVERIFY(!id.isEmpty());
+   QVERIFY(!h.rec("start",{{"id",id}}).error);
+   ++h.source.revision;
+   QCOMPARE(h.rec("stop",{{"id",id}}).result["state"].toString(),QString("reviewing"));
+  }else{
+   id=reviewing(h);QVERIFY(!id.isEmpty());
+   // Nothing saved yet: nothing to copy.
+   h.backend->sink({{"id",id},{"event","copyPathRequested"}});QCOMPARE(h.source.copies,0);
+   const auto path=h.dir.filePath("copy.mp4");QVERIFY(!h.rec("saveCopy",{{"id",id},{"path",path}}).error);PUTGD_TRY_COMPARE(h.state(id),QString("reviewing"));
+   h.backend->sink({{"id",id},{"event","copyPathRequested"}});PUTGD_TRY_COMPARE(h.source.copied.text,path);putgd::test::settle(50);
+   if(when=="during_review")++h.source.revision;
+  }
   windowUpload(h,id);
-  Operation op;QVERIFY(settled(h,id,op));QCOMPARE(op.stateName(),QString("completed"));QCOMPARE(op.copyStatus,QString(elsewhere?"suppressed":"copied"));
-  QCOMPARE(h.source.copied.text,elsewhere?path:op.items.first().link());
+  Operation op;QVERIFY(settled(h,id,op));QCOMPARE(op.stateName(),QString("completed"));QCOMPARE(op.copyStatus,QString("copied"));
+  QCOMPARE(h.source.copied.text,op.items.first().link());
+ }
+ // #4598: a copy made after clicking Upload in Review (during export or during upload) keeps the link off the clipboard.
+ void copyAfterReviewUploadSuppressesTheLink_data(){
+  QTest::addColumn<QString>("phase");
+  QTest::newRow("during export")<<"export";
+  QTest::newRow("during upload")<<"upload";
+ }
+ void copyAfterReviewUploadSuppressesTheLink(){
+  QFETCH(QString,phase);
+  Harness h(false);uploadRecordings(h,{});h.provider->dispatcher=h.operations.get();PUTGD_TRY_VERIFY(h.operations->ready());
+  const auto id=reviewing(h);QVERIFY(!id.isEmpty());
+  if(phase=="export")h.backend->deferExports=true;
+  else h.provider->deferUploads=true;
+  windowUpload(h,id);
+  if(phase=="export"){
+   PUTGD_TRY_COMPARE(h.backend->pendingExports.size(),1);
+   ++h.source.revision;
+   h.backend->pendingExports.takeFirst()();
+  }else{
+   PUTGD_TRY_COMPARE_WITH_TIMEOUT(h.provider->completions.size(),1,20000);
+   ++h.source.revision;
+   h.provider->completions.takeFirst()();
+  }
+  Operation op;QVERIFY(settled(h,id,op));QCOMPARE(op.stateName(),QString("completed"));QCOMPARE(op.copyStatus,QString("suppressed"));
+  QCOMPARE(h.source.copies,0);
  }
  // The review's window writes the clipboard itself only where put.gd can't. Another refusal can mean something was just copied elsewhere.
  void reviewCopiesThePathItselfOnlyWithoutAClipboard_data(){QTest::addColumn<QString>("code");QTest::addColumn<bool>("inWindow");
