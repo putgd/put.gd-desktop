@@ -75,6 +75,9 @@ public:
     // Backend alone: "vaapi", "cuda", "software", or empty when closed.
     QString backend() const { return backend_; }
     int hardwareFrames() const { return hwFrames_; }
+    // Wall-clock duration (ms) of the most recent hardware-to-software frame
+    // transfer (0 when decoding in software).
+    double lastTransferMs() const { return lastTransferMs_; }
 
     // Transfers `frame` to system memory in place when it is a GPU frame
     // (preserving timestamps and color properties). When `targetSize` is valid
@@ -111,6 +114,7 @@ private:
     bool hardwareActive_ = false;
     bool simulated_ = false;
     bool hardwareTooSlow_ = false;
+    double lastTransferMs_ = 0.0;
     std::vector<double> transferSamplesMs_;
     QString label_;
     QString backend_;
