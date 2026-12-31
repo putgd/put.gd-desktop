@@ -98,6 +98,7 @@ private:
     // Click highlights (#1364): on X11 the helper reads presses from the X
     // server; elsewhere the resident sends what the desktop reported (`click`).
     X11ClickSource x11Clicks_;
+    void takePictureSize();
     void startClicks();
     // A press in desktop coordinates (and, for a window recording, the window's
     // rectangle at that moment): drawn where it falls in the picture.

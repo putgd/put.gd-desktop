@@ -87,10 +87,10 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
       add_test(NAME recording_storage_integration COMMAND test_recording_storage)
       set_tests_properties(recording_storage_integration PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 90)
       # #3100: the pictures the recorder fetches itself start with the clip, and again for the next encoder.
-      # The real pipeline with a stand-in for the compositor's pictures, so ImageCopySource.cpp stays out.
+      # The real pipeline with a stand-in for the compositor's pictures and for PipeWire's, so ImageCopySource.cpp and PipeWireSource.cpp stay out.
       add_executable(test_recording_image_copy_start tests/integration/test_recording_image_copy_start.cpp
         src/record/RecordingPipeline.cpp src/record/AdaptiveRate.cpp src/record/PauseTimeline.cpp
-        src/record/Microphones.cpp src/record/ClickOverlay.cpp src/record/WaylandAcquisition.cpp src/record/PipeWireSource.cpp)
+        src/record/Microphones.cpp src/record/ClickOverlay.cpp src/record/WaylandAcquisition.cpp)
       target_link_libraries(test_recording_image_copy_start PRIVATE putgd_record_export PkgConfig::PUTGD_GST Qt6::DBus Qt6::Test)
       add_test(NAME recording_image_copy_start_integration COMMAND test_recording_image_copy_start)
       set_tests_properties(recording_image_copy_start_integration PROPERTIES TIMEOUT 60)
@@ -99,6 +99,12 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
       target_link_libraries(test_frame_tap PRIVATE putgd_record_session Qt6::Test)
       add_test(NAME frame_tap_contract COMMAND test_frame_tap)
       set_tests_properties(frame_tap_contract PROPERTIES TIMEOUT 60)
+      # #4553: GNOME sends a scaled display's own pixels; the size the recording expects comes from Mutter's displays.
+      add_executable(test_mutter_screencast tests/integration/test_mutter_screencast.cpp)
+      target_include_directories(test_mutter_screencast PRIVATE tests)
+      target_link_libraries(test_mutter_screencast PRIVATE putgd_record_session Qt6::DBus Qt6::Test)
+      add_test(NAME mutter_screencast_integration COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dbus-session-isolated.conf -- $<TARGET_FILE:test_mutter_screencast>)
+      set_tests_properties(mutter_screencast_integration PROPERTIES TIMEOUT 60)
       add_executable(test_media_probe tests/unit/test_media_probe.cpp)
       target_link_libraries(test_media_probe PRIVATE putgd_record_session Qt6::Test)
       add_test(NAME media_probe_contract COMMAND test_media_probe)

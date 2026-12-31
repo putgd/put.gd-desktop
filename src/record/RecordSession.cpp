@@ -116,6 +116,7 @@ RecordSession::RecordSession(QObject* parent) : QObject(parent), pipeline_(this)
         showBar("stopping");
         pipeline_.stop([this, details](Error error, qint64 durationUs) {
             progress_.stop();
+            takePictureSize();
             closeMicrophone();
             bounds_.hideAll();
             if (bar_) { if (!error && durationUs > 0) bar_->setRetained(durationUs); bar_->hide(); }
@@ -192,6 +193,7 @@ void RecordSession::endCapture(const QString& reason) {
     pipeline_.stop([guard, reason](Error error, qint64 durationUs) {
         if (!guard) return;
         guard->progress_.stop();
+        guard->takePictureSize();
         guard->closeMicrophone();
         guard->bounds_.hideAll();
         if (guard->bar_) { if (!error && durationUs > 0) guard->bar_->setRetained(durationUs); guard->bar_->hide(); }
@@ -400,20 +402,25 @@ void RecordSession::closeMicrophone() {
     // The capture is over: nothing more is read from the X server's pointer either.
     x11Clicks_.stop();
 }
+// Everything after the recording goes by the pictures that are in the clip.
+void RecordSession::takePictureSize() {
+    QSize size = pipeline_.pictureSize(), inClip;
+    qint64 length = 0;
+    if (!pipeline_.running() && !probeClip(workingClip_, length, inClip) && !inClip.isEmpty()) size = inClip;
+    if (!size.isEmpty()) resolved_.canvas = size;
+    // A click's ring is sized in desktop units: canvas pixels for each of them.
+    if (portalTarget_ && resolved_.rect.width() > 0) pipeline_.clicks().setScale(double(resolved_.canvas.width()) / resolved_.rect.width());
+}
 void RecordSession::startClicks() {
-    if (!config_.clickHighlights) return;
-    // The ring is sized in logical pixels: canvas pixels per desktop unit of the recorded area.
-    // Wayland areas are logical; X11 root pixels are the screen's device pixels.
+    if (!config_.clickHighlights || portalTarget_) return;
+    // The ring is sized in desktop units; X11 root pixels are the screen's device pixels.
     double density = 1.0;
-    if (portalTarget_) { if (resolved_.rect.width() > 0) density = double(resolved_.canvas.width()) / resolved_.rect.width(); }
-    else {
-        for (QScreen* screen : QGuiApplication::screens()) {
-            const qreal dpr = screen->devicePixelRatio();
-            if (QRectF(QPointF(screen->geometry().topLeft()) * dpr, QSizeF(screen->geometry().size()) * dpr).contains(QPointF(resolved_.rect.center()))) density = dpr;
-        }
+    for (QScreen* screen : QGuiApplication::screens()) {
+        const qreal dpr = screen->devicePixelRatio();
+        if (QRectF(QPointF(screen->geometry().topLeft()) * dpr, QSizeF(screen->geometry().size()) * dpr).contains(QPointF(resolved_.rect.center()))) density = dpr;
     }
     pipeline_.clicks().setScale(density);
-    if (portalTarget_ || surfaceMode() != SurfaceMode::X11) return;
+    if (surfaceMode() != SurfaceMode::X11) return;
     QString failure;
     QPointer<RecordSession> guard(this);
     // X11: root pixels, or the recorded window's own pixels.
@@ -430,6 +437,7 @@ void RecordSession::click(QPointF desktop, int button, const QRectF& window, qin
     if (!config_.clickHighlights || !pipeline_.running() || button < 1 || button > 3) return;
     // What the frames show: the recorded window where one is recorded, else the recorded area.
     const QRectF area = target_.kind == "window" ? window : QRectF(resolved_.rect);
+    takePictureSize();
     QPointF at;
     if (!mapClick(desktop, area, resolved_.canvas, &at)) return;
     pipeline_.addClick(at, button, ageNs);
@@ -704,7 +712,7 @@ void RecordSession::prepareNative(Reply reply) {
         auto done = [guard, reply, acquisition](Error error, MutterScreenCast::Stream stream) {
             if (!guard) return;
             if (error) { reply(error, {}); return; }
-            guard->finishWayland(stream.node, -1, stream.logical, stream.logical, acquisition, reply);
+            guard->finishWayland(stream.node, -1, stream.logical, stream.logical, acquisition, reply, stream.size);
         };
         if (region) mutter_.recordArea(rect, done);
         else {
@@ -790,8 +798,8 @@ void RecordSession::prepareImageCopy(Reply reply) {
 }
 // `shared` is the monitor or area the stream covers; `streamRect` is what the
 // stream frames show (equal unless a region is cropped out of a portal share).
-// When `streamSize` is valid (a KWin physical-pixel output or region stream,
-// #3455, #3518), it names the PipeWire buffer size in physical pixels and
+// When `streamSize` is valid (an output or region that KWin or Mutter streams in
+// physical pixels, #3455, #3518, #4553), it names the PipeWire buffer size in physical pixels and
 // `streamCrop` (if valid) names the selected region inside it; `resolved.rect`
 // stays in logical desktop coordinates while `resolved.canvas` and `portalCrop_`
 // use physical pixels.
@@ -982,7 +990,11 @@ void RecordSession::begin(Reply reply) {
         options.pipewireFd = portalFd_;
         options.pipewireNode = portalNode_;
         options.crop = portalCrop_;
-        options.expectedStreamSize = portalStreamSize_;
+        // A region cut out of an output KWin streams was placed for exactly that size. Everything else is
+        // recorded at the size it arrives with, whatever the desktop said.
+        const bool cutOut = portalStreamSize_.isValid() && portalCrop_ != kdeEvenRecordingGeometry(portalStreamSize_, {}).crop;
+        if (cutOut) options.expectedStreamSize = portalStreamSize_;
+        else options.followSize = target_.kind != "window";
     }
     if (portalTarget_ && !imageCopy_ && target_.kind == "window") {
         // A window stream changes size with the window (KWin, the portal) or
@@ -1011,6 +1023,7 @@ void RecordSession::begin(Reply reply) {
     // From here the device is the pipeline's; the bar no longer follows the sound server's inputs.
     microphoneWatch_.stop();
     if (options.microphone) levelTimer_.start();
+    takePictureSize();
     startClicks();
     if (pipeline_.microphoneLost() && bar_) bar_->setMicrophoneLost(pipeline_.microphoneLostReason());
     showBar("recording");
@@ -1025,6 +1038,7 @@ void RecordSession::stop(Reply reply) {
     pipeline_.stop([guard, reply](Error error, qint64 durationUs) {
         if (!guard) return;
         guard->progress_.stop();
+        guard->takePictureSize();
         guard->closeMicrophone();
         guard->bounds_.hideAll();
         if (guard->bar_) { if (!error && durationUs > 0) guard->bar_->setRetained(durationUs); guard->bar_->hide(); }

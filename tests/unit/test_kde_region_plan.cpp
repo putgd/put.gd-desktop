@@ -1,4 +1,5 @@
 #include "record/KdeRegionPlan.h"
+#include "record/StreamCrop.h"
 #include <QTest>
 #include <algorithm>
 #include <cmath>
@@ -98,6 +99,24 @@ void verifyPlan(const QRect& requested, const QRect& outputLogical, double scale
 class KdeRegionPlanTest : public QObject {
     Q_OBJECT
 private slots:
+    // Any desktop: what is recorded of frames that come at another size than the screen cast said (#4553).
+    void framesOfAnotherSizeAreTakenAsTheyAre()
+    {
+        using putgd::record::streamCrop;
+        // GNOME at 100, 125, 150 and 200 %: a region of 780x420, without the odd last column.
+        const QSize stated(780, 420);
+        QCOMPARE(streamCrop({780, 420}, stated, {}), QRect(0, 0, 780, 420));
+        QCOMPARE(streamCrop({975, 525}, stated, {}), QRect(0, 0, 974, 524));
+        QCOMPARE(streamCrop({1170, 630}, stated, {}), QRect(0, 0, 1170, 630));
+        QCOMPARE(streamCrop({1560, 840}, stated, {}), QRect(0, 0, 1560, 840));
+        // A region of a whole display that the portal shares, at 100 and at 150 %.
+        const QRect region(100, 51, 640, 360);
+        QCOMPARE(streamCrop({1280, 720}, {1280, 720}, region), region);
+        QCOMPARE(streamCrop({1920, 1080}, {1280, 720}, region), QRect(150, 77, 960, 540));
+        // Never past the frame, and at 100 % as before when the size is not known.
+        QCOMPARE(streamCrop({1920, 1080}, {1280, 720}, {1000, 600, 640, 360}), QRect(1500, 900, 420, 180));
+        QCOMPARE(streamCrop({1921, 1081}, {}, {}), QRect(0, 0, 1920, 1080));
+    }
     void inferScaleRecoversExactFractionalScales() {
         const QList<QSize> modes{{1366, 768}, {1920, 1080}, {2560, 1440}, {3840, 2160}, {1080, 1920}};
         for (const QSize& mode : modes) {

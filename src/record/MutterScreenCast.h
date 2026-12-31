@@ -3,6 +3,7 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QRect>
+#include <QSize>
 #include <QString>
 #include <atomic>
 #include <functional>
@@ -16,7 +17,9 @@ namespace putgd::record {
 class MutterScreenCast final : public QObject {
     Q_OBJECT
 public:
-    struct Stream { quint32 node = 0; QRect logical; };
+    // `size` is the size of the frames in pixels. It is set for monitors and areas recorded at Mutter's own size, and
+    // empty when Mutter does not list its displays.
+    struct Stream { quint32 node = 0; QRect logical; QSize size; };
     using Done = std::function<void(Error, Stream)>;
     explicit MutterScreenCast(QObject* parent = nullptr);
     ~MutterScreenCast() override;
@@ -53,8 +56,8 @@ signals:
 private slots:
     void sessionClosed();
 private:
-    void create(const char* method, const QList<QVariant>& arguments, const QRect& logical, const Error& refused, const QString& label, bool linked = false);
-    void start(const QString& stream, const QRect& logical);
+    void create(const char* method, const QList<QVariant>& arguments, const Stream& expected, const Error& refused, const QString& label, bool linked = false);
+    void start(const QString& stream, const Stream& expected);
     void fail(const Error&);
     // Guards the three paths: the capture loop's thread reads them.
     mutable std::mutex paths_;
