@@ -745,6 +745,25 @@ private slots:
   QCOMPARE(window.focusWidget(),now);
   if(Announcements::supported)PUTGD_TRY_COMPARE(Announcements::said(),QStringList{status->text()});
  }
+ // #4578: in half a screen the update buttons stack; they must not push the card's other controls out of the page.
+ void updateButtonsStackInANarrowWindow(){
+  QTemporaryDir dir;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});QVERIFY(service.save(threeDestinations(),{}));
+  const QJsonObject update{{"supported",true},{"build",QJsonObject{{"version","26.1221.9027"},{"channel","stable"}}},
+   {"install",QJsonObject{{"available",true},{"image","/tmp/synthetic-putgd.AppImage"},{"switch",QJsonObject{{"to","nightly"},{"version","26.1231.12986-nightly"}}}}}};
+  CredentialStore secrets;UiSessionFixture fixture(service,secrets);fixture.server.setUiDiagnostics([&]{return QJsonObject{{"update",update}};});fixture.session.refreshSnapshot();
+  MainWindow window(fixture.session);window.navigate("settings");QVERIFY(window.settings()->showPage("General"));window.resize(1600,900);window.show();
+  auto* install=window.findChild<QPushButton*>("installUpdate");auto* download=window.findChild<QPushButton*>("downloadUpdate");
+  auto* now=window.findChild<QPushButton*>("checkForUpdatesNow");auto* row=window.findChild<QWidget*>("updateActions");QVERIFY(install&&download&&now&&row);
+  PUTGD_TRY_VERIFY(install->isVisible()&&download->isVisible());PUTGD_TRY_COMPARE(install->y(),download->y());
+  QWidget* page=row;while(page&&!qobject_cast<QScrollArea*>(page))page=page->parentWidget();QVERIFY(page);
+  auto* viewport=qobject_cast<QScrollArea*>(page)->viewport();
+  const auto inside=[&](QWidget* widget){return widget->mapTo(viewport,QPoint(widget->width(),0)).x()<=viewport->width();};
+  window.resize(window.minimumWidth(),900);
+  PUTGD_TRY_VERIFY(download->y()>=install->y()+install->height());
+  PUTGD_TRY_VERIFY(inside(install)&&inside(download)&&inside(now));
+  PUTGD_TRY_VERIFY(row->height()>=download->geometry().bottom());
+  window.resize(1600,900);PUTGD_TRY_COMPARE(install->y(),download->y());
+ }
  // #158: a diagnostics package (logs and history) is uploaded only when Upload is
  // ticked for that save; the box never starts ticked, so a plain Save stays local.
  void diagnosticsPackageOffersAWorkingUpload(){
