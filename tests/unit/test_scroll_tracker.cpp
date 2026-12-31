@@ -11775,6 +11775,8 @@ struct LostWheelHarness {
     int64_t answerAt = 0;              // when the desktop says whether the pointer is still there
     std::shared_ptr<std::atomic<putgd::record::PointerCheck>> reply;
     int slack = 0;                     // how far past its end it can be pulled (GTK 4 on Plasma)
+    int held = 0;                      // the screen shows no place above this one until it is drawn again
+    bool begun = false;                // the way to the top is over, and the image begins
     bool here = true, header = false, up = false;
     std::function<int(int)> readAfter;  // when the page reads this step, in ms; never if less than 0
     std::function<void()> tick;
@@ -11823,7 +11825,7 @@ struct LostWheelHarness {
         page = makePage(320, page.h + more);
         more = 0;
       }
-      shot = cropFrame(page, std::min(offset(), end()), height);
+      shot = cropFrame(page, std::min(std::max(offset(), held), end()), height);
       if (header && up) fillRect(shot, 0, 0, shot.w, 40, 30, 60, 90);
       if (film && offset() >= end() - 100 && offset() <= end()) fillFilm(shot, 80, film + end() - offset(), 240, film + 80 + end() - offset(), int(time / 40));
       if (plays) fillFilm(shot, 80, 200, 240, 280, int(time / 40));
@@ -11839,7 +11841,7 @@ struct LostWheelHarness {
       return now;
     }
     std::optional<putgd::record::RunFrame> freshFrame(int) override { time += 20; return frame(); }
-    void clear() override { canvas = MemoryCanvas(320); }
+    void clear() override { canvas = MemoryCanvas(320); begun = true; }
     long long top() const override { return canvas.top(); }
     long long bottom() const override { return canvas.bottom(); }
     bool readRow(long long y, uint8_t* p) const override { return canvas.readRow(y, p); }
@@ -11853,6 +11855,8 @@ struct LostWheelHarness {
     int64_t topMs = 0;
     int64_t endMs = 0;
     int ups = 0, steps = 0;
+    double perNotch = 0;
+    bool gapless = false;              // every row from where the image begins to the page's end
   };
 
   static Outcome run(const char* name, const std::function<void(Page&, putgd::record::SessionOptions&)>& set) {
@@ -11875,6 +11879,9 @@ struct LostWheelHarness {
     out.top = session.stats().topReached;
     out.topMs = session.stats().toTopMs;
     out.whole = page.bottom() - page.top() == page.page.h && page.canvas.image(page.top(), page.bottom()) == page.page.px;
+    const int rows = int(page.bottom() - page.top());
+    out.gapless = rows <= page.page.h && page.canvas.image(page.top(), page.bottom()) == cropFrame(page.page, page.page.h - rows, rows).px;
+    out.perNotch = session.stats().pxPerNotch;
     out.endMs = page.time - page.grewAt;
     out.ups = page.ups;
     out.steps = page.steps;
@@ -12054,6 +12061,124 @@ void testLostWheelStepsToTop() {
     p.readAfter = [](int step) { return step > 3 ? -1 : 0; };
   });
   check("a page that stops answering on the way is not called done", LostWheelHarness::handedBack(gone));
+  // #4473, Firefox on Budgie X11: the page is at its top and the screen still shows it further down. The first step down
+  // draws it again, so the picture jumps up first, by less than a notch or by most of a screen, and may rest there.
+  for (int held : {40, 70, 87, 200, 347}) for (int rest : {0, 90}) {
+    const Outcome late = LostWheelHarness::run("the screen is late at the top", [&](Page& p, SessionOptions& opts) {
+      toTop(p, opts);
+      p.page = makePage(320, 2600);
+      p.rail = 0;
+      p.tick = [&p, held, rest] {
+        const bool down = p.steps > p.ups;
+        if (!down) p.held = held;
+        else if (p.held) { p.held = 0; p.wheeled = p.time + rest; }
+      };
+    });
+    check("a screen that is late at the top is not the person's scrolling", late.by == HandBack::None);
+    check("and no row is lost after it", late.top && LostWheelHarness::ended(late) && late.whole);
+    check("nor does it pass for a shorter notch", late.perNotch > 60);
+  }
+  // It is drawn again as soon as the pointer comes, before the wheel turns: whole, or the second half 30 ms later or
+  // only with the wheel. The page answers the wheel at once, or so late that the picture has rested before.
+  for (int held : {40, 87, 347}) for (int parts : {0, 1, 2}) for (int answer : {0, 200}) {
+    int64_t drawnAt = -1;
+    bool answered = false;
+    const Outcome early = LostWheelHarness::run("the pointer draws the top", [&](Page& p, SessionOptions& opts) {
+      toTop(p, opts);
+      p.page = makePage(320, 2600);
+      p.rail = 0;
+      p.tick = [&, held, parts, answer] {
+        if (drawnAt < 0 && p.begun && p.here && p.steps == p.ups) drawnAt = p.time;
+        const bool half = parts == 1 ? p.time < drawnAt + 30 : parts == 2 && p.steps == p.ups;
+        p.held = drawnAt < 0 ? held : half ? held / 2 : 0;
+        if (!answered && p.steps > p.ups) { answered = true; p.wheeled += answer; }
+      };
+    });
+    // The jump is no answer to the wheel: two notches would pass for one.
+    const bool notch = early.perNotch > 60 && early.perNotch < 120;
+    if (drawnAt < 0 || early.by != HandBack::None || !early.whole || !notch)
+      std::printf("the pointer draws the top, held %d parts %d answer %d: drawn at %lld ms, top after %lld ms, %s by '%s' reached %d top %d whole %d gapless %d, %.1f px per notch, %d steps, %d up\n", held, parts, answer,
+                  static_cast<long long>(drawnAt), static_cast<long long>(early.topMs), toString(early.end), toString(early.by), early.reached, early.top, early.whole, early.gapless, early.perNotch, early.steps, early.ups);
+    check("a top drawn when the pointer comes is not the person's scrolling", drawnAt >= 0 && early.by == HandBack::None);
+    check("nor loses a row or a part of the notch", early.top && LostWheelHarness::ended(early) && early.whole && notch);
+  }
+  // It is drawn in two parts after the wheel turned, further apart than the picture has to rest.
+  for (int held : {87, 200, 347}) {
+    int64_t turnedAt = -1;
+    const Outcome apart = LostWheelHarness::run("the late top comes in two parts", [&](Page& p, SessionOptions& opts) {
+      toTop(p, opts);
+      p.page = makePage(320, 2600);
+      p.rail = 0;
+      p.tick = [&, held] {
+        if (turnedAt < 0 && p.steps > p.ups) { turnedAt = p.time; p.wheeled += 400; }
+        p.held = turnedAt < 0 ? held : p.time < turnedAt + 300 ? held / 2 : 0;
+      };
+    });
+    const bool notch = apart.perNotch > 60 && apart.perNotch < 120;
+    if (apart.by != HandBack::None || !apart.whole || !notch)
+      std::printf("the late top comes in two parts, held %d: %s by '%s' whole %d gapless %d, %.1f px per notch, %d steps, %d up\n", held, toString(apart.end), toString(apart.by), apart.whole, apart.gapless,
+                  apart.perNotch, apart.steps, apart.ups);
+    check("a late top in two parts is not the person's scrolling", apart.by == HandBack::None);
+    check("nor a part of the notch, and loses no row", apart.top && LostWheelHarness::ended(apart) && apart.whole && notch);
+  }
+  // One frame shows the jump and the whole notch: it is below the place the screen stood at, or above it. What the
+  // screen never showed is not in the image, but nothing is left out from there on. Nor where the next step gets lost
+  // and no other wheel point is tried first, as with the pointer's rest inside the frame.
+  for (int held : {40, 87, 200, 347}) for (bool lost : {false, true}) {
+    const Outcome unseen = LostWheelHarness::run("the late top is never seen", [&](Page& p, SessionOptions& opts) {
+      toTop(p, opts);
+      if (lost) {
+        opts.away = RunPoint{300, 470};
+        p.readAfter = [&p](int step) { return p.ups < step && step == p.ups + 2 ? -1 : 0; };
+      }
+      p.page = makePage(320, 2600);
+      p.rail = 0;
+      p.tick = [&p, held] {
+        if (p.steps == p.ups) p.held = held;
+        else if (p.held) { p.held = 0; p.wheeled -= 1000; }
+      };
+    });
+    if (!LostWheelHarness::ended(unseen) || !unseen.gapless || unseen.perNotch <= 60 || unseen.perNotch >= 120)
+      std::printf("the late top is never seen, held %d lost %d: %s by '%s' reached %d top %d gapless %d, %.1f px per notch, %d steps, %d up\n", held, lost, toString(unseen.end), toString(unseen.by),
+                  unseen.reached, unseen.top, unseen.gapless, unseen.perNotch, unseen.steps, unseen.ups);
+    check("a late top that no frame shows costs no row further down", unseen.top && LostWheelHarness::ended(unseen) && unseen.gapless);
+    check("and does not pass for a shorter notch", unseen.perNotch > 60 && unseen.perNotch < 120);
+  }
+  // The late top is all that moves, and then the page answers no wheel: that is not its end (#2725).
+  for (int held : {87, 347}) for (bool pointer : {true, false}) {
+    const Outcome dead = LostWheelHarness::run("the late top, then nothing", [&](Page& p, SessionOptions& opts) {
+      toTop(p, opts);
+      p.page = makePage(320, 2600);
+      p.rail = 0;
+      p.readAfter = [&p](int step) { return step > p.ups ? -1 : 0; };
+      p.tick = [&p, held, pointer] {
+        if (!p.begun) p.held = held;
+        else if (pointer ? p.here : p.steps > p.ups) p.held = 0;
+      };
+    });
+    if (!LostWheelHarness::handedBack(dead))
+      std::printf("the late top, then nothing, held %d pointer %d: %s by '%s' reached %d, %d steps, %d up\n", held, pointer, toString(dead.end), toString(dead.by), dead.reached, dead.steps, dead.ups);
+    check("a late top does not make a page that stopped answering look done", LostWheelHarness::handedBack(dead));
+  }
+  // A person who scrolls down and up again there is still the person, before the first step or during it.
+  for (bool before : {true, false}) for (int back : {200, 400}) {
+    int64_t downAt = -1;
+    bool up = false;
+    const Outcome person = LostWheelHarness::run("the person scrolls at the top", [&](Page& p, SessionOptions& opts) {
+      toTop(p, opts);
+      p.page = makePage(320, 2600);
+      p.rail = 0;
+      p.tick = [&, before, back] {
+        if (downAt < 0 && (before ? p.begun : p.steps > p.ups)) { downAt = p.time; p.turn(400); }
+        if (downAt >= 0 && !up && p.steps > p.ups && p.time - downAt >= 200) { up = true; p.turn(-back); }
+      };
+    });
+    if (!up || person.by != HandBack::Scrolled || person.steps != person.ups + 1)
+      std::printf("the person scrolls at the top, before %d back %d: down at %lld ms, up %d, %s by '%s' reached %d, %d steps, %d up\n", before, back, static_cast<long long>(downAt), up,
+                  toString(person.end), toString(person.by), person.reached, person.steps, person.ups);
+    check("scrolling up at the top pauses as before", up && person.by == HandBack::Scrolled && !person.reached);
+    check("in the first step down", person.steps == person.ups + 1);
+  }
 }
 
 // #3674: a playing video that fills the first screen. Going back doesn't find
