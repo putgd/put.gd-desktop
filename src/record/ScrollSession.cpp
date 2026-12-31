@@ -1153,8 +1153,12 @@ void ScrollSession::stayUntilAnswered() {
 void ScrollSession::autoTick() {
     const int64_t now = clock_.nowMs();
     // The page answered a step just after that one counted as still: it settles as
-    // any other. Else the page's end is compared with the screen from before.
-    if (phase_ == Phase::Step && stillSteps_ > 0 && stepFirstMoveAt_ >= 0) phase_ = Phase::Settle;
+    // any other. Else the page's end is compared with the screen from before. Only a
+    // step down that took the page down, and the rest of its way is still to come.
+    if (phase_ == Phase::Step && stillSteps_ > 0 && stepSentAt_ >= 0 && stepNotches_ > 0 && stepFirstMoveAt_ >= 0 && stepMoved_ > 0) {
+        phase_ = Phase::Settle;
+        if (owed_ > 0) pending_ = owed_;
+    }
     if (phase_ == Phase::Step) {
         if (now < nextStepAt_) return;
         const int notches = planNotches();
