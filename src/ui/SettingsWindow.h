@@ -14,7 +14,7 @@
 #include <QSet>
 #include <QPixmap>
 #include <QUrl>
-class QAction;class QToolButton;class QTabWidget;class QListWidget;class QScrollArea;class QSpinBox;class QDoubleSpinBox;class QTimer;class QComboBox;class QLineEdit;class QCheckBox;class QLabel;class QPushButton;class QPlainTextEdit;class QDialog;class QFormLayout;class QGridLayout;class QProgressBar;
+class QAction;class QToolButton;class QTabWidget;class QListWidget;class QScrollArea;class QSpinBox;class QDoubleSpinBox;class QTimer;class QComboBox;class QLineEdit;class QCheckBox;class QLabel;class QPushButton;class QPlainTextEdit;class QDialog;class QFormLayout;class QGridLayout;class QProgressBar;class QVBoxLayout;class QHBoxLayout;
 namespace putgd {
 class ShortcutEditor;class CustomUploaderPanel;class DavDestinationPanel;class SftpPanel;
 class GcsPanel;class GDrivePanel;class DropboxPanel;class CatboxPanel;class UguuPanel;class ImgurPanel;class OtherUploadsCard;class ErrorLogPage;namespace Ui{class Banner;class ActivityStrip;}
@@ -53,11 +53,12 @@ public:
  void setLocaleForTesting(QString locale) {localeOverride_=std::move(locale);showTextLanguages();}
  QString currentPage()const;
  bool showPage(const QString& key);
+ void ensureCurrentPage();
  // ui.settingsPage: show a page, or read one's cards and their visible rows as a user sees them.
  void settingsPageCommand(const QJsonObject& params,std::function<void(Error,QJsonObject)> reply);
  // ui.hotkeys: inspect rows and page state, or set, clear, restore or check hotkeys through the page's path.
  void hotkeysCommand(const QJsonObject& params,std::function<void(Error,QJsonObject)> reply);
- ShortcutEditor* shortcutEditor() const { return shortcuts_; }
+ ShortcutEditor* shortcutEditor() const;
  // General → Updates (#293), scrolled into view.
  void showUpdates();
  // #2118: destination profileId's Encrypted links card, its Test upload and link focused when offered;
@@ -127,7 +128,7 @@ public:
  void showErrorLog(const QJsonObject& target={});
  // ui.errorLog: the page's controls, driven the way a user does.
  void errorLogCommand(const QJsonObject& params,std::function<void(Error,QJsonObject)> reply);
- ErrorLogPage* errorLog()const{return errorLogPage_;}
+ ErrorLogPage* errorLog()const;
  // Selects that destination in the list as Destinations shows it (the draft's order); false when it isn't there.
  bool selectDestination(const QString& profileId);
 signals:
@@ -148,8 +149,71 @@ protected:
  bool eventFilter(QObject*,QEvent*)override;
  void showEvent(QShowEvent*)override;
 private:
+ bool generalBuilt_=false,captureBuilt_=false,outputBuilt_=false,shortenersBuilt_=false,
+      textBuilt_=false,shortcutsBuilt_=false,advancedBuilt_=false,errorsBuilt_=false,
+      destinationsBuilt_=false;
+ QJsonObject restoredNumbers_;
+ QString restoredNumbersRevision_;
+ int restoredProfileIndex_=-1;
+ bool hasRestoredProfileIndex_=false;
+ bool restoredAdvanced_=false,restoredResourceLimits_=false,restoredDesktopSupportDetails_=false;
+ QJsonObject lastRecordingMicrophones_,lastClickHighlights_;
+ bool hasLastRecordingMicrophones_=false,hasLastClickHighlights_=false;
+ QWidget* destinationBody_=nullptr;
+ QVBoxLayout* destinationColumnBox_=nullptr;
+ QFormLayout* destinationDetailsForm_=nullptr;
+ QFormLayout* protonForm_=nullptr;
+ QFormLayout* protonPublicationForm_=nullptr;
+ QWidget* protonAdvancedPanel_=nullptr;
+ QWidget* destinationPageHost_=nullptr;
+ QVBoxLayout* destinationPaneLayout_=nullptr;
+ QPointer<QObject> settingsAlignFamily_,destinationAlignFamily_;
+ QScrollArea* createScrollPage(const QString& title,QVBoxLayout** outBox,QHBoxLayout** outTitleRow);
+ QFormLayout* addSection(QVBoxLayout* box,const QString& heading,const QString& description={},QList<QFormLayout*>* collect=nullptr);
+ QWidget* addSetting(QFormLayout* form,const QString& label,QWidget* control,const QString& path,const QString& hint={},const QString& unit={});
+ void finishPreferencePage(const QString& key,QScrollArea* scroll,QVBoxLayout* box,const QList<QFormLayout*>& forms,bool isShortcuts=false);
+ void wirePageInputs(QWidget* root);
+ void styleDestinationSubtree(QWidget* root);
+ void refreshSettingsAlignment();
+ void refreshDestinationAlignment();
+ void updateErrorsBadge();
+ void ensurePage(const QString& key);
+ void buildGeneralPage();
+ void buildCapturePage();
+ void buildOutputPage();
+ void buildShortenersPage();
+ void buildTextPage();
+ void buildShortcutsPage();
+ void buildAdvancedPage();
+ void buildErrorsPage();
+ void ensureDestinations();
+ void ensureProviderPanel(const QString& provider);
+ void ensureCustomUploaderPanel();
+ void ensureDavPanel();
+ void ensureSftpPanel();
+ void ensureGcsPanel();
+ void ensureGDrivePanel();
+ void ensureDropboxPanel();
+ void ensureUguuPanel();
+ void ensureCatboxPanel();
+ void ensureImgurPanel();
+ void ensureOtherUploadsCard();
+ void ensureProtonPanel();
+ void insertCredentialRow(QWidget* made,int& at);
+ void populateGeneral();
+ void populateCapture();
+ void populateOutput();
+ void populateText();
+ void populateShortcuts();
+ void populateAdvanced();
+ void populateDestinations();
+ void refreshDiagnosticsGeneral();
+ void refreshDiagnosticsText();
+ void refreshDiagnosticsShortcuts();
+ void refreshDiagnosticsAdvanced();
+ void refreshClickHighlights();
  void driveEncryptedLinks(const QJsonObject& params,std::function<void(Error,QJsonObject)> reply,int budgetMs);
- template<class T>T findControl(const QString& name)const{auto value=findChild<T>(name);return value?value:destinationPage_->findChild<T>(name);}
+ template<class T>T findControl(const QString& name)const{auto value=findChild<T>(name);return value?value:(destinationPage_?destinationPage_->findChild<T>(name):nullptr);}
  static qint64 displayUnit(const QString&);
  bool chooseOutputFolder(QLineEdit* field);void outputFolderChosen(QLineEdit* field,const FileDialog::Result&);
  FileDialog* folderChooser_=nullptr;QHash<QLineEdit*,QWidget*> chooserFailures_;
@@ -352,7 +416,7 @@ private:
  QPair<QString,QString> s3OtherService_;
  QLabel *settingsReceipt_=nullptr,*destinationReceipt_=nullptr,*testNotice_=nullptr;
  QLabel *status_=nullptr,*metadata_=nullptr;QWidget* capabilities_=nullptr;QFormLayout* preferencesForm_=nullptr;QLabel* trayNotice_=nullptr;
- ShortcutEditor* shortcuts_;QHash<QString,QComboBox*> actionProfiles_;QHash<QString,QLineEdit*> folders_,s3_,numbers_,templates_;
+ ShortcutEditor* shortcuts_=nullptr;QHash<QString,QComboBox*> actionProfiles_;QHash<QString,QLineEdit*> folders_,s3_,numbers_,templates_;
  QComboBox *providerType_=nullptr,*protonFolder_=nullptr;QSpinBox* protonExpiration_=nullptr;QDoubleSpinBox* protonTimeout_=nullptr;
  QComboBox* b2LinkMode_=nullptr;QSpinBox* b2LinkDays_=nullptr;
  QCheckBox* protonShare_=nullptr;QLineEdit* protonPassword_=nullptr;
@@ -364,20 +428,20 @@ private:
  QUrl pendingProtonUrl_;QString pendingProtonSetup_;QPushButton* protonBrowserRetry_=nullptr;bool protonBrowserOpening_=false;
  QString protonAccountUid_,protonAccountEmail_;bool protonBrowserOpened_=false;
  std::function<void()> updateProviderVisibility_;
- QSpinBox* scrollHeight_; QCheckBox* scrollFromTop_; QCheckBox* scrollAutoScroll_;
+ QSpinBox* scrollHeight_=nullptr; QCheckBox* scrollFromTop_=nullptr; QCheckBox* scrollAutoScroll_=nullptr;
  // #1729: Random names style; the rows show only while Random names is selected.
  QComboBox* randomStyle_=nullptr;QSpinBox* randomLength_=nullptr;QCheckBox *randomUppercase_=nullptr,*randomDigits_=nullptr;QFormLayout* namingForm_=nullptr;void showRandomNameRows();QToolButton* patternToggle_=nullptr;QWidget *patternRow_=nullptr,*patternPanel_=nullptr;
- QComboBox* historyPreviewQuality_;
+ QComboBox* historyPreviewQuality_=nullptr;
  AnnotationPreferences* annotations_=nullptr;
 
- QCheckBox *keepThumbnails_,*unlimitedPreviews_,*downloadPreviews_;
- QLabel* previewUsage_;
- QPushButton *restorePreviews_,*cancelPreviews_,*scanPreviews_;
+ QCheckBox *keepThumbnails_=nullptr,*unlimitedPreviews_=nullptr,*downloadPreviews_=nullptr;
+ QLabel* previewUsage_=nullptr;
+ QPushButton *restorePreviews_=nullptr,*cancelPreviews_=nullptr,*scanPreviews_=nullptr;
  QString previewJob_,previewSummary_;
  quint64 previewRequestId_=0;
  bool previewRetry_=false;
  void previewRequest(QJsonObject params);
- QLineEdit *root_,*profileId_,*profileLabel_,*reference_,*access_,*secret_,*token_;QComboBox *mainCapture_=nullptr,*profile_,*credentialMode_,*acl_,*naming_,*collision_,*addressing_,*regionChoices_,*regionSelection_,*colorPickerFormat_,*captureDelay_,*recordingFrameRate_,*recordingMicrophone_,*uploadClipboard_,*linkFormat_,*appearance_;QPlainTextEdit* providerJson_;QCheckBox *keep_,*notifications_,*login_,*unlockAtStartup_,*fileManagerMenu_,*commandLineTools_,*recordingClicks_,*captureDelayShortcuts_,*unhinged_;
+ QLineEdit *root_=nullptr,*profileId_=nullptr,*profileLabel_=nullptr,*reference_=nullptr,*access_=nullptr,*secret_=nullptr,*token_=nullptr;QComboBox *mainCapture_=nullptr,*profile_=nullptr,*credentialMode_=nullptr,*acl_=nullptr,*naming_=nullptr,*collision_=nullptr,*addressing_=nullptr,*regionChoices_=nullptr,*regionSelection_=nullptr,*colorPickerFormat_=nullptr,*captureDelay_=nullptr,*recordingFrameRate_=nullptr,*recordingMicrophone_=nullptr,*uploadClipboard_=nullptr,*linkFormat_=nullptr,*appearance_=nullptr;QPlainTextEdit* providerJson_=nullptr;QCheckBox *keep_=nullptr,*notifications_=nullptr,*login_=nullptr,*unlockAtStartup_=nullptr,*fileManagerMenu_=nullptr,*commandLineTools_=nullptr,*recordingClicks_=nullptr,*captureDelayShortcuts_=nullptr,*unhinged_=nullptr;
  QWidget* commandLineSection_=nullptr;QLabel* commandLineToolsStatus_=nullptr;
  // #1364: Capture → Screen recording's microphone choice and click highlights
  // ask the resident what the sound server and the desktop offer right now.
@@ -429,6 +493,6 @@ public:
 private:
  QLabel *recordingMicrophoneStatus_=nullptr,*recordingClicksStatus_=nullptr;
  QElapsedTimer recordingInputsAsked_;bool clickHighlightsAsked_=false;QJsonArray recordingDevices_;bool recordingDevicesShown_=false;
- static constexpr int recordingInputsEveryMs=10000;QComboBox* fileManagerFolders_;
+ static constexpr int recordingInputsEveryMs=10000;QComboBox* fileManagerFolders_=nullptr;
 };
 }
