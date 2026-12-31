@@ -114,14 +114,14 @@ void GnomeAdapter::followOwner(const QString& owner){
  if(owner_==owner)return;
  // Signals stay subscribed while the Shell keeps its connection, so none can be
  // lost between an extension disable and the next enable.
- if(!owner_.isEmpty()){bus_.disconnect(owner_,path,interface,"Action",this,SLOT(helperAction(QString,QString)));bus_.disconnect(owner_,path,interface,"ClipboardChanged",this,SLOT(helperClipboardChanged(qulonglong)));bus_.disconnect(owner_,path,interface,"CapabilitiesChanged",this,SLOT(helperChanged()));bus_.disconnect(owner_,path,interface,"Click",this,SLOT(helperClick(QString)));}
+ if(!owner_.isEmpty()){bus_.disconnect(owner_,path,interface,"Action",this,SLOT(helperAction(QString,QString)));bus_.disconnect(owner_,path,interface,"ClipboardChanged",this,SLOT(helperClipboardChanged(qulonglong)));bus_.disconnect(owner_,path,interface,"CapabilitiesChanged",this,SLOT(helperChanged()));bus_.disconnect(owner_,path,interface,"Click",this,SLOT(helperClick(QString)));bus_.disconnect(owner_,path,interface,"ScreenWanted",this,SLOT(helperScreenWanted(QString)));bus_.disconnect(owner_,path,interface,"ScreenRead",this,SLOT(helperScreenRead(QString)));}
  if(!owner_.isEmpty()&&pointerSink_)bus_.disconnect(owner_,path,interface,"Pointer",this,SLOT(helperPointer(QString)));
  // A Shell that went away took its click and pointer watches with it.
  clickSink_={};
  pointerSink_={};
  ++pointerGeneration_;
  owner_=owner;
- if(!owner_.isEmpty()){bus_.connect(owner_,path,interface,"Action",this,SLOT(helperAction(QString,QString)));bus_.connect(owner_,path,interface,"ClipboardChanged",this,SLOT(helperClipboardChanged(qulonglong)));bus_.connect(owner_,path,interface,"CapabilitiesChanged",this,SLOT(helperChanged()));}
+ if(!owner_.isEmpty()){bus_.connect(owner_,path,interface,"Action",this,SLOT(helperAction(QString,QString)));bus_.connect(owner_,path,interface,"ClipboardChanged",this,SLOT(helperClipboardChanged(qulonglong)));bus_.connect(owner_,path,interface,"CapabilitiesChanged",this,SLOT(helperChanged()));bus_.connect(owner_,path,interface,"ScreenWanted",this,SLOT(helperScreenWanted(QString)));bus_.connect(owner_,path,interface,"ScreenRead",this,SLOT(helperScreenRead(QString)));}
 }
 void GnomeAdapter::discover(){
  if(!ownsName_||stopping_)return;
@@ -217,7 +217,7 @@ QJsonObject GnomeAdapter::capabilities()const{
  QJsonObject delay{{"available",monitor["available"].toBool()},{"seconds",QJsonArray{3,5,10}},{"indicator","shell-actor"}};if(!monitor["available"].toBool())delay["error"]=monitor["error"];
  QJsonObject shortcuts{{"holder","gnome"},{"available",ready_},{"bindings",shortcutStatus()}};
  if(!ready_&&!helperError.message.isEmpty())shortcuts["error"]=helperError.message;
- return {{"adapter","gnome-wayland"},{"helper",QJsonObject{{"available",ready_},{"uuid","putgd@put.gd"},{"protocol",gnome::protocolVersion},{"shellMajor",helper_["shellMajor"]},{"extensionVersion",helper_["extensionVersion"]},{"packagedExtensionVersion",gnome::extensionVersion},{"outdated",outdated()},{"recordingVersion",helper_["recordingVersion"].toInt()},{"captureVersion",helper_["captureVersion"].toInt()},{"previewVersion",helper_["previewVersion"].toInt()},{"bannerDismissVersion",helper_["bannerDismissVersion"].toInt()},{"error",helperError.toJson()},{"setup",currentSetup().toJson()}}},{"capture",QJsonObject{{"region",region},{"text",region},{"copyimage",region},{"pickcolor",capture("pickcolor")},{"ruler",capture("ruler")},{"pin",pin},{"window",capture("window")},{"desktop",capture("desktop")},{"monitor",monitor},{"repeat",repeat}}},{"delay",delay},{"clipboard",clipboard},{"shortcuts",shortcuts}};
+ return {{"adapter","gnome-wayland"},{"helper",QJsonObject{{"available",ready_},{"uuid","putgd@put.gd"},{"protocol",gnome::protocolVersion},{"shellMajor",helper_["shellMajor"]},{"extensionVersion",helper_["extensionVersion"]},{"packagedExtensionVersion",gnome::extensionVersion},{"outdated",outdated()},{"recordingVersion",helper_["recordingVersion"].toInt()},{"captureVersion",helper_["captureVersion"].toInt()},{"previewVersion",helper_["previewVersion"].toInt()},{"bannerDismissVersion",helper_["bannerDismissVersion"].toInt()},{"screenClearVersion",helper_["screenClearVersion"].toInt()},{"error",helperError.toJson()},{"setup",currentSetup().toJson()}}},{"capture",QJsonObject{{"region",region},{"text",region},{"copyimage",region},{"pickcolor",capture("pickcolor")},{"ruler",capture("ruler")},{"pin",pin},{"window",capture("window")},{"desktop",capture("desktop")},{"monitor",monitor},{"repeat",repeat}}},{"delay",delay},{"clipboard",clipboard},{"shortcuts",shortcuts}};
 }
 QJsonArray GnomeAdapter::ownNotificationIdsJson()const{
  if(!hidesOwnBanners()||!ownNotificationIds_)return {};
@@ -350,9 +350,11 @@ void GnomeAdapter::requestTransfer(const std::shared_ptr<Transfer>& transfer,con
  if(transfer->action=="repeat"){bounds["area"]=transfer->area;bounds["layoutKey"]=transfer->layoutKey;}
  if(transfer->action!="clipboard"&&transfer->action!="window"){
   if(const auto ids=ownNotificationIdsJson();!ids.isEmpty())bounds["ownNotificationIds"]=ids;
+  if(supportsScreenClear()&&screenNeedsClearing())bounds["clearScreen"]=true;
  }
  call("Acquire",{transfer->id,json(bounds)},[this,transfer](Error error,QJsonObject metadata){
   if(!transfers_.contains(transfer->id))return;
+  ++transfer->screenAsk;transfer->screenHeld.reset();
   const auto bytes=metadata["bytes"].toDouble(-1);const auto bound=std::max(transfer->limits.clipboardTextBytes,transfer->limits.imageBytes);
   if(!error&&(metadata["version"].toInt()!=gnome::protocolVersion||metadata["requestId"].toString()!=transfer->id||bytes<0||bytes>bound||bytes!=std::floor(bytes)))error={"bridge_protocol",putgd::strings::platform::gnome_adapter::invalid_bounds(),{}};
   if(error){transfers_.remove(transfer->id);release(transfer->id);auto reply=std::move(transfer->reply);reply({{},error});return;}
@@ -431,6 +433,27 @@ void GnomeAdapter::showFrameImpl(const QJsonObject& shown,RecordingShell::Reply 
  call("ShowRecordingFrame",{json(frame)},std::move(reply),4000);
 }
 void GnomeAdapter::hideFrame(){if(selectsRegions())call("HideRecordingFrame",{},[](Error,QJsonObject){});}
+void GnomeAdapter::clearFrame(bool clear,RecordingShell::Reply reply){
+ if(!supportsScreenClear()){reply({},{});return;}
+ call("SetRecordingFrameClear",{clear},std::move(reply),1000);
+}
+void GnomeAdapter::helperScreenWanted(const QString& id){
+ const auto transfer=transfers_.value(id);
+ if(!transfer||!supportsScreenClear())return;
+ const auto ask=++transfer->screenAsk;
+ QPointer<GnomeAdapter> guard(this);
+ clearScreen([guard,id,transfer,ask](ClearScreen held){
+  if(!guard||guard->stopping_||guard->transfers_.value(id)!=transfer||transfer->screenAsk!=ask)return;
+  transfer->screenHeld=std::move(held);
+  guard->call("ScreenClear",{id},[](Error,QJsonObject){},1000);
+ });
+}
+void GnomeAdapter::helperScreenRead(const QString& id){
+ const auto transfer=transfers_.value(id);
+ if(!transfer)return;
+ ++transfer->screenAsk;
+ transfer->screenHeld.reset();
+}
 // Recording protocol 2 adds RecordingWindows. An extension loaded before the
 // upgrade that brought it is still the one running until the user logs out.
 Error GnomeAdapter::windowListError()const{
@@ -516,7 +539,7 @@ void GnomeAdapter::release(const QString& id){if(!owner_.isEmpty()&&!stopping_)c
 void GnomeAdapter::cancelAll(const QString& code,const QString& message){
  ++generation_;const auto hotkeys=std::move(hotkeyPrepared_);hotkeyPrepared_.clear();for(const auto& tickets:hotkeys)for(const auto& id:tickets)release(id);
  const auto prepared=std::move(prepared_);prepared_.clear();for(const auto& id:prepared)release(id);
- auto transfers=std::move(transfers_);transfers_.clear();for(const auto& transfer:transfers){release(transfer->id);auto reply=std::move(transfer->reply);if(reply)reply({{},{code,message,{}}});}
+ auto transfers=std::move(transfers_);transfers_.clear();for(const auto& transfer:transfers){++transfer->screenAsk;transfer->screenHeld.reset();release(transfer->id);auto reply=std::move(transfer->reply);if(reply)reply({{},{code,message,{}}});}
 }
 void GnomeAdapter::cancelAcquisition(){
  // Releasing the countdown's request removes its pill; its call then answers cancelled.

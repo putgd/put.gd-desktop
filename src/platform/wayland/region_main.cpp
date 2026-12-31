@@ -11,6 +11,7 @@
 #include "core/ScreenReading.h"
 #include "core/Settings.h"
 #include "core/BuildInfo.h"
+#include "core/NativeUpgrade.h"
 #include <QApplication>
 #include <QJsonDocument>
 #include <QScopeGuard>
@@ -184,6 +185,7 @@ int main(int argc,char** argv) {
  QObject::connect(&control,&putgd::CaptureControl::frame,&app,[&](const QString& type,const QJsonObject& payload){
   if(settled||teardownPending) return;
   if(type=="bootstrap") {
+   if(!bootstrapped) putgd::nativeUpgrade::offerRestart(payload,build);
    if(bootstrapped || payload.size()!=4+int(payload.contains("tool"))+int(payload.contains("windows"))+int(payload.contains("outcome"))+int(payload.contains("frozen"))+int(payload.contains("appearance"))+int(payload.contains("deferKeyboard"))+int(payload.contains("checkInputFocus"))+int(payload.contains("delay")) || payload["build"].toObject()!=build ||
       (payload.contains("frozen")&&(!payload["frozen"].isObject()||payload["frozen"].toObject().size()!=2||!payload["frozen"]["fd"].isDouble()||!payload["frozen"]["frames"].isArray())) ||
       !payload["nonce"].isString() || QUuid(payload["nonce"].toString()).isNull() ||

@@ -2,6 +2,7 @@
 #include "putgd/strings/core.h"
 #include "HelperFiles.h"
 #include "BuildInfo.h"
+#include "NativeUpgrade.h"
 #include "PaddleModel.h"
 #include "SpellingLine.h"
 #include "ParentDeath.h"
@@ -196,6 +197,8 @@ TextResult TextJob::recognize(QImage image,const Options& options,Error& error,C
  if(process.state()!=QProcess::NotRunning){control.stop();process.terminate();if(!process.waitForFinished(500)){process.kill();process.waitForFinished(1500);}}
  control.stop();
  if(!error&&(!started||process.state()!=QProcess::NotRunning||process.exitStatus()!=QProcess::NormalExit||process.exitCode()!=0||!ready||!result))error=textjob::failure("text_job_failed");
+ // #4571: the package was updated under this resident, so its new helper refused it.
+ if(error&&!ready&&started&&!stopped()&&nativeUpgrade::replaced(QCoreApplication::applicationPid()))error={"package_updated",strings::core::native_upgrade::restart(),{}};
  if(error)return {};
  if(childError){
   error=childError;

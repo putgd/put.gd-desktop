@@ -347,7 +347,19 @@ endif()
 # plugin (#189), which Debian, Ubuntu and Fedora ship apart from Qt GUI (GIF and
 # JPEG come with it). The AppImage carries it already.
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "libqt6sql6-sqlite, qt6-qpa-plugins, qt6-wayland, qt6-image-formats-plugins, libglib2.0-bin, hicolor-icon-theme, gtk-update-icon-cache")
-configure_file(refresh-icon-cache.sh package-inputs/postinst COPYONLY)
+# After an update, a put.gd that is still running is told about it (#4571). An AppImage and Nix
+# have no package script to run it.
+if(NOT PUTGD_PACKAGE_TARGET MATCHES "^(appimage|nix)$")
+  install(FILES package-updated.sh DESTINATION "${CMAKE_INSTALL_DATADIR}/putgd")
+endif()
+if(PUTGD_PACKAGE_TARGET STREQUAL "archlinux")
+  install(FILES "${PROJECT_SOURCE_DIR}/packaging/arch/putgd-updated.hook" DESTINATION "${CMAKE_INSTALL_DATADIR}/libalpm/hooks")
+endif()
+file(READ refresh-icon-cache.sh putgd_postinst)
+string(REPLACE "#!/bin/sh\n" "#!/bin/sh\nif [ -f /usr/share/putgd/package-updated.sh ]; then\n    /usr/bin/timeout -k 1 1 /bin/sh /usr/share/putgd/package-updated.sh >/dev/null 2>&1 </dev/null || :\nfi\n"
+  putgd_postinst "${putgd_postinst}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/package-inputs/postinst" "${putgd_postinst}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS refresh-icon-cache.sh)
 configure_file(refresh-icon-cache.sh package-inputs/postrm COPYONLY)
 list(APPEND CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
   "${CMAKE_CURRENT_BINARY_DIR}/package-inputs/postinst;${CMAKE_CURRENT_BINARY_DIR}/package-inputs/postrm")

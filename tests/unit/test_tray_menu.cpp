@@ -13,6 +13,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include "fixtures/Waits.h"
+#include "putgd/strings/resident.h"
 #include "putgd/strings/tray.h"
 #include <cstdio>
 #include <sys/stat.h>
@@ -45,6 +46,18 @@ private slots:
   QVERIFY2(login.contains(strings::tray::reason::credentials_locked()), qPrintable(login));
   const auto lost = notice("credential_setup_required", {});
   QVERIFY2(lost.contains(strings::tray::reason::setup_again()), qPrintable(lost));
+ }
+ // #4571: a screenshot that was meant to be uploaded doesn't stay on the device without a reason.
+ void uncheckedUploadSaysWhyItStayed() {
+  namespace check = strings::resident::operation_service;
+  const auto message = [](const QString& note) {
+   return TrayController::completionMessage({{"state", "completed"}, {"note", note}, {"items", QJsonArray{QJsonObject{{"uploadStatus", "local_only"}}}}}, false);
+  };
+  const auto saved = strings::tray::completion::saved_locally();
+  QCOMPARE(message({}), saved);
+  QCOMPARE(message("synthetic"), saved);
+  QCOMPARE(message("synthetic " + check::sensitive_check_updated()), saved + ' ' + check::sensitive_check_updated());
+  QCOMPARE(message(check::sensitive_check_failed()), saved + ' ' + check::sensitive_check_failed());
  }
  // #4511: only under the title that says the same does the local save's text go straight to what to do.
  void failedLocalSaveSaysWhatToDo() {

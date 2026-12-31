@@ -5,6 +5,7 @@
 #include "core/ScreenReading.h"
 #include "platform/SessionLock.h"
 #include "core/BuildInfo.h"
+#include "core/NativeUpgrade.h"
 #include <QCoreApplication>
 #include <QJsonDocument>
 #include <QPointer>
@@ -13,6 +14,7 @@
 #include <utility>
 #include <unistd.h>
 #include <fcntl.h>
+#include "putgd/strings/core.h"
 #include "putgd/strings/platform.h"
 
 namespace putgd {
@@ -313,6 +315,9 @@ void WaylandRegionProcess::finish(int code,QProcess::ExitStatus status) {
  if(output_.pid()>0) { output_.append(process_->readAllStandardError()); output_.finished(code,status,cancelling_||residentStop); }
  if(!failure_ && (!resultReceived_ || !accepted_ || (!residentStop && (status!=QProcess::NormalExit || code!=0))))
   failure_=unavailable(status==QProcess::CrashExit?"capture_crashed":"capture_protocol");
+ // #4571: the package was updated under this resident, so its new helper refused it and asks to restart.
+ if(failure_ && !ready_ && !cancelling_ && nativeUpgrade::replaced(QCoreApplication::applicationPid()))
+  failure_={"package_updated",putgd::strings::core::native_upgrade::restart(),{}};
  if(control_) control_->stop();
  auto* child=process_; child->disconnect(this); child->deleteLater();
  process_=nullptr; control_=nullptr; closeFrozen();

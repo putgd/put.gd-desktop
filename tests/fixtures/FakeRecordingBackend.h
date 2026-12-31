@@ -13,6 +13,8 @@ public:
  Event sink;QStringList log;QString staging;bool failStart=false,failExport=false,available=true,deferExports=false;QList<std::function<void()>> pendingExports;int exports=0,previews=0,discards=0,cancels=0;qint64 durationUs=12000000;
  QByteArray exportBytes=QByteArray("\0\0\0\x18" "ftypisom",12)+QByteArray(4096,'r');RecordingEdit lastEdit;RecordingConfig lastConfig;qint64 lastPreviewTime=-1;
  QJsonObject lastReviewOptions,lastControlParams;
+ QString overlayPlacement;
+ qint64 pid=0;
  QList<QJsonObject> reviewCalls;  // every review command's parameters, in order
  std::function<void()> onExported;  // the clip is written, the service hasn't heard of it yet
  QJsonObject stopAudioSources;  // stop's audioSources {system, microphone}, when set
@@ -24,10 +26,11 @@ public:
  void prepare(const QString&,const RecordingTarget& target,const RecordingConfig& config,const QString& dir,Reply reply,const QJsonObject& reviewOptions = {}) override {
   lastReviewOptions=reviewOptions;log<<"prepare";staging=dir;lastConfig=config;
   QJsonObject result{{"canvas",QJsonArray{1280,720}},{"rect",target.rect.isEmpty()?QJsonArray{300,250,1280,720}:QJsonArray{target.rect.x(),target.rect.y(),target.rect.width(),target.rect.height()}},{"overlayExcluded",true}};
+  if(!overlayPlacement.isEmpty())result["overlayPlacement"]=overlayPlacement;
   if(deferPrepare){pendingPrepare=[reply,result](Error error,QJsonObject){reply(error,error?QJsonObject{}:result);};return;}
   reply({},result);
  }
- qint64 processId(const QString&) const override {return 0;}
+ qint64 processId(const QString&) const override {return pid;}
  // deferOverlay keeps the overlay answers for the test, as a helper that is slow or stuck.
  bool deferOverlay=false;QList<Reply> pendingOverlays;
  void control(const QString&,const QString& command,const QJsonObject& params,Reply reply) override {

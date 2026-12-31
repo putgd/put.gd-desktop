@@ -26,6 +26,7 @@
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
 #include <QDBusServiceWatcher>
+#include <sys/stat.h>
 #endif
 #include <QApplication>
 #include <QCursor>
@@ -46,6 +47,7 @@
 #include <utility>
 #include <optional>
 #include <algorithm>
+#include "putgd/strings/resident.h"
 #include "putgd/strings/tray.h"
 #include "putgd/strings/core.h"
 
@@ -293,7 +295,7 @@ TrayController::TrayController(OperationService& operations,
   // A prompt announced during the capture, if it still waits (#1829).
   for(const auto& id:std::exchange(heldSensitivePrompts_,{}))if(operations_.sensitivePromptWaiting(id))announceSensitivePrompt(id);
   for(const auto& view:std::exchange(heldRefusalViews_,{}))showView(view);
-  for(const auto& n:std::exchange(heldNotices_,{}))notifyMessage(n.code,n.title,n.message,n.warning,n.link,n.diagnosticsOperation,n.revealPath,n.diagnosticsLabel,n.chooseProfile,n.historyItem);
+  for(const auto& n:std::exchange(heldNotices_,{}))notifyMessage(n.code,n.title,n.message,n.warning,n.link,n.diagnosticsOperation,n.revealPath,n.diagnosticsLabel,n.chooseProfile,n.historyItem,n.revealKey);
  },Qt::QueuedConnection);
  // A recording that ended itself on its byte budget says why (#225).
  connect(&operations_.recording(),&RecordingService::budgetStopped,this,[this](const QString&,const QJsonObject& stop) {
@@ -317,6 +319,7 @@ TrayController::TrayController(OperationService& operations,
   connect(native_.get(), &NativeTray::notificationAction,this,[this](const QString& key,const QString& value,const QString& token) {
    if(key==saveDiagnosticsKey)saveDiagnostics(value);
    else if(key==showInFolderKey)showSavedPackage(value);
+   else if(key==showRecoveredRecordingKey)showRecoveredRecording(value);
    else if(key.startsWith("restart-file-manager-"))restartFileManager(value);
    else if(key=="show-sensitive")operations_.raiseSensitivePrompt(value,!token.isEmpty()?token:(makeActivationTokenForViews_&&makeActivationToken_?makeActivationToken_():QString{}));
    else if(key==showRecordingKey)showWaitingRecording(value,token);
@@ -478,6 +481,11 @@ TrayController::TrayController(OperationService& operations,
     guard->notifyMessage("operation_" + state,completionTitle(operation),completionMessage(operation,!link.isEmpty()),failed,link,diagnostics,{},diagnosticsActionText(operation),{},firstHistoryItem({operation}));
   });
  });
+ connect(&operations_,&OperationService::recordingCopiesRecovered,this,[this](const QJsonArray&){
+  const auto copies=operations_.takeRecoveredRecordingCopies();
+  if(!copies.isEmpty())announceRecoveredRecordings(copies);
+ });
+ if(const auto copies=operations_.takeRecoveredRecordingCopies();!copies.isEmpty())announceRecoveredRecordings(copies);
 }
 
 namespace {
@@ -805,7 +813,14 @@ QString TrayController::completionMessage(const QJsonObject& operation,bool hasL
  
  const QString originalNote=operation["sensitive"].toObject()["original"].toObject()["status"]=="failed"?strings::tray::completion::original_not_saved():QString();
  if(!QStringList{"failed","partial","interrupted"}.contains(state)) {
-  if(localOnly)return copy=="copied"?strings::tray::completion::saved_locally_copied():copy=="failed"?strings::tray::completion::saved_locally_copy_failed():copy=="suppressed"?strings::tray::completion::saved_locally_copy_suppressed():strings::tray::completion::saved_locally();
+  if(localOnly) {
+   auto text=copy=="copied"?strings::tray::completion::saved_locally_copied():copy=="failed"?strings::tray::completion::saved_locally_copy_failed():copy=="suppressed"?strings::tray::completion::saved_locally_copy_suppressed():strings::tray::completion::saved_locally();
+   // #4571: meant to be uploaded, but the check for sensitive text couldn't run. Never leave that out.
+   const auto note=operation["note"].toString();
+   for(const auto& why:{strings::resident::operation_service::sensitive_check_updated(),strings::resident::operation_service::sensitive_check_failed()})
+    if(note.contains(why))text+=' '+why;
+   return text;
+  }
   // Whole sentences, said in order.
   QStringList parts{page?strings::tray::completion::album_uploaded():items.size()>1?strings::tray::completion::files_uploaded(items.size()):strings::tray::completion::uploaded()};
   // Image-only council 2026-12-08: an upload its own destination sent to the linked one says where and why.
@@ -1449,10 +1464,10 @@ int TrayController::closeOwnNotifications(std::function<void()> gone,int plasmaP
  return 0;
 #endif
 }
-void TrayController::notifyMessage(const QString& code, const QString& title, const QString& message, bool warning,const QUrl& link,const QString& diagnosticsOperation,const QString& revealPath,const QString& diagnosticsLabel,const QString& chooseProfile,const QString& historyItem) {
- Q_UNUSED(link);Q_UNUSED(diagnosticsOperation);Q_UNUSED(revealPath);Q_UNUSED(diagnosticsLabel);Q_UNUSED(historyItem);
+void TrayController::notifyMessage(const QString& code, const QString& title, const QString& message, bool warning,const QUrl& link,const QString& diagnosticsOperation,const QString& revealPath,const QString& diagnosticsLabel,const QString& chooseProfile,const QString& historyItem,const QString& revealKey) {
+ Q_UNUSED(link);Q_UNUSED(diagnosticsOperation);Q_UNUSED(revealPath);Q_UNUSED(diagnosticsLabel);Q_UNUSED(historyItem);Q_UNUSED(revealKey);
  if(holdNotices_&&operations_.scroll().active()){
-  if(heldNotices_.size()<32)heldNotices_.append({code,title,message,warning,link,diagnosticsOperation,revealPath,diagnosticsLabel,chooseProfile,historyItem});
+  if(heldNotices_.size()<32)heldNotices_.append({code,title,message,warning,link,diagnosticsOperation,revealPath,diagnosticsLabel,chooseProfile,historyItem,revealKey});
   return;
  }
  // Each toast, so "a toast appeared" can be matched to its cause (#250). The
@@ -1463,7 +1478,7 @@ void TrayController::notifyMessage(const QString& code, const QString& title, co
 #ifdef Q_OS_LINUX
  QList<NotificationAction> actions;
  if(!diagnosticsOperation.isEmpty())actions.append({saveDiagnosticsKey,diagnosticsLabel.isEmpty()?putgd::strings::tray::tray_controller::save_diagnostics():diagnosticsLabel,diagnosticsOperation});
- if(!revealPath.isEmpty())actions.append({showInFolderKey,putgd::strings::tray::tray_controller::show_in_folder(),revealPath});
+ if(!revealPath.isEmpty())actions.append({revealKey.isEmpty()?QString::fromLatin1(showInFolderKey):revealKey,putgd::strings::tray::tray_controller::show_in_folder(),revealPath});
  // A rule refusal Other uploads can fix: the button and a click on the notice open the setting.
  if(!chooseProfile.isEmpty())actions.append({chooseOtherUploadsKey,chooseOtherUploadsLabel(),chooseProfile,true});
  // History has what a failure's notice offers too, so a click there loses nothing.
@@ -1557,7 +1572,7 @@ void TrayController::sendTrayMessage(const QString& title, const QString& messag
   trayBalloon_=true;disconnect(trayRestartClick_);
   const auto icon=warning?QSystemTrayIcon::Warning:QSystemTrayIcon::Information;
   // The balloon already says what failed or where the package is, and a click on it does nothing more.
-  if(actions.isEmpty()||actions.first().key==QLatin1String(saveDiagnosticsKey)||actions.first().key==QLatin1String(showInFolderKey)||actions.first().key==QLatin1String(NativeTray::openWindowKey)){tray->showMessage(title,message,icon);return;}
+  if(actions.isEmpty()||actions.first().key==QLatin1String(saveDiagnosticsKey)||actions.first().key==QLatin1String(showInFolderKey)||actions.first().key==QLatin1String(showRecoveredRecordingKey)||actions.first().key==QLatin1String(NativeTray::openWindowKey)){tray->showMessage(title,message,icon);return;}
   // A waiting sensitive text prompt (#1829): a click on the balloon brings it forward.
   // A rule refusal Other uploads can fix: a click on the balloon opens the setting, as the notice's button does (CodeRabbit).
   if(actions.first().key==QLatin1String(chooseOtherUploadsKey)){
@@ -1620,6 +1635,7 @@ void TrayController::trayNotificationAction(uint id,const QString& key) {
  }
  if(key==saveDiagnosticsKey)saveDiagnostics(value);
  else if(key==showInFolderKey)showSavedPackage(value);
+ else if(key==showRecoveredRecordingKey)showRecoveredRecording(value);
  else if(key.startsWith("restart-file-manager-"))restartFileManager(value);
  else if(key=="show-sensitive")operations_.raiseSensitivePrompt(value,{});
  else if(key==chooseOtherUploadsKey)chooseOtherUploads(value);
@@ -1786,6 +1802,43 @@ void TrayController::showSavedPackage(const QString& path) {
  qWarning("Show in folder refused: %s",qPrintable(error.code));
  logError("diagnostics",error);
  notifyMessage("show_in_folder_refused",strings::tray::diagnostics::show_failed(),error.message,true);
+}
+void TrayController::announceRecoveredRecordings(const QJsonArray& copies) {
+ if(copies.isEmpty())return;
+ QString firstPath,firstName,folder;
+ int validCount=0;
+ for(const auto& value:copies){
+  const auto entry=value.toObject();
+  const auto path=entry["path"].toString();
+  if(path.isEmpty()||!QDir::isAbsolutePath(path))continue;
+  recoveredRecordingPaths_.insert(path);
+  if(firstPath.isEmpty()){
+   firstPath=path;
+   const QFileInfo info(path);
+   firstName=entry["fileName"].toString();
+   if(firstName.isEmpty())firstName=info.fileName();
+   folder=QDir::toNativeSeparators(info.absolutePath());
+  }
+  ++validCount;
+ }
+ if(validCount==0||!operations_.settingsSnapshot().notifications)return;
+ const auto title=strings::tray::recording::recovered_title(validCount);
+ const auto body=validCount==1?strings::tray::recording::recovered_one(firstName,folder)
+                              :strings::tray::recording::recovered_many(validCount,folder);
+ notifyMessage("recording_copies_recovered",title,body,false,{},{},firstPath,{},{},{},QString::fromLatin1(showRecoveredRecordingKey));
+}
+void TrayController::showRecoveredRecording(const QString& path) {
+ if(!recoveredRecordingPaths_.contains(path)||!QDir::isAbsolutePath(path))return;
+#ifdef Q_OS_LINUX
+ struct stat st{};
+ if(::lstat(QFile::encodeName(path).constData(),&st)!=0||!S_ISREG(st.st_mode)){
+  logging::warning(logUi(),"Recovered recording is no longer available");
+  return;
+ }
+ host::showInFolder(QFileInfo(path).absoluteFilePath(),[](const QJsonObject& result){logOpened("recovered-recording-folder",result);});
+#else
+ Q_UNUSED(path);
+#endif
 }
 Error TrayController::revealPackage(const QString& path,bool savedHere) {
  static const QRegularExpression name("^putgd-diagnostics-[0-9]{8}-[0-9]{6}Z(-[0-9]+)?\\.zip$");

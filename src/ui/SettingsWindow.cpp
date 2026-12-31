@@ -458,7 +458,7 @@ class ButtonStackSizer final:public QObject {
 public:
  ButtonStackSizer(QWidget* owner,QBoxLayout* line,QList<QWidget*> buttons):QObject(owner),owner_(owner),line_(line),buttons_(std::move(buttons)){owner->installEventFilter(this);for(auto* button:buttons_)button->installEventFilter(this);}
 protected:
- bool eventFilter(QObject*,QEvent* event)override{if(event->type()==QEvent::Resize||event->type()==QEvent::Show||event->type()==QEvent::LayoutRequest||event->type()==QEvent::FontChange){const auto margins=owner_->layout()?owner_->layout()->contentsMargins():QMargins{};const int room=owner_->width()-margins.left()-margins.right();int needed=0,shown=0;for(auto* button:buttons_)if(!button->isHidden()){needed+=button->sizeHint().width();++shown;}needed+=qMax(0,shown-1)*line_->spacing();const auto direction=room>=needed?QBoxLayout::LeftToRight:QBoxLayout::TopToBottom;if(line_->direction()!=direction){line_->setDirection(direction);
+ bool eventFilter(QObject*,QEvent* event)override{if(event->type()==QEvent::Resize||event->type()==QEvent::Show||event->type()==QEvent::LayoutRequest||event->type()==QEvent::FontChange){const auto margins=owner_->layout()?owner_->layout()->contentsMargins():QMargins{};const int room=owner_->contentsRect().width()-margins.left()-margins.right();int needed=0,shown=0;for(auto* button:buttons_)if(!button->isHidden()){needed+=button->sizeHint().width();++shown;}needed+=qMax(0,shown-1)*line_->spacing();const auto direction=room>=needed?QBoxLayout::LeftToRight:QBoxLayout::TopToBottom;if(line_->direction()!=direction){line_->setDirection(direction);
    // The block's height changes with the direction: every row above it measures again.
    for(auto* widget=owner_;widget;widget=widget->parentWidget()){if(widget->layout())widget->layout()->invalidate();widget->updateGeometry();if(widget->property("preferenceCard").toBool())break;}}}return false;}
 private:QWidget* owner_;QBoxLayout* line_;QList<QWidget*> buttons_;
@@ -1603,7 +1603,7 @@ void SettingsWindow::buildGeneralPage(){
  updateStatus_->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);updateLayout->addWidget(updateStatus_,0,Qt::AlignTop);
  checkNow_=new QPushButton(putgd::strings::settings::settings_window::check_now());checkNow_->setObjectName("checkForUpdatesNow");updateLayout->addWidget(checkNow_,0,Qt::AlignTop);updateLayout->addStretch();
  updatesForm->addRow(Ui::settingLabel(putgd::strings::settings::settings_window::status(),settingHelp({},"updateStatus"),updateStatus_,this),updateRow);
- auto* updateActions=new QWidget;auto* updateActionsLayout=new QHBoxLayout(updateActions);updateActionsLayout->setContentsMargins(0,0,0,0);updateActionsLayout->setSpacing(space(Space::s));
+ auto* updateActions=new QWidget;updateActions->setObjectName("updateActions");auto* updateActionsLayout=new QHBoxLayout(updateActions);updateActionsLayout->setContentsMargins(0,0,0,0);updateActionsLayout->setSpacing(space(Space::s));
  // A repository install (#293 phase 2) updates through the system's software
  // updater, so it gets that and the apt/dnf command instead of Download.
  openUpdates_=new QPushButton(Ui::icon("download"),putgd::strings::settings::settings_window::open_software_updates());openUpdates_->setObjectName("openSoftwareUpdates");Ui::role(openUpdates_,"primary");updateActionsLayout->addWidget(openUpdates_);
@@ -1613,6 +1613,11 @@ void SettingsWindow::buildGeneralPage(){
  restartUpdate_=new QPushButton(Ui::icon("redo"),putgd::strings::settings::settings_window::restart_put_gd());restartUpdate_->setObjectName("restartAfterUpdate");Ui::role(restartUpdate_,"primary");updateActionsLayout->addWidget(restartUpdate_);restartUpdate_->hide();
  downloadUpdate_=new QPushButton(Ui::icon("download"),putgd::strings::settings::settings_window::download());downloadUpdate_->setObjectName("downloadUpdate");Ui::role(downloadUpdate_,"primary");updateActionsLayout->addWidget(downloadUpdate_);
  releaseNotes_=new QPushButton(putgd::strings::settings::settings_window::release_notes());releaseNotes_->setObjectName("updateReleaseNotes");Ui::role(releaseNotes_,"link");updateActionsLayout->addWidget(releaseNotes_);updateActionsLayout->addStretch();
+ // #4578: "Switch to nightly …" and "Download …" name a version and don't fit side by side in half a
+ // screen. They stack then, and their width never makes the card wider than the page.
+ updateActions->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+ for(auto* button:{openUpdates_,installUpdate_,restartUpdate_,downloadUpdate_,releaseNotes_})updateActionsLayout->setAlignment(button,Qt::AlignLeft);
+ new ButtonStackSizer(updateActions,updateActionsLayout,{openUpdates_,installUpdate_,restartUpdate_,downloadUpdate_,releaseNotes_});
  updateActionsRow_=updateActions;updatesForm->addRow(QString(),updateActions);updateActions->hide();
  auto* updateBrowser=new Ui::BrowserFeedback;updateBrowser->setObjectName("updateBrowserFeedback");updatesForm->addRow(QString(),updateBrowser);
  installRow_=new QWidget;auto* installLayout=new QVBoxLayout(installRow_);installLayout->setContentsMargins(0,0,0,0);installLayout->setSpacing(space(Space::s));
