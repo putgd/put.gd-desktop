@@ -139,6 +139,34 @@ private slots:
   QCOMPARE(f.source.copies,copies+(link?1:0));
   if(link)QCOMPARE(f.source.copied.text,journal.operation(id).items.first().link());
  }
+ // #4548: the same for a picture that is only saved: after a copy in the editor it is still copied, and never reported as not copied.
+ void keptPictureFollowsTheEditorsOwnCopy_data(){
+  QTest::addColumn<QString>("copy");QTest::addColumn<QString>("elsewhere");
+  QTest::newRow("no copy")<<""<<"";
+  for(const QString copy:{"image","path"})for(const QString elsewhere:{"","another app","History"})
+   QTest::addRow("%s%s",qPrintable(copy),elsewhere.isEmpty()?"":qPrintable(", then copied in "+elsewhere))<<copy<<elsewhere;
+ }
+ void keptPictureFollowsTheEditorsOwnCopy(){
+  QFETCH(QString,copy);QFETCH(QString,elsewhere);const bool copied=elsewhere.isEmpty();
+  Fixture f;auto doc=f.settings->document();auto actions=doc["actions"].toObject();auto edit=actions["edit"].toObject();
+  edit["destination"]="local";edit["profileId"]=QJsonValue::Null;actions["edit"]=edit;doc["actions"]=actions;QVERIFY(f.settings->save(doc,f.settings->revision()));
+  PUTGD_TRY_VERIFY(f.operations->ready());HistoryStore journal(f.operations->databasePath());
+  const auto id=call([&](JsonReply r){f.operations->invoke("edit",r);}).result["operationId"].toString();QVERIFY(!id.isEmpty());
+  QVERIFY(!command(*f.operations,id,"inspect").error);
+  if(copy=="image")QVERIFY(!command(*f.operations,id,"copy").error);
+  else if(copy=="path"){
+   const auto path=f.dir.filePath("saved.png");QVERIFY(!command(*f.operations,id,"saveCopy",{{"path",path}}).error);
+   QVERIFY(!command(*f.operations,id,"view",{{"action","copySavedPath"}}).error);PUTGD_TRY_COMPARE(f.source.copied.text,path);
+  }
+  if(elsewhere=="another app")++f.source.revision;
+  else if(elsewhere=="History")QVERIFY(!call([&](JsonReply r){f.operations->copyHistoryUrl("https://files.example.test/earlier.png",r);}).error);
+  const auto copies=f.source.copies;
+  QVERIFY(!command(*f.operations,id,"submit").error);
+  PUTGD_TRY_COMPARE_WITH_TIMEOUT(journal.operation(id).stateName(),QString("completed"),20000);
+  PUTGD_TRY_COMPARE_WITH_TIMEOUT(journal.operation(id).copyStatus,QString(copied?"copied":"suppressed"),10000);
+  QCOMPARE(f.source.copies,copies+(copied?1:0));QCOMPARE(f.provider->uploads.load(),0);
+  if(copied)QCOMPARE(f.source.copied.kind,QString("image"));
+ }
  // #4464: an editor's copy that fails leaves the clipboard to whoever had it, so the link stays off it.
  void failedEditorCopyKeepsTheLinkOffTheClipboard_data(){QTest::addColumn<QString>("behavior");QTest::newRow("each_link")<<"each_link";QTest::newRow("list")<<"list";}
  void failedEditorCopyKeepsTheLinkOffTheClipboard(){

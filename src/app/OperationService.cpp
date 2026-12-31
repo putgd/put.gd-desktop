@@ -3816,6 +3816,7 @@ void OperationService::releaseActive(const QString& id) {
  destinationChoices_.remove(id);
  checkPassphrases_.remove(id);
  anticipated_.remove(id);
+ windowCopies_.remove(id);
  releasePagePins(id);
  // Durable completion and source drain can arrive in either order. Retain the
  // bounded operation slot until both have happened; never unlock a live helper.
@@ -4138,6 +4139,8 @@ void OperationService::copyResult(const QString& id,JsonReply reply) {
 }
 void OperationService::performCopy(Operation op,bool explicitCopy,JsonReply reply,quint64 ticket) {
  if(explicitCopy&&ticket==0)ticket=invalidateCopyEligibility();
+ // #4548: Copy image in the editor, then Keep in archive: the clipboard changed, but by this operation's own window.
+ if(const auto own=windowCopies_.constFind(op.id);!explicitCopy&&own!=windowCopies_.cend()){op.invocation=own->invocation;op.clipboardRevision=own->revision;}
  const bool eligible=(explicitCopy&&ticket==invocation_)||(!explicitCopy&&(op.invocation==invocation_&&op.clipboardRevision==source_.clipboardRevision()));
  const auto path=databasePath();
  QPointer<OperationService> guarded(this);
