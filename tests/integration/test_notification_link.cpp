@@ -196,8 +196,9 @@ private slots:
         bus.unregisterObject("/org/freedesktop/portal/desktop");
         QDBusConnection::disconnectFromBus("desktop");
     }
-    // #4457: Omarchy opened the website put.gd for a click on a notification that offered no click of its own.
-    void aClickOpensPutGdOnOmarchy() {
+    // For a click on a notification that offers no click of its own Omarchy opened the website put.gd (#4457), Budgie
+    // put.gd's Settings, and Plasma nothing (#4528).
+    void aClickOpensHistoryOnEveryDesktop() {
         auto bus = QDBusConnection::connectToBus(QDBusConnection::SessionBus, "desktop");
         DesktopFixture desktop;
         const auto leave = qScopeGuard([&bus] {
@@ -208,8 +209,7 @@ private slots:
         QVERIFY(bus.registerVirtualObject("/org/freedesktop/Notifications", &desktop) && bus.registerService("org.freedesktop.Notifications"));
         const QList<NotificationAction> save{{"save-diagnostics", "Save diagnostics", "op-1"}};
         const QStringList saves{"save-diagnostics", "Save diagnostics"}, opens{"default", "Open put.gd"};
-        for (const QString server : {"quickshell", "gnome-shell", "Plasma", "cinnamon", "mako"}) {
-            const bool omarchy = server == "quickshell";
+        for (const QString server : {"quickshell", "gnome-shell", "Plasma", "cinnamon", "Budgie Notification Server", "mako"}) {
             desktop.server = server;
             NativeTray tray(QDBusConnection::sessionBus());
             PUTGD_TRY_COMPARE(tray.notificationServer(), server);
@@ -221,22 +221,20 @@ private slots:
                 return waitFor([&] { return !desktop.hints.isEmpty(); });
             };
             QVERIFY(sent({}, {}));
-            QCOMPARE(desktop.actions, omarchy ? opens : QStringList{});
+            QCOMPARE(desktop.actions, opens);
             // The notification stays no longer than one without a click.
             QCOMPARE(desktop.timeout, 10000);
             QVERIFY(!desktop.hints.contains("resident"));
-            if (omarchy) {
-                const uint id = desktop.nextId - 1;
-                PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(id));
-                for (const auto& [name, value] : {std::pair{"ActivationToken", "synthetic-token"}, std::pair{"ActionInvoked", "default"}}) {
-                    auto message = QDBusMessage::createSignal("/org/freedesktop/Notifications", "org.freedesktop.Notifications", name);
-                    message << id << QString(value);
-                    QVERIFY(bus.send(message));
-                }
-                PUTGD_TRY_COMPARE(clicks, (QStringList{NativeTray::openWindowKey, "", "synthetic-token"}));
+            const uint id = desktop.nextId - 1;
+            PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(id));
+            for (const auto& [name, value] : {std::pair{"ActivationToken", "synthetic-token"}, std::pair{"ActionInvoked", "default"}}) {
+                auto message = QDBusMessage::createSignal("/org/freedesktop/Notifications", "org.freedesktop.Notifications", name);
+                message << id << QString(value);
+                QVERIFY(bus.send(message));
             }
+            PUTGD_TRY_COMPARE(clicks, (QStringList{NativeTray::openWindowKey, "", "synthetic-token"}));
             QVERIFY(sent({}, save));
-            QCOMPARE(desktop.actions, omarchy ? saves + opens : saves);
+            QCOMPARE(desktop.actions, saves + opens);
             // A link, or a button that is also the click, keeps its own.
             QVERIFY(sent(QUrl("https://example.com/a.png"), {}));
             QCOMPARE(desktop.actions, (QStringList{"default", "Open in browser"}));
@@ -505,7 +503,7 @@ private slots:
 
             QString operation;
             operations.invoke("clipboard", [&](Error error, QJsonObject result) { QVERIFY(!error); operation = result["operationId"].toString(); });
-            PUTGD_TRY_COMPARE(desktop.actions, (QStringList{"save-diagnostics", "Save diagnostics for this upload"}));
+            PUTGD_TRY_COMPARE(desktop.actions, (QStringList{"save-diagnostics", "Save diagnostics for this upload", "default", "Open put.gd"}));
             // #4510: Plasma lists only the notices of a program whose desktop entry it finds, and heads them with that name and logo.
             QCOMPARE(desktop.appName, QStringLiteral("put.gd"));
             QCOMPARE(desktop.appIcon, QStringLiteral("putgd"));
@@ -519,7 +517,7 @@ private slots:
             PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(7u));
             QVERIFY(press(7u, "save-diagnostics"));
             PUTGD_TRY_COMPARE(saved, QStringList{operation});
-            PUTGD_TRY_COMPARE(desktop.actions, (QStringList{"show-in-folder", "Show in folder"}));
+            PUTGD_TRY_COMPARE(desktop.actions, (QStringList{"show-in-folder", "Show in folder", "default", "Open put.gd"}));
             PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(8u));
             QCOMPARE(desktop.closedIds, QList<uint>{7u});
             // Another server took over: the old numbers are no longer put.gd's to close.
@@ -566,7 +564,8 @@ private slots:
         Source source;
         QVERIFY(settings.save(configuration(dir.path(), true), {}));
         OperationService operations(dir.filePath("data"), settings, registry, source);
-        TrayController tray(operations, [](const QString&, const QString&) {}, [] {});
+        QStringList views;
+        TrayController tray(operations, [&views](const QString& view, const QString&) { views << view; }, [] {});
         PUTGD_TRY_VERIFY(operations.ready());
         const auto takeOver = [&](const QString& server, uint nextId) {
             const bool left = bus.unregisterService("org.freedesktop.Notifications");
@@ -576,7 +575,7 @@ private slots:
             return left && forgotten && bus.registerService("org.freedesktop.Notifications");
         };
 
-        // #4457: on Omarchy even the first notice, without a button, says what a click on it does.
+        // #4457, #4528: even the first notice, without a button, says what a click on it does.
         tray.notifyNoTrayRunning();
         PUTGD_TRY_COMPARE(tray.openNotificationIds(), QList<uint>{7u});
         QCOMPARE(desktop.actions, (QStringList{"default", "Open put.gd"}));
@@ -587,7 +586,7 @@ private slots:
         QVERIFY(takeOver("Plasma", 7));
         tray.notifyNoTrayRunning();
         PUTGD_TRY_COMPARE(tray.openNotificationIds(), QList<uint>{7u});
-        QVERIFY(desktop.actions.isEmpty());
+        QCOMPARE(desktop.actions, (QStringList{"default", "Open put.gd"}));
         emit operations.sensitivePromptShown("op-listed");
         PUTGD_TRY_COMPARE(tray.openNotificationIds(), (QList<uint>{7u, 8u}));
         // Once the popups are gone, a scrolling capture leaves the one with a button in Plasma's list (#3960).
@@ -606,6 +605,13 @@ private slots:
         PUTGD_TRY_COMPARE(tray.openNotificationIds(), QList<uint>{9u});
         QCOMPARE(tray.closeOwnNotifications({}, 0), 1);
         PUTGD_TRY_COMPARE(desktop.closedIds, (QList<uint>{7u, 8u, 9u}));
+        // #4528: a click opens History, where the capture is.
+        tray.notifyNoTrayRunning();
+        PUTGD_TRY_COMPARE(tray.openNotificationIds(), QList<uint>{10u});
+        auto click = QDBusMessage::createSignal("/org/freedesktop/Notifications", "org.freedesktop.Notifications", "ActionInvoked");
+        click << 10u << QStringLiteral("default");
+        QVERIFY(bus.send(click));
+        PUTGD_TRY_COMPARE(views, QStringList{"history"});
         operations.shutdown();
     }
     // Budgie shows a notification for 6 to 12 s whatever is asked, and drops the buttons in its list.
