@@ -248,6 +248,9 @@ struct TrackerHint {
   bool openingVideo = false;
   // For a first forward notch, the strip already seen before it (-1 otherwise).
   int videoRowsBefore = -1;
+  // How far the driver's own wheel steps can still take the page from where the
+  // last placed frame had it, whenever that is (0: not known) (#4465).
+  int stepLeft = 0;
 };
 
 // A rectangle of the frame in frame pixels: x, y its top left corner. Empty

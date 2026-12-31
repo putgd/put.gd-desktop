@@ -598,6 +598,8 @@ TrackerHint ScrollSession::hintFor(int64_t t) {
     const bool snaps = height_ > 0 && stats_.pxPerNotch >= 0.70 * height_;
     // How long a step takes is not known while late pointer answers hid it (#3110).
     const bool untimed = animationMs_ <= 0 && !snaps;
+    // Until the distance per notch is known, a step may still owe up to half the frame (#4465).
+    const int unmeasured = auto_ && phase_ == Phase::Settle && stats_.pxPerNotch <= 0 && stepSentAt_ >= 0 ? height_ / 2 : 0;
     if (auto_ && phase_ == Phase::Settle && (stats_.pxPerNotch <= 0 || untimed) && stepSentAt_ >= 0 && lastStepMove_ > 0) {
         // The step that measures the distance per notch: how far it goes is
         // not known yet, but a smooth scroll only slows down, so the frame
@@ -607,7 +609,10 @@ TrackerHint ScrollSession::hintFor(int64_t t) {
         // frame's speed times the frames since, only grew (#1534's engine).
         chainHinted_ = false;
         lastHintAt_ = t;
-        return {true, int(lastStepMove_ / 2), int(lastStepMove_ / 2) + 4};
+        TrackerHint hint{true, int(lastStepMove_ / 2), int(lastStepMove_ / 2) + 4};
+        // Where only the step's time is unknown, what it still owes is known (#4465).
+        hint.stepLeft = std::max(unmeasured, int(std::ceil(pending_)));
+        return hint;
     }
     // On snap-scrolling feeds where one wheel notch jumps nearly a full
     // viewport with an eased animation, a tight linear hint fights the curve
@@ -616,7 +621,9 @@ TrackerHint ScrollSession::hintFor(int64_t t) {
     if (!auto_ || phase_ == Phase::Off || stats_.pxPerNotch <= 0 || snaps || afterProof_) {
         chainHinted_ = false;
         lastHintAt_ = t;
-        return {};
+        TrackerHint hint;
+        hint.stepLeft = unmeasured;
+        return hint;
     }
     double share = 0;
     if (pending_ != 0 && stepSentAt_ >= 0) {
@@ -633,6 +640,7 @@ TrackerHint ScrollSession::hintFor(int64_t t) {
     const int offset = int(target - emitted_);
     emitted_ = target;
     TrackerHint hint{true, offset, int(std::lround(0.35 * std::abs(share))) + 4};
+    if (stepSentAt_ >= 0) hint.stepLeft = std::max(0, int(std::ceil(pending_ + attributed_)));
     if ((phase_ == Phase::Settle || phase_ == Phase::Step) && unplacedNotches_ > 0) {
         hint.notchPixels = notchPixels_;
         hint.sentNotches = unplacedNotches_;
@@ -680,7 +688,8 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
             const long long d = r.offset;
             if (stepSentAt_ >= 0) {
                 // What the page really did, against what the hints since the last placed frame said.
-                pending_ -= chainHinted_ ? double(d) - double(emitted_) : double(d);
+                // Not their rounded sum: up to half a pixel would be lost at each frame (#4465).
+                pending_ -= chainHinted_ ? double(d) - attributed_ : double(d);
                 if ((stepNotches_ > 0 && pending_ < 0) || (stepNotches_ < 0 && pending_ > 0)) pending_ = 0;
             }
             resetChain();

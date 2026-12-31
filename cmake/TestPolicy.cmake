@@ -25,7 +25,7 @@ endforeach()
 # codec threads, but they wait for them and their results don't depend on timing.
 set(PUTGD_UNIT_TESTS
   archive_contract catbox_rules command_line_tools_contract dav_rules dropbox_rules export_av_sync_contract
-  fast_png_contract gcs_rules gdrive_rules gnome_bridge_contract gnome_ui_ownership_contract http_uploader_rules
+  fast_png_contract gcs_rules gdrive_rules geometry_contract gnome_bridge_contract gnome_ui_ownership_contract http_uploader_rules
   image_pages_contract imgur_rules ip_address_contract json_ref_lifetime_contract kde_region_plan_contract
   paddle_model_contract poster_contract preview_reader_contract public_url qr_code_contract
   quick_backend_contract quick_redact_contract r2_settings s3_worker_protocol sftp_rules

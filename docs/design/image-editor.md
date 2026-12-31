@@ -300,7 +300,7 @@ Upload has the PNG.
   local (for **Capture scrolling region & edit**, the `edit` route too; for a file-manager image,
   its `captureDefaults`), its destination is cleared, and the job is local-only, on Retry and
   after a restart too. Nothing is uploaded. History's note says why: "Not uploaded: the destination
-  chosen in the editor couldn't take it (…). It was kept on this computer."
+  chosen in the editor couldn't take it. … The image was kept on this computer."
 
 Agents use `editor.destination {id, profileId}` and read `editor.inspect`'s `upload`
 ([agent control](#agent-and-mcp-control)). The codes are in

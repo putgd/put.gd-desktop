@@ -2916,13 +2916,13 @@ void testBoxedSnap() {
   const Buf before = cropFrame(page, 0, 800);
   const Buf after = cropFrame(page, 400, 800);
   const TrackerHint wheel{true, 272, 143, 64, 5};
-  const auto track = [&](const Buf& a, const Buf& b, TrackerHint hint) {
+  const auto track = [&](const Buf& a, const Buf& b, TrackerHint hint, bool whole = true) {
     MemoryCanvas canvas(page.w);
     ScrollTracker tracker(canvas);
     tracker.addFrame(a.view());
     const auto r = tracker.addFrame(b.view(), hint);
     const auto totals = tracker.finish();
-    if (r.position == 400)
+    if (whole && r.position == 400)
       check("half-screen seam keeps all rows", canvas.image(totals.top, totals.bottom) == page.px);
     return r.position;
   };
@@ -2965,8 +2965,16 @@ void testBoxedSnap() {
         std::memcpy(next + x * 4, row + x * 4, side * 4);
       }
     }
-    for (const TrackerHint& hint : {wheel, late})
+    for (TrackerHint hint : {wheel, late}) {
       check("inner pane stays put", track(a, b, hint) == 0);
+      // Where auto-scroll's own wheel step still owes the distance, a pane as
+      // high as the frame can be followed like a table between margins (#4465),
+      // but it is never placed anywhere else.
+      hint.driven = true;
+      hint.stepLeft = 480;
+      const long long followed = track(a, b, hint, false);
+      check("an inner pane is not placed at a wrong step", followed == 0 || followed == 400);
+    }
   }
 }
 
@@ -3138,6 +3146,9 @@ void testStripedHalfView() {
   }
   for (bool gutter : {false, true}) {
     // A separately coloured strip repeats at the step too, but breaks the stripes.
+    TrackerHint wheel{true, 293, 107};
+    wheel.driven = true;
+    wheel.stepLeft = 400;
     if (gutter)
       for (int y = 0; y < narrow.h; ++y)
         for (int x = 0; x < 208; ++x) narrow.px[4 * (y * narrow.w + x)] /= 2;
@@ -3145,9 +3156,13 @@ void testStripedHalfView() {
     ScrollTracker tracker(canvas);
     tracker.addFrame(cropFrame(narrow, 800, 800).view());
     const auto last = cropFrame(narrow, 1200, 800);
-    const auto result = tracker.addFrame(last.view(), {true, 293, 107});
+    const auto result = tracker.addFrame(last.view(), wheel);
     if (gutter) {
-      check("a narrow pane stays put", result.position == 0);
+      check("a narrow pane is not placed at a wrong step", result.position == 0 || result.position == 400);
+      MemoryCanvas unknownCanvas(narrow.w);
+      ScrollTracker unknown(unknownCanvas);
+      unknown.addFrame(cropFrame(narrow, 800, 800).view());
+      check("a narrow pane stays put", unknown.addFrame(last.view(), {true, 293, 107}).position == 0);
       continue;
     }
     check("last half view placed", result.status == TrackStatus::Placed && result.offset == 400);
@@ -3192,6 +3207,15 @@ void testExactStepAmongLookAlikes() {
       tracker.addFrame(before.view());
       check("box moved by the wheel is not the page",
             tracker.addFrame(after.view(), {true, step, step * 3 / 8}).position == 0);
+      // Nor where auto-scroll's step still owes as much, later than the timing says (#4465).
+      MemoryCanvas owedCanvas(page.w);
+      ScrollTracker owedTracker(owedCanvas);
+      owedTracker.addFrame(before.view());
+      TrackerHint owed{true, 16, 10};
+      owed.driven = true;
+      owed.stepLeft = step;
+      check("box moved within the wheel step stays put",
+            owedTracker.addFrame(after.view(), owed).status == TrackStatus::NoMovement);
     }
 
   // A pane half as wide as the page, between plain margins. The look-up finds
@@ -3219,6 +3243,15 @@ void testExactStepAmongLookAlikes() {
     tracker.addFrame(before.view());
     check("step of a narrow pane is not the page's",
           tracker.addFrame(after.view(), {true, estimate, estimate * 3 / 8}).position == 0);
+    // Unless auto-scroll's own wheel step still owes it: nothing else in the frame moved (#4465).
+    MemoryCanvas owedCanvas(page.w);
+    ScrollTracker owedTracker(owedCanvas);
+    owedTracker.addFrame(before.view());
+    TrackerHint owed{true, estimate, estimate * 3 / 8};
+    owed.driven = true;
+    owed.stepLeft = 300;
+    const auto placed = owedTracker.addFrame(after.view(), owed);
+    check("nor is it placed anywhere else", placed.status != TrackStatus::Placed || placed.offset == 256);
   }
 }
 
@@ -3247,6 +3280,14 @@ void testPaneMargins() {
       check("uncertain pane cannot prove the end", result.status == TrackStatus::NoMovement && result.hintsKept);
     check("pane capture keeps exact pixels", canvas.image(totals.top, totals.bottom) == (moves ? page.px : a.px));
   };
+  // Auto-scroll's own wheel step still owes the distance (#4465): a fixed mark
+  // in the margin still says that a pane moved and not the page.
+  TrackerHint owed{true, 272, 143, 64, 5};
+  owed.driven = true;
+  owed.stepLeft = 400;
+  for (int start : {0, 128, 640}) trial(320, 640, start, 0, owed, false);
+  trial(320, 640, 640, -1, owed, true);
+  trial(48, 992, 0, -1, owed, true);
   for (TrackerHint hint : {TrackerHint{}, TrackerHint{true, 272, 143, 64, 5}}) {
     for (int start : {0, 128, 640}) {
       trial(320, 640, start, 0, hint, false);
@@ -6952,6 +6993,224 @@ void testShortLastNotch() {
     check("a second turn at the end stays still", tracker.addFrame(last.view(), hint).status == TrackStatus::NoMovement);
     const auto totals = tracker.finish();
     check("page ends at row 99", canvas.image(totals.top, totals.bottom) == cropFrame(page, 3120, 880).px);
+  }
+}
+
+void fillBox(Buf& b, int x0, int y0, int x1, int y1, uint32_t rgb);
+void drawLetters(Buf& b, int x, int y, const std::string& what, uint32_t rgb, int letter, int letterRows);
+bool samePage(const std::vector<uint8_t>& image, const Buf& page);
+
+// #4465: a table of equal rows under auto-scroll, moved on by a whole number of
+// rows from one frame to the next. In the middle of a wheel step, after the desktop
+// sent one picture twice; or in the first frame that is looked at in a step.
+void testTableRowAfterSamePicture() {
+  constexpr int kWidth = 1000, kHeight = 720, kRow = 40, kRows = 65;
+  // BLOCK rows below each other are the same. In a Paid table the last column never
+  // changes, so the cells that do don't reach across the page. A Narrow one has
+  // margins left and right as well, and its lines don't cross the page either.
+  enum Kind { Mixed, Paid, Narrow };
+  const auto table = [](int block, Kind kind) {
+    const int left = kind == Narrow ? 120 : 0, column = kind == Narrow ? 152 : 200;
+    const char* const people[] = {"Ada Marsh", "Bram Vole", "Cleo Finch", "Dina Reed", "Emil Thorn", "Fenna Birch", "Gus Quill"};
+    Buf page{kWidth, kRow * kRows, std::vector<uint8_t>(size_t(kWidth) * kRow * kRows * 4, 255)};
+    uint32_t dice = 7;
+    const auto next = [&](uint32_t sides) { return (dice = uint32_t(uint64_t(dice) * 48271u % 2147483647u)) % sides; };
+    for (int n = 0; n < kRows; ++n) {
+      const int y = n * kRow;
+      if (n % block) {
+        std::copy_n(page.px.begin() + (y - kRow) * kWidth * 4, kRow * kWidth * 4, page.px.begin() + y * kWidth * 4);
+        continue;
+      }
+      fillBox(page, left, y + kRow - 1, kWidth - left, y + kRow, 0xD8DCE0);
+      const std::string cells[] = {std::to_string(10000 + n), people[next(7)], "2026-09-" + std::to_string(10 + n % 20),
+                                   std::to_string(100 + next(800)) + ".50 EUR", next(7) || kind != Mixed ? "Paid" : "Open"};
+      for (int i = 0; i < 5; ++i) drawLetters(page, left + i * column + 12, y + 13, cells[i], 0x1C1F24, 12, 14);
+    }
+    return page;
+  };
+  bool scrollbar = false;  // one that stays where it is, in the right margin
+  // What became of the frame after the jump. OWES: what the wheel step still owes
+  // is known; without that the tracker decides as before.
+  const auto jumped = [&](const Buf& page, int start, int jump, bool first, bool goesOn, bool owes, bool whole) {
+    MemoryCanvas canvas(kWidth);
+    ScrollTracker tracker(canvas);
+    int at = start, left = 228;
+    const auto feed = [&](int by, int offset, int uncertainty) {
+      at += by;
+      TrackerHint hint{true, offset, uncertainty};
+      hint.driven = true;
+      hint.stepLeft = owes ? left : 0;
+      Buf frame = cropFrame(page, at, kHeight);
+      if (scrollbar) fillBox(frame, 986, 100, 994, 180, 0x606060);
+      const TrackResult r = tracker.addFrame(frame.view(), hint);
+      if (r.status == TrackStatus::Placed) left -= r.offset;
+      return r;
+    };
+    feed(0, 0, 4);
+    // Two whole wheel steps, then the third in parts.
+    for (int i = 0; i < 2; ++i) {
+      left = 228;
+      feed(100, 100, 30);
+      feed(128, 128, 30);
+      feed(0, 0, 4);
+    }
+    left = 228;
+    if (!first) {
+      feed(24, 16, 10);
+      feed(0, 8, 7);
+    }
+    const TrackResult result = first ? feed(jump, 91, 36) : feed(jump, 16, 10);
+    if (!whole) return result;
+    if (goesOn) feed(21, 16, 10);
+    for (int i = 0; i < 3; ++i) feed(0, 16, 10);
+    const auto totals = tracker.finish();
+    check("no row of the table is missing", totals.bottom - totals.top == at - start + kHeight &&
+                                                samePage(canvas.image(totals.top, totals.bottom), cropFrame(page, start, at - start + kHeight)));
+    return result;
+  };
+  int unknown = 0;
+  for (const Kind kind : {Mixed, Paid, Narrow}) {
+    const Buf page = table(1, kind);
+    for (const int jump : {40, 120, 160})
+      for (int start = 0; start < 1200; start += 291) {
+        // The page goes on after the jump, or this is where it ends.
+        for (const bool goesOn : {true, false})
+          check("a table row further on is not standing still",
+                jumped(page, start, jump, false, goesOn, true, true).status != TrackStatus::NoMovement);
+        check("nor in the first frame of a step", jumped(page, start, jump, true, true, true, true).status != TrackStatus::NoMovement);
+        unknown += jumped(page, start, jump, false, true, false, false).status == TrackStatus::NoMovement;
+      }
+  }
+  check("the wheel step's own distance decides it", unknown > 5);
+  // The capture's first wheel step, whose length isn't known yet, and the end of a
+  // later one, where a wrong step fits the timing better than the page's own.
+  struct Frame {
+    int by, offset, uncertainty, left;  // offset -1: no hint
+  };
+  const std::vector<Frame> orders[] = {
+      {{0, -1, 0, 0}, {27, -1, 0, 360}, {0, 13, 17, 360}, {40, 13, 17, 360}, {0, 13, 17, 360}, {24, 13, 17, 360}, {0, 12, 16, 360}},
+      {{0, -1, 0, 0}, {40, -1, 0, 360}, {0, 20, 24, 360}, {40, 20, 24, 360}, {0, 20, 24, 360}, {34, 20, 24, 360}, {0, 17, 21, 360}},
+      {{0, -1, 0, 0}, {114, -1, 0, 360}, {102, 82, 42, 228}, {0, 13, 9, 126}, {54, 16, 13, 126}, {41, 10, 10, 72}, {0, 7, 6, 31}, {26, 9, 10, 31}, {0, 5, 6, 5}},
+      {{0, -1, 0, 0}, {114, -1, 0, 360}, {102, 82, 42, 228}, {0, 13, 9, 126}, {54, 16, 13, 126}, {72, 10, 10, 72}, {0, 5, 6, 0}},
+      {{0, -1, 0, 0}, {114, -1, 0, 360}, {102, 82, 42, 228}, {85, 60, 30, 126}, {41, 15, 9, 41}, {0, 5, 6, 0}},
+      {{0, -1, 0, 0}, {114, -1, 0, 360}, {102, 82, 42, 228}, {45, 40, 22, 126}, {81, 52, 22, 81}, {0, 5, 6, 0}},
+  };
+  for (const Kind kind : {Mixed, Paid, Narrow}) {
+    const Buf page = table(1, kind);
+    for (const auto& order : orders)
+      for (int start = 0; start < 1200; start += 171) {
+        MemoryCanvas canvas(kWidth);
+        ScrollTracker tracker(canvas);
+        int at = start;
+        for (const Frame& f : order) {
+          at += f.by;
+          TrackerHint hint{f.offset >= 0, std::max(0, f.offset), f.uncertainty};
+          hint.driven = true;
+          hint.stepLeft = f.left;
+          tracker.addFrame(cropFrame(page, at, kHeight).view(), hint);
+        }
+        const auto totals = tracker.finish();
+        check("no row is missing from the first step or a step's end",
+              totals.bottom - totals.top == at - start + kHeight &&
+                  samePage(canvas.image(totals.top, totals.bottom), cropFrame(page, start, at - start + kHeight)));
+      }
+  }
+  // Rows that are the same below each other can fit in more than one place: the
+  // frame may be refused, but it is never placed anywhere else than where it is.
+  for (const Kind kind : {Mixed, Paid, Narrow})
+    for (const int block : {2, 3, 10}) {
+      const Buf page = table(block, kind);
+      for (const int jump : {40, 120})
+        for (int start = 0; start < 1200; start += 291) {
+          const TrackResult r = jumped(page, start, jump, false, true, true, false);
+          check("a repeated row is not guessed", r.status != TrackStatus::Placed || r.offset == jump);
+        }
+    }
+  // The whole table again every three rows, so more than one step fits everywhere;
+  // or a mark in the margin that contradicts the only one. Not still in either case.
+  Buf again = table(1, Mixed);
+  for (int y = 3 * kRow; y < again.h; ++y)
+    std::copy_n(again.px.begin() + (y - 3 * kRow) * kWidth * 4, kWidth * 4, again.px.begin() + y * kWidth * 4);
+  const Buf once = table(1, Mixed);
+  for (const bool bar : {false, true}) {
+    scrollbar = bar;
+    for (int start = 0; start < 1200; start += 291) {
+      const TrackResult r = jumped(bar ? once : again, start, 40, false, true, true, false);
+      check("a frame that can't be proved is refused, not taken as still",
+            r.status == TrackStatus::Placed ? r.offset == 40 : r.status == TrackStatus::Skipped);
+    }
+  }
+}
+
+// #4465: the hints of auto-scroll say how far its own wheel step can still take
+// the page from where the last placed frame had it. By hand they say nothing.
+void testStepLeft() {
+  using namespace putgd::record;
+  struct Wheel {
+    bool automatic;
+    int notch, glide;  // pixels a notch, milliseconds a step takes
+  };
+  // Of 63 px a notch each frame's share of the step ends in nearly half a pixel.
+  for (const Wheel& wheel : {Wheel{true, 60, 200}, Wheel{true, 63, 300}, Wheel{false, 60, 200}}) {
+    const bool automatic = wheel.automatic;
+    struct Sim : RunFrames, RunClock, RunInjector, SessionCanvas {
+      Buf page = whitePage(320, 3000), shown;
+      MemoryCanvas canvas{320};
+      int64_t time = 0, sentAt = -1000;
+      int from = 0, target = 0, sent = 0, notch = 0, glide = 0;
+      bool person = false;
+      std::atomic<bool> stop{false};
+      int offset() const { return from + int((target - from) * std::min<int64_t>(glide, time - sentAt) / glide); }
+      int64_t nowMs() override { return time; }
+      void sleepMs(int ms) override { time += ms; }
+      bool movePointer(int, int) override { return true; }
+      bool scroll(int notches) override {
+        from = offset();
+        target = std::clamp(target + notches * notch, 0, page.h - 480);
+        sentAt = time;
+        ++sent;
+        return true;
+      }
+      std::optional<RunFrame> nextFrame(int ms) override {
+        time += std::min(ms, 16);
+        if (person && time - sentAt > 500) scroll(1);
+        if (person && offset() == page.h - 480) stop = true;
+        return freshFrame(0);
+      }
+      std::optional<RunFrame> freshFrame(int) override {
+        shown = cropFrame(page, offset(), 480);
+        return RunFrame{shown.view(), time};
+      }
+      void clear() override { canvas = MemoryCanvas(320); }
+      long long top() const override { return canvas.top(); }
+      long long bottom() const override { return canvas.bottom(); }
+      bool readRow(long long y, uint8_t* p) const override { return canvas.readRow(y, p); }
+      void writeSpan(long long y, int a, int b, const uint8_t* p) override { canvas.writeSpan(y, a, b, p); }
+    } sim;
+    sim.person = !automatic;
+    sim.notch = wheel.notch;
+    sim.glide = wheel.glide;
+    long long at = 0;
+    int moving = 0;
+    SessionOptions opts;
+    opts.autoScroll = automatic;
+    opts.onFrame = [&](const TrackResult& r, const TrackerHint& hint, int64_t) {
+      const long long left = sim.target - at;
+      if (!automatic || !sim.sent) check("nothing is owed without a wheel step of its own", hint.stepLeft == 0);
+      // The first step measures the notch: up to half the frame is believed.
+      else if (sim.sent == 1) check("the first step may owe half the frame", hint.stepLeft == 240 || hint.stepLeft == 0);
+      // The last one meets the page's end.
+      else if (sim.sent > 1 && sim.target < sim.page.h - 480) {
+        check("what the step still owes, never less", hint.stepLeft >= left && hint.stepLeft <= left + 1);
+        moving += left > 0;
+      }
+      if (r.status == TrackStatus::Placed) at = r.position;
+    };
+    std::atomic<bool> discard{false};
+    ScrollSession session(sim, sim, sim, sim, opts);
+    session.run(sim.stop, discard);
+    check("frames within a step were seen", !automatic || moving > 20);
+    check("the whole page is kept", session.tracker().height() == sim.page.h);
   }
 }
 
@@ -11351,6 +11610,8 @@ void testSnapping() {
   testExactStepAmongLookAlikes();
   testStripedHalfView();
   testShortLastNotch();
+  testTableRowAfterSamePicture();
+  testStepLeft();
   testPaneMargins();
   testPanelOverlap();
   testPaneGutters();
