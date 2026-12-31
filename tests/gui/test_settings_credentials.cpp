@@ -381,7 +381,7 @@ private slots:
    putgd::test::settle(20);const auto there=press(Qt::Key_Tab);auto back=press(Qt::Key_Backtab);std::reverse(back.begin(),back.end());++walked;
    if(there!=back)wrong.append(page+": Shift+Tab goes another way back");
    // The parts in the order they come: the header, the list, the page, and the header's window buttons.
-   QString parts;QRect before;QWidget* last=nullptr;for(auto* stop:there){const QChar part=header->isAncestorOf(stop)?'h':stop==list?'l':shown->isAncestorOf(stop)?'p':'-';if(part!='-'&&!parts.endsWith(part))parts.append(part);
+   QString parts;QRect before;QWidget* last=nullptr;for(auto* stop:there){const QChar part=header->isAncestorOf(stop)?'h':stop==list?'l':stop!=shown&&shown->isAncestorOf(stop)?'p':'-';if(part!='-'&&!parts.endsWith(part))parts.append(part);
     if(part!='p')continue;
     const QRect at(stop->mapTo(body,QPoint()),stop->size());
     if(last&&at.bottom()<before.top())wrong.append(QString("%1: Tab goes up from %2 to %3").arg(page,name(last),name(stop)));
