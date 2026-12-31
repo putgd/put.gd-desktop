@@ -61,9 +61,41 @@ pid_t parentOf(pid_t pid) {
 // ssh's stderr without its debug lines: what classify() reads.
 QString withoutDebug(const QByteArray& raw) {
     QStringList kept;
-    for (const auto& line : QString::fromUtf8(raw).split('\n'))
+    const auto lines = QString::fromUtf8(raw).split('\n');
+    for (const auto& line : lines)
         if (!line.startsWith(QLatin1String("debug"))) kept.append(line);
     return kept.join('\n');
+}
+struct SshAuthObservation {
+    bool partial = false;
+    bool ambiguous = false;
+    QString method;
+};
+// Reads the final OpenSSH authentication method from `ssh -v` stderr
+// (`debug1: Authentication succeeded (<method>).`). Flags multi-factor partial auth and
+// conflicting success lines so callers fail closed to a single worker.
+SshAuthObservation observeSshAuth(const QByteArray& raw) {
+    SshAuthObservation obs;
+    const QLatin1String prefix("debug1: Authentication succeeded (");
+    const QLatin1String suffix(").");
+    const auto lines = QString::fromUtf8(raw).split('\n');
+    for (const auto& item : lines) {
+        const auto line = item.trimmed();
+        if (line.contains(QLatin1String("Authenticated with partial success."))) {
+            obs.partial = true;
+            return obs;
+        }
+        if (line.startsWith(prefix) && line.endsWith(suffix) && line.size() > prefix.size() + suffix.size()) {
+            const auto found = line.mid(prefix.size(), line.size() - prefix.size() - suffix.size());
+            if (!obs.method.isEmpty() && obs.method != found) {
+                obs.ambiguous = true;
+                obs.method.clear();
+                return obs;
+            }
+            obs.method = found;
+        }
+    }
+    return obs;
 }
 }
 QProcessEnvironment sshEnvironment() {
@@ -504,22 +536,28 @@ ExtraAuthMode parseExtraAuth(const QString& name) {
     return ExtraAuthMode::None;
 }
 ExtraAuthMode classifyPoolAuth(const Resolved& resolved, const QStringList& keyFiles, bool hadPassword, bool hadPassphrase,
-                               const QStringList& asked, const QString& passphraseKey) {
-    if (!resolved.proxyKind.isEmpty() || resolved.pkcs11 || resolved.gssapi || resolved.hostbased)
+                               const QStringList& asked, const QString& passphraseKey, const QByteArray& sshStderr) {
+    if (!resolved.proxyKind.isEmpty() || resolved.pkcs11 || resolved.hostbased)
         return ExtraAuthMode::None;
     for (const auto& item : asked)
         if (item != QLatin1String("password") && item != QLatin1String("passphrase"))
             return ExtraAuthMode::None;
+    const auto obs = observeSshAuth(sshStderr);
+    if (obs.partial || obs.ambiguous)
+        return ExtraAuthMode::None;
 
     const bool askedPassword = asked.contains(QLatin1String("password"));
     const bool askedPassphrase = asked.contains(QLatin1String("passphrase"));
 
     // Stored password answered via putgd-sftp-askpass (and no passphrase prompt for 2FA).
-    // Extra workers run with IdentityAgent=none and PubkeyAuthentication=no, so even when a
-    // desktop agent is running (or the server requires publickey,password 2FA), extra workers
-    // can never touch the agent or prompt a person.
-    if (askedPassword && hadPassword && !askedPassphrase)
+    // Extra workers run with IdentityAgent=none, PubkeyAuthentication=no, and
+    // GSSAPIAuthentication=no, so even when a desktop agent is running or GSSAPI is enabled
+    // by distro defaults, extra workers can never touch the agent or prompt a person.
+    if (askedPassword && hadPassword && !askedPassphrase) {
+        if (!obs.method.isEmpty() && obs.method != QLatin1String("password"))
+            return ExtraAuthMode::None;
         return ExtraAuthMode::PasswordOnly;
+    }
 
     // Every candidate local key file must be a verified non-SK software private key.
     if (resolved.identityUnresolved || keyFiles.isEmpty())
@@ -532,17 +570,30 @@ ExtraAuthMode classifyPoolAuth(const Resolved& resolved, const QStringList& keyF
     }
 
     // Encrypted non-SK local key decrypted directly by ssh using put.gd's stored passphrase.
-    // Answering its passphrase prompt proves ssh read the file directly instead of ssh-agent.
+    // Answering its passphrase prompt proves ssh read the file directly instead of ssh-agent
+    // or GSSAPI.
     if (askedPassphrase && hadPassphrase && !askedPassword && !passphraseKey.isEmpty() &&
-        inspectPrivateKey(passphraseKey) == PrivateKeyKind::SoftwareEncrypted)
+        inspectPrivateKey(passphraseKey) == PrivateKeyKind::SoftwareEncrypted) {
+        if (!obs.method.isEmpty() && obs.method != QLatin1String("publickey"))
+            return ExtraAuthMode::None;
         return ExtraAuthMode::LocalKeyOnly;
+    }
 
     // Unencrypted non-SK local key file with no SSH agent available. Whenever an agent socket
     // exists (or is unresolved), OpenSSH may sign via ssh-agent (e.g. `ssh-add -c`, FIDO key
     // in agent, or a password manager agent) even with `-i` and `IdentitiesOnly=yes`, so keep
-    // a single connection.
-    if (!resolved.agent && !resolved.agentUnresolved && !askedPassword && !askedPassphrase && hasPlainSoftwareKey)
+    // a single connection. When GSSAPIAuthentication is enabled (Debian/Ubuntu/Fedora default),
+    // require `ssh -v` stderr to prove `publickey` succeeded so a real Kerberos/GSSAPI server
+    // stays at 1 worker with zero extra failed login attempts.
+    if (!resolved.agent && !resolved.agentUnresolved && !askedPassword && !askedPassphrase && hasPlainSoftwareKey) {
+        if (resolved.gssapi) {
+            if (obs.method != QLatin1String("publickey"))
+                return ExtraAuthMode::None;
+        } else if (!obs.method.isEmpty() && obs.method != QLatin1String("publickey")) {
+            return ExtraAuthMode::None;
+        }
         return ExtraAuthMode::LocalKeyOnly;
+    }
 
     return ExtraAuthMode::None;
 }
@@ -554,6 +605,12 @@ QStringList connectionArguments(const QJsonObject& settings, const QString& know
     // global known_hosts nor a KnownHostsCommand from the user's ssh settings. (Certificate
     // authorities come only from known_hosts files, so the recorded lines are all of them.)
     if (pinnedOnly) args << "-o" << "GlobalKnownHostsFile=/dev/null" << "-o" << "KnownHostsCommand=none";
+    if (extraAuth == ExtraAuthMode::None) {
+        // Primary connection logs `debug1: Authentication succeeded (<method>).` to stderr
+        // (stripped by withoutDebug() before classify()) so classifyPoolAuth() can prove
+        // publickey/password succeeded rather than GSSAPI/Kerberos before pooling extra workers.
+        args << "-v";
+    }
     if (extraAuth == ExtraAuthMode::PasswordOnly) {
         args << "-o" << "IdentityAgent=none" << "-o" << "PubkeyAuthentication=no" << "-o" << "GSSAPIAuthentication=no"
              << "-o" << "HostbasedAuthentication=no" << "-o" << "PreferredAuthentications=password";

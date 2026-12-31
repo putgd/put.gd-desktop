@@ -284,7 +284,10 @@ private:
         if (extraAuth != ExtraAuthMode::None) {
             // Re-verify non-interactive preconditions right before launching an extra pooled worker
             // so a mid-batch ~/.ssh/config or key-file change can never touch an agent or FIDO key.
-            bool safeExtra = resolved.proxyKind.isEmpty() && !resolved.pkcs11 && !resolved.gssapi && !resolved.hostbased;
+            // GSSAPIAuthentication yes is the default on Debian/Ubuntu/Fedora; extra workers pass
+            // -o GSSAPIAuthentication=no and are only opened after the primary proved password or
+            // publickey auth.
+            bool safeExtra = resolved.proxyKind.isEmpty() && !resolved.pkcs11 && !resolved.hostbased;
             if (safeExtra && extraAuth == ExtraAuthMode::PasswordOnly) {
                 safeExtra = hadPassword_;
             } else if (safeExtra && extraAuth == ExtraAuthMode::LocalKeyOnly) {
@@ -378,6 +381,7 @@ private:
             }
             return false;
         }
+        ssh->drainErrors();
         connection_.key = key;
         connection_.pinFolder = std::move(pinFolder);
         connection_.knownLines = pinned;
@@ -388,7 +392,16 @@ private:
             connection_.knownLines = lookup.lines;
             connection_.knownError = lookup.error ? lookup.error : lookup.lines.isEmpty() ? Error{"sftp_failed", putgd::strings::storage::sftp_worker_main::couldnt_find_the_known_hosts(), {}} : Error{};
         }
-        const auto poolAuth = classifyPoolAuth(resolved, keyFiles, hadPassword_, hadPassphrase_, asked, passphraseKey);
+        auto effectiveResolved = resolved;
+        if (extraAuth != ExtraAuthMode::None) {
+            // Extra workers explicitly ran with IdentityAgent=none, GSSAPIAuthentication=no,
+            // HostbasedAuthentication=no, and SSH_AUTH_SOCK removed.
+            effectiveResolved.gssapi = false;
+            effectiveResolved.hostbased = false;
+            effectiveResolved.agent = false;
+            effectiveResolved.agentUnresolved = false;
+        }
+        const auto poolAuth = classifyPoolAuth(effectiveResolved, keyFiles, hadPassword_, hadPassphrase_, asked, passphraseKey, ssh->errorText());
         connection_.ssh = std::move(ssh);
         connection_.client = std::move(client);
         connection_.resolved = resolved;

@@ -19,13 +19,16 @@ class HelperProcess;
 // (ending itself after a minute idle). The first sign-in for an unseen destination key is
 // serialized and stays at 1 warm worker unless sign-in is proven non-interactive (stored
 // password answered via askpass, encrypted non-SK local key decrypted via stored passphrase,
-// or unencrypted non-SK local key with no SSH agent). Agent keys (including FIDO keys,
+// or unencrypted non-SK local key with no SSH agent and `publickey` proven via `ssh -v` when
+// distro-default GSSAPIAuthentication is enabled). Agent keys (including FIDO keys,
 // `ssh-add -c`, password-manager agents, and explicit keys when an agent may be used),
-// local FIDO/sk-* keys, proxies, PKCS#11, GSSAPI, and unknown auth stay strictly at 1 warm
-// worker so extra connections can never repeat a user prompt. Proven non-interactive
-// destinations pool up to 4 concurrent workers, locking extra connections to `IdentityAgent=none`
-// (and `PubkeyAuthentication=no` for password auth) and falling back to 1 warm worker if a
-// server refuses extra concurrent SSH sessions or rejects the locked non-interactive mode.
+// local FIDO/sk-* keys, proxies, PKCS#11, Kerberos/GSSAPI logins, multi-factor partial auth,
+// and unknown auth stay strictly at 1 warm worker so extra connections can never repeat a user
+// prompt or trigger extra failed login attempts. Proven non-interactive destinations pool up
+// to 4 concurrent workers, locking extra connections to `IdentityAgent=none` and
+// `GSSAPIAuthentication=no` (plus `PubkeyAuthentication=no` for password auth) and falling
+// back to 1 warm worker if a server refuses extra concurrent SSH sessions or rejects the locked
+// non-interactive mode.
 // Lowered caps expire after a bounded cooldown and re-probe serialized before raising again.
 // Calls block the calling worker thread.
 class SftpProvider final : public StorageProvider {

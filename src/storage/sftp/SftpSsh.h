@@ -140,10 +140,12 @@ enum class ExtraAuthMode { None, PasswordOnly, LocalKeyOnly };
 QString extraAuthName(ExtraAuthMode);
 ExtraAuthMode parseExtraAuth(const QString&);
 // Classifies whether a completed first sign-in is provably non-interactive. Any agent key,
-// FIDO/sk-* key, proxy, PKCS#11, GSSAPI, hostbased, interactive prompt, or unrecognized setup
-// returns ExtraAuthMode::None (keep max 1 connection).
+// FIDO/sk-* key, proxy, PKCS#11, hostbased, multi-factor partial auth, interactive prompt,
+// Kerberos/GSSAPI sign-in, or unrecognized setup returns ExtraAuthMode::None (keep max 1
+// connection). When GSSAPIAuthentication is enabled (Debian/Ubuntu/Fedora default), unencrypted
+// local keys require `ssh -v` stderr to prove `publickey` succeeded before pooling extra workers.
 ExtraAuthMode classifyPoolAuth(const Resolved&, const QStringList& keyFiles, bool hadPassword, bool hadPassphrase,
-                               const QStringList& asked, const QString& passphraseKey);
+                               const QStringList& asked, const QString& passphraseKey, const QByteArray& sshStderr = {});
 // The options every SFTP connection runs with, then the destination and the subsystem. With
 // `pinnedOnly`, the global known_hosts is off too: only the given file's keys are accepted.
 // With `extraAuth`, ssh is strictly locked to the proven non-interactive auth path (no agent).

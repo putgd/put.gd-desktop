@@ -424,7 +424,7 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
         }
         QByteArray pending;
         QJsonObject final;
-        bool got = false, cancelSent = false, broken = false, seenAnyEvent = false;
+        bool got = false, cancelSent = false, broken = false, seenAnyEvent = false, seenConnected = false;
         QElapsedTimer silence, cancelClock, quitClock;
         silence.start();
         QString journaled;  // the path the worker's last checkpoint named: an unknown outcome reports it
@@ -489,6 +489,7 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
                 }
                 if (value["event"] == "connected") {
                     seenAnyEvent = true;
+                    seenConnected = true;
                     if (pooled) {
                         const auto poolAuth = value["poolAuth"].toString();
                         const bool nonInteractive = isNonInteractivePoolAuth(poolAuth);
@@ -573,14 +574,17 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
             // request. This handles server session caps (MaxStartups/MaxSessions) and servers
             // (such as publickey,password 2FA) that reject the locked non-interactive extra mode.
             const bool authFallbackCode = error.code == QLatin1String("ssh_auth_failed") ||
-                                          error.code == QLatin1String("ssh_needs_one_time_code");
+                                          error.code == QLatin1String("ssh_needs_one_time_code") ||
+                                          error.code == QLatin1String("ssh_passphrase_needed");
             const bool capacityCode = error.code == QLatin1String("ssh_connection_refused") ||
                                       error.code == QLatin1String("ssh_connection_timeout") ||
                                       error.code == QLatin1String("ssh_failed") ||
                                       error.code == QLatin1String("ssh_no_sftp") ||
                                       error.code == QLatin1String("sftp_connection_lost");
             bool fallback = false;
-            if (pooled && attempt == 0 && (!reusedWarm || !extraAuth.isEmpty()) && connectFailed && (capacityCode || authFallbackCode) && !cancelSent && journaled.isEmpty() && !finalUncertain) {
+            if (pooled && attempt == 0 && (!reusedWarm || !extraAuth.isEmpty()) && connectFailed && !seenConnected &&
+                (capacityCode || authFallbackCode) && !cancelSent && journaled.isEmpty() && !finalUncertain &&
+                !stopping_.load() && !(cancellation && cancellation->load()) && !(kill && kill->load())) {
                 std::lock_guard lock(mutex_);
                 const auto kit = keys_.find(k);
                 const bool otherActive = kit != keys_.end() && kit->second.active > 1;
@@ -589,16 +593,27 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
                 if (otherActive || warmIdle) {
                     if (kit != keys_.end()) {
                         const auto now = std::chrono::steady_clock::now();
+                        kit->second.probed = true;
                         kit->second.maxConcurrent = 1;
                         kit->second.extraAuth.clear();
                         kit->second.limitUntil = now + limitCooldown;
                         kit->second.lastUsed = now;
                     }
                     fallback = true;
+                } else if (!extraAuth.isEmpty() && kit != keys_.end()) {
+                    // Demote to 1 worker without retrying a fresh login when no warm sibling exists
+                    // so a server never sees repeated failed login attempts.
+                    const auto now = std::chrono::steady_clock::now();
+                    kit->second.probed = true;
+                    kit->second.maxConcurrent = 1;
+                    kit->second.extraAuth.clear();
+                    kit->second.limitUntil = now + limitCooldown;
+                    kit->second.lastUsed = now;
                 }
             }
             if (fallback) {
                 retire(std::move(session));
+                releaseSlot();
                 continue;
             }
             // The worker knows whether its failure came after it created the file (a refused write

@@ -454,6 +454,7 @@ private slots:
             "args = sys.argv[1:]\n"
             "port, user, host = 22, 'synth', '127.0.0.1'\n"
             "is_g = '-G' in args\n"
+            "verbose = '-v' in args\n"
             "cli_identities = []\n"
             "cli_opts = []\n"
             "i = 0\n"
@@ -464,7 +465,7 @@ private slots:
             "    if args[i] == '-o' and i + 1 < len(args): cli_opts.append(args[i+1]); i += 2; continue\n"
             "    if args[i] == '--' and i + 1 < len(args): host = args[i+1]; i += 2; continue\n"
             "    i += 1\n"
-            "cfg = {'mode': 'normal', 'identityAgent': 'none', 'identityFiles': []}\n"
+            "cfg = {'mode': 'normal', 'identityAgent': 'none', 'identityFiles': [], 'gssapi': 'yes', 'hostbased': 'no', 'pkcs11': 'none'}\n"
             "try:\n"
             "    with open('%2', 'r') as f: cfg.update(json.load(f))\n"
             "except OSError: pass\n"
@@ -475,6 +476,9 @@ private slots:
             "    print('userknownhostsfile %1')\n"
             "    print('globalknownhostsfile none')\n"
             "    print('identityagent ' + str(cfg.get('identityAgent', 'none')))\n"
+            "    print('gssapiauthentication ' + str(cfg.get('gssapi', 'yes')))\n"
+            "    print('hostbasedauthentication ' + str(cfg.get('hostbased', 'no')))\n"
+            "    print('pkcs11provider ' + str(cfg.get('pkcs11', 'none')))\n"
             "    ids = cli_identities if cli_identities else list(cfg.get('identityFiles', []))\n"
             "    for p in ids:\n"
             "        print(f'identityfile {p}')\n"
@@ -525,6 +529,15 @@ private slots:
             "        sys.stderr.write(f'{user}@{host}: Permission denied (publickey).\\n')\n"
             "        sys.stderr.flush()\n"
             "        sys.exit(255)\n"
+            "if verbose:\n"
+            "    if cfg.get('partialAuth'):\n"
+            "        sys.stderr.write('Authenticated with partial success.\\r\\n')\n"
+            "    auth_method = cfg.get('authMethod')\n"
+            "    if auth_method != 'omit':\n"
+            "        if not auth_method:\n"
+            "            auth_method = 'password' if cfg.get('askPassword') else 'publickey'\n"
+            "        sys.stderr.write(f'debug1: Authentication succeeded ({auth_method}).\\r\\n')\n"
+            "    sys.stderr.flush()\n"
             "s = socket.create_connection((host, port), timeout=10.0)\n"
             "s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)\n"
             "in_fd, out_fd, s_fd = sys.stdin.fileno(), sys.stdout.fileno(), s.fileno()\n"
@@ -819,6 +832,7 @@ private slots:
             }
             const auto firstBurst = serverState();
             QCOMPARE(firstBurst["conns"].toInt(), 1);
+            QCOMPARE(firstBurst["pkts"].toObject()["OPEN"].toInt(), 4);
             const int refusedBefore = authRefusedCount();
             QVERIFY2(refusedBefore >= 1, qPrintable(QString::number(refusedBefore)));
             QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), 1);
@@ -1302,12 +1316,16 @@ private slots:
 
             const auto log = readShimLog();
             QVERIFY2(log.size() >= 2 && log.size() <= 4, qPrintable(QString::number(log.size())));
+            QVERIFY(log[0]["args"].toArray().contains(QStringLiteral("-v")));
             QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), int(log.size()));
             int lockedExtras = 0;
             for (qsizetype i = 1; i < log.size(); ++i) {
                 const auto opts = log[i]["opts"].toArray();
+                const auto args = log[i]["args"].toArray();
+                QVERIFY(!args.contains(QStringLiteral("-v")));
                 QVERIFY(opts.contains(QStringLiteral("IdentityAgent=none")));
                 QVERIFY(opts.contains(QStringLiteral("PubkeyAuthentication=no")));
+                QVERIFY(opts.contains(QStringLiteral("GSSAPIAuthentication=no")));
                 QVERIFY(opts.contains(QStringLiteral("PreferredAuthentications=password")));
                 QVERIFY(!log[i]["hasAuthSock"].toBool());
                 ++lockedExtras;
@@ -1399,17 +1417,151 @@ private slots:
 
             const auto log = readShimLog();
             QVERIFY2(log.size() >= 2 && log.size() <= 4, qPrintable(QString::number(log.size())));
+            QVERIFY(log[0]["args"].toArray().contains(QStringLiteral("-v")));
             QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), int(log.size()));
             int lockedExtras = 0;
             for (qsizetype i = 1; i < log.size(); ++i) {
                 const auto opts = log[i]["opts"].toArray();
+                const auto args = log[i]["args"].toArray();
+                QVERIFY(!args.contains(QStringLiteral("-v")));
                 QVERIFY(opts.contains(QStringLiteral("IdentityAgent=none")));
                 QVERIFY(opts.contains(QStringLiteral("PasswordAuthentication=no")));
+                QVERIFY(opts.contains(QStringLiteral("GSSAPIAuthentication=no")));
                 QVERIFY(opts.contains(QStringLiteral("PreferredAuthentications=publickey")));
                 QVERIFY(!log[i]["hasAuthSock"].toBool());
                 ++lockedExtras;
             }
             QCOMPARE(lockedExtras, int(log.size()) - 1);
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+    }
+
+    void gssapiDefaultPoolsLocalAuthAndStaysSingleForKerberos() {
+        CredentialStore store;
+        Credentials creds;
+        creds.values = {{sftp::passwordKey(), QString()}, {sftp::passphraseKey(), QString()}};
+        store.setSession(QStringLiteral("sftp-sess"), creds);
+        const auto restore = qScopeGuard([this] {
+            setShimMode(QStringLiteral("normal"));
+            serverCtrl({{"write_delay_s", 0.0}, {"max_conns", 0}});
+        });
+
+        // 1. Real Kerberos/GSSAPI server (gssapiauthentication yes + Authentication succeeded
+        //    (gssapi-with-mic).) with a plain local key also present: MUST stay strictly at 1
+        //    worker with ZERO extra ssh invocations and ZERO failed login attempts (fail2ban-safe).
+        clearShimLog();
+        setShimConfig({{"mode", QStringLiteral("normal")}, {"identityAgent", QStringLiteral("none")},
+                       {"identityFiles", QJsonArray{plainKey_}}, {"gssapi", QStringLiteral("yes")},
+                       {"authMethod", QStringLiteral("gssapi-with-mic")}});
+        serverCtrl({{"reset", true}, {"folder_exists", true}, {"drop_after_writes", 0}, {"write_delay_s", 0.08}, {"limits_mode", "normal"}, {"max_conns", 0}});
+        {
+            SftpProvider provider(store, knownHosts_);
+            const auto dest = destination();
+            std::vector<std::thread> threads;
+            std::vector<UploadResult> results(4);
+            std::vector<Artifact> arts;
+            for (int i = 0; i < 4; ++i) arts.push_back(artifact(QStringLiteral("krb-%1.txt").arg(i), QByteArray("krb-") + QByteArray::number(i)));
+            for (int i = 0; i < 4; ++i) threads.emplace_back([&, i] { results[i] = upload(provider, dest, arts[i]); });
+            for (auto& t : threads) t.join();
+            for (int i = 0; i < 4; ++i)
+                QVERIFY2(results[i].status == QLatin1String("uploaded"), qPrintable(results[i].error.code + ": " + results[i].error.message));
+            const auto st = serverState();
+            QCOMPARE(st["conns"].toInt(), 1);
+            QCOMPARE(st["peak_writes"].toInt(), 1);
+            QCOMPARE(st["pkts"].toObject()["OPEN"].toInt(), 4);
+            QCOMPARE(int(readShimLog().size()), 1);
+            QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), 1);
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+
+        // 2. Multi-factor partial auth (e.g., gssapi-with-mic,publickey): `Authenticated with
+        //    partial success.` on primary keeps max 1 worker with ZERO extra ssh invocations.
+        clearShimLog();
+        setShimConfig({{"mode", QStringLiteral("normal")}, {"identityAgent", QStringLiteral("none")},
+                       {"identityFiles", QJsonArray{plainKey_}}, {"gssapi", QStringLiteral("yes")},
+                       {"partialAuth", true}, {"authMethod", QStringLiteral("publickey")}});
+        serverCtrl({{"reset", true}, {"write_delay_s", 0.08}});
+        {
+            SftpProvider provider(store, knownHosts_);
+            const auto dest = destination();
+            std::vector<std::thread> threads;
+            std::vector<UploadResult> results(4);
+            std::vector<Artifact> arts;
+            for (int i = 0; i < 4; ++i) arts.push_back(artifact(QStringLiteral("partial-%1.txt").arg(i), QByteArray("partial-") + QByteArray::number(i)));
+            for (int i = 0; i < 4; ++i) threads.emplace_back([&, i] { results[i] = upload(provider, dest, arts[i]); });
+            for (auto& t : threads) t.join();
+            for (int i = 0; i < 4; ++i)
+                QVERIFY2(results[i].status == QLatin1String("uploaded"), qPrintable(results[i].error.code + ": " + results[i].error.message));
+            const auto st = serverState();
+            QCOMPARE(st["conns"].toInt(), 1);
+            QCOMPARE(st["pkts"].toObject()["OPEN"].toInt(), 4);
+            QCOMPARE(int(readShimLog().size()), 1);
+            QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), 1);
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+
+        // 3. Distro-default gssapiauthentication yes with missing -v auth line fails closed to 1 worker.
+        clearShimLog();
+        setShimConfig({{"mode", QStringLiteral("normal")}, {"identityAgent", QStringLiteral("none")},
+                       {"identityFiles", QJsonArray{plainKey_}}, {"gssapi", QStringLiteral("yes")},
+                       {"authMethod", QStringLiteral("omit")}});
+        serverCtrl({{"reset", true}, {"write_delay_s", 0.08}});
+        {
+            SftpProvider provider(store, knownHosts_);
+            const auto dest = destination();
+            std::vector<std::thread> threads;
+            std::vector<UploadResult> results(4);
+            std::vector<Artifact> arts;
+            for (int i = 0; i < 4; ++i) arts.push_back(artifact(QStringLiteral("no-v-%1.txt").arg(i), QByteArray("nov-") + QByteArray::number(i)));
+            for (int i = 0; i < 4; ++i) threads.emplace_back([&, i] { results[i] = upload(provider, dest, arts[i]); });
+            for (auto& t : threads) t.join();
+            for (int i = 0; i < 4; ++i)
+                QVERIFY2(results[i].status == QLatin1String("uploaded"), qPrintable(results[i].error.code + ": " + results[i].error.message));
+            const auto st = serverState();
+            QCOMPARE(st["conns"].toInt(), 1);
+            QCOMPARE(st["pkts"].toObject()["OPEN"].toInt(), 4);
+            QCOMPARE(int(readShimLog().size()), 1);
+            QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), 1);
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+
+        // 4. Distro-default gssapiauthentication yes with plain local key and `-v` proving
+        //    `publickey` succeeded: scales to >1 concurrent worker with GSSAPIAuthentication=no
+        //    and IdentityAgent=none on every extra worker.
+        clearShimLog();
+        setShimConfig({{"mode", QStringLiteral("normal")}, {"identityAgent", QStringLiteral("none")},
+                       {"identityFiles", QJsonArray{plainKey_}}, {"gssapi", QStringLiteral("yes")},
+                       {"authMethod", QStringLiteral("publickey")}});
+        serverCtrl({{"reset", true}, {"write_delay_s", 0.25}});
+        {
+            SftpProvider provider(store, knownHosts_);
+            const auto dest = destination();
+            std::vector<std::thread> threads;
+            std::vector<UploadResult> results(4);
+            std::vector<Artifact> arts;
+            for (int i = 0; i < 4; ++i) arts.push_back(artifact(QStringLiteral("gss-key-%1.txt").arg(i), QByteArray("gsskey-") + QByteArray::number(i)));
+            for (int i = 0; i < 4; ++i) threads.emplace_back([&, i] { results[i] = upload(provider, dest, arts[i]); });
+            for (auto& t : threads) t.join();
+            for (int i = 0; i < 4; ++i)
+                QVERIFY2(results[i].status == QLatin1String("uploaded"), qPrintable(results[i].error.code + ": " + results[i].error.message));
+            const auto st = serverState();
+            QVERIFY2(st["peak_writes"].toInt() >= 2, qPrintable(QString::number(st["peak_writes"].toInt())));
+            QCOMPARE(st["pkts"].toObject()["OPEN"].toInt(), 4);
+
+            const auto log = readShimLog();
+            QVERIFY2(log.size() >= 2 && log.size() <= 4, qPrintable(QString::number(log.size())));
+            QVERIFY(log[0]["args"].toArray().contains(QStringLiteral("-v")));
+            QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), int(log.size()));
+            for (qsizetype i = 1; i < log.size(); ++i) {
+                const auto opts = log[i]["opts"].toArray();
+                const auto args = log[i]["args"].toArray();
+                QVERIFY(!args.contains(QStringLiteral("-v")));
+                QVERIFY(opts.contains(QStringLiteral("GSSAPIAuthentication=no")));
+                QVERIFY(opts.contains(QStringLiteral("IdentityAgent=none")));
+                QVERIFY(opts.contains(QStringLiteral("PasswordAuthentication=no")));
+                QVERIFY(opts.contains(QStringLiteral("PreferredAuthentications=publickey")));
+                QVERIFY(!log[i]["hasAuthSock"].toBool());
+            }
         }
         PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
     }
