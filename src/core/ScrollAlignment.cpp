@@ -202,11 +202,44 @@ FrameView ScrollTracker::onSameRows(const FrameView& given, LineSplit& split) {
     }
   }
   given_ = cur.cell;
+  noteOverlays(given);
   if (!shift_) return given;
   taken_.resize(bytes * size_t(height_));
   const FrameView frame = straighten(given);
   computeSignature(frame, opts_.cellPx, bandLo_, opts_.cellTexture, opts_.bandTexture, *work_);
   return frame;
+}
+
+// Dolphin's status bar floats over the names of its list (#2708). Between two lines its
+// upright edge looks the same a step further down, as if it were the page. A line of
+// the page moves with it, both ends of an overlay's edge stay on their rows.
+void ScrollTracker::noteOverlays(const FrameView& given) {
+  overlay_.clear();
+  if (!rounding_.proved) return;
+  std::vector<Upright> found;
+  const auto at = [&](int x, int y) {
+    uint32_t v;
+    std::memcpy(&v, given.row(y) + size_t(x) * 4, 4);
+    return v & 0xFFFFFFu;
+  };
+  const auto edge = [&](int x, int y, uint32_t v) { return at(x, y) == v && at(x - 1, y) != v && at(x + 1, y) != v; };
+  constexpr int kLeast = 12;
+  for (int y = 0; y + kLeast / 2 < height_; y += kLeast / 2)
+    for (int x = 1; x + 1 < width_; ++x) {
+      const uint32_t v = at(x, y);
+      if (!edge(x, y, v) || !edge(x, y + kLeast / 2, v)) continue;
+      int from = y, to = y + 1;
+      while (from > 0 && edge(x, from - 1, v)) --from;
+      while (to < height_ && edge(x, to, v)) ++to;
+      const Upright u{x, from, to, v};
+      if (to - from < kLeast || (from == 0 && to == height_) || std::find(found.begin(), found.end(), u) != found.end()) continue;
+      found.push_back(u);
+      if (std::find(uprights_.begin(), uprights_.end(), u) == uprights_.end()) continue;
+      overlay_.resize(size_t(blockRowCount_) * cells_);
+      for (int k = from; k < to; ++k)
+        overlay_[size_t(std::min(k / opts_.blockRows, blockRowCount_ - 1)) * cells_ + size_t(std::min(x / opts_.cellPx, cells_ - 1))] = 1;
+    }
+  uprights_ = std::move(found);
 }
 
 FrameView ScrollTracker::straighten(const FrameView& given) {

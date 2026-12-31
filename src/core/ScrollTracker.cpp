@@ -714,7 +714,8 @@ void ScrollTracker::compose(const FrameView& f, const Signature& cur, const Sign
   std::vector<uint64_t> veto(size_t(blockRowCount_) * size_t(words), 0);
   for (int br = 0; br < blockRowCount_; ++br)
     for (int c = 0; c < C; ++c)
-      if (excl_[size_t(br) * C + c] || ghost_[size_t(br) * C + c]) veto[size_t(br) * words + size_t(c >> 6)] |= 1ull << (c & 63);
+      if (excl_[size_t(br) * C + c] || ghost_[size_t(br) * C + c] || (!overlay_.empty() && overlay_[size_t(br) * C + c]))
+        veto[size_t(br) * words + size_t(c >> 6)] |= 1ull << (c & 63);
   std::vector<uint64_t> full(static_cast<size_t>(words), ~0ull), mask(static_cast<size_t>(words)),
       proved(static_cast<size_t>(words));
   if (C % 64) full[size_t(words - 1)] = (1ull << (C % 64)) - 1;

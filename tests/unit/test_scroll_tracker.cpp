@@ -10376,6 +10376,7 @@ struct FileList {
   double pitch = 27.5;
   int pane = 0;  // columns at the right that scroll by themselves
   int head = 0;  // rows at the top that stay
+  int bar = 0;   // columns of a status bar that floats over the bottom left corner
   int top(int i, const Item& item, double pos) const { return int(std::floor(i * pitch + item.down - pos + 0.5)); }
   void draw(Buf& f, int i, const Item& item, int y, int to) const {
     const auto dot = [&](int x, int row, uint8_t v) {
@@ -10408,6 +10409,10 @@ struct FileList {
       std::memset(f.px.data(), 225, size_t(head) * size_t(w) * 4);
       for (const Item& item : items) draw(f, 99, {item.from, item.to, 0, 13}, 5, std::min(item.to, item.from + 70));
     }
+    for (int y = rows - 36; y < rows && bar; ++y) {
+      std::memset(&f.px[size_t(y) * size_t(w) * 4], y == rows - 36 ? 200 : 240, size_t(bar) * 4);
+      std::memset(&f.px[(size_t(y) * size_t(w) + size_t(bar)) * 4], 200, 4);
+    }
     return f;
   }
 };
@@ -10437,6 +10442,12 @@ void checkFileList(const char* name, const FileList& list, double step, int step
   check((std::string(name) + ": the place doesn't drift").c_str(), std::llabs(last - end) <= 1);
   check((std::string(name) + ": nothing is reported as doubtful").c_str(), totals.mismatched == 0);
   const Buf got{FileList::w, int(rows), canvas.image(std::min(end, 0LL), rows)};
+  if (list.bar) {
+    int edge = 0;
+    for (size_t y = size_t(FileList::h); y < size_t(rows) - 60; ++y) edge += got.px[(y * size_t(FileList::w) + size_t(list.bar)) * 4] == 200;
+    check((std::string(name) + ": nothing of the bar is left in the names").c_str(), edge == 0);
+    return;
+  }
   int items = 0, whole = 0;
   for (int i = 0; std::lround((i + 1) * list.pitch) < rows; ++i)
     for (const FileList::Item& item : list.items) {
@@ -10895,6 +10906,9 @@ void testUnevenLines() {
   checkFileList("a list of files at 125% under a header, upwards", files, -33.4, 60);
   checkFileList("a list of files at 150% under a header", files150, 41.3, 60);
   checkFileList("a list of files at 175% under a header, upwards", files175, -58.625, 50);
+  files.head = 0;
+  files.bar = 150;
+  checkFileList("a list of files at 125% under a floating status bar", files, 9.3, 90);
   checkPaneBesidePage("a pane a row ahead of the page", 1);
   checkPaneBesidePage("a pane a row behind the page", -1);
 
