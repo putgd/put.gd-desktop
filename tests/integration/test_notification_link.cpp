@@ -243,6 +243,7 @@ private slots:
             PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(about));
             auto click = QDBusMessage::createSignal("/org/freedesktop/Notifications", "org.freedesktop.Notifications", "ActionInvoked");
             click << about << QStringLiteral("default");
+            clicks.clear();
             QVERIFY(bus.send(click));
             PUTGD_TRY_COMPARE(clicks, (QStringList{NativeTray::openWindowKey, "item-1", ""}));
             QVERIFY(sent(QUrl("https://example.com/a.png"), {item}));
@@ -633,6 +634,7 @@ private slots:
         QVERIFY(click(10));
         PUTGD_TRY_COMPARE(views, QStringList{"history"});
         QString operation, item;
+        source.payload = textPayload();
         operations.invoke("clipboard", [&](Error error, QJsonObject result) { QVERIFY(!error); operation = result["operationId"].toString(); });
         PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(11u));
         operations.inspect(operation, [&](Error error, QJsonObject result) { QVERIFY(!error); item = TrayController::firstHistoryItem({result}); });

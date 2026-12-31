@@ -27,9 +27,9 @@ private slots:
   // The link is copied as soon as it is known; the operation ends a moment later.
   QVERIFY(putgd::test::waitForSignal(finished));QCOMPARE(source.copies,1);QCOMPARE(provider->uploads.load(),1);
   QJsonObject result;operations.inspect(operationId,[&](Error e,QJsonObject value){QVERIFY(!e);result=value;});PUTGD_TRY_VERIFY(!result.isEmpty());QCOMPARE(result["state"].toString(),QString("completed"));
+  const auto item=result["items"].toArray().first().toObject()["artifact"].toObject()["id"].toString();QVERIFY(!item.isEmpty());
   setup.inspect(setupId,[&](Error e,QJsonObject value){QVERIFY(!e);result=value;});QCOMPARE(result["state"].toString(),QString("completed"));
   // #4528: what a click on this operation's notice opens.
-  const auto item=result["items"].toArray().first().toObject()["artifact"].toObject()["id"].toString();QVERIFY(!item.isEmpty());
   shown=false;ui.activate("history:"+item,[&](Error e){uiError=e;shown=true;});PUTGD_TRY_VERIFY_WITH_TIMEOUT(shown,10000);QVERIFY2(!uiError,qPrintable(uiError.code));
   shown=false;ui.activate("about",[&](Error e){uiError=e;shown=true;});PUTGD_TRY_VERIFY_WITH_TIMEOUT(shown,10000);QVERIFY2(!uiError,qPrintable(uiError.code));QCOMPARE(provider->uploads.load(),1);
   bool stopped=false;ui.shutdown([&]{stopped=true;});PUTGD_TRY_VERIFY(stopped);QCOMPARE(ui.status()["lastExit"].toObject()["status"].toString(),QString("normal"));QCOMPARE(ui.status()["lastExit"].toObject()["code"].toInt(-1),0);
