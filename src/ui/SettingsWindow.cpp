@@ -1270,7 +1270,7 @@ namespace {
 // A control that turns itself off while it works loses the keyboard. Qt gives it to the next control and QScrollArea scrolls there,
 // away from the control and its result (#4460). This page holds the keyboard meanwhile and hands it back, unless the person has moved on.
 class SettingsPageScroll final:public QScrollArea {
- QPointer<QWidget> paused_;
+ QPointer<QWidget> paused_;bool framed_=false;
  void waitFor(QWidget* control){if(paused_)paused_->removeEventFilter(this);paused_=control;if(control)control->installEventFilter(this);}
  static bool takesTab(const QWidget* control){return (control->focusPolicy()&Qt::TabFocus)&&control->isEnabled()&&control->isVisible();}
  // Once the control has left the page: the closest one that is in view.
@@ -1282,13 +1282,13 @@ class SettingsPageScroll final:public QScrollArea {
  void handBack(){
   if(!paused_||!isVisible()||window()->focusWidget()!=this)return;
   auto* to=!paused_->isVisible()?closestTo(paused_):paused_->isEnabled()?paused_.data():nullptr;
-  if(to){waitFor(nullptr);to->setFocus(Qt::OtherFocusReason);}
+  if(to){waitFor(nullptr);to->setFocus(Qt::OtherFocusReason);if(framed_){window()->setAttribute(Qt::WA_KeyboardFocusChange);to->update();}}
  }
  void handBackSoon(){QMetaObject::invokeMethod(this,[this]{handBack();},Qt::QueuedConnection);}
 protected:
  bool focusNextPrevChild(bool next)override{
   auto* from=focusWidget();
-  if(isVisible()&&from&&from!=this&&(!from->isEnabled()||!from->isVisible())){waitFor(from);setFocus(Qt::OtherFocusReason);handBackSoon();return true;}
+  if(isVisible()&&from&&from!=this&&(!from->isEnabled()||!from->isVisible())){waitFor(from);framed_=window()->testAttribute(Qt::WA_KeyboardFocusChange);setFocus(Qt::OtherFocusReason);handBackSoon();return true;}
   // Tab meanwhile goes on from that control, not from the top of the page.
   if(from==this&&paused_)for(auto* at=paused_.data();(at=next?at->nextInFocusChain():at->previousInFocusChain())!=paused_;)
    if(at!=this&&takesTab(at)){at->setFocus(next?Qt::TabFocusReason:Qt::BacktabFocusReason);if(isAncestorOf(at))ensureWidgetVisible(at);return true;}
@@ -1383,6 +1383,17 @@ void SettingsWindow::wirePageInputs(QWidget* root){
  for(auto* field:root->findChildren<QLineEdit*>())if(field!=profileLabel_&&!qobject_cast<QComboBox*>(field->parentWidget())&&!qobject_cast<QAbstractSpinBox*>(field->parentWidget())&&field->maximumWidth()==QWIDGETSIZE_MAX&&!field->property("uiFullWidth").toBool())field->setMaximumWidth(Ui::scaled(480));
  for(auto* label:root->findChildren<QLabel*>())label->setTextFormat(Qt::PlainText);
 }
+// Tab goes through a page in the order of its layouts, whatever order its controls were made in.
+void SettingsWindow::tabFromTopToBottom(QWidget* page){
+ std::function<void(QLayout*,QList<QWidget*>&)> collect=[&](QLayout* layout,QList<QWidget*>& order){
+  QList<QLayoutItem*> items;if(auto* form=qobject_cast<QFormLayout*>(layout)){for(int row=0;row<form->rowCount();++row)for(auto role:{QFormLayout::LabelRole,QFormLayout::FieldRole,QFormLayout::SpanningRole})if(auto* item=form->itemAt(row,role))items.append(item);}else for(int i=0;layout&&i<layout->count();++i)items.append(layout->itemAt(i));
+  for(auto* item:std::as_const(items)){if(auto* nested=item->layout()){collect(nested,order);continue;}auto* widget=item->widget();if(!widget)continue;
+   if(widget->focusPolicy()&Qt::TabFocus)order.append(widget);
+   if(widget->layout())collect(widget->layout(),order);
+   else if(!qobject_cast<QAbstractSpinBox*>(widget)&&!qobject_cast<QComboBox*>(widget))for(auto* child:widget->findChildren<QWidget*>(Qt::FindDirectChildrenOnly))if(child->focusPolicy()&Qt::TabFocus)order.append(child);}};
+ QList<QWidget*> order;collect(page->layout(),order);for(int i=1;i<order.size();++i)QWidget::setTabOrder(order[i-1],order[i]);
+ emit controlsAdded();
+}
 void SettingsWindow::finishPreferencePage(const QString& key,QScrollArea* scroll,QVBoxLayout* box,const QList<QFormLayout*>& forms,bool isShortcuts){
  for(auto* form:forms)PreferenceRows::box(form);
  box->setSizeConstraint(QLayout::SetMinimumSize);
@@ -1400,15 +1411,7 @@ void SettingsWindow::finishPreferencePage(const QString& key,QScrollArea* scroll
  auto* splitter=isShortcuts?dynamic_cast<Ui::CardColumns*>(shortcuts_->findChild<QWidget*>("shortcutGroups")->layout()):flow;
  new PreferenceColumnSizer(column,scroll->viewport(),[splitter](int width){return splitter&&splitter->splitsAt(width);},isShortcuts?Ui::keyRows:Ui::ColumnRule{},isShortcuts?shortcuts_->findChild<QWidget*>("shortcutGroups"):sections);
  wirePageInputs(scroll);
- if(key=="Capture"||key=="Output"||key=="Text"){
-  std::function<void(QLayout*,QList<QWidget*>&)> collect=[&](QLayout* layout,QList<QWidget*>& order){
-   QList<QLayoutItem*> items;if(auto* form=qobject_cast<QFormLayout*>(layout)){for(int row=0;row<form->rowCount();++row)for(auto role:{QFormLayout::LabelRole,QFormLayout::FieldRole,QFormLayout::SpanningRole})if(auto* item=form->itemAt(row,role))items.append(item);}else for(int i=0;layout&&i<layout->count();++i)items.append(layout->itemAt(i));
-   for(auto* item:std::as_const(items)){if(auto* nested=item->layout()){collect(nested,order);continue;}auto* widget=item->widget();if(!widget)continue;
-    if(widget->focusPolicy()&Qt::TabFocus)order.append(widget);
-    if(widget->layout())collect(widget->layout(),order);
-    else if(!qobject_cast<QAbstractSpinBox*>(widget)&&!qobject_cast<QComboBox*>(widget))for(auto* child:widget->findChildren<QWidget*>(Qt::FindDirectChildrenOnly))if(child->focusPolicy()&Qt::TabFocus)order.append(child);}};
-  QList<QWidget*> order;collect(box,order);for(int i=1;i<order.size();++i)QWidget::setTabOrder(order[i-1],order[i]);
- }
+ tabFromTopToBottom(scroll->widget());
  Ui::styleWindow(*scroll);
  const auto pageForms=scroll->findChildren<QFormLayout*>();
  Ui::alignForms(scroll->widget(),tabs_->findChildren<QFormLayout*>());
@@ -1441,7 +1444,8 @@ void SettingsWindow::styleDestinationSubtree(QWidget* root){
  Ui::styleWindow(*root);
 }
 void SettingsWindow::refreshDestinationAlignment(){
- if(destinationBody_)PreferenceRows::alignChoices(destinationBody_,true);
+ if(!destinationBody_)return;
+ PreferenceRows::alignChoices(destinationBody_,true);tabFromTopToBottom(destinationBody_);
 }
 void SettingsWindow::ensureCurrentPage(){ensurePage(currentPage());}
 void SettingsWindow::ensurePage(const QString& key){
@@ -2283,6 +2287,7 @@ void SettingsWindow::buildErrorsPage(){
  });
  Ui::styleWindow(*errorLogPage_);
  if(const int open=settings_.errorLog()["unresolved"].toInt();open>0)emit errorLogPage_->unresolvedChanged(open);
+ emit controlsAdded();
 }
 void SettingsWindow::insertCredentialRow(QWidget* made,int& at){
  if(!credentialForm_||!made)return;

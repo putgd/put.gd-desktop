@@ -556,6 +556,7 @@ SettingsWindow* MainWindow::settings(){
  pages_->removeWidget(destinations);pages_->removeWidget(preferences);delete destinations;delete preferences;
  pages_->addWidget(settings_->destinationsPage());pages_->addWidget(settings_);
  orderNavigation(findChild<Ui::WindowHeader*>("windowHeader"),tabs_,actionButtons_);
+ connect(settings_,&SettingsWindow::controlsAdded,this,[this]{orderNavigation(findChild<Ui::WindowHeader*>("windowHeader"),tabs_,actionButtons_);});
  // New combo popup containers need the same themed delegate/margin refresh
  // without re-walking HistoryWindow; lazily built pages style themselves.
  Ui::styleWindow(*settings_);Ui::styleWindow(*settings_->destinationsPage());
