@@ -181,8 +181,9 @@ void ScrollTracker::updateDynamicEdges(const FrameView& f, int d, const std::vec
   // aligned pixels that straightening would place in `c`.
   const auto alignedRow = [&](int c, int y) -> const uint8_t* {
     if (raw && shift_) {
-      if (y == shift_->gone && !goneRow_.empty()) return goneRow_.data();
-      const int from = std::clamp(y + shift_->from[size_t(y)], 0, H - 1);
+      const size_t column = shift_->columnAt(c * P);
+      if (shift_->goneAt(y, column) && !goneRow_.empty()) return goneRow_.data();
+      const int from = shift_->fromAt(y, column);
       if (from != y && (shift_->stays[size_t(y) * C + size_t(c)] || shift_->stays[size_t(from) * C + size_t(c)]))
         return raw->row(from);
     }
@@ -209,7 +210,7 @@ void ScrollTracker::updateDynamicEdges(const FrameView& f, int d, const std::vec
     const int maxBad = std::max(4, (yHi - yLo) / 20);
     int bad = 0;
     for (int y = yLo; y < yHi; ++y) {
-      if (raw && shift_ && y == shift_->gone) continue;
+      if (raw && shift_ && shift_->goneAt(y, shift_->columnAt(x))) continue;
       const int brow = std::min(y / BR, R - 1), bref = std::min((y + d) / BR, R - 1);
       if (hasPageRows && (brow < pageRow0 || brow > pageRow1 || bref < pageRow0 || bref > pageRow1)) continue;
       const size_t bi = size_t(brow) * C + size_t(c), biRef = size_t(bref) * C + size_t(c);

@@ -7013,11 +7013,31 @@ context = "Object storage destination credentials hint, one part of a · separat
 
 [settings.settings_window.cred.type_new_key_id]
 text = "Type a new key ID to replace it"
-context = "Destination credentials: placeholder of the access key field when one is stored."
+context = "Object storage destination credentials: placeholder of the key ID field when one is stored."
 
 [settings.settings_window.cred.type_new_secret]
 text = "Type a new secret to replace it"
-context = "Destination credentials: placeholder of the secret field when one is stored."
+context = "S3 and Cloudflare R2 destination credentials: placeholder of the Secret access key field when one is stored."
+
+[settings.settings_window.cred.type_new_application_key]
+text = "Type a new application key to replace it"
+context = "Backblaze B2 destination credentials: placeholder of the Application key field when one is stored."
+
+[settings.settings_window.cred.type_new_user]
+text = "Type a new user to replace it"
+context = "WebDAV destination credentials: placeholder of the User field when a login is stored."
+
+[settings.settings_window.cred.type_new_password]
+text = "Type a new password to replace it"
+context = "WebDAV destination credentials: placeholder of the Password field when a login is stored."
+
+[settings.settings_window.cred.type_new_login_name]
+text = "Type a new login name to replace it"
+context = "Nextcloud destination credentials: placeholder of the Login name field when a login is stored."
+
+[settings.settings_window.cred.type_new_app_password]
+text = "Type a new app password to replace it"
+context = "Nextcloud destination credentials: placeholder of the App password field when a login is stored."
 
 [settings.settings_window.cred.type_new_token]
 text = "Type a new token to replace it"

@@ -409,6 +409,31 @@ private slots:
   Operation op;QVERIFY(settled(h,id,op));QCOMPARE(op.stateName(),QString("completed"));
   const auto item=op.items.value(0);QCOMPARE(item.uploadStatus,QString("uploaded"));QCOMPARE(item.encrypted(),request);QCOMPARE(h.provider->uploads.load(),1);
  }
+ // #4464: Copy path in the review, then Upload: the link follows. Copied elsewhere in between, it doesn't.
+ void linkFollowsTheReviewsCopyPath_data(){QTest::addColumn<bool>("elsewhere");QTest::newRow("copy path")<<false;QTest::newRow("copy path, then copied elsewhere")<<true;}
+ void linkFollowsTheReviewsCopyPath(){
+  QFETCH(bool,elsewhere);
+  Harness h(false);uploadRecordings(h,{});PUTGD_TRY_VERIFY(h.operations->ready());
+  const auto id=reviewing(h);QVERIFY(!id.isEmpty());
+  // Nothing saved yet: nothing to copy.
+  h.backend->sink({{"id",id},{"event","copyPathRequested"}});QCOMPARE(h.source.copies,0);
+  const auto path=h.dir.filePath("copy.mp4");QVERIFY(!h.rec("saveCopy",{{"id",id},{"path",path}}).error);PUTGD_TRY_COMPARE(h.state(id),QString("reviewing"));
+  h.backend->sink({{"id",id},{"event","copyPathRequested"}});PUTGD_TRY_COMPARE(h.source.copied.text,path);putgd::test::settle(50);
+  if(elsewhere)++h.source.revision;
+  windowUpload(h,id);
+  Operation op;QVERIFY(settled(h,id,op));QCOMPARE(op.stateName(),QString("completed"));QCOMPARE(op.copyStatus,QString(elsewhere?"suppressed":"copied"));
+  QCOMPARE(h.source.copied.text,elsewhere?path:op.items.first().link());
+ }
+ // The review's window writes the clipboard itself only where put.gd can't. Another refusal can mean something was just copied elsewhere.
+ void reviewCopiesThePathItselfOnlyWithoutAClipboard_data(){QTest::addColumn<QString>("code");QTest::addColumn<bool>("inWindow");
+  QTest::newRow("no clipboard")<<"clipboard_unavailable"<<true;QTest::newRow("clipboard changed")<<"copy_suppressed"<<false;QTest::newRow("another app was first")<<"clipboard_copy_failed"<<false;}
+ void reviewCopiesThePathItselfOnlyWithoutAClipboard(){
+  QFETCH(QString,code);QFETCH(bool,inWindow);
+  Harness h(false);uploadRecordings(h,{});PUTGD_TRY_VERIFY(h.operations->ready());const auto id=reviewing(h);QVERIFY(!id.isEmpty());
+  QVERIFY(!h.rec("saveCopy",{{"id",id},{"path",h.dir.filePath("copy.mp4")}}).error);PUTGD_TRY_COMPARE(h.state(id),QString("reviewing"));
+  h.source.copyError={code,"Synthetic refusal.",{}};h.backend->sink({{"id",id},{"event","copyPathRequested"}});
+  if(inWindow){PUTGD_TRY_VERIFY(h.backend->log.contains("copyPath"));}else{PUTGD_VERIFY_STEADY(!h.backend->log.contains("copyPath"),200);}
+ }
  // Asked for where it can't happen, or at a stale revision, it is refused before anything is
  // exported or sent, and it leaves the toggle as it was: a later upload from the window follows it.
  void refusedEncryptRequestsChangeNothing_data(){

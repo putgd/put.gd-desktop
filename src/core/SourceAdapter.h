@@ -10,6 +10,9 @@
 #include <optional>
 namespace putgd {
 struct CopyPayload { QString kind,text;QStringList files;QByteArray encodedImage; };
+// The answer of a copy that couldn't be tried: put.gd has no way to write this clipboard. Any other refusal can mean that
+// someone else has just copied something.
+inline bool cannotCopy(const Error& error){return error.code=="clipboard_unavailable"||error.code=="source_unsupported";}
 // Calls originate on the session thread. Acquire/copy callbacks may arrive on any
 // thread, including after cancellation; services marshal and lifetime-guard them.
 // cancelAcquisition requests cancellation and need not synchronously drain callbacks.

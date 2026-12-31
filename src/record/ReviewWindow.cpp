@@ -3183,6 +3183,9 @@ bool ReviewWindow::savedCurrent() const {
     saved.remove("budgetBytes"); current.remove("budgetBytes");
     return savedRevision_ == edit_.revision && saved == current;
 }
+void ReviewWindow::copySavedPath() const {
+    if (!savedPath_.isEmpty()) QGuiApplication::clipboard()->setText(savedPath_);
+}
 void ReviewWindow::setSavedCopy(const QString& path, quint64 revision, const RecordingConfig& config) {
     savedPath_ = path;
     savedRevision_ = revision;
@@ -4275,7 +4278,7 @@ ReviewWindow::DriveResult ReviewWindow::driveAction(const QJsonObject& params) {
     if (action == "dismissSavedCopy") { savedDismissed_ = true; refreshAll(); return done(); }
     if (action == "copyPath" || action == "showInFolder") {
         if (savedPath_.isEmpty()) return invalid(putgd::strings::record::review_window::save_a_copy_first());
-        if (action == "copyPath") QGuiApplication::clipboard()->setText(savedPath_);
+        if (action == "copyPath") emit copyPathRequested();
         else {
             QPointer<ReviewWindow> guard(this);
             host::showInFolder(savedPath_, [guard](const QJsonObject& result) {

@@ -309,6 +309,7 @@ private:
  void applyGeometry();
  QList<QWidget*> actionable() const;
  void syncStyle(bool applyToSelection);
+ void showSelectedStyle();
  QToolButton* makeSwatch(const QColor&);
  void useColor(const QColor&);
  void pickCustomColor();

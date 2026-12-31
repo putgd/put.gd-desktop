@@ -11,7 +11,6 @@ tests/desktop/test_surface_compositor_witnesses.py
 tests/desktop/test_surface_consent.py
 tests/desktop/test_surface_container_links.py
 tests/desktop/test_surface_critical.py
-tests/desktop/test_surface_destination_cards.py
 tests/desktop/test_surface_diagnostics_cards.py
 tests/desktop/test_surface_display_scale.py
 tests/desktop/test_surface_driver.py
@@ -41,6 +40,7 @@ tests/desktop/test_surface_looks_settings.py
 tests/desktop/test_surface_looks_shared.py
 tests/desktop/test_surface_looks_tray.py
 tests/desktop/test_surface_marker.py
+tests/desktop/test_surface_menu_on_the_screen.py
 tests/desktop/test_surface_menu_rows.py
 tests/desktop/test_surface_nightly_desktops.py
 tests/desktop/test_surface_notices.py
@@ -81,6 +81,7 @@ tests/desktop/test_surface_startup.py
 tests/desktop/test_surface_tier1_blockers.py
 tests/desktop/test_surface_tray_look.py
 tests/desktop/test_surface_two_monitors.py
+tests/desktop/test_surface_typed.py
 tests/desktop/test_surface_update_browser.py
 tests/desktop/test_surface_update_buttons.py
 tests/desktop/test_surface_upload_estimate.py

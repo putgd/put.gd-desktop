@@ -451,6 +451,56 @@ private slots:
   answer();PUTGD_TRY_VERIFY(says("Password stored"));PUTGD_VERIFY_STEADY(places()==start,300);
   again();PUTGD_VERIFY_STEADY(says("Password stored")&&places()==start,300);
  }
+ // #4486: with a login stored, the empty fields ask for a new one in the words of their own labels.
+ void storedLoginFieldsUseTheirOwnNames_data(){
+  QTest::addColumn<QString>("kind");QTest::addColumn<QString>("login");QTest::addColumn<QString>("secret");
+  QTest::newRow("WebDAV")<<QString(dav::webdavId)<<"Type a new user to replace it"<<"Type a new password to replace it";
+  QTest::newRow("Nextcloud")<<QString(dav::nextcloudId)<<"Type a new login name to replace it"<<"Type a new app password to replace it";
+  QTest::newRow("Backblaze B2")<<"backblaze-b2"<<"Type a new key ID to replace it"<<"Type a new application key to replace it";
+  QTest::newRow("Amazon S3")<<"s3"<<"Type a new key ID to replace it"<<"Type a new secret to replace it";
+ }
+ void storedLoginFieldsUseTheirOwnNames(){
+  QFETCH(QString,kind);QFETCH(QString,login);QFETCH(QString,secret);
+  QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  const QJsonObject credentials{{"mode","session"},{"reference",QJsonValue::Null}};
+  const auto made=[&](const QString& id,const QString& provider){
+   auto profile=Settings::developmentTemplate()["profiles"].toArray().first().toObject();profile["id"]=id;profile["label"]="Synthetic "+id;profile["provider"]=provider;profile["credentials"]=credentials;
+   if(dav::isDav(provider)){auto settings=dav::defaults(provider);settings[provider==dav::nextcloudId?"server":"address"]="https://files.example.test/";profile["settings"]=settings;}
+   else if(provider=="backblaze-b2"){auto settings=b2::defaults();settings["bucket"]="synthetic-bucket";profile["settings"]=settings;}
+   secrets.setSession(id,{"synthetic-user","synthetic-password",{}});return profile;};
+  // Another kind of destination beside it: its words never stay in the fields.
+  auto doc=Settings::defaults();doc["profiles"]=QJsonArray{made("first",kind),made("second",kind=="s3"?QString(dav::webdavId):QString("s3"))};QVERIFY(service.save(doc,{}));
+  UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.resize(1120,900);window.show();window.navigate("destinations");
+  auto* list=window.findChild<QListWidget*>("destinationList");QVERIFY(list);PUTGD_TRY_COMPARE(list->count(),2);
+  auto* access=window.findChild<QLineEdit*>("credentialAccessKey");auto* key=window.findChild<QLineEdit*>("credentialSecretKey");QVERIFY(access&&key);
+  PUTGD_TRY_COMPARE(access->placeholderText(),login);QCOMPARE(key->placeholderText(),secret);
+  list->setCurrentRow(1);PUTGD_TRY_COMPARE(access->placeholderText(),QString(kind=="s3"?"Type a new user to replace it":"Type a new key ID to replace it"));
+  list->setCurrentRow(0);PUTGD_TRY_COMPARE(access->placeholderText(),login);QCOMPARE(key->placeholderText(),secret);
+ }
+ // #4470: with Qt 6.4.0 to 6.4.2 the rows a destination leaves out were still counted, and one shown row was drawn over the next:
+ // Password under Credential storage. Every card keeps its rows apart, also after another destination and back.
+ void cardRowsNeverOverlap_data(){
+  QTest::addColumn<QString>("kind");
+  for(const char* kind:{"s3","cloudflare-r2","webdav","nextcloud","gcs","sftp"})QTest::newRow(kind)<<kind;
+ }
+ void cardRowsNeverOverlap(){
+  QFETCH(QString,kind);QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  const auto profile=[](const QString& provider,const QString& id){
+   auto made=Settings::developmentTemplate()["profiles"].toArray().first().toObject();auto settings=made["settings"].toObject();
+   if(provider==gcs::providerId){settings=gcs::defaults();settings["bucket"]="synthetic-bucket";}
+   else if(provider==r2::providerId){settings=r2::defaults();settings["accountId"]=QString(32,'a');settings["bucket"]="synthetic-bucket";}
+   else if(provider=="sftp"){settings=sftp::defaults();settings["server"]="files.example.test";}
+   else if(dav::isDav(provider)){settings=dav::defaults(provider);settings[provider==dav::nextcloudId?"server":"address"]="https://files.example.test/";}
+   made["id"]=id;made["label"]="Synthetic "+id;made["provider"]=provider;made["settings"]=settings;made["credentials"]=QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}};return made;};
+  auto doc=Settings::defaults();doc["profiles"]=QJsonArray{profile(kind,"first"),profile(kind=="s3"?"webdav":"s3","second")};QVERIFY(service.save(doc,{}));
+  UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.resize(1120,900);window.show();window.navigate("destinations");
+  auto* list=window.findChild<QListWidget*>("destinationList");QVERIFY(list);PUTGD_TRY_COMPARE(list->count(),2);
+  auto* advanced=window.findChild<QToolButton*>("advancedSettings");QVERIFY(advanced);
+  for(const bool open:{false,true})for(const int row:{0,1,0}){
+   advanced->setChecked(open);list->setCurrentRow(row);PUTGD_TRY_COMPARE(overlappingRows(window),QString());PUTGD_COMPARE_STEADY(overlappingRows(window),QString(),200);
+   QVERIFY(window.findChild<QComboBox*>("credentialMode")->isVisible());
+  }
+ }
  // #4370: while the desktop asks for a keyring's password, the typed login stays in the form, masked and locked. It goes once it
  // is stored, and is still there after Cancel or an error. A late answer never touches what is typed for another destination.
  void typedLoginStaysUntilItIsStored_data(){QTest::addColumn<QString>("kind");for(const char* kind:{"s3","webdav","sftp"})QTest::newRow(kind)<<kind;}
