@@ -39,6 +39,8 @@ public:
     ~RecordSession() override;
     void command(const QString& command, const QJsonObject& params, Reply);
     bool exporting() const { return exportThread_ != nullptr; }
+    // The resident is gone without a word: it crashed. The clip stays for its next start (#4568).
+    void leaveClip() { residentKeepsWorkingClip_ = true; }
 signals:
     void event(const QJsonObject&);
 private:

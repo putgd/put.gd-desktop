@@ -93,6 +93,32 @@ private slots:
         PUTGD_TRY_COMPARE(terminal(events)["event"].toString(), QString("failed"));
         QVERIFY(!pipeline.running()); QCOMPARE(session.portalFd_, -1); QVERIFY(readerClosed(share[1]));
     }
+    // #4568: put.gd crashed or was killed during a recording. Its helper leaves and the clip stays, playable.
+    void clipSurvivesAResidentThatIsGone_data() {
+        QTest::addColumn<bool>("gone");
+        QTest::newRow("gone") << true;
+        QTest::newRow("asked to leave") << false;
+    }
+    void clipSurvivesAResidentThatIsGone() {
+        QFETCH(bool, gone);
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const QString clip = dir.filePath("working.mkv");
+        RecordingConfig config; QSize canvas;
+        {
+            RecordSession session; setup(session, dir);
+            session.pipeline_.storageProbe_ = [] { return healthy(); };
+            const auto started = start(session); QVERIFY2(!started, qPrintable(started.message));
+            PUTGD_TRY_VERIFY_WITH_TIMEOUT(session.pipeline_.retainedUs() > 2500000, 15000);
+            config = session.config_; canvas = session.resolved_.canvas;
+            if (gone) session.leaveClip();
+        }
+        QCOMPARE(QFileInfo::exists(clip), gone);
+        if (!gone) return;
+        QImage frame;
+        const auto error = previewFrame(clip, {}, config, 1000000, 64, canvas, frame);
+        QVERIFY2(!error, qPrintable(error.message));
+        QVERIFY(!frame.isNull());
+    }
     void discardLeavesTheFinalizedDiagnosticSourceForTheResident() {
         QTemporaryDir dir; QVERIFY(dir.isValid());
         const auto previous = qgetenv("PUTGD_RECORD_KEEP_WORKING");

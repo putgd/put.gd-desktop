@@ -1,5 +1,6 @@
 #pragma once
 #include "app/RecordingBackend.h"
+#include <QDir>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -12,6 +13,8 @@ class FakeRecordingBackend final:public RecordingBackend {
 public:
  Event sink;QStringList log;QString staging;bool failStart=false,failExport=false,available=true,deferExports=false;QList<std::function<void()>> pendingExports;int exports=0,previews=0,discards=0,cancels=0;qint64 durationUs=12000000;
  QByteArray exportBytes=QByteArray("\0\0\0\x18" "ftypisom",12)+QByteArray(4096,'r');RecordingEdit lastEdit;RecordingConfig lastConfig;qint64 lastPreviewTime=-1;
+ // The clip the helper writes from Start on and deletes when it is told to cancel; its picture group's ID is in it.
+ QByteArray clip="\x1a\x45\xdf\xa3 headers \x1f\x43\xb6\x75 pictures";
  QJsonObject lastReviewOptions,lastControlParams;
  QString overlayPlacement;
  qint64 pid=0;
@@ -37,9 +40,12 @@ public:
   log<<command;lastControlParams=params;
   if(command=="review"){reviewCalls.append(params);reply({},{{"action",params["action"]},{"playheadUs",3000000.0},{"visible",true}});return;}
   if(command=="overlay"&&deferOverlay){pendingOverlays.append(std::move(reply));return;}
-  if(command=="cancel"){++cancels;reply({},{});return;}
+  if(command=="cancel"){++cancels;QFile::remove(QDir(staging).filePath("working.mkv"));reply({},{});return;}
   if(command=="start"&&failStart){reply({"recording_start_failed","Synthetic source refused",{}},{});return;}
-  if(command=="start"){reply({},{{"audioEncoder",lastConfig.audio.system?QString("synthetic-aac"):QString()}});return;}
+  if(command=="start"){
+   if(!clip.isEmpty()){QFile file(QDir(staging).filePath("working.mkv"));if(!file.open(QIODevice::WriteOnly)||file.write(clip)!=clip.size()){reply({"recording_io","cannot write",{}},{});return;}}
+   reply({},{{"audioEncoder",lastConfig.audio.system?QString("synthetic-aac"):QString()}});return;
+  }
   if(command=="stop"){
    QJsonObject stopped{{"durationUs",double(durationUs)},{"canvas",QJsonArray{1280,720}},{"audioEncoder",lastConfig.audio.system||!stopAudioSources.isEmpty()?QString("synthetic-aac"):QString()}};
    if(!stopAudioSources.isEmpty())stopped["audioSources"]=stopAudioSources;

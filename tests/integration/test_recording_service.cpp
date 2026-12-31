@@ -7,6 +7,7 @@
 #include "fixtures/FakeRecordingBackend.h"
 #include <QCoreApplication>
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QFile>
@@ -14,6 +15,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSemaphore>
 #include <QThread>
@@ -2596,6 +2598,96 @@ for line in sys.stdin:
    QVERIFY(!QDir(dataRoot+QStringLiteral("/recovered-recordings")).exists());
    restarted.shutdown();
   }
+ }
+ // #4568: a recording nobody saved, uploaded or discarded is kept, whatever ended it, and everything else leaves nothing.
+ void unsavedRecordingIsKept_data(){
+  QTest::addColumn<QString>("ending");QTest::addColumn<QString>("kept");  // "" nothing, "now" while put.gd runs, "next" at its next start
+  for(const auto* row:{"quit in the review","quit while recording","quit while exporting","put.gd crashes in the review","put.gd crashes while recording"})QTest::newRow(row)<<QString(row)<<QString("next");
+  for(const auto* row:{"helper stops in the review","helper stops while recording","helper stops while exporting","upload not stored"})QTest::newRow(row)<<QString(row)<<QString("now");
+  for(const auto* row:{"discard","discard while recording","discard in the window","cancel before recording","no picture yet","saved, then quit","saved, then helper stops","saved, then put.gd crashes","uploaded"})QTest::newRow(row)<<QString(row)<<QString();
+ }
+ void unsavedRecordingIsKept(){
+  QFETCH(QString,ending);QFETCH(QString,kept);
+  const auto files=[](const QString& root){QStringList out;QDirIterator it(root,QDir::Files|QDir::Hidden,QDirIterator::Subdirectories);while(it.hasNext())out.append(it.next());return out;};
+  Harness h(!ending.contains("upload"));if(ending.contains("upload"))uploadRecordings(h,{});PUTGD_TRY_VERIFY(h.operations->ready());
+  const QString dataRoot=h.dir.filePath("data"),staged=dataRoot+"/recording",folder=dataRoot+"/recovered-recordings";
+  if(ending=="no picture yet")h.backend->clip="\x1a\x45\xdf\xa3 headers only";
+  const QByteArray clip=h.backend->clip;
+  const auto id=ending.contains("recording")||ending=="no picture yet"?h.prepareReady():reviewing(h);QVERIFY(!id.isEmpty());
+  if(ending.endsWith("while recording")||ending=="no picture yet")QCOMPARE(h.rec("start",{{"id",id}}).result["state"].toString(),QString("recording"));
+  const QString own=h.backend->staging;
+  if(ending.startsWith("saved")){
+   QVERIFY(!h.rec("saveCopy",{{"id",id},{"path",h.dir.filePath("mine.mp4")}}).error);PUTGD_TRY_COMPARE(h.state(id),QString("reviewing"));
+   QCOMPARE(h.rec("inspect",{{"id",id}}).result["lastExport"].toObject()["status"].toString(),QString("saved"));
+  }
+  if(ending.endsWith("while exporting")){h.backend->deferExports=true;QVERIFY(!h.rec("saveCopy",{{"id",id},{"path",h.dir.filePath("never.mp4")}}).error);QCOMPARE(h.state(id),QString("exporting"));}
+  QSignalSpy now(h.operations.get(),&OperationService::recordingCopiesRecovered);
+  const QString crash=h.dir.filePath("crash");
+  if(ending.contains("helper stops")||ending=="no picture yet")h.backend->sink({{"id",id},{"event","failed"},{"error",Error{"recording_helper_crashed","The recording helper stopped",{}}.toJson()}});
+  else if(ending.startsWith("discard in"))h.backend->sink({{"id",id},{"event","cancelled"}});
+  else if(ending.startsWith("discard")||ending.startsWith("cancel"))QVERIFY(!h.rec("cancel",{{"id",id}}).error);
+  else if(ending=="uploaded"){QVERIFY(!h.rec("upload",{{"id",id},{"revision",1}}).error);Operation op;QVERIFY(settled(h,id,op));QCOMPARE(op.stateName(),QString("completed"));}
+  else if(ending=="upload not stored"){
+   // Nothing can be stored: put.gd never gets a copy of its own, so there is nothing to retry from either.
+   QVERIFY(QDir().rename(dataRoot+"/artifacts",dataRoot+"/artifacts-away"));{QFile block(dataRoot+"/artifacts");QVERIFY(block.open(QIODevice::WriteOnly));}
+   QVERIFY(!h.rec("upload",{{"id",id},{"revision",1}}).error);
+   HistoryStore journal(h.operations->databasePath());PUTGD_TRY_COMPARE(journal.operation(id).stateName(),QString("failed"));
+  }
+  const auto checkEntry=[&](const QJsonObject& entry){
+   QCOMPARE(entry["id"].toString(),id);QVERIFY(entry["original"].toBool());QVERIFY(entry["moved"].toBool());
+   const QFileInfo file(entry["path"].toString());QCOMPARE(file.absolutePath(),folder);QVERIFY2(QRegularExpression("^recording-\\d{4}-\\d\\d-\\d\\d-\\d{6}\\.mkv$").match(file.fileName()).hasMatch(),qPrintable(file.fileName()));
+   QFile bytes(file.filePath());QVERIFY(bytes.open(QIODevice::ReadOnly));QCOMPARE(bytes.readAll(),clip);
+   struct stat st{};QCOMPARE(::stat(QFile::encodeName(file.filePath()).constData(),&st),0);QCOMPARE(st.st_mode&mode_t(0777),mode_t(0600));
+   QCOMPARE(::stat(QFile::encodeName(folder).constData(),&st),0);QCOMPARE(st.st_mode&mode_t(0777),mode_t(0700));
+  };
+  if(kept=="now"){
+   PUTGD_TRY_COMPARE(now.count(),1);const auto entry=now[0][0].toJsonArray().first().toObject();checkEntry(entry);if(QTest::currentTestFailed())return;
+   PUTGD_TRY_VERIFY(!QDir(own).exists());
+   // An agent hears the same as the notice says, and the failed recording names the file too.
+   const auto answer=h.rec("recovered").result;
+   QCOMPARE(answer["folder"].toString(),folder);QCOMPARE(answer["recordings"].toArray(),QJsonArray{entry});QCOMPARE(answer["message"].toString(),RecordingService::keptMessage({entry}));
+   QVERIFY(answer["message"].toString().contains("aren't in it"));QVERIFY(answer["message"].toString().contains(entry["fileName"].toString()));
+   if(ending.contains("helper")){HistoryStore journal(h.operations->databasePath());PUTGD_TRY_COMPARE(journal.operation(id).stateName(),QString("failed"));QCOMPARE(journal.operation(id).error.details["recovered"].toObject()["path"],entry["path"]);}
+  } else if(!ending.contains("then")&&kept.isEmpty())PUTGD_TRY_VERIFY(!QDir(own).exists());
+  if(ending.contains("crashes"))QVERIFY(QProcess::execute("cp",{"-a",staged,crash})==0);
+  h.operations->shutdown();h.server.reset();h.history.reset();h.operations.reset();
+  if(ending=="upload not stored"){QVERIFY(QFile::remove(dataRoot+"/artifacts"));QVERIFY(QDir().rename(dataRoot+"/artifacts-away",dataRoot+"/artifacts"));}
+  if(ending.contains("crashes")){QVERIFY(QDir(staged).removeRecursively());QVERIFY(QDir().rename(crash,staged));}
+  // Twice: what the first start said, the second doesn't repeat.
+  for(int start=0;start<2;++start){
+   OperationService restarted(dataRoot,h.settings,h.registry,h.source);QSignalSpy next(&restarted,&OperationService::recordingCopiesRecovered);
+   PUTGD_TRY_VERIFY(restarted.ready());QCoreApplication::processEvents();
+   QCOMPARE(next.count(),kept=="next"&&start==0?1:0);
+   if(next.count()){checkEntry(next[0][0].toJsonArray().first().toObject());if(QTest::currentTestFailed())return;}
+   restarted.shutdown();
+  }
+  QCOMPARE(files(folder).size(),kept.isEmpty()?0:1);QCOMPARE(files(staged),QStringList{});
+ }
+ // The recovered recordings folder can't be written: the recording stays where it is, put.gd says so at every
+ // start, and moves it once it can.
+ void unsavedRecordingStaysWhenItCannotBeMoved(){
+  Harness h;PUTGD_TRY_VERIFY(h.operations->ready());const QString dataRoot=h.dir.filePath("data"),folder=dataRoot+"/recovered-recordings";
+  {QFile block(folder);QVERIFY(block.open(QIODevice::WriteOnly));}
+  const auto id=reviewing(h);QVERIFY(!id.isEmpty());const auto clip=h.backend->clip;const QString stays=h.backend->staging+"/recording.mkv";
+  QSignalSpy now(h.operations.get(),&OperationService::recordingCopiesRecovered);
+  h.backend->sink({{"id",id},{"event","failed"},{"error",Error{"recording_helper_crashed","The recording helper stopped",{}}.toJson()}});
+  PUTGD_TRY_COMPARE(now.count(),1);
+  const auto check=[&](const QJsonArray& items,const QString& path,bool moved){
+   QCOMPARE(items.size(),1);const auto entry=items.first().toObject();QCOMPARE(entry["path"].toString(),path);QCOMPARE(entry["moved"].toBool(),moved);
+   const auto said=RecordingService::keptMessage(items);QVERIFY2(said.contains("couldn't move it")==!moved&&said.contains(QFileInfo(path).fileName()),qPrintable(said));
+   QFile file(path);QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),clip);
+  };
+  check(now[0][0].toJsonArray(),stays,false);if(QTest::currentTestFailed())return;
+  h.operations->shutdown();h.server.reset();h.history.reset();h.operations.reset();
+  for(const bool blocked:{true,false}){
+   if(!blocked)QVERIFY(QFile::remove(folder));
+   OperationService restarted(dataRoot,h.settings,h.registry,h.source);QSignalSpy next(&restarted,&OperationService::recordingCopiesRecovered);
+   PUTGD_TRY_COMPARE(next.count(),1);const auto items=next[0][0].toJsonArray();
+   check(items,blocked?stays:items.first().toObject()["path"].toString(),!blocked);if(QTest::currentTestFailed())return;
+   if(!blocked)QVERIFY(items.first().toObject()["path"].toString().startsWith(folder));
+   restarted.shutdown();
+  }
+  QVERIFY(!QFileInfo::exists(stays));
  }
  // Slow cross-FS copy that streams steady progress for > 15 s during shutdown() finishes
  // completely under the real default 10 s stall timeout (no total cap while progressing)

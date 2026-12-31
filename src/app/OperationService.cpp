@@ -300,13 +300,14 @@ OperationService::OperationService(QString root,SettingsService& settings,Provid
  host.accept=[this](Operation& op){return acceptRecording(op);};
  host.persist=[this](const Operation& op,std::function<void(Error)> done){const auto path=databasePath();background([path,op](Error& e){HistoryStore store(path);e=store.saveOperation(op);return QJsonObject{};},[done](Error e,QJsonObject){done(e);});};
  host.observe=[this](const Operation& op){observe(op.publicJson());emit changed(op.id);emit observationsChanged();};
- host.admit=[this](Operation op,ClipboardPayload payload,std::function<void()> released){
-  auto flag=active_.value(op.id);if(!flag){released();return;}
+ host.admit=[this](Operation op,ClipboardPayload payload,std::function<void(bool stored)> released){
+  auto flag=active_.value(op.id);if(!flag){released(false);return;}
   // #2079: an upload request that said encrypt decides; the review toggle's choice doesn't override it.
   if(op.encrypt.contains("requested")){std::lock_guard lock(encryptHooksMutex_);encryptChoices_.remove(op.id);}
   Job job{op,std::move(payload),true,flag,{}};
   // The staged export stays until the artifact store has streamed it.
-  job.payloadLease=std::shared_ptr<qint64>(new qint64(0),[released](qint64* value){released();delete value;});
+  job.payloadStored=std::make_shared<std::atomic_bool>(false);
+  job.payloadLease=std::shared_ptr<qint64>(new qint64(0),[released,stored=job.payloadStored](qint64* value){released(stored->load());delete value;});
   admitUpload(std::move(job));
  };
  host.finish=[this](Operation op){finish(op);};
@@ -317,7 +318,7 @@ OperationService::OperationService(QString root,SettingsService& settings,Provid
  scrollHost.admit=[this,admit=host.admit](Operation op,ClipboardPayload payload,std::function<void()> released){
   if(op.action=="edit") {editingId_=op.id;editor_=std::make_shared<EditorSession>();scrollEditorReleases_[op.id]=std::move(released);if(op.settings.captureStyle.enabled)styledEdits_.insert(op.id);startEditing(op,active_.value(op.id),std::move(payload));}
   // One scrolling capture at a time: the mode is the one its invoke or scroll.prepare set (#1804).
-  else {if(!sensitiveModes_.contains(op.id))sensitiveModes_.insert(op.id,scrollSensitiveMode_);admit(op,std::move(payload),std::move(released));}
+  else {if(!sensitiveModes_.contains(op.id))sensitiveModes_.insert(op.id,scrollSensitiveMode_);admit(op,std::move(payload),[released=std::move(released)](bool){released();});}
  };
  scroll_=std::make_unique<ScrollCaptureService>(root_+"/scroll",std::move(scrollHost),this);
  TextService::Host textHost;
@@ -330,6 +331,10 @@ OperationService::OperationService(QString root,SettingsService& settings,Provid
  text_=std::make_unique<TextService>(std::move(textHost),this);
  connect(text_.get(),&TextService::finished,this,&OperationService::textFinished);
  recording_=std::make_unique<RecordingService>(root_+"/recording",std::move(host),this);
+ connect(recording_.get(),&RecordingService::recordingsRecovered,this,[this](const QJsonArray& recordings){
+  for(const auto& item:recordings)recoveredRecordingCopies_.append(item);
+  emit recordingCopiesRecovered(recordings);
+ });
  // #4497: no screenshot shows the frame, the dimming or the controls of a recording under way.
  const QPointer<RecordingService> recorder(recording_.get());
  source_.setScreenClearing({[recorder]{return recorder&&recorder->drawsOnScreen();},[recorder](std::function<void()> read){if(recorder)recorder->clearScreen(std::move(read));else read();},[recorder]{return recorder?recorder->holdScreen():std::function<void()>([]{});}});
@@ -381,13 +386,12 @@ void OperationService::recoverJournal() {
   // #1820: covered copies of a selection's files wait here only until their upload acquires them.
   EditorJob::discardStaging(root_+"/covered");
   EditorJob::discardStaging(root_+"/styled");
-  const auto recoveredCopies=RecordingService::recoverPendingCopies(root_+"/recording",root_+"/recovered-recordings");
+  const auto recoveredCopies=RecordingService::recoverPendingCopies(root_+"/recording",RecordingService::recoveredFolder(root_+"/recording"));
   if(!recoveredCopies.isEmpty()) {
    logging::info(logRecording(),"Recovered unfinished recording copies",{{"count",int(recoveredCopies.size())}});
    QMetaObject::invokeMethod(this,[this,recoveredCopies]{
     if(stopping_)return;
-    for(const auto& item:recoveredCopies)recoveredRecordingCopies_.append(item);
-    emit recordingCopiesRecovered(recoveredCopies);
+    recording_->noteRecovered(recoveredCopies);
    },Qt::QueuedConnection);
   }
   RecordingService::discardStaging(root_+"/recording");
@@ -3196,6 +3200,7 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
    op.style=job.style;
    if(job.style["pictureMissing"].toBool()){const auto why=putgd::strings::resident::operation_service::the_backdrop_picture_couldnt_be();op.note=op.note.isEmpty()?why:op.note+" "+why;}
   }
+  if(job.payloadStored&&!acquired.error)job.payloadStored->store(true);
   job.payload={};job.payloadLease.reset(); // Retry/upload ownership now belongs to the immutable disk artifact.
   // A file-manager upload names the requested file or folder a late failure came from.
   if(acquired.error&&!job.origins.isEmpty()){

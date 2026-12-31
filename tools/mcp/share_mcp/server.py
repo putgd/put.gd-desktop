@@ -1284,6 +1284,11 @@ def create_server(adapter: CliAdapter) -> MCPServer:
         return await adapter.call('recording.capabilities', {})
 
     @server.tool(annotations=read)
+    async def list_recovered_recordings() -> Json:
+        """List the recordings put.gd kept since it started because nobody saved, uploaded or discarded them: put.gd quit or stopped, or the recording ended by itself. folder is where they go; recordings [{id, path, fileName, bytes, created, original, moved}]. original true: the clip as it was captured, so blurs, covers and every other edit from the review are missing; check it before you share it. moved false: put.gd couldn't move it to folder and it is still at path. original missing: an unfinished Save a copy, with its edits. message is what the notice said."""
+        return await adapter.call('recording.recovered', {})
+
+    @server.tool(annotations=read)
     async def list_recording_windows() -> Json:
         """List the windows a window recording can follow on KDE Plasma, GNOME Wayland and Budgie (labwc 0.20+, Magpie on Mir 2.29+): [{identity, title, appId, rect: [x,y,w,h] (empty on Budgie, whose protocols give no geometry), active, minimized}] and activeExcluded (the focused window is put.gd's own, which is never listed or recorded). Pass an identity as prepare_recording target {kind: window, identity}; without one the active window is recorded. recording_unsupported elsewhere (X11 takes an X window ID). Starts nothing and shows no prompt."""
         return await adapter.call('recording.windows', {})

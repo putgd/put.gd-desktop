@@ -658,6 +658,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
  }
  // Screen recording: one session, backend-neutral; the service validates semantics.
  if(method=="recording.capabilities") {if(!fields(p,{}))reply(invalid(),{});else operations_.recordingCommand("capabilities",{},reply);return;}
+ if(method=="recording.recovered") {if(!fields(p,{}))reply(invalid(),{});else operations_.recordingCommand("recovered",{},reply);return;}
  if(method=="recording.windows") {if(!fields(p,{}))reply(invalid(),{});else operations_.recordingCommand("windows",{},reply);return;}
  if(method=="recording.microphones") {if(!fields(p,{},{"device"})||(p.contains("device")&&!string(p,"device",256))){reply(invalid(),{});return;}operations_.recordingCommand("microphones",p,reply);return;}
  if(method=="recording.prepare") {

@@ -40,7 +40,7 @@ public:
         std::function<void(const Operation&)> observe;
         // Hands the validated export file to the immutable artifact pipeline.
         // `released` runs once the pipeline no longer needs the staged file.
-        std::function<void(Operation, ClipboardPayload, std::function<void()> released)> admit;
+        std::function<void(Operation, ClipboardPayload, std::function<void(bool stored)> released)> admit;
         // Terminal cancel/failure without any upload.
         std::function<void(Operation)> finish;
         // Saves a change the recording bar made to a remembered preference
@@ -91,7 +91,7 @@ public:
     bool reviewing() const { return session_ && session_->state == RecordingState::Reviewing; }
     bool exporting() const { return session_ && session_->state == RecordingState::Exporting; }
     // capabilities | windows | prepare | start | pause | resume | stop | cancel |
-    // inspect | select | raise | overlay | edit | preview | saveCopy | upload
+    // recovered | inspect | select | raise | overlay | edit | preview | saveCopy | upload
     void command(const QString& command, const QJsonObject& params, JsonReply);
     // The tray and shortcut entry: with no session, prepare a dragged region with
     // the default configuration; otherwise "open" raises the session's window and
@@ -113,7 +113,15 @@ public:
     // Moves unfinished cross-FS Save a copy files from <stagingRoot>/pending-copies/
     // into <recoveredRoot>/ (0700) via atomic same-FS rename (0600 preserved) and
     // unlinks each sidecar once moved so subsequent restarts never re-offer it.
+    // The same for each recording nobody saved, uploaded or discarded, found in its own folder after a Quit, a
+    // logout or a crash (#4568): moved, never copied, and left there when it can't be. Those entries say
+    // `original` (the clip as captured, without review edits) and `moved`.
     static QJsonArray recoverPendingCopies(const QString& stagingRoot, const QString& recoveredRoot);
+    static QString recoveredFolder(const QString& stagingRoot);
+    // What put.gd says about kept originals, in the notice, `recovered` and a failed recording's error.
+    static QString keptMessage(const QJsonArray& recordings);
+    // Adds to what `recovered` answers and announces it.
+    void noteRecovered(const QJsonArray& recordings);
     static RecordingLimits limits(const Settings&);
     // The smallest budget a recording starts with; prepare refuses below it (#213).
     static constexpr qint64 minimumBudgetBytes = 64LL * 1024 * 1024;
@@ -153,6 +161,7 @@ public:
                                                   NoReplaceFallbackMode mode = NoReplaceFallbackMode::Normal);
 signals:
     void changed(const QString& operationId);
+    void recordingsRecovered(const QJsonArray& recordings);
     // The capture ended itself on its byte budget (#225); `stop` is recording.inspect's stopDetails.
     void budgetStopped(const QString& operationId, const QJsonObject& stop);
     // #3156: the review window was asked for (invoke) and the desktop kept it behind another one, or it came forward since.
@@ -322,6 +331,13 @@ private:
     static Error stalledStart(const Session&, Error error);
     void reapFinishedSaveCopyWorkers();
     static void clearRetainedPendingCopy(Session&);
+    // Takes an unsaved clip out of the helper's reach inside its own folder, which needs no disk space. False when
+    // there is nothing to keep: no picture yet, or a copy of it is kept already.
+    static bool setAside(const QString& staging);
+    static QJsonObject recoverRecording(const QString& staging, const QString& recoveredRoot);
+    // A copy of the recording is saved or waits in pending-copies/, so the clip itself isn't kept a second time.
+    static void markCopyKept(const Session&);
+    QJsonArray recovered_;
     QTimer silence_;
     QThreadPool diagnosticCopies_{this};
     std::shared_ptr<ServiceGate> saveCopyGate_;

@@ -44,6 +44,11 @@ qint64 steadyNowMs() {
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 constexpr const char* pendingCopiesFolderName = "pending-copies";
+// In a recording's own folder: the clip while the helper has it, the same file once put.gd keeps it, and
+// the empty mark that a copy of it is already kept elsewhere.
+constexpr const char* workingClipName = "working.mkv";
+constexpr const char* keptClipName = "recording.mkv";
+constexpr const char* copyKeptMarkName = "copy-kept";
 void unlinkPendingCopy(const QString& pendingJson, const QString& pendingFile) {
     if (!pendingJson.isEmpty()) ::unlink(QFile::encodeName(pendingJson).constData());
     if (!pendingFile.isEmpty()) ::unlink(QFile::encodeName(pendingFile).constData());
@@ -172,6 +177,27 @@ RecordingService::CopyPlacement tryRenameSameFs(
     if (::rename(src.constData(), dst.constData()) == 0) return RecordingService::CopyPlacement::Moved;
     return errno == EXDEV ? RecordingService::CopyPlacement::CrossDevice : RecordingService::CopyPlacement::Failed;
 }
+// True for a clip with at least one group of pictures; a recording that ended before its first picture
+// left only headers, which no player opens.
+bool holdsPictures(const QString& path) {
+    const int fd = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return false;
+    const auto closeFd = qScopeGuard([fd] { ::close(fd); });
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) return false;
+    QByteArray head(1024 * 1024, Qt::Uninitialized);
+    qsizetype filled = 0;
+    while (filled < head.size()) {
+        ssize_t n = 0;
+        do {
+            n = ::read(fd, head.data() + filled, size_t(head.size() - filled));
+        } while (n < 0 && errno == EINTR);
+        if (n <= 0) break;
+        filled += qsizetype(n);
+    }
+    head.truncate(filled);
+    return head.contains(QByteArrayLiteral("\x1f\x43\xb6\x75"));  // a Matroska Cluster
+}
 struct CopyOptions {
     RecordingService::NoReplaceFallbackMode noReplaceMode = RecordingService::NoReplaceFallbackMode::Normal;
     RecordingService::SaveCopyChunkHook chunkHook;
@@ -249,6 +275,39 @@ CopyResult copyFdToDestination(
         return CopyResult::Failed;
     committed = true;
     return CopyResult::Copied;
+}
+// Moves a file into the recovered recordings folder (0700, the file 0600) under `safeName`, or the first free
+// name after it. On another filesystem it is copied only when `mayCopy`. False leaves it where it is.
+bool placeRecovered(const QString& from, const QString& safeName, const QString& recoveredRoot, bool mayCopy, QString& movedPath) {
+    if (!ensurePrivateDir(recoveredRoot)) {
+        logging::warning(logRecording(), "Could not prepare recovered recordings folder");
+        return false;
+    }
+    const QByteArray raw = QFile::encodeName(from);
+    if (::chmod(raw.constData(), 0600) != 0) {}
+    const int dot = safeName.lastIndexOf(QLatin1Char('.'));
+    const QString stem = (dot > 0 && dot + 1 < safeName.size()) ? safeName.left(dot) : safeName;
+    const QString dotExt = (dot > 0 && dot + 1 < safeName.size()) ? safeName.mid(dot) : QString();
+    for (int attempt = 1; attempt <= 10000; ++attempt) {
+        const QString candidatePath = QDir(recoveredRoot).filePath(attempt == 1 ? safeName : (stem + QStringLiteral("-%1").arg(attempt) + dotExt));
+        const auto placed = tryRenameSameFs(from, candidatePath, false);
+        bool done = placed == RecordingService::CopyPlacement::Moved;
+        if (placed == RecordingService::CopyPlacement::CrossDevice && mayCopy) {
+            const int srcFd = ::open(raw.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+            if (srcFd >= 0) {
+                done = copyFdToDestination(srcFd, S_IRUSR | S_IWUSR, candidatePath, false, nullptr) == CopyResult::Copied;
+                ::close(srcFd);
+                if (done) ::unlink(raw.constData());
+            }
+        }
+        if (done) {
+            movedPath = candidatePath;
+            return true;
+        }
+        struct stat existing{};
+        if (::lstat(QFile::encodeName(candidatePath).constData(), &existing) != 0) return false;
+    }
+    return false;
 }
 bool integer(const QJsonValue& value, qint64 min, qint64 max, qint64* out) {
     if (!value.isDouble()) return false;
@@ -363,12 +422,72 @@ void RecordingService::discardStaging(const QString& root) {
     if (!dir.exists()) return;
     for (const auto& name : dir.entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot)) {
         if (name == QLatin1String(pendingCopiesFolderName)) continue;
+        // A recording recoverPendingCopies() couldn't move stays for the next try.
+        if (QFileInfo::exists(dir.filePath(name) + QLatin1Char('/') + QLatin1String(keptClipName))) continue;
         QDir(dir.filePath(name)).removeRecursively();
     }
+}
+QString RecordingService::recoveredFolder(const QString& stagingRoot) {
+    return QDir::cleanPath(QFileInfo(stagingRoot).absolutePath() + QStringLiteral("/recovered-recordings"));
+}
+bool RecordingService::setAside(const QString& staging) {
+    const QDir dir(staging);
+    if (QFileInfo::exists(dir.filePath(QLatin1String(copyKeptMarkName)))) return false;
+    const QString working = dir.filePath(QLatin1String(workingClipName)), kept = dir.filePath(QLatin1String(keptClipName));
+    if (!QFileInfo::exists(kept) && !holdsPictures(working)) return false;
+    // The helper deletes the clip by its working name on its way out; from here on it finds nothing there.
+    if (QFileInfo::exists(working) && ::rename(QFile::encodeName(working).constData(), QFile::encodeName(kept).constData()) != 0) {
+        logging::warning(logRecording(), "Could not set the recording aside", {{"errno", errno}});
+        return false;
+    }
+    return holdsPictures(kept);
+}
+QJsonObject RecordingService::recoverRecording(const QString& staging, const QString& recoveredRoot) {
+    if (!setAside(staging)) {
+        QDir(staging).removeRecursively();
+        return {};
+    }
+    const QString kept = QDir(staging).filePath(QLatin1String(keptClipName));
+    const QFileInfo info(kept);
+    const auto ended = info.lastModified();
+    const auto bytes = info.size();
+    QString path;
+    // Never copied: a disk without room for a second one is a reason the recording is still here.
+    const bool moved = placeRecovered(kept, QStringLiteral("recording-%1.mkv").arg(ended.toString(QStringLiteral("yyyy-MM-dd-HHmmss"))), recoveredRoot, false, path);
+    if (moved) QDir(staging).removeRecursively();
+    else path = kept;
+    logging::info(logRecording(), moved ? "Unsaved recording kept" : "Unsaved recording kept where it was", {{"operationId", QFileInfo(staging).fileName()}, {"bytes", double(bytes)}});
+    return {{"id", QFileInfo(staging).fileName()}, {"path", path}, {"fileName", QFileInfo(path).fileName()}, {"bytes", double(bytes)},
+            {"created", ended.toUTC().toString(Qt::ISODateWithMs)}, {"original", true}, {"moved", moved}};
+}
+QString RecordingService::keptMessage(const QJsonArray& recordings) {
+    const auto first = recordings.first().toObject();
+    const QFileInfo file(first["path"].toString());
+    const auto folder = QDir::toNativeSeparators(file.absolutePath());
+    if (!first["moved"].toBool()) return recordings.size() == 1
+        ? putgd::strings::resident::recording_service::kept_not_moved_one(QDir::toNativeSeparators(file.absoluteFilePath()))
+        : putgd::strings::resident::recording_service::kept_not_moved_many(int(recordings.size()), QDir::toNativeSeparators(QFileInfo(file.absolutePath()).absolutePath()));
+    return recordings.size() == 1 ? putgd::strings::resident::recording_service::kept_one(file.fileName(), folder)
+                                  : putgd::strings::resident::recording_service::kept_many(int(recordings.size()), folder);
+}
+void RecordingService::noteRecovered(const QJsonArray& recordings) {
+    if (stopping_ || recordings.isEmpty()) return;
+    for (const auto& item : recordings) recovered_.append(item);
+    emit recordingsRecovered(recordings);
+}
+void RecordingService::markCopyKept(const Session& s) {
+    QFile mark(s.staging + QLatin1Char('/') + QLatin1String(copyKeptMarkName));
+    if (!mark.open(QIODevice::WriteOnly)) logging::warning(logRecording(), "Could not mark the recording as kept elsewhere", {{"operationId", s.op.id}});
 }
 QJsonArray RecordingService::recoverPendingCopies(const QString& stagingRoot, const QString& recoveredRoot) {
     QJsonArray recovered;
     const QString pendingDir = QDir(stagingRoot).filePath(QLatin1String(pendingCopiesFolderName));
+    // The recordings themselves: what a Quit, a logout or a crash left unsaved in its own folder.
+    const QDir staging(stagingRoot);
+    for (const auto& name : staging.entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDir::Name)) {
+        if (name == QLatin1String(pendingCopiesFolderName)) continue;
+        if (const auto entry = recoverRecording(staging.filePath(name), recoveredRoot); !entry.isEmpty()) recovered.append(entry);
+    }
     const QByteArray pendingDirBytes = QFile::encodeName(pendingDir);
     struct stat pendingDirSt{};
     if (::lstat(pendingDirBytes.constData(), &pendingDirSt) != 0 || !S_ISDIR(pendingDirSt.st_mode)) return recovered;
@@ -408,45 +527,8 @@ QJsonArray RecordingService::recoverPendingCopies(const QString& stagingRoot, co
             }
             continue;
         }
-        if (!ensurePrivateDir(recoveredRoot)) {
-            logging::warning(logRecording(), "Could not prepare recovered recordings folder");
-            keptFiles.insert(file);
-            continue;
-        }
-        if (::chmod(dataPathBytes.constData(), 0600) != 0) {}
-        const QString safeName = sanitizeRecoveredFileName(meta.value("fileName").toString(), file);
-        const int dot = safeName.lastIndexOf(QLatin1Char('.'));
-        const QString stem = (dot > 0 && dot + 1 < safeName.size()) ? safeName.left(dot) : safeName;
-        const QString dotExt = (dot > 0 && dot + 1 < safeName.size()) ? safeName.mid(dot) : QString();
         QString movedPath;
-        QString movedName;
-        for (int attempt = 1; attempt <= 10000; ++attempt) {
-            const QString candidateName = attempt == 1 ? safeName : (stem + QStringLiteral("-%1").arg(attempt) + dotExt);
-            const QString candidatePath = QDir(recoveredRoot).filePath(candidateName);
-            const auto placed = tryRenameSameFs(dataPath, candidatePath, false);
-            if (placed == CopyPlacement::Moved) {
-                movedPath = candidatePath;
-                movedName = candidateName;
-                break;
-            }
-            if (placed == CopyPlacement::CrossDevice) {
-                const int srcFd = ::open(dataPathBytes.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-                if (srcFd >= 0) {
-                    const CopyResult copied = copyFdToDestination(srcFd, S_IRUSR | S_IWUSR, candidatePath, false, nullptr);
-                    ::close(srcFd);
-                    if (copied == CopyResult::Copied) {
-                        ::unlink(dataPathBytes.constData());
-                        movedPath = candidatePath;
-                        movedName = candidateName;
-                        break;
-                    }
-                }
-            }
-            struct stat existing{};
-            if (::lstat(QFile::encodeName(candidatePath).constData(), &existing) == 0) continue;
-            break;
-        }
-        if (movedPath.isEmpty()) {
+        if (!placeRecovered(dataPath, sanitizeRecoveredFileName(meta.value("fileName").toString(), file), recoveredRoot, true, movedPath)) {
             logging::warning(logRecording(), "Could not move pending recording copy to recovered folder", {{"copyId", id}});
             keptFiles.insert(file);
             continue;
@@ -455,7 +537,7 @@ QJsonArray RecordingService::recoverPendingCopies(const QString& stagingRoot, co
         recovered.append(QJsonObject{
             {"id", id},
             {"path", movedPath},
-            {"fileName", movedName},
+            {"fileName", QFileInfo(movedPath).fileName()},
             {"destination", meta.value("destination").toString()},
             {"bytes", double(dataSt.st_size)},
             {"created", meta.value("created").toString()},
@@ -618,9 +700,11 @@ void RecordingService::shutdown() {
     saveCopyWorkers_.clear();
     if (session_ && backend_) {
         closeShell(*session_);
+        // Quit and logout ask nothing: the next start moves an unsaved recording to the recovered ones and says so.
+        const bool kept = setAside(session_->staging);
         backend_->control(session_->op.id, "cancel", {}, [](Error, QJsonObject) {});
         backend_->discard(session_->op.id);
-        if (!qEnvironmentVariableIsEmpty("PUTGD_RECORD_KEEP_WORKING")) QDir(session_->staging).removeRecursively();
+        if (!kept && !qEnvironmentVariableIsEmpty("PUTGD_RECORD_KEEP_WORKING")) QDir(session_->staging).removeRecursively();
     }
     session_.reset();
     diagnosticCopies_.waitForDone();
@@ -861,8 +945,15 @@ void RecordingService::fail(Error error) {
         if (cancelled) unlinkPendingCopy(s.saveCopy->pendingJson, s.saveCopy->pendingFile);
     }
     if (cancelled) clearRetainedPendingCopy(s);
+    // The person didn't end it, so what was recorded is theirs: out of the helper's reach before it is told to leave.
+    const bool kept = !cancelled && setAside(s.staging);
     backend_->discard(s.op.id);
-    QDir(s.staging).removeRecursively();
+    if (kept) {
+        const auto entry = recoverRecording(s.staging, recoveredFolder(stagingRoot_));
+        error.details["recovered"] = entry;
+        error.details["recoveredMessage"] = keptMessage({entry});
+        noteRecovered({entry});
+    } else QDir(s.staging).removeRecursively();
     // Which step ended it and how long in (#250): a timeout names its step,
     // otherwise the state the session was in.
     logging::write(logRecording(), cancelled ? QtInfoMsg : QtWarningMsg, cancelled ? "Recording cancelled" : "Recording failed",
@@ -904,7 +995,7 @@ void RecordingService::cancelActive(JsonReply reply) {
 void RecordingService::keepDiagnosticClip(Session& s) {
     const auto directory = qEnvironmentVariable("PUTGD_RECORD_KEEP_WORKING");
     if (directory.isEmpty()) return;
-    const auto path = QFile::encodeName(s.staging + QStringLiteral("/working.mkv"));
+    const auto path = QFile::encodeName(s.staging + QLatin1Char('/') + QLatin1String(workingClipName));
     auto* file = std::fopen(path.constData(), "re");
     if (!file) return;
 
@@ -1156,6 +1247,12 @@ void RecordingService::command(const QString& command, const QJsonObject& params
                 }, Qt::QueuedConnection);
             });
         });
+        return;
+    }
+    if (command == "recovered") {
+        QJsonArray originals;
+        for (const auto& item : recovered_) if (item.toObject()["original"].toBool()) originals.append(item);
+        reply({}, {{"folder", recoveredFolder(stagingRoot_)}, {"recordings", recovered_}, {"message", originals.isEmpty() ? QString() : keptMessage(originals)}});
         return;
     }
     if (command == "windows") {
@@ -1821,6 +1918,7 @@ void RecordingService::exportTo(const QString& command, const QJsonObject& param
                 : tryRenameSameFs(output, destination, overwrite, noReplaceMode);
             if (placed == CopyPlacement::Moved) {
                 clearRetainedPendingCopy(s);
+                markCopyKept(s);
                 s.lastExport["status"] = "saved";
                 s.lastExport["bytes"] = double(bytes);
                 s.lastExport["durationUs"] = durationUs;
@@ -1837,6 +1935,7 @@ void RecordingService::exportTo(const QString& command, const QJsonObject& param
                     clearRetainedPendingCopy(s);
                     s.retainedPendingFile = pendingFile;
                     s.retainedPendingJson = pendingJson;
+                    markCopyKept(s);
                 }
                 failed({"local_save_failed", putgd::strings::resident::recording_service::cannot_write_the_copy(), {{"path", destination}}});
                 return;
@@ -1855,6 +1954,7 @@ void RecordingService::exportTo(const QString& command, const QJsonObject& param
                 failed({"local_save_failed", putgd::strings::resident::recording_service::cannot_write_the_copy(), {{"path", destination}}});
                 return;
             }
+            markCopyKept(s);
             const bool hadRetainedPending = !s.retainedPendingFile.isEmpty() || !s.retainedPendingJson.isEmpty();
             clearRetainedPendingCopy(s);
             auto fdGuard = std::shared_ptr<int>(new int(srcFd), [](int* fd) {
@@ -2020,9 +2120,19 @@ void RecordingService::exportTo(const QString& command, const QJsonObject& param
         const auto staging = finished.staging;
         const auto retainedPendingJson = finished.retainedPendingJson;
         const auto retainedPendingFile = finished.retainedPendingFile;
-        host_.admit(op, std::move(payload), [staging, retainedPendingJson, retainedPendingFile] {
-            QDir(staging).removeRecursively();
-            unlinkPendingCopy(retainedPendingJson, retainedPendingFile);
+        host_.admit(op, std::move(payload), [staging, retainedPendingJson, retainedPendingFile, guard = QPointer<RecordingService>(this)](bool stored) {
+            if (stored) {
+                QDir(staging).removeRecursively();
+                unlinkPendingCopy(retainedPendingJson, retainedPendingFile);
+                return;
+            }
+            // Cancelled, interrupted or refused before put.gd had its own copy to upload or retry. This may run on
+            // the upload's thread; when put.gd is quitting, the next start does the rest.
+            if (!setAside(staging) || !guard) return;
+            QMetaObject::invokeMethod(guard, [guard, staging] {
+                if (!guard || guard->stopping_) return;
+                if (const auto entry = recoverRecording(staging, recoveredFolder(guard->stagingRoot_)); !entry.isEmpty()) guard->noteRecovered({entry});
+            }, Qt::QueuedConnection);
         });
         emit changed(op.id);
         if (done) done({}, {{"recordingId", op.id}, {"operationId", op.id}, {"state", "submitted"}, {"bytes", double(file.size())}, {"durationUs", result["durationUs"]}, {"mime", config.mime()}, {"revision", double(edit.revision)}, {"profileId", op.destination.profileId}});
