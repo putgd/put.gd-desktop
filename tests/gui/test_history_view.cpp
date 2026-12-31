@@ -46,6 +46,22 @@ class HistoryGui:public QObject {
  static QDialog* deletionDialog(){for(auto* widget:QApplication::topLevelWidgets())if(auto* dialog=qobject_cast<QDialog*>(widget);dialog&&dialog->isVisible()&&dialog->objectName()=="confirmAction"&&dialog->windowTitle()=="Delete from destination — put.gd")return dialog;return nullptr;}
  static void selectRow(QListView* view,int row){view->selectionModel()->select(view->model()->index(row,0),QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);view->setCurrentIndex(view->model()->index(row,0));}
 private slots:
+ // #4523: the ages are worked out as a row is drawn, so an open window that nobody touches has to draw them again.
+ void agesGoOnInAnOpenWindowNobodyTouches(){
+  QTemporaryDir d;ProviderRegistry registry;SettingsService settings(d.filePath("config.json"));QVERIFY(settings.save(configuration(d.path(),true),{}));
+  Source source;OperationService operations(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(operations.ready());
+  {HistoryStore ledger(operations.databasePath());Operation op;op.id="capture";op.action="region";op.created=QDateTime::currentDateTimeUtc().addSecs(-5*60+3).toString(Qt::ISODateWithMs);op.restore(OperationState::Completed);op.settings=settings.snapshot();
+   OperationItem item;item.artifact.id="image";item.artifact.name="capture.png";item.artifact.mime="image/png";item.artifact.category="images";item.uploadStatus="uploaded";item.receipt.directUrl="https://example.invalid/image.png";op.items.append(item);QVERIFY(!ledger.saveOperation(op));}
+  HistoryService history(operations);UiSessionFixture fixture(settings,operations,history);HistoryWindow view(fixture.session);view.resize(1280,800);view.show();
+  auto* list=view.findChild<QListView*>("historyList");auto* times=view.findChild<QTimer*>("historyTimes");QVERIFY(list);QVERIFY2(times,"Nothing draws the ages again");
+  PUTGD_TRY_COMPARE(list->model()->rowCount(),1);QVERIFY(times->isActive()&&times->interval()<=60000);
+  const auto age=[&]{return list->model()->index(0,0).data(HistoryModel::CreatedRole).toString();};
+  // The pixels as they are, without asking the list to draw: its own paint events only.
+  struct Drawn:QObject {std::function<QString()> age;QString last;bool eventFilter(QObject*,QEvent* event)override{if(event->type()==QEvent::Paint)last=age();return false;}} drawn;drawn.age=age;list->viewport()->installEventFilter(&drawn);
+  times->setInterval(50);
+  PUTGD_TRY_COMPARE(age(),strings::history::model::minutes_ago(5));PUTGD_TRY_COMPARE(drawn.last,strings::history::model::minutes_ago(5));
+  view.hide();QVERIFY(!times->isActive());view.show();QVERIFY(times->isActive());
+ }
  // A file that moves after selection is refused by page.addToDraft. Keep its
  // machine-readable reason in the reply, but explain it in the History notice.
  void albumNoticeExplainsMissingLocalCopy(){

@@ -32,7 +32,10 @@ public:
  QVariant data(const QModelIndex&,int role=Qt::DisplayRole)const override;
  // #2182: a row with a saved local copy or a live link can be dragged out.
  Qt::ItemFlags flags(const QModelIndex&)const override;
- void setQuery(const UiHistoryQuery&);void refresh();void retryLoad(bool filtered=false);QJsonObject record(int)const;bool linkAvailable(int)const;
+ void setQuery(const UiHistoryQuery&);void refresh();
+ // Shows the ages ("6 min ago") and day headings as they are now (#4523). They are worked out when a row is drawn.
+ void updateTimes();
+ void retryLoad(bool filtered=false);QJsonObject record(int)const;bool linkAvailable(int)const;
  bool busy()const{return queryBusy_||initialLoading_;}
  bool initialLoading()const{return initialLoading_;}
  qint64 total()const{return total_;}
