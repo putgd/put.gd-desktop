@@ -98,7 +98,7 @@ private slots:
  }
  void failedCaptureSaysWhy(){
   QFETCH(QString,code);QFETCH(QString,element);QFETCH(QString,reason);QFETCH(QString,message);
-  Harness h;const auto id=h.prepareReady();QVERIFY(!id.isEmpty());
+  Harness h;PUTGD_TRY_VERIFY(h.operations->ready());const auto id=h.prepareReady();QVERIFY(!id.isEmpty());
   QVERIFY(!h.rec("start",{{"id",id}}).error);
   QSignalSpy early(&h.operations->recording(),&RecordingService::stoppedEarly);
   const Error cause{code,"Synthetic failure.",{{"element",element}}};
