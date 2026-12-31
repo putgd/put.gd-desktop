@@ -758,7 +758,6 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                     owed_ -= double(d + lateUp);
                     if (d > 0) {
                         cutShort_ = false;
-                        marginDigest_.clear();  // a late answer to a still step: what it showed then is no longer the page's place
                         missedStep_ = missedStep_ || stillSince_;
                         stillSince_ = false;
                         movedDown_ = true;
@@ -1153,6 +1152,9 @@ void ScrollSession::stayUntilAnswered() {
 
 void ScrollSession::autoTick() {
     const int64_t now = clock_.nowMs();
+    // The page answered a step just after that one counted as still: it settles as
+    // any other. Else the page's end is compared with the screen from before.
+    if (phase_ == Phase::Step && stillSteps_ > 0 && stepFirstMoveAt_ >= 0) phase_ = Phase::Settle;
     if (phase_ == Phase::Step) {
         if (now < nextStepAt_) return;
         const int notches = planNotches();
@@ -1494,13 +1496,6 @@ void ScrollSession::lookAtEnd() {
     // Chrome), and the page's other margin has to stand still as well.
     if (inMargin()) {
         digestRows(fresh->view, scratchDigest_);
-        if (marginDigest_.empty()) {  // the page moved after its first still step: one more is compared with this screen
-            std::swap(scratchDigest_, marginDigest_);
-            stillSteps_ = 1;
-            phase_ = Phase::Step;
-            nextStepAt_ = clock_.nowMs() + opts_.stepGapMs;
-            return;
-        }
         const int changed = differingRows(scratchDigest_, marginDigest_);
         const bool stands = lastProvedStill_ && changed <= samePictureRows;
         std::swap(scratchDigest_, marginDigest_);
