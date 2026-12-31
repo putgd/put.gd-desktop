@@ -2242,7 +2242,7 @@ private:
         }
         return info.frames > 0 ? QString() : QStringLiteral("0 frames decoded");
     }
-    static double firstAudioToneMs(const QString& path) {
+    static double findAudioToneOnsetMs(const QString& path, double searchFromMs, double searchToMs) {
         AVFormatContext* fmt = nullptr;
         if (avformat_open_input(&fmt, QFile::encodeName(path).constData(), nullptr, nullptr) < 0 || avformat_find_stream_info(fmt, nullptr) < 0)
             return -1.0;
@@ -2266,10 +2266,12 @@ private:
             const double baseMs = av_rescale_q(ts, st->time_base, {1, 1000000}) / 1000.0;
             for (int s = 0; s < frame->nb_samples; ++s) {
                 const double tMs = baseMs + (double(s) * 1000.0) / double(frame->sample_rate);
-                if (tMs < 0.0) continue; // trimmed by MP4 edit list before t=0
+                if (tMs < 0.0 || tMs < searchFromMs || tMs >= searchToMs) continue;
                 double amp = 0.0;
                 if (frame->format == AV_SAMPLE_FMT_FLTP) {
                     amp = std::abs(reinterpret_cast<const float*>(frame->extended_data[0])[s]);
+                } else if (frame->format == AV_SAMPLE_FMT_FLT) {
+                    amp = std::abs(reinterpret_cast<const float*>(frame->data[0])[s * frame->ch_layout.nb_channels]);
                 } else if (frame->format == AV_SAMPLE_FMT_S16) {
                     amp = std::abs(reinterpret_cast<const int16_t*>(frame->data[0])[s * frame->ch_layout.nb_channels]) / 32768.0;
                 } else if (frame->format == AV_SAMPLE_FMT_S16P) {
@@ -2289,6 +2291,254 @@ private:
             while (avcodec_receive_frame(ctx, frame) == 0) { scanFrame(); av_frame_unref(frame); }
         }
         return onsetMs;
+    }
+    static double firstAudioToneMs(const QString& path) {
+        return findAudioToneOnsetMs(path, 0.0, 1e12);
+    }
+    static double maxAudioAmpInWindow(const QString& path, double fromMs, double toMs) {
+        AVFormatContext* fmt = nullptr;
+        if (avformat_open_input(&fmt, QFile::encodeName(path).constData(), nullptr, nullptr) < 0 || avformat_find_stream_info(fmt, nullptr) < 0)
+            return -1.0;
+        const auto closeFmt = qScopeGuard([&] { avformat_close_input(&fmt); });
+        const int aIdx = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+        if (aIdx < 0) return -1.0;
+        const AVStream* st = fmt->streams[aIdx];
+        const AVCodec* dec = avcodec_find_decoder(st->codecpar->codec_id);
+        AVCodecContext* ctx = dec ? avcodec_alloc_context3(dec) : nullptr;
+        const auto closeCtx = qScopeGuard([&] { avcodec_free_context(&ctx); });
+        if (!ctx || avcodec_parameters_to_context(ctx, st->codecpar) < 0 || avcodec_open2(ctx, dec, nullptr) < 0)
+            return -1.0;
+        AVPacket* pkt = av_packet_alloc();
+        AVFrame* frame = av_frame_alloc();
+        const auto cleanup = qScopeGuard([&] { av_packet_free(&pkt); av_frame_free(&frame); });
+        double peak = 0.0;
+        auto scanFrame = [&] {
+            if (frame->sample_rate <= 0) return;
+            const qint64 ts = frame->best_effort_timestamp != AV_NOPTS_VALUE ? frame->best_effort_timestamp : frame->pts;
+            if (ts == AV_NOPTS_VALUE) return;
+            const double baseMs = av_rescale_q(ts, st->time_base, {1, 1000000}) / 1000.0;
+            for (int s = 0; s < frame->nb_samples; ++s) {
+                const double tMs = baseMs + (double(s) * 1000.0) / double(frame->sample_rate);
+                if (tMs < fromMs || tMs >= toMs) continue;
+                double amp = 0.0;
+                if (frame->format == AV_SAMPLE_FMT_FLTP) {
+                    amp = std::abs(reinterpret_cast<const float*>(frame->extended_data[0])[s]);
+                } else if (frame->format == AV_SAMPLE_FMT_FLT) {
+                    amp = std::abs(reinterpret_cast<const float*>(frame->data[0])[s * frame->ch_layout.nb_channels]);
+                } else if (frame->format == AV_SAMPLE_FMT_S16) {
+                    amp = std::abs(reinterpret_cast<const int16_t*>(frame->data[0])[s * frame->ch_layout.nb_channels]) / 32768.0;
+                } else if (frame->format == AV_SAMPLE_FMT_S16P) {
+                    amp = std::abs(reinterpret_cast<const int16_t*>(frame->extended_data[0])[s]) / 32768.0;
+                }
+                peak = std::max(peak, amp);
+            }
+        };
+        while (av_read_frame(fmt, pkt) >= 0) {
+            if (pkt->stream_index == aIdx && avcodec_send_packet(ctx, pkt) >= 0) {
+                while (avcodec_receive_frame(ctx, frame) == 0) { scanFrame(); av_frame_unref(frame); }
+            }
+            av_packet_unref(pkt);
+        }
+        avcodec_send_packet(ctx, nullptr);
+        while (avcodec_receive_frame(ctx, frame) == 0) { scanFrame(); av_frame_unref(frame); }
+        return peak;
+    }
+    // Writes an H.264 + AAC Matroska clip matching AMD vah264enc (#4333: container
+    // 1/1/6/0 colorimetry, untagged H.264 SPS VUI, in-band keyframe SPS) with
+    // configurable late audio start, multiple PipeWire-style mid-stream audio
+    // timestamp gaps, and 100 ms 1 kHz sine bursts at exact clip timestamps.
+    static QString writeGappedBurstH264Fixture(const QString& path, int frameCount, qint64 audioDelayUs,
+                                               const QList<QPair<qint64, qint64>>& audioGapsUs,
+                                               const QList<qint64>& burstStartsUs,
+                                               qint64 extraTrailingAudioUs = 0) {
+        const AVCodec* vcodec = avcodec_find_encoder_by_name("libx264");
+        if (!vcodec) vcodec = avcodec_find_encoder_by_name("libopenh264");
+        if (!vcodec) vcodec = avcodec_find_encoder(AV_CODEC_ID_H264);
+        if (!vcodec) return QStringLiteral("no H.264 encoder available");
+        const AVCodec* acodec = avcodec_find_encoder(AV_CODEC_ID_AAC);
+        if (!acodec) return QStringLiteral("no AAC encoder available");
+        AVFormatContext* out = nullptr;
+        if (avformat_alloc_output_context2(&out, nullptr, "matroska", QFile::encodeName(path).constData()) < 0 || !out)
+            return QStringLiteral("no matroska muxer");
+        const auto closeFmt = qScopeGuard([&] {
+            if (out && !(out->oformat->flags & AVFMT_NOFILE) && out->pb) avio_closep(&out->pb);
+            avformat_free_context(out);
+        });
+        AVCodecContext* vctx = avcodec_alloc_context3(vcodec);
+        AVCodecContext* actx = avcodec_alloc_context3(acodec);
+        const auto closeCtx = qScopeGuard([&] { avcodec_free_context(&vctx); avcodec_free_context(&actx); });
+        if (!vctx || !actx) return QStringLiteral("cannot alloc encoders");
+        vctx->width = remuxW_; vctx->height = remuxH_;
+        vctx->time_base = {1, remuxFps_}; vctx->framerate = {remuxFps_, 1};
+        vctx->pix_fmt = AV_PIX_FMT_YUV420P;
+        vctx->gop_size = remuxFps_; vctx->max_b_frames = 0;
+        vctx->color_range = AVCOL_RANGE_UNSPECIFIED;
+        vctx->colorspace = AVCOL_SPC_UNSPECIFIED;
+        vctx->color_primaries = AVCOL_PRI_UNSPECIFIED;
+        vctx->color_trc = AVCOL_TRC_UNSPECIFIED;
+        if (out->oformat->flags & AVFMT_GLOBALHEADER) vctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+        if (QString::fromUtf8(vcodec->name) == "libx264") {
+            av_opt_set(vctx->priv_data, "preset", "ultrafast", 0);
+            av_opt_set(vctx->priv_data, "crf", "23", 0);
+            av_opt_set(vctx->priv_data, "profile", "high", 0);
+        } else {
+            vctx->bit_rate = 400'000;
+        }
+        AVStream* vstream = avformat_new_stream(out, nullptr);
+        if (!vstream || avcodec_open2(vctx, vcodec, nullptr) < 0 || avcodec_parameters_from_context(vstream->codecpar, vctx) < 0)
+            return QStringLiteral("cannot open H.264 encoder");
+        vstream->codecpar->color_range = AVCOL_RANGE_MPEG;
+        vstream->codecpar->color_space = AVCOL_SPC_SMPTE170M;
+        vstream->codecpar->color_primaries = AVCOL_PRI_BT709;
+        vstream->codecpar->color_trc = AVCOL_TRC_BT709;
+        vstream->time_base = vctx->time_base;
+        vstream->avg_frame_rate = vctx->framerate;
+        vstream->r_frame_rate = vctx->framerate;
+
+        QByteArray inBandPrefix;
+        if (vctx->extradata && vctx->extradata_size >= 4) {
+            const uint8_t* ed = vctx->extradata;
+            const int es = vctx->extradata_size;
+            const bool isAnnexB = ed[0] == 0 && ed[1] == 0 && ((ed[2] == 0 && ed[3] == 1) || ed[2] == 1);
+            if (isAnnexB) {
+                inBandPrefix = QByteArray(reinterpret_cast<const char*>(ed), es);
+            } else if (ed[0] == 1 && es >= 7) {
+                int off = 5;
+                const int numSps = ed[off++] & 0x1F;
+                auto appendAvccSet = [&](int count) -> bool {
+                    for (int n = 0; n < count; ++n) {
+                        if (off + 2 > es) return false;
+                        const uint32_t len = (uint32_t(ed[off]) << 8) | ed[off + 1];
+                        off += 2;
+                        if (len == 0 || len > uint32_t(es - off)) return false;
+                        const uint8_t hdr[4] = {
+                            uint8_t((len >> 24) & 0xFF), uint8_t((len >> 16) & 0xFF),
+                            uint8_t((len >> 8) & 0xFF), uint8_t(len & 0xFF)
+                        };
+                        inBandPrefix.append(reinterpret_cast<const char*>(hdr), 4);
+                        inBandPrefix.append(reinterpret_cast<const char*>(ed + off), qsizetype(len));
+                        off += int(len);
+                    }
+                    return true;
+                };
+                if (appendAvccSet(numSps) && off < es) {
+                    const int numPps = ed[off++];
+                    if (!appendAvccSet(numPps)) inBandPrefix.clear();
+                } else {
+                    inBandPrefix.clear();
+                }
+            }
+        }
+
+        actx->sample_rate = 48000;
+        AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
+        av_channel_layout_copy(&actx->ch_layout, &stereo);
+        actx->sample_fmt = AV_SAMPLE_FMT_FLTP;
+        actx->bit_rate = 128000;
+        actx->time_base = {1, 48000};
+        if (out->oformat->flags & AVFMT_GLOBALHEADER) actx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+        AVStream* astream = avformat_new_stream(out, nullptr);
+        if (!astream || avcodec_open2(actx, acodec, nullptr) < 0 || avcodec_parameters_from_context(astream->codecpar, actx) < 0)
+            return QStringLiteral("cannot open AAC encoder");
+        astream->time_base = actx->time_base;
+
+        if (avio_open(&out->pb, QFile::encodeName(path).constData(), AVIO_FLAG_WRITE) < 0 || avformat_write_header(out, nullptr) < 0)
+            return QStringLiteral("cannot write burst fixture header");
+        AVPacket* pkt = av_packet_alloc();
+        AVFrame* frame = av_frame_alloc();
+        const auto freePkt = qScopeGuard([&] { av_packet_free(&pkt); av_frame_free(&frame); });
+        auto drain = [&](AVCodecContext* ctx, AVStream* st) -> bool {
+            while (avcodec_receive_packet(ctx, pkt) == 0) {
+                av_packet_rescale_ts(pkt, ctx->time_base, st->time_base);
+                pkt->stream_index = st->index;
+                if (st == vstream && !inBandPrefix.isEmpty() && (pkt->flags & AV_PKT_FLAG_KEY) && pkt->size > 0) {
+                    AVPacket* prefixed = av_packet_alloc();
+                    if (!prefixed) return false;
+                    const auto freePrefixed = qScopeGuard([&] { av_packet_free(&prefixed); });
+                    if (av_new_packet(prefixed, inBandPrefix.size() + pkt->size) < 0) return false;
+                    std::memcpy(prefixed->data, inBandPrefix.constData(), size_t(inBandPrefix.size()));
+                    std::memcpy(prefixed->data + inBandPrefix.size(), pkt->data, size_t(pkt->size));
+                    if (av_packet_copy_props(prefixed, pkt) < 0) return false;
+                    av_packet_unref(pkt);
+                    av_packet_move_ref(pkt, prefixed);
+                }
+                if (av_interleaved_write_frame(out, pkt) < 0) return false;
+            }
+            return true;
+        };
+
+        const int aFrameSize = actx->frame_size > 0 ? actx->frame_size : 1024;
+        QList<QPair<qint64, qint64>> gapSamples;
+        for (const auto& g : audioGapsUs)
+            gapSamples.append({av_rescale(g.first, 48000, 1'000'000), av_rescale(g.second, 48000, 1'000'000)});
+        QList<qint64> burstStartSamples;
+        for (qint64 bUs : burstStartsUs)
+            burstStartSamples.append(av_rescale(bUs, 48000, 1'000'000));
+        constexpr qint64 burstLenSamples = 4800; // 100 ms at 48 kHz
+
+        qint64 samplePos = av_rescale(audioDelayUs, 48000, 1'000'000);
+        int nextGap = 0;
+        auto writeAudioUntil = [&](qint64 targetSamples) -> bool {
+            while (samplePos < targetSamples) {
+                while (nextGap < gapSamples.size() && samplePos >= gapSamples[nextGap].first) {
+                    samplePos += gapSamples[nextGap].second;
+                    ++nextGap;
+                }
+                if (samplePos >= targetSamples) break;
+                av_frame_unref(frame);
+                frame->format = AV_SAMPLE_FMT_FLTP;
+                frame->sample_rate = 48000;
+                frame->nb_samples = aFrameSize;
+                av_channel_layout_copy(&frame->ch_layout, &actx->ch_layout);
+                if (av_frame_get_buffer(frame, 0) < 0) return false;
+                auto* ch0 = reinterpret_cast<float*>(frame->extended_data[0]);
+                auto* ch1 = reinterpret_cast<float*>(frame->extended_data[1]);
+                for (int s = 0; s < aFrameSize; ++s) {
+                    const qint64 n = samplePos + s;
+                    bool inBurst = false;
+                    for (qint64 b : burstStartSamples) {
+                        if (n >= b && n < b + burstLenSamples) { inBurst = true; break; }
+                    }
+                    const float v = inBurst ? float(0.25 * std::sin(2.0 * M_PI * 1000.0 * double(n) / 48000.0)) : 0.0f;
+                    ch0[s] = ch1[s] = v;
+                }
+                frame->pts = samplePos;
+                samplePos += aFrameSize;
+                if (avcodec_send_frame(actx, frame) < 0 || !drain(actx, astream)) return false;
+            }
+            return true;
+        };
+
+        for (int i = 0; i < frameCount; ++i) {
+            av_frame_unref(frame);
+            frame->format = AV_PIX_FMT_YUV420P; frame->width = remuxW_; frame->height = remuxH_;
+            if (av_frame_get_buffer(frame, 0) < 0) return QStringLiteral("alloc frame failed");
+            const int barX = std::min(remuxW_ - 8, 8 + 4 * (i % 70));
+            for (int y = 0; y < remuxH_; ++y) {
+                auto* row = frame->data[0] + qint64(y) * frame->linesize[0];
+                std::fill_n(row, remuxW_, uint8_t(y < 80 && ((y / 4) % 2) ? 200 : 120));
+                if (y >= 100 && y < 150) std::fill_n(row + barX, 8, uint8_t(240));
+            }
+            for (int p = 1; p < 3; ++p)
+                for (int y = 0; y < remuxH_ / 2; ++y)
+                    std::fill_n(frame->data[p] + qint64(y) * frame->linesize[p], remuxW_ / 2, uint8_t(128));
+            frame->pts = i;
+            frame->color_range = AVCOL_RANGE_UNSPECIFIED;
+            frame->colorspace = AVCOL_SPC_UNSPECIFIED;
+            frame->color_primaries = AVCOL_PRI_UNSPECIFIED;
+            frame->color_trc = AVCOL_TRC_UNSPECIFIED;
+            if (avcodec_send_frame(vctx, frame) < 0 || !drain(vctx, vstream)) return QStringLiteral("video encode failed");
+            const qint64 targetSamples = qint64(i + 1) * 48000 / remuxFps_;
+            if (!writeAudioUntil(targetSamples)) return QStringLiteral("audio encode failed");
+        }
+        if (extraTrailingAudioUs > 0) {
+            if (!writeAudioUntil(samplePos + av_rescale(extraTrailingAudioUs, 48000, 1'000'000)))
+                return QStringLiteral("trailing audio encode failed");
+        }
+        if (avcodec_send_frame(vctx, nullptr) < 0 || !drain(vctx, vstream)) return QStringLiteral("video flush failed");
+        if (avcodec_send_frame(actx, nullptr) < 0 || !drain(actx, astream)) return QStringLiteral("audio flush failed");
+        if (av_write_trailer(out) < 0) return QStringLiteral("trailer failed");
+        return {};
     }
     static double horizontalContrast(const QImage& img, const QRect& r) {
         double sum = 0;
@@ -2578,21 +2828,30 @@ private slots:
             QVERIFY2(decodeExport(req.output, dec).isEmpty(), "decode failed");
             QVERIFY(!dec.hasAudio);
         }
-        // Incompatible audio codec (PCM in MKV) must bypass remux and transcode audio to AAC.
+        // Incompatible audio codec (PCM in MKV) on an unedited eligible H.264 stream
+        // keeps H.264 video stream-copied and transcodes ONLY audio to AAC (hybrid mode).
         {
-            auto req = baseRemuxRequest(remuxWithPcm_, "bypass-pcm-audio.mp4");
+            auto req = baseRemuxRequest(remuxWithPcm_, "hybrid-pcm-audio.mp4");
             req.config.audio.system = true;
             ExportResult res;
             std::atomic_bool cancelled{false};
             const auto err = exportClip(req, res, cancelled);
-            if (err.code == "recording_unsupported") QSKIP("no export H.264 encoder");
+            if (err.code == "recording_unsupported") QSKIP("no AAC audio encoder");
             QVERIFY2(!err, qPrintable(err.code + ": " + err.message));
-            QVERIFY2(res.videoEncoder != QStringLiteral("copy"), "incompatible audio must bypass remux");
+            QCOMPARE(res.videoEncoder, QStringLiteral("copy"));
             QCOMPARE(res.audioEncoder, QStringLiteral("aac"));
+            QCOMPARE(res.frames, 60);
             RemuxDecoded dec;
             QVERIFY2(decodeExport(req.output, dec).isEmpty(), "decode failed");
+            QVERIFY(dec.faststart);
             QVERIFY(dec.hasAudio);
             QCOMPARE(dec.audioCodec, AV_CODEC_ID_AAC);
+            QCOMPARE(dec.colorRange, AVCOL_RANGE_MPEG);
+            QCOMPARE(dec.colorSpace, AVCOL_SPC_SMPTE170M);
+            QCOMPARE(dec.colorPrimaries, AVCOL_PRI_BT709);
+            QCOMPARE(dec.colorTrc, AVCOL_TRC_BT709);
+            QVERIFY2(std::abs(dec.audioDurationUs - 2'000'000) <= 100'000,
+                     qPrintable(QStringLiteral("hybrid PCM audio duration=%1").arg(dec.audioDurationUs)));
         }
     }
     void remuxBypassedOnContainerAndCodecChange() {
@@ -2740,60 +2999,125 @@ private slots:
             QCOMPARE(err.code, QStringLiteral("recording_export_failed"));
             QVERIFY2(!QFile::exists(req.output), "failed remux must not leave a partial MP4");
         }
+        // 3. Cancel mid-hybrid-export (video=copy + audio=aac on gapped clip) ->
+        //    returns cancelled, monotonic progress, and leaves zero partial file.
+        {
+            const QString gapMkv = dir_.filePath("cancel-hybrid-gap.mkv");
+            QVERIFY2(writeH264Fixture(gapMkv, 90, AV_CODEC_ID_AAC, false, 0, /*audioGapAtUs=*/1'000'000, /*audioGapUs=*/220'000).isEmpty(),
+                     "write cancel-hybrid fixture failed");
+            auto req = baseRemuxRequest(gapMkv, "cancel-during-hybrid.mp4", 3'000'000);
+            req.config.audio.system = true;
+            ExportResult res;
+            std::atomic_bool cancelled{false};
+            QList<double> prog;
+            const auto err = exportClip(req, res, cancelled, [&](double f) {
+                prog.append(f);
+                if (prog.size() >= 2) cancelled.store(true);
+            });
+            QCOMPARE(err.code, QStringLiteral("cancelled"));
+            QVERIFY2(!QFile::exists(req.output), "cancelled hybrid remux must not leave a partial MP4");
+            QVERIFY(!prog.isEmpty());
+            for (int i = 0; i < prog.size(); ++i) {
+                QVERIFY(std::isfinite(prog[i]) && prog[i] >= 0.0 && prog[i] < 1.0);
+                if (i > 0) QVERIFY2(prog[i] > prog[i - 1],
+                                    qPrintable(QStringLiteral("hybrid cancel progress non-monotonic: %1 -> %2").arg(prog[i - 1]).arg(prog[i])));
+            }
+            // 4. Unwritable output path during hybrid export -> fails cleanly with no partial file.
+            auto badReq = baseRemuxRequest(gapMkv, "missing-parent-dir/hybrid-cannot-write.mp4", 3'000'000);
+            badReq.config.audio.system = true;
+            ExportResult badRes;
+            std::atomic_bool notCancelled{false};
+            const auto badErr = exportClip(badReq, badRes, notCancelled);
+            QCOMPARE(badErr.code, QStringLiteral("recording_export_failed"));
+            QVERIFY2(!QFile::exists(badReq.output), "failed hybrid remux must not leave a partial MP4");
+        }
     }
-    void remuxBypassedOnLateAudioAndMidStreamAudioGapWithMonotonicProgress() {
+    void remuxHybridCopiesVideoAndTranscodesLateOrGappedAudioWithMonotonicProgress() {
         if (const auto e = ensureRemuxFixtures(); !e.isEmpty()) { if (e == "no H.264 encoder available") QSKIP("no H.264 encoder available"); QFAIL(qPrintable(e)); }
         auto verifyMonotonic = [](const QList<double>& prog) {
             QVERIFY(!prog.isEmpty());
             for (int i = 1; i < prog.size(); ++i)
-                QVERIFY2(prog[i] >= prog[i - 1],
-                         qPrintable(QStringLiteral("progress moved backwards: %1 -> %2").arg(prog[i - 1]).arg(prog[i])));
+                QVERIFY2(prog[i] > prog[i - 1],
+                         qPrintable(QStringLiteral("progress non-monotonic: %1 -> %2").arg(prog[i - 1]).arg(prog[i])));
             QCOMPARE(prog.last(), 1.0);
         };
-        // 1. Audio delayed by 250 ms (>150 ms A/V offset guard) -> bypasses remux, aresample pads silence.
+        // 1. Audio delayed by 250 ms (>150 ms A/V offset guard) -> hybrid mode:
+        //    stream-copies H.264 video while aresample pads silence and encodes AAC.
         {
             const QString lateAac = dir_.filePath("remux-late-audio.mkv");
             QVERIFY2(writeH264Fixture(lateAac, 60, AV_CODEC_ID_AAC, false, /*audioDelayUs=*/250'000).isEmpty(), "write lateAac failed");
-            auto req = baseRemuxRequest(lateAac, "bypass-late-audio.mp4");
+            auto req = baseRemuxRequest(lateAac, "hybrid-late-audio.mp4");
             req.config.audio.system = true;
             ExportResult res;
             std::atomic_bool cancelled{false};
             QList<double> prog;
             const auto err = exportClip(req, res, cancelled, [&](double f) { prog.append(f); });
-            if (err.code == "recording_unsupported") QSKIP("no export H.264 encoder");
+            if (err.code == "recording_unsupported") QSKIP("no AAC audio encoder");
             QVERIFY2(!err, qPrintable(err.code + ": " + err.message));
-            QVERIFY2(res.videoEncoder != QStringLiteral("copy"), "excessively late audio (>150 ms) must bypass remux");
+            QCOMPARE(res.videoEncoder, QStringLiteral("copy"));
             QCOMPARE(res.audioEncoder, QStringLiteral("aac"));
+            QCOMPARE(res.frames, 60);
             verifyMonotonic(prog);
             RemuxDecoded dec;
             QVERIFY2(decodeExport(req.output, dec).isEmpty(), "decode late-audio export failed");
-            QVERIFY(dec.hasAudio && dec.audioCodec == AV_CODEC_ID_AAC);
+            QVERIFY(dec.faststart && dec.hasAudio && dec.audioCodec == AV_CODEC_ID_AAC);
+            QCOMPARE(dec.colorRange, AVCOL_RANGE_MPEG);
+            QCOMPARE(dec.colorSpace, AVCOL_SPC_SMPTE170M);
+            QCOMPARE(dec.colorPrimaries, AVCOL_PRI_BT709);
+            QCOMPARE(dec.colorTrc, AVCOL_TRC_BT709);
             QVERIFY2(std::abs(dec.firstAudioPtsUs) <= 30'000,
-                     qPrintable(QStringLiteral("re-encoded late audio not aligned at t=0: %1").arg(dec.firstAudioPtsUs)));
+                     qPrintable(QStringLiteral("hybrid late audio not aligned at t=0: %1").arg(dec.firstAudioPtsUs)));
             QVERIFY2(std::abs(dec.audioDurationUs - 2'000'000) <= 100'000,
-                     qPrintable(QStringLiteral("re-encoded late audio duration=%1").arg(dec.audioDurationUs)));
+                     qPrintable(QStringLiteral("hybrid late audio duration=%1").arg(dec.audioDurationUs)));
         }
-        // 2. Mid-stream 25 ms audio pause gap (>3 ms S1 guard, <50 ms) -> caught in pre-scan (S2),
-        //    falls back to full re-encode with strictly monotonic progress and silence-filled A/V sync.
+        // 2. Mid-stream 25 ms audio pause gap (>3 ms guard) -> hybrid mode:
+        //    stream-copies H.264 video while aresample fills the hole with silence.
         {
             const QString gapAac = dir_.filePath("remux-pause-gap-audio.mkv");
             QVERIFY2(writeH264Fixture(gapAac, 60, AV_CODEC_ID_AAC, false, 0, /*audioGapAtUs=*/1'000'000, /*audioGapUs=*/25'000).isEmpty(), "write gapAac failed");
-            auto req = baseRemuxRequest(gapAac, "bypass-pause-gap-audio.mp4");
+            auto req = baseRemuxRequest(gapAac, "hybrid-pause-gap-audio.mp4");
             req.config.audio.system = true;
             ExportResult res;
             std::atomic_bool cancelled{false};
             QList<double> prog;
             const auto err = exportClip(req, res, cancelled, [&](double f) { prog.append(f); });
-            if (err.code == "recording_unsupported") QSKIP("no export H.264 encoder");
+            if (err.code == "recording_unsupported") QSKIP("no AAC audio encoder");
             QVERIFY2(!err, qPrintable(err.code + ": " + err.message));
-            QVERIFY2(res.videoEncoder != QStringLiteral("copy"), "mid-stream 25 ms audio gap must bypass remux");
+            QCOMPARE(res.videoEncoder, QStringLiteral("copy"));
             QCOMPARE(res.audioEncoder, QStringLiteral("aac"));
+            QCOMPARE(res.frames, 60);
             verifyMonotonic(prog);
             RemuxDecoded dec;
             QVERIFY2(decodeExport(req.output, dec).isEmpty(), "decode gap-audio export failed");
-            QVERIFY(dec.hasAudio && dec.audioCodec == AV_CODEC_ID_AAC);
+            QVERIFY(dec.faststart && dec.hasAudio && dec.audioCodec == AV_CODEC_ID_AAC);
             QVERIFY2(std::abs(dec.audioDurationUs - 2'000'000) <= 100'000,
-                     qPrintable(QStringLiteral("re-encoded gap audio duration=%1").arg(dec.audioDurationUs)));
+                     qPrintable(QStringLiteral("hybrid gap audio duration=%1").arg(dec.audioDurationUs)));
+        }
+        // 3. Trailing still-screen keepalive gap + mid-stream audio gap -> hybrid mode
+        //    stretches final video packet AND pads audio silence up to request.durationUs.
+        {
+            const QString stillGap = dir_.filePath("remux-still-gap-audio.mkv");
+            QVERIFY2(writeH264Fixture(stillGap, 30, AV_CODEC_ID_AAC, false, 0, /*audioGapAtUs=*/500'000, /*audioGapUs=*/25'000).isEmpty(),
+                     "write stillGap failed");
+            auto req = baseRemuxRequest(stillGap, "hybrid-still-gap-audio.mp4", 2'000'000);
+            req.config.audio.system = true;
+            ExportResult res;
+            std::atomic_bool cancelled{false};
+            QList<double> prog;
+            const auto err = exportClip(req, res, cancelled, [&](double f) { prog.append(f); });
+            if (err.code == "recording_unsupported") QSKIP("no AAC audio encoder");
+            QVERIFY2(!err, qPrintable(err.code + ": " + err.message));
+            QCOMPARE(res.videoEncoder, QStringLiteral("copy"));
+            QCOMPARE(res.audioEncoder, QStringLiteral("aac"));
+            QCOMPARE(res.frames, 30);
+            verifyMonotonic(prog);
+            RemuxDecoded dec;
+            QVERIFY2(decodeExport(req.output, dec).isEmpty(), "decode still-gap export failed");
+            QVERIFY(dec.faststart && dec.hasAudio && dec.audioCodec == AV_CODEC_ID_AAC);
+            QVERIFY2(std::abs(dec.videoDurationUs - 2'000'000) <= 50'000,
+                     qPrintable(QStringLiteral("hybrid still-gap videoDurationUs=%1").arg(dec.videoDurationUs)));
+            QVERIFY2(std::abs(dec.audioDurationUs - 2'000'000) <= 100'000,
+                     qPrintable(QStringLiteral("hybrid still-gap audioDurationUs=%1").arg(dec.audioDurationUs)));
         }
     }
     void remuxTrimsTrailingAudioAtRequestDuration() {
@@ -2996,6 +3320,180 @@ private slots:
             QVERIFY2(std::abs(copyOnsetMs - expectedMs) <= 6.0,
                      qPrintable(QStringLiteral("delay=%1ms: copyOnset=%2ms not aligned with expected delay")
                                 .arg(expectedMs).arg(copyOnsetMs)));
+        }
+    }
+    // Option (A) hybrid remux: unedited H.264 clips with PipeWire-style mid-stream
+    // 220-230 ms audio gaps or >150 ms late audio starts must stream-copy video
+    // (stamping 1/1/6/0 VUI onto avcC + in-band keyframe SPS and writing +faststart)
+    // and transcode ONLY audio via #4291's aresample + aac pipeline with zero
+    // cumulative A/V drift across start, middle, and end bursts vs full re-encode.
+    void remuxHybridPreservesAvSyncAndVuiAcrossPipewireAudioGaps() {
+        if (const auto e = ensureRemuxFixtures(); !e.isEmpty()) { if (e == "no H.264 encoder available") QSKIP("no H.264 encoder available"); QFAIL(qPrintable(e)); }
+
+        // 1. 6.0 s clip (180 frames @ 30 fps) with untagged H.264 SPS + 1/1/6/0 container,
+        //    80 ms late audio start, 220 ms PipeWire gap at 2.0 s, 230 ms gap at 4.0 s,
+        //    300 ms extra trailing audio, and 1 kHz bursts at start (0.5 s), middle (3.0 s),
+        //    and end (5.2 s).
+        {
+            const QString mkv = dir_.filePath("hybrid-pipewire-gaps.mkv");
+            const QList<QPair<qint64, qint64>> gaps{{2'000'000, 220'000}, {4'000'000, 230'000}};
+            const QList<qint64> bursts{500'000, 3'000'000, 5'200'000};
+            const QString writeErr = writeGappedBurstH264Fixture(mkv, 180, /*audioDelayUs=*/80'000,
+                                                                 gaps, bursts, /*extraTrailingAudioUs=*/300'000);
+            QVERIFY2(writeErr.isEmpty(), qPrintable(writeErr));
+
+            // Hybrid export (video=copy + audio=aac).
+            auto hybridReq = baseRemuxRequest(mkv, "hybrid-pipewire-gaps-copy.mp4", 6'000'000);
+            hybridReq.config.audio.system = true;
+            ExportResult hybridRes;
+            std::atomic_bool cancelled{false};
+            QList<double> prog;
+            const auto hybridErr = exportClip(hybridReq, hybridRes, cancelled, [&](double f) { prog.append(f); });
+            if (hybridErr.code == "recording_unsupported") QSKIP("no AAC audio encoder");
+            QVERIFY2(!hybridErr, qPrintable(hybridErr.code + ": " + hybridErr.message));
+            QCOMPARE(hybridRes.videoEncoder, QStringLiteral("copy"));
+            QCOMPARE(hybridRes.audioEncoder, QStringLiteral("aac"));
+            QCOMPARE(hybridRes.frames, 180);
+            QVERIFY(!prog.isEmpty() && prog.last() == 1.0);
+            for (int i = 1; i < prog.size(); ++i)
+                QVERIFY2(prog[i] > prog[i - 1],
+                         qPrintable(QStringLiteral("hybrid progress non-monotonic: %1 -> %2").arg(prog[i - 1]).arg(prog[i])));
+
+            // Container colorimetry (colr/nclx = 1/1/6/0), +faststart, and trailing audio trim.
+            RemuxDecoded dec;
+            QVERIFY2(decodeExport(hybridReq.output, dec).isEmpty(), "decode hybrid PipeWire MP4 failed");
+            QVERIFY(dec.faststart && dec.hasAudio && dec.audioCodec == AV_CODEC_ID_AAC);
+            QCOMPARE(dec.frames, 180);
+            QCOMPARE(dec.colorRange, AVCOL_RANGE_MPEG);
+            QCOMPARE(dec.colorSpace, AVCOL_SPC_SMPTE170M);
+            QCOMPARE(dec.colorPrimaries, AVCOL_PRI_BT709);
+            QCOMPARE(dec.colorTrc, AVCOL_TRC_BT709);
+            QVERIFY2(dec.lastAudioEndUs <= 6'030'000,
+                     qPrintable(QStringLiteral("hybrid audio outlasted request.durationUs: %1").arg(dec.lastAudioEndUs)));
+
+            // Raw avcC extradata SPS VUI and in-band keyframe SPS VUI stamped offline to 1/1/6/0.
+            RawH264Vui outAvcc, outBand;
+            QVERIFY2(probeRawAvccExtradataVui(hybridReq.output, outAvcc).isEmpty(), "hybrid avcC VUI probe failed");
+            QCOMPARE(outAvcc.range, AVCOL_RANGE_MPEG);
+            QCOMPARE(outAvcc.space, AVCOL_SPC_SMPTE170M);
+            QCOMPARE(outAvcc.primaries, AVCOL_PRI_BT709);
+            QCOMPARE(outAvcc.trc, AVCOL_TRC_BT709);
+            QVERIFY2(probeInBandKeyframeSpsVui(hybridReq.output, outBand).isEmpty(), "hybrid in-band VUI probe failed");
+            QVERIFY2(outBand.sawInBandSps, "hybrid output lost in-band SPS");
+            QCOMPARE(outBand.range, AVCOL_RANGE_MPEG);
+            QCOMPARE(outBand.space, AVCOL_SPC_SMPTE170M);
+            QCOMPARE(outBand.primaries, AVCOL_PRI_BT709);
+            QCOMPARE(outBand.trc, AVCOL_TRC_BT709);
+
+            // Forced full re-encode of the EXACT same clip for A/V sync parity.
+            auto reencReq = baseRemuxRequest(mkv, "hybrid-pipewire-gaps-reenc.mp4", 6'000'000);
+            reencReq.config.audio.system = true;
+            ExportResult reencRes;
+            {
+                qputenv("PUTGD_RECORD_EXPORT_ENCODERS", "libx264,libopenh264");
+                const auto unsetEnc = qScopeGuard([] { qunsetenv("PUTGD_RECORD_EXPORT_ENCODERS"); });
+                const auto reencErr = exportClip(reencReq, reencRes, cancelled);
+                if (reencErr.code == "recording_unsupported") QSKIP("no export H.264 encoder");
+                QVERIFY2(!reencErr, qPrintable(reencErr.code + ": " + reencErr.message));
+            }
+            QVERIFY(reencRes.videoEncoder != QStringLiteral("copy"));
+            QCOMPARE(reencRes.audioEncoder, QStringLiteral("aac"));
+
+            // Verify start (0.5 s), middle (3.0 s, post-220 ms gap), and end (5.2 s, post-230 ms gap) bursts.
+            for (const qint64 burstUs : bursts) {
+                const double expectedMs = double(burstUs) / 1000.0;
+                const double hybridOnsetMs = findAudioToneOnsetMs(hybridReq.output, expectedMs - 200.0, expectedMs + 200.0);
+                const double reencOnsetMs = findAudioToneOnsetMs(reencReq.output, expectedMs - 200.0, expectedMs + 200.0);
+                QVERIFY2(hybridOnsetMs >= 0.0, qPrintable(QStringLiteral("hybrid missing burst at %1 ms").arg(expectedMs)));
+                QVERIFY2(reencOnsetMs >= 0.0, qPrintable(QStringLiteral("reenc missing burst at %1 ms").arg(expectedMs)));
+                QVERIFY2(std::abs(hybridOnsetMs - expectedMs) < 25.0,
+                         qPrintable(QStringLiteral("hybrid burst at %1 ms landed at %2 ms").arg(expectedMs).arg(hybridOnsetMs)));
+                QVERIFY2(std::abs(reencOnsetMs - expectedMs) < 25.0,
+                         qPrintable(QStringLiteral("reenc burst at %1 ms landed at %2 ms").arg(expectedMs).arg(reencOnsetMs)));
+                QVERIFY2(std::abs(hybridOnsetMs - reencOnsetMs) <= 5.0,
+                         qPrintable(QStringLiteral("burst %1 ms: hybrid=%2 ms vs reenc=%3 ms (drift)")
+                                    .arg(expectedMs).arg(hybridOnsetMs).arg(reencOnsetMs)));
+            }
+            // Silence inside both PipeWire gaps and quiet inter-burst windows.
+            const double gap1Amp = maxAudioAmpInWindow(hybridReq.output, 2040.0, 2180.0);
+            const double gap2Amp = maxAudioAmpInWindow(hybridReq.output, 4040.0, 4180.0);
+            const double quietAmp = maxAudioAmpInWindow(hybridReq.output, 1000.0, 1500.0);
+            QVERIFY2(gap1Amp >= 0.0 && gap1Amp < 0.02, qPrintable(QStringLiteral("non-silent audio inside 220 ms gap: %1").arg(gap1Amp)));
+            QVERIFY2(gap2Amp >= 0.0 && gap2Amp < 0.02, qPrintable(QStringLiteral("non-silent audio inside 230 ms gap: %1").arg(gap2Amp)));
+            QVERIFY2(quietAmp >= 0.0 && quietAmp < 0.02, qPrintable(QStringLiteral("unexpected audio in quiet window: %1").arg(quietAmp)));
+
+            // Editing the same gapped A/V clip (trim) MUST still bypass remux and full re-encode.
+            auto editedReq = baseRemuxRequest(mkv, "hybrid-pipewire-gaps-trimmed.mp4", 6'000'000);
+            editedReq.config.audio.system = true;
+            editedReq.edit.trimStart = 500'000;
+            ExportResult editedRes;
+            const auto editedErr = exportClip(editedReq, editedRes, cancelled);
+            if (editedErr.code != "recording_unsupported") {
+                QVERIFY2(!editedErr, qPrintable(editedErr.code + ": " + editedErr.message));
+                QVERIFY2(editedRes.videoEncoder != QStringLiteral("copy"), "trimmed gapped clip must bypass hybrid remux");
+                QCOMPARE(editedRes.audioEncoder, QStringLiteral("aac"));
+            }
+        }
+
+        // 2. Late-starting audio (>150 ms: 250 ms delay) with untagged SPS + 1/1/6/0 container ->
+        //    hybrid copy+aac matches full re-encode across start/middle/end bursts with zero drift.
+        {
+            const QString lateMkv = dir_.filePath("hybrid-late-250ms-bursts.mkv");
+            const QList<qint64> bursts{500'000, 1'500'000, 2'500'000};
+            const QString writeErr = writeGappedBurstH264Fixture(lateMkv, 90, /*audioDelayUs=*/250'000, {}, bursts);
+            QVERIFY2(writeErr.isEmpty(), qPrintable(writeErr));
+
+            auto hybridReq = baseRemuxRequest(lateMkv, "hybrid-late-250ms-copy.mp4", 3'000'000);
+            hybridReq.config.audio.system = true;
+            ExportResult hybridRes;
+            std::atomic_bool cancelled{false};
+            const auto hybridErr = exportClip(hybridReq, hybridRes, cancelled);
+            if (hybridErr.code == "recording_unsupported") QSKIP("no AAC audio encoder");
+            QVERIFY2(!hybridErr, qPrintable(hybridErr.code + ": " + hybridErr.message));
+            QCOMPARE(hybridRes.videoEncoder, QStringLiteral("copy"));
+            QCOMPARE(hybridRes.audioEncoder, QStringLiteral("aac"));
+            QCOMPARE(hybridRes.frames, 90);
+
+            RemuxDecoded dec;
+            QVERIFY2(decodeExport(hybridReq.output, dec).isEmpty(), "decode hybrid late-250ms MP4 failed");
+            QVERIFY(dec.faststart && dec.hasAudio && dec.audioCodec == AV_CODEC_ID_AAC);
+            QCOMPARE(dec.colorRange, AVCOL_RANGE_MPEG);
+            QCOMPARE(dec.colorSpace, AVCOL_SPC_SMPTE170M);
+            QCOMPARE(dec.colorPrimaries, AVCOL_PRI_BT709);
+            QCOMPARE(dec.colorTrc, AVCOL_TRC_BT709);
+            RawH264Vui outAvcc;
+            QVERIFY2(probeRawAvccExtradataVui(hybridReq.output, outAvcc).isEmpty(), "late-250ms avcC VUI probe failed");
+            QCOMPARE(outAvcc.range, AVCOL_RANGE_MPEG);
+            QCOMPARE(outAvcc.space, AVCOL_SPC_SMPTE170M);
+            QCOMPARE(outAvcc.primaries, AVCOL_PRI_BT709);
+            QCOMPARE(outAvcc.trc, AVCOL_TRC_BT709);
+
+            auto reencReq = baseRemuxRequest(lateMkv, "hybrid-late-250ms-reenc.mp4", 3'000'000);
+            reencReq.config.audio.system = true;
+            ExportResult reencRes;
+            {
+                qputenv("PUTGD_RECORD_EXPORT_ENCODERS", "libx264,libopenh264");
+                const auto unsetEnc = qScopeGuard([] { qunsetenv("PUTGD_RECORD_EXPORT_ENCODERS"); });
+                const auto reencErr = exportClip(reencReq, reencRes, cancelled);
+                if (reencErr.code == "recording_unsupported") QSKIP("no export H.264 encoder");
+                QVERIFY2(!reencErr, qPrintable(reencErr.code + ": " + reencErr.message));
+            }
+            QVERIFY(reencRes.videoEncoder != QStringLiteral("copy"));
+
+            const double leadSilenceAmp = maxAudioAmpInWindow(hybridReq.output, 20.0, 220.0);
+            QVERIFY2(leadSilenceAmp >= 0.0 && leadSilenceAmp < 0.02,
+                     qPrintable(QStringLiteral("leading silence before 250 ms late audio not silent: %1").arg(leadSilenceAmp)));
+            for (const qint64 burstUs : bursts) {
+                const double expectedMs = double(burstUs) / 1000.0;
+                const double hybridOnsetMs = findAudioToneOnsetMs(hybridReq.output, expectedMs - 200.0, expectedMs + 200.0);
+                const double reencOnsetMs = findAudioToneOnsetMs(reencReq.output, expectedMs - 200.0, expectedMs + 200.0);
+                QVERIFY2(hybridOnsetMs >= 0.0 && reencOnsetMs >= 0.0, "missing burst in late-250ms test");
+                QVERIFY2(std::abs(hybridOnsetMs - expectedMs) < 25.0,
+                         qPrintable(QStringLiteral("late-250ms hybrid burst at %1 ms landed at %2 ms").arg(expectedMs).arg(hybridOnsetMs)));
+                QVERIFY2(std::abs(hybridOnsetMs - reencOnsetMs) <= 5.0,
+                         qPrintable(QStringLiteral("late-250ms burst %1 ms: hybrid=%2 ms vs reenc=%3 ms")
+                                    .arg(expectedMs).arg(hybridOnsetMs).arg(reencOnsetMs)));
+            }
         }
     }
 };

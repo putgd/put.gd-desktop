@@ -1146,16 +1146,26 @@ bool makeSilentAacPacket(const AVCodecParameters* apar, QByteArray& silentFrame,
     return true;
 }
 
+struct CodecCtxDeleter { void operator()(AVCodecContext* c) const { avcodec_free_context(&c); } };
+struct AudioFifoDeleter { void operator()(AVAudioFifo* f) const { av_audio_fifo_free(f); } };
+using CodecCtxPtr = std::unique_ptr<AVCodecContext, CodecCtxDeleter>;
+using AudioFifoPtr = std::unique_ptr<AVAudioFifo, AudioFifoDeleter>;
+
 // Stream-copy fast path for completely unedited MP4 H.264 exports: remuxes
-// packets directly into a +faststart MP4 without decoding or re-encoding,
-// stamping H.264 SPS VUI (1/1/6/0) offline via h264_metadata so both avcC and
-// in-band SPS match #4291's color contract. Runs ONLY when nothing was edited
-// or hidden (no trim, no cuts, no privacy masks, no annotations/overlays, no
-// resolution/FPS scaling, no audio mute or format conversion, exact #4291
-// container/stream colorimetry, and within sane bitrate bounds so a CBR-bloated
-// working clip is re-encoded instead). Fail-closed: returns true when handled
-// (either succeeded or failed with a hard I/O/cancel error in `error`), or
-// false to fall through cleanly to the full decode/filter/encode pipeline.
+// H.264 video packets directly into a +faststart MP4 without decoding or
+// re-encoding video, stamping H.264 SPS VUI (1/1/6/0) offline via h264_metadata
+// so both avcC and in-band SPS match #4291's color contract. Clean AAC audio
+// streams are stream-copied as well (with silent AAC-LC priming for PipeWire
+// late starts up to 150 ms); when audio cannot be stream-copied (mid-stream
+// PipeWire/pause gaps > 3 ms, late start > 150 ms, or non-AAC input audio),
+// video is still stream-copied while ONLY the audio stream runs through #4291's
+// decode -> aresample -> aac pipeline (videoEncoder="copy", audioEncoder="aac").
+// Runs ONLY when nothing was edited or hidden (no trim, no cuts, no privacy
+// masks, no annotations/overlays, no resolution/FPS scaling, no audio mute,
+// exact #4291 container/stream colorimetry, and within sane bitrate bounds so a
+// CBR-bloated working clip is re-encoded instead). Fail-closed: returns true
+// when handled (either succeeded or failed with a hard error/cancel in `error`),
+// or false to fall through cleanly to the full decode/filter/encode pipeline.
 bool tryRemuxMp4(const ExportRequest& request, const QSize& outputSize, int fps, bool wantAudio,
                  const std::atomic_bool& cancelled, const std::function<void(double)>& progress,
                  ExportResult& result, Error& error) {
@@ -1199,25 +1209,31 @@ bool tryRemuxMp4(const ExportRequest& request, const QSize& outputSize, int fps,
     if (nominalFps <= 0.0 || std::abs(nominalFps - double(fps)) > 1.0) return false;
     if (avgFps > 0.0 && avgFps <= 240.0 && avgFps > double(fps) + 1.5) return false;
 
-    // Audio compatibility: any audio mute, codec mismatch, missing AudioSpecificConfig,
-    // or excessive A/V start offset (>150 ms) bypasses remux so aresample handles it.
-    // Late PipeWire audio starts in (0, 150 ms] (#86: monitor opens 10-110 ms after
-    // video) are padded from t=0 with silent AAC-LC frames so audio starts at t=0
-    // without relying on positive empty-dwell MP4 edit lists.
+    // Audio mode selection: muting an audio-bearing clip bypasses remux as before.
+    // When audio is wanted, try zero-decode AAC packet copy first (matching
+    // AudioSpecificConfig, late start in [-30 ms, +150 ms], mid-stream gaps
+    // <= 3 ms). If any audio copy guard trips (e.g. PipeWire 210-231 ms gaps,
+    // pause holes > 3 ms, late start > 150 ms, or non-AAC input), keep video
+    // stream-copied and transcode ONLY audio via #4291's aresample + aac path.
     constexpr qint64 maxAudioLateStartUs = 150'000;
     const int audioIdx = av_find_best_stream(inFmt, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
     const AVStream* inAudio = nullptr;
+    bool audioCanCopy = false;
     const qint64 vOrigin = inVideo->start_time;
     const qint64 vOriginUs = av_rescale_q(vOrigin, inVideo->time_base, microseconds);
     if (audioIdx >= 0) {
         if (!wantAudio) return false;
         inAudio = inFmt->streams[audioIdx];
+        if (inAudio->time_base.num <= 0 || inAudio->time_base.den <= 0) return false;
         const AVCodecParameters* apar = inAudio->codecpar;
-        if (apar->codec_id != AV_CODEC_ID_AAC || apar->extradata_size <= 0
-            || apar->sample_rate <= 0 || apar->ch_layout.nb_channels <= 0
-            || inAudio->start_time == AV_NOPTS_VALUE) return false;
-        const qint64 aStartUs = av_rescale_q(inAudio->start_time, inAudio->time_base, microseconds);
-        if (aStartUs < vOriginUs - 30'000 || aStartUs - vOriginUs > maxAudioLateStartUs) return false;
+        audioCanCopy = (apar->codec_id == AV_CODEC_ID_AAC && apar->extradata_size > 0
+                        && apar->sample_rate > 0 && apar->ch_layout.nb_channels > 0
+                        && inAudio->start_time != AV_NOPTS_VALUE);
+        if (audioCanCopy) {
+            const qint64 aStartUs = av_rescale_q(inAudio->start_time, inAudio->time_base, microseconds);
+            if (aStartUs < vOriginUs - 30'000 || aStartUs - vOriginUs > maxAudioLateStartUs)
+                audioCanCopy = false;
+        }
     }
 
     // Bitrate guard: allow working clips up to the recorder's VBR ceiling
@@ -1237,19 +1253,18 @@ bool tryRemuxMp4(const ExportRequest& request, const QSize& outputSize, int fps,
     }
 
     // Read-only pre-scan over the input packets BEFORE opening the output file
-    // or reporting progress: any mid-stream fallback (missing keyframe, B-frames,
-    // non-monotonic DTS, or audio pause gap > 3 ms) returns false cleanly with
-    // zero partial writes and zero backward progress jumps.
-    // Pausing drops a ~10 ms pulsesrc audio buffer, leaving 10-40 ms holes that
-    // full export fills with silence via aresample (#130). Keep the remux gap
-    // tolerance at 3 ms (just above Matroska's 1 ms timestamp rounding) so any
-    // real pause gap falls back cleanly to aresample.
+    // or reporting progress: any video disqualifier (missing keyframe, B-frames,
+    // non-monotonic DTS) returns false cleanly with zero partial writes and zero
+    // backward progress jumps. Audio disqualifiers (pause or PipeWire gaps
+    // > 3 ms, late start > 150 ms, irregular priming) switch audio to hybrid
+    // decode -> aresample -> aac while keeping video stream-copied (#130, #86).
     constexpr qint64 maxAudioGapUs = 3'000;
     const qint64 aOrigin = inAudio ? av_rescale_q(vOriginUs, microseconds, inAudio->time_base) : 0;
     PacketPtr pkt(av_packet_alloc()), pendingVideo(av_packet_alloc()), filteredVideo(av_packet_alloc());
     if (!pkt || !pendingVideo || !filteredVideo) return false;
     QByteArray silentAacFrame;
     int silentAacSamples = 0;
+    qint64 scanMaxVideoEndUs = 0;
     {
         int scanVideoFrames = 0;
         qint64 scanLastVideoDts = 0, scanLastAudioDts = 0, scanLastAudioPtsUs = 0, scanLastAudioDurUs = 0;
@@ -1282,47 +1297,61 @@ bool tryRemuxMp4(const ExportRequest& request, const QSize& outputSize, int fps,
                     || (request.durationUs > 0 && ptsUs >= request.durationUs + 50'000)) {
                     av_packet_unref(pkt.get()); return false;
                 }
+                const qint64 pktDurUs = pkt->duration > 0
+                    ? av_rescale_q(pkt->duration, inVideo->time_base, microseconds)
+                    : (1'000'000 / fps);
+                scanMaxVideoEndUs = std::max(scanMaxVideoEndUs, ptsUs + pktDurUs);
                 scanLastVideoDts = vDts;
                 scanHaveVideoDts = true;
                 ++scanVideoFrames;
-            } else if (inAudio && pkt->stream_index == audioIdx) {
-                if (pkt->pts == AV_NOPTS_VALUE) { av_packet_unref(pkt.get()); return false; }
-                const qint64 aPts = pkt->pts - aOrigin;
-                const qint64 aDts = (pkt->dts != AV_NOPTS_VALUE ? pkt->dts : pkt->pts) - aOrigin;
-                const qint64 ptsUs = av_rescale_q(aPts, inAudio->time_base, microseconds);
-                if (request.durationUs > 0 && ptsUs >= request.durationUs) {
-                    av_packet_unref(pkt.get());
-                    continue;
+            } else if (inAudio && audioCanCopy && pkt->stream_index == audioIdx) {
+                if (pkt->pts == AV_NOPTS_VALUE) {
+                    audioCanCopy = false;
+                } else {
+                    const qint64 aPts = pkt->pts - aOrigin;
+                    const qint64 aDts = (pkt->dts != AV_NOPTS_VALUE ? pkt->dts : pkt->pts) - aOrigin;
+                    const qint64 ptsUs = av_rescale_q(aPts, inAudio->time_base, microseconds);
+                    if (request.durationUs > 0 && ptsUs >= request.durationUs) {
+                        av_packet_unref(pkt.get());
+                        continue;
+                    }
+                    const qint64 durUs = pkt->duration > 0
+                        ? av_rescale_q(pkt->duration, inAudio->time_base, microseconds)
+                        : (inAudio->codecpar->frame_size > 0 && inAudio->codecpar->sample_rate > 0
+                            ? av_rescale(inAudio->codecpar->frame_size, 1'000'000, inAudio->codecpar->sample_rate) : 21333);
+                    if (ptsUs < -30'000 || aPts < aDts || (scanHaveAudio && aDts <= scanLastAudioDts)
+                        || durUs <= 0 || (scanHaveAudio && std::abs(ptsUs - (scanLastAudioPtsUs + scanLastAudioDurUs)) > maxAudioGapUs)) {
+                        audioCanCopy = false;
+                    } else if (!scanHaveAudio) {
+                        if (ptsUs > maxAudioLateStartUs) {
+                            audioCanCopy = false;
+                        } else {
+                            scanFirstAudioPtsUs = ptsUs;
+                            scanFirstAudioDurUs = durUs;
+                            scanLastAudioDts = aDts;
+                            scanLastAudioPtsUs = ptsUs;
+                            scanLastAudioDurUs = durUs;
+                            scanHaveAudio = true;
+                        }
+                    } else {
+                        scanLastAudioDts = aDts;
+                        scanLastAudioPtsUs = ptsUs;
+                        scanLastAudioDurUs = durUs;
+                    }
                 }
-                if (ptsUs < -30'000 || aPts < aDts || (scanHaveAudio && aDts <= scanLastAudioDts)) {
-                    av_packet_unref(pkt.get()); return false;
-                }
-                const qint64 durUs = pkt->duration > 0
-                    ? av_rescale_q(pkt->duration, inAudio->time_base, microseconds)
-                    : (inAudio->codecpar->frame_size > 0 && inAudio->codecpar->sample_rate > 0
-                        ? av_rescale(inAudio->codecpar->frame_size, 1'000'000, inAudio->codecpar->sample_rate) : 21333);
-                if (durUs <= 0 || (scanHaveAudio && std::abs(ptsUs - (scanLastAudioPtsUs + scanLastAudioDurUs)) > maxAudioGapUs)) {
-                    av_packet_unref(pkt.get()); return false;
-                }
-                if (!scanHaveAudio) {
-                    if (ptsUs > maxAudioLateStartUs) { av_packet_unref(pkt.get()); return false; }
-                    scanFirstAudioPtsUs = ptsUs;
-                    scanFirstAudioDurUs = durUs;
-                }
-                scanLastAudioDts = aDts;
-                scanLastAudioPtsUs = ptsUs;
-                scanLastAudioDurUs = durUs;
-                scanHaveAudio = true;
             }
             av_packet_unref(pkt.get());
         }
         if (scanVideoFrames < 1) return false;
-        if (inAudio && scanHaveAudio && scanFirstAudioPtsUs > 0) {
+        if (inAudio && audioCanCopy && scanHaveAudio && scanFirstAudioPtsUs > 0) {
             const qint64 expectedFrameUs = av_rescale(1024, 1'000'000, inAudio->codecpar->sample_rate);
-            if (std::abs(scanFirstAudioDurUs - expectedFrameUs) > 3'000) return false;
-            if (!makeSilentAacPacket(inAudio->codecpar, silentAacFrame, silentAacSamples)) return false;
+            if (std::abs(scanFirstAudioDurUs - expectedFrameUs) > 3'000
+                || !makeSilentAacPacket(inAudio->codecpar, silentAacFrame, silentAacSamples)) {
+                audioCanCopy = false;
+            }
         }
     }
+    const bool transcodeAudio = (inAudio != nullptr && !audioCanCopy);
 
     // Reopen input cleanly from byte 0 (already hot in OS page cache) so no
     // demuxer seek edge case can skip negative-PTS AAC priming packets.
@@ -1336,11 +1365,25 @@ bool tryRemuxMp4(const ExportRequest& request, const QSize& outputSize, int fps,
     vpar = inVideo->codecpar;
     inAudio = inAudio ? inFmt->streams[audioIdx] : nullptr;
 
-    // Initialize offline h264_metadata VUI stamper BEFORE opening the output
-    // file so any missing filter, option error, or avcC parse failure falls
-    // back cleanly to normal export with zero partial writes.
+    // Initialize offline h264_metadata VUI stamper and (for hybrid mode) audio
+    // decoder/filter/encoder BEFORE opening the output file so any setup
+    // failure falls back cleanly to full export with zero partial writes.
     BsfPtr vuiBsf;
     if (!initH264VuiBsf(vpar, inVideo->time_base, vuiBsf)) return false;
+
+    CodecCtxPtr audioDec;
+    if (transcodeAudio) {
+        const AVCodec* aCodec = avcodec_find_decoder(inAudio->codecpar->codec_id);
+        if (!aCodec) return false;
+        audioDec.reset(avcodec_alloc_context3(aCodec));
+        if (!audioDec || avcodec_parameters_to_context(audioDec.get(), inAudio->codecpar) < 0
+            || avcodec_open2(audioDec.get(), aCodec, nullptr) < 0) {
+            return false;
+        }
+        if (audioDec->sample_rate <= 0 || audioDec->sample_fmt == AV_SAMPLE_FMT_NONE || audioDec->ch_layout.nb_channels <= 0) {
+            return false;
+        }
+    }
 
     AVFormatContext* outFmt = nullptr;
     int rc = avformat_alloc_output_context2(&outFmt, nullptr, "mp4", QFile::encodeName(request.output).constData());
@@ -1380,12 +1423,34 @@ bool tryRemuxMp4(const ExportRequest& request, const QSize& outputSize, int fps,
     outVideo->r_frame_rate = inVideo->r_frame_rate;
     outVideo->sample_aspect_ratio = inVideo->sample_aspect_ratio;
 
+    Encoder audioEnc;
+    AudioGraph audioGraph;
+    AudioFifoPtr audioFifo;
+    FramePtr audioFrame, filteredAudio;
+    PacketPtr audioOutPkt;
     AVStream* outAudio = nullptr;
+    int audioFrameSize = 1024;
     if (inAudio) {
-        outAudio = avformat_new_stream(outFmt, nullptr);
-        if (!outAudio || avcodec_parameters_copy(outAudio->codecpar, inAudio->codecpar) < 0) return false;
-        outAudio->codecpar->codec_tag = 0;
-        outAudio->time_base = inAudio->time_base;
+        if (transcodeAudio) {
+            if (openAudioEncoder(outFmt, request.config, audioEnc)) return false;
+            outAudio = audioEnc.stream;
+            const QString audioDesc = QStringLiteral("[in]asetpts=PTS-(%1),aresample=async=1:min_hard_comp=0.001:first_pts=0,aformat=sample_fmts=%2:sample_rates=48000:channel_layouts=stereo[out]")
+                .arg(aOrigin)
+                .arg(av_get_sample_fmt_name(audioEnc.context->sample_fmt));
+            if (audioGraph.build(audioDesc, audioDec.get(), inAudio->time_base, 0)) return false;
+            audioFifo.reset(av_audio_fifo_alloc(audioEnc.context->sample_fmt, audioEnc.context->ch_layout.nb_channels, 4096));
+            audioFrame.reset(av_frame_alloc());
+            filteredAudio.reset(av_frame_alloc());
+            audioOutPkt.reset(av_packet_alloc());
+            if (!audioFifo || !audioFrame || !filteredAudio || !audioOutPkt) return false;
+            audioFrameSize = (audioEnc.context->codec->capabilities & AV_CODEC_CAP_VARIABLE_FRAME_SIZE) || audioEnc.context->frame_size <= 0
+                ? 1024 : audioEnc.context->frame_size;
+        } else {
+            outAudio = avformat_new_stream(outFmt, nullptr);
+            if (!outAudio || avcodec_parameters_copy(outAudio->codecpar, inAudio->codecpar) < 0) return false;
+            outAudio->codecpar->codec_tag = 0;
+            outAudio->time_base = inAudio->time_base;
+        }
     }
 
     AVDictionary* muxOptions = nullptr;
@@ -1406,7 +1471,20 @@ bool tryRemuxMp4(const ExportRequest& request, const QSize& outputSize, int fps,
         return false;
     }
 
-    const qint64 estDurationUs = std::max<qint64>(1, request.durationUs > 0 ? request.durationUs : (inFmt->duration > 0 ? av_rescale_q(inFmt->duration, AV_TIME_BASE_Q, microseconds) : 1));
+    const qint64 estDurationUs = std::max<qint64>(1, request.durationUs > 0
+        ? request.durationUs
+        : (scanMaxVideoEndUs > 0 ? scanMaxVideoEndUs
+           : (inFmt->duration > 0 ? av_rescale_q(inFmt->duration, AV_TIME_BASE_Q, microseconds) : 1)));
+    const qint64 targetAudioUs = request.durationUs > 0 ? request.durationUs : scanMaxVideoEndUs;
+    const qint64 targetAudioSamples = targetAudioUs > 0 ? av_rescale(targetAudioUs, 48000, 1'000'000) : 0;
+    const qint64 totalAudioSamples = std::max<qint64>(1, targetAudioSamples > 0 ? targetAudioSamples : av_rescale(estDurationUs, 48000, 1'000'000));
+    const qint64 untilAudioPts = (transcodeAudio && targetAudioUs > 0)
+        ? aOrigin + av_rescale_q(targetAudioUs + 2'000'000, microseconds, inAudio->time_base)
+        : std::numeric_limits<qint64>::max();
+    std::vector<float> audioZeros;
+    if (transcodeAudio)
+        audioZeros.assign(size_t(4096) * size_t(std::max(1, audioEnc.context->ch_layout.nb_channels)), 0.0f);
+
     int seenVideoFrames = 0, videoFrames = 0, audioPackets = 0;
     qint64 lastInVideoDts = 0, lastOutVideoDts = 0, lastEmittedVideoDts = 0;
     bool haveInVideoDts = false, haveEmittedVideoDts = false, hasPendingVideo = false;
@@ -1414,6 +1492,95 @@ bool tryRemuxMp4(const ExportRequest& request, const QSize& outputSize, int fps,
     qint64 lastOutAudioDts = 0, lastAudioPtsUs = 0, lastAudioDurUs = 0;
     bool haveAudio = false;
     qint64 maxVideoEndUs = 0;
+    qint64 queuedAudioSamples = 0, encodedAudioSamples = 0;
+    bool audioInputDone = false, audioGraphFlushed = false;
+
+    auto encodeQueuedAudio = [&](bool all) -> Error {
+        while (av_audio_fifo_size(audioFifo.get()) >= audioFrameSize
+               || (all && av_audio_fifo_size(audioFifo.get()) > 0)) {
+            if (cancelled.load()) return {"cancelled", putgd::strings::record::failure::export_cancelled(), {}};
+            FramePtr out(av_frame_alloc());
+            if (!out) return {"recording_export_failed", putgd::strings::record::failure::audio_allocation(), {}};
+            out->format = audioEnc.context->sample_fmt;
+            out->sample_rate = audioEnc.context->sample_rate;
+            out->nb_samples = std::min(audioFrameSize, av_audio_fifo_size(audioFifo.get()));
+            if (av_channel_layout_copy(&out->ch_layout, &audioEnc.context->ch_layout) < 0
+                || av_frame_get_buffer(out.get(), 0) < 0) {
+                return {"recording_export_failed", putgd::strings::record::failure::audio_allocation(), {}};
+            }
+            if (av_audio_fifo_read(audioFifo.get(), reinterpret_cast<void**>(out->extended_data), out->nb_samples) < out->nb_samples) {
+                return {"recording_export_failed", putgd::strings::record::clip_exporter::cannot_read_the_audio_queue(), {}};
+            }
+            out->pts = encodedAudioSamples;
+            encodedAudioSamples += out->nb_samples;
+            ++audioPackets;
+            report(0.98 * std::clamp(double(encodedAudioSamples) / double(totalAudioSamples), 0.0, 1.0));
+            if (auto e = encodeFrame(outFmt, audioEnc, out.get(), audioOutPkt.get())) return cancelOr(e);
+        }
+        return {};
+    };
+    auto queueAudioSilence = [&](qint64 count) -> Error {
+        void* parts[AV_NUM_DATA_POINTERS];
+        for (auto& part : parts) part = audioZeros.data();
+        while (count > 0) {
+            const int n = int(std::min<qint64>(count, 4096));
+            if (av_audio_fifo_write(audioFifo.get(), parts, n) < n) {
+                return {"recording_export_failed", putgd::strings::record::clip_exporter::cannot_queue_the_clip_audio(), {}};
+            }
+            queuedAudioSamples += n;
+            count -= n;
+        }
+        return {};
+    };
+    auto drainAudioGraph = [&]() -> Error {
+        for (;;) {
+            const int r = av_buffersink_get_frame(audioGraph.sink, filteredAudio.get());
+            if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) return {};
+            if (r < 0) return fail("recording_export_failed", putgd::strings::record::clip_exporter::audio_filtering_failed(), r);
+            Error e;
+            if (filteredAudio->nb_samples > 0) {
+                const qint64 remaining = targetAudioSamples > 0
+                    ? std::max<qint64>(0, targetAudioSamples - queuedAudioSamples)
+                    : qint64(filteredAudio->nb_samples);
+                const int take = int(std::min<qint64>(filteredAudio->nb_samples, remaining));
+                if (take > 0) {
+                    if (av_audio_fifo_write(audioFifo.get(), reinterpret_cast<void**>(filteredAudio->extended_data), take) < take) {
+                        e = {"recording_export_failed", putgd::strings::record::clip_exporter::cannot_queue_the_clip_audio(), {}};
+                    } else {
+                        queuedAudioSamples += take;
+                    }
+                }
+            }
+            av_frame_unref(filteredAudio.get());
+            if (!e) e = encodeQueuedAudio(false);
+            if (e) return e;
+        }
+    };
+    auto drainAudioDecoder = [&]() -> Error {
+        for (;;) {
+            int r = avcodec_receive_frame(audioDec.get(), audioFrame.get());
+            if (r == AVERROR(EAGAIN)) return {};
+            if (r == AVERROR_EOF) {
+                if (!audioGraphFlushed) {
+                    audioGraphFlushed = true;
+                    if ((r = flushSource(audioGraph.source)) < 0)
+                        return fail("recording_export_failed", putgd::strings::record::clip_exporter::audio_filtering_failed(), r);
+                }
+                return drainAudioGraph();
+            }
+            if (r < 0) return fail("recording_export_failed", putgd::strings::record::clip_exporter::audio_decoding_failed(), r);
+            audioFrame->pts = audioFrame->best_effort_timestamp;
+            r = av_buffersrc_add_frame_flags(audioGraph.source, audioFrame.get(), AV_BUFFERSRC_FLAG_KEEP_REF);
+            av_frame_unref(audioFrame.get());
+            if (r == AVERROR_EOF) {
+                audioInputDone = true;
+                audioGraphFlushed = true;
+                return drainAudioGraph();
+            }
+            if (r < 0) return fail("recording_export_failed", putgd::strings::record::clip_exporter::audio_filtering_failed(), r);
+            if (auto e = drainAudioGraph()) return e;
+        }
+    };
 
     auto flushPendingVideo = [&](bool stretchFinal) -> int {
         if (!hasPendingVideo) return 0;
@@ -1528,7 +1695,44 @@ bool tryRemuxMp4(const ExportRequest& request, const QSize& outputSize, int fps,
             if (drainState == 0) return false;
             if (drainState < 0) return true;
             continue;
-        } else if (outAudio && pkt->stream_index == audioIdx) {
+        } else if (transcodeAudio && pkt->stream_index == audioIdx) {
+            if (audioInputDone || (targetAudioSamples > 0 && queuedAudioSamples >= targetAudioSamples)) {
+                av_packet_unref(pkt.get());
+                continue;
+            }
+            const bool past = pkt->pts != AV_NOPTS_VALUE && pkt->pts > untilAudioPts;
+            int aRc = avcodec_send_packet(audioDec.get(), pkt.get());
+            if (aRc == AVERROR(EAGAIN)) {
+                if (auto e = drainAudioDecoder()) {
+                    av_packet_unref(pkt.get());
+                    cleanupOutput();
+                    error = cancelOr(e);
+                    return true;
+                }
+                aRc = avcodec_send_packet(audioDec.get(), pkt.get());
+            }
+            av_packet_unref(pkt.get());
+            if (aRc < 0 && aRc != AVERROR(EAGAIN)) {
+                cleanupOutput();
+                error = cancelOr(fail("recording_export_failed", putgd::strings::record::clip_exporter::audio_decoding_failed(), aRc));
+                return true;
+            }
+            if (auto e = drainAudioDecoder()) {
+                cleanupOutput();
+                error = cancelOr(e);
+                return true;
+            }
+            if (past) {
+                avcodec_send_packet(audioDec.get(), nullptr);
+                audioInputDone = true;
+                if (auto e = drainAudioDecoder()) {
+                    cleanupOutput();
+                    error = cancelOr(e);
+                    return true;
+                }
+            }
+            continue;
+        } else if (outAudio && !transcodeAudio && pkt->stream_index == audioIdx) {
             if (pkt->pts == AV_NOPTS_VALUE) { av_packet_unref(pkt.get()); cleanupOutput(); return false; }
             const qint64 aPts = pkt->pts - aOrigin;
             const qint64 aDts = (pkt->dts != AV_NOPTS_VALUE ? pkt->dts : pkt->pts) - aOrigin;
@@ -1620,6 +1824,12 @@ bool tryRemuxMp4(const ExportRequest& request, const QSize& outputSize, int fps,
         }
     }
 
+    if (cancelled.load()) {
+        cleanupOutput();
+        error = {"cancelled", putgd::strings::record::failure::export_cancelled(), {}};
+        return true;
+    }
+
     if (av_bsf_send_packet(vuiBsf.get(), nullptr) < 0) {
         cleanupOutput();
         return false;
@@ -1635,6 +1845,62 @@ bool tryRemuxMp4(const ExportRequest& request, const QSize& outputSize, int fps,
         cleanupOutput();
         error = cancelOr(fail("recording_export_failed", putgd::strings::record::clip_exporter::writing_the_output_failed(), rc));
         return true;
+    }
+
+    if (transcodeAudio) {
+        if (targetAudioSamples == 0 || queuedAudioSamples < targetAudioSamples) {
+            if (!audioInputDone) {
+                avcodec_send_packet(audioDec.get(), nullptr);
+                audioInputDone = true;
+                if (auto e = drainAudioDecoder()) {
+                    cleanupOutput();
+                    error = cancelOr(e);
+                    return true;
+                }
+            }
+            if (!audioGraphFlushed) {
+                audioGraphFlushed = true;
+                const int flushRc = flushSource(audioGraph.source);
+                if (flushRc < 0) {
+                    cleanupOutput();
+                    error = cancelOr(fail("recording_export_failed", putgd::strings::record::clip_exporter::audio_filtering_failed(), flushRc));
+                    return true;
+                }
+                if (auto e = drainAudioGraph()) {
+                    cleanupOutput();
+                    error = cancelOr(e);
+                    return true;
+                }
+            }
+        }
+        while (targetAudioSamples > 0 && queuedAudioSamples < targetAudioSamples) {
+            if (cancelled.load()) {
+                cleanupOutput();
+                error = {"cancelled", putgd::strings::record::failure::export_cancelled(), {}};
+                return true;
+            }
+            const qint64 chunk = std::min<qint64>(audioFrameSize, targetAudioSamples - queuedAudioSamples);
+            if (auto e = queueAudioSilence(chunk)) {
+                cleanupOutput();
+                error = cancelOr(e);
+                return true;
+            }
+            if (auto e = encodeQueuedAudio(false)) {
+                cleanupOutput();
+                error = cancelOr(e);
+                return true;
+            }
+        }
+        if (auto e = encodeQueuedAudio(true)) {
+            cleanupOutput();
+            error = cancelOr(e);
+            return true;
+        }
+        if (auto e = encodeFrame(outFmt, audioEnc, nullptr, audioOutPkt.get())) {
+            cleanupOutput();
+            error = cancelOr(e);
+            return true;
+        }
     }
 
     if (outFmt->pb) {
@@ -1659,9 +1925,14 @@ bool tryRemuxMp4(const ExportRequest& request, const QSize& outputSize, int fps,
     result.frames = videoFrames;
     result.durationUs = maxVideoEndUs;
     result.videoEncoder = QStringLiteral("copy");
-    result.audioEncoder = (outAudio && audioPackets > 0) ? QStringLiteral("copy") : QString();
+    result.audioEncoder = transcodeAudio ? audioEnc.name
+                        : ((outAudio && audioPackets > 0) ? QStringLiteral("copy") : QString());
     result.size = outputSize;
-    debugLog(QStringLiteral("export remuxed %1 frames (%2 audio packets) -> %3 bytes").arg(videoFrames).arg(audioPackets).arg(result.bytes));
+    debugLog(QStringLiteral("export remuxed %1 frames (audio=%2, %3 packets) -> %4 bytes")
+                 .arg(videoFrames)
+                 .arg(result.audioEncoder.isEmpty() ? QStringLiteral("none") : result.audioEncoder)
+                 .arg(audioPackets)
+                 .arg(result.bytes));
     report(1.0);
     return true;
 }
