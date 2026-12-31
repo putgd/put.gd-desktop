@@ -82,6 +82,10 @@ child's pipes, mirroring the capture and editor helpers:
   remain protocol errors. Cancel on the bar, `recording.cancel` and review
   Discard use this graceful teardown path. Only control metadata crosses the
   pipes: frames, audio and files stay in the helper and its private staging.
+- The helper deletes `working.mkv` when it is told to cancel or shut down. For
+  a recording that must stay, the resident first renames the file to
+  `recording.mkv` in the same folder, which needs no disk space. A helper whose
+  resident is gone (its input closed or broke the protocol) leaves the file.
 
 `putgd-record --microphones [device]` is a transient run of its own, never
 cached, that lists the inputs a recording can narrate from and says which one

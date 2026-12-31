@@ -1073,4 +1073,4 @@ round of [removed tests](https://github.com/putgd/test-harness/blob/trunk/docs/t
 | `edit {revision, commands, proposal}` | a review-window proposal at the revision it displayed, numbered by `proposal` |
 | `uploadRequested {revision, config}`, `saveCopyRequested {path, revision}`, `retryExportRequested` | the review's Upload (with the output it shows) / Save copy / Try again |
 | `copyPathRequested` | Copy path in the review |
-| `failed {error}` | the pipeline or helper failed; the operation ends `failed` without an upload |
+| `failed {error}` | the pipeline or helper failed; the operation ends `failed` without an upload, and [what was recorded is kept](session-contract.md#kept-recordings) |
