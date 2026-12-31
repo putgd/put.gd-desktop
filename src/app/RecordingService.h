@@ -72,6 +72,9 @@ public:
         // Moves the operation, not yet admitted, to the saved destination `profileId` for this upload;
         // an error says why it can't, and the operation is unchanged. Optional.
         std::function<Error(Operation&, const QString& profileId)> rebind;
+        // #4598: called when the user starts Upload from Review (before export begins), so clipboard
+        // eligibility is measured from the click rather than from when recording started. Optional.
+        std::function<void(Operation&, const QString& profileId)> uploadStarted;
     };
     RecordingService(QString stagingRoot, Host, QObject* parent = nullptr);
     ~RecordingService() override;
@@ -84,6 +87,8 @@ public:
     // Where the desktop reports pointer presses for click highlights (#1364);
     // not owned. Unset on X11, where the helper reads them from the X server.
     void setClicks(RecordingClicks* clicks) { clicks_ = clicks; }
+    // #4597: restore the shell's recording frame and click watch when GNOME's extension returns.
+    void restoreShell();
     QJsonObject capabilities() const;
     bool active() const { return session_.has_value(); }
     QString activeId() const { return session_ ? session_->op.id : QString{}; }
@@ -153,8 +158,9 @@ public:
                                                   NoReplaceFallbackMode mode = NoReplaceFallbackMode::Normal);
 signals:
     void changed(const QString& operationId);
-    // The capture ended itself on its byte budget (#225); `stop` is recording.inspect's stopDetails.
-    void budgetStopped(const QString& operationId, const QJsonObject& stop);
+    // The capture ended itself on its byte budget (#225) or on an error (#4589), and what was recorded is in review.
+    // `code` names it for the error log, `stop` is recording.inspect's stopDetails.
+    void stoppedEarly(const QString& operationId, const QString& code, const QJsonObject& stop);
     // #3156: the review window was asked for (invoke) and the desktop kept it behind another one, or it came forward since.
     void reviewBehind(const QString& operationId, bool behind);
 private:
@@ -274,6 +280,7 @@ private:
     void keepDiagnosticClip(Session&);
     void replyToStop(const Session&, JsonReply);
     void stoppedOnBudget(Session&, const QJsonObject& observed = {});
+    void stoppedOnError(Session&, const QJsonObject& observed);
     // `remembered`: the tray, dashboard and shortcut entry, whose microphone
     // and click-highlight choices are preferences, not requests: where one is
     // unavailable the recording prepares without it instead of failing.

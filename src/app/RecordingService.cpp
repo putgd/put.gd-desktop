@@ -705,7 +705,23 @@ void RecordingService::stoppedOnBudget(Session& s, const QJsonObject& observed) 
     s.stopDetails = details;
     logging::warning(logRecording(), "Recording stopped on its budget", {{"operationId", s.op.id}, {"stop", details}});
     backend_->control(s.op.id, "notice", {{"text", details["message"]}}, [](Error, QJsonObject) {});
-    emit budgetStopped(s.op.id, details);
+    emit stoppedEarly(s.op.id, "recording_budget_stopped", details);
+}
+// The capture failed and the helper kept what was recorded until then (#4589): the same places say why it ended.
+void RecordingService::stoppedOnError(Session& s, const QJsonObject& observed) {
+    namespace label = putgd::strings::resident::recording_service;
+    const auto cause = observed["cause"].toObject();
+    const auto element = cause["details"].toObject()["element"].toString(), at = clockText(s.duration);
+    const bool diskFull = cause["code"].toString() == "recording_disk_full";
+    QJsonObject details{{"reason", diskFull ? "disk_space" : element == "venc" ? "encoder_failed" : element == "src" ? "source_failed" : "capture_failed"}, {"durationUs", double(s.duration)}, {"cause", cause}};
+    details["message"] = diskFull ? label::stopped_disk_full(at)
+        : element == "venc" ? label::stopped_encoder_failed(at)
+        : element == "src" ? label::stopped_source_failed(at)
+        : label::stopped_capture_failed(at, cause["message"].toString());
+    s.stopDetails = details;
+    logging::warning(logRecording(), "Recording ended by an error, clip kept", {{"operationId", s.op.id}, {"stop", details}});
+    backend_->control(s.op.id, "notice", {{"text", details["message"]}}, [](Error, QJsonObject) {});
+    emit stoppedEarly(s.op.id, "recording_stopped_early", details);
 }
 void RecordingService::noteCaptured(Session& s, const QJsonObject& result, bool required) {
     const auto sources = result["audioSources"].toObject();
@@ -842,6 +858,19 @@ void RecordingService::closeShell(Session& s) {
     if (s.selector == "shell") { ++s.selection; s.selector.clear(); shell_->cancelSelection(); }
     if (s.shellFrame) { s.shellFrame = false; shell_->hideFrame(); }
 }
+void RecordingService::restoreShell() {
+    if (stopping_ || !session_) return;
+    auto& s = *session_;
+    if (s.shellFrame && shell_ && s.screenClears == 0
+        && (s.state == RecordingState::Ready || s.state == RecordingState::Recording || s.state == RecordingState::Paused))
+        shell_->showFrame(shellFrame(s, s.state), [](Error, QJsonObject) {});
+    if (clicks_ && s.config.clickHighlights
+        && (s.state == RecordingState::Recording || s.state == RecordingState::Paused)) {
+        clicksWatched_ = false;
+        s.clickWatchTried = false;
+        watchClicks(s);
+    }
+}
 void RecordingService::fail(Error error) {
     if (!session_) return;
     // A user cancellation reported by the helper (Escape during selection,
@@ -968,6 +997,7 @@ void RecordingService::handleEvent(const QJsonObject& event) {
         updateCanvas(s.canvas, event["canvas"]);
         recording::clampAnimationSize(s.config, s.canvas, limits(s.op.settings));
         if (s.stopReason == "budget") stoppedOnBudget(s, event["stopDetails"].toObject());
+        else if (s.stopReason == "error") stoppedOnError(s, event["stopDetails"].toObject());
         if (s.stopReason == "user") keepDiagnosticClip(s);
         transition(s, RecordingState::Reviewing);
     } else if (kind == "reviewBehind" && s.state == RecordingState::Reviewing) {
@@ -1778,6 +1808,7 @@ void RecordingService::exportTo(const QString& command, const QJsonObject& param
     const auto edit = s.edit;
     const auto config = s.config;
     const auto generation = s.generation;
+    if (command == "upload" && host_.uploadStarted) host_.uploadStarted(s.op, profileId);
     transition(s, RecordingState::Exporting, command == "upload" ? QStringLiteral("encoding") : QString());
     s.pending = command;
     // An export may take minutes (the helper allows 600 s), longer than a client

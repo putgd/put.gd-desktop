@@ -32,7 +32,12 @@ ultrafast above); zerolatency's two sliced threads stalled the capture at
 desktop being recorded keeps its own. With [Unhinged mode](../text-recognition.md#unhinged-mode) on, `videoconvert`, `videoscale` (on GPU-converted PipeWire window streams), `x264enc` and `openh264enc` use every logical CPU, at least two threads. Encoders are tried in order `vah264lpenc, vah264enc,
 vaapih264enc, x264enc, openh264enc` (AAC: `avenc_aac, fdkaacenc, voaacenc`)
 by actually starting the pipeline, GPU first, and the chosen names are
-reported in `recording.inspect` progress (`encoder` and `converter`). The VA encoders take NV12, the CPU
+reported in `recording.inspect` progress (`encoder` and `converter`). A VA encoder is
+skipped when its own description leaves out the size being recorded: `vapostproc`
+would scale the picture to the nearest size the card takes, without an error
+([#4587](https://github.com/putgd/put.gd-desktop/issues/4587)). A window or a scaled
+display tells its real size only with its first frame, so the size is checked there
+again, and the next encoder starts before a frame is in the clip. The VA encoders take NV12, the CPU
 encoders I420. When `vah264lpenc` or `vah264enc` is tried and GStreamer's `va`
 plugin provides `vapostproc`, the pipeline converts RGB (`BGRA`/`BGRx`) to `NV12`
 on the GPU through `video/x-raw → vapostproc` directly into the VA encoder's
@@ -139,7 +144,18 @@ banner, the notification and the error log show, `durationUs`, and the original 
 as `cause`. The resident logs `Recording ended by an error, clip kept`. The session
 fails only when nothing in the clip can be decoded.
 
-Export runs in the helper with the FFmpeg libraries on the working clip. It keeps
+Each export runs in a new `putgd-record` process, on every graphics card
+(`src/record/ExportProcess.cpp`). On an AMD card the second VA-API encode inside
+one process can hang the card's video encoder and break every recording on it
+([#4590](https://github.com/putgd/put.gd-desktop/issues/4590)). A new process avoids
+that; the driver's bug is still there. The helper starts `putgd-record --export -`,
+sends the request on standard input and reads progress and the result, one JSON
+object a line. When the process ends without an answer, the export runs once more
+in software. When that ends without an answer too, the review shows the usual error
+and keeps the recording. Cancel ends that one process and removes its unfinished
+file, and the process never outlives the helper.
+
+The export uses the FFmpeg libraries on the working clip. It keeps
 the **kept spans** (the trim minus every cut, see
 [Kept spans, cuts and frame gaps](#kept-spans-cuts-and-frame-gaps)) and lays them
 end to end. Each kept frame reaches the filter graph already stamped with its output
@@ -181,8 +197,13 @@ each filtered frame with `av_hwframe_transfer_data` and encodes with constant
 QP (24 for H.264, 26 for HEVC), the one rate control every VA driver offers;
 AMD's `radeonsi` and Intel's `iHD` share this path, with no B-frames. An
 encoder that does not open (no driver, no entry point, as HEVC on a UHD 630)
-is skipped for the next candidate, so other machines keep the CPU path. HEVC
-in MP4 is tagged `hvc1` for Apple players. VA-API encoders are opened without
+is skipped for the next candidate, so other machines keep the CPU path. An
+encoder can also open and then refuse every frame: FFmpeg checks the size
+rounded up to whole blocks, so on AMD 120 lines pass for the 128 the card needs
+([#4575](https://github.com/putgd/put.gd-desktop/issues/4575)). When the card
+fails before it has encoded a frame, the export starts over with the software
+encoders only. When it fails later, the export ends with the error and leaves no
+file. HEVC in MP4 is tagged `hvc1` for Apple players. VA-API encoders are opened without
 `AV_CODEC_FLAG_GLOBAL_HEADER`, so the MP4 muxer builds `hvcC`/`avcC` from the
 first packet's in-band parameter sets. `radeonsi` rewrites those sets to what it
 actually coded (HEVC transform depth and 1088-row coding height, H.264

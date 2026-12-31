@@ -32,7 +32,7 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
       src/record/ClickCheck.cpp src/record/MediaProbe.cpp src/record/EncoderCheck.cpp
       src/record/BundledRuntime.cpp src/record/PortalScreenCast.cpp src/record/MutterScreenCast.cpp
       src/record/WaylandAcquisition.cpp src/record/PipeWireSource.cpp src/record/X11Targets.cpp src/record/AdaptiveRate.cpp
-      src/record/RecordingPipeline.cpp src/record/PauseTimeline.cpp src/record/RecordSession.cpp
+      src/record/RecordingPipeline.cpp src/record/PauseTimeline.cpp src/record/RecordSession.cpp src/record/ExportProcess.cpp
       src/record/Microphones.cpp src/record/ClickOverlay.cpp src/record/X11Clicks.cpp
       src/record/Overlays.cpp)
     # wlr-capture (#1275): ext-image-copy-capture frames into appsrc on compositors
@@ -114,6 +114,13 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
       target_link_libraries(test_export_av_sync PRIVATE putgd_record_export Qt6::Test)
       add_test(NAME export_av_sync_contract COMMAND test_export_av_sync)
       set_tests_properties(export_av_sync_contract PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+      # #4590: an export in a process of its own gives the same file, and its death takes nothing with it.
+      add_executable(test_export_process tests/integration/test_export_process.cpp)
+      target_link_libraries(test_export_process PRIVATE putgd_record_session Qt6::Test)
+      target_compile_definitions(test_export_process PRIVATE PUTGD_RECORD_HELPER="$<TARGET_FILE:putgd-record>")
+      add_dependencies(test_export_process putgd-record)
+      add_test(NAME export_process_integration COMMAND test_export_process)
+      set_tests_properties(export_process_integration PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
       # #112: History's poster frame keeps an export's masks and refuses invalid/oversized inputs.
       add_executable(test_poster tests/unit/test_poster.cpp)
       target_link_libraries(test_poster PRIVATE putgd_record_export Qt6::Test)
