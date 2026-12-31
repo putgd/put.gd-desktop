@@ -374,7 +374,7 @@ private slots:
   auto* header=window.findChild<Ui::WindowHeader*>("windowHeader");auto* menu=header->menuButton();QStringList wrong;int walked=0;
   const auto name=[](QWidget* w){for(auto* at=w;at;at=at->parentWidget())if(!at->objectName().isEmpty())return at->objectName();return QString(w->metaObject()->className());};
   const auto press=[&](Qt::Key key){QList<QWidget*> stops;menu->setFocus(Qt::TabFocusReason);
-   do{if(walked<2)fprintf(stderr,"TRACE %d %d %s %s\n",walked,int(stops.size()),key==Qt::Key_Tab?"tab":"back",window.focusWidget()?qPrintable(name(window.focusWidget())):"nothing");QTest::keyClick(window.focusWidget(),key,key==Qt::Key_Backtab?Qt::ShiftModifier:Qt::NoModifier);stops.append(window.focusWidget());}while(stops.last()&&stops.last()!=menu&&stops.size()<200);
+   do{QTest::keyClick(window.focusWidget(),key,key==Qt::Key_Backtab?Qt::ShiftModifier:Qt::NoModifier);stops.append(window.focusWidget());}while(stops.last()&&stops.last()!=menu&&stops.size()<200);
    stops.removeLast();return stops;};
   const auto walk=[&](QWidget* list,QWidget* shown,const QString& page){
    auto* scroll=qobject_cast<QScrollArea*>(shown);auto* body=scroll?scroll->widget():shown;
