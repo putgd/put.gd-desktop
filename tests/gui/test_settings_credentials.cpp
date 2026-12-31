@@ -120,9 +120,8 @@ private slots:
   QVERIFY(waitFor([&]{auto state=std::make_shared<QJsonObject>();settings->encryptedLinksCommand({{"action","inspect"},{"profileId",asked}},[state](Error,QJsonObject s){*state=s;});
    return waitFor([&]{return !state->isEmpty();})&&(*state)["lastTest"].toObject()["state"]=="passed";},10000));
  }
- // #4326: hovering "Test upload and link" shows its tooltip, which Qt keeps as a child of the button. The
- // click disables the form's controls, so the focus moves on to a button that shows its own
- // tooltip, and Qt deletes the first one at once.
+ // #4326: hovering "Test upload and link" shows its tooltip, which Qt keeps as a child of the button. When another
+ // control shows its own tooltip while the click turns the form's controls off, Qt deletes the first one at once.
  void connectionTestStartsWhileItsTooltipShows(){
   QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});QVERIFY(service.save(threeDestinations(),{}));
   UiSessionFixture fixture(service,secrets);
@@ -133,7 +132,9 @@ private slots:
   QToolTip::showText(button->mapToGlobal(button->rect().center()),"Shown on hover",button);
   QPointer<QWidget> tooltip;for(auto* child:button->findChildren<QWidget*>())if(child->inherits("QTipLabel"))tooltip=child;
   QVERIFY(tooltip);
-  QTest::mouseClick(button,Qt::LeftButton);
+  struct Another:QObject {QWidget* owner;explicit Another(QWidget* widget):owner(widget){}
+   bool eventFilter(QObject* watched,QEvent* event)override{if(event->type()==QEvent::EnabledChange)QToolTip::showText(owner->mapToGlobal(QPoint()),"Shown by another control",owner);return QObject::eventFilter(watched,event);}} another(&window);
+  button->installEventFilter(&another);QTest::mouseClick(button,Qt::LeftButton);button->removeEventFilter(&another);QToolTip::hideText();
   QVERIFY2(!tooltip,"The click no longer deletes the tooltip, so this test checks nothing");
   QVERIFY(waitFor([&]{return fixture.client.held.size()==1;}));
  }
@@ -294,7 +295,7 @@ private slots:
   const auto idle=[&]{const auto state=window.settings()->saveViewState();return !state.contains("stateError")&&state["setupJobs"].toArray().isEmpty();};
   if(kind=="sftp")window.findChild<QLineEdit*>("sftpPassword")->setText("synthetic-login");
   else for(const char* name:{"credentialAccessKey","credentialSecretKey"})if(auto* edit=window.findChild<QLineEdit*>(name);edit->isVisible())edit->setText("synthetic-login");
-  PUTGD_TRY_VERIFY(idle()&&button->isVisible()&&button->isEnabled());putgd::test::settle(600);
+  PUTGD_TRY_VERIFY(idle()&&button->isVisible()&&button->isEnabled());putgd::test::settle(300);
 
   const auto name=[](QWidget* widget){if(!widget)return QString("nothing");for(auto* at=widget;at;at=at->parentWidget())if(!at->objectName().isEmpty())return at->objectName()+(at==widget?QString():QString(" > %1").arg(widget->metaObject()->className()));return QString(widget->metaObject()->className());};
   connect(bar,&QScrollBar::valueChanged,&window,[&](int value){moves.append(QString("%1 -> %2 (range %3), focus on %4, row at %5").arg(row).arg(value).arg(bar->maximum()).arg(name(window.focusWidget())).arg(button->mapTo(&window,QPoint()).y()));row=value;});
@@ -323,8 +324,8 @@ private slots:
   auto* test=window.findChild<QPushButton*>("testDestination");auto* scroll=window.findChild<QScrollArea*>("destinationScroll");auto* list=window.findChild<QListWidget*>("destinationList");
   const auto idle=[&]{const auto state=window.settings()->saveViewState();return !state.contains("stateError")&&state["setupJobs"].toArray().isEmpty();};
   PUTGD_TRY_VERIFY(idle()&&test->isVisible()&&test->isEnabled());putgd::test::settle(300);scroll->ensureWidgetVisible(test,0,60);
-  test->setFocus(Qt::TabFocusReason);QTest::keyClick(test,Qt::Key_Space);PUTGD_TRY_VERIFY(bool(finish));putgd::test::settle(50);
-  QCOMPARE(window.focusWidget(),scroll);const int place=scroll->verticalScrollBar()->value();const auto saved=service.revision();const auto profile=window.findChild<QLineEdit*>("s3Bucket")->text();
+  test->setFocus(Qt::TabFocusReason);QTest::keyClick(test,Qt::Key_Space);PUTGD_TRY_VERIFY(bool(finish));
+  PUTGD_COMPARE_STEADY(window.focusWidget(),scroll,50);const int place=scroll->verticalScrollBar()->value();const auto saved=service.revision();const auto profile=window.findChild<QLineEdit*>("s3Bucket")->text();
   if(meanwhile=="types")QTest::keyClicks(window.focusWidget(),"synthetic \r");
   else if(meanwhile=="tabs away")QTest::keyClick(window.focusWidget(),Qt::Key_Tab);
   else if(meanwhile=="clicks elsewhere")QTest::mouseClick(window.windowHandle(),Qt::LeftButton,{},list->viewport()->mapTo(&window,list->visualItemRect(list->currentItem()).center()));
