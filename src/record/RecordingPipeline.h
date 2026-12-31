@@ -50,6 +50,9 @@ public:
         // this prediction so static videocrop margins cannot leak outside pixels
         // or produce a clip whose dimensions disagree with the session canvas.
         QSize expectedStreamSize;
+        // The frames may arrive at another size than rect says: the display's own pixels instead of
+        // desktop units. They are taken as they are, and crop, when valid, is scaled to them (#4553).
+        bool followSize = false;
         // A window stream: its frames change size with the window, so they are
         // scaled, letterboxed, into this fixed canvas before the encoder.
         QSize canvas;
@@ -95,6 +98,8 @@ public:
     bool paused() const { return timeline_.paused(); }
     qint64 retainedUs() const;
     qint64 fileBytes() const;
+    // The size of the pictures in the clip, known from the first one on and kept after the recording.
+    QSize pictureSize() const { return pictureSize_.load(); }
     QString encoder() const { return encoder_; }
     QString converter() const { return converter_; }
     QString audioEncoder() const { return audioEncoder_; }
@@ -200,6 +205,10 @@ private:
     static QString videoEncoderDescription(const QString& name, int kbps, int fps, const QSize& size, bool allCores, bool amdDevice, bool supportsBoundedVbr);
     static bool aboveUhd30(const GstCaps*);
     static GstPadProbeReturn configureVaReferences(GstPad*, GstPadProbeInfo*, gpointer);
+    static GstPadProbeReturn followSize(GstPad*, GstPadProbeInfo*, gpointer);
+    struct SizeFollow { GstElement* crop = nullptr; QSize stated; QRect wanted; };
+    SizeFollow sizeFollow_;
+    static GstPadProbeReturn notePictureSize(GstPad*, GstPadProbeInfo*, gpointer);
     static GstPadProbeReturn stampFrame(GstPad*, GstPadProbeInfo*, gpointer);
     static GstPadProbeReturn gateFrame(GstPad*, GstPadProbeInfo*, gpointer);
     // reopenableSource: the source's own EOS (sent after its error) must not
@@ -223,6 +232,7 @@ private:
     // the predicted physical region size; checked by launch/launchAny/poll so we
     // fail once with a clear error instead of retrying encoders.
     std::atomic<bool> streamSizeMismatch_{false};
+    std::atomic<QSize> pictureSize_{};
     static Error pipewireUnreachable(const QStringList& attempts);
     // What each throttled relaunch attempt failed on.
     QStringList relaunchFailures_;

@@ -5,6 +5,7 @@
 #include "WaylandAcquisition.h"
 #include "PipeWireSource.h"
 #include "SourceDescription.h"
+#include "StreamCrop.h"
 #include "core/RecordingModel.h"
 #include "core/CpuShare.h"
 #include <QFile>
@@ -588,6 +589,14 @@ QString RecordingPipeline::videoEncoderDescription(const QString& name, int kbps
     return name;
 }
 
+namespace {
+QSize capsSize(const GstCaps* caps) {
+    int width = 0, height = 0;
+    const GstStructure* format = gst_caps_get_structure(caps, 0);
+    return gst_structure_get_int(format, "width", &width) && gst_structure_get_int(format, "height", &height) ? QSize(width, height) : QSize();
+}
+}
+
 bool RecordingPipeline::aboveUhd30(const GstCaps* caps) {
     const GstStructure* format = gst_caps_get_structure(caps, 0);
     int width, height, fps, divisor;
@@ -610,6 +619,29 @@ GstPadProbeReturn RecordingPipeline::configureVaReferences(GstPad*, GstPadProbeI
         debugLog(QStringLiteral("VA-API encoder: using one reference frame"));
     }
     return GST_PAD_PROBE_REMOVE;
+}
+
+// The margins are set before videocrop reads the caps.
+GstPadProbeReturn RecordingPipeline::followSize(GstPad*, GstPadProbeInfo* info, gpointer user) {
+    GstEvent* event = GST_PAD_PROBE_INFO_EVENT(info);
+    if (GST_EVENT_TYPE(event) != GST_EVENT_CAPS) return GST_PAD_PROBE_OK;
+    GstCaps* caps = nullptr;
+    gst_event_parse_caps(event, &caps);
+    const auto* follow = static_cast<const SizeFollow*>(user);
+    if (const QSize size = capsSize(caps); size.isValid()) {
+        const auto margins = cropMargins(size, streamCrop(size, follow->stated, follow->wanted));
+        g_object_set(follow->crop, "left", margins.left, "top", margins.top, "right", margins.right, "bottom", margins.bottom, nullptr);
+    }
+    return GST_PAD_PROBE_OK;
+}
+
+GstPadProbeReturn RecordingPipeline::notePictureSize(GstPad*, GstPadProbeInfo* info, gpointer user) {
+    GstEvent* event = GST_PAD_PROBE_INFO_EVENT(info);
+    if (GST_EVENT_TYPE(event) != GST_EVENT_CAPS) return GST_PAD_PROBE_OK;
+    GstCaps* caps = nullptr;
+    gst_event_parse_caps(event, &caps);
+    if (const QSize size = capsSize(caps); size.isValid()) static_cast<std::atomic<QSize>*>(user)->store(size);
+    return GST_PAD_PROBE_OK;
 }
 
 bool RecordingPipeline::launch(const Options& options, const QString& encoder, const QString& audioEncoder, bool unthrottled, const QString& gpuConverter, QString& failure, QString* failedElement) {
@@ -648,7 +680,8 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
         // the colour conversion, so only the recorded pixels are converted.
         description = pipewireSourceDescription(frameSource.isEmpty() ? QStringLiteral("pipewiresrc") : frameSource, options.pipewireNode, pipewireFd, frameSource.isEmpty(), true)
             + (unthrottled ? pipewireUnthrottledCaps() : QString()) + captureQueue();
-        if (options.crop.isValid()) description += cropDescription(options.rect.size(), options.crop);
+        if (options.followSize) description += QStringLiteral(" ! videocrop name=scrop");
+        else if (options.crop.isValid()) description += cropDescription(options.rect.size(), options.crop);
         // A window stream: square pixels, the window's place in each frame
         // (Mutter), then its frames, whatever their size after a resize,
         // letterboxed into the canvas. Without the square-pixel filter a
@@ -783,6 +816,12 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
         if (GstPad* pad = gst_element_get_static_pad(crop, "sink")) { gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, &RecordingPipeline::applyCropMeta, &cropFollow_, nullptr); gst_object_unref(pad); }
         gst_object_unref(crop);
     }
+    sizeFollow_ = {};
+    if (GstElement* crop = options.followSize ? gst_bin_get_by_name(GST_BIN(pipeline), "scrop") : nullptr) {
+        sizeFollow_ = {crop, options.rect.size(), options.crop};
+        if (GstPad* pad = gst_element_get_static_pad(crop, "sink")) { gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, &RecordingPipeline::followSize, &sizeFollow_, nullptr); gst_object_unref(pad); }
+        gst_object_unref(crop);
+    }
     sourceLost_ = false;
     debugLog("pipeline: " + description);
     auto attach = [&](const char* element, Rebase& rebase) {
@@ -791,6 +830,7 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
         GstPad* pad = gst_element_get_static_pad(sink, "sink");
         auto* context = new ProbeContext{&timeline_, &rebase, &rebase == &audio_, &rebase == &audio_ ? nullptr : &repeatSkip_, &rebase == &audio_ ? nullptr : this};
         gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, &RecordingPipeline::probe, context, [](gpointer data) { delete static_cast<ProbeContext*>(data); });
+        if (&rebase == &video_) gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, &RecordingPipeline::notePictureSize, &pictureSize_, nullptr);
         if (&rebase == &video_ && options.pipewireNode && repeatSkip_.restamps
             && g_object_class_find_property(G_OBJECT_GET_CLASS(sink), "ref-frames"))
             gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, &RecordingPipeline::configureVaReferences, sink, nullptr);
@@ -932,6 +972,7 @@ Error RecordingPipeline::start(const Options& options) {
     if (options.microphone && (options.microphoneDevice.isEmpty() || recording::monitorSourceName(options.microphoneDevice))) return {"invalid_request", putgd::strings::record::recording_pipeline::the_microphone_must_name_an(), {}};
     bool microphoneFailed = false;
     pipewireUnreachable_ = false;
+    pictureSize_.store({});
     streamSizeMismatch_.store(false);
     allowGpuConvert_ = true;
     gpuConvert_ = false;

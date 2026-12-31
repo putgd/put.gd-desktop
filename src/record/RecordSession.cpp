@@ -116,6 +116,7 @@ RecordSession::RecordSession(QObject* parent) : QObject(parent), pipeline_(this)
         showBar("stopping");
         pipeline_.stop([this, details](Error error, qint64 durationUs) {
             progress_.stop();
+            takePictureSize();
             closeMicrophone();
             bounds_.hideAll();
             if (bar_) { if (!error && durationUs > 0) bar_->setRetained(durationUs); bar_->hide(); }
@@ -192,6 +193,7 @@ void RecordSession::endCapture(const QString& reason) {
     pipeline_.stop([guard, reason](Error error, qint64 durationUs) {
         if (!guard) return;
         guard->progress_.stop();
+        guard->takePictureSize();
         guard->closeMicrophone();
         guard->bounds_.hideAll();
         if (guard->bar_) { if (!error && durationUs > 0) guard->bar_->setRetained(durationUs); guard->bar_->hide(); }
@@ -390,6 +392,10 @@ void RecordSession::closeMicrophone() {
     // The capture is over: nothing more is read from the X server's pointer either.
     x11Clicks_.stop();
 }
+// Everything after the recording goes by the pictures that are in the clip.
+void RecordSession::takePictureSize() {
+    if (const QSize size = pipeline_.pictureSize(); !size.isEmpty()) resolved_.canvas = size;
+}
 void RecordSession::startClicks() {
     if (!config_.clickHighlights) return;
     // The ring is sized in logical pixels: canvas pixels per desktop unit of the recorded area.
@@ -420,6 +426,7 @@ void RecordSession::click(QPointF desktop, int button, const QRectF& window, qin
     if (!config_.clickHighlights || !pipeline_.running() || button < 1 || button > 3) return;
     // What the frames show: the recorded window where one is recorded, else the recorded area.
     const QRectF area = target_.kind == "window" ? window : QRectF(resolved_.rect);
+    takePictureSize();
     QPointF at;
     if (!mapClick(desktop, area, resolved_.canvas, &at)) return;
     pipeline_.addClick(at, button, ageNs);
@@ -806,7 +813,7 @@ void RecordSession::finishWayland(quint32 node, int fd, const QRect& shared, con
         const auto geom = kdeEvenRecordingGeometry(streamSize, streamCrop);
         if (geom.canvas.isEmpty()) { cancelLocal(); reply({"recording_target", putgd::strings::record::record_session::region_too_small_to_record(), {{"shared", rectJson(shared)}}}, {}); return; }
         portalStreamSize_ = geom.streamSize;
-        portalCrop_ = geom.crop;
+        if (streamCrop.isValid()) portalCrop_ = geom.crop;   // the pipeline fits a whole stream to its frames
         resolved.canvas = geom.canvas;
     }
     if (target_.kind == "window") {
@@ -972,7 +979,10 @@ void RecordSession::begin(Reply reply) {
         options.pipewireFd = portalFd_;
         options.pipewireNode = portalNode_;
         options.crop = portalCrop_;
-        options.expectedStreamSize = portalStreamSize_;
+        // A region cut out of an output KWin streams was placed for exactly that size. Everything else is
+        // recorded at the size it arrives with, whatever the desktop said.
+        if (portalStreamSize_.isValid() && portalCrop_.isValid()) options.expectedStreamSize = portalStreamSize_;
+        else options.followSize = target_.kind != "window";
     }
     if (portalTarget_ && !imageCopy_ && target_.kind == "window") {
         // A window stream changes size with the window (KWin, the portal) or
@@ -1001,6 +1011,7 @@ void RecordSession::begin(Reply reply) {
     // From here the device is the pipeline's; the bar no longer follows the sound server's inputs.
     microphoneWatch_.stop();
     if (options.microphone) levelTimer_.start();
+    takePictureSize();
     startClicks();
     if (pipeline_.microphoneLost() && bar_) bar_->setMicrophoneLost(pipeline_.microphoneLostReason());
     showBar("recording");
@@ -1015,6 +1026,7 @@ void RecordSession::stop(Reply reply) {
     pipeline_.stop([guard, reply](Error error, qint64 durationUs) {
         if (!guard) return;
         guard->progress_.stop();
+        guard->takePictureSize();
         guard->closeMicrophone();
         guard->bounds_.hideAll();
         if (guard->bar_) { if (!error && durationUs > 0) guard->bar_->setRetained(durationUs); guard->bar_->hide(); }
