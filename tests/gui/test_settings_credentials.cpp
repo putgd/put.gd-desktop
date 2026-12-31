@@ -386,29 +386,23 @@ private slots:
  // Password under Credential storage. Every card keeps its rows apart, also after another destination and back.
  void cardRowsNeverOverlap_data(){
   QTest::addColumn<QString>("kind");
-  for(const char* kind:{"s3","webdav","nextcloud","gcs","sftp"})QTest::newRow(kind)<<kind;
+  for(const char* kind:{"s3","cloudflare-r2","webdav","nextcloud","gcs","sftp"})QTest::newRow(kind)<<kind;
  }
  void cardRowsNeverOverlap(){
   QFETCH(QString,kind);QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
   const auto profile=[](const QString& provider,const QString& id){
    auto made=Settings::developmentTemplate()["profiles"].toArray().first().toObject();auto settings=made["settings"].toObject();
    if(provider==gcs::providerId){settings=gcs::defaults();settings["bucket"]="synthetic-bucket";}
+   else if(provider==r2::providerId){settings=r2::defaults();settings["accountId"]=QString(32,'a');settings["bucket"]="synthetic-bucket";}
    else if(provider=="sftp"){settings=sftp::defaults();settings["server"]="files.example.test";}
    else if(dav::isDav(provider)){settings=dav::defaults(provider);settings[provider==dav::nextcloudId?"server":"address"]="https://files.example.test/";}
    made["id"]=id;made["label"]="Synthetic "+id;made["provider"]=provider;made["settings"]=settings;made["credentials"]=QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}};return made;};
   auto doc=Settings::defaults();doc["profiles"]=QJsonArray{profile(kind,"first"),profile(kind=="s3"?"webdav":"s3","second")};QVERIFY(service.save(doc,{}));
   UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.resize(1120,900);window.show();window.navigate("destinations");
-  // The first pair of rows in a shown card that share a line, or a row lower than its own minimum.
-  const auto overlap=[&]{
-   for(auto* form:window.findChildren<QFormLayout*>()){if(!form->parentWidget()||!form->parentWidget()->isVisibleTo(&window))continue;int end=INT_MIN;
-    for(int row=0;row<form->rowCount();++row){auto* item=form->itemAt(row,QFormLayout::SpanningRole);auto* widget=item?item->widget():nullptr;if(!widget||!widget->isVisible())continue;
-     QStringList said;for(auto* label:widget->findChildren<QLabel*>())if(!label->text().isEmpty())said.append(label->text());
-     if(widget->y()<end||widget->height()<widget->minimumHeight())return QString("%1 at %2, %3 high, needs %4, previous row ends at %5").arg(said.join('/')).arg(widget->y()).arg(widget->height()).arg(widget->minimumHeight()).arg(end);
-     end=widget->y()+widget->height();}}
-   return QString();};
   auto* list=window.findChild<QListWidget*>("destinationList");QVERIFY(list);PUTGD_TRY_COMPARE(list->count(),2);
-  for(const int row:{0,1,0}){
-   list->setCurrentRow(row);PUTGD_TRY_COMPARE(overlap(),QString());PUTGD_COMPARE_STEADY(overlap(),QString(),200);
+  auto* advanced=window.findChild<QToolButton*>("advancedSettings");QVERIFY(advanced);
+  for(const bool open:{false,true})for(const int row:{0,1,0}){
+   advanced->setChecked(open);list->setCurrentRow(row);PUTGD_TRY_COMPARE(overlappingRows(window),QString());PUTGD_COMPARE_STEADY(overlappingRows(window),QString(),200);
    QVERIFY(window.findChild<QComboBox*>("credentialMode")->isVisible());
   }
  }

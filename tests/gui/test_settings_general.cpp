@@ -519,6 +519,16 @@ private slots:
   QVERIFY(!validateUiState({{"schemaVersion",1},{"settings",window.settings()->saveViewState()}}));
   QCOMPARE(SettingsService(path,validate).snapshot().annotationDefaults,service.snapshot().annotationDefaults);
  }
+ // #4470: each tool has its own rows. They keep apart after a tool with other rows.
+ void annotationRowsNeverOverlap(){
+  QTemporaryDir dir;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});QVERIFY(service.save(threeDestinations(),{}));
+  CredentialStore secrets;UiSessionFixture fixture(service,secrets);
+  MainWindow window(fixture.session);window.resize(1120,900);window.navigate("settings");window.show();window.settings()->showPage("Advanced");
+  auto* tool=window.findChild<QComboBox*>("annotationTool");QVERIFY(tool);PUTGD_TRY_VERIFY(tool->isVisible());
+  for(const char* key:{"arrow","blur","arrow","text","highlighter","blur","text"}){
+   tool->setCurrentIndex(tool->findData(key));PUTGD_TRY_COMPARE(overlappingRows(window),QString());PUTGD_COMPARE_STEADY(overlappingRows(window),QString(),100);
+  }
+ }
  void advancedHasNoLayoutSwitchAndStillSavesPreferences(){
   QTemporaryDir dir;
   const auto path=dir.filePath("config.json");
