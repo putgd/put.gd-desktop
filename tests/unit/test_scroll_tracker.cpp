@@ -13402,12 +13402,13 @@ void testBoxAtPageEnd() {
   // border, coloured ones, and a header that sticks late with a small button.
   // The last: a header and a footer that both stick when the side bar does, on
   // a page that scrolls smoothly. And with a contents list at the other edge
-  // that sticks as well and takes the wheel there (#4583).
+  // that sticks as well and takes the wheel there, or has nothing left to
+  // scroll and keeps the wheel from the page all the same (#4583).
   constexpr int menu = 100, bar = 44, list = 250;
   for (const int sticks : {200, 1100})
-    for (const int kind : {0, 1, 2, 3, 4, 5, 6, 7, 8}) {
+    for (const int kind : {0, 1, 2, 3, 4, 5, 6, 7, 8, 9}) {
       Page page;
-      int listed = 0;  // how far the contents list is scrolled
+      int listed = 0, browsed = 0;  // how far the contents list and the side bar are scrolled
       if (kind == 7) page.pace = 20;
       if (kind == 3)
         for (int y = 40; y < page.page.h; ++y)
@@ -13416,8 +13417,8 @@ void testBoxAtPageEnd() {
         const auto put = [&](int y, int from, int width) {
           std::memcpy(&page.shot.px[size_t(y) * 320 * 4], &page.page.px[size_t(from) * 320 * 4], size_t(width) * 4);
         };
-        for (int y = 0; y < height; ++y) put(y, std::min(page.at, sticks) + y, menu);
-        for (int y = 0; y < height && kind == 8; ++y)
+        for (int y = 0; y < height; ++y) put(y, std::min(page.at, sticks) + browsed + y, menu);
+        for (int y = 0; y < height && kind >= 8; ++y)
           std::memcpy(&page.shot.px[(size_t(y) * 320 + list) * 4], &page.page.px[(size_t(std::min(page.at, sticks) + listed + y) * 320 + list) * 4], size_t(320 - list) * 4);
         for (int y = 0; y < bar && page.at >= sticks; ++y) {
           if (kind == 1 || kind == 7) put(y, sticks + y, 320);
@@ -13433,8 +13434,9 @@ void testBoxAtPageEnd() {
       };
       page.hears = [&](int n) {
         if (page.at < sticks) return true;
-        const bool inList = kind == 8 && page.pointer.x >= list;
-        if (inList) listed = std::clamp(listed + 100 * n, 0, 2000);
+        const bool inList = kind >= 8 && page.pointer.x >= list;
+        if (kind == 9 && page.pointer.x < menu) browsed = std::clamp(browsed + 100 * n, 0, 2000);
+        if (kind == 8 && inList) listed = std::clamp(listed + 100 * n, 0, 2000);
         return page.pointer.x >= menu && !inList;
       };
       const Result r = run(page, true);
