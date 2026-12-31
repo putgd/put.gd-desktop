@@ -772,7 +772,7 @@ skipped or failed upload still answers successfully with `path`, plus
   it from History when no longer needed; on a custom uploader without a deletion URL, it warns that
   put.gd can't delete the file from the destination. An anonymous Catbox destination (whose files
   can't be deleted and never expire), a destination that doesn't accept `.zip` files (such as Imgur
-  or a custom uploader whose **Uploads** setting doesn't include File), or a destination that
+  or a custom uploader whose **Uploads** setting doesn't include **Files**), or a destination that
   doesn't create links (such as SFTP without a Link address) is refused upfront
   (`diagnostics_destination_unsuitable`), and nothing is uploaded. `diagnostics.uploadTarget`
   answers `available: false` with that reason.
@@ -793,7 +793,7 @@ The reply adds `upload` (`profileId`, `label`, `provider`, `publicLink`,
 | `diagnostics_no_destination` | No action uploads anywhere; the package is local only |
 | `diagnostics_destination_failing` | The last upload to this destination failed with a credential or configuration error (`details.lastError`, `details.operationId`); fix it in Destinations first |
 | `diagnostics_destination_unavailable` | Test connection failed (`details.error`) |
-| `diagnostics_destination_unsuitable` | The destination is an anonymous Catbox destination (whose files can't be deleted and never expire), doesn't accept `.zip` files (such as Imgur or a custom uploader whose **Uploads** setting doesn't include File), or doesn't create links (such as SFTP without a Link address) (`details.profileId`); choose another destination, switch Catbox to uploads with your userhash, or add a Link address in Destinations |
+| `diagnostics_destination_unsuitable` | The destination is an anonymous Catbox destination (whose files can't be deleted and never expire), doesn't accept `.zip` files (such as Imgur or a custom uploader whose **Uploads** setting doesn't include **Files**), or doesn't create links (such as SFTP without a Link address) (`details.profileId`); choose another destination, switch Catbox to uploads with your userhash, or add a Link address in Destinations |
 | `diagnostics_link_unavailable` | Uploaded, but the destination gives it no link (an S3 profile without a public URL) |
 | a provider code | The upload itself failed, such as `s3_permission_denied`; `details.operationId` names the operation |
 
