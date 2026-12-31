@@ -177,6 +177,51 @@ private slots:
   h.backend->pendingOverlays.takeFirst()({},{});QCoreApplication::processEvents();QCOMPARE(reads,1);
   QCOMPARE(h.state(id),QString("recording"));
  }
+ // #4564: on GNOME Wayland the shell draws the frame and dimming while the helper draws the bar.
+ // Both empty before a screenshot reads, both come back when the last screenshot ends, and a stuck shell never stalls past screenClearMs.
+ void aScreenshotClearsTheShellRecordingFrameToo(){
+  struct Shell final:RecordingShell {
+   bool deferClear=false;QList<bool> clearCalls;QList<Reply> pendingClears;int hides=0;
+   bool selectsRegions()const override{return true;}
+   void selectRegion(Reply reply)override{reply({},{{"rect",QJsonArray{100,100,1280,720}}});}
+   void cancelSelection()override{}
+   void showFrame(const QJsonObject&,Reply reply)override{reply({},{{"bar",QJsonObject{{"placed",true},{"outside",true},{"rect",QJsonArray{100,830,300,60}}}}});}
+   void hideFrame()override{++hides;}
+   void clearFrame(bool clear,Reply reply)override{
+    clearCalls.append(clear);
+    if(clear&&deferClear){pendingClears.append(std::move(reply));return;}
+    reply({},{{"clear",clear}});
+   }
+  } shell;
+  Harness h;PUTGD_TRY_VERIFY(h.operations->ready());
+  h.operations->recording().setShell(&shell);
+  h.backend->overlayPlacement="compositor";h.backend->pid=4242;
+  const auto id=h.prepareReady();QVERIFY(!id.isEmpty());QVERIFY(!h.rec("start",{{"id",id}}).error);
+  QVERIFY(h.source.screenNeedsClearing());
+  h.backend->deferOverlay=true;shell.deferClear=true;
+  int reads=0;ScreenGate::ClearScreen held;
+  h.source.clearScreen([&](ScreenGate::ClearScreen clear){++reads;held=std::move(clear);});
+  QCOMPARE(reads,0);QCOMPARE(h.backend->lastControlParams.value("clear"),QJsonValue(true));QCOMPARE(shell.clearCalls,QList<bool>{true});
+  // Helper alone isn't enough while the shell frame is still up.
+  h.backend->pendingOverlays.takeFirst()({},{});QCoreApplication::processEvents();QCOMPARE(reads,0);
+  // Once the shell clears too, the screenshot proceeds.
+  shell.pendingClears.takeFirst()({},{});PUTGD_TRY_COMPARE(reads,1);QVERIFY(held);
+  // Two screenshots at once: both bar and shell frame come back only after the last ends.
+  ScreenGate::ClearScreen second;
+  h.source.clearScreen([&](ScreenGate::ClearScreen clear){second=std::move(clear);});
+  h.backend->pendingOverlays.takeFirst()({},{});shell.pendingClears.takeFirst()({},{});PUTGD_TRY_VERIFY(second);
+  held.reset();QCOMPARE(h.backend->lastControlParams.value("clear"),QJsonValue(true));QCOMPARE(shell.clearCalls.last(),true);
+  second.reset();QCOMPARE(h.backend->lastControlParams.value("clear"),QJsonValue(false));QCOMPARE(shell.clearCalls.last(),false);
+  // A stuck shell never stalls a screenshot past screenClearMs or triggers a second read.
+  h.backend->deferOverlay=false;reads=0;QElapsedTimer waited;waited.start();
+  h.source.clearScreen([&](ScreenGate::ClearScreen){++reads;});
+  QCOMPARE(reads,0);PUTGD_TRY_COMPARE(reads,1);QVERIFY(waited.elapsed()>=RecordingService::screenClearMs-20);
+  QCOMPARE(h.backend->lastControlParams.value("clear"),QJsonValue(false));QCOMPARE(shell.clearCalls.last(),false);
+  shell.pendingClears.takeFirst()({},{});QCoreApplication::processEvents();QCOMPARE(reads,1);
+  // Stopping ends the shell frame; a later clearScreen needs nothing.
+  QVERIFY(!h.rec("stop",{{"id",id}}).error);QVERIFY(!h.source.screenNeedsClearing());QVERIFY(shell.hides>=1);
+  QVERIFY(!h.rec("cancel",{{"id",id}}).error);
+ }
  void lifecycleAdmitsOnlyTheExplicitUploadExport(){
   Harness h;PUTGD_TRY_VERIFY(h.operations->ready());
   const auto prepared=h.rec("prepare",{{"target",region()},{"format","mp4"},{"audio",QJsonObject{{"system",true}}},{"fps",24}});

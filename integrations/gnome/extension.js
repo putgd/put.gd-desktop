@@ -58,6 +58,8 @@ const XML = `<node><interface name="${IFACE}">
 <method name="SelectArea"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
 <method name="ShowRecordingFrame"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
 <method name="HideRecordingFrame"><arg type="s" direction="out"/></method>
+<method name="SetRecordingFrameClear"><arg type="b" direction="in"/><arg type="s" direction="out"/></method>
+<method name="ScreenClear"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
 <method name="RecordingWindows"><arg type="s" direction="out"/></method>
 <method name="WatchClicks"><arg type="s" direction="out"/></method>
 <method name="UnwatchClicks"><arg type="s" direction="out"/></method>
@@ -65,6 +67,8 @@ const XML = `<node><interface name="${IFACE}">
 <method name="UnwatchPointer"><arg type="s" direction="out"/></method>
 <signal name="Click"><arg type="s"/></signal>
 <signal name="Pointer"><arg type="s"/></signal>
+<signal name="ScreenWanted"><arg type="s"/></signal>
+<signal name="ScreenRead"><arg type="s"/></signal>
 <signal name="Action"><arg type="s"/><arg type="s"/></signal>
 <signal name="ClipboardChanged"><arg type="t"/></signal>
 <signal name="CapabilitiesChanged"/>
@@ -112,6 +116,8 @@ function limitsFrom(json) {
         value.ownNotificationIds.length <= 64 &&
         value.ownNotificationIds.every(n => Number.isSafeInteger(n) && n > 0 && n <= 0xffffffff)),
     'bridge_protocol', str('gnome.bridge.invalid_resource_limits'));
+    check(value.clearScreen === undefined || typeof value.clearScreen === 'boolean',
+        'bridge_protocol', str('gnome.bridge.invalid_resource_limits'));
     return value;
 }
 // Delayed capture (#1363): the countdown pill. A reactive label in the Shell's
@@ -296,10 +302,17 @@ const BEAT_MS = 40;
 // A scroll capture's bar gives the keyboard focus back this often while a
 // mouse button is held on it.
 const FOCUS_WAIT_MS = 50;
+// #4564: wait at most this long for the resident to clear the recording frame and controls
+// before reading pixels (matches RecordingService::screenClearMs).
+const SCREEN_CLEAR_WAIT_MS = 250;
+// Safety restore for a cleared recording frame if the resident stops answering (matches EmptyDrawing::limitMs).
+const FRAME_CLEAR_LIMIT_MS = 3000;
 class RecordingFrame {
     constructor() {
         this._actors = [];
         this._beat = 0;
+        this._beatPixel = null;
+        this._cleared = false;
     }
     show(rect, kind, dimmed, bar, beat = false) {
         this.destroy();
@@ -311,6 +324,7 @@ class RecordingFrame {
                 x: rect[0], y: rect[1], width: 1, height: 1, style: 'background-color: rgba(0, 0, 0, 0);'});
             Main.uiGroup.add_child(pixel);
             this._actors.push(pixel);
+            this._beatPixel = pixel;
             this._beat = GLib.timeout_add(GLib.PRIORITY_DEFAULT, BEAT_MS, () => {
                 pixel.queue_redraw();
                 return true;
@@ -320,6 +334,7 @@ class RecordingFrame {
             if (r[2] <= 0 || r[3] <= 0)
                 return;
             const actor = new St.Widget({reactive: false, can_focus: false, track_hover: false,
+                visible: !this._cleared,
                 x: r[0], y: r[1], width: r[2], height: r[3], style: `background-color: ${color};`});
             Main.uiGroup.add_child(actor);
             this._actors.push(actor);
@@ -348,10 +363,25 @@ class RecordingFrame {
         else
             this._bar = bar;
     }
+    setCleared(cleared) {
+        const next = !!cleared;
+        let changed = false;
+        this._cleared = next;
+        for (const actor of this._actors) {
+            if (actor === this._beatPixel)
+                continue;
+            if (actor.visible !== !next) {
+                actor.visible = !next;
+                changed = true;
+            }
+        }
+        return changed;
+    }
     destroy() {
         if (this._beat)
             GLib.source_remove(this._beat);
         this._beat = 0;
+        this._beatPixel = null;
         for (const actor of this._actors)
             actor.destroy();
         this._actors = [];
@@ -1401,6 +1431,8 @@ export default class PutgdExtension extends Extension {
         this._revision = 1;
         this._copyEpoch = 0;
         this._frameEpoch = 0;
+        this._frameCleared = false;
+        this._frameClearTimer = 0;
         this._uiProcess = 0;
         this._uiProcessOwner = null;
         this._selection = global.display.get_selection();
@@ -1554,6 +1586,11 @@ export default class PutgdExtension extends Extension {
         request.transferTimer = 0;
         request.error = failure(code, message);
         request.cancellable.cancel();
+        if (request.screenClearResolve) {
+            const resolve = request.screenClearResolve;
+            request.screenClearResolve = null;
+            resolve();
+        }
         if (request.selector) {
             // Cancellation settles the promise and destroys our own actors/grab.
             request.selector.cancel();
@@ -1606,7 +1643,8 @@ export default class PutgdExtension extends Extension {
     HelloAsync(_args, invocation) {
         this._run(invocation, () => ({version: 1, shellMajor: Number(Config.PACKAGE_VERSION.split('.')[0]),
             extensionVersion: this.metadata.version, clipboardRevision: this._revision, uiProcessVersion: 1,
-            recordingVersion: 3, previewVersion: 1, captureVersion: 2, pointerWatchVersion: 1, bannerDismissVersion: 1, pinVersion: 1}));
+            recordingVersion: 3, previewVersion: 1, captureVersion: 2, pointerWatchVersion: 1, bannerDismissVersion: 1,
+            pinVersion: 1, screenClearVersion: 1}));
     }
 
     InvalidateCopyAsync(_args, invocation) {
@@ -1918,9 +1956,8 @@ export default class PutgdExtension extends Extension {
         return true;
     }
 
-    // Wait for one compositor paint after hiding a visible banner so Shell.Screenshot
-    // captures the banner-free stage. Never called when no put.gd banner was on screen.
-    async _waitBannerGone(request) {
+    // Wait for one compositor paint so Shell.Screenshot reads the updated stage.
+    async _waitStagePaint(cancellable = null) {
         if (!global.stage?.connect)
             return;
         await new Promise(resolve => {
@@ -1934,13 +1971,13 @@ export default class PutgdExtension extends Extension {
                     global.stage.disconnect(paintId);
                 if (timerId)
                     GLib.source_remove(timerId);
-                if (cancelId && request.cancellable?.disconnect)
-                    request.cancellable.disconnect(cancelId);
+                if (cancelId && cancellable?.disconnect)
+                    cancellable.disconnect(cancelId);
                 resolve();
             };
             paintId = global.stage.connect('after-paint', finish);
-            if (request.cancellable?.connect)
-                cancelId = request.cancellable.connect(finish);
+            if (cancellable?.connect)
+                cancelId = cancellable.connect(finish);
             timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, () => {
                 timerId = 0;
                 finish();
@@ -1948,7 +1985,71 @@ export default class PutgdExtension extends Extension {
             });
             global.stage.queue_redraw?.();
         });
+    }
+
+    // Wait for one compositor paint after hiding a visible banner so Shell.Screenshot
+    // captures the banner-free stage. Never called when no put.gd banner was on screen.
+    async _waitBannerGone(request) {
+        await this._waitStagePaint(request.cancellable);
         this._alive(request);
+    }
+
+    // #4564: ask the resident to clear its recording frame and controls before reading
+    // pixels, waiting at most SCREEN_CLEAR_WAIT_MS so a screenshot never fails or stalls.
+    ScreenClearAsync([id], invocation) {
+        this._run(invocation, sender => {
+            check(typeof id === 'string' && /^[0-9a-f-]{36}$/.test(id),
+                'bridge_protocol', str('gnome.bridge.request_id_stale'));
+            const request = this._requests.get(id);
+            // The answer can come after the capture went on without it, or ended.
+            if (request && request.sender === sender && request.screenClearResolve) {
+                const resolve = request.screenClearResolve;
+                request.screenClearResolve = null;
+                resolve();
+            }
+            return {};
+        });
+    }
+
+    async _waitScreenClear(request) {
+        await new Promise(resolve => {
+            let done = false;
+            let timerId = 0, cancelId = 0;
+            const finish = () => {
+                if (done)
+                    return;
+                done = true;
+                if (request.screenClearResolve === finish)
+                    request.screenClearResolve = null;
+                if (timerId)
+                    GLib.source_remove(timerId);
+                if (cancelId && request.cancellable?.disconnect)
+                    request.cancellable.disconnect(cancelId);
+                resolve();
+            };
+            request.screenClearResolve = finish;
+            if (request.cancellable?.connect)
+                cancelId = request.cancellable.connect(finish);
+            timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, SCREEN_CLEAR_WAIT_MS, () => {
+                timerId = 0;
+                finish();
+                return GLib.SOURCE_REMOVE;
+            });
+            Gio.DBus.session.emit_signal(request.sender, PATH, IFACE, 'ScreenWanted',
+                new GLib.Variant('(s)', [request.id]));
+        });
+        this._alive(request);
+    }
+
+    _notifyScreenRead(request) {
+        if (!this._enabled || !request.sender)
+            return;
+        try {
+            Gio.DBus.session.emit_signal(request.sender, PATH, IFACE, 'ScreenRead',
+                new GLib.Variant('(s)', [request.id]));
+        } catch {
+            // Best-effort restore signal; the resident also restores when Acquire finishes.
+        }
     }
 
     // A live region selection shows at the press, ahead of the resident's two
@@ -2083,7 +2184,16 @@ export default class PutgdExtension extends Extension {
                         if (this._dismissOwnBanners(request.sender, limits.ownNotificationIds))
                             await this._waitBannerGone(request);
                         request.stage = 'region-freeze';
-                        const [content, scale] = await new Shell.Screenshot().screenshot_stage_to_content();
+                        const clear = limits.clearScreen === true;
+                        let content, scale;
+                        try {
+                            if (clear)
+                                await this._waitScreenClear(request);
+                            [content, scale] = await new Shell.Screenshot().screenshot_stage_to_content();
+                        } finally {
+                            if (clear)
+                                this._notifyScreenRead(request);
+                        }
                         this._alive(request);
                         check(content && Number.isFinite(scale) && scale > 0, 'capture_failed', str('gnome.bridge.cannot_freeze_desktop'));
                         frozen = {content, scale, texture: content.get_texture()};
@@ -2203,29 +2313,38 @@ export default class PutgdExtension extends Extension {
             if (!frozen && this._dismissOwnBanners(request.sender, limits.ownNotificationIds))
                 await this._waitBannerGone(request);
             request.stage = 'monitor-capture';
+            const clear = !frozen && limits.clearScreen === true;
             const jobs = [];
-            for (let i = 0; i < targets.length; i++) {
-                // On multi-monitor captures, yield once between synchronous GPU
-                // grabs so the Shell main thread never blocks longer than one
-                // monitor while earlier monitors already PNG-encode off-thread.
-                if (i > 0) {
-                    await new Promise(resolve => GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
-                        resolve();
-                        return GLib.SOURCE_REMOVE;
-                    }));
-                    this._alive(request);
+            let settled;
+            try {
+                if (clear)
+                    await this._waitScreenClear(request);
+                for (let i = 0; i < targets.length; i++) {
+                    // On multi-monitor captures, yield once between synchronous GPU
+                    // grabs so the Shell main thread never blocks longer than one
+                    // monitor while earlier monitors already PNG-encode off-thread.
+                    if (i > 0) {
+                        await new Promise(resolve => GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                            resolve();
+                            return GLib.SOURCE_REMOVE;
+                        }));
+                        this._alive(request);
+                    }
+                    const target = targets[i];
+                    const stream = Gio.MemoryOutputStream.new_resizable();
+                    const task = frozen
+                        ? Shell.Screenshot.composite_to_stream(frozen.texture, target.textureRect[0], target.textureRect[1],
+                            target.textureRect[2], target.textureRect[3], frozen.scale, null, 0, 0, 1, stream)
+                        : new Shell.Screenshot().screenshot_area(target.logical[0], target.logical[1],
+                            target.logical[2], target.logical[3], stream);
+                    task.catch(() => {});
+                    jobs.push({...target, stream, task});
                 }
-                const target = targets[i];
-                const stream = Gio.MemoryOutputStream.new_resizable();
-                const task = frozen
-                    ? Shell.Screenshot.composite_to_stream(frozen.texture, target.textureRect[0], target.textureRect[1],
-                        target.textureRect[2], target.textureRect[3], frozen.scale, null, 0, 0, 1, stream)
-                    : new Shell.Screenshot().screenshot_area(target.logical[0], target.logical[1],
-                        target.logical[2], target.logical[3], stream);
-                task.catch(() => {});
-                jobs.push({...target, stream, task});
+                settled = await Promise.allSettled(jobs.map(job => job.task));
+            } finally {
+                if (clear)
+                    this._notifyScreenRead(request);
             }
-            const settled = await Promise.allSettled(jobs.map(job => job.task));
             this._alive(request);
             for (const outcome of settled) {
                 if (outcome.status === 'rejected')
@@ -2785,6 +2904,7 @@ export default class PutgdExtension extends Extension {
             }, scroll);  // `beat` comes only with a scroll capture's frame (GnomeAdapter)
             check(this._enabled && !Main.sessionMode.isLocked, 'helper_unavailable', str('gnome.bridge.gnome_user_session_unavailable'));
             this._recordingFrame ??= new RecordingFrame();
+            this._recordingFrame._cleared = !!this._frameCleared;
             this._recordingFrame.show(rect, frame.kind, !scroll || frame.state !== 'ready', bar.placed ? bar.rect : null, scroll);
             return {version: 1, bar};
         });
@@ -2936,6 +3056,29 @@ export default class PutgdExtension extends Extension {
         clicks.windows.clear();
     }
 
+    SetRecordingFrameClearAsync([clear], invocation) {
+        this._run(invocation, async () => {
+            check(typeof clear === 'boolean', 'bridge_protocol', str('gnome.bridge.invalid_recording_frame'));
+            if (this._frameClearTimer) {
+                GLib.source_remove(this._frameClearTimer);
+                this._frameClearTimer = 0;
+            }
+            this._frameCleared = clear;
+            if (clear) {
+                this._frameClearTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, FRAME_CLEAR_LIMIT_MS, () => {
+                    this._frameClearTimer = 0;
+                    this._frameCleared = false;
+                    this._recordingFrame?.setCleared(false);
+                    return GLib.SOURCE_REMOVE;
+                });
+            }
+            const changed = this._recordingFrame?.setCleared(clear) ?? false;
+            if (clear && changed)
+                await this._waitStagePaint();
+            return {clear};
+        });
+    }
+
     HideRecordingFrameAsync(_args, invocation) {
         this._run(invocation, () => {
             this._hideRecordingFrame();
@@ -2945,6 +3088,11 @@ export default class PutgdExtension extends Extension {
 
     _hideRecordingFrame() {
         this._frameEpoch = (this._frameEpoch ?? 0) + 1;
+        this._frameCleared = false;
+        if (this._frameClearTimer) {
+            GLib.source_remove(this._frameClearTimer);
+            this._frameClearTimer = 0;
+        }
         this._unfollowRecordingBar();
         this._recordingFrame?.destroy();
         this._recordingFrame = null;
