@@ -101,6 +101,7 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
       set_tests_properties(frame_tap_contract PROPERTIES TIMEOUT 60)
       # #4553: GNOME sends a scaled display's own pixels; the size the recording expects comes from Mutter's displays.
       add_executable(test_mutter_screencast tests/integration/test_mutter_screencast.cpp)
+      target_include_directories(test_mutter_screencast PRIVATE tests)
       target_link_libraries(test_mutter_screencast PRIVATE putgd_record_session Qt6::DBus Qt6::Test)
       add_test(NAME mutter_screencast_integration COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dbus-session-isolated.conf -- $<TARGET_FILE:test_mutter_screencast>)
       set_tests_properties(mutter_screencast_integration PROPERTIES TIMEOUT 60)

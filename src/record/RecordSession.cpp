@@ -394,7 +394,10 @@ void RecordSession::closeMicrophone() {
 }
 // Everything after the recording goes by the pictures that are in the clip.
 void RecordSession::takePictureSize() {
-    if (const QSize size = pipeline_.pictureSize(); !size.isEmpty()) resolved_.canvas = size;
+    QSize size = pipeline_.pictureSize(), inClip;
+    qint64 length = 0;
+    if (!pipeline_.running() && !probeClip(workingClip_, length, inClip) && !inClip.isEmpty()) size = inClip;
+    if (!size.isEmpty()) resolved_.canvas = size;
 }
 void RecordSession::startClicks() {
     if (!config_.clickHighlights) return;

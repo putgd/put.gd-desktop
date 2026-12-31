@@ -8,6 +8,7 @@
 #include <QDBusVirtualObject>
 #include <QTest>
 #include <QThread>
+#include "fixtures/Waits.h"
 #include <atomic>
 using putgd::Error;
 using putgd::record::MutterDisplay;
@@ -78,7 +79,7 @@ class MutterScreenCastTest : public QObject {
         Error error;
         MutterScreenCast::Stream stream;
         record(cast, [&](Error e, MutterScreenCast::Stream s) { answered = true; error = e; stream = s; });
-        [&] { QTRY_VERIFY(answered); }();
+        [&] { PUTGD_TRY_VERIFY(answered); }();
         if (error) QTest::qFail(qPrintable(error.message), __FILE__, __LINE__);
         return stream;
     }
