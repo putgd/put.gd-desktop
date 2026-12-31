@@ -104,8 +104,9 @@ private slots:
   const Error cause{code,"Synthetic failure.",{{"element",element}}};
   h.backend->sink({{"id",id},{"event","stopping"}});
   h.backend->sink({{"id",id},{"event","stopped"},{"reason","error"},{"durationUs",12000000},{"stopDetails",QJsonObject{{"cause",cause.toJson()}}}});
+  PUTGD_TRY_COMPARE(h.state(id),QString("reviewing"));
   const auto now=h.rec("inspect",{{"id",id}}).result;
-  QCOMPARE(now["state"].toString(),QString("reviewing"));QCOMPARE(now["stopReason"].toString(),QString("error"));
+  QCOMPARE(now["stopReason"].toString(),QString("error"));
   const auto details=now["stopDetails"].toObject();
   QCOMPARE(details["reason"].toString(),reason);QCOMPARE(details["message"].toString(),message);QCOMPARE(details["cause"].toObject(),cause.toJson());
   QCOMPARE(h.backend->log.last(),QString("notice"));QCOMPARE(h.backend->lastControlParams["text"].toString(),message);
