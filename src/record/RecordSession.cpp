@@ -321,6 +321,12 @@ void RecordSession::command(const QString& command, const QJsonObject& params, R
         reply({}, {});
         return;
     }
+    if (command == "copyPath") {
+        // The resident couldn't write the clipboard.
+        if (review_) review_->copySavedPath();
+        reply({}, {});
+        return;
+    }
     if (command == "notice") {
         // The resident's account of a stop the helper made itself (#225).
         if (review_) review_->setNotice(params["text"].toString().left(1000));
@@ -1066,6 +1072,7 @@ void RecordSession::openReview() {
     connect(review_, &ReviewWindow::retryExportRequested, this, [guard] { if (guard) emit guard->event({{"event", "retryExportRequested"}}); });
     connect(review_, &ReviewWindow::cancelExportRequested, this, [guard] { if (guard && guard->exportCancel_) guard->exportCancel_->store(true); });
     connect(review_, &ReviewWindow::encryptToggled, this, [guard](bool on) { if (guard) emit guard->event({{"event", "encrypt"}, {"on", on}}); });
+    connect(review_, &ReviewWindow::copyPathRequested, this, [guard] { if (guard) emit guard->event({{"event", "copyPathRequested"}}); });
     connect(review_, &ReviewWindow::saveCopyRequested, this, [guard](const QString& path, quint64 revision) { if (guard) emit guard->event({{"event", "saveCopyRequested"}, {"path", path}, {"revision", double(revision)}}); });
     connect(review_, &ReviewWindow::cancelRequested, this, [guard] { if (!guard) return; guard->cancelLocal(); emit guard->event({{"event", "cancelled"}}); });
     review_->show();
