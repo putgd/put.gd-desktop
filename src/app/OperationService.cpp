@@ -3256,16 +3256,64 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
  // may identify one target despite differing proposed display names.
  QHash<QByteArray,QList<int>> targets;
  bool preflightSettled=false;
+ // Phase 1: for multi-item batches on parallel, client-named providers, run the read-only
+ // initial checkName probes concurrently (bounded by uploadSlots_ and provider concurrency).
+ // Candidates are never mutated here; any rename retries and targets alias checks run
+ // serially in Phase 2 below, preserving exact intra-batch uniqueness and determinism.
+ QVector<std::optional<NameCheck>> firstChecks;
+ QVector<quint8> preflightState; // 0=unverified, 1=verified, 2=verify failed
+ if(parallel&&!capabilities.serverNamesObjects&&op.settings.limits.concurrentUploads>1&&op.items.size()>1) {
+  struct Probe{int index;QString candidate;};
+  QVector<Probe> probes;
+  probes.reserve(op.items.size());
+  preflightState.fill(0,op.items.size());
+  for(int index=0;index<op.items.size();++index) {
+   auto& item=op.items[index];
+   if(terminalUpload(item.uploadStatus)||item.uploadStatus=="unknown"||!sendable(item,encrypting))continue;
+   if(job.cancelled->load())break;
+   item.phase="preflight";
+   if(auto e=artifacts.verify(item.uploadArtifact())) {item.error=e;item.uploadStatus="failed";preflightSettled=true;preflightState[index]=2;continue;}
+   preflightState[index]=1;
+   if(!item.objectReference.isEmpty()&&!item.condition.isEmpty()&&item.uploadStatus!="failed")continue;
+   probes.append({index,item.candidate});
+  }
+  if(!probes.isEmpty())observe(op.publicJson());
+  if(probes.size()>1&&!job.cancelled->load()) {
+   firstChecks.resize(op.items.size());
+   const int width=std::min({int(probes.size()),op.settings.limits.concurrentUploads,provider->maximumConcurrentRequests(op.destination)});
+   std::atomic<qsizetype> nextProbe{0};
+   std::vector<std::thread> checkWorkers;
+   checkWorkers.reserve(static_cast<size_t>(width));
+   for(int w=0;w<width;++w) {
+    try {
+     checkWorkers.emplace_back([&]{
+      while(!job.cancelled->load()) {
+       const qsizetype pos=nextProbe.fetch_add(1);
+       if(pos>=probes.size())break;
+       if(!uploadSlots_.acquire(op.id,[&job]{return job.cancelled->load();}))break;
+       struct Release{UploadSlots& pool;const QString& id;~Release(){pool.release(id);}} release{uploadSlots_,op.id};
+       const auto& probe=probes[pos];
+       firstChecks[probe.index]=storageRequest<NameCheck>([&](auto cb){provider->checkName(op.destination,probe.candidate,cb,job.cancelled);});
+      }
+     });
+    } catch(...) { break; }
+   }
+   for(auto& worker:checkWorkers)worker.join();
+  }
+ }
  for(int index=0;index<op.items.size();++index) {
   auto& item=op.items[index];if(terminalUpload(item.uploadStatus)||item.uploadStatus=="unknown")continue;
   if(!sendable(item,encrypting))continue;
   if(job.cancelled->load())break;
-  item.phase="preflight";observe(op.publicJson());
-  if(auto e=artifacts.verify(item.uploadArtifact())) {item.error=e;item.uploadStatus="failed";preflightSettled=true;continue;}
+  if(!preflightState.isEmpty()&&preflightState[index]==2)continue;
+  item.phase="preflight";if(firstChecks.isEmpty())observe(op.publicJson());
+  if(preflightState.isEmpty()||preflightState[index]==0)if(auto e=artifacts.verify(item.uploadArtifact())) {item.error=e;item.uploadStatus="failed";preflightSettled=true;continue;}
   if(!item.objectReference.isEmpty()&&!item.condition.isEmpty()&&item.uploadStatus!="failed") {targets[QJsonDocument(item.objectReference).toJson(QJsonDocument::Compact)].append(index);continue;}
   bool checked=false;
   for(int attempts=0;attempts<32&&!job.cancelled->load();++attempts) {
-   auto check=storageRequest<NameCheck>([&](auto cb) {provider->checkName(op.destination,item.candidate,cb,job.cancelled);});
+   NameCheck check;
+   if(attempts==0&&!firstChecks.isEmpty()&&firstChecks[index].has_value()) {check=std::move(*firstChecks[index]);firstChecks[index].reset();}
+   else check=storageRequest<NameCheck>([&](auto cb) {provider->checkName(op.destination,item.candidate,cb,job.cancelled);});
    if(job.cancelled->load())break;
    if(check.error||check.status=="inconclusive"||check.objectReference.isEmpty()) {item.error=check.error?check.error:Error{"existence_unknown",putgd::strings::resident::operation_service::couldnt_check_whether_the_file(),{}};item.uploadStatus="failed";auto fields=itemFields(op,item);fields["status"]=check.status;fields["error"]=logging::errorFields(item.error);logging::warning(providerLog(op.destination.providerId),"Name check failed",fields);break;}
    if(check.status=="present"&&op.settings.collisionPolicy=="skip") {item.uploadStatus="skipped";break;}
