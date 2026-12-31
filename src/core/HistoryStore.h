@@ -119,6 +119,7 @@ public:
 private:
  template<class Fn> Error runWrite(Fn&&);
  Error ensureErrorLog();
+ Error ensureStartupIndexes();
  Error initialize();
  bool releasable(const QString& historyId,const QSet<QString>& running,QStringList* release=nullptr) const;
  bool writeDeletion(QJsonObject&,bool claim,Error* refused);
