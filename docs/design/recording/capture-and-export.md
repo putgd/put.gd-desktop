@@ -171,8 +171,13 @@ each filtered frame with `av_hwframe_transfer_data` and encodes with constant
 QP (24 for H.264, 26 for HEVC), the one rate control every VA driver offers;
 AMD's `radeonsi` and Intel's `iHD` share this path, with no B-frames. An
 encoder that does not open (no driver, no entry point, as HEVC on a UHD 630)
-is skipped for the next candidate, so other machines keep the CPU path. HEVC
-in MP4 is tagged `hvc1` for Apple players. VA-API encoders are opened without
+is skipped for the next candidate, so other machines keep the CPU path. An
+encoder can also open and then refuse every frame: FFmpeg checks the size
+rounded up to whole blocks, so on AMD 120 lines pass for the 128 the card needs
+([#4575](https://github.com/putgd/put.gd-desktop/issues/4575)). When the card
+fails before it has encoded a frame, the export starts over with the software
+encoders only. When it fails later, the export ends with the error and leaves no
+file. HEVC in MP4 is tagged `hvc1` for Apple players. VA-API encoders are opened without
 `AV_CODEC_FLAG_GLOBAL_HEADER`, so the MP4 muxer builds `hvcC`/`avcC` from the
 first packet's in-band parameter sets. `radeonsi` rewrites those sets to what it
 actually coded (HEVC transform depth and 1088-row coding height, H.264
