@@ -1,14 +1,45 @@
 """The two Noble packages keep their identities. Only the parser is rebuilt."""
+import contextlib
+import hashlib
+import http.client
+import io
 from pathlib import Path
+import re
 import sys
 import tempfile
 import threading
 import time
 import unittest
 from unittest.mock import patch
+import urllib.error
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/releases"))
 import appimage_gst as gst
+import http_retry
+
+
+class _FakeResponse:
+    def __init__(self, body):
+        self._stream = io.BytesIO(body)
+        self.headers = {"Content-Length": str(len(body))}
+
+    def read1(self, size=-1):
+        return self._stream.read(size)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self._stream.close()
+        return False
+
+
+class _TruncatedResponse(_FakeResponse):
+    def read1(self, size=-1):
+        chunk = super().read1(size)
+        if chunk:
+            return chunk
+        raise http.client.HTTPException("truncated stream")
 
 
 class AppImageGStreamer(unittest.TestCase):
@@ -85,3 +116,122 @@ class AppImageGStreamer(unittest.TestCase):
             with gst.rebuilding(self.rebuilt):
                 raise OSError("linuxdeploy")
         self.assertEqual(seen, [True])
+
+    def test_403_on_primary_falls_back_to_azure_mirror_and_verifies_pin(self):
+        name = gst.DSC
+        primary = "https://archive.ubuntu.com/ubuntu/pool/universe/g/gst-plugins-bad1.0/" + name
+        fallback = "https://azure.archive.ubuntu.com/ubuntu/pool/universe/g/gst-plugins-bad1.0/" + name
+        self.assertEqual(gst.POOL + name, primary)
+        payload = b"valid noble dsc\n"
+        digest = hashlib.sha256(payload).hexdigest()
+
+        calls, sleeps = [], []
+        response_body = payload
+
+        def opener(url, timeout):
+            calls.append((url, timeout))
+            if url == primary:
+                raise urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
+            self.assertEqual(url, fallback)
+            return _FakeResponse(response_body)
+
+        def download(url, target, timeout):
+            return http_retry.download(url, target, timeout, opener=opener, sleep=sleeps.append)
+
+        work = self.root / "fallback-ok"
+        work.mkdir()
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            fetched = gst.ensure_input(work, name, digest, download=download)
+        self.assertEqual(fetched, work / name)
+        self.assertEqual((work / name).read_bytes(), payload)
+        self.assertEqual(calls, [(primary, 60), (fallback, 60)])
+        self.assertEqual(sleeps, [])
+        self.assertIn(primary, stderr.getvalue())
+        self.assertIn(fallback, stderr.getvalue())
+
+        calls.clear()
+        sleeps.clear()
+        response_body = b"tampered bytes\n"
+        tampered = self.root / "fallback-tampered"
+        tampered.mkdir()
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, f"Unexpected GStreamer input: {re.escape(name)}"):
+                gst.ensure_input(tampered, name, digest, download=download)
+        self.assertEqual(calls, [(primary, 60), (fallback, 60)])
+        self.assertEqual(sleeps, [])
+
+    def test_403_on_both_mirrors_fails_fast_with_both_urls_and_no_partial_file(self):
+        name = gst.DSC
+        primary = "https://archive.ubuntu.com/ubuntu/pool/universe/g/gst-plugins-bad1.0/" + name
+        fallback = "https://azure.archive.ubuntu.com/ubuntu/pool/universe/g/gst-plugins-bad1.0/" + name
+        digest = hashlib.sha256(b"unused").hexdigest()
+
+        calls, sleeps = [], []
+
+        def opener(url, timeout):
+            calls.append((url, timeout))
+            raise urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
+
+        def download(url, target, timeout):
+            return http_retry.download(url, target, timeout, opener=opener, sleep=sleeps.append)
+
+        work = self.root / "both-403"
+        work.mkdir()
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(RuntimeError) as raised:
+                gst.ensure_input(work, name, digest, download=download)
+        self.assertEqual(calls, [(primary, 60), (fallback, 60)])
+        self.assertEqual(sleeps, [])
+        self.assertFalse((work / name).exists())
+        message = str(raised.exception)
+        self.assertIn(primary, message)
+        self.assertIn(fallback, message)
+        self.assertIn("403", message)
+        self.assertIsInstance(raised.exception.__cause__, urllib.error.HTTPError)
+
+    def test_partial_download_is_removed_before_fallback_and_on_total_failure(self):
+        name = gst.DSC
+        primary = "https://archive.ubuntu.com/ubuntu/pool/universe/g/gst-plugins-bad1.0/" + name
+        fallback = "https://azure.archive.ubuntu.com/ubuntu/pool/universe/g/gst-plugins-bad1.0/" + name
+        digest = hashlib.sha256(b"unused").hexdigest()
+        work = self.root / "partial"
+        work.mkdir()
+
+        calls, sleeps, exists_at_fallback = [], [], []
+
+        def opener(url, timeout):
+            calls.append((url, timeout))
+            if url == primary:
+                return _TruncatedResponse(b"partial first")
+            exists_at_fallback.append((work / name).exists())
+            return _TruncatedResponse(b"partial second")
+
+        def download(url, target, timeout):
+            return http_retry.download(url, target, timeout, opener=opener, sleep=sleeps.append)
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(RuntimeError) as raised:
+                gst.ensure_input(work, name, digest, download=download)
+        self.assertEqual(calls, [(primary, 60), (fallback, 60)])
+        self.assertEqual(sleeps, [])
+        self.assertEqual(exists_at_fallback, [False])
+        self.assertFalse((work / name).exists())
+        self.assertIn(primary, str(raised.exception))
+        self.assertIn(fallback, str(raised.exception))
+
+    def test_existing_offline_input_skips_download_and_still_verifies_pin(self):
+        name = gst.DSC
+        payload = b"offline archive bytes\n"
+        digest = hashlib.sha256(payload).hexdigest()
+        work = self.root / "offline"
+        work.mkdir()
+        (work / name).write_bytes(payload)
+
+        def fail_download(url, target, timeout):
+            self.fail(f"unexpected download of {url}")
+
+        self.assertEqual(gst.ensure_input(work, name, digest, download=fail_download), work / name)
+        (work / name).write_bytes(b"corrupted offline bytes\n")
+        with self.assertRaisesRegex(ValueError, f"Unexpected GStreamer input: {re.escape(name)}"):
+            gst.ensure_input(work, name, digest, download=fail_download)
