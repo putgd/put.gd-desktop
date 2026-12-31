@@ -101,8 +101,11 @@ GStreamer plugins come from the builder's own `gstreamer1.0-plugins-base`,
 checkout under `build/dependencies/appimage/ffmpeg` is passed as a
 `--license-source`, so its COPYING.GPLv2, COPYING.LGPLv2.1 and LICENSE.md travel
 with the image. After assembly, `build-appimage.sh` runs
-`appimage_media_sources.py`, which needs `deb-src` entries for Ubuntu 24.04 (the
-CI job adds them) to fetch the bundled GPL source packages for the
+`tools/releases/appimage_complete_sources.py` unless `PUTGD_APPIMAGE_SOURCES=0`
+is set. In CI, the `appimage` job sets `PUTGD_APPIMAGE_SOURCES=0` and the
+separate `appimage-sources` job runs it instead. The script needs Ubuntu 24.04
+`deb-src` entries (which the `appimage-sources` job adds) to fetch the bundled
+distro source packages alongside the other bundled component sources for the
 corresponding-source asset.
 
 Use the pinned SDK provisioning instructions in `docs/release/build.md`; build the SDK

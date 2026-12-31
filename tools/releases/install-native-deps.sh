@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Standard distro packages inside disposable release-builder containers.
-# tools/ci/install-packages.sh retries mirror failures and, with PUTGD_PKG_CACHE
-# set, falls back to the last good package snapshot (#368).
+# tools/ci/install-packages.sh retries mirror failures and, with
+# PUTGD_APT_LAST_RESORT_MIRRORS set, falls back to last-resort mirrors (#368).
 set -euo pipefail
 . /etc/os-release
 install="$(dirname "$0")/../ci/install-packages.sh"
@@ -21,12 +21,10 @@ case "$ID" in
     if [ "$ID:$VERSION_ID" = 'ubuntu:26.04' ] || [ "$ID:$VERSION_ID" = 'debian:13' ]; then
       packages+=(libkf6kio-dev)
     fi
-    # The AppImage job installs its own packages in this same transaction (PUTGD_EXTRA_PACKAGES, words),
-    # so one apt run either comes entirely online or entirely from the package snapshot (#1652).
+    # The AppImage image build installs its extra packages in this same apt transaction (PUTGD_EXTRA_PACKAGES, words).
     # shellcheck disable=SC2206
     packages+=(${PUTGD_EXTRA_PACKAGES:-})
-    # PUTGD_INSTALL_OPTIONS (words) goes to the install: the package snapshot prefetch runs this same list with
-    # --download-only --reinstall, so it can't drift from what the AppImage job installs.
+    # Optional extra flags passed to tools/ci/install-packages.sh (PUTGD_INSTALL_OPTIONS, words).
     # shellcheck disable=SC2086
     bash "$install" ${PUTGD_INSTALL_OPTIONS:-} "${packages[@]}"
     ;;
