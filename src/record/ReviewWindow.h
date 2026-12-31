@@ -35,6 +35,7 @@ class QStackedWidget;
 class QVBoxLayout;
 class QThread;
 class QToolButton;
+class QWindow;
 namespace putgd { class FileDialog; }
 namespace putgd::Ui { class WindowHeader; class Banner; class SegmentTrack; }
 
@@ -112,6 +113,7 @@ public:
     bool actualSize() const { return actual_; }
     int zoomPercent() const;
     int fitZoomPercent() const;
+    void handleDevicePixelRatioChange();
     // #1613: pans a picture at 100 % by source pixels (the arrow keys and
     // recording.review viewerPan); the pan clamps so the picture stays in view.
     void panBy(const QPointF& sourcePixels);
@@ -213,6 +215,7 @@ private:
     std::shared_ptr<MaskNames> maskNames_;
     QString selected_, hovered_, armed_, error_;
     bool playing_ = false, actual_ = false;
+    qreal observedDpr_ = 0.0;
     int rightInset_ = 0;
     QPointF pan_;  // at 100 %: the source point at the area's centre, minus the source centre
     enum class Drag { None, Create, Move, Resize, Pan } drag_ = Drag::None;
@@ -683,6 +686,7 @@ private:
     std::shared_ptr<std::atomic_bool> playStop_, playEnded_;
     bool playing_ = false;
     double speed_ = 1.0;
+    QPointer<QWindow> screenHandle_;
     bool exporting_ = false, closing_ = false;
     // The control with the keyboard before a copy is saved, and the one the person moved it to meanwhile (#3499).
     QPointer<QWidget> keyboardBefore_, keyboardChosen_;

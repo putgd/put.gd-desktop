@@ -152,6 +152,32 @@ private slots:
         emit review.windowHandle()->screenChanged(review.screen());
         QCOMPARE(review.size(), ReviewWindow::defaultSize());
     }
+    // #4520: when the real display scale arrives after open or the window moves
+    // between monitors with different scales, Fit refreshes without a click.
+    void fitPercentRefreshesOnDevicePixelRatioAndScreenChange() {
+        const auto anyScreen = qScopeGuard([] { Ui::setScreenRoomOverride({}); });
+        Ui::setScreenRoomOverride({1280, 720});
+        ReviewWindow review(options(), config());
+        review.show();
+        QVERIFY(putgd::test::waitForWindowExposed(&review));
+        auto* view = review.findChild<FrameView*>("frame");
+        auto* fitButton = review.findChild<QToolButton*>("pictureZoomFit");
+        QVERIFY(view && fitButton);
+        const QString expected = putgd::strings::record::review_window::fit_zoom_percent(view->fitZoomPercent());
+        QSignalSpy zoomSpy(view, &FrameView::zoomChanged);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+        fitButton->setText(QStringLiteral("Fit · 999%"));
+        QEvent dprEvent(QEvent::DevicePixelRatioChange);
+        QCoreApplication::sendEvent(view, &dprEvent);
+        QVERIFY(zoomSpy.count() >= 1);
+        QCOMPARE(fitButton->text(), expected);
+#endif
+        zoomSpy.clear();
+        fitButton->setText(QStringLiteral("Fit · 999%"));
+        emit review.windowHandle()->screenChanged(review.screen());
+        QVERIFY(zoomSpy.count() >= 1);
+        QCOMPARE(fitButton->text(), expected);
+    }
     // #3045: Fit shows the whole picture above the playback bar on 1280x720 and 1366x768 at 150% and in the
     // smallest window on a large screen, also with the rows that sound or a selected blur adds.
     void fitShowsTheWholePictureInASmallWindow_data() {
