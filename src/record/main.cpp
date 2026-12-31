@@ -14,6 +14,7 @@
 #include "BundledRuntime.h"
 #include "Poster.h"
 #include "ClipExporter.h"
+#include "ExportProcess.h"
 #include "Filmstrip.h"
 #include "DebugLog.h"
 #include "AvSync.h"
@@ -253,6 +254,11 @@ int main(int argc, char** argv) {
         if (auto error = record::measureClicks(QString::fromLocal8Bit(argv[2]), watches, result)) { std::fprintf(stderr, "%s: %s\n", qPrintable(error.code), qPrintable(error.message)); return 1; }
         std::printf("%s\n", QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
         return 0;
+    }
+    if (argc == 3 && std::strcmp(argv[1], "--export") == 0 && std::strcmp(argv[2], "-") == 0) {
+        // The review's own exports (ExportProcess.h).
+        QCoreApplication app(argc, argv);
+        return record::serveExport();
     }
     if (argc >= 4 && std::strcmp(argv[1], "--export") == 0) {
         // Lab diagnostic: export a working clip the way the review does and
