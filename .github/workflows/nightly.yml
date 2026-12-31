@@ -85,6 +85,23 @@ jobs:
       PUTGD_DROPBOX_APP_KEY: ${{ secrets.PUTGD_DROPBOX_APP_KEY }}
       SITE_DISPATCH_TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}
 
+  cleanup-failed:
+    # `publish` removes old nightlies last, under its lock. When that fails for good, the new nightly
+    # is still complete, so nothing waits for this job. It only turns the run red (#4539).
+    name: Old nightlies were not removed
+    needs: publish
+    # `published_tag` is empty when another run published this commit first: then nothing was removed either.
+    if: >-
+      !cancelled() && needs.publish.result == 'success' &&
+      needs.publish.outputs.published_tag != '' && needs.publish.outputs.cleanup != 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: |
+          echo "::error title=Old nightlies were not removed::See the step 'Prune older nightly releases' of the publish job. The new nightly is published."
+          exit 1
+
   ui-catalog:
     # Exact-build offscreen catalog for desktop acceptance. It never gates publication.
     name: UI catalog
