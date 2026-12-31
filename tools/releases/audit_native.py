@@ -52,6 +52,8 @@ DESKTOP_ASSETS = ("share/applications/putgd.desktop", "share/applications/putgd-
                   # extension.js imports its English from here (src/strings/en/, cmake/Strings.cmake).
                   "share/gnome-shell/extensions/putgd@put.gd/strings.js",
                   "share/putgd/autostart/putgd.desktop",
+                  # Tells a put.gd that is still running about the update (#4571).
+                  "share/putgd/package-updated.sh",
                   # AppStream: software centres list put.gd and its updates as an application.
                   "share/metainfo/gd.put.Putgd.metainfo.xml")
 

@@ -42,6 +42,7 @@
 #include "app/AppImageHandover.h"
 #include "app/ResidentSession.h"
 #include "app/UiProcessController.h"
+#include "app/PackageUpdate.h"
 #include "app/UploadClient.h"
 #include "app/RecordingHelperBackend.h"
 #include "app/ScrollHelperBackend.h"
@@ -180,9 +181,13 @@ int confirmPackageRestart(int argc,char** argv) {
  app.setWindowIcon(putgd::Ui::icon("brand"));
  putgd::Ui::apply(app);
  auto body=putgd::strings::core::native_upgrade::restart();
+ // Chosen in the notice or the first question already: ask again only when something is in the way.
+ bool chosen=argc==6&&std::strcmp(argv[5],"chosen")==0;
  for(;;) {
-  std::unique_ptr<QMessageBox> box(putgd::Ui::confirm(nullptr,words::updated(),body,words::restart(),words::later(),false));
-  if(box->exec()!=QMessageBox::Yes)return 0;
+  if(!std::exchange(chosen,false)) {
+   std::unique_ptr<QMessageBox> box(putgd::Ui::confirm(nullptr,words::updated(),body,words::restart(),words::later(),false));
+   if(box->exec()!=QMessageBox::Yes)return 0;
+  }
   const auto result=putgd::handover::restartNativeResident(pid,start);
   switch(result) {
   case Restart::Editor:body=words::finish_edit();break;
@@ -201,6 +206,27 @@ int confirmPackageRestart(int argc,char** argv) {
   }
  }
 }
+// `--package-updated ask` (#4571): a screenshot, recording or upload just failed because the package was
+// updated under the running put.gd. Asked once: Not now lasts until the restart. The answer goes to the launcher, which can tell what is in the way.
+int askPackageRestart(int argc,char** argv) {
+ namespace words=putgd::strings::resident::handover;
+ using putgd::packageUpdate::Mark;
+ const auto resident=putgd::packageUpdate::replacedResident();
+ if(!resident.pid||putgd::packageUpdate::marked(resident,Mark::Declined))return 0;
+ QApplication app(argc,argv);
+ {
+  // The same lock as the question above, so there is one at a time.
+  QLockFile dialog(putgd::LocalServer::defaultSocketPath()+QStringLiteral(".restart-%1").arg(resident.pid));
+  dialog.setStaleLockTime(0);
+  if(!dialog.tryLock())return 0;
+  app.setDesktopFileName("putgd");
+  app.setWindowIcon(putgd::Ui::icon("brand"));
+  putgd::Ui::apply(app);
+  std::unique_ptr<QMessageBox> box(putgd::Ui::confirm(nullptr,words::updated(),words::updated_notice(),words::restart(),words::later(),false));
+  if(box->exec()!=QMessageBox::Yes){putgd::packageUpdate::setMark(resident,Mark::Declined);return 0;}
+ }
+ return putgd::packageUpdate::restart()?0:1;
+}
 // #490: hand off only to a resident whose login session is still running. One
 // left behind by an ended session belongs to that session's X server, and its
 // captures fail. The launcher reads the resident's process from the activation
@@ -209,7 +235,7 @@ int confirmPackageRestart(int argc,char** argv) {
 // records what was done, for the log.
 // #2976: when a newly opened AppImage reaches a running AppImage resident, ask
 // it to hand over atomically while nothing is in progress.
-int activateResident(const QString& view,bool background,QJsonObject& replaced,QJsonObject& handedOver,bool allowHandover=true) {
+int activateResident(const QString& view,bool background,QJsonObject& replaced,QJsonObject& handedOver,bool allowHandover=true,bool restartChosen=false) {
  const auto path=putgd::LocalServer::defaultSocketPath();
  putgd::ResidentSession session;
  const auto admit=[&session](const putgd::LocalPeer& peer){
@@ -310,8 +336,9 @@ int activateResident(const QString& view,bool background,QJsonObject& replaced,Q
     if(packageUpdate&&((ok&&result["reason"]=="not_appimage")||
        (!ok&&(errorCode=="unknown_method"||errorCode=="invalid_request")))) {
      launcherError(putgd::strings::core::native_upgrade::restart());
-     return putgd::host::startDetached(image,{"--confirm-package-restart",QString::number(activation.peer.pid),
-                                            QString::number(activation.peer.start),view})?0:1;
+     QStringList question{"--confirm-package-restart",QString::number(activation.peer.pid),QString::number(activation.peer.start),view};
+     if(restartChosen)question.append("chosen");
+     return putgd::host::startDetached(image,question)?0:1;
     }
     if(!ok&&(errorCode==QLatin1String("unknown_method")||errorCode==QLatin1String("invalid_request"))) {
      // Older resident (e.g. stable 26.1221.9027) has no atomic handover method
@@ -386,7 +413,11 @@ putgd::Error checkpointFile(const QString& path,const QJsonObject& data) {
 }
 }
 int main(int argc,char* argv[]) {
- if(argc==5&&std::strcmp(argv[1],"--confirm-package-restart")==0)return confirmPackageRestart(argc,argv);
+ if((argc==5||argc==6)&&std::strcmp(argv[1],"--confirm-package-restart")==0)return confirmPackageRestart(argc,argv);
+ if(argc>=2&&std::strcmp(argv[1],"--package-updated")==0)
+  return argc==3&&std::strcmp(argv[2],"ask")==0?askPackageRestart(argc,argv):putgd::packageUpdate::runNotice(argc,argv);
+ const bool restartChosen=qEnvironmentVariableIsSet(putgd::packageUpdate::restartChosen);
+ qunsetenv(putgd::packageUpdate::restartChosen);
  // A file manager's "Upload with put.gd" (#1105): a short-lived client that
  // hands the selection to the resident. It never becomes the resident.
  if(putgd::UploadClient::requested(argc,argv))return putgd::UploadClient::run(argc,argv);
@@ -462,7 +493,7 @@ int main(int argc,char* argv[]) {
  const auto backgroundOnly=parser.isSet("background")&&!parser.isSet("history")&&!parser.isSet("activity");
  const auto view=parser.isSet("history")?QStringLiteral("history"):parser.isSet("activity")?QStringLiteral("activity"):QStringLiteral("settings");
  QJsonObject replacedResident,handedOverResident;
- const int activation=activateResident(view,backgroundOnly,replacedResident,handedOverResident);if(activation>=0)return activation;
+ const int activation=activateResident(view,backgroundOnly,replacedResident,handedOverResident,true,restartChosen);if(activation>=0)return activation;
  auto endpoint=std::make_unique<putgd::LocalIpcServer>();
  const auto listening=putgd::LocalServer::claim(*endpoint);if(!listening) {
   if(listening.error.code=="session_running"){
@@ -1611,6 +1642,12 @@ int main(int argc,char* argv[]) {
   // The copy AppRun makes for the desktop's window icons. An existing one stays.
   const QDir cache(QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)+"/putgd");
   if(cache.mkpath("."))QFile::copy(QDir(qEnvironmentVariable("APPDIR")).filePath("usr/share/icons/hicolor/scalable/apps/putgd.svg"),cache.filePath("putgd.svg"));
+ });
+ // #4571: the same for a package, whose update leaves this version running with files that no longer fit
+ // it. Its script shows the notice too, and the notice shows only once; this covers a system where it can't.
+ putgd::AppImageWatch package(runningAppImage.isAppImage||runningAppImage.imagePath.isEmpty()?QString{}:putgd::nativeUpgrade::executable,5000);
+ QObject::connect(&package,&putgd::AppImageWatch::returned,&app,[]{
+  if(putgd::nativeUpgrade::replaced(QCoreApplication::applicationPid()))putgd::host::startDetached("/usr/bin/putgd-launcher",{"--package-updated"});
  });
  // The login script carries the image's update information; after an install
  // (a channel switch changes it, #344) write it from the new image at once.

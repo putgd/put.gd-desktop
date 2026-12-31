@@ -32,6 +32,7 @@
 #include "core/HelperFiles.h"
 #include "encrypt/PageBundle.h"
 #include "core/HostEnvironment.h"
+#include "core/NativeUpgrade.h"
 #include "FileUploads.h"
 #include "core/DestinationRules.h"
 #include "core/ImageTypes.h"
@@ -1451,7 +1452,7 @@ void OperationService::checkFinished(const QString& id,std::shared_ptr<Job> shar
   if(op.settings.archive.keepUploads&&op.state()!=OperationState::Editing&&(!job.payload.image.isNull()||!job.payload.bytes.isEmpty()||!job.payload.files.isEmpty())){
    logging::warning(logOperation(),"Sensitive text check failed; saving the capture locally only",{{"operationId",id},{"error",logging::errorFields(outcome->error)}});
    // Added to a note the capture already has (a scrolling capture's), never in place of it.
-   const auto why=putgd::strings::resident::operation_service::sensitive_check_failed();op.note=op.note.isEmpty()?why:op.note+" "+why;
+   const auto why=nativeUpgrade::replaced(QCoreApplication::applicationPid())?putgd::strings::resident::operation_service::sensitive_check_updated():putgd::strings::resident::operation_service::sensitive_check_failed();op.note=op.note.isEmpty()?why:op.note+" "+why;
    job.localOnly=true;op.destination={};enqueue(std::move(job));next();return;
   }
   job.payload={};

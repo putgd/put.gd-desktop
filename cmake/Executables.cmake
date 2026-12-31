@@ -31,7 +31,7 @@ install(TARGETS putgd-cli RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 # network URIs through the host's GIO in-process (GVfs FUSE paths).
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(PUTGD_GIO REQUIRED IMPORTED_TARGET gio-2.0)
-add_library(putgd_upload_client STATIC src/app/UploadClient.cpp)
+add_library(putgd_upload_client STATIC src/app/UploadClient.cpp src/app/PackageUpdate.cpp)
 # It talks to the resident over LocalIpc's raw socket, not QtNetwork: the
 # resident maps no libQt6Network at idle (acceptance matrix gate C, #1149).
 target_link_libraries(putgd_upload_client PUBLIC putgd_app putgd_session_protocol Qt6::DBus PRIVATE PkgConfig::PUTGD_GIO)

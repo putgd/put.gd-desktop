@@ -24,6 +24,7 @@
 #include "ScrollInjectors.h"
 #include "ipc/UiControl.h"
 #include "core/BuildInfo.h"
+#include "core/NativeUpgrade.h"
 #include "ipc/StdioDevice.h"
 #include "ui/Theme.h"
 #include "ui/Fonts.h"
@@ -347,6 +348,8 @@ int main(int argc, char** argv) {
     QObject::connect(&session, &record::RecordSession::event, &app, forward);
     QObject::connect(&control, &UiControl::frame, &app, [&](const QString& type, const QString&, const QJsonObject& payload) {
         if (type == "bootstrap") {
+            // #4571: an older resident is about to reap this helper for its build.
+            if (!ready) nativeUpgrade::offerRestart(payload, build);
             if (ready || payload["role"].toString() != "record" || !payload["nonce"].isString() || !payload["generation"].isString() || !payload["build"].isObject()) { app.exit(3); return; }
             if (payload.contains("session") && payload["session"].toString() != "scroll") { app.exit(3); return; }
             envelope = {{"role", "record"}, {"nonce", payload["nonce"]}, {"generation", payload["generation"]}};
