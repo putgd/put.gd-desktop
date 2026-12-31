@@ -152,7 +152,8 @@ design was agreed by a council in the
 - **Opens at 1440×900**, or smaller to fit the screen, by the same rule as the other
   put.gd windows ([responsive layout](../visual-language.md#responsive-layout)).
 - **Five full-width bands** fill the window (retiring the permanent 280 px right
-  sidebar, #2518):
+  sidebar, #2518;
+  [2026-12-10-review-window-workbench-qt6](https://github.com/putgd/put.gd-evidence/tree/60a6cef890ac5961bf2f08c68c399498e0092520/records/2026-12-10-review-window-workbench-qt6)):
   1. **Unified header & tools** (`Ui::WindowHeader(Density::Compact)` on CSD
      desktops, standalone tool row under `PUTGD_SYSTEM_DECORATIONS=1`):
      "Review recording", Select **V**, Cut **C**, Redact **X**, Blur **B**, Annotate, Undo,

@@ -334,7 +334,9 @@ offset table rewritten. The output is identical on all 178 captures, on Arch's m
 small LSTM-only English model. A model with no LSTM entry is refused as `language_unavailable`,
 not run on the legacy engine at about five times the memory. The memory budget grows by the
 trimmed size of an extra language, not the file's size. The receipts still record each data
-file's own size and SHA-256.
+file's own size and SHA-256. On Arch's model, before and after the trim, on m74: English 112
+to 54 MiB for a paragraph and 137 to 120 MiB for a dense 24 MP page, and three languages
+(53,117,539 bytes) 155 to 81 MiB and 180 to 115 MiB.
 
 ### Time budget
 
@@ -3481,42 +3483,6 @@ candidate's resident took five more minor faults at the median, with no major fa
 bytes larger (11,827,296 against 11,260,112). The study did not resolve a tail shift to one stage. It used an owned
 override-redirect X11 window as the canvas because the managed one failed pixel admission, so its absolute times
 are not comparable with the first run's.
-
-### Measurements
-
-Recognition costs roughly a millisecond a character on each core. A paragraph takes about half a
-second. A region packed with text or a whole 4K screen takes several seconds. These are
-measurements of the helper alone, taken on the engine round four code (#1462), not acceptance of a
-put.gd build. Times are `TextJob`'s `totalMs` (spawn to the result read back), so they leave out
-the parent's grey conversion and the clipboard. Release builds, up to four engines (the cap before
-#1812), peak is the helper's VmHWM. m74 is an i5-6500T on Mint 22.3 with distribution Tesseract 5.3.4. k72 uses
-Tesseract 5.5.4 built from source.
-
-| Input | m74 time and peak | k72 time and peak |
-| --- | --- | --- |
-| Paragraph (540 by 80) | 0.29 s, 46 MiB | 0.16 s, 36 MiB |
-| 1 MP dense region | 0.64 s, 82 MiB | 0.34 s, 73 MiB |
-| Dense terminal, 8,739 characters, 1001 by 990 | 2.55 s, 120 MiB | 1.32 s, 79 MiB |
-| 4K tiled UI | 6.08 s, 72 MiB | 4.26 s, 58 MiB |
-| Dense 4K text | 10.7 s, complete, 101 MiB | 5.7 s, 80 MiB |
-| 24 MP tiled UI | 6.3 s, 111 MiB | 3.2 s, 102 MiB |
-| Dense 24 MP text | 15.8 s, cut, 116 MiB | 13.1 s, 87 MiB |
-| GNOME 4K screen, light | 5.5 s, 89 MiB | 3.4 s, 79 MiB |
-| GNOME 4K screen, dark | 6.9 s, 90 MiB | 2.0 s, 81 MiB |
-
-- Every input in this table stays inside the 128 MiB budget it was measured under. The 320 MiB
-  budget of #1808 gives large screens more engines and higher peaks; see Bounds and budgets.
-- The dense terminal with a different number of engines on m74: 1 engine 6.72 s (86 MiB), 2
-  3.51 s (87 MiB), 3 2.52 s (104 MiB) and 4 2.55 s (120 MiB). Four take no less time than three
-  because 8 strips do not divide evenly. With four engines about 3,400 characters are read a
-  second on m74 and 6,600 on k72.
-- End to end on m74 on the final candidate: see the latency table above.
-- Engine start takes 115 to 153 milliseconds on m74 and d69, which is the model load.
-- With three languages (eng, deu and fra, 2.6 MB beyond English) the final peaks are in the table above.
-  English alone peaked at 106 MiB of `RLIMIT_DATA`'s data against its then 192 MiB limit (m74, measured on the code of #1452; the limit is 480 MiB since #1808).
-- On Arch's model, before and after the trim, on m74: English 112 to 54 MiB for a paragraph and 137 to
-  120 MiB for a dense 24 MP page, and three languages (53,117,539 bytes) 155 to 81 MiB and 180 to 115
-  MiB.
 
 ### Script check cost (#1981)
 
