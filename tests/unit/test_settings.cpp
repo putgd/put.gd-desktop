@@ -14,6 +14,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <limits>
 #include "fixtures/Waits.h"
 #ifdef Q_OS_UNIX
 #include "fixtures/FileSizeLimit.h"
@@ -48,6 +49,65 @@ private slots:
         QCOMPARE(pin.rect, QRect(-300, 140, 200, 100));
         pin.keepVisible({outputs.first()});
         QCOMPARE(pin.rect.center(), outputs.first().center());
+    }
+    void pinInitialRectScalesImagePixelsByDisplayScale() {
+        using putgd::PinGeometry;
+        // 100%: 400x220 opens at 400x220 logical, centered.
+        const QRect avail100(0, 0, 1920, 1036);
+        const QRect r100 = PinGeometry::initialRect({400, 220}, avail100, 1.0);
+        QCOMPARE(r100.size(), QSize(400, 220));
+        QCOMPARE(r100.center(), avail100.center());
+
+        // 125% and 175%: exact logical sizes map 1:1 to physical pixels.
+        QCOMPARE(PinGeometry::initialRect({300, 150}, QRect(0, 0, 1536, 864), 1.25).size(), QSize(240, 120));
+        QCOMPARE(PinGeometry::initialRect({350, 175}, QRect(0, 0, 1097, 617), 1.75).size(), QSize(200, 100));
+
+        // 150%: 400x220 opens at 267x147 logical (~400x220 physical), not 400x220 logical.
+        const QRect avail150(0, 0, 1280, 690);
+        QCOMPARE(PinGeometry::initialRect({400, 220}, avail150, 1.5).size(), QSize(267, 147));
+        // 900x500 fits inside half the 150% screen (640x345 logical) without clamping.
+        QCOMPARE(PinGeometry::initialRect({900, 500}, avail150, 1.5).size(), QSize(600, 334));
+
+        // 200%: 400x220 opens at 200x110 logical (400x220 physical); 900x500 fits without clamping.
+        const QRect avail200(0, 0, 960, 500);
+        QCOMPARE(PinGeometry::initialRect({400, 220}, avail200, 2.0).size(), QSize(200, 110));
+        QCOMPARE(PinGeometry::initialRect({900, 500}, avail200, 2.0).size(), QSize(450, 250));
+
+        // Full-screen image at 200% still clamps to half the available screen area.
+        QCOMPARE(PinGeometry::initialRect({1920, 1080}, avail200, 2.0).size(), QSize(444, 250));
+
+        // Invalid scales fall back safely to 1.0.
+        QCOMPARE(PinGeometry::initialRect({400, 220}, avail100, 0.0).size(), QSize(400, 220));
+        QCOMPARE(PinGeometry::initialRect({400, 220}, avail100, -1.5).size(), QSize(400, 220));
+        QCOMPARE(PinGeometry::initialRect({400, 220}, avail100, std::numeric_limits<qreal>::quiet_NaN()).size(), QSize(400, 220));
+    }
+    void pinInitialScaleFallsBackOnOlderWaylandQt() {
+        using putgd::PinGeometry;
+        // Qt < 6.5 on Wayland has no fractional-scale protocol and reports 2 at 125%/150%;
+        // keep 1.0 so pins never shrink smaller than the picture's real pixel size.
+        QCOMPARE(PinGeometry::initialScale(2.0, true, QT_VERSION_CHECK(6, 4, 2)), 1.0);
+        QCOMPARE(PinGeometry::initialRect({400, 220}, QRect(0, 0, 1280, 690),
+                                          PinGeometry::initialScale(2.0, true, QT_VERSION_CHECK(6, 4, 2))).size(),
+                 QSize(400, 220));
+        // X11 on Qt 6.4.2 and Wayland on Qt >= 6.5 keep the reported scale.
+        QCOMPARE(PinGeometry::initialScale(2.0, false, QT_VERSION_CHECK(6, 4, 2)), 2.0);
+        QCOMPARE(PinGeometry::initialScale(1.5, false, QT_VERSION_CHECK(6, 4, 2)), 1.5);
+        QCOMPARE(PinGeometry::initialScale(1.5, true, QT_VERSION_CHECK(6, 5, 0)), 1.5);
+        QCOMPARE(PinGeometry::initialScale(2.0, true, QT_VERSION_CHECK(6, 10, 0)), 2.0);
+        // Invalid scales fall back safely to 1.0.
+        QCOMPARE(PinGeometry::initialScale(0.0, false, QT_VERSION_CHECK(6, 10, 0)), 1.0);
+        QCOMPARE(PinGeometry::initialScale(-2.0, true, QT_VERSION_CHECK(6, 10, 0)), 1.0);
+        QCOMPARE(PinGeometry::initialScale(std::numeric_limits<qreal>::quiet_NaN(), true, QT_VERSION_CHECK(6, 10, 0)), 1.0);
+    }
+    void pinOneToOneMatchesUnscaledLogicalSizes() {
+        using putgd::PinGeometry;
+        QVERIFY(PinGeometry::isOneToOne({400, 220}, {400, 220}, 1.0, 100));
+        QVERIFY(PinGeometry::isOneToOne({267, 147}, {400, 220}, 1.5, 100));
+        QVERIFY(PinGeometry::isOneToOne({200, 110}, {400, 220}, 2.0, 100));
+        QVERIFY(!PinGeometry::isOneToOne({220, 121}, {400, 220}, 2.0, 110));
+        QVERIFY(!PinGeometry::isOneToOne({444, 250}, {1920, 1080}, 2.0, 100));
+        QVERIFY(!PinGeometry::isOneToOne({6, 6}, {10, 10}, 2.0, 110));
+        QVERIFY(PinGeometry::isOneToOne({960, 540}, {1920, 1080}, 2.0, 200));
     }
     void pinsRequireAStackingBackend() {
         using namespace putgd;

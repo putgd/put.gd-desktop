@@ -21,6 +21,8 @@
 #include <QUuid>
 #include <QBuffer>
 #include <QElapsedTimer>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QSemaphore>
 #include <QImage>
 #include <atomic>
@@ -2506,6 +2508,78 @@ private slots:
   }
 
   operations.shutdown();
+ }
+ void pinHelperScalesInitialGeometryByDisplayScale() {
+  // #4557: unplaced pins (from editor or History) open at 1:1 physical pixels on scaled displays,
+  // while region pins keep their explicit logical desktop rectangle.
+  QImage image(240, 120, QImage::Format_ARGB32);
+  image.fill(Qt::magenta);
+  QByteArray png;
+  {
+   QBuffer buffer(&png);
+   QVERIFY(buffer.open(QIODevice::WriteOnly));
+   QVERIFY(image.save(&buffer, "PNG"));
+  }
+  const QString helper = QCoreApplication::applicationDirPath() + "/putgd-ui";
+  const auto runCase = [&](const QString& scale, const QRect& explicitRect) -> QJsonObject {
+   QProcess proc;
+   QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+   env.insert("QT_QPA_PLATFORM", "offscreen");
+   env.insert("QT_SCALE_FACTOR", scale);
+   proc.setProcessEnvironment(env);
+   proc.start(helper, {"--pin"});
+   if (!proc.waitForStarted(5000)) return {};
+   const QJsonObject header{
+    {"id", "test-pin"},
+    {"bytes", double(png.size())},
+    {"layer", false},
+    {"gnome", false},
+    {"appearance", "dark"},
+    {"focusOnPress", false},
+    {"x", explicitRect.x()},
+    {"y", explicitRect.y()},
+    {"width", explicitRect.width()},
+    {"height", explicitRect.height()}
+   };
+   proc.write(QJsonDocument(header).toJson(QJsonDocument::Compact) + '\n');
+   proc.write(png);
+   QByteArray out;
+   QElapsedTimer timer;
+   timer.start();
+   while (timer.elapsed() < 5000 && !out.contains('\n')) {
+    if (!proc.waitForReadyRead(200) && proc.state() == QProcess::NotRunning) break;
+    out += proc.readAllStandardOutput();
+   }
+   proc.closeWriteChannel();
+   if (!proc.waitForFinished(3000)) {
+    proc.kill();
+    proc.waitForFinished(1000);
+   }
+   const int nl = out.indexOf('\n');
+   if (nl < 0) return {};
+   return QJsonDocument::fromJson(out.left(nl)).object();
+  };
+
+  const QJsonObject s100 = runCase("1", {});
+  QCOMPARE(s100["event"].toString(), QStringLiteral("state"));
+  QCOMPARE(s100["width"].toInt(), 240);
+  QCOMPARE(s100["height"].toInt(), 120);
+
+  const QJsonObject s150 = runCase("1.5", {});
+  QCOMPARE(s150["event"].toString(), QStringLiteral("state"));
+  QCOMPARE(s150["width"].toInt(), 160);
+  QCOMPARE(s150["height"].toInt(), 80);
+
+  const QJsonObject s200 = runCase("2", {});
+  QCOMPARE(s200["event"].toString(), QStringLiteral("state"));
+  QCOMPARE(s200["width"].toInt(), 120);
+  QCOMPARE(s200["height"].toInt(), 60);
+
+  // Explicit region pin keeps its logical rectangle unchanged at 150%.
+  const QJsonObject explicitPin = runCase("1.5", QRect(50, 50, 180, 90));
+  QCOMPARE(explicitPin["event"].toString(), QStringLiteral("state"));
+  QCOMPARE(explicitPin["width"].toInt(), 180);
+  QCOMPARE(explicitPin["height"].toInt(), 90);
  }
 };
 QTEST_GUILESS_MAIN(OperationsTest)

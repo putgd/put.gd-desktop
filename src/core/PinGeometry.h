@@ -2,6 +2,9 @@
 #include <QRect>
 #include <QList>
 #include <QString>
+#include <QtGlobal>
+#include <algorithm>
+#include <cmath>
 
 namespace putgd {
 enum class PinBackend { Unsupported, X11, LayerShell, Gnome };
@@ -18,6 +21,33 @@ struct PinGeometry {
  QRect rect;
  QSize original;
  int zoom=100,opacity=100;
+ static qreal initialScale(qreal reportedScale,bool wayland,int qtVersion=QT_VERSION) {
+  // Qt older than 6.5 lacks wp_fractional_scale_v1 and reports the rounded-up
+  // integer wl_output scale (for example 2 at 125% or 150%), which would shrink
+  // pinned images below their actual pixel size. Keep today's 1.0 sizing there.
+  if(wayland&&qtVersion<QT_VERSION_CHECK(6,5,0))return 1.0;
+  return (std::isfinite(reportedScale)&&reportedScale>0.0)?reportedScale:1.0;
+ }
+ static QRect initialRect(const QSize& imagePixels,const QRect& available,qreal scale) {
+  const qreal dpr=(std::isfinite(scale)&&scale>0.0)?scale:1.0;
+  QSize size(std::max(1,int(std::ceil(imagePixels.width()/dpr-1e-6))),
+             std::max(1,int(std::ceil(imagePixels.height()/dpr-1e-6))));
+  const QSize limit=(available.size()/2).expandedTo(QSize(1,1));
+  if(size.width()>limit.width()||size.height()>limit.height())
+   size.scale(limit,Qt::KeepAspectRatio);
+  QRect placement(QPoint(),size.expandedTo(QSize(1,1)));
+  placement.moveCenter(available.center());
+  return placement;
+ }
+ static bool isOneToOne(const QSize& logicalArea,const QSize& imagePixels,qreal scale,int zoomPercent) {
+  if(logicalArea.isEmpty()||imagePixels.isEmpty()||!std::isfinite(scale)||scale<=0.0)return false;
+  const qreal physW=logicalArea.width()*scale;
+  const qreal physH=logicalArea.height()*scale;
+  const qreal tolerance=std::max<qreal>(1.0,scale);
+  if(zoomPercent==100&&std::abs(physW-imagePixels.width())<=tolerance&&std::abs(physH-imagePixels.height())<=tolerance)
+   return true;
+  return std::abs(physW-imagePixels.width())<0.5&&std::abs(physH-imagePixels.height())<0.5;
+ }
  void scale(int percent,QPoint anchor) {
   zoom=qBound(10,percent,800);
   const auto size=(original*(zoom/100.)).expandedTo(QSize(1,1));
