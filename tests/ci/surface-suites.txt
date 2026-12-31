@@ -77,6 +77,7 @@ tests/desktop/test_surface_shell_drop.py
 tests/desktop/test_surface_shell_health.py
 tests/desktop/test_surface_shell_menus.py
 tests/desktop/test_surface_shortcut_checks.py
+tests/desktop/test_surface_starting.py
 tests/desktop/test_surface_startup.py
 tests/desktop/test_surface_tier1_blockers.py
 tests/desktop/test_surface_tray_look.py
