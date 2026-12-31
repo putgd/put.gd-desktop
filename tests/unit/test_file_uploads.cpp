@@ -605,9 +605,12 @@ private slots:
   reading=true;readable=false;const auto kept=start();QVERIFY(!kept.isEmpty());reading=false;
   const auto failed=finished(kept);
   QCOMPARE(failed["state"].toString(),QString("failed"));QCOMPARE(failed["error"].toObject()["code"].toString(),QString("credential_setup_required"));
+  // "failed" is saved a moment before the upload is over, and until then a Retry is refused.
+  PUTGD_TRY_COMPARE(operations_->diagnostics()["activeOperations"].toInt(),0);
   readable=true;Error error;wait([&](JsonReply reply){operations_->retry(kept,std::move(reply));},&error);
   QVERIFY2(!error,qPrintable(error.message));
   QCOMPARE(finished(kept)["state"].toString(),QString("completed"));QCOMPARE(bound(kept),QString("made-up"));
+  PUTGD_TRY_COMPARE(operations_->diagnostics()["activeOperations"].toInt(),0);
  }
  void cgroupLeaf() {
   QVERIFY(UploadClient::leafUnitIsService("0::/user.slice/user-1000.slice/user@1000.service/app.slice/dbus-:1.2-org.gnome.Nautilus@0.service\n"));
