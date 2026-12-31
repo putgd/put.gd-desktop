@@ -285,6 +285,9 @@ struct SessionOptions {
     std::function<void(const scroll::TrackResult&, const scroll::TrackerHint&, int64_t t)> onFrame;
     // Every wheel step: notches, and where.
     std::function<void(int notches, RunPoint at)> onStep;
+    // The look at the page's end from a margin: whether the frame proved the page still, how many rows of the
+    // screen the last step changed, and whether the step before was cut short.
+    std::function<void(bool still, int changedRows, bool cutShort)> onMarginEnd;
 };
 
 class ScrollSession {
@@ -462,7 +465,9 @@ private:
     int64_t changedAt_ = -1, visitedAt_ = -1;
     bool staying_ = false, stillSince_ = false, missedStep_ = false;
     bool provesEnd_ = false;  // the wheel went elsewhere to prove the end, and the page has not moved there yet
-    std::vector<uint64_t> marginDigest_;  // the screen after the last still step in the margin
+    std::vector<uint64_t> seenDigest_, marginDigest_;  // the screen in a step that has moved nothing yet, and after the last still one in a margin
+    double owed_ = 0;         // how far the steps since the page last rested have still to move it
+    bool cutShort_ = false;   // the last step that moved the page ended on the way: the page's end
     // The proof of the end then: rounds since the image last grew, whether the
     // page answered a step up in one, and the round under way.
     int proofs_ = 0, proofNotches_ = 0;

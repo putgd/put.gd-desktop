@@ -13361,7 +13361,8 @@ void testPageUnderBar() {
 
 // #4526: a box with its own scroll bar lies in the middle of the area when the
 // page ends, and the wheel that proves the end there turns the box. It reaches
-// to the right edge, so the page's other margin does not prove the end first (#4583).
+// to the right edge, so the page's other margin does not prove the end first, and
+// the page ends with a whole step, or its last one cut short would do (#4583).
 void testBoxAtPageEnd() {
   constexpr int left = 60, right = 320, inside = 2000;
   const Buf rows = makePage(320, 9000);
@@ -13370,6 +13371,7 @@ void testBoxAtPageEnd() {
   for (const auto& [tall, loses, within] : {std::tuple(180, false, 40), std::tuple(240, false, 40), std::tuple(240, true, 40),
                                             std::tuple(240, false, -30), std::tuple(210, false, -10)}) {
     Page page;
+    page.page = makePage(320, 4980);
     const int top = page.page.h - height + within;
     int turned = 0;
     bool lostThere = false, lostInside = false;
@@ -13450,13 +13452,15 @@ void testBoxAtPageEnd() {
 // #4583: as a forum topic with two logs ends. The upper box reaches past the
 // area's top, and only the page's text and the lower box stand still. From the
 // page's margin the end is proved in the other margin, and no box is turned.
-// Where the boxes reach to that edge, the wheel turns one there and in the middle.
+// Where the boxes reach to that edge, the wheel turns one there and in the middle,
+// but only if the page's last step was a whole one.
 void testCutBoxAtPageEnd() {
   constexpr int left = 8, pitch = 13, inside = 1300;
   for (const auto& [pace, seed, margin] : {std::tuple(20, 1, false), std::tuple(20, 2, false), std::tuple(40, 1, false), std::tuple(40, 2, false),
                                            std::tuple(5000, 1, false), std::tuple(5000, 2, false), std::tuple(20, 1, true), std::tuple(5000, 2, true)}) {
     Page page;
     const int right = margin ? 312 : 320;
+    if (!margin) page.page = makePage(320, 4980);
     page.pace = pace;
     const auto line = [&](Buf& to, int y, int from, int text) {  // one row of pixels of a box's text
       const uint32_t n = uint32_t(text * 1000 + from / pitch) * 2654435761u;
@@ -13492,6 +13496,30 @@ void testCutBoxAtPageEnd() {
     if (margin) check("the end is proved in the other margin", r.end == SessionEnd::PageEnd);
     check("a box that reaches past the area is not taken for the page", r.rows == page.page.h && r.exact);
   }
+}
+
+// #4583: the page's last step is cut short, so its end needs no other proof. The
+// box reaches to the right edge and lies at the centre, and no wheel turns it.
+void testEndOfCutStep() {
+  constexpr int tall = 340;
+  for (const int pace : {20, 40, 5000})
+    for (const int more : {30, 50, 70}) {  // how far the last step moves the page
+      Page page;
+      page.pace = pace;
+      page.page = makePage(320, 4880 + more);
+      const int top = page.page.h - height + 40;
+      int turned = 0;
+      page.hears = [&](int n) {
+        const int y = page.at + page.pointer.y;
+        if (page.pointer.x < 20 || y < top || y >= top + tall) return true;
+        turned += n;
+        return false;
+      };
+      const Result r = run(page, true);
+      std::printf("  a last step of %d, pace %d: the box got %d notches\n", more, pace, turned);
+      check("the end is seen from the page's margin alone", r.end == SessionEnd::PageEnd && r.rows == page.page.h && r.exact);
+      check("no box is turned at the page's end", turned == 0);
+    }
 }
 
 // #4555: two boxes with their own scroll bars lie in the first screen. The
@@ -13874,7 +13902,7 @@ constexpr Group groups[] = {
     {"veil", testSeeThroughBars},
     {"end", testEndByHand},
     {"endsession", session_end::testSessionEndsWhereThePageIs},
-    {"endbox", [] { session_end::testBoxAtPageEnd(); session_end::testCutBoxAtPageEnd(); session_end::testTwoBoxesAtStart(); }},
+    {"endbox", [] { session_end::testBoxAtPageEnd(); session_end::testCutBoxAtPageEnd(); session_end::testEndOfCutStep(); session_end::testTwoBoxesAtStart(); }},
     {"endpointer", session_end::testPointerAtEnd},
     {"endbar", session_end::testPageUnderBar},
     {"endback", session_end::testWayBackAtEnd},
