@@ -207,7 +207,8 @@ protected:
  void leaveEvent(QEvent*)override{controls(false);}
  void closeEvent(QCloseEvent*)override{
   // A person closes a layer with its button, Escape or the middle button. The desktop closes it with its display.
-  if(!pin_.layer||++pin_.refused>5)QCoreApplication::quit();
+  if(!pin_.layer)QCoreApplication::quit();
+  else if(++pin_.refused>5)QCoreApplication::exit(3);
   else pin_.layoutChanged();
  }
  void mousePressEvent(QMouseEvent* e)override{

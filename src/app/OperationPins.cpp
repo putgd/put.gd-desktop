@@ -1,5 +1,6 @@
 #include "core/PinGeometry.h"
 #include "OperationService.h"
+#include "core/Log.h"
 #include "putgd/strings/core.h"
 #include <QCoreApplication>
 #include <QJsonArray>
@@ -24,8 +25,10 @@ struct OperationService::Pin {
  QByteArray png;
  QJsonObject state;
  JsonReply pending;
- bool gnome=false;
+ bool gnome=false,layer=false;
  quint64 change=0;
+ QRect place;
+ int reopened=0;
 };
 
 void OperationService::setPinHandler(const std::shared_ptr<EditorSession>& session) {
@@ -49,21 +52,48 @@ void OperationService::showPin(QByteArray png,QRect rect,JsonReply reply) {
  qsizetype total=png.size();
  for(const auto& pin:std::as_const(screenPins_))total+=pin->png.size();
  if(screenPins_.size()>=12||total>128*1024*1024){reply({"pin_limit",label::limit(),{}},{});return;}
- const auto id=QUuid::createUuid().toString(QUuid::WithoutBraces);
  auto pin=std::make_shared<Pin>();
+ pin->gnome=gnome;pin->layer=layer;pin->png=std::move(png);pin->pending=std::move(reply);
+ startPin(QUuid::createUuid().toString(QUuid::WithoutBraces),pin,rect);
+}
+
+void OperationService::startPin(const QString& id,const std::shared_ptr<Pin>& pin,QRect rect) {
  auto* process=new QProcess(this);
- pin->gnome=gnome;pin->process=process;pin->png=std::move(png);pin->pending=std::move(reply);
+ pin->process=process;
  screenPins_.insert(id,pin);
  process->setStandardErrorFile(QProcess::nullDevice());
  connect(process,&QProcess::readyReadStandardOutput,this,[this,id]{readPin(id);});
- connect(process,&QProcess::finished,this,[this,id]{closePin(id);});
- connect(process,&QProcess::errorOccurred,this,[this,id](QProcess::ProcessError){closePin(id);});
- QTimer::singleShot(8000,process,[this,id]{if(auto p=screenPins_.value(id);p&&p->state.isEmpty())closePin(id);});
+ // A pin that a person closes ends without an error.
+ connect(process,&QProcess::finished,this,[this,id](int code,QProcess::ExitStatus status){
+  if(code==0&&status==QProcess::NormalExit)closePin(id);else reopenPin(id);
+ });
+ connect(process,&QProcess::errorOccurred,this,[this,id](QProcess::ProcessError error){if(error==QProcess::FailedToStart)closePin(id);});
+ QTimer::singleShot(8000,process,[this,id,process]{if(auto p=screenPins_.value(id);p&&p->state.isEmpty()&&process->state()!=QProcess::NotRunning)closePin(id);});
  process->start(QCoreApplication::applicationDirPath()+"/putgd-ui",{"--pin"});
- process->write(line({{"id",id},{"bytes",double(pin->png.size())},{"layer",layer},{"gnome",gnome},{"appearance",editorAppearance_},
-                      {"focusOnPress",adapter=="kde-wayland"},
+ process->write(line({{"id",id},{"bytes",double(pin->png.size())},{"layer",pin->layer},{"gnome",pin->gnome},{"appearance",editorAppearance_},
+                      {"focusOnPress",source_.capabilities()["adapter"].toString()=="kde-wayland"},
                       {"x",rect.x()},{"y",rect.y()},{"width",rect.width()},{"height",rect.height()}}));
  process->write(pin->png);
+}
+
+// The desktop or a fault ended the pin. Its picture may be nowhere else, so it comes back at its place.
+void OperationService::reopenPin(const QString& id) {
+ const auto pin=screenPins_.value(id);
+ if(!pin)return;
+ if(!pin->state.isEmpty())
+  pin->place={pin->state["x"].toInt(),pin->state["y"].toInt(),pin->state["width"].toInt(),pin->state["height"].toInt()};
+ if(stopping_||pin->place.isEmpty()||pin->reopened>=5){closePin(id);return;}
+ ++pin->reopened;
+ logging::warning(logOperation(),"Pin ended by itself",{{"pinId",id},{"reopened",pin->reopened}});
+ const int opacity=pin->state["opacity"].toInt(100);
+ pin->state={};
+ if(pin->pending)std::exchange(pin->pending,{})(pinFailed(),{});
+ QTimer::singleShot(pin->reopened*300,pin->process,[this,id,pin,opacity]{
+  if(screenPins_.value(id)!=pin)return;
+  pin->process->disconnect(this);pin->process->deleteLater();
+  startPin(id,pin,pin->place);
+  if(opacity<100)pin->process->write(line({{"opacity",opacity}}));
+ });
 }
 
 void OperationService::readPin(const QString& id) {

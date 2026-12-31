@@ -764,6 +764,8 @@ private:
  struct Pin;
  QHash<QString,std::shared_ptr<Pin>> screenPins_;
  void showPin(QByteArray png,QRect rect,JsonReply);
+ void startPin(const QString& id,const std::shared_ptr<Pin>& pin,QRect rect);
+ void reopenPin(const QString& id);
  void closePin(const QString& id);
  void setPasteHandler(const std::shared_ptr<EditorSession>&);
  void setPinHandler(const std::shared_ptr<EditorSession>&);
