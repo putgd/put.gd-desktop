@@ -625,6 +625,7 @@ void HistoryModel::refresh(){
   });
  });
 }
+void HistoryModel::updateTimes(){if(!rows_.isEmpty())emit dataChanged(index(0),index(rows_.size()-1),{CreatedRole,DayRole,SectionRole});}
 void HistoryModel::rebuild(){
  // #2287: one row per stored file. Several files from one upload (a file manager selection, copied files on the
  // clipboard) are several rows, as the user chose several files; a page of History is then a page of rows too.
