@@ -212,11 +212,12 @@ FrameView ScrollTracker::onSameRows(const FrameView& given, LineSplit& split) {
 
 // Dolphin's status bar floats over the names of its list (#2708). Between two lines its
 // upright edge looks the same a step further down, as if it were the page. A line of
-// the page moves with it, both ends of an overlay's edge stay on their rows.
+// the page moves with it, both ends of an overlay's edge stay on their rows. What is
+// longer divides the columns of a table, and what repeats further down is in its rows.
 void ScrollTracker::noteOverlays(const FrameView& given) {
+  uprights_.clear();
   overlay_.clear();
   if (!rounding_.proved) return;
-  std::vector<Upright> found;
   const auto at = [&](int x, int y) {
     uint32_t v;
     std::memcpy(&v, given.row(y) + size_t(x) * 4, 4);
@@ -224,22 +225,31 @@ void ScrollTracker::noteOverlays(const FrameView& given) {
   };
   const auto edge = [&](int x, int y, uint32_t v) { return at(x, y) == v && at(x - 1, y) != v && at(x + 1, y) != v; };
   constexpr int kLeast = 12;
+  std::vector<int> seenTo(size_t(width_), 0);
+  std::vector<Upright> found;
   for (int y = 0; y + kLeast / 2 < height_; y += kLeast / 2)
     for (int x = 1; x + 1 < width_; ++x) {
+      if (y < seenTo[size_t(x)]) continue;
       const uint32_t v = at(x, y);
       if (!edge(x, y, v) || !edge(x, y + kLeast / 2, v)) continue;
       int from = y, to = y + 1;
       while (from > 0 && edge(x, from - 1, v)) --from;
       while (to < height_ && edge(x, to, v)) ++to;
-      const Upright u{x, from, to, v};
-      if (to - from < kLeast || (from == 0 && to == height_) || std::find(found.begin(), found.end(), u) != found.end()) continue;
-      found.push_back(u);
-      if (std::find(uprights_.begin(), uprights_.end(), u) == uprights_.end()) continue;
-      overlay_.resize(size_t(blockRowCount_) * cells_);
-      for (int k = from; k < to; ++k)
-        overlay_[size_t(std::min(k / opts_.blockRows, blockRowCount_ - 1)) * cells_ + size_t(std::min(x / opts_.cellPx, cells_ - 1))] = 1;
+      seenTo[size_t(x)] = to;
+      if (to - from >= kLeast && 2 * (to - from) < height_) found.push_back({x, v, to - from, from});
     }
-  uprights_ = std::move(found);
+  std::sort(found.begin(), found.end());
+  const auto alike = [&](size_t a, size_t b) {
+    return b < found.size() && found[a].x == found[b].x && found[a].colour == found[b].colour && found[a].rows == found[b].rows;
+  };
+  for (size_t i = 0; i < found.size(); ++i)
+    if (!alike(i, i + 1) && (!i || !alike(i, i - 1))) uprights_.push_back(found[i]);
+  for (const Upright& u : uprights_) {
+    if (!std::binary_search(lastUprights_.begin(), lastUprights_.end(), u)) continue;
+    overlay_.resize(size_t(blockRowCount_) * cells_);
+    for (int y = u.from; y < u.from + u.rows; ++y)
+      overlay_[size_t(std::min(y / opts_.blockRows, blockRowCount_ - 1)) * cells_ + size_t(std::min(u.x / opts_.cellPx, cells_ - 1))] = 1;
+  }
 }
 
 FrameView ScrollTracker::straighten(const FrameView& given) {

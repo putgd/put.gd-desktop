@@ -10377,15 +10377,17 @@ struct FileList {
   int pane = 0;  // columns at the right that scroll by themselves
   int head = 0;  // rows at the top that stay
   int bar = 0;   // columns of a status bar that floats over the bottom left corner
+  int line = 0;  // where a line between two columns is
   int top(int i, const Item& item, double pos) const { return int(std::floor(i * pitch + item.down - pos + 0.5)); }
   void draw(Buf& f, int i, const Item& item, int y, int to) const {
     const auto dot = [&](int x, int row, uint8_t v) {
       if (row >= 0 && row < f.h) std::memset(&f.px[(size_t(row) * size_t(w) + size_t(x)) * 4], v, 3);
     };
     uint32_t v = (uint32_t(i + 1) * 2654435761u ^ uint32_t(item.from)) * item.letters;
-    if (!item.letters) {  // one of three pictures
+    if (!item.letters) {  // one of three pictures with the same upright edge
       for (int k = 0; k < tall; ++k)
-        for (int x = item.from + k / 2; x < to; ++x) dot(x, y + k, uint8_t(60 + i % 3 * 40 + 7 * k));
+        for (int x = item.from + 2 + k / 2; x < to; ++x) dot(x, y + k, uint8_t(60 + i % 3 * 40 + 7 * k));
+      for (int k = 0; k < tall; ++k) dot(item.from, y + k, 90);
       return;
     }
     // The letters are of different widths, so no column of pixels is empty in all lines.
@@ -10405,6 +10407,7 @@ struct FileList {
     for (int i = 0; i < files; ++i)
       for (const Item& item : items) draw(f, i, item, top(i, item, pos), end(i, item));
     for (int i = 0; i < files && pane; ++i) draw(f, i, {w - pane + 20, w - 60, 0, 3}, i * 19 - panePos, w - 60);
+    for (int y = 0; y < rows && line; ++y) std::memset(&f.px[(size_t(y) * size_t(w) + size_t(line)) * 4], 200, 4);
     if (head) {
       std::memset(f.px.data(), 225, size_t(head) * size_t(w) * 4);
       for (const Item& item : items) draw(f, 99, {item.from, item.to, 0, 13}, 5, std::min(item.to, item.from + 70));
@@ -10424,27 +10427,33 @@ bool samePixels(const uint8_t* a, const uint8_t* b, int n) {
   return true;
 }
 
-// Down the list, or up it with a negative step.
-void checkFileList(const char* name, const FileList& list, double step, int steps) {
+// Down the list, or up it with a negative step. From the ninth step on they can be others.
+void checkFileList(const char* name, const FileList& list, double step, int steps, double later = 0) {
   MemoryCanvas canvas(FileList::w);
   ScrollTracker tracker(canvas);
   int refused = 0;
   long long last = 0;
-  const double from = std::max(0.0, -steps * step);
+  const auto way = [&](int i) { return later && i > 8 ? 8 * step + (i - 8) * later : i * step; };
+  const double from = std::max(0.0, -way(steps));
   for (int i = 0; i <= steps; ++i) {
-    const TrackResult r = tracker.addFrame(list.at(from + i * step).view(), {}, i * 50);
+    const TrackResult r = tracker.addFrame(list.at(from + way(i)).view(), {}, i * 50);
     refused += r.status == TrackStatus::Skipped;
     last = r.position;
   }
   const TrackTotals totals = tracker.finish();
-  const long long end = std::lround(steps * step), rows = std::llabs(end) + FileList::h;
+  const long long end = std::lround(way(steps)), rows = std::llabs(end) + FileList::h;
   check((std::string(name) + ": every step is followed").c_str(), refused == 0);
   check((std::string(name) + ": the place doesn't drift").c_str(), std::llabs(last - end) <= 1);
   check((std::string(name) + ": nothing is reported as doubtful").c_str(), totals.mismatched == 0);
   const Buf got{FileList::w, int(rows), canvas.image(std::min(end, 0LL), rows)};
+  if (list.line) {
+    int lacks = 0;
+    for (size_t y = size_t(list.head); y < size_t(rows); ++y) lacks += got.px[(y * size_t(FileList::w) + size_t(list.line)) * 4] != 200;
+    check((std::string(name) + ": the line between the columns is whole").c_str(), lacks == 0);
+  }
   if (list.bar) {
     int edge = 0;
-    for (size_t y = size_t(FileList::h); y < size_t(rows) - 60; ++y) edge += got.px[(y * size_t(FileList::w) + size_t(list.bar)) * 4] == 200;
+    for (size_t y = size_t(FileList::h); y < size_t(rows) - 36; ++y) edge += got.px[(y * size_t(FileList::w) + size_t(list.bar)) * 4] == 200;
     check((std::string(name) + ": nothing of the bar is left in the names").c_str(), edge == 0);
     return;
   }
@@ -10906,9 +10915,13 @@ void testUnevenLines() {
   checkFileList("a list of files at 125% under a header, upwards", files, -33.4, 60);
   checkFileList("a list of files at 150% under a header", files150, 41.3, 60);
   checkFileList("a list of files at 175% under a header, upwards", files175, -58.625, 50);
-  files.head = 0;
+  files.line = 450;
+  checkFileList("a list of files at 125% with a line between two columns", files, 33.4, 60);
+  files.head = files.line = 0;
+  checkFileList("a list of files at 125%, then two lines at a time", files, 33.4, 60, 55);
   files.bar = 150;
   checkFileList("a list of files at 125% under a floating status bar", files, 9.3, 90);
+  checkFileList("a list of files at 125% under a floating status bar, then in larger steps", files, 14.3, 40, 47.9);
   checkPaneBesidePage("a pane a row ahead of the page", 1);
   checkPaneBesidePage("a pane a row behind the page", -1);
 

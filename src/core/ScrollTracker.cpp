@@ -714,8 +714,11 @@ void ScrollTracker::compose(const FrameView& f, const Signature& cur, const Sign
   std::vector<uint64_t> veto(size_t(blockRowCount_) * size_t(words), 0);
   for (int br = 0; br < blockRowCount_; ++br)
     for (int c = 0; c < C; ++c)
-      if (excl_[size_t(br) * C + c] || ghost_[size_t(br) * C + c] || (!overlay_.empty() && overlay_[size_t(br) * C + c]))
-        veto[size_t(br) * words + size_t(c >> 6)] |= 1ull << (c & 63);
+      if (excl_[size_t(br) * C + c] || ghost_[size_t(br) * C + c]) veto[size_t(br) * words + size_t(c >> 6)] |= 1ull << (c & 63);
+  // Nor what an overlay's edge is in (noteOverlays), which can be the page all the same.
+  std::vector<uint64_t> held(veto.size(), 0);
+  for (size_t i = 0; i < overlay_.size(); ++i)
+    if (overlay_[i]) held[i / C * words + (i % C >> 6)] |= 1ull << (i % C & 63);
   std::vector<uint64_t> full(static_cast<size_t>(words), ~0ull), mask(static_cast<size_t>(words)),
       proved(static_cast<size_t>(words));
   if (C % 64) full[size_t(words - 1)] = (1ull << (C % 64)) - 1;
@@ -853,6 +856,7 @@ void ScrollTracker::compose(const FrameView& f, const Signature& cur, const Sign
         // dynamic page bands (#1537) to snapshotDynamic so video frames are
         // never mixed cell by cell.
         const uint64_t blockedMask = vc[w] | vr[w] | blk[w] | blkRef[w] | lone[size_t(brow) * words + size_t(w)] |
+                                     held[size_t(brow) * words + size_t(w)] | held[size_t(bref) * words + size_t(w)] |
                                      (rowHasDyn ? dynWords[size_t(w)] : 0ull);
         const uint64_t alreadyVer = store_->ver[at + size_t(w)] & ~store_->again[at + size_t(w)];
         uint64_t need = ~(alreadyVer | blockedMask) & full[size_t(w)];
@@ -1689,6 +1693,7 @@ void ScrollTracker::placeFrame(const FrameView& f, Signature& cur, const Signatu
   ++frameSerial_;
   compose(f, cur, ref, d, pos, r);
   lastGiven_ = given_;
+  lastUprights_ = uprights_;
   if (!taken_.empty()) {
     for (int y = 0; y < height_; ++y) std::memcpy(&taken_[size_t(y) * width_ * 4], f.row(y), size_t(width_) * 4);
     takenPos_ = pos;
@@ -2036,6 +2041,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       shiftOfLast_ = false;
       lastSide_ = side_;
       lastGiven_ = given_;
+      lastUprights_ = uprights_;
       newest_ = &cur;
       exclRef_ = excl_;
       prevIsLast_ = true;

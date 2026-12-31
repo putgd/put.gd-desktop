@@ -648,12 +648,13 @@ class ScrollTracker {
   std::optional<LineShift> shift_;
   ColumnRounding rounding_;
   struct Upright {
-    int x, from, to;
+    int x;
     uint32_t colour;
-    bool operator==(const Upright&) const = default;
+    int rows, from;
+    auto operator<=>(const Upright&) const = default;
   };
   void noteOverlays(const FrameView& given);
-  std::vector<Upright> uprights_;  // upright lines a pixel wide in the last frame
+  std::vector<Upright> uprights_, lastUprights_;  // upright lines a pixel wide in this frame and the last placed one
   std::vector<uint8_t> overlay_;   // blocks by cells: 1 where one stood still, empty where none did
   LineSplit pendingSplit_;
   int skippedInsert_ = 0;
