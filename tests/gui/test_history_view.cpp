@@ -401,7 +401,7 @@ private slots:
   }
   // Whoever leaves History at once never meets the menu somewhere else, and an entry that is already due is there at once.
   {QFile clip(folder+"/recording-2.mkv");QVERIFY(clip.open(QIODevice::WriteOnly));}
-  manage->setChecked(true);window.hide();QVERIFY(!menu->isVisible()&&!manage->isChecked());QTest::qWait(300);QVERIFY(!menu->isVisible());
+  manage->setChecked(true);window.hide();QVERIFY(!menu->isVisible()&&!manage->isChecked());putgd::test::settle(300);QVERIFY(!menu->isVisible());
   window.show();PUTGD_TRY_VERIFY(open->isVisible());manage->setChecked(true);QVERIFY(menu->isVisible()&&open->isVisible());
  }
  // Cancel all cancels only the uploads that were running when it was confirmed.
