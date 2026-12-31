@@ -12,6 +12,8 @@
 #include <QScopeGuard>
 #include <QUuid>
 #include <QTest>
+#include <chrono>
+#include <thread>
 #include "fixtures/FileSizeLimit.h"
 using namespace putgd;
 namespace {
@@ -249,6 +251,7 @@ private slots:
    const QString autoOp=QUuid::createUuid().toString(QUuid::WithoutBraces);
    const auto autoRes=store.acquire(autoOp,p,ResourceLimits{});
    QVERIFY2(!autoRes.error,qPrintable(autoRes.error.message));
+   QCOMPARE(ArtifactStore::lastStageWritebackKicksForTesting(),sz>=16*1024*1024?int(sz/(8*1024*1024)):0);
    QCOMPARE(autoRes.artifacts[0].bytes,sz);QCOMPARE(autoRes.artifacts[0].sha256,expectedHash);
 #ifdef Q_OS_LINUX
    QCOMPARE(ArtifactStore::lastHashUsedLibcryptoForTesting(),sz>=16*1024*1024);
@@ -293,6 +296,7 @@ private slots:
     const QString op=QUuid::createUuid().toString(QUuid::WithoutBraces);
     const auto res=store.acquire(op,p,ResourceLimits{});
     QVERIFY2(!res.error,qPrintable(res.error.message));QCOMPARE(res.artifacts.size(),1);
+    QCOMPARE(ArtifactStore::lastStageWritebackKicksForTesting(),sz>=16*1024*1024?int(sz/(8*1024*1024)):0);
     QVERIFY(!ArtifactStore::lastHashUsedLibcryptoForTesting());
     QCOMPARE(res.artifacts[0].bytes,sz);QCOMPARE(res.artifacts[0].sha256,expectedHash);
     QCOMPARE(QFileInfo(res.artifacts[0].path).size(),sz);
@@ -301,6 +305,243 @@ private slots:
     QVERIFY(!store.remove(op));
    }
   }
+ }
+ void writebackAcquireFailsCleanlyOnDiskFull() {
+  QTemporaryDir d;ArtifactStore store(d.filePath("spool"));
+  const QString src=writePatternFile(d.filePath("large.bin"),17*1024*1024);QVERIFY(!src.isEmpty());
+  ClipboardPayload p;p.kind="files";p.files={src};
+  // Case A: disk full before the first 8 MiB writeback kick.
+  {
+   const QString op=QUuid::createUuid().toString(QUuid::WithoutBraces);
+   Acquisition result;
+   {FileSizeLimit limit(4*1024*1024);QVERIFY(limit.set);result=store.acquire(op,p,ResourceLimits{});}
+   QCOMPARE(result.error.code,QString("artifact_io"));
+   QVERIFY(result.artifacts.isEmpty());
+   QCOMPARE(ArtifactStore::lastStageWritebackKicksForTesting(),0);
+   QVERIFY(QDir(d.filePath("spool")).entryList(QDir::AllEntries|QDir::Hidden|QDir::NoDotAndDotDot).isEmpty());
+  }
+  // Case B: disk full after the first 8 MiB flush + sync_file_range writeback kick.
+  {
+   const QString op=QUuid::createUuid().toString(QUuid::WithoutBraces);
+   Acquisition result;
+   {FileSizeLimit limit(10*1024*1024);QVERIFY(limit.set);result=store.acquire(op,p,ResourceLimits{});}
+   QCOMPARE(result.error.code,QString("artifact_io"));
+   QVERIFY(result.artifacts.isEmpty());
+   QCOMPARE(ArtifactStore::lastStageWritebackKicksForTesting(),1);
+   QVERIFY(QDir(d.filePath("spool")).entryList(QDir::AllEntries|QDir::Hidden|QDir::NoDotAndDotDot).isEmpty());
+  }
+  // Store remains clean and usable after write failure.
+  ClipboardPayload small;small.kind="text";small.bytes="after-full";
+  const auto follow=store.acquire(QUuid::createUuid().toString(QUuid::WithoutBraces),small,ResourceLimits{});
+  QVERIFY2(!follow.error,qPrintable(follow.error.message));
+ }
+ void writebackAcquireHashesExactStoredBytesWhenSourceShortensOrMutates() {
+  QTemporaryDir d;ArtifactStore store(d.filePath("spool"));
+  const auto restore=qScopeGuard([] {
+   ArtifactStore::setStageReadHookForTesting({});
+   ArtifactStore::setWritebackThresholdForTesting(-1);
+  });
+  // Case A: source shortened mid-read from 17 MiB to 5 MiB.
+  const QString shortSrc=writePatternFile(d.filePath("shorten.bin"),17*1024*1024);QVERIFY(!shortSrc.isEmpty());
+  bool truncated=false;
+  ArtifactStore::setStageReadHookForTesting([&](int chunkIndex,qint64) {
+   if(chunkIndex==2&&!truncated) {
+    truncated=true;
+    return QFile::resize(shortSrc,5*1024*1024);
+   }
+   return true;
+  });
+  ClipboardPayload p;p.kind="files";p.files={shortSrc};
+  const QString shortOp=QUuid::createUuid().toString(QUuid::WithoutBraces);
+  const auto shortRes=store.acquire(shortOp,p,ResourceLimits{});
+  QVERIFY2(!shortRes.error,qPrintable(shortRes.error.message));QCOMPARE(shortRes.artifacts.size(),1);
+  QVERIFY(truncated);
+  QCOMPARE(ArtifactStore::lastStageWritebackKicksForTesting(),0);
+  QCOMPARE(shortRes.artifacts[0].bytes,qint64(5*1024*1024));
+  QCOMPARE(QFileInfo(shortRes.artifacts[0].path).size(),qint64(5*1024*1024));
+  QCOMPARE(shortRes.artifacts[0].sha256,independentQtSha256(shortRes.artifacts[0].path));
+  QVERIFY(!store.verify(shortRes.artifacts[0]));
+  QVERIFY(!store.remove(shortOp));
+  // Case B: source mutated mid-read (both an already-read block and a not-yet-read block).
+  const QString mutSrc=writePatternFile(d.filePath("mutate.bin"),17*1024*1024);QVERIFY(!mutSrc.isEmpty());
+  QByteArray originalHead;
+  {QFile f(mutSrc);QVERIFY(f.open(QIODevice::ReadOnly));originalHead=f.read(64);QCOMPARE(originalHead.size(),64);}
+  bool mutated=false;
+  ArtifactStore::setStageReadHookForTesting([&](int chunkIndex,qint64) {
+   if(chunkIndex==1&&!mutated) {
+    mutated=true;
+    QFile f(mutSrc);
+    if(!f.open(QIODevice::ReadWrite))return false;
+    if(!f.seek(0)||f.write(QByteArray(64,'A'))!=64)return false;
+    if(!f.seek(4*1024*1024)||f.write(QByteArray(4096,'M'))!=4096)return false;
+    return f.flush();
+   }
+   return true;
+  });
+  p.files={mutSrc};
+  const QString mutOp=QUuid::createUuid().toString(QUuid::WithoutBraces);
+  const auto mutRes=store.acquire(mutOp,p,ResourceLimits{});
+  QVERIFY2(!mutRes.error,qPrintable(mutRes.error.message));QCOMPARE(mutRes.artifacts.size(),1);
+  QVERIFY(mutated);
+  QCOMPARE(ArtifactStore::lastStageWritebackKicksForTesting(),2);
+  QCOMPARE(mutRes.artifacts[0].bytes,qint64(17*1024*1024));
+  QCOMPARE(QFileInfo(mutRes.artifacts[0].path).size(),qint64(17*1024*1024));
+  QCOMPARE(mutRes.artifacts[0].sha256,independentQtSha256(mutRes.artifacts[0].path));
+  // Block 0 was read once before mutation; block 4 reflects the in-flight mutation and matches the digest.
+  {
+   QFile stored(mutRes.artifacts[0].path);QVERIFY(stored.open(QIODevice::ReadOnly));
+   QCOMPARE(stored.read(64),originalHead);
+   QVERIFY(stored.seek(4*1024*1024));
+   QCOMPARE(stored.read(4096),QByteArray(4096,'M'));
+  }
+  QVERIFY(!store.verify(mutRes.artifacts[0]));
+  QVERIFY(!store.remove(mutOp));
+ }
+ void writebackAcquireRespectsThresholdAndSlowSource() {
+  QTemporaryDir d;ArtifactStore store(d.filePath("spool"));
+  const auto restore=qScopeGuard([] {
+   ArtifactStore::setStageReadHookForTesting({});
+   ArtifactStore::setWritebackThresholdForTesting(-1);
+  });
+  // Below the default 16 MiB threshold, periodic writeback stays off; lowering the threshold exercises it directly.
+  const QString nineSrc=writePatternFile(d.filePath("nine.bin"),9*1024*1024);QVERIFY(!nineSrc.isEmpty());
+  const QString nineHash=independentQtSha256(nineSrc);QCOMPARE(nineHash.size(),64);
+  ClipboardPayload ninePayload;ninePayload.kind="files";ninePayload.files={nineSrc};
+  const QString belowOp=QUuid::createUuid().toString(QUuid::WithoutBraces);
+  const auto belowRes=store.acquire(belowOp,ninePayload,ResourceLimits{});
+  QVERIFY2(!belowRes.error,qPrintable(belowRes.error.message));
+  QCOMPARE(ArtifactStore::lastStageWritebackKicksForTesting(),0);
+  QCOMPARE(belowRes.artifacts[0].sha256,nineHash);
+  QVERIFY(!store.verify(belowRes.artifacts[0]));
+  QVERIFY(!store.remove(belowOp));
+  ArtifactStore::setWritebackThresholdForTesting(8*1024*1024);
+  const QString customOp=QUuid::createUuid().toString(QUuid::WithoutBraces);
+  const auto customRes=store.acquire(customOp,ninePayload,ResourceLimits{});
+  QVERIFY2(!customRes.error,qPrintable(customRes.error.message));
+  QCOMPARE(ArtifactStore::lastStageWritebackKicksForTesting(),1);
+  QCOMPARE(customRes.artifacts[0].sha256,nineHash);
+  QVERIFY(!store.verify(customRes.artifacts[0]));
+  QVERIFY(!store.remove(customOp));
+  ArtifactStore::setWritebackThresholdForTesting(-1);
+  // Fast and simulated slow FUSE sources >= 16 MiB issue periodic 8 MiB writeback kicks with exact SHA-256 parity.
+  const QString src=writePatternFile(d.filePath("twenty.bin"),20*1024*1024);QVERIFY(!src.isEmpty());
+  const QString expectedHash=independentQtSha256(src);QCOMPARE(expectedHash.size(),64);
+  ClipboardPayload p;p.kind="files";p.files={src};
+  const QString fastOp=QUuid::createUuid().toString(QUuid::WithoutBraces);
+  const auto fastRes=store.acquire(fastOp,p,ResourceLimits{});
+  QVERIFY2(!fastRes.error,qPrintable(fastRes.error.message));
+  QCOMPARE(ArtifactStore::lastStageWritebackKicksForTesting(),2);
+  QCOMPARE(fastRes.artifacts[0].sha256,expectedHash);
+  QVERIFY(!store.verify(fastRes.artifacts[0]));
+  QVERIFY(!store.remove(fastOp));
+  int chunksSeen=0;
+  ArtifactStore::setStageReadHookForTesting([&](int,qint64) {
+   ++chunksSeen;
+   std::this_thread::sleep_for(std::chrono::milliseconds(2));
+   return true;
+  });
+  const QString slowOp=QUuid::createUuid().toString(QUuid::WithoutBraces);
+  const auto slowRes=store.acquire(slowOp,p,ResourceLimits{});
+  QVERIFY2(!slowRes.error,qPrintable(slowRes.error.message));
+  QCOMPARE(chunksSeen,20);
+  QCOMPARE(ArtifactStore::lastStageWritebackKicksForTesting(),2);
+  QCOMPARE(slowRes.artifacts[0].sha256,expectedHash);
+  QVERIFY(!store.verify(slowRes.artifacts[0]));
+  QVERIFY(!store.remove(slowOp));
+ }
+ void writebackAcquireCleansUpOnMidStreamReadError() {
+  QTemporaryDir d;ArtifactStore store(d.filePath("spool"));
+  const auto restore=qScopeGuard([] {ArtifactStore::setStageReadHookForTesting({});});
+  const QString src=writePatternFile(d.filePath("cancel.bin"),17*1024*1024);QVERIFY(!src.isEmpty());
+  ClipboardPayload p;p.kind="files";p.files={src};
+  // Mid-stream read error before the first writeback kick.
+  ArtifactStore::setStageReadHookForTesting([](int chunkIndex,qint64) {return chunkIndex<3;});
+  const auto earlyRes=store.acquire(QUuid::createUuid().toString(QUuid::WithoutBraces),p,ResourceLimits{});
+  QCOMPARE(earlyRes.error.code,QString("source_unavailable"));
+  QVERIFY(earlyRes.artifacts.isEmpty());
+  QCOMPARE(ArtifactStore::lastStageWritebackKicksForTesting(),0);
+  QVERIFY(QDir(d.filePath("spool")).entryList(QDir::AllEntries|QDir::Hidden|QDir::NoDotAndDotDot).isEmpty());
+  // Mid-stream read error after the first 8 MiB writeback kick.
+  ArtifactStore::setStageReadHookForTesting([](int chunkIndex,qint64) {return chunkIndex<9;});
+  const auto lateRes=store.acquire(QUuid::createUuid().toString(QUuid::WithoutBraces),p,ResourceLimits{});
+  QCOMPARE(lateRes.error.code,QString("source_unavailable"));
+  QVERIFY(lateRes.artifacts.isEmpty());
+  QCOMPARE(ArtifactStore::lastStageWritebackKicksForTesting(),1);
+  QVERIFY(QDir(d.filePath("spool")).entryList(QDir::AllEntries|QDir::Hidden|QDir::NoDotAndDotDot).isEmpty());
+  // Retry succeeds cleanly.
+  ArtifactStore::setStageReadHookForTesting({});
+  const QString retryOp=QUuid::createUuid().toString(QUuid::WithoutBraces);
+  const auto retry=store.acquire(retryOp,p,ResourceLimits{});
+  QVERIFY2(!retry.error,qPrintable(retry.error.message));
+  QCOMPARE(ArtifactStore::lastStageWritebackKicksForTesting(),2);
+  QVERIFY(!store.verify(retry.artifacts[0]));
+  QVERIFY(!store.remove(retryOp));
+ }
+ void writebackAcquirePreservesSizeLimitsAndSkippedRules() {
+  QTemporaryDir d;ArtifactStore store(d.filePath("spool"));
+  const auto restore=qScopeGuard([] {ArtifactStore::setStageReadHookForTesting({});});
+  const QString fit=writePatternFile(d.filePath("fit.bin"),17*1024*1024);QVERIFY(!fit.isEmpty());
+  const QString oversized=writePatternFile(d.filePath("oversized.bin"),18*1024*1024);QVERIFY(!oversized.isEmpty());
+  const QString fitHash=independentQtSha256(fit);QCOMPARE(fitHash.size(),64);
+  ClipboardPayload p;p.kind="files";p.files={fit,oversized};
+  const QString skipOp=QUuid::createUuid().toString(QUuid::WithoutBraces);
+  const auto skipRes=store.acquire(skipOp,p,ResourceLimits{},"clipboard",
+                                   Settings::fromValidated(Settings::defaults()),{},FileRule(17*1024*1024));
+  QVERIFY2(!skipRes.error,qPrintable(skipRes.error.message));
+  QCOMPARE(skipRes.artifacts.size(),1);
+  QCOMPARE(ArtifactStore::lastStageWritebackKicksForTesting(),2);
+  QCOMPARE(skipRes.artifacts[0].bytes,qint64(17*1024*1024));
+  QCOMPARE(skipRes.artifacts[0].sha256,fitHash);
+  QVERIFY(!store.verify(skipRes.artifacts[0]));
+  QCOMPARE(skipRes.skipped.size(),1);
+  const auto left=skipRes.skipped.first().toObject();
+  QCOMPARE(left["index"].toInt(),1);
+  QCOMPARE(left["name"].toString(),QString("oversized.bin"));
+  QCOMPARE(left["code"].toString(),QString("destination_object_too_large"));
+  QCOMPARE(left["bytes"].toDouble(),double(18*1024*1024));
+  QCOMPARE(left["maximumObjectBytes"].toDouble(),double(17*1024*1024));
+  QVERIFY(!store.remove(skipOp));
+  // Source growing past maxFileBytes mid-read fails cleanly with input_excessive and leaves no staged files.
+  const QString growing=writePatternFile(d.filePath("growing.bin"),17*1024*1024);QVERIFY(!growing.isEmpty());
+  bool grew=false;
+  ArtifactStore::setStageReadHookForTesting([&](int chunkIndex,qint64) {
+   if(chunkIndex==1&&!grew) {
+    grew=true;
+    QFile f(growing);
+    if(!f.open(QIODevice::Append))return false;
+    return f.write(QByteArray(2*1024*1024,'G'))==2*1024*1024&&f.flush();
+   }
+   return true;
+  });
+  ResourceLimits tight;tight.maxFileBytes=17*1024*1024;
+  ClipboardPayload growPayload;growPayload.kind="files";growPayload.files={growing};
+  const auto growRes=store.acquire(QUuid::createUuid().toString(QUuid::WithoutBraces),growPayload,tight);
+  QVERIFY(grew);
+  QCOMPARE(growRes.error.code,QString("input_excessive"));
+  QVERIFY(growRes.artifacts.isEmpty());
+  QCOMPARE(ArtifactStore::lastStageWritebackKicksForTesting(),2);
+  QVERIFY(QDir(d.filePath("spool")).entryList(QDir::AllEntries|QDir::Hidden|QDir::NoDotAndDotDot).isEmpty());
+  // Source growing past destination maximumObjectBytes mid-read fails cleanly with destination_object_too_large.
+  const QString destGrow=writePatternFile(d.filePath("dest-grow.bin"),16*1024*1024);QVERIFY(!destGrow.isEmpty());
+  bool grewDest=false;
+  ArtifactStore::setStageReadHookForTesting([&](int chunkIndex,qint64) {
+   if(chunkIndex==1&&!grewDest) {
+    grewDest=true;
+    QFile f(destGrow);
+    if(!f.open(QIODevice::Append))return false;
+    return f.write(QByteArray(2*1024*1024,'D'))==2*1024*1024&&f.flush();
+   }
+   return true;
+  });
+  ClipboardPayload destGrowPayload;destGrowPayload.kind="files";destGrowPayload.files={destGrow};
+  const auto destGrowRes=store.acquire(QUuid::createUuid().toString(QUuid::WithoutBraces),destGrowPayload,
+                                       ResourceLimits{},"clipboard",Settings::fromValidated(Settings::defaults()),
+                                       {},FileRule(17*1024*1024));
+  QVERIFY(grewDest);
+  QCOMPARE(destGrowRes.error.code,QString("destination_object_too_large"));
+  QVERIFY(destGrowRes.artifacts.isEmpty());
+  QCOMPARE(ArtifactStore::lastStageWritebackKicksForTesting(),2);
+  QVERIFY(QDir(d.filePath("spool")).entryList(QDir::AllEntries|QDir::Hidden|QDir::NoDotAndDotDot).isEmpty());
  }
 };
 QTEST_GUILESS_MAIN(PayloadTest)

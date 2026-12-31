@@ -68,6 +68,12 @@ public:
  enum class FastHashMode { Auto, ForceQt, ForceRuntimeLibcrypto, ForceFailInit, ForceFailUpdate };
  static void setFastHashForTesting(FastHashMode mode);
  static bool lastHashUsedLibcryptoForTesting();
+ // Tests may override the periodic writeback threshold in bytes (negative: default 16 MiB).
+ static void setWritebackThresholdForTesting(qint64 bytes);
+ // Tests may inspect or perturb each chunk right after it is read during file staging.
+ // Returning false simulates a mid-stream source read failure.
+ static void setStageReadHookForTesting(std::function<bool(int chunkIndex,qint64 totalReadBytes)> hook);
+ static int lastStageWritebackKicksForTesting();
  Error verify(const Artifact&) const;
  Acquisition recover(const QString& operationId) const;
  void discardIncomplete();
