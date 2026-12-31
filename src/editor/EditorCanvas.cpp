@@ -715,7 +715,7 @@ void EditorCanvas::mouseDoubleClickEvent(QMouseEvent* event){
 void EditorCanvas::wheelEvent(QWheelEvent* event){
  const auto angle=event->angleDelta();
  if(event->modifiers()&Qt::ControlModifier){if(angle.y())zoomBy(std::pow(1.0015,angle.y()),event->position());}
- else{offset_+=(event->modifiers()&Qt::ShiftModifier)?QPointF(angle.y()/2.0,0):QPointF(angle.x()/2.0,angle.y()/2.0);fitted_=false;clampOffset();update();emit viewChanged();}
+ else panBy((event->modifiers()&Qt::ShiftModifier)?QPointF(angle.y()/2.0,0):QPointF(angle.x()/2.0,angle.y()/2.0));
  event->accept();
 }
 
