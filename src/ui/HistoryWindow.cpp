@@ -2927,7 +2927,7 @@ QMessageBox* HistoryWindow::localDeleteConfirmation(QWidget* parent,const QJsonO
  if(stays)text<<words::online_copy(stays,strings::list(online,strings::Conjunction::And));
  text<<pagesLine(onPages,one,{},names);
  if(permanent)text<<(permanent==one?words::permanent(one):words::permanent_some(permanent));
- auto* box=Ui::confirm(parent,words::topic(),(one==1?words::heading_one(names.first().simplified()):words::heading_many(one))+'\n'+text.join("\n\n"),one==1?words::action():strings::history::deletion::delete_items(one),strings::history::deletion::cancel(),true);
+ auto* box=Ui::confirm(parent,strings::history::local_delete::delete_from_this_computer(),(one==1?words::heading_one(names.first().simplified()):words::heading_many(one))+'\n'+text.join("\n\n"),one==1?words::action():strings::history::deletion::delete_items(one),strings::history::deletion::cancel(),true);
  box->button(QMessageBox::Yes)->setObjectName("historyDeleteLocalConfirm");return box;
 }
 // Exact IDs go to delete.prepare; the confirmation shows its targets and

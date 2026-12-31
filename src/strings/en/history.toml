@@ -3838,7 +3838,7 @@ context = "Link shorteners. shorteners removing."
 text = "Delete…"
 context = "Command in a History item's menu for an item put.gd can't delete online. Opens history.local_delete.*."
 
-[history.local_delete.topic]
+[history.local_delete.delete_from_this_computer]
 text = "Delete from this computer"
 context = "Window title of Delete…'s confirmation. The window's topic: core.window.title puts it in the window title."
 

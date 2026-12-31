@@ -95,13 +95,17 @@ private slots:
   QString asked;bool agree=false;QTimer answer;answer.setInterval(20);connect(&answer,&QTimer::timeout,&view,[&]{
    auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());if(!box||!box->findChild<QPushButton*>("historyDeleteLocalConfirm"))return;
    answer.stop();asked=box->property("confirmationText").toString().remove(QChar(0x200b));QCOMPARE(box->defaultButton(),box->button(QMessageBox::Cancel));box->button(agree?QMessageBox::Yes:QMessageBox::Cancel)->click();});
-  const auto pressDelete=[&](const QList<int>& rows){asked.clear();list->clearSelection();for(const int row:rows)list->selectionModel()->select(list->model()->index(row,0),QItemSelectionModel::Select|QItemSelectionModel::Rows);list->setFocus();answer.start();QTest::keyClick(list,Qt::Key_Delete);};
-  view.activateWindow();QVERIFY(waitForWindowActive(&view));
+  auto* key=view.findChild<QAction*>("historyDeleteKey");QVERIFY(key);QSignalSpy pressed(key,&QAction::triggered);
+  // The key goes to the active window only, and a closed question doesn't hand that back here: count that it arrived.
+  const auto pressDelete=[&](const QList<int>& rows){view.activateWindow();QVERIFY(waitForWindowActive(&view));asked.clear();pressed.clear();list->clearSelection();for(const int row:rows)list->selectionModel()->select(list->model()->index(row,0),QItemSelectionModel::Select|QItemSelectionModel::Rows);list->setFocus();answer.start();QTest::keyClick(list,Qt::Key_Delete);QCOMPARE(pressed.size(),1);};
   pressDelete({0,1});PUTGD_TRY_VERIFY(!asked.isEmpty());for(const auto* part:{"Delete 2 items from this computer?","saved.png","kept.png","Uguu"})QVERIFY2(asked.contains(part)||asked.contains(d.filePath(part)),part);
   QCOMPARE(list->model()->rowCount(),3);QVERIFY(QFile::exists(d.filePath("saved.png"))&&QFile::exists(d.filePath("kept.png")));
   // On an upload that can be deleted online the key does nothing, as before.
-  pressDelete({2});settle(300);QVERIFY(asked.isEmpty());answer.stop();
-  agree=true;pressDelete({0});PUTGD_TRY_COMPARE(list->model()->rowCount(),2);QVERIFY(asked.contains(d.filePath("saved.png")));QVERIFY(!QFile::exists(d.filePath("saved.png"))&&QFile::exists(d.filePath("kept.png")));
+  pressDelete({2});PUTGD_VERIFY_STEADY(asked.isEmpty(),300);answer.stop();
+  agree=true;pressDelete({0});PUTGD_TRY_VERIFY(!asked.isEmpty());QVERIFY(asked.contains(d.filePath("saved.png")));
+  const auto refused=[&]{return QJsonDocument(view.historyState()["errorNotice"].toObject()).toJson(QJsonDocument::Compact);};
+  PUTGD_TRY_VERIFY(list->model()->rowCount()==2||refused()!="{}");QVERIFY2(list->model()->rowCount()==2,refused().constData());
+  QVERIFY(!QFile::exists(d.filePath("saved.png"))&&QFile::exists(d.filePath("kept.png")));
   QCOMPARE(QDir(d.filePath("share/Trash/files")).entryList(QDir::Files),QStringList{"saved.png"});
  }
  // A file that moves after selection is refused by page.addToDraft. Keep its
