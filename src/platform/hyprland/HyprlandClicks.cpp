@@ -41,11 +41,6 @@ QJsonObject HyprlandClicks::clickCapability() const {
     else if (!lua_) { capability["reason"] = "hyprland_lua_unavailable"; capability["message"] = luaError_.isEmpty() ? putgd::strings::platform::hyprland_clicks::hyprland_session_cannot_run_put() : luaError_; }
     return capability;
 }
-QString HyprlandClicks::armScript(const QString& token, bool bind) {
-    QStringList all;
-    for (const auto& button : buttons) all.append(QString::fromLatin1(button.key));
-    return armScript(token, bind ? all : QStringList{});
-}
 QStringList HyprlandClicks::missing(const QJsonArray& binds) {
     QStringList keys;
     for (const auto& button : buttons) {

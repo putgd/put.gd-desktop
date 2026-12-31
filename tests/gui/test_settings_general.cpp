@@ -23,6 +23,7 @@
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QKeyEvent>
+#include <QMessageBox>
 #include <QRadioButton>
 #include <QRegularExpression>
 #include <QScopeGuard>
@@ -100,7 +101,7 @@ private slots:
   // checkpoint, as Settings does when it was closed and opened again.
   for(int opened=0;opened<2;++opened){
    MainWindow window(fixture.session);auto* settings=window.settings();if(opened)QVERIFY(settings->restoreViewState(checkpoint));
-   window.navigate("settings");window.show();
+   window.navigate("settings");if(changed=="debugLogging")QVERIFY(settings->showPage("Advanced"));window.show();
    auto* change=window.findChild<QAbstractButton*>(changed);auto* back=window.findChild<QAbstractButton*>(original);auto* status=window.findChild<QLabel*>("settingsStatus");QVERIFY(change&&back&&status);
    const auto settled=[&]{
     QVERIFY2(status->property("feedbackTone").toString()!="error",qPrintable(status->text()));
@@ -226,7 +227,8 @@ private slots:
    if(method!="history.previews")return;
    if(params["action"]=="usage")++checks;else if(params["action"]!="status")++other;
   };
-  MainWindow window(fixture.session);window.navigate("settings");window.show();
+  MainWindow window(fixture.session);window.navigate("settings");
+  QVERIFY(window.settings()->showPage("Advanced"));QVERIFY(window.settings()->showPage("General"));window.show();
   auto* label=window.findChild<QLabel*>("previewUsage");
   auto* cancel=window.findChild<QPushButton*>("cancelPreviews");QVERIFY(label&&cancel);
   auto reopen=[&]{window.settings()->showPage("Capture");window.settings()->showPage("Advanced");};
@@ -263,6 +265,9 @@ private slots:
   QVERIFY(service.save(doc,{}));
   CredentialStore secrets;UiSessionFixture fixture(service,secrets);
   MainWindow window(fixture.session);window.navigate("settings");window.show();
+  QVERIFY(window.settings()->showPage("Output"));
+  QVERIFY(window.settings()->showPage("Advanced"));
+  QVERIFY(window.settings()->showPage("General"));
   auto* pattern=window.findChild<QLineEdit*>("recordingTemplate");
   auto* duration=window.findChild<QLineEdit*>("recordingAnimationSeconds");
   auto* edge=window.findChild<QLineEdit*>("recordingAnimationEdge");
@@ -564,7 +569,8 @@ private slots:
   QTemporaryDir dir;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});QVERIFY(service.save(threeDestinations(),{}));
   QAccessible::setActive(true);const auto restore=qScopeGuard([]{QAccessible::setActive(false);});
   CredentialStore secrets;UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.navigate("settings");window.show();
-  for(const auto& [name,title]:{std::pair{"uploadClipboardBehaviorHelp","Help for After uploading"},{"desktopSupportDetailsToggle","Desktop support details"},{"advancedSettings","Advanced connection settings"}}){
+  for(const auto& [page,name,title]:{std::tuple{"Output","uploadClipboardBehaviorHelp","Help for After uploading"},{"Advanced","desktopSupportDetailsToggle","Desktop support details"},{"destinations","advancedSettings","Advanced connection settings"}}){
+   if(QLatin1String(page)=="destinations")window.navigate("destinations");else{window.navigate("settings");QVERIFY(window.settings()->showPage(page));}
    auto* button=window.findChild<QToolButton*>(name);QVERIFY2(button,name);auto* spoken=QAccessible::queryAccessibleInterface(button);QVERIFY2(spoken,name);
    QCOMPARE(spoken->role(),QAccessible::Button);QCOMPARE(spoken->text(QAccessible::Name),QString(title));
    for(const bool open:{true,false}){
@@ -574,6 +580,7 @@ private slots:
     QVERIFY(!state.collapsed);
    }
   }
+  window.navigate("settings");QVERIFY(window.settings()->showPage("Output"));
   // A row with an explanation of its own keeps it when it opens. Qt before 6.12 keeps the change of state to itself, so the word is announced.
   auto* pattern=window.findChild<QToolButton*>("customFileNamePatternToggle");QVERIFY(pattern);const auto explanation=pattern->accessibleDescription();QVERIFY(!explanation.isEmpty());
   QVERIFY(window.settings()->showPage("Output"));window.activateWindow();pattern->setFocus();PUTGD_TRY_VERIFY(pattern->hasFocus());
@@ -591,7 +598,7 @@ private slots:
  void retentionForeverFollowsTheChoiceNotItsWords(){
   QTemporaryDir dir;ProviderRegistry providers;auto provider=std::make_shared<test::OpaqueProvider>();providers.add("opaque",provider);
   SettingsService service(dir.filePath("config.json"),[&](auto id,auto value){return providers.validate(id,value);});QVERIFY(service.save(test::configuration(dir.path()),{}));
-  CredentialStore secrets;UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.navigate("settings");window.show();
+  CredentialStore secrets;UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.navigate("settings");QVERIFY(window.settings()->showPage("Advanced"));window.show();
   auto* combo=window.findChild<QComboBox*>("historyRetentionChoice");auto* edit=window.findChild<QLineEdit*>("historyRetentionDays");QVERIFY(combo&&edit);
   const auto stored=[&]{return service.document()["retention"].toObject().value("historyRetentionDays");};
   const auto pick=[&](int index){combo->setCurrentIndex(index);emit combo->activated(index);PUTGD_TRY_VERIFY(window.settings()->flushAutosave());};
@@ -606,7 +613,7 @@ private slots:
  void pickingAListedNumberIsNeverRefused(){
   QTemporaryDir dir;ProviderRegistry providers;auto provider=std::make_shared<test::OpaqueProvider>();providers.add("opaque",provider);
   SettingsService service(dir.filePath("config.json"),[&](auto id,auto value){return providers.validate(id,value);});QVERIFY(service.save(test::configuration(dir.path()),{}));
-  CredentialStore secrets;UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.navigate("settings");window.show();
+  CredentialStore secrets;UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.navigate("settings");QVERIFY(window.settings()->showPage("Advanced"));window.show();
   const auto pick=[&](const char* list,const char* field,int index,const QJsonValue& stored){
    auto* combo=window.findChild<QComboBox*>(list);auto* edit=window.findChild<QLineEdit*>(field);QVERIFY(combo&&edit);
    auto* error=window.findChild<QLabel*>(QString(list)+"Error");QVERIFY(error);
@@ -620,13 +627,13 @@ private slots:
  // #2962: the error log's filter has no label a screen reader could find, so its description says what it's for.
  void errorLogFilterSaysWhatItIsFor(){
   QTemporaryDir dir;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});QVERIFY(service.save(threeDestinations(),{}));
-  CredentialStore secrets;UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.navigate("settings");window.show();
+  CredentialStore secrets;UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.navigate("settings");QVERIFY(window.settings()->showPage("Errors"));window.show();
   auto* kind=window.findChild<QComboBox*>("errorLogKind");QVERIFY(kind);QCOMPARE(QAccessible::queryAccessibleInterface(kind)->text(QAccessible::Description),QString("Kind of action"));
  }
  // #3106: each backdrop color button is read by its own name, not by the name of the row they share.
  void backdropColorButtonsAreReadByTheirOwnNames(){
   QTemporaryDir dir;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});QVERIFY(service.save(threeDestinations(),{}));
-  CredentialStore secrets;UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.navigate("settings");window.show();
+  CredentialStore secrets;UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.navigate("settings");QVERIFY(window.settings()->showPage("Capture"));window.show();
   const auto spoken=[&](const char* name){auto* button=window.findChild<QToolButton*>(name);return button?QAccessible::queryAccessibleInterface(button)->text(QAccessible::Name):QString();};
   QCOMPARE(spoken("captureStyleColor"),QString("Backdrop color"));QCOMPARE(spoken("captureStyleColorEnd"),QString("Gradient end color"));
   QVERIFY(QAccessible::queryAccessibleInterface(window.findChild<QToolButton*>("captureStyleColor"))->relations(QAccessible::Label).isEmpty());
@@ -634,7 +641,7 @@ private slots:
  // #2862: a text label with a name of its own is read as that name, never as its text.
  void statusLinesAreReadAloudAsTheirText(){
   QTemporaryDir dir;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});QVERIFY(service.save(threeDestinations(),{}));
-  CredentialStore secrets;UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.navigate("settings");window.show();
+  CredentialStore secrets;UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.navigate("settings");QVERIFY(window.settings()->showPage("Advanced"));window.show();
   for(const auto* name:{"updateStatus","updateInstallStatus","uncleanExit","logSummary","settingsStatus","destinationStatus","autosaveStatus","historyStatus"}){
    auto* label=window.findChild<QLabel*>(name);QVERIFY2(label,name);label->setText("What the line says");
    auto* spoken=QAccessible::queryAccessibleInterface(label);QVERIFY2(spoken,name);QCOMPARE(spoken->text(QAccessible::Name),QString("What the line says"));
@@ -663,6 +670,31 @@ private slots:
   Announcements heard;const auto cancelled=putgd::strings::settings::shortcut_editor::recording_cancelled();
   for(int i=1;i<=2;++i){record->click();QTest::keyClick(record,Qt::Key_Escape);PUTGD_COMPARE_STEADY(Announcements::said(),QStringList(i,cancelled),20);}
   record->click();editor.hide();PUTGD_COMPARE_STEADY(Announcements::said().size(),2,20);
+ }
+ // #4384: clicking Check again shows a single checking status message rather than duplicating "Checking…".
+ void shortcutCheckAgainDoesNotDuplicateCheckingLabel(){
+  ShortcutEditor editor;
+  editor.setActions(Settings::defaults()["actions"].toObject());
+  const QJsonObject declined{{"holder","portal"},{"available",true},{"declined",true},{"bindings",QJsonObject{}}};
+  editor.setStatus(declined);
+  editor.show();
+  putgd::test::settle(1);
+  std::function<void(Error,QJsonObject)> finishCheck;
+  editor.setRefreshAction([&](auto reply){finishCheck=std::move(reply);});
+  auto* statusText=editor.findChild<QLabel*>("shortcutStatus");
+  auto* refreshButton=editor.findChild<QPushButton*>("refreshShortcutSupport");
+  QVERIFY(statusText&&refreshButton&&refreshButton->isVisible());
+  refreshButton->click();
+  QVERIFY(finishCheck);
+  const auto checking=editor.inspectState()["status"].toObject();
+  QVERIFY(checking["checking"].toBool());
+  QCOMPARE(statusText->text(),QStringLiteral("Checking desktop hotkeys\u2026"));
+  QVERIFY(refreshButton->isHidden());
+  QVERIFY(checking["action"].toString().isEmpty());
+  finishCheck({},declined);
+  QVERIFY(!editor.inspectState()["status"].toObject()["checking"].toBool());
+  QVERIFY(refreshButton->isVisible());
+  QCOMPARE(refreshButton->text(),putgd::strings::settings::shortcut_editor::ask_again());
  }
  // #2977: Settings and Destinations both hold the line at the bottom; only the one that shows is said.
  void theStatusLineIsSaidOnThePageThatShows(){
@@ -978,13 +1010,222 @@ private slots:
   }
   // Going on to the next page before the pictures of the first are read leaves no row without its own.
   MainWindow window(fixture.session);window.show();window.settings();
-  auto* table=window.findChild<QTreeWidget*>("errorLogTable");auto* older=window.findChild<QPushButton*>("errorLogOlder");QVERIFY(table&&older);
   auto gate=std::make_shared<QSemaphore>();const int workers=fixture.session.previewWorkers();
   const auto open=qScopeGuard([gate,workers]{gate->release(workers);});
   for(int worker=0;worker<workers;++worker)fixture.session.background([gate](Error&){gate->acquire();return QJsonObject{};},&window,[](Error,QJsonObject){});
-  window.showErrorLog({});PUTGD_TRY_VERIFY(listed(table,0,50));
+  window.showErrorLog({});
+  auto* table=window.findChild<QTreeWidget*>("errorLogTable");auto* older=window.findChild<QPushButton*>("errorLogOlder");QVERIFY(table&&older);
+  PUTGD_TRY_VERIFY(listed(table,0,50));
   older->click();PUTGD_TRY_VERIFY(listed(table,50,50));
   gate->release(workers);PUTGD_TRY_VERIFY(pictured(table,50,50));
+ }
+ // #4221: Settings pages and destination panels construct lazily on first visit, and recording
+ // capability/microphone probes wait until the Capture page is shown.
+ void lazyPagesDeferConstructionAndRecordingProbesUntilVisited(){
+  QTemporaryDir dir;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  QVERIFY(service.save(threeDestinations(),{}));
+  CredentialStore secrets;UiSessionFixture fixture(service,secrets);
+  int micProbes=0,capProbes=0;
+  fixture.client.beforeDispatch=[&](const QString& method,const QJsonObject&){
+   if(method=="recording.microphones")++micProbes;
+   else if(method=="recording.capabilities")++capProbes;
+  };
+  MainWindow window(fixture.session);window.resize(1280,840);window.navigate("settings");window.show();
+  // Only General is built on initial open; unvisited pages and Destinations remain deferred.
+  QVERIFY(window.findChild<QComboBox*>("appearanceTheme"));
+  auto* foldersCombo=window.findChild<QComboBox*>("fileManagerFolders");QVERIFY(foldersCombo);
+  QVERIFY(!window.findChild<QLineEdit*>("archiveRoot"));
+  QVERIFY(!window.findChild<QLabel*>("previewUsage"));
+  QVERIFY(!window.findChild<QWidget*>("shortcutGroups"));
+  QVERIFY(!window.findChild<QListWidget*>("destinationList"));
+  PUTGD_TRY_VERIFY(foldersCombo->property("formChoiceWidth").toInt()>=320&&foldersCombo->mapTo(&window,QPoint(0,0)).x()>0);
+  PUTGD_VERIFY_STEADY(micProbes==0&&capProbes==0,150);
+  const int generalFieldX=foldersCombo->mapTo(&window,QPoint(0,0)).x();
+  // View state and editing General work cleanly without building other pages.
+  const auto state=window.settings()->saveViewState();
+  QVERIFY2(!state.contains("stateError"),qPrintable(state.value("stateError").toString()));
+  QVERIFY(!validateUiState({{"schemaVersion",1},{"settings",state}}));
+  auto* notifications=window.findChild<QCheckBox*>("notifications");QVERIFY(notifications);
+  const bool before=service.document()["preferences"].toObject()["notifications"].toBool();
+  notifications->click();
+  PUTGD_TRY_COMPARE(service.document()["preferences"].toObject()["notifications"].toBool(),!before);
+  // Visiting Capture builds it and fires the recording probes.
+  QVERIFY(window.settings()->showPage("Capture"));
+  QVERIFY(window.findChild<QComboBox*>("recordingMicrophoneDevice"));
+  PUTGD_TRY_VERIFY(micProbes>=1&&capProbes>=1);
+  // Visiting Output, Text and Advanced must not shift General's aligned label column.
+  QVERIFY(window.settings()->showPage("Output"));
+  QVERIFY(window.settings()->showPage("Text"));
+  QVERIFY(window.settings()->showPage("Advanced"));
+  QVERIFY(window.settings()->showPage("General"));
+  PUTGD_COMPARE_STEADY(foldersCombo->mapTo(&window,QPoint(0,0)).x(),generalFieldX,100);
+  // Visiting Destinations builds only the active provider's panel, not unrelated provider panels.
+  window.navigate("destinations");
+  QVERIFY(window.findChild<QListWidget*>("destinationList"));
+  QVERIFY(!window.findChild<QWidget*>("protonDestinationEditor"));
+ }
+ void errorsRailBadgeUpdatesBeforeErrorsPageIsBuilt(){
+  QTemporaryDir dir;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  QVERIFY(service.save(Settings::developmentTemplate(),{}));
+  CredentialStore secrets;UiSessionFixture fixture(service,secrets);
+  MainWindow window(fixture.session);window.navigate("settings");window.show();
+  QVERIFY(!window.findChild<QWidget*>("errorLogTable"));
+  auto* nav=window.findChild<QListWidget*>("settingsNavigation");QVERIFY(nav);
+  auto errorsTrailing=[nav](){
+   for(int row=0;row<nav->count();++row)if(nav->item(row)->data(Qt::UserRole)=="Errors")return nav->item(row)->data(Ui::NavigationDelegate::TrailingRole).toString();
+   return QStringLiteral("<missing>");
+  };
+  QCOMPARE(errorsTrailing(),QString());
+  fixture.session.applySnapshot(QJsonObject{{"errorLog",QJsonObject{{"unresolved",3}}}});
+  QCOMPARE(errorsTrailing(),QStringLiteral("3"));
+  QVERIFY(!window.findChild<QWidget*>("errorLogTable"));
+  fixture.session.applySnapshot(QJsonObject{{"errorLog",QJsonObject{{"unresolved",0}}}});
+  QCOMPARE(errorsTrailing(),QString());
+ }
+ void checkpointRestoreDoesNotOverwriteNewerFileLimitsOnLazyAdvancedVisit(){
+  QTemporaryDir dir;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  auto doc=Settings::developmentTemplate();
+  auto retention=doc["retention"].toObject();retention["logDays"]=14;doc["retention"]=retention;
+  QVERIFY(service.save(doc,{}));
+  CredentialStore secrets;UiSessionFixture fixture(service,secrets);
+  QJsonObject checkpoint;
+  {
+   MainWindow source(fixture.session);source.navigate("settings");source.show();
+   QVERIFY(source.settings()->showPage("Advanced"));
+   QCOMPARE(source.findChild<QLineEdit*>("logDays")->text(),QStringLiteral("14"));
+   QVERIFY(source.settings()->showPage("General"));
+   checkpoint=source.settings()->saveViewState();
+   QVERIFY2(!checkpoint.contains("stateError"),qPrintable(checkpoint.value("stateError").toString()));
+  }
+  MainWindow window(fixture.session);window.navigate("settings");window.show();
+  QVERIFY(window.settings()->restoreViewState(checkpoint));
+  QVERIFY(!window.findChild<QLineEdit*>("logDays"));
+  // External update advances the configuration revision before Advanced is ever visited.
+  auto updated=service.document();
+  auto updatedRetention=updated["retention"].toObject();updatedRetention["logDays"]=30;updated["retention"]=updatedRetention;
+  QVERIFY(service.save(updated,service.revision()));
+  PUTGD_TRY_COMPARE(fixture.session.document()["retention"].toObject()["logDays"].toInt(),30);
+  QVERIFY(window.settings()->showPage("Advanced"));
+  auto* days=window.findChild<QLineEdit*>("logDays");QVERIFY(days);
+  QCOMPARE(days->text(),QStringLiteral("30"));
+  QVERIFY(!window.settings()->hasUnsavedEdits());
+  QVERIFY(window.settings()->flushAutosave());
+  QCOMPARE(service.snapshot().logDays,30);
+ }
+ void lazyEditSwitchSaveCancelPromptAndClosePreserveUnvisitedSettings(){
+  QTemporaryDir dir;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  auto doc=threeDestinations();
+  auto prefs=doc["preferences"].toObject();prefs["captureDelaySeconds"]=5;doc["preferences"]=prefs;
+  auto archive=doc["archive"].toObject();archive["root"]=dir.filePath("preserved-archive");doc["archive"]=archive;
+  auto retention=doc["retention"].toObject();retention["logDays"]=21;doc["retention"]=retention;
+  QVERIFY(service.save(doc,{}));
+  CredentialStore secrets;UiSessionFixture fixture(service,secrets);
+  MainWindow window(fixture.session);window.resize(1280,840);window.navigate("settings");window.show();
+  // Only General is built initially; Capture, Output, Advanced and Destinations stay deferred.
+  QVERIFY(!window.findChild<QComboBox*>("captureDelaySeconds"));
+  QVERIFY(!window.findChild<QLineEdit*>("archiveRoot"));
+  QVERIFY(!window.findChild<QLineEdit*>("logDays"));
+  QVERIFY(!window.findChild<QListWidget*>("destinationList"));
+  auto* notifications=window.findChild<QCheckBox*>("notifications");QVERIFY(notifications);
+  const bool initialNotifications=service.document()["preferences"].toObject()["notifications"].toBool();
+  // 1. Save path: change General, switch to unvisited Capture, verify save & unvisited pages intact.
+  notifications->click();
+  QVERIFY(window.settings()->showPage("Capture"));
+  PUTGD_TRY_COMPARE(service.document()["preferences"].toObject()["notifications"].toBool(),!initialNotifications);
+  QCOMPARE(window.findChild<QComboBox*>("captureDelaySeconds")->currentData().toInt(),5);
+  QCOMPARE(service.document()["archive"].toObject()["root"].toString(),dir.filePath("preserved-archive"));
+  QCOMPARE(service.document()["retention"].toObject()["logDays"].toInt(),21);
+  QVERIFY(!window.findChild<QLineEdit*>("archiveRoot"));
+  QVERIFY(!window.findChild<QLineEdit*>("logDays"));
+  // 2. Cancel + unsaved-changes prompt: block autosave, edit General, switch to unvisited Advanced,
+  // trigger Reload from file, verify the prompt lists the unsaved General edit, Cancel keeps it,
+  // and confirming Reload resets cleanly while preserving unvisited Output settings.
+  fixture.client.failOnce.insert("settings.save",Error{"config_unwritable","Synthetic refusal.",{}});
+  QVERIFY(window.settings()->showPage("General"));
+  notifications->click();
+  PUTGD_TRY_VERIFY(window.settings()->saveViewState()["autosaveBlocked"].toBool());
+  QVERIFY(window.settings()->hasUnsavedEdits());
+  QVERIFY(window.settings()->showPage("Advanced"));
+  QVERIFY(!window.findChild<QLineEdit*>("archiveRoot"));
+  QCOMPARE(window.findChild<QLineEdit*>("logDays")->text(),QStringLiteral("21"));
+  const auto blockedState=window.settings()->saveViewState();
+  QVERIFY(blockedState["dirty"].toBool());
+  QVERIFY(blockedState["autosaveBlocked"].toBool());
+  QCOMPARE(blockedState["draft"].toObject()["archive"].toObject()["root"].toString(),dir.filePath("preserved-archive"));
+  QCOMPARE(blockedState["draft"].toObject()["retention"].toObject()["logDays"].toInt(),21);
+  auto* reload=window.findChild<QPushButton*>("reloadSettings");QVERIFY(reload);
+  QString promptText;
+  QTimer::singleShot(0,[&]{
+   for(auto* widget:QApplication::topLevelWidgets())
+    if(auto* box=qobject_cast<QMessageBox*>(widget);box&&box->isVisible()){
+     promptText=box->text()+QLatin1Char('\n')+box->informativeText();
+     box->button(QMessageBox::Cancel)->click();
+    }
+  });
+  reload->click();
+  QVERIFY2(promptText.contains(QStringLiteral("General")),qPrintable(promptText));
+  QVERIFY(window.settings()->hasUnsavedEdits());
+  QCOMPARE(notifications->isChecked(),initialNotifications);
+  // Confirming Reload discards only the unsaved General edit and leaves unvisited Output intact.
+  QTimer::singleShot(0,[&]{
+   for(auto* widget:QApplication::topLevelWidgets())
+    if(auto* box=qobject_cast<QMessageBox*>(widget);box&&box->isVisible())
+     box->button(QMessageBox::Yes)->click();
+  });
+  reload->click();
+  PUTGD_TRY_VERIFY(!window.settings()->hasUnsavedEdits());
+  QCOMPARE(notifications->isChecked(),!initialNotifications);
+  QCOMPARE(service.document()["archive"].toObject()["root"].toString(),dir.filePath("preserved-archive"));
+  // 3. Close path: hold save, edit General, switch to unvisited Output, verify unsaved edits
+  // are tracked while save is in flight, then release save & close cleanly.
+  fixture.client.hold=[](const QString& method,const QJsonObject&){return method=="settings.save";};
+  QVERIFY(window.settings()->showPage("General"));
+  notifications->click();
+  PUTGD_TRY_COMPARE(fixture.client.held.size(),qsizetype(1));
+  QVERIFY(window.settings()->showPage("Output"));
+  QCOMPARE(window.findChild<QLineEdit*>("archiveRoot")->text(),dir.filePath("preserved-archive"));
+  QVERIFY(window.settings()->hasUnsavedEdits());
+  QCOMPARE(window.settings()->saveViewState()["stateError"].toString(),QStringLiteral("request_awaiting_acceptance"));
+  fixture.client.hold={};
+  fixture.client.release();
+  PUTGD_TRY_VERIFY(fixture.client.held.isEmpty()&&window.settings()->flushAutosave());
+  window.close();
+  QCOMPARE(service.document()["preferences"].toObject()["notifications"].toBool(),initialNotifications);
+  QCOMPARE(service.document()["preferences"].toObject()["captureDelaySeconds"].toInt(),5);
+  QCOMPARE(service.document()["archive"].toObject()["root"].toString(),dir.filePath("preserved-archive"));
+  QCOMPARE(service.document()["retention"].toObject()["logDays"].toInt(),21);
+ }
+ void externalUpdatesBeforeLazyPageVisitShowFreshValuesWithoutMarkingDirty(){
+  QTemporaryDir dir;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  QVERIFY(service.save(threeDestinations(),{}));
+  CredentialStore secrets;UiSessionFixture fixture(service,secrets);
+  MainWindow window(fixture.session);window.resize(1280,840);window.navigate("settings");window.show();
+  QVERIFY(!window.findChild<QComboBox*>("captureDelaySeconds"));
+  QVERIFY(!window.findChild<QLineEdit*>("archiveRoot"));
+  QVERIFY(!window.findChild<QLineEdit*>("logDays"));
+  // External update via settings service (same path as putgd-cli settings.save) while pages are unbuilt.
+  auto updated=service.document();
+  auto prefs=updated["preferences"].toObject();prefs["captureDelaySeconds"]=5;updated["preferences"]=prefs;
+  auto archive=updated["archive"].toObject();archive["root"]=dir.filePath("external-cli-archive");updated["archive"]=archive;
+  auto retention=updated["retention"].toObject();retention["logDays"]=45;updated["retention"]=retention;
+  QVERIFY(service.save(updated,service.revision()));
+  PUTGD_TRY_COMPARE(fixture.session.document()["retention"].toObject()["logDays"].toInt(),45);
+  QVERIFY(window.settings()->showPage("Output"));
+  QCOMPARE(window.findChild<QLineEdit*>("archiveRoot")->text(),dir.filePath("external-cli-archive"));
+  QVERIFY(!window.settings()->hasUnsavedEdits());
+  QVERIFY(window.settings()->showPage("Capture"));
+  QCOMPARE(window.findChild<QComboBox*>("captureDelaySeconds")->currentData().toInt(),5);
+  QVERIFY(!window.settings()->hasUnsavedEdits());
+  QVERIFY(window.settings()->showPage("Advanced"));
+  QCOMPARE(window.findChild<QLineEdit*>("logDays")->text(),QStringLiteral("45"));
+  QVERIFY(!window.settings()->hasUnsavedEdits());
+  const auto state=window.settings()->saveViewState();
+  QVERIFY(!state["dirty"].toBool());
+  QVERIFY(!state["conflict"].toBool());
+  QVERIFY(window.settings()->flushAutosave());
+  QCOMPARE(service.document()["archive"].toObject()["root"].toString(),dir.filePath("external-cli-archive"));
+  QCOMPARE(service.document()["preferences"].toObject()["captureDelaySeconds"].toInt(),5);
+  QCOMPARE(service.document()["retention"].toObject()["logDays"].toInt(),45);
  }
 };
 PUTGD_TEST_MAIN_IN_PARTS(SettingsGui)

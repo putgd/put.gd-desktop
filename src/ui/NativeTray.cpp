@@ -211,7 +211,6 @@ public:
  // The update entry's label, empty while it is hidden, and the layout revision
  // that changes with it.
  uint menuRevision() const { return menuRevision_; }
- void setUpdateLabel(const QString& label);
  // The menu as it now shows; a change tells the host which rows changed.
  const traymenu::State& menuState() const { return menuState_; }
  void setMenu(const traymenu::State& state);
@@ -289,7 +288,6 @@ private:
  IconArt::TrayGlyph glyph_ = IconArt::TrayGlyph::Mark;
  bool done_ = false;
  int recording_ = 0;
- QString recordingText_;
  QString activityText_,activityTitle_="put.gd";
  QTimer retry_;
  quint64 generation_ = 0, hostQuery_ = 0;
@@ -544,6 +542,13 @@ void NativeTrayPrivate::notify(const QString& title, const QString& message, boo
  const bool plasmaResident=hasActions&&notificationServer_=="Plasma";
  const bool resident=timeout==0||plasmaResident;
  if(resident)hints.insert("resident",true);
+ // For a click on a notification without a default action Omarchy's shell opens https://<app name>/ if that is a
+ // host name, and "put.gd" is one (#4457). Added after `hasActions`: the notification stays only as long as before.
+ // Omarchy draws no button for it.
+ if(notificationServer_=="quickshell"&&!names.contains("default")){
+  names<<"default"<<putgd::strings::tray::menu::open_putgd();
+  values.insert("default",QString(NativeTray::openWindowKey)+'\n');
+ }
  call.setArguments({QString("put.gd"), uint(0), putgd::notifications::appIcon(), title.left(512), message.left(4096), names, hints, timeout});
  ++notificationsInFlight_;
  const auto generation=notificationGeneration_;
@@ -910,7 +915,6 @@ NativeTray::~NativeTray() = default;
 bool NativeTray::available() const { return d_->available(); }
 bool NativeTray::availabilityKnown() const { return d_->availabilityKnown(); }
 void NativeTray::setActivity(const QColor& color,const QString& description,int percent,int recording,const QString& title,IconArt::TrayGlyph glyph,bool done) {d_->setActivity(color,description,percent,recording,title,glyph,done);}
-void NativeTray::setUpdateLabel(const QString& label) {d_->setUpdateLabel(label);}
 void NativeTray::setMenu(const traymenu::State& state) {d_->setMenu(state);}
 QJsonObject NativeTray::menuActivity() const {
  std::function<QJsonArray(int)> collect = [&](int parentId) {
@@ -953,9 +957,6 @@ void NativeTrayPrivate::setMenu(const traymenu::State& state) {
  // property signal still goes out, and the true reply lets a host that reads it re-read the layout.
  if(answeringAboutToShow_)return;
  auto signal=QDBusMessage::createSignal("/Menu",menuInterface,"LayoutUpdated");signal.setArguments({menuRevision_,0});bus_.send(signal);
-}
-void NativeTrayPrivate::setUpdateLabel(const QString& label) {
- auto state=menuState_;state.update=label;setMenu(state);
 }
 void NativeTray::notify(const QString& title, const QString& message, bool warning, const QUrl& link, const QList<NotificationAction>& actions, std::function<void()> undelivered) { d_->notify(title, message, warning, link, actions, std::move(undelivered)); }
 void NativeTray::closeNotificationsWith(const QString& actionKey) { d_->closeNotificationsWith(actionKey); }

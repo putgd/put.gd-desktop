@@ -153,7 +153,6 @@ public:
         setAccessibleDescription(QStringLiteral("%1%").arg(int(level_ * 100)));
         update();
     }
-    float level() const { return level_; }
 protected:
     void paintEvent(QPaintEvent*) override {
         const auto& tokens = Theme::current();
@@ -488,15 +487,11 @@ ControlBar::ControlBar(const Options& options, const RecordingConfig& config, QW
     formatAudio_->setObjectName("formatAudio");
     Ui::role(formatAudio_, "muted");
     Ui::setLocked(formatAudio_, true);
-    lockedAudio_ = new QLabel(choices_);
-    lockedAudio_->setObjectName("lockedAudio");
-    lockedFormat_ = new QLabel(choices_);
-    lockedFormat_->setObjectName("lockedFormat");
     lockedFacts_ = new QLabel(choices_);
     lockedFacts_->setObjectName("recordingFacts");
     choices->addWidget(lockedFacts_);
-    for (auto* label : {target_, lockedAudio_, lockedFormat_, lockedFacts_}) { Ui::role(label, "muted"); Ui::setLocked(label, true); }
-    for (auto* w : std::initializer_list<QWidget*>{target_, audio_, microphone_, meter_, format_, formatAudio_, lockedAudio_, lockedFormat_}) choices->addWidget(w);
+    for (auto* label : {target_, lockedFacts_}) { Ui::role(label, "muted"); Ui::setLocked(label, true); }
+    for (auto* w : std::initializer_list<QWidget*>{target_, audio_, microphone_, meter_, format_, formatAudio_}) choices->addWidget(w);
     record_ = new QPushButton(putgd::strings::record::overlays::start_recording(), this); record_->setObjectName("record");
     Ui::role(record_, "primary");
     record_->setProperty("uiSemanticIcon", true);
@@ -555,7 +550,6 @@ ControlBar::ControlBar(const Options& options, const RecordingConfig& config, QW
     fitTo(primary ? primary->geometry() : QRect());
 }
 void ControlBar::arrange(bool twoRows) {
-    twoRows_ = twoRows;
     auto* rows = static_cast<QVBoxLayout*>(layout());
     top_->removeWidget(choices_);
     rows->removeWidget(choices_);
@@ -620,21 +614,15 @@ void ControlBar::refresh() {
     target_->setVisible(ready && !options_.targetLabel.isEmpty());
     choices_->setAccessibleDescription(options_.targetLabel);
     lockedFacts_->setVisible(!ready);
-    lockedAudio_->hide();
-    lockedFormat_->hide();
-    lockedAudio_->setText(!microphoneLost_.isEmpty() ? (withSound ? putgd::strings::record::overlays::system_audio_microphone_disconnected() : putgd::strings::record::overlays::microphone_disconnected())
-        : withSound && narrated ? putgd::strings::record::overlays::system_audio_microphone() : narrated ? putgd::strings::record::overlays::with_microphone() : withSound ? putgd::strings::record::overlays::with_system_audio() : putgd::strings::record::overlays::no_audio());
-    lockedAudio_->setToolTip(audio_->toolTip());
-    lockedAudio_->setAccessibleName(putgd::strings::record::overlays::audio_summary(lockedAudio_->text()));
-    lockedFormat_->setText(format_->currentData(FormatBox::PurposeRole).toString());
-    lockedFacts_->setToolTip(options_.targetLabel + " · " + lockedAudio_->text() + " · " + format_->currentText());
+    const QString audioText = !microphoneLost_.isEmpty() ? (withSound ? putgd::strings::record::overlays::system_audio_microphone_disconnected() : putgd::strings::record::overlays::microphone_disconnected())
+        : withSound && narrated ? putgd::strings::record::overlays::system_audio_microphone() : narrated ? putgd::strings::record::overlays::with_microphone() : withSound ? putgd::strings::record::overlays::with_system_audio() : putgd::strings::record::overlays::no_audio();
+    const QString formatText = format_->currentData(FormatBox::PurposeRole).toString();
+    lockedFacts_->setToolTip(!microphoneLost_.isEmpty() ? microphoneLost_ : options_.targetLabel + " · " + audioText + " · " + format_->currentText());
     QStringList facts;
-    for (const auto& fact : {options_.targetLabel, lockedAudio_->text(), lockedFormat_->text()}) if (!fact.isEmpty()) facts.append(fact);
+    for (const auto& fact : {options_.targetLabel, audioText, formatText}) if (!fact.isEmpty()) facts.append(fact);
     if (options_.clickHighlights) facts.append(putgd::strings::record::overlays::click_highlights());
     lockedFacts_->setText(facts.join(QStringLiteral(" · ")));
     lockedFacts_->setAccessibleName(lockedFacts_->text());
-    lockedFormat_->setAccessibleName(putgd::strings::record::overlays::recording_format_named(lockedFormat_->text()));
-    lockedFormat_->setToolTip(putgd::strings::record::overlays::format_change_in_review(format_->currentText()));
     cancel_->setText(ready ? putgd::strings::record::overlays::cancel() : putgd::strings::record::overlays::discard());
     keep_->setText(paused ? putgd::strings::record::overlays::keep_paused() : putgd::strings::record::overlays::keep_recording());
     state_label_->setVisible(!handle);
@@ -720,8 +708,6 @@ void ControlBar::tick() {
     time_->setMinimumWidth(QFontMetrics(time_->font()).horizontalAdvance(text) + 4);
     refresh();
 }
-qint64 ControlBar::shownUs() { return clock_.shown(wall_.nsecsElapsed() / 1000); }
-bool ControlBar::ticking() const { return ticker_->isActive(); }
 void ControlBar::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
     updateTicker();
@@ -741,7 +727,6 @@ QJsonObject ControlBar::microphoneState() const {
     return state;
 }
 void ControlBar::setMicrophoneLevel(float level) { if (meter_->isVisible()) static_cast<LevelBar*>(meter_)->setLevel(level); }
-float ControlBar::microphoneLevel() const { return static_cast<const LevelBar*>(meter_)->level(); }
 void ControlBar::setMicrophone(bool available, const QString& label, const QString& unavailable) {
     if (state_ != "ready") return;
     if (options_.microphoneAvailable == available && options_.microphoneLabel == label && options_.microphoneUnavailable == unavailable) return;
@@ -769,7 +754,6 @@ void ControlBar::chooseAudio(std::optional<bool> system, std::optional<bool> mic
 void ControlBar::setMicrophoneLost(const QString& reason) {
     if (microphoneLost_ == reason) return;
     microphoneLost_ = reason;
-    lockedFacts_->setToolTip(reason);
     refresh();
 }
 void ControlBar::paintEvent(QPaintEvent*) {

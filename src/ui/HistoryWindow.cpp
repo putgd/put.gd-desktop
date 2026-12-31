@@ -521,10 +521,6 @@ QFont historyTitleFont(bool selected=false){auto font=Ui::font(Ui::Type::body);f
 int compactMetadataGap(){static FontMetric memo;return memo([]{return Ui::scaled(100)>125?qMin(space(Space::xs),Ui::Metric::space):qMax(space(Space::xs),(actionHeight()-QFontMetrics(Ui::font(Ui::Type::technical)).height())/2);});}
 int compactDetailGap(){return qMax(compactMetadataGap(),(actionHeight()-QFontMetrics(Ui::font(Ui::Type::technical)).height()+1)/2);}
 int rowContentHeight(){static FontMetric memo;return memo([]{const int title=QFontMetrics(historyTitleFont()).height(),meta=QFontMetrics(Ui::font(Ui::Type::technical)).height();return qMax(Ui::Metric::historyRow,qMax(historyThumbHeight+4,qMax(title+meta+space(Space::xs)+2*compactTextInset()+4,compactTextInset()+title+compactMetadataGap()+(meta+actionHeight()+1)/2+4)));});}
-// Compact insets leave room for the taller outcome without losing a whole row.
-int galleryTextHeight(){return QFontMetrics(historyTitleFont()).height()+space(Space::s)+2*QFontMetrics(Ui::font(Ui::Type::technical)).height()+space(Space::s)+actionHeight();}
-// The picture spends only the space left after the caption and status lines.
-int galleryPicture(int cardWidth,int cardHeight){return qMax(1,qMin((cardWidth-2)*10/16,cardHeight-1-2*space(Space::m)-galleryTextHeight()));}
 }
 namespace {
 // Facts that fit width when shown joined with " · ": the cut one becomes a fragment ending in "…". keepStyle: the
@@ -547,20 +543,19 @@ QList<Fact> elidedFacts(const QList<Fact>& facts,const QFontMetrics& metrics,int
  return kept;
 }
 }
-void HistoryWindow::metadataDocument(QTextDocument& document,const QModelIndex& index,int width,bool createdColumn,bool bounded,bool compact,bool separated,int failureFacts,bool gallery){
+void HistoryWindow::metadataDocument(QTextDocument& document,const QModelIndex& index,int width,bool bounded,bool compact,int failureFacts,bool gallery){
  document.setDocumentMargin(0);document.setDefaultFont(Ui::font(Ui::Type::technical));QTextOption option;option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);document.setDefaultTextOption(option);
  const auto record=index.data(HistoryModel::RecordRole).toJsonObject();const auto& t=Theme::current();const bool failed=HistoryModel::failed(record);
  // What the row says, as facts: a failed row's status, else its detail line. Every choice below reads their roles,
  // tones and keys, never their words.
  auto facts=failed?HistoryModel::statusFacts(record,{},HistoryModel::Presentation::Row):rowFactsOf(index);
  if(failed)for(auto& fact:facts)fact.outcome=true;
- Q_UNUSED(createdColumn);
  // A wide row's one detail line: kind · size · destination · state. The
  // destination elides first (or goes, rather than shrink below its first word),
  // then the size and the file count go, then the kind by the destination's rule,
  // so no "Re…" stub is left, and last the state facts elide if they still exceed
  // width.
- if(bounded&&!compact&&!separated&&!failed){
+ if(bounded&&!compact&&!failed){
   // Which parts may give way: 0 kind, 1 size, 2 file count, 3 destination; the rest are state words.
   QList<std::pair<int,Fact>> shown;bool seenDestination=false;
   for(const auto& fact:std::as_const(facts)){if(fact.text.isEmpty())continue;int role=4;
@@ -576,7 +571,7 @@ void HistoryWindow::metadataDocument(QTextDocument& document,const QModelIndex& 
   if(measure(shown)>width){
    const auto rest=without(3);const qreal spare=width-measure(rest)-QFontMetricsF(document.defaultFont()).horizontalAdvance(" · ");const QFontMetrics metrics(document.defaultFont());
    for(auto& [role,fact]:shown)if(role==3){const auto elided=metrics.elidedText(fact.text,Qt::ElideRight,int(spare));const auto first=fact.text.section(' ',0,0);fact.text=elided.size()>first.size()||elided==fact.text?elided:QString{};}
-   shown=without(-1);shown.erase(std::remove_if(shown.begin(),shown.end(),[](const auto& part){return part.second.text.isEmpty();}),shown.end());
+   shown.erase(std::remove_if(shown.begin(),shown.end(),[](const auto& part){return part.second.text.isEmpty();}),shown.end());
    for(const int role:{1,2})if(measure(shown)>width)shown=without(role);
    if(measure(shown)>width)for(auto& [role,fact]:shown)if(role==0){const auto others=without(0);const auto elided=metrics.elidedText(fact.text,Qt::ElideRight,qMax(0,int(width-measure(others)-metrics.horizontalAdvance(" · "))));const auto first=fact.text.section(' ',0,0);fact.text=elided.size()>first.size()||elided==fact.text?elided:QString{};}
    shown.erase(std::remove_if(shown.begin(),shown.end(),[](const auto& part){return part.second.text.isEmpty();}),shown.end());
@@ -631,44 +626,22 @@ void HistoryWindow::metadataDocument(QTextDocument& document,const QModelIndex& 
   }
   option.setWrapMode(QTextOption::NoWrap);document.setDefaultTextOption(option);document.setHtml(htmlOf(shown));document.setTextWidth(qMax(20,width));return;
  }
- if(bounded&&!failed)facts=elidedFacts(facts,QFontMetrics(document.defaultFont()),qMax(20,width),false);
- if(failed&&!separated){
+ if(failed){
   // Something to read before going on: body size, the destination in the label.
   auto line=rowFactsOf(index);if(line.isEmpty())line=HistoryModel::statusFacts(record,{},HistoryModel::Presentation::Row);
   const auto label=line.value(0).text;const auto detail=failurePhrases(line.mid(1),true);const auto body=Ui::font(Ui::Type::body);document.setDefaultFont(body);
   document.setHtml("<span style=\"color:"+t.danger.name()+";font-size:"+QString::number(body.pixelSize())+"px\">"+label.toHtmlEscaped()+"</span><span style=\"color:"+t.textSecondary.name()+";font-size:"+QString::number(body.pixelSize())+"px\">"+detail.toHtmlEscaped()+"</span>");
  }
- else if(!failed){QStringList spans;for(const auto& fact:std::as_const(facts))if(!fact.text.isEmpty())spans.append(factSpan(fact,t.textMuted,fact.outcome));document.setHtml(spans.join(separatorSpan(t.textMuted)));}
- if(separated){QStringList spans;for(const auto& fact:std::as_const(facts))if(!fact.text.isEmpty())spans.append(factSpan(fact,failed?t.textSecondary:t.textMuted,failed||fact.outcome));option.setWrapMode(QTextOption::NoWrap);document.setDefaultTextOption(option);document.setHtml(Ui::separatedLines(spans,Ui::font(Ui::Type::technical),width));}document.setTextWidth(qMax(20,width));
- if(failed){
-  const auto created=index.data(HistoryModel::CreatedRole).toString();if(created.isEmpty())return;
-  // The time has its own column beside a wide row.
-  if(!separated)return;
-  // Age spends only spare metadata space; it never displaces failure details.
-  const auto original=document.toHtml();const qreal available=document.size().height();
-  {QStringList spans;for(const auto& fact:std::as_const(facts))if(!fact.text.isEmpty())spans.append(factSpan(fact,t.textSecondary,true));spans.append(metadataSpan(created,t.textMuted));document.setHtml(Ui::separatedLines(spans,Ui::font(Ui::Type::technical),width));}
-  document.setTextWidth(qMax(20,width));document.size();if(document.begin().layout()->lineCount()>2)document.setHtml(original);
- }
+ else{QStringList spans;for(const auto& fact:std::as_const(facts))if(!fact.text.isEmpty())spans.append(factSpan(fact,t.textMuted,fact.outcome));document.setHtml(spans.join(separatorSpan(t.textMuted)));}
+ document.setTextWidth(qMax(20,width));
 }
 namespace {
-// The row's body: right of the thumbnail in a list, under it in a gallery tile.
-QRect rowBody(const QRect& outer,bool gallery,int heading){
- const auto card=gallery?outer.adjusted(space(Space::s),space(Space::s),-space(Space::s),-space(Space::s)):outer.adjusted(space(Space::s),heading+2,-space(Space::s),-2);
- if(gallery){const int top=card.top()+1+galleryPicture(card.width(),card.height())+space(Space::m);return QRect(card.left()+space(Space::l),top,card.width()-2*space(Space::l),qMax(0,card.bottom()-top+1));}
+// The list row's body, right of the thumbnail.
+QRect rowBody(const QRect& outer,int heading){
+ const auto card=outer.adjusted(space(Space::s),heading+2,-space(Space::s),-2);
  const int left=card.left()+space(Space::s)+historyThumbWidth+space(Space::l);
  return QRect(left,card.top(),card.right()-space(Space::s)-left+1,rowContentHeight()-4);
 }
-
-}
-QRect HistoryWindow::failureTextArea(const QSize& row,bool gallery,bool dayHeading){
- const auto body=rowBody(QRect(QPoint(),row),gallery,gallery||!dayHeading?0:dayHeadingHeight());
- const auto title=historyTitleFont(),meta=Ui::font(Ui::Type::technical);
- const bool compact=!gallery&&body.width()<Ui::scaled(480);
- const int top=body.top()+(gallery?0:compact?compactTextInset():rowTextInset())+QFontMetrics(title).height();
- const int extra=compact?compactMetadataGap()+compactDetailGap()+QFontMetrics(meta).height():6;
- return {body.left(),top+extra,qMax(20,body.width()),QFontMetrics(meta).height()};
-}
-namespace {
 // Painted rows retain native selection and expose their commands to assistive technology.
 class AccessibleHistoryItem final:public QAccessibleInterface,public QAccessibleActionInterface {
 public:
@@ -719,7 +692,6 @@ public:
   // Without the photo, scrolling only repaints the strip scrolled in.
   // The backdrop needs the transparent viewport to repaint as the rows move.
   view_->viewport()->setAttribute(Qt::WA_OpaquePaintEvent, !Ui::hasHannahBackdrop(view_));
-  details_=Ui::toolButton({}, {},"quiet",view_->viewport());details_->setObjectName("historyRowDetails");details_->setIcon(Ui::chromeIcon("chevron-right"));details_->setAccessibleName(strings::history::window::show_details());details_->setAccessibleDescription(strings::history::window::open_selected_item_details_enter());details_->setToolTip(strings::history::window::show_details_enter());details_->setProperty("uiDensity","compact");details_->hide();connect(details_,&QToolButton::clicked,this,[this]{if(details)details(view_->currentIndex());});
   connect(more_,&QToolButton::clicked,this,[this]{const auto i=grid()?QModelIndex(actionIndex_):view_->currentIndex();if(i.isValid()&&menu){menuOpen_=true;menu(i,more_->mapToGlobal(QPoint(0,more_->height())));menuOpen_=false;updateMore();}});
   for(auto* button:{primary_,more_})button->installEventFilter(this);QWidget::setTabOrder(view_,primary_);QWidget::setTabOrder(primary_,more_);
   auto update=[this]{QTimer::singleShot(0,this,[this]{updateMore();});};
@@ -741,16 +713,15 @@ public:
   }
   const auto row=view_->visualRect(i);const auto bounds=i.isValid()?menuRect(row,i):QRect();
   const bool visible=i.isValid()&&inlineActions(i)&&view_->viewport()->rect().intersects(bounds)&&bounds.top()>=(covered?covered():0)&&(grid()||view_->selectionModel()->isSelected(i))&&(grid()||view_->selectionModel()->selectedRows().size()<=1||row.contains(view_->viewport()->mapFromGlobal(QCursor::pos())));
-  actionIndex_=i;set(more_,"uiOnMedia",grid());set(primary_,"uiOnMedia",grid()&&i.isValid()&&compactIcon(i));set(details_,"uiOnMedia",false);more_->setVisible(visible);const bool showDetails=visible&&detailsShown(i)&&view_->selectionModel()->selectedRows().size()==1;const bool showPrimary=visible&&primaryShown(i);
+  actionIndex_=i;set(more_,"uiOnMedia",grid());set(primary_,"uiOnMedia",grid()&&i.isValid()&&compactIcon(i));more_->setVisible(visible);const bool showPrimary=visible&&primaryShown(i);
   set(primary_,"visualRole",QString((grid()&&!recovery(i))||(!grid()&&compactIcon(i))?"quiet":"secondary"));primary_->setVisible(showPrimary);
   if(showPrimary){const auto label=i.data(HistoryModel::PrimaryActionRole).toString();primary_->setEnabled(true);const bool icon=iconPrimary(row,i);const bool copyLink=rowAction(i)==HistoryModel::RowAction::CopyLink;const QString glyph=copyLink||icon?"copy":"";if(primary_->property("historyGlyph").toString()!=glyph||primary_->icon().isNull()!=glyph.isEmpty()){primary_->setIcon(glyph.isEmpty()?QIcon{}:Ui::icon(glyph));primary_->setProperty("historyGlyph",glyph);}primary_->setIconSize(QSize(Ui::scaled(16),Ui::scaled(16)));primary_->setToolButtonStyle(icon?Qt::ToolButtonIconOnly:copyLink?Qt::ToolButtonTextBesideIcon:Qt::ToolButtonTextOnly);primary_->setText(label);primary_->setToolTip(icon?label:QString());primary_->setAccessibleName(label);{const auto scope=rowAction(i)==HistoryModel::RowAction::RetryUpload?HistoryModel::retryScope(i.data(HistoryModel::RecordRole).toJsonObject()):QString();primary_->setAccessibleDescription(scope.isEmpty()?strings::history::window::action_for(label,i.data().toString()):strings::history::window::action_for_scope(label,i.data().toString(),scope));if(!scope.isEmpty())primary_->setToolTip(Ui::tooltipText(scope));}primary_->setGeometry(primaryRect(row,i));}
-  details_->setVisible(showDetails);details_->setText(grid()?strings::history::window::details():QString{});details_->setToolButtonStyle(grid()?Qt::ToolButtonTextOnly:Qt::ToolButtonIconOnly);if(showDetails){details_->setGeometry(detailsRect(row,i));}
   if(!visible)return;const auto name=strings::history::window::more_actions_for(i.data(HistoryModel::RecordRole).toJsonObject()["name"].toString());more_->setAccessibleName(name);more_->setToolTip(name);more_->setGeometry(bounds);raiseActions();
  }
  // Keep the shown actions above the cards, raising only when out of order:
  // a raise repaints the viewport, and every viewport paint runs updateMore.
  void raiseActions(){
-  QWidgetList order,shown;for(auto* button:{primary_,details_,more_})if(button->isVisible())order.append(button);
+  QWidgetList order,shown;for(auto* button:{primary_,more_})if(button->isVisible())order.append(button);
   for(auto* child:view_->viewport()->children())if(auto* widget=qobject_cast<QWidget*>(child);widget&&widget->isVisible())shown.append(widget);
   if(shown.mid(shown.size()-order.size())!=order)for(auto* button:std::as_const(order))button->raise();
  }
@@ -782,21 +753,17 @@ public:
   if(watched==primary_||watched==more_)return false;
   return QStyledItemDelegate::eventFilter(watched,event);
  }
- std::function<void(const QModelIndex&)> primary,details;
+ std::function<void(const QModelIndex&)> primary;
  std::function<void(const QModelIndex&,const QPoint&)> menu;
  // Whether a gallery card already has its details open beside it.
- std::function<bool()> inspectorBeside,compactList;
+ std::function<bool()> inspectorBeside;
  bool grid()const{return view_->viewMode()==QListView::IconMode;}
- bool menuOnly()const{return !grid();}
  bool dated()const{const auto* model=qobject_cast<HistoryModel*>(view_->model());return model&&!model->daySections();}
  // Copy link and Copy result use the reserved slot; a recovery action has a labelled button left of the time.
  bool slotPrimary(const QModelIndex& i)const{return compactIcon(i);}
  Columns rowColumns(const QRect& body,const QModelIndex& i)const{return historyColumns(body,timeColumnWidth(dated()),!i.data(HistoryModel::PrimaryActionRole).toString().isEmpty()&&!slotPrimary(i)?primaryWidth(i):0);}
  bool wide(const QRect& r,const QModelIndex& i)const{return !grid()&&!compactRow(r,i);}
  int actionTop(const QRect& r,const QModelIndex& i)const{const auto c=card(r,i);return i.data(HistoryModel::FailedRole).toBool()?c.top()+(c.height()-actionHeight())/2:c.top()+(rowContentHeight()-4-actionHeight())/2;}
- bool beside(const QModelIndex& i)const{return menuOnly()||(grid()&&inspectorBeside&&inspectorBeside()&&view_->selectionModel()->isSelected(i));}
- // Details open from Enter, a double-click, the row menu or the header's details toggle.
- bool detailsShown(const QModelIndex&)const{return false;}
  // The primary action by kind, never by its words (PrimaryActionRole is only the button text).
  static HistoryModel::RowAction rowAction(const QModelIndex& i){return HistoryModel::RowAction(i.data(HistoryModel::PrimaryKindRole).toInt());}
  bool recovery(const QModelIndex& i)const{using enum HistoryModel::RowAction;const auto action=rowAction(i);return action==RetryUpload||action==RetryLocalSave||action==RetryDeletion||action==FinishShareLink||action==EditAlbum;}
@@ -809,10 +776,6 @@ public:
  // Cards share their row; picture height stays bounded even in a single column.
  // The flow layout always reserves a scrollbar's extent (QListViewPrivate::prepareItemsLayout).
  int galleryWidth()const{const int s=view_->spacing(),reserve=view_->style()->pixelMetric(QStyle::PM_ScrollView_ScrollBarOverlap,nullptr,view_->verticalScrollBar())?0:view_->style()->pixelMetric(QStyle::PM_ScrollBarExtent,nullptr,view_->verticalScrollBar());const int available=qMax(160,view_->maximumViewportSize().width()-reserve-2*s),minimum=qMin(Ui::scaled(248),310),columns=qMax(1,available/(minimum+s)),width=available/columns-s-1;return qMax(160,width);}
- // Failure metadata wraps below the title and reserved actions.
- // Hover and selection never change the reserved height.
- int listDetailsSpace()const{return 0;}
- int detailsWidth()const{return qMax(details_->sizeHint().width(),QFontMetrics(Ui::font()).horizontalAdvance(strings::history::window::details())+30);}
  // A tile's caption, the same three lines on every tile: the name on up to two
  // lines, then the list's detail line with the time at its right. A failure
  // keeps one line of name and gives the next two to where the upload was going
@@ -836,7 +799,7 @@ public:
   if(failed)caption.title={title.elidedText(name,titleElision(name),width)};
   else{QTextLayout layout(name,titleFont);QTextOption option;option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);layout.setTextOption(option);layout.beginLayout();auto line=layout.createLine();line.setLineWidth(width);const int end=line.textStart()+line.textLength();layout.endLayout();
    const auto rest=name.mid(end).trimmed();caption.title=rest.isEmpty()?QStringList{name}:QStringList{name.left(end).trimmed(),title.elidedText(rest,titleElision(name),width)};}
-  if(!failed){caption.detail=std::make_shared<QTextDocument>();HistoryWindow::metadataDocument(*caption.detail,i,galleryDetailWidth(i,width),false,true,false,false,0,true);caption.height=2*title.height()+space(Space::xs)+meta;return caption;}
+  if(!failed){caption.detail=std::make_shared<QTextDocument>();HistoryWindow::metadataDocument(*caption.detail,i,galleryDetailWidth(i,width),true,false,0,true);caption.height=2*title.height()+space(Space::xs)+meta;return caption;}
   const auto body=Ui::font(Ui::Type::body);const QFontMetrics bodyMetrics(body);const auto& t=Theme::current();auto facts=rowFactsOf(i);if(facts.isEmpty())facts=HistoryModel::statusFacts(i.data(HistoryModel::RecordRole).toJsonObject(),{},HistoryModel::Presentation::Row);const auto line=HistoryModel::joined(facts);const auto label=facts.value(0).text;
   const auto withDetails=[&](const QString& detail){return HistoryModel::joined({facts.value(0),Fact{detail}});};
   const auto lay=[&](const QString& text,bool room=true){
@@ -887,13 +850,13 @@ public:
  // A row's rich-text metadata is the costliest part of its layout and paint,
  // and scrolling lays out every visible row again. Keep each document until
  // its row data, status line (age, local copy), font or theme changes (#1064).
- std::shared_ptr<QTextDocument> metadataFor(const QModelIndex& i,int width,bool createdColumn,bool bounded=false,bool compact=false,bool separated=false,int facts=0)const{
-  const quint64 key=(quint64(quint32(i.row()))<<32)|(quint64(quint16(width))<<16)|(quint64(quint8(facts))<<4)|(createdColumn?1:0)|(bounded?2:0)|(compact?4:0)|(separated?8:0);
+ std::shared_ptr<QTextDocument> metadataFor(const QModelIndex& i,int width,bool bounded=false,bool compact=false,int facts=0)const{
+  const quint64 key=(quint64(quint32(i.row()))<<32)|(quint64(quint16(width))<<16)|(quint64(quint8(facts))<<4)|(bounded?1:0)|(compact?2:0);
   const auto status=i.data(HistoryModel::SubtitleRole).toString()+QChar(u'\n')+i.data(HistoryModel::CreatedRole).toString();const auto font=QApplication::font();
   auto found=metadata_.find(key);
   if(found==metadata_.end()||found->status!=status||found->font!=font){
    if(metadata_.size()>2048)metadata_.clear();
-   auto document=std::make_shared<QTextDocument>();HistoryWindow::metadataDocument(*document,i,width,createdColumn,bounded,compact,separated,facts);
+   auto document=std::make_shared<QTextDocument>();HistoryWindow::metadataDocument(*document,i,width,bounded,compact,facts);
    found=metadata_.insert(key,{status,font,document});
   }
   return found->document;
@@ -923,10 +886,9 @@ public:
   if(column==2)return more;if(slotPrimary(i))return QRect(more.left()-space(Space::xs)-h,more.top(),h,h);
   const int w=qMin(galleryPrimaryWidth(i),qMax(h,picture.width()-2*space(Space::s)));return QRect(picture.left()+space(Space::s),picture.bottom()-space(Space::s)-h+1,w,h);
  }
- QRect detailsRect(QRect r,const QModelIndex& i)const{if(grid())return galleryActionRect(r,i,1);const auto b=menuRect(r,i);const int w=grid()?detailsWidth():actionHeight();const int h=grid()?b.height():w;return QRect(b.left()-space(Space::s)-w,b.top()+(b.height()-h)/2,w,h);}
  int primaryWidth(const QModelIndex& i)const{return qMax(Ui::scaled(84),int(std::ceil(QFontMetricsF(Ui::labelFont()).horizontalAdvance(i.data(HistoryModel::PrimaryActionRole).toString())))+space(Space::xxl)+(rowAction(i)==HistoryModel::RowAction::CopyLink?Ui::scaled(16)+space(Space::s):0));}
- bool compactRow(const QRect& r,const QModelIndex& i)const{return !grid()&&rowBody(r,false,heading(i)).width()<Ui::scaled(480);}
- bool compactRows()const{return !grid()&&rowBody(QRect(0,0,qMax(160,view_->viewport()->width()-2*view_->spacing()),rowContentHeight()),false,0).width()<Ui::scaled(480);}
+ bool compactRow(const QRect& r,const QModelIndex& i)const{return !grid()&&rowBody(r,heading(i)).width()<Ui::scaled(480);}
+ bool compactRows()const{return !grid()&&rowBody(QRect(0,0,qMax(160,view_->viewport()->width()-2*view_->spacing()),rowContentHeight()),0).width()<Ui::scaled(480);}
  // Compact copy actions are icons (name in the tooltip); recovery stays labelled.
  bool compactIcon(const QModelIndex& i)const{const auto action=rowAction(i);return !i.data(HistoryModel::FailedRole).toBool()&&(action==HistoryModel::RowAction::CopyLink||action==HistoryModel::RowAction::CopyResult);}
  bool iconPrimary(const QRect& r,const QModelIndex& i)const{Q_UNUSED(r);return compactIcon(i);}
@@ -936,48 +898,42 @@ public:
   if(i.data(HistoryModel::PrimaryActionRole).toString().isEmpty())return space(Space::s)+actionHeight();
   return space(Space::s)+actionHeight()+(compactIcon(i)?space(Space::xs)+actionHeight():space(Space::s)+primaryWidth(i));
  }
- int compactMetadataTop(const QRect& r,const QModelIndex& i)const{return rowBody(r,false,heading(i)).top()+compactTextInset()+QFontMetrics(historyTitleFont()).height()+compactMetadataGap();}
+ int compactMetadataTop(const QRect& r,const QModelIndex& i)const{return rowBody(r,heading(i)).top()+compactTextInset()+QFontMetrics(historyTitleFont()).height()+compactMetadataGap();}
  int compactErrorTop(const QRect& r,const QModelIndex& i)const{return compactMetadataTop(r,i)+QFontMetrics(Ui::font(Ui::Type::technical)).height()+compactDetailGap();}
  // A compact failure's facts flow as one block, never shortened while there is room:
  // the status line takes the facts that fit before its time, the rest share the detail
  // line with Retry and ⋯, and the actions take their own line only when that can't fit.
  int compactStatusFacts(const QRect& r,const QModelIndex& i)const{
-  const auto record=i.data(HistoryModel::RecordRole).toJsonObject();const auto facts=factWords(failureDetailFacts(record));const auto created=i.data(HistoryModel::CreatedRole).toString();const int width=rowBody(r,false,heading(i)).width();
-  for(int count=facts.size();count>0;--count){QStringList expected{HistoryModel::failureLabel(record)};expected+=facts.mid(0,count);if(!created.isEmpty())expected.append(created);if(metadataFor(i,width,false,false,true,false,count)->toPlainText()==expected.join(" · "))return count;}
+  const auto record=i.data(HistoryModel::RecordRole).toJsonObject();const auto facts=factWords(failureDetailFacts(record));const auto created=i.data(HistoryModel::CreatedRole).toString();const int width=rowBody(r,heading(i)).width();
+  for(int count=facts.size();count>0;--count){QStringList expected{HistoryModel::failureLabel(record)};expected+=facts.mid(0,count);if(!created.isEmpty())expected.append(created);if(metadataFor(i,width,false,true,count)->toPlainText()==expected.join(" · "))return count;}
   return 0;
  }
  bool compactFailureActionsBelow(const QRect& r,const QModelIndex& i)const{
   if(!compactRow(r,i)||!i.data(HistoryModel::FailedRole).toBool())return false;const auto rest=factWords(failureDetailFacts(i.data(HistoryModel::RecordRole).toJsonObject())).mid(compactStatusFacts(r,i)).join(" · ");
-  return !rest.isEmpty()&&QFontMetrics(Ui::font(Ui::Type::technical)).horizontalAdvance(rest)>rowBody(r,false,heading(i)).width()-compactActionWidth(i);
+  return !rest.isEmpty()&&QFontMetrics(Ui::font(Ui::Type::technical)).horizontalAdvance(rest)>rowBody(r,heading(i)).width()-compactActionWidth(i);
  }
  int compactDetailHeight(const QRect& r,const QModelIndex& i)const{
   const int meta=QFontMetrics(Ui::font(Ui::Type::technical)).height();if(!compactFailureActionsBelow(r,i))return meta;
-  QTextDocument detail;compactFailureDetail(detail,i,rowBody(r,false,heading(i)).width(),compactStatusFacts(r,i),true);return qMax(meta,int(std::ceil(detail.size().height())));
+  QTextDocument detail;compactFailureDetail(detail,i,rowBody(r,heading(i)).width(),compactStatusFacts(r,i),true);return qMax(meta,int(std::ceil(detail.size().height())));
  }
  int inlineTextWidth(const QRect& r,const QModelIndex& i)const{
-  const auto body=rowBody(r,false,heading(i));if(wide(r,i))return qMax(20,rowColumns(body,i).item.width());return qMax(20,(i.data(HistoryModel::FailedRole).toBool()?body.width()-actionHeight()-space(Space::s)-listDetailsSpace()-(rowPrimary(i)?primaryWidth(i)+space(Space::s):0):rowColumns(body,i).item.width())-space(Space::s));
+  const auto body=rowBody(r,heading(i));if(wide(r,i))return qMax(20,rowColumns(body,i).item.width());return qMax(20,(i.data(HistoryModel::FailedRole).toBool()?body.width()-actionHeight()-space(Space::s)-(rowPrimary(i)?primaryWidth(i)+space(Space::s):0):rowColumns(body,i).item.width())-space(Space::s));
  }
  bool actionsBelow(const QRect& r,const QModelIndex& i)const{
-  if(compactRow(r,i))return !i.data(HistoryModel::FailedRole).toBool()&&rowBody(r,false,heading(i)).width()-compactActionWidth(i)<QFontMetrics(Ui::font(Ui::Type::technical)).horizontalAdvance(i.data(HistoryModel::CreatedRole).toString())+space(Space::xxl);
-  if(!grid())return false;
-  const auto body=rowBody(r,false,heading(i));const auto metadata=metadataFor(i,inlineTextWidth(r,i),!rowColumns(body,i).created.isEmpty());
-  return std::ceil(metadata->size().height())>rowContentHeight()-4-2*rowTextInset()-QFontMetrics(historyTitleFont()).height()-6;
+  return compactRow(r,i)&&!i.data(HistoryModel::FailedRole).toBool()&&rowBody(r,heading(i)).width()-compactActionWidth(i)<QFontMetrics(Ui::font(Ui::Type::technical)).horizontalAdvance(i.data(HistoryModel::CreatedRole).toString())+space(Space::xxl);
  }
  QRect primaryRect(QRect r,const QModelIndex& i)const{
-  const auto c=card(r,i);const int h=actionHeight(),detailsSpace=detailsShown(i)?listDetailsSpace():0;const int w=qMin(primaryWidth(i),qMax(0,c.width()-2*space(Space::m)-h-space(Space::s)-(grid()?detailsWidth()+space(Space::s):detailsSpace)));
   if(grid())return galleryActionRect(r,i,0);
-  if(wide(r,i)){const auto columns=rowColumns(rowBody(r,false,heading(i)),i);return slotPrimary(i)?QRect(columns.actions.left(),actionTop(r,i),h,h):QRect(columns.primary.left(),actionTop(r,i),columns.primary.width(),h);}
+  const auto c=card(r,i);const int h=actionHeight();const int w=qMin(primaryWidth(i),qMax(0,c.width()-2*space(Space::m)-h-space(Space::s)));
+  if(wide(r,i)){const auto columns=rowColumns(rowBody(r,heading(i)),i);return slotPrimary(i)?QRect(columns.actions.left(),actionTop(r,i),h,h):QRect(columns.primary.left(),actionTop(r,i),columns.primary.width(),h);}
   // Compact failures keep their title and status line whole: actions share the detail line when it fits beside them.
   if(compactRow(r,i)&&i.data(HistoryModel::FailedRole).toBool()){const int meta=QFontMetrics(Ui::font(Ui::Type::technical)).height();return QRect(c.right()-space(Space::s)-h-space(Space::s)-w,compactErrorTop(r,i)+(compactFailureActionsBelow(r,i)?compactDetailHeight(r,i)+space(Space::xs):(meta-h)/2),w,h);}
-  if(compactRow(r,i)){const bool icon=compactIcon(i);const int width=icon?h:w;return QRect(c.right()-space(Space::s)-h-(icon?space(Space::xs):space(Space::s))-width,actionsBelow(r,i)?c.bottom()-h-space(Space::s):c.top()+(c.height()-h)/2,width,h);}
-  if(i.data(HistoryModel::FailedRole).toBool())return QRect(c.right()-space(Space::s)-h-space(Space::s)-detailsSpace-w,c.top()+(c.height()-h)/2,w,h);
-  return QRect(c.right()-space(Space::s)-h-space(Space::s)-detailsSpace-w,actionsBelow(r,i)?c.bottom()-h-space(Space::s):c.top()+(rowContentHeight()-4-h)/2,w,h);
+  const bool icon=compactIcon(i);const int width=icon?h:w;return QRect(c.right()-space(Space::s)-h-(icon?space(Space::xs):space(Space::s))-width,actionsBelow(r,i)?c.bottom()-h-space(Space::s):c.top()+(c.height()-h)/2,width,h);
  }
- QRect menuRect(QRect r,const QModelIndex& i)const{if(grid())return galleryActionRect(r,i,2);if(wide(r,i)){const auto columns=rowColumns(rowBody(r,false,heading(i)),i);return QRect(columns.actions.right()-actionHeight()+1,actionTop(r,i),actionHeight(),actionHeight());}
+ QRect menuRect(QRect r,const QModelIndex& i)const{if(grid())return galleryActionRect(r,i,2);if(wide(r,i)){const auto columns=rowColumns(rowBody(r,heading(i)),i);return QRect(columns.actions.right()-actionHeight()+1,actionTop(r,i),actionHeight(),actionHeight());}
  return compactMenuRect(r,i);}
- QRect timeRect(QRect r,const QModelIndex& i)const{const auto columns=rowColumns(rowBody(r,false,heading(i)),i);return QRect(columns.created.left(),actionTop(r,i),columns.created.width(),actionHeight());}
+ QRect timeRect(QRect r,const QModelIndex& i)const{const auto columns=rowColumns(rowBody(r,heading(i)),i);return QRect(columns.created.left(),actionTop(r,i),columns.created.width(),actionHeight());}
  QRect compactMenuRect(QRect r,const QModelIndex& i)const{const auto b=primaryRect(r,i);const auto c=card(r,i);const int h=actionHeight();return QRect(c.right()-space(Space::s)-h,b.top(),h,h);}
- static QString errorText(const QModelIndex& i){return HistoryModel::statusText(i.data(HistoryModel::RecordRole).toJsonObject());}
  QSize sizeHint(const QStyleOptionViewItem&,const QModelIndex& i)const override{
   if(grid()){
    const int width=galleryWidth();return {width,galleryRow(i,width).height};
@@ -990,12 +946,7 @@ public:
    if(failed)return {width,qMax(rowContentHeight()+metaHeight+space(Space::xs)+heading(i),compactErrorTop(outer,i)+(compactFailureActionsBelow(outer,i)?compactDetailHeight(outer,i)+space(Space::xs)+actionHeight():(metaHeight+actionHeight()+1)/2)+space(Space::xs)+3)};
    height=qMax(rowContentHeight(),bottom-heading(i)+2+(below?actionHeight()+space(Space::m):0))+heading(i);return {width,height};
   }
-  if(i.data(HistoryModel::FailedRole).toBool()){const auto metadata=metadataFor(i,inlineTextWidth(outer,i),false);height=qMax(rowContentHeight(),rowTextInset()+QFontMetrics(historyTitleFont()).height()+6+int(std::ceil(metadata->size().height()))+rowTextInset()+4)+heading(i);}
-  if(actionsBelow(outer,i)){
-   const auto body=rowBody(outer,false,heading(i));const auto metadata=metadataFor(i,body.width(),false);
-   const int text=rowTextInset()+qMax(8,rowTextInset())+4+QFontMetrics(historyTitleFont()).height()+6+int(std::ceil(metadata->size().height()));
-   height=qMax(rowContentHeight(),text)+heading(i)+actionHeight()+12;
-  }
+  if(i.data(HistoryModel::FailedRole).toBool()){const auto metadata=metadataFor(i,inlineTextWidth(outer,i));height=qMax(rowContentHeight(),rowTextInset()+QFontMetrics(historyTitleFont()).height()+6+int(std::ceil(metadata->size().height()))+rowTextInset()+4)+heading(i);}
   return {width,height};
  }
  void paint(QPainter* p,const QStyleOptionViewItem& option,const QModelIndex& i)const override{
@@ -1038,7 +989,7 @@ public:
   // The primary action uses its own measured width; hover icons keep a fixed slot.
   const auto action=i.data(HistoryModel::PrimaryActionRole).toString();const bool showPrimary=primaryShown(i);const bool routineActionsShown=inlineActions(i)&&(hover||chosen||(grid()&&(i==view_->currentIndex()||i==actionIndex_))||((option.state&QStyle::State_HasFocus)&&view_->hasFocus()));const bool actionsShown=routineActionsShown||(inlineActions(i)&&(recovery(i)||(grid()&&failed)));
   const auto primaryBounds=primaryRect(outer,i);const auto moreBounds=menuRect(outer,i);
-  const QRect body=grid()?galleryBody(outer,i):rowBody(outer,false,heading(i));
+  const QRect body=grid()?galleryBody(outer,i):rowBody(outer,heading(i));
   const auto columns=grid()?Columns{body,{},{},{}}:rowColumns(body,i);
   const bool below=actionsBelow(outer,i),compact=compactRow(outer,i);
   int itemWidth=qMax(0,columns.item.width()-12);
@@ -1055,10 +1006,10 @@ public:
   const int metadataTop=compact?compactMetadataTop(outer,i):lineTop+QFontMetrics(titleFont).height()+(grid()?space(Space::xs):6);
   const QRectF metadata(columns.item.left(),metadataTop,metadataWidth,QFontMetrics(metaFont).height());
   if(compact){
-   const int statusFacts=failed?compactStatusFacts(outer,i):0;const auto document=metadataFor(i,metadataWidth,false,false,true,false,statusFacts);p->save();p->translate(metadata.topLeft());p->setClipRect(QRectF(0,0,metadataWidth,QFontMetrics(metaFont).height()));document->drawContents(p);p->restore();
+   const int statusFacts=failed?compactStatusFacts(outer,i):0;const auto document=metadataFor(i,metadataWidth,false,true,statusFacts);p->save();p->translate(metadata.topLeft());p->setClipRect(QRectF(0,0,metadataWidth,QFontMetrics(metaFont).height()));document->drawContents(p);p->restore();
    if(failed){const bool own=compactFailureActionsBelow(outer,i);QTextDocument error;compactFailureDetail(error,i,body.width()-(own?0:compactActionWidth(i)),statusFacts,own);p->save();p->translate(body.left(),compactErrorTop(outer,i));p->setClipRect(QRectF(0,0,body.width(),own?compactDetailHeight(outer,i):QFontMetrics(metaFont).height()));error.drawContents(p);p->restore();}
   }
-  else if(!grid()){const auto document=metadataFor(i,metadataWidth,false,true);p->save();p->translate(metadata.topLeft());const int available=below?r.bottom()-actionHeight()-12-metadata.top()+1:r.bottom()-metadata.top()+1;p->setClipRect(QRectF(0,0,metadataWidth,available));document->drawContents(p);p->restore();}
+  else if(!grid()){const auto document=metadataFor(i,metadataWidth,true);p->save();p->translate(metadata.topLeft());const int available=below?r.bottom()-actionHeight()-12-metadata.top()+1:r.bottom()-metadata.top()+1;p->setClipRect(QRectF(0,0,metadataWidth,available));document->drawContents(p);p->restore();}
   else{
    // The name, then the detail line at the caption's foot with the time at its right.
    const auto caption=galleryCaption(i,body.width());const QFontMetrics titleMetrics(titleFont);int y=body.top();
@@ -1081,7 +1032,6 @@ public:
    if(paintQuiet_->property("uiOnMedia").toBool()!=grid())paintQuiet_->setProperty("uiOnMedia",grid());
    if(grid()){p->save();p->setPen(Qt::NoPen);p->setBrush(Theme::mediaScrim());for(const auto& backdrop:{moreBounds,showPrimary&&slotPrimary(i)?primaryBounds:QRect()})if(!backdrop.isEmpty())Ui::paintRoundedBox(p,backdrop,Theme::mediaScrim(),{},Ui::Metric::compactRadius);p->restore();}
    if(showPrimary&&(!grid()||i!=actionIndex_||!primary_->isVisible())){QStyleOptionButton button;button.rect=primaryBounds;const bool icon=iconPrimary(outer,i);button.text=icon?QString{}:action;if(rowAction(i)==HistoryModel::RowAction::CopyLink||icon){button.icon=Ui::icon("copy");button.iconSize=QSize(Ui::scaled(16),Ui::scaled(16));}button.state=QStyle::State_Enabled|(option.state&QStyle::State_MouseOver&&primaryBounds.contains(view_->viewport()->mapFromGlobal(QCursor::pos()))?QStyle::State_MouseOver:QStyle::State_None);if(pressed_==i&&pressedAction_==1)button.state|=QStyle::State_Sunken;button.fontMetrics=QFontMetrics(Ui::font());p->save();p->setFont(Ui::font());style->drawControl(QStyle::CE_PushButton,&button,p,(grid()&&!recovery(i))||(!grid()&&iconPrimary(outer,i))?paintQuiet_:paintSecondary_);p->restore();}
-   if(grid()&&detailsShown(i)&&(i!=view_->currentIndex()||!details_->isVisible())){QStyleOptionButton button;button.rect=detailsRect(outer,i);button.text=strings::history::window::details();button.state=QStyle::State_Enabled;style->drawControl(QStyle::CE_PushButton,&button,p,details_);}
    if(!grid()||i!=actionIndex_||!more_->isVisible()){QStyleOptionButton more;more.rect=moreBounds;more.state=QStyle::State_Enabled|(moreBounds.contains(view_->viewport()->mapFromGlobal(QCursor::pos()))?QStyle::State_MouseOver:QStyle::State_None);style->drawPrimitive(QStyle::PE_PanelButtonCommand,&more,p,more_);const int side=Ui::scaled(Ui::Metric::icon);Ui::paintChromeGlyph(*p,QRectF(moreBounds.center().x()-side/2.0,moreBounds.center().y()-side/2.0,side,side),"more",grid()?Theme::onMedia():t.textSecondary);}
   }
   if(i.data(HistoryModel::ActiveRole).toBool()){const int progress=i.data(HistoryModel::ProgressRole).toInt();if(progress>=0){QRectF bar(grid()?galleryPictureRect(outer,i).left():columns.item.left(),grid()?galleryPictureRect(outer,i).bottom()-2:r.bottom()-(below?actionHeight()+12:0)-8,qMax(20,itemWidth),3);Ui::paintRoundedBox(p,bar,t.surfaceRaised,{},1.5);bar.setWidth(bar.width()*progress/100);Ui::paintRoundedBox(p,bar,t.text,{},1.5);}}
@@ -1093,10 +1043,10 @@ public:
  bool editorEvent(QEvent* event,QAbstractItemModel*,const QStyleOptionViewItem& option,const QModelIndex& i)override{
   if(event->type()!=QEvent::MouseButtonPress&&event->type()!=QEvent::MouseButtonRelease)return false;
   auto* mouse=static_cast<QMouseEvent*>(event);if(mouse->button()!=Qt::LeftButton)return false;
-  const auto pos=mouse->position().toPoint();const int target=!inlineActions(i)?0:primaryShown(i)&&primaryRect(option.rect,i).contains(pos)?1:detailsShown(i)&&detailsRect(option.rect,i).contains(pos)?2:menuRect(option.rect,i).contains(pos)?3:0;
+  const auto pos=mouse->position().toPoint();const int target=!inlineActions(i)?0:primaryShown(i)&&primaryRect(option.rect,i).contains(pos)?1:menuRect(option.rect,i).contains(pos)?3:0;
   if(event->type()==QEvent::MouseButtonPress){cancelPress();if(target){pressed_=i;pressedAction_=target;pressPosition_=pos;view_->viewport()->update();}return target!=0;}
   const bool activate=target&&pressed_==i&&pressedAction_==target&&(pos-pressPosition_).manhattanLength()<=QApplication::startDragDistance();cancelPress();if(!activate)return false;
-  if(target==1&&primary)primary(i);else if(target==2&&details)details(i);else if(target==3&&menu)menu(i,mouse->globalPosition().toPoint());return true;
+  if(target==1&&primary)primary(i);else if(target==3&&menu)menu(i,mouse->globalPosition().toPoint());return true;
  }
 private:
  void cancelPress(){pressed_=QPersistentModelIndex{};pressedAction_=0;view_->viewport()->update();}
@@ -1106,7 +1056,7 @@ private:
  // Scaled previews for the cards on screen, in KiB; dropped while the list is hidden.
  mutable QCache<std::pair<qint64,std::pair<std::pair<int,int>,int>>,QImage> thumbnails_{6144};
  mutable QHash<std::pair<std::pair<int,int>,std::pair<int,int>>,GalleryRow> passRows_;mutable QHash<QString,int> passPrimaryWidths_;mutable bool passQueued_=false;
- QListView* view_;QToolButton *primary_,*details_,*more_,*paintSecondary_,*paintQuiet_;QPersistentModelIndex pressed_,hovered_,actionIndex_;bool menuOpen_=false;int pressedAction_=0;QPoint pressPosition_;
+ QListView* view_;QToolButton *primary_,*more_,*paintSecondary_,*paintQuiet_;QPersistentModelIndex pressed_,hovered_,actionIndex_;bool menuOpen_=false;int pressedAction_=0;QPoint pressPosition_;
 };
 }
 namespace {
@@ -1305,7 +1255,7 @@ HistoryWindow::HistoryWindow(UiSession& session,QWidget* parent):RetainedWindow(
   }else{filterCells.append(cell);filterWidgets[key]=cell;cell->setProperty("filterKey",key);connect(raw,&QLineEdit::textChanged,this,[this,cell](const QString& value){cell->setProperty("filterActive",!value.isEmpty());cell->setProperty("filterRevealed",false);if(fitFilters_)fitFilters_();});}
  }
  advancedBox->addLayout(filters);
- auto* techToggle=new QToolButton(advanced);techToggle->setObjectName("historyTechnicalFiltersExpanded");techToggle->setText(strings::history::window::technical_filters());Ui::disclosure(techToggle);techToggle->setProperty("uiFlush",true);techToggle->hide();advancedBox->addWidget(technical);connect(techToggle,&QToolButton::toggled,technical,&QWidget::setVisible);
+ advancedBox->addWidget(technical);
  auto* filterScroll=new QScrollArea(this);filterScroll->setObjectName("historyFiltersScroll");filterScroll->setWidgetResizable(true);filterScroll->setFrameShape(QFrame::NoFrame);filterScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);filterScroll->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);filterScroll->setWidget(advanced);Ui::transparentView(filterScroll);filterScroll->hide();auto* addFilter=Ui::toolButton(strings::history::window::add_filter_button(),{},"quiet",advanced);addFilter->setObjectName("historyAddFilter");addFilter->setAccessibleName(strings::history::window::add_a_history_filter());auto* filterMenu=new QMenu(addFilter);filterMenu->setObjectName("historyAddFilterMenu");addFilter->setMenu(filterMenu);addFilter->setPopupMode(QToolButton::InstantPopup);
  filterMenu->setToolTipsVisible(true);advancedToggle->setMenu(filterMenu);
  for(const auto& key:QStringList{"from","to","profileId","uploadStatus","localStatus","remoteStatus","mime","exactRemoteStatus"}){auto* cell=filterWidgets[key];auto* label=cell->findChild<QLabel*>();auto* action=filterMenu->addAction(label->text());action->setObjectName("historyAddFilter"+key);connect(action,&QAction::triggered,this,[this,cell,key]{
@@ -1315,7 +1265,7 @@ HistoryWindow::HistoryWindow(UiSession& session,QWidget* parent):RetainedWindow(
  filterMenu->addSeparator();auto* canceledFilter=filterMenu->addAction(strings::history::window::include_cancelled());canceledFilter->setObjectName("historyAddFilterCancelled");canceledFilter->setCheckable(true);connect(canceledFilter,&QAction::toggled,showCancelled_,&QCheckBox::setChecked);connect(showCancelled_,&QCheckBox::toggled,canceledFilter,&QAction::setChecked);connect(showCancelled_,&QCheckBox::toggled,this,[this,technical](bool show){technical->setVisible(show);if(fitFilters_)fitFilters_();});
  // Every filter at once, technical ones included: the panel under the header.
  filterMenu->addSeparator();allFilters_=filterMenu->addAction(strings::history::window::all_filters());allFilters_->setObjectName("historyAllFilters");allFilters_->setCheckable(true);
- fitFilters_=[this,advanced,filterScroll,filters,filterCells,addFilter]{const int available=filterScroll->viewport()->width()-2*space(Space::l);int minimum=Ui::scaled(160);while(auto* item=filters->takeAt(0))delete item;QList<QWidget*> shown;for(auto* cell:filterCells){if(cell->property("filterEditing").toBool())continue;const bool visible=cell->property("filterActive").toBool()||cell->property("filterRevealed").toBool();cell->setVisible(visible);if(visible){shown.append(cell);minimum=qMax(minimum,cell->minimumSizeHint().width());}}const int columns=qBound(1,(available+space(Space::s))/(minimum+space(Space::s)),4);for(int i=0;i<4;++i){filters->setColumnMinimumWidth(i,i<qMin(columns,int(shown.size()))?minimum:0);filters->setColumnStretch(i,i<qMin(columns,int(shown.size()))?1:0);}for(int i=0;i<shown.size();++i)filters->addWidget(shown[i],i/columns,i%columns);filters->addWidget(addFilter,shown.size()/columns,shown.size()%columns,Qt::AlignLeft|Qt::AlignBottom);advanced->layout()->activate();const int column=split_?split_->height():height();int reserve=0;if(model_&&model_->rowCount()){for(int row=0;row<qMin(2,model_->rowCount());++row)reserve+=table_->sizeHintForRow(row)+2*table_->spacing();}else reserve+=2*rowContentHeight()+dayHeadingHeight();filterScroll->setFixedHeight(qMin(advanced->sizeHint().height(),qMax(1,qMin(column*2/5,column-reserve))));};fitFilters_();auto fitFilters=fitFilters_;connect(allFilters_,&QAction::toggled,this,[filterScroll,fitFilters]{QTimer::singleShot(0,filterScroll,fitFilters);});connect(techToggle,&QToolButton::toggled,this,[filterScroll,fitFilters]{QTimer::singleShot(0,filterScroll,fitFilters);});connect(allFilters_,&QAction::toggled,filterScroll,&QWidget::setVisible);
+ fitFilters_=[this,advanced,filterScroll,filters,filterCells,addFilter]{const int available=filterScroll->viewport()->width()-2*space(Space::l);int minimum=Ui::scaled(160);while(auto* item=filters->takeAt(0))delete item;QList<QWidget*> shown;for(auto* cell:filterCells){if(cell->property("filterEditing").toBool())continue;const bool visible=cell->property("filterActive").toBool()||cell->property("filterRevealed").toBool();cell->setVisible(visible);if(visible){shown.append(cell);minimum=qMax(minimum,cell->minimumSizeHint().width());}}const int columns=qBound(1,(available+space(Space::s))/(minimum+space(Space::s)),4);for(int i=0;i<4;++i){filters->setColumnMinimumWidth(i,i<qMin(columns,int(shown.size()))?minimum:0);filters->setColumnStretch(i,i<qMin(columns,int(shown.size()))?1:0);}for(int i=0;i<shown.size();++i)filters->addWidget(shown[i],i/columns,i%columns);filters->addWidget(addFilter,shown.size()/columns,shown.size()%columns,Qt::AlignLeft|Qt::AlignBottom);advanced->layout()->activate();const int column=split_?split_->height():height();int reserve=0;if(model_&&model_->rowCount()){for(int row=0;row<qMin(2,model_->rowCount());++row)reserve+=table_->sizeHintForRow(row)+2*table_->spacing();}else reserve+=2*rowContentHeight()+dayHeadingHeight();filterScroll->setFixedHeight(qMin(advanced->sizeHint().height(),qMax(1,qMin(column*2/5,column-reserve))));};fitFilters_();auto fitFilters=fitFilters_;connect(allFilters_,&QAction::toggled,this,[filterScroll,fitFilters]{QTimer::singleShot(0,filterScroll,fitFilters);});connect(allFilters_,&QAction::toggled,filterScroll,&QWidget::setVisible);
  editFilter_=[this,filterWidgets,advanced](const QString& key,QWidget* anchor){
   auto* cell=filterWidgets.value(key);if(!cell||cell->property("filterEditing").toBool())return;
   auto* editor=new HistoryFilterEditor(this);editor->setObjectName("historyFilterEditor");auto* box=new QVBoxLayout(editor);box->setContentsMargins(space(Space::l),space(Space::m),space(Space::l),space(Space::l));
@@ -1344,14 +1294,14 @@ HistoryWindow::HistoryWindow(UiSession& session,QWidget* parent):RetainedWindow(
  previewRequestTimer_=new QTimer(this);previewRequestTimer_->setSingleShot(true);previewRequestTimer_->setInterval(400);connect(previewRequestTimer_,&QTimer::timeout,this,&HistoryWindow::requestPreview);
  searchTimer_=new QTimer(this);searchTimer_->setSingleShot(true);searchTimer_->setInterval(250);connect(searchTimer_,&QTimer::timeout,this,&HistoryWindow::applyFilters);connect(search,&QLineEdit::textChanged,this,[this]{searchTimer_->start();});search->installEventFilter(this);connect(search,&QLineEdit::returnPressed,this,&HistoryWindow::applyFilters);for(const auto& key:keys)connect(findChild<QLineEdit*>("historyFilter"+key),&QLineEdit::textChanged,this,[this]{searchTimer_->start();});
  static const bool accessibilityInstalled=[] {QAccessible::installFactory(historyAccessibility);return true;}();Q_UNUSED(accessibilityInstalled);
- model_=new HistoryModel(session,this);table_=new HistoryList(this);table_->setObjectName("historyList");table_->setAccessibleName(strings::history::window::history_items_upload_activity());table_->setAccessibleDescription(strings::history::window::keyboard_hint());table_->setModel(model_);table_->setFrameShape(QFrame::NoFrame);Ui::transparentView(table_);table_->setMouseTracking(true);table_->setSelectionMode(QAbstractItemView::ExtendedSelection);table_->setResizeMode(QListView::Adjust);table_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);table_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);table_->setSpacing(0);table_->setContextMenuPolicy(Qt::CustomContextMenu);auto* delegate=new HistoryDelegate(table_);table_->setItemDelegate(delegate);static_cast<HistoryList*>(table_)->columns=[delegate]{return delegate->galleryColumns();};static_cast<HistoryList*>(table_)->dragOut=[this](const QModelIndex& pressed){dragOut(pressed);};static_cast<HistoryList*>(table_)->actionPressed=[delegate]{return delegate->actionPressed();};delegate->galleryRun=[list=static_cast<HistoryList*>(table_)](int row){return list->run(row);};delegate->covered=[list=static_cast<HistoryList*>(table_)]{return list->coveredHeight();};delegate->details=[this](const QModelIndex& i){table_->selectionModel()->setCurrentIndex(i,QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);openSelectedDetails();};delegate->primary=[this](const QModelIndex& i){primaryAction(i);};if(auto* accessible=dynamic_cast<AccessibleHistoryList*>(QAccessible::queryAccessibleInterface(table_)))accessible->primaryAction=delegate->primary;delegate->menu=[this](const QModelIndex& i,const QPoint& p){showRowMenu(i,p,true);};delegate->inspectorBeside=[this]{return !compact_&&inspectorScroll_&&!inspectorScroll_->isHidden();};delegate->compactList=[this]{return compact_;};auto* openDetails=new QAction(this);openDetails->setShortcuts({QKeySequence(Qt::Key_Return),QKeySequence(Qt::Key_Enter)});openDetails->setShortcutContext(Qt::WidgetShortcut);table_->addAction(openDetails);connect(openDetails,&QAction::triggered,this,[this]{if(!table_->selectionModel()->selectedRows().isEmpty())openSelectedDetails();});connect(table_,&QListView::clicked,this,[this]{if(grid_->isChecked()&&QApplication::keyboardModifiers()==Qt::NoModifier&&table_->selectionModel()->selectedRows().size()==1)openSelectedDetails();});connect(table_,&QListView::doubleClicked,this,[this]{if(!table_->selectionModel()->selectedRows().isEmpty())openSelectedDetails();});connect(table_,&QWidget::customContextMenuRequested,this,[this](const QPoint& p){const auto i=table_->indexAt(p);if(i.isValid())showRowMenu(i,table_->viewport()->mapToGlobal(p));});auto* rowMenu=new QAction(this);rowMenu->setShortcuts({QKeySequence(Qt::Key_Menu),QKeySequence(Qt::SHIFT|Qt::Key_F10)});rowMenu->setShortcutContext(Qt::WidgetShortcut);table_->addAction(rowMenu);connect(rowMenu,&QAction::triggered,this,[this]{const auto i=table_->currentIndex();if(i.isValid())showRowMenu(i,table_->viewport()->mapToGlobal(table_->visualRect(i).center()));});
+ model_=new HistoryModel(session,this);table_=new HistoryList(this);table_->setObjectName("historyList");table_->setAccessibleName(strings::history::window::history_items_upload_activity());table_->setAccessibleDescription(strings::history::window::keyboard_hint());table_->setModel(model_);table_->setFrameShape(QFrame::NoFrame);Ui::transparentView(table_);table_->setMouseTracking(true);table_->setSelectionMode(QAbstractItemView::ExtendedSelection);table_->setResizeMode(QListView::Adjust);table_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);table_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);table_->setSpacing(0);table_->setContextMenuPolicy(Qt::CustomContextMenu);auto* delegate=new HistoryDelegate(table_);table_->setItemDelegate(delegate);static_cast<HistoryList*>(table_)->columns=[delegate]{return delegate->galleryColumns();};static_cast<HistoryList*>(table_)->dragOut=[this](const QModelIndex& pressed){dragOut(pressed);};static_cast<HistoryList*>(table_)->actionPressed=[delegate]{return delegate->actionPressed();};delegate->galleryRun=[list=static_cast<HistoryList*>(table_)](int row){return list->run(row);};delegate->covered=[list=static_cast<HistoryList*>(table_)]{return list->coveredHeight();};delegate->primary=[this](const QModelIndex& i){primaryAction(i);};if(auto* accessible=dynamic_cast<AccessibleHistoryList*>(QAccessible::queryAccessibleInterface(table_)))accessible->primaryAction=delegate->primary;delegate->menu=[this](const QModelIndex& i,const QPoint& p){showRowMenu(i,p,true);};delegate->inspectorBeside=[this]{return !compact_&&inspectorScroll_&&!inspectorScroll_->isHidden();};auto* openDetails=new QAction(this);openDetails->setShortcuts({QKeySequence(Qt::Key_Return),QKeySequence(Qt::Key_Enter)});openDetails->setShortcutContext(Qt::WidgetShortcut);table_->addAction(openDetails);connect(openDetails,&QAction::triggered,this,[this]{if(!table_->selectionModel()->selectedRows().isEmpty())openSelectedDetails();});connect(table_,&QListView::clicked,this,[this]{if(grid_->isChecked()&&QApplication::keyboardModifiers()==Qt::NoModifier&&table_->selectionModel()->selectedRows().size()==1)openSelectedDetails();});connect(table_,&QListView::doubleClicked,this,[this]{if(!table_->selectionModel()->selectedRows().isEmpty())openSelectedDetails();});connect(table_,&QWidget::customContextMenuRequested,this,[this](const QPoint& p){const auto i=table_->indexAt(p);if(i.isValid())showRowMenu(i,table_->viewport()->mapToGlobal(p));});auto* rowMenu=new QAction(this);rowMenu->setShortcuts({QKeySequence(Qt::Key_Menu),QKeySequence(Qt::SHIFT|Qt::Key_F10)});rowMenu->setShortcutContext(Qt::WidgetShortcut);table_->addAction(rowMenu);connect(rowMenu,&QAction::triggered,this,[this]{const auto i=table_->currentIndex();if(i.isValid())showRowMenu(i,table_->viewport()->mapToGlobal(table_->visualRect(i).center()));});
  // Empty history and no matching items say different things (applyFilters).
  emptyState_=new QWidget(this);emptyState_->setObjectName("historyEmptyState");{auto* box=new QVBoxLayout(emptyState_);box->setContentsMargins(space(Space::xl),space(Space::xl),space(Space::xl),space(Space::xl));box->setSpacing(space(Space::s));box->addStretch(2);
   empty_=new QLabel(strings::history::window::no_items_yet(),emptyState_);empty_->setObjectName("historyEmpty");empty_->setTextFormat(Qt::PlainText);empty_->setWordWrap(true);empty_->setAlignment(Qt::AlignCenter);Ui::role(empty_,"sectionTitle");box->addWidget(empty_);
   emptyBody_=new QLabel(emptyState_);emptyBody_->setObjectName("historyEmptyHint");emptyBody_->setTextFormat(Qt::PlainText);emptyBody_->setWordWrap(true);emptyBody_->setAlignment(Qt::AlignCenter);Ui::role(emptyBody_,"muted");box->addWidget(emptyBody_);
   resetView_=new QPushButton(strings::history::window::clear_search_filters(),emptyState_);resetView_->setObjectName("historyResetView");resetView_->hide();retryLoading_=new QPushButton(strings::history::window::retry_loading(),emptyState_);retryLoading_->setObjectName("historyRetryLoading");Ui::role(retryLoading_,"primary");retryLoading_->setAccessibleName(strings::history::window::retry_loading_name());retryLoading_->hide();auto* loadActions=new QWidget(emptyState_);loadActions->setObjectName("historyLoadActions");auto* loadButtons=new QHBoxLayout(loadActions);loadButtons->setContentsMargins(0,0,0,0);loadButtons->setSpacing(space(Space::s));loadButtons->addWidget(retryLoading_);auto* diagnostics=new QPushButton(strings::history::window::save_diagnostics(),loadActions);diagnostics->setObjectName("historyLoadDiagnostics");loadButtons->addWidget(diagnostics);loadActions->hide();box->addWidget(loadActions,0,Qt::AlignHCenter);connect(diagnostics,&QPushButton::clicked,this,[this,diagnostics]{diagnostics->setEnabled(false);session_.request("ui.diagnostics",{{"action","openPackage"}},this,[g=QPointer<HistoryWindow>(this),diagnostics](Error e,QJsonObject){if(!g)return;diagnostics->setEnabled(true);if(e)g->notify(e);});});connect(retryLoading_,&QPushButton::clicked,this,&HistoryWindow::refresh);box->addSpacing(space(Space::xs));box->addWidget(resetView_,0,Qt::AlignHCenter);connect(resetView_,&QPushButton::clicked,this,[this]{clearFilters(true);});box->addStretch(3);}
  // Align row content and gallery cards with the heading; selection keeps its inner padding.
- auto* listPane=new QWidget(this);auto* listBox=new QVBoxLayout(listPane);listBox->setContentsMargins(space(Space::xxl)-2*space(Space::s),0,space(Space::s),0);listBox->setSpacing(0);columns_=new QWidget(listPane);columns_->setObjectName("historyColumns");columns_->hide();filterScroll->installEventFilter(this);listBox->addWidget(table_,1);
+ auto* listPane=new QWidget(this);auto* listBox=new QVBoxLayout(listPane);listBox->setContentsMargins(space(Space::xxl)-2*space(Space::s),0,space(Space::s),0);listBox->setSpacing(0);filterScroll->installEventFilter(this);listBox->addWidget(table_,1);
  // Several selected rows: what they can do together.
  selectionBar_=new QWidget(listPane);selectionBar_->setObjectName("historySelectionBar");selectionBar_->setAccessibleName(strings::history::window::selection_actions());{auto* bar=new QHBoxLayout(selectionBar_);bar->setContentsMargins(space(Space::xs),0,0,0);bar->setSpacing(space(Space::s));
   selectionCount_=new QLabel(selectionBar_);selectionCount_->setObjectName("historySelectionCount");selectionCount_->setTextFormat(Qt::PlainText);Ui::role(selectionCount_,"title");bar->addWidget(selectionCount_);selectionNote_=new Ui::ElidedLabel(selectionBar_);selectionNote_->setObjectName("historySelectionNote");static_cast<Ui::ElidedLabel*>(selectionNote_)->setElideMode(Qt::ElideRight);Ui::role(selectionNote_,"bodySecondary");// The note takes the room up to the buttons; no stretch competes with it, so it elides only when out of room.
@@ -1371,7 +1321,7 @@ bar->addWidget(selectionNote_,1);
 
  selectionBar_->hide();
  list_=new QStackedWidget(this);list_->addWidget(listPane);list_->addWidget(emptyState_);
- split_=new QSplitter(Qt::Horizontal,this);split_->setObjectName("historySplitter");split_->setChildrenCollapsible(false);auto* listColumn=new QWidget(split_);listColumn->setObjectName("historyListColumn");auto* listColumnBox=new QVBoxLayout(listColumn);listColumnBox->setContentsMargins(0,0,0,0);listColumnBox->setSpacing(0);listColumnBox->addWidget(filterScroll);listColumnBox->addWidget(columns_);listColumnBox->addWidget(list_,1);split_->addWidget(listColumn);inspectorScroll_=new QScrollArea(this);inspectorScroll_->setObjectName("historyInspectorScroll");inspectorScroll_->setFocusPolicy(Qt::NoFocus);inspectorScroll_->setWidgetResizable(true);inspectorScroll_->setFrameShape(QFrame::NoFrame);inspectorScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);auto* inspector=new Ui::Surface("surface",{},this);inspector->setObjectName("historyInspector");auto* inspectorBox=new QVBoxLayout(inspector);inspectorBox->setContentsMargins(0,0,0,0);singleInspector_=new QWidget(inspector);singleInspector_->setObjectName("historySingleInspector");auto* inspect=new QVBoxLayout(singleInspector_);inspect->setAlignment(Qt::AlignTop);inspect->setContentsMargins(space(Space::l),space(Space::l),space(Space::l),space(Space::l));inspect->setSpacing(space(Space::s));inspectorBox->addWidget(singleInspector_,1);selectionInspector_=new QWidget(inspector);selectionInspector_->setObjectName("historySelectionInspector");auto* selectionBox=new QVBoxLayout(selectionInspector_);selectionBox->setContentsMargins(space(Space::l),space(Space::l),space(Space::l),space(Space::l));selectionBox->setSpacing(space(Space::l));auto* selectionTitle=new QLabel(strings::history::window::selected_items(),selectionInspector_);selectionTitle->setObjectName("historySelectionTitle");Ui::role(selectionTitle,"sectionTitle");auto* selectionHeading=new QHBoxLayout;selectionHeading->addWidget(selectionTitle,1);selectionHeading->addWidget(findChild<QToolButton*>("historySelectionMore"));selectionDetailsClose_=Ui::toolButton({},{},"quiet",selectionInspector_);selectionDetailsClose_->setObjectName("historySelectionDetailsClose");selectionDetailsClose_->setIcon(Ui::chromeIcon("close"));selectionDetailsClose_->setAccessibleName(strings::history::window::close_details());selectionDetailsClose_->setToolTip(strings::history::window::close_details_esc());selectionDetailsClose_->setFixedSize(Ui::scaled(Ui::Metric::iconTarget),Ui::scaled(Ui::Metric::iconTarget));selectionHeading->addWidget(selectionDetailsClose_,0,Qt::AlignTop);connect(selectionDetailsClose_,&QToolButton::clicked,this,[this]{closeDetails();});selectionBox->addLayout(selectionHeading);selectionSummary_=new HistorySummary(selectionInspector_);selectionSummary_->setObjectName("historySelectionSummary");selectionSummary_->setAccessibleName(strings::history::window::selection_count_total_size_destinations());selectionBox->addWidget(selectionSummary_);selectionBox->addWidget(selectionBar_);selectionBox->addStretch();inspectorBox->addWidget(selectionInspector_,1);selectionInspector_->hide();
+ split_=new QSplitter(Qt::Horizontal,this);split_->setObjectName("historySplitter");split_->setChildrenCollapsible(false);auto* listColumn=new QWidget(split_);listColumn->setObjectName("historyListColumn");auto* listColumnBox=new QVBoxLayout(listColumn);listColumnBox->setContentsMargins(0,0,0,0);listColumnBox->setSpacing(0);listColumnBox->addWidget(filterScroll);listColumnBox->addWidget(list_,1);split_->addWidget(listColumn);inspectorScroll_=new QScrollArea(this);inspectorScroll_->setObjectName("historyInspectorScroll");inspectorScroll_->setFocusPolicy(Qt::NoFocus);inspectorScroll_->setWidgetResizable(true);inspectorScroll_->setFrameShape(QFrame::NoFrame);inspectorScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);auto* inspector=new Ui::Surface("surface",{},this);inspector->setObjectName("historyInspector");auto* inspectorBox=new QVBoxLayout(inspector);inspectorBox->setContentsMargins(0,0,0,0);singleInspector_=new QWidget(inspector);singleInspector_->setObjectName("historySingleInspector");auto* inspect=new QVBoxLayout(singleInspector_);inspect->setAlignment(Qt::AlignTop);inspect->setContentsMargins(space(Space::l),space(Space::l),space(Space::l),space(Space::l));inspect->setSpacing(space(Space::s));inspectorBox->addWidget(singleInspector_,1);selectionInspector_=new QWidget(inspector);selectionInspector_->setObjectName("historySelectionInspector");auto* selectionBox=new QVBoxLayout(selectionInspector_);selectionBox->setContentsMargins(space(Space::l),space(Space::l),space(Space::l),space(Space::l));selectionBox->setSpacing(space(Space::l));auto* selectionTitle=new QLabel(strings::history::window::selected_items(),selectionInspector_);selectionTitle->setObjectName("historySelectionTitle");Ui::role(selectionTitle,"sectionTitle");auto* selectionHeading=new QHBoxLayout;selectionHeading->addWidget(selectionTitle,1);selectionHeading->addWidget(findChild<QToolButton*>("historySelectionMore"));selectionDetailsClose_=Ui::toolButton({},{},"quiet",selectionInspector_);selectionDetailsClose_->setObjectName("historySelectionDetailsClose");selectionDetailsClose_->setIcon(Ui::chromeIcon("close"));selectionDetailsClose_->setAccessibleName(strings::history::window::close_details());selectionDetailsClose_->setToolTip(strings::history::window::close_details_esc());selectionDetailsClose_->setFixedSize(Ui::scaled(Ui::Metric::iconTarget),Ui::scaled(Ui::Metric::iconTarget));selectionHeading->addWidget(selectionDetailsClose_,0,Qt::AlignTop);connect(selectionDetailsClose_,&QToolButton::clicked,this,[this]{closeDetails();});selectionBox->addLayout(selectionHeading);selectionSummary_=new HistorySummary(selectionInspector_);selectionSummary_->setObjectName("historySelectionSummary");selectionSummary_->setAccessibleName(strings::history::window::selection_count_total_size_destinations());selectionBox->addWidget(selectionSummary_);selectionBox->addWidget(selectionBar_);selectionBox->addStretch();inspectorBox->addWidget(selectionInspector_,1);selectionInspector_->hide();
  stage_=new HistoryStage(listColumn);stage_->setObjectName("historyStage");stage_->installEventFilter(this);
  listColumnBox->insertWidget(0,stage_,1);
  connect(stage_,&QPushButton::clicked,this,[this]{expandPreview();});
@@ -1587,7 +1537,7 @@ bar->addWidget(selectionNote_,1);
  connect(&session_,&UiSession::operationsChanged,this,&HistoryWindow::refresh);connect(&session_,&UiSession::pageDraftChanged,this,&HistoryWindow::updatePageDraft);connect(&session_,&UiSession::initialized,this,&HistoryWindow::refresh);for(auto* e:findChildren<QLineEdit*>())if(!e->isReadOnly())connect(e,&QLineEdit::textChanged,this,&HistoryWindow::viewStateChanged);for(auto* t:{managementToggle,receiptToggle})connect(t,&QToolButton::toggled,this,&HistoryWindow::viewStateChanged);connect(allFilters_,&QAction::toggled,this,&HistoryWindow::viewStateChanged);connect(allFilters_,&QAction::toggled,this,&HistoryWindow::updateFilterSummary);
  for(auto* b:findChildren<QPushButton*>())if(b->accessibleName().isEmpty())b->setAccessibleName(b->text());
  // Pixmaps and property values follow a scheme switch (#60).
- connect(&Theme::Notifier::instance(),&Theme::Notifier::changed,this,[this]{const auto rows=table_->selectionModel()->selectedRows();if(rows.size()==1){const auto shown=model_->record(rows.first().row());outcomeSaid_=HistoryModel::saidKeys(setHistoryOutcome(outcome_,shown),shown);}updateSummary();columns_->update();});
+ connect(&Theme::Notifier::instance(),&Theme::Notifier::changed,this,[this]{const auto rows=table_->selectionModel()->selectedRows();if(rows.size()==1){const auto shown=model_->record(rows.first().row());outcomeSaid_=HistoryModel::saidKeys(setHistoryOutcome(outcome_,shown),shown);}updateSummary();});
  connect(table_->verticalScrollBar(),&QScrollBar::valueChanged,this,[this]{if(grid_->isChecked()&&detailsOpen_)updateInspectorLayout();});split_->installEventFilter(this);status_->installEventFilter(this);savedCopy_->installEventFilter(this);setGridMode(false);refresh();
  // The scroll areas take no focus (#2248), so Tab from outside one into a control it holds would leave
  // that control scrolled out of sight: bring it into view on every focus move but a click.
@@ -1711,7 +1661,7 @@ void HistoryWindow::setDetailsOpen(bool open){
  if(detailsOpen_){inspectorScroll_->verticalScrollBar()->setValue(0);closer()->setFocus(Qt::OtherFocusReason);QTimer::singleShot(0,this,[this,closer]{if(detailsOpen_)closer()->setFocus(Qt::OtherFocusReason);});}else if(wasOpen){table_->doItemsLayout();table_->verticalScrollBar()->setValue(gallery?galleryScroll_:listScroll_);(filmMode_?static_cast<QListView*>(strip_):table_)->setFocus(Qt::OtherFocusReason);QTimer::singleShot(0,this,[this,gallery]{table_->verticalScrollBar()->setValue(gallery?galleryScroll_:listScroll_);});}emit viewStateChanged();
 }
 void HistoryWindow::updateFooterLayout(){
- if(!footerRow_||!columns_)return;
+ if(!footerRow_)return;
  // All History tools remain in this toolbar at every size; only its own
  // rows reflow. The rail keeps navigation and the compact result count.
  const bool dense=Ui::scaled(100)<=150&&height()<600;auto* header=findChild<QWidget*>("historyCompactControls");
@@ -1762,9 +1712,8 @@ void HistoryWindow::updateFooterLayout(){
  search->setMinimumWidth(searchMinimum);
  // Empty spanned columns still consume spacing in QGridLayout.
  if(headingRow&&!details&&!selecting){tools->removeWidget(heading);tools->addWidget(heading,0,0,1,column);}header->show();header->setProperty("wrapped",wrap);
- columns_->hide();
  footerRow_->setVisible(pageCount()>1);
- footerBar_->setVisible((selectionBar_->parentWidget()==footerBar_&&!selectionBar_->isHidden())||(savedCopy_&&!savedCopy_->isHidden()));columns_->update();
+ footerBar_->setVisible((selectionBar_->parentWidget()==footerBar_&&!selectionBar_->isHidden())||(savedCopy_&&!savedCopy_->isHidden()));
 }
 // "236 items", "12 of 168 items" while a search or filter narrows the category,
 // blank while the query loads; never 0 for a total that is not known.

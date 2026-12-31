@@ -670,7 +670,8 @@ A preview writes nothing, so it takes none of `upload`, `profileId` and `copyLin
 - **`output`:** an absolute `.zip` path, which must not exist yet (a package never
   replaces a file), or an existing folder. The CLI makes a relative path absolute.
   The default is `<archive root>/diagnostics/`, `~/Documents/put.gd/diagnostics/`
-  unless the archive root was changed.
+  unless the archive root was changed. When that folder can't be used, the package goes
+  to [put.gd's data folder](#the-default-folder).
 
 Packages are named `putgd-diagnostics-<UTC yyyyMMdd-HHmmss>Z.zip` and written 0600.
 The reply gives `path`, `bytes`, `sha256`, `redaction` (`hashed` or `names`), `files`,
@@ -765,9 +766,17 @@ skipped or failed upload still answers successfully with `path`, plus
   on 2026-10-20, [evidence](https://github.com/putgd/put.gd-evidence/blob/874703b35562c732268c6fe0bc9b42614ffda928/records/2026-10-20-round10-proton/README.md)).
   On Catbox the warning says anyone with the link can download the package until it is deleted
   in History, and on Litterbox until Litterbox deletes it at the destination's expiry, which can't
-  come sooner. An anonymous Catbox destination is refused, and nothing is uploaded
-  (`diagnostics_destination_unsuitable`), because the package could never be deleted.
-  `diagnostics.uploadTarget` answers `available: false` with that reason.
+  come sooner. On Nextcloud put.gd asks for a 7-day share link (or the server's enforced limit if
+  shorter), and the warning and `shareExpirationDays` report those 7 days and note revoking the
+  link or deleting the file in History. On WebDAV, SFTP (with a Link address) and custom uploaders
+  with a deletion URL, the warning says anyone with the link can download the package and to delete
+  it from History when no longer needed; on a custom uploader without a deletion URL, it warns that
+  put.gd can't delete the file from the destination. An anonymous Catbox destination (whose files
+  can't be deleted and never expire), a destination that doesn't accept `.zip` files (such as Imgur
+  or a custom uploader whose **Uploads** setting doesn't include **Files**), or a destination that
+  doesn't create links (such as SFTP without a Link address) is refused upfront
+  (`diagnostics_destination_unsuitable`), and nothing is uploaded. `diagnostics.uploadTarget`
+  answers `available: false` with that reason.
 - **History:** the upload is an ordinary history entry (operation action
   `diagnostics`). On S3 it can be deleted from the destination like any upload.
   Proton refuses remote deletion (`unsupported_capability`), as for every
@@ -777,7 +786,7 @@ skipped or failed upload still answers successfully with `path`, plus
   one whose upload failed stays in, like any failure.
 
 The reply adds `upload` (`profileId`, `label`, `provider`, `publicLink`,
-`warning`, `shareExpirationDays` for Proton, `operationId`, `historyId`, `name`,
+`warning`, `shareExpirationDays` for Proton and Nextcloud, `operationId`, `historyId`, `name`,
 `state`), and `link` (with `linkCopied` when asked), or `uploadError`:
 
 | Code | Meaning |
@@ -785,7 +794,7 @@ The reply adds `upload` (`profileId`, `label`, `provider`, `publicLink`,
 | `diagnostics_no_destination` | No action uploads anywhere; the package is local only |
 | `diagnostics_destination_failing` | The last upload to this destination failed with a credential or configuration error (`details.lastError`, `details.operationId`); fix it in Destinations first |
 | `diagnostics_destination_unavailable` | Test connection failed (`details.error`) |
-| `diagnostics_destination_unsuitable` | The destination is Catbox with anonymous uploads, whose files can't be deleted (`details.profileId`); choose another destination, or switch it to uploads with the userhash |
+| `diagnostics_destination_unsuitable` | The destination is an anonymous Catbox destination (whose files can't be deleted and never expire), doesn't accept `.zip` files (such as Imgur or a custom uploader whose **Uploads** setting doesn't include **Files**), or doesn't create links (such as SFTP without a Link address) (`details.profileId`); choose another destination, switch Catbox to uploads with your userhash, or add a Link address in Destinations |
 | `diagnostics_link_unavailable` | Uploaded, but the destination gives it no link (an S3 profile without a public URL) |
 | a provider code | The upload itself failed, such as `s3_permission_denied`; `details.operationId` names the operation |
 
@@ -799,8 +808,17 @@ uses it to offer the upload (see below).
 
 `<archive root>/diagnostics/` belongs to put.gd. After saving a package there, put.gd
 deletes the packages beyond the newest 10 and any older than 30 days, matching only
-its own `putgd-diagnostics-*.zip` names. A package saved anywhere else is never
-deleted, and other files in the folder are left alone.
+its own `putgd-diagnostics-*.zip` names.
+
+The archive root itself can be what is broken: a missing disk, or a folder put.gd may
+not write to. Then the package goes to `$XDG_DATA_HOME/putgd/diagnostics/` (normally
+`~/.local/share/putgd/diagnostics/`, #4449), with the same limits, and the reply has
+`defaultFolder: false`. The preview, the reply and the notice name the folder that is
+used. This is only for the default folder: an `output` that can't be written is still
+refused with `diagnostics_output_unavailable`.
+
+A package saved anywhere else is never deleted, and other files in these two folders are
+left alone.
 
 ## Error log
 

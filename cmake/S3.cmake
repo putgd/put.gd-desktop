@@ -2,10 +2,6 @@
 # The resident facade and credential cache carry no SDK link requirement.
 add_library(putgd_s3_wire STATIC src/storage/s3/S3WorkerProtocol.cpp src/storage/s3/IpAddress.cpp src/storage/s3/PublicUrl.cpp src/storage/s3/R2Settings.cpp)
 target_link_libraries(putgd_s3_wire PUBLIC putgd_core)
-# Non-Linux uses QHostAddress; the Linux resident keeps its native parser.
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  target_link_libraries(putgd_s3_wire PRIVATE Qt6::Network)
-endif()
 # Cloudflare R2 (#1678) is its own destination type over the S3 provider.
 add_library(putgd_s3 STATIC src/storage/s3/S3Provider.cpp src/storage/s3/S3Module.cpp src/storage/s3/R2Provider.cpp)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

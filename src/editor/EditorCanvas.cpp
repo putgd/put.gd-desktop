@@ -14,6 +14,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QRawFont>
 #include <QSet>
 #include <QStyleHints>
 #include <QWheelEvent>
@@ -327,15 +328,119 @@ int EditorCanvas::selectionHandleAt(const Shape& shape,const QPointF& p) const {
 // Size edits stop where both the layout box and the exported glyph stroke
 // fit. A label clipped by a later crop can shrink without jumping its anchor.
 Shape EditorCanvas::boundedText(const Shape& original,Shape requested,int handle) const {
+ if(requested.fontPixels<minimumFontPixels||requested.text.isEmpty())return original;
  const QRectF allowed=QRectF(doc_.crop()).united(QRectF(original.rect)).united(textOutputBounds(original));
- for(int pixels=requested.fontPixels;pixels>=minimumFontPixels;--pixels){
-  requested.fontPixels=pixels;
-  requested.rect.setSize(requested.labelSize());
-  if(handle==0)requested.rect.moveBottomRight(original.rect.bottomRight());
-  else if(handle==2)requested.rect.moveBottomLeft(original.rect.bottomLeft());
-  else if(handle==6)requested.rect.moveTopRight(original.rect.topRight());
-  else requested.rect.moveTopLeft(original.rect.topLeft());
-  if(allowed.contains(QRectF(requested.rect))&&allowed.contains(textOutputBounds(requested)))return requested;
+ if(allowed.isEmpty())return original;
+ auto candidateAt=[&](int pixels){
+  Shape candidate=requested;
+  candidate.fontPixels=pixels;
+  candidate.rect.setSize(candidate.labelSize());
+  if(handle==0)candidate.rect.moveBottomRight(original.rect.bottomRight());
+  else if(handle==2)candidate.rect.moveBottomLeft(original.rect.bottomLeft());
+  else if(handle==6)candidate.rect.moveTopRight(original.rect.topRight());
+  else candidate.rect.moveTopLeft(original.rect.topLeft());
+  return candidate;
+ };
+ auto fits=[&](const Shape& candidate){
+  return allowed.contains(QRectF(candidate.rect))&&allowed.contains(textOutputBounds(candidate));
+ };
+ // Fast O(1) interior path: try the requested size directly.
+ {
+  const Shape top=candidateAt(requested.fontPixels);
+  if(allowed.contains(QRectF(top.rect))){
+   const QRectF ink=textOutputBounds(top);
+   if(ink.isEmpty())return original;
+   if(allowed.contains(ink))return top;
+  }
+ }
+ if(requested.fontPixels<=minimumFontPixels)return original;
+
+ // Above textStrokeLinearMinPixels (14 px), textStrokeWidth() scales linearly
+ // with fontPixels instead of staying flat at textStrokeMinimum (2.0 px). Split
+ // the search there so the flat-stroke band [minimumFontPixels, 13] never lets
+ // an anchor-edge dip prune a larger fit.
+ const bool anchorLeft=handle!=0&&handle!=6;
+ // True when the string has only basic LTR Latin printable characters (no
+ // leading space, control/format chars, combining marks, RTL, or emoji), so on
+ // a vector Text shape origin.x() is fixed with zero integer-metric rounding.
+ const bool basicLatinText=[&]{
+  if(requested.kind!=Shape::Kind::Text||requested.text.at(0).isSpace())return false;
+  for(const QChar c:requested.text){
+   const ushort u=c.unicode();
+   const bool asciiPrintable=u>=0x20&&u<=0x7E;
+   const bool latinPrintable=u>=0xA0&&u<=0x024F&&u!=0x00AD;
+   if(!asciiPrintable&&!latinPrintable)return false;
+  }
+  return true;
+ }();
+ std::optional<bool> vectorOutlineFont;
+ auto isVectorLeftAnchor=[&]{
+  if(!basicLatinText)return false;
+  if(!vectorOutlineFont){
+   const QRawFont raw=QRawFont::fromFont(textFont(requested.fontFamily,textStrokeLinearMinPixels));
+   vectorOutlineFont=raw.isValid()&&raw.fontTable("CBLC").isEmpty()&&raw.fontTable("CPAL").isEmpty()&&
+                     raw.fontTable("sbix").isEmpty()&&raw.fontTable("SVG ").isEmpty()&&
+                     (!raw.fontTable("loca").isEmpty()||!raw.fontTable("CFF ").isEmpty()||!raw.fontTable("CFF2").isEmpty());
+  }
+  return *vectorOutlineFont;
+ };
+ // Strict overflow pruning margins above which no q > mid can fit:
+ // - Basic Latin (> 2.0 px): bounds integer QFontMetrics quantization (ascent,
+ //   height - ascent, horizontalAdvance: <= 1.0 px) + Bubble inset rounding
+ //   (p/2, p/4: <= 0.75 px) + QPainterPathStroker flattening (<= 0.05 px).
+ // - Non-Latin/Bubble/emoji/multiline (> 4.0 px): adds headroom for scaled
+ //   bitmap emoji strikes and RTL/combining-mark glyph positioning.
+ // - Left-anchored basic Latin vector Text (> 0.12 px): origin.x() is exact
+ //   and glyph 0 sits at x=0 with unhinted outlines + linear stroke, leaving
+ //   only FreeType 26.6 fixed-point + stroker flattening noise (<= 0.05 px).
+ const qreal generalMargin=basicLatinText?2.0:4.0;
+ bool inkAlwaysEmpty=false;
+
+ // Exact pruning search for the largest pixels in [lo, hi] (lo >=
+ // textStrokeLinearMinPixels) that fits. Fitting at mid discards [lo, mid-1]
+ // without assumption; failing with an overflow strictly beyond that edge's
+ // rounding/sawtooth margin guarantees no q > mid can fit and prunes [mid, hi].
+ // Inside the narrow gray zone (0 < overflow <= margin), searching [mid+1, hi]
+ // before [lo, mid-1] keeps exact bit-identical parity with the linear scan.
+ auto searchMax=[&](auto&& self,int lo,int hi)->std::optional<Shape>{
+  if(lo>hi||inkAlwaysEmpty)return std::nullopt;
+  const int mid=lo+(hi-lo)/2;
+  const Shape candidate=candidateAt(mid);
+  const QRectF box(candidate.rect);
+  if(!allowed.contains(box)){
+   if(!box.isEmpty()){
+    const qreal boxOv=std::max({allowed.left()-box.left(),box.right()-allowed.right(),
+                                allowed.top()-box.top(),box.bottom()-allowed.bottom()});
+    if(boxOv>generalMargin)return self(self,lo,mid-1);
+   }
+   if(auto higher=self(self,mid+1,hi))return higher;
+   return self(self,lo,mid-1);
+  }
+  const QRectF ink=textOutputBounds(candidate);
+  if(ink.isEmpty()){inkAlwaysEmpty=true;return std::nullopt;}
+  if(allowed.contains(ink)){
+   if(auto higher=self(self,mid+1,hi))return higher;
+   return candidate;
+  }
+  const qreal ovL=allowed.left()-ink.left();
+  const qreal ovR=ink.right()-allowed.right();
+  const qreal ovT=allowed.top()-ink.top();
+  const qreal ovB=ink.bottom()-allowed.bottom();
+  const qreal leftMargin=(anchorLeft&&ovL>0.12&&ovL<=generalMargin&&isVectorLeftAnchor())?0.12:generalMargin;
+  if(ovL>leftMargin||ovR>generalMargin||ovT>generalMargin||ovB>generalMargin)
+   return self(self,lo,mid-1);
+  if(auto higher=self(self,mid+1,hi))return higher;
+  return self(self,lo,mid-1);
+ };
+
+ const int upperLo=std::max(minimumFontPixels,textStrokeLinearMinPixels);
+ if(requested.fontPixels-1>=upperLo){
+  if(auto found=searchMax(searchMax,upperLo,requested.fontPixels-1))return *found;
+ }
+ if(inkAlwaysEmpty)return original;
+ // At most 6 sizes remain below textStrokeLinearMinPixels (13 down to 8).
+ for(int pixels=std::min(requested.fontPixels-1,textStrokeLinearMinPixels-1);pixels>=minimumFontPixels;--pixels){
+  if(auto candidate=candidateAt(pixels);fits(candidate))return candidate;
  }
  return original;
 }
@@ -437,19 +542,232 @@ const EditorCanvas::Tile& EditorCanvas::cachedTile(const Shape& shape,const QStr
  return tiles_[shape.id];
 }
 
+void EditorCanvas::setRenderCachesEnabled(bool enabled){
+ if(renderCachesEnabled_==enabled)return;
+ renderCachesEnabled_=enabled;
+ if(!enabled){
+  scaledBase_.image={};
+  textSprites_.clear();
+  textSpriteBytes_=0;
+ }
+ update();
+}
+
 void EditorCanvas::documentChanged(){
  if(!doc_.find(selected_)){selected_=0;emit selectionChanged();}
  bool steps=false;for(const auto& shape:doc_.shapes())steps=steps||shape.kind==Shape::Kind::Step;
  nextStep_=steps?doc_.nextStepNumber():stepStart_;
  QSet<quint64> live;for(const auto& shape:doc_.shapes())live.insert(shape.id);
  for(auto it=tiles_.begin();it!=tiles_.end();){if(!live.contains(it.key())){cacheBytes_-=it->image.sizeInBytes();it=tiles_.erase(it);}else ++it;}
+ for(auto it=textSprites_.begin();it!=textSprites_.end();){if(!live.contains(it.key())){textSpriteBytes_-=it->image.sizeInBytes();it=textSprites_.erase(it);}else ++it;}
  if(fitted_)fit();else{clampOffset();placeTextEditor();update();}
+}
+
+bool EditorCanvas::paintCachedText(QPainter& painter,const Shape& shape,bool activeViewChange){
+ if(shape.kind!=Shape::Kind::Text||shape.text.isEmpty())return false;
+ const QTransform dev=painter.deviceTransform();
+ if(dev.type()>QTransform::TxScale||dev.m11()<=0||dev.m22()<=0)return false;
+ painter.save();
+ painter.resetTransform();
+ const QTransform baseDev=painter.deviceTransform();
+ painter.restore();
+ if(baseDev.type()>QTransform::TxScale||baseDev.m11()<=0||baseDev.m22()<=0)return false;
+ QRectF visibleDev=baseDev.mapRect(QRectF(rect()));
+ if(painter.hasClipping())visibleDev=visibleDev.intersected(dev.mapRect(painter.clipBoundingRect()));
+ if(visibleDev.isEmpty())return true;
+ auto offscreenByBounds=[&](){
+  const QRectF outBounds=textOutputBounds(shape);
+  if(outBounds.isEmpty())return false;
+  const double pad=std::max(4.0,shape.fontPixels*0.5);
+  const QRectF estDev=dev.mapRect(outBounds.adjusted(-pad,-pad,pad,pad)).adjusted(-2.0,-2.0,2.0,2.0);
+  return !visibleDev.intersects(estDev);
+ };
+ const double scaleX=dev.m11();
+ const double scaleY=dev.m22();
+ if(std::max(scaleX,scaleY)>maxTextSpriteDeviceScale){
+  if(offscreenByBounds())return true;
+  return false;
+ }
+ constexpr int phaseSteps=65536;
+ const QPointF devOrigin=dev.map(QPointF(shape.rect.topLeft()));
+ int anchorDevX=int(std::floor(devOrigin.x()));
+ int anchorDevY=int(std::floor(devOrigin.y()));
+ double fracX=devOrigin.x()-anchorDevX;
+ double fracY=devOrigin.y()-anchorDevY;
+ int fracXKey=int(std::llround(fracX*phaseSteps));
+ int fracYKey=int(std::llround(fracY*phaseSteps));
+ if(fracXKey>=phaseSteps){fracXKey=0;++anchorDevX;}
+ if(fracYKey>=phaseSteps){fracYKey=0;++anchorDevY;}
+ const double qFracX=double(fracXKey)/phaseSteps;
+ const double qFracY=double(fracYKey)/phaseSteps;
+ const qint64 scaleXKey=qint64(std::llround(scaleX*1000000.0));
+ const qint64 scaleYKey=qint64(std::llround(scaleY*1000000.0));
+ const QString key=shape.text+QChar(0)+shape.fontFamily+QChar(0)+QString::number(shape.fontPixels)+QChar(0)+
+                   QString::number(shape.color.rgba())+QChar(0)+QFont().key()+QChar(0)+
+                   QString::number(scaleXKey)+QChar(0)+QString::number(scaleYKey)+QChar(0)+
+                   QString::number(fracXKey)+QChar(0)+QString::number(fracYKey);
+ auto it=textSprites_.find(shape.id);
+ if(it==textSprites_.end()||it->key!=key){
+  if(offscreenByBounds())return true;
+  // Avoid allocating throwaway sprites while panning/zooming/resizing or dragging a label.
+  if(activeViewChange||(drag_==Drag::Move&&selected_==shape.id))return false;
+  Shape local=shape;local.rect.moveTopLeft(QPoint(0,0));
+  const auto graphic=textGraphic(local);
+  if(graphic.isEmpty())return true;
+  QRectF bounds;
+  if(!graphic.outline.isEmpty()){
+   const double halfStroke=textStrokeWidth(shape.fontPixels)*0.5;
+   const double padX=halfStroke+2.0/scaleX;
+   const double padY=halfStroke+2.0/scaleY;
+   bounds=graphic.outline.boundingRect().adjusted(-padX,-padY,padX,padY);
+  }
+  if(!graphic.picture.isNull()){
+   const QRectF picRect(graphic.pictureAt,QSizeF(graphic.picture.size()));
+   const QRectF padded=picRect.adjusted(-2.0/scaleX,-2.0/scaleY,2.0/scaleX,2.0/scaleY);
+   bounds=bounds.isEmpty()?padded:bounds.united(padded);
+  }
+  const int relX0=int(std::floor(qFracX+bounds.left()*scaleX));
+  const int relY0=int(std::floor(qFracY+bounds.top()*scaleY));
+  const int relX1=int(std::ceil(qFracX+bounds.right()*scaleX));
+  const int relY1=int(std::ceil(qFracY+bounds.bottom()*scaleY));
+  const int pxW=relX1-relX0;
+  const int pxH=relY1-relY0;
+  if(pxW<=0||pxH<=0)return true;
+  if(!visibleDev.intersects(QRectF(anchorDevX+relX0,anchorDevY+relY0,pxW,pxH)))return true;
+  if(qint64(pxW)*pxH>maxSingleTextSpritePixels){
+   if(it!=textSprites_.end()){textSpriteBytes_-=it->image.sizeInBytes();textSprites_.erase(it);}
+   return false;
+  }
+  QImage img(pxW,pxH,QImage::Format_ARGB32_Premultiplied);
+  if(img.isNull())return false;
+  img.fill(Qt::transparent);
+  {
+   QPainter p(&img);
+   p.setWorldTransform(QTransform(scaleX,0,0,scaleY,qFracX-relX0,qFracY-relY0));
+   EditDocument::paintAnnotation(p,local,&graphic);
+  }
+  auto& sprite=textSprites_[shape.id];
+  textSpriteBytes_-=sprite.image.sizeInBytes();
+  sprite.key=key;
+  sprite.image=std::move(img);
+  sprite.relOrigin=QPoint(relX0,relY0);
+  sprite.used=++tick_;
+  textSpriteBytes_+=sprite.image.sizeInBytes();
+  ++textSpriteRebuilds_;
+  while(textSpriteBytes_>maxTextSpriteBytes&&textSprites_.size()>1){
+   auto oldest=textSprites_.end();
+   for(auto o=textSprites_.begin();o!=textSprites_.end();++o)if(o.key()!=shape.id&&(oldest==textSprites_.end()||o->used<oldest->used))oldest=o;
+   if(oldest==textSprites_.end())break;
+   textSpriteBytes_-=oldest->image.sizeInBytes();textSprites_.erase(oldest);
+  }
+  it=textSprites_.find(shape.id);
+ }else{
+  const QRectF spriteDev(anchorDevX+it->relOrigin.x(),anchorDevY+it->relOrigin.y(),
+                         it->image.width(),it->image.height());
+  if(!visibleDev.intersects(spriteDev))return true;
+  it->used=++tick_;
+ }
+ // Blit 1:1 at integer device pixels using the quantized (1/65536 px) sub-pixel phase.
+ const int devX=anchorDevX+it->relOrigin.x();
+ const int devY=anchorDevY+it->relOrigin.y();
+ painter.save();
+ painter.resetTransform();
+ painter.setWorldTransform(QTransform(1.0/baseDev.m11(),0,0,1.0/baseDev.m22(),
+                                      (devX-baseDev.dx())/baseDev.m11(),
+                                      (devY-baseDev.dy())/baseDev.m22()),false);
+ painter.setRenderHint(QPainter::SmoothPixmapTransform,false);
+ painter.drawImage(QPointF(0,0),it->image);
+ painter.restore();
+ return true;
+}
+
+const QImage* EditorCanvas::ensureScaledBase(const QPainter& painter,const QRect& bounds,const QRectF& target,bool activeViewChange){
+ if(bounds.isEmpty()||target.isEmpty()){
+  scaledBase_.image={};
+  return nullptr;
+ }
+ const QTransform dt=painter.deviceTransform();
+ if(dt.type()>QTransform::TxScale||dt.m11()<=0||dt.m22()<=0)return nullptr;
+ const double deviceM11=(target.width()/bounds.width())*dt.m11();
+ const double deviceM22=(target.height()/bounds.height())*dt.m22();
+ if(std::max(deviceM11,deviceM22)>0.85){
+  scaledBase_.image={};
+  return nullptr;
+ }
+ const QRectF devTarget=dt.mapRect(target);
+ const int devX0=int(std::floor(devTarget.left()));
+ const int devY0=int(std::floor(devTarget.top()));
+ const int devX1=int(std::ceil(devTarget.right()));
+ const int devY1=int(std::ceil(devTarget.bottom()));
+ const QSize devSize(devX1-devX0,devY1-devY0);
+ if(devSize.isEmpty()||qint64(devSize.width())*devSize.height()>maxScaledBasePixels){
+  scaledBase_.image={};
+  return nullptr;
+ }
+ const double fracX=devTarget.left()-devX0;
+ const double fracY=devTarget.top()-devY0;
+ const qint64 scaleXKey=qint64(std::llround(deviceM11*1000000.0));
+ const qint64 scaleYKey=qint64(std::llround(deviceM22*1000000.0));
+ const int dprMilli=int(std::lround(dt.m11()*1000.0));
+ const int fracXKey=int(std::llround(fracX*1024.0));
+ const int fracYKey=int(std::llround(fracY*1024.0));
+ const bool geometryMatches=!scaledBase_.image.isNull()&&
+                            scaledBase_.bounds==bounds&&
+                            scaledBase_.scaleXKey==scaleXKey&&
+                            scaledBase_.scaleYKey==scaleYKey&&
+                            scaledBase_.dprMilli==dprMilli;
+ if(geometryMatches&&scaledBase_.deviceSize==devSize&&
+    scaledBase_.fracXKey==fracXKey&&scaledBase_.fracYKey==fracYKey){
+  return &scaledBase_.image;
+ }
+ // Active pan, zoom, or resize: bypass cache rebuild until the view settles so
+ // direct viewport-clipped sampling stays fast at zero allocation cost.
+ if(activeViewChange){
+  return nullptr;
+ }
+ const auto& base=doc_.base();
+ const QRect clamped=bounds.intersected(base.rect());
+ if(clamped.isEmpty()){scaledBase_.image={};return nullptr;}
+ const bool exactOpaque=!base.hasAlphaChannel()&&
+                        fracX==0.0&&fracY==0.0&&
+                        std::abs(devTarget.width()-devSize.width())<1e-9&&
+                        std::abs(devTarget.height()-devSize.height())<1e-9;
+ QImage scaled(devSize,exactOpaque?QImage::Format_RGB32:QImage::Format_ARGB32_Premultiplied);
+ if(scaled.isNull()){scaledBase_.image={};return nullptr;}
+ if(!exactOpaque)scaled.fill(Qt::transparent);
+ const QImage view(base.constScanLine(clamped.top())+qsizetype(clamped.left())*qsizetype(sizeof(QRgb)),
+                   clamped.width(),clamped.height(),base.bytesPerLine(),base.format());
+ {
+  QPainter p(&scaled);
+  p.setRenderHint(QPainter::SmoothPixmapTransform,scale_<1.0);
+  p.setWorldTransform(QTransform(deviceM11,0,0,deviceM22,fracX,fracY));
+  p.drawImage(QPointF(0,0),view);
+ }
+ scaledBase_.bounds=bounds;
+ scaledBase_.deviceSize=devSize;
+ scaledBase_.scaleXKey=scaleXKey;
+ scaledBase_.scaleYKey=scaleYKey;
+ scaledBase_.dprMilli=dprMilli;
+ scaledBase_.fracXKey=fracXKey;
+ scaledBase_.fracYKey=fracYKey;
+ scaledBase_.image=std::move(scaled);
+ ++scaledBase_.rebuilds;
+ return &scaledBase_.image;
 }
 
 void EditorCanvas::paintEvent(QPaintEvent*){
  placeTextWarning();
  QPainter painter(this);painter.fillRect(rect(),canvasBackground());
  const auto bounds=visibleBounds();const auto target=toWidget(bounds);
+ const QTransform paintDt=painter.deviceTransform();
+ const int dprMilli=int(std::lround(paintDt.m11()*1000.0));
+ const bool hadView=lastPaintedView_.valid;
+ const bool sameBounds=hadView&&lastPaintedView_.bounds==bounds;
+ const bool sameDpr=hadView&&lastPaintedView_.dprMilli==dprMilli;
+ const bool activeResize=hadView&&lastPaintedView_.widgetSize!=size();
+ const bool activeZoom=hadView&&sameBounds&&sameDpr&&std::abs(lastPaintedView_.scale-scale_)>1e-9;
+ const bool activePan=drag_==Drag::Pan||(hadView&&sameBounds&&sameDpr&&!activeZoom&&!activeResize&&lastPaintedView_.offset!=offset_);
+ const bool activeViewChange=activePan||activeZoom||activeResize;
  // #1893: the capture style's backdrop and shadow, behind the image, exactly as export draws them.
  const auto styleGeometry=styleMargin()>0?doc_.styleGeometry():CaptureStyle::Geometry{};
  const auto paintFrame=[&](QPainter& p){
@@ -467,9 +785,10 @@ void EditorCanvas::paintEvent(QPaintEvent*){
  // Paint only the visible source rectangle; never allocate a scaled full frame.
  const QRectF visible=target.intersected(QRectF(rect()));
  if(!visible.isEmpty()){
+  const QImage* scaledBase=(renderCachesEnabled_&&painter.worldTransform().isIdentity())?ensureScaledBase(painter,bounds,target,activeViewChange):nullptr;
   painter.setRenderHint(QPainter::SmoothPixmapTransform,scale_<1.0);
   painter.save();painter.setClipRect(visible,Qt::IntersectClip);if(!outline.isEmpty())painter.setClipPath(outline,Qt::IntersectClip);
-  doc_.paintPreviewSource(painter,target,QRectF(bounds),restoreBackdrop,bounds);painter.restore();
+  doc_.paintPreviewSource(painter,target,QRectF(bounds),restoreBackdrop,bounds,scaledBase);painter.restore();
  }
  painter.save();painter.setClipRect(target);if(!outline.isEmpty())painter.setClipPath(outline,Qt::IntersectClip);
  painter.translate(offset_);painter.scale(scale_,scale_);painter.translate(-QPointF(bounds.topLeft()));
@@ -493,7 +812,9 @@ void EditorCanvas::paintEvent(QPaintEvent*){
  };
  for(const auto& shape:doc_.shapes())if(shape.kind==Shape::Kind::Blur)paintEffect(blurTile(shape),shape.rect.intersected(doc_.crop()));
  for(const auto& shape:doc_.shapes())if(shape.kind==Shape::Kind::Highlight)paintEffect(highlightTile(shape),shape.rect.intersected(doc_.crop()));
- for(const auto& shape:doc_.shapes())if(shape.kind!=Shape::Kind::Image&&shape.kind!=Shape::Kind::Redact&&shape.kind!=Shape::Kind::Blur&&shape.kind!=Shape::Kind::Highlight&&!(textEditor_&&shape.id==textShape_))doc_.paintMark(painter,shape);
+ for(const auto& shape:doc_.shapes())if(shape.kind!=Shape::Kind::Image&&shape.kind!=Shape::Kind::Redact&&shape.kind!=Shape::Kind::Blur&&shape.kind!=Shape::Kind::Highlight&&!(textEditor_&&shape.id==textShape_)){
+  if(!renderCachesEnabled_||!paintCachedText(painter,shape,activeViewChange))doc_.paintMark(painter,shape);
+ }
  // The open field shows the text being typed; painting it here as well showed it twice.
  // Copy text: the selected words are tinted with the selection colour.
  if(tool_==Tool::CopyText&&textLayer_&&textLayer_->hasSelection()){
@@ -532,6 +853,7 @@ void EditorCanvas::paintEvent(QPaintEvent*){
  }
  // The pane ring marks keyboard focus only, like every other control.
  if(hasFocus()&&window()->testAttribute(Qt::WA_KeyboardFocusChange)){painter.setPen(QPen(accent(),2));painter.setBrush(Qt::NoBrush);painter.drawRect(QRectF(rect()).adjusted(1,1,-1,-1));}
+ if(!rect().isEmpty())lastPaintedView_={true,bounds,scale_,offset_,size(),dprMilli};
 }
 
 void EditorCanvas::mousePressEvent(QMouseEvent* event){
@@ -715,7 +1037,7 @@ void EditorCanvas::mouseDoubleClickEvent(QMouseEvent* event){
 void EditorCanvas::wheelEvent(QWheelEvent* event){
  const auto angle=event->angleDelta();
  if(event->modifiers()&Qt::ControlModifier){if(angle.y())zoomBy(std::pow(1.0015,angle.y()),event->position());}
- else{offset_+=(event->modifiers()&Qt::ShiftModifier)?QPointF(angle.y()/2.0,0):QPointF(angle.x()/2.0,angle.y()/2.0);fitted_=false;clampOffset();update();emit viewChanged();}
+ else panBy((event->modifiers()&Qt::ShiftModifier)?QPointF(angle.y()/2.0,0):QPointF(angle.x()/2.0,angle.y()/2.0));
  event->accept();
 }
 

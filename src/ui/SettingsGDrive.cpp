@@ -22,7 +22,7 @@ OAuthSignInController SettingsWindow::gdriveController() {
 }
 
 void SettingsWindow::gdriveSignInEvent(const QString& setupId, const QUrl& url) {
-    if (providerType_->currentData().toString() == gdrive::providerId)
+    if (destinationsBuilt_ && gdrivePanel_ && providerType_->currentData().toString() == gdrive::providerId)
         gdriveController().receive(setupId, url);
 }
 
@@ -45,7 +45,7 @@ bool SettingsWindow::gdriveSetupFinished(const QJsonObject& job, const QJsonObje
     const auto provider = index >= 0 ? profiles[index].toObject()["provider"].toString() : QString();
     if (provider != gdrive::providerId) return false;
 
-    const bool shown = profileId == profileId_->text() && providerType_->currentData().toString() == gdrive::providerId;
+    const bool shown = destinationsBuilt_ && gdrivePanel_ && profileId == profileId_->text() && providerType_->currentData().toString() == gdrive::providerId;
     const auto result = data["result"].toObject();
 
     const auto applySettings = [&](const QJsonObject& updated) -> bool {
@@ -221,6 +221,7 @@ void SettingsWindow::gdriveCommand(const QJsonObject& params, std::function<void
         reply({QStringLiteral("ui_view_closed"), putgd::strings::settings::destination::open_first(), {}}, {});
         return;
     }
+    ensureDestinations();
     if (QApplication::activeModalWidget()) { reply(unavailable, {}); return; }
 
     if (action == QLatin1String("add")) {

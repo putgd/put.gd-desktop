@@ -4,6 +4,7 @@
 #include "core/DestinationCheck.h"
 #include "ui/NativeTray.h"
 #include "ui/TrayController.h"
+#include "ui/TrayMenuSettle.h"
 #include <QDBusArgument>
 #include <QDBusConnection>
 #include <QDBusMessage>
@@ -12,6 +13,7 @@
 #include <QDBusVirtualObject>
 #include <QScopeGuard>
 #include <QTest>
+#include <QTimer>
 using namespace putgd;using namespace putgd::test;
 
 class PlasmaNoticeFixture final:public QDBusVirtualObject {
@@ -86,7 +88,16 @@ private slots:
   emit native->menuShown(true);
   source.click.start();
   emit native->menuClosed();emit native->actionActivated(action,{});
-  if(atOnce){PUTGD_TRY_COMPARE(source.started,1);QCOMPARE(source.read,0);}
+  if(atOnce){
+   // #4356: the selector opens once the operation is saved, which on a busy machine can take longer than the fade.
+   // So the menu stays until the selector is open: only then does its fade run.
+   auto* settle=tray.findChild<TrayMenuSettle*>();QVERIFY(settle);
+   auto* fade=settle->findChild<QTimer*>();QVERIFY(fade&&fade->isActive());
+   const int rest=fade->remainingTime();QVERIFY(rest+source.click.elapsed()>=400);
+   fade->stop();
+   PUTGD_TRY_COMPARE(source.started,1);QCOMPARE(source.read,0);
+   fade->start(rest);
+  }
   PUTGD_TRY_COMPARE(source.read,1);
   QVERIFY2(source.click.elapsed()>=400,qPrintable(QString::number(source.click.elapsed())));
   QVERIFY2(atOnce||source.startedAt>=400,qPrintable(QString::number(source.startedAt)));

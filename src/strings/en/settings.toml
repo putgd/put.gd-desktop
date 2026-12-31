@@ -1,18 +1,6 @@
 # settings: The Settings window and its pages: src/ui/Settings*, the destination panels, ErrorLogPage, ShortcutEditor.
 # Every id here starts with settings. The entry format is in tools/strings/generate.py.
 
-[settings.error_log.clear_resolved]
-one = "Clear %{count} resolved entry from the error log?"
-other = "Clear %{count} resolved entries from the error log?"
-count = "count"
-params = {count = "int"}
-context = "Confirmation in the error log before it removes resolved entries."
-
-[settings.memory.limit]
-text = "Images waiting to be encoded can use up to %{size}."
-params = {size = "size"}
-context = "Settings description of the image memory limit. size is in bytes."
-
 [settings.catbox_panel.delete_after]
 text = "Delete after"
 context = "Label and accessible name of the Litterbox file lifetime selector in Destinations."
@@ -4190,10 +4178,6 @@ context = "Short label in Text & redaction settings."
 text = "Third-party Proton Drive integration. Share links open a Proton page."
 context = "Text shown to users in Destinations."
 
-[settings.settings_window.thumbnail_cache]
-text = "Thumbnail cache"
-context = "Short label in Settings and Destinations."
-
 [settings.settings_window.to_an_older_version_topic]
 text = "Switch to an older version"
 context = "Text shown to users in Updates in Settings. The window's topic: core.window.title puts it in the window title, and a dialog drawn without a title bar shows it as its heading."
@@ -4663,9 +4647,17 @@ context = "Short label in Hotkeys in Settings."
 text = "Checked again. Hotkeys are still declined in your desktop's dialog."
 context = "Text shown to users in Hotkeys in Settings."
 
+[settings.shortcut_editor.checking]
+text = "Checking…"
+context = "Action label on the unavailable-hotkeys banner in Hotkeys in Settings while rechecking desktop hotkeys."
+
 [settings.shortcut_editor.checking_desktop_hotkeys]
 text = "Checking desktop hotkeys"
 context = "Screen reader description in Hotkeys in Settings."
+
+[settings.shortcut_editor.checking_desktop_hotkeys_status]
+text = "Checking desktop hotkeys…"
+context = "Status line in Hotkeys in Settings while rechecking desktop hotkeys."
 
 [settings.shortcut_editor.clear_label_hotkey]
 text = "Clear %{label} hotkey"

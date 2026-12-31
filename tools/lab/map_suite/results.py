@@ -52,16 +52,6 @@ def verdict(out, recipe, commit):
     return PASSED, sentence(last_words(row.get('proved') or 'every step of the check worked'))
 
 
-def known_issue(out, recipe):
-    """The open issue the driver named for a check that did not pass, or None."""
-    try:
-        found = [r.get('issue') for r in json.loads((Path(out) / 'receipt.json').read_text())['interactions']
-                 if r['recipe'] == recipe and r['functional'] != 'passed']
-    except (OSError, ValueError, KeyError):
-        return None
-    return next((n for n in found if isinstance(n, int)), None)
-
-
 def last_words(proved):
     """What a check saw at its end says more than how it got there."""
     kept = []
@@ -181,19 +171,6 @@ def write(folders, output, refused=None):
     temporary = Path(str(output) + '.tmp')
     temporary.write_text(text, encoding='utf-8')
     os.replace(temporary, output)
-    return found
-
-
-def newest(coverage, desktop):
-    """interaction or check -> time of its newest passed or failed result on DESKTOP in the map's files."""
-    found = {}
-    for path in Path(coverage).glob('[0-9]*.json'):
-        document = automated.results_document(automated.public_bytes(path))
-        released = document.get('release', {}).get('at', '')
-        for row in document.get('entries', []) + document.get('checks', []):
-            if row.get('desktop') == desktop and row.get('functional', row.get('result')) in ('passed', 'failed') and not row.get('red'):
-                for name in {row.get('key'), row.get('interaction'), *row.get('interactions', ())} - {None}:
-                    found[name] = max(found.get(name, ''), row.get('at', released))
     return found
 
 

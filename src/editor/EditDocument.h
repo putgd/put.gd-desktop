@@ -77,6 +77,17 @@ struct TextGraphic {
  bool isEmpty() const {return outline.isEmpty()&&picture.isNull();}
 };
 TextGraphic textGraphic(const Shape&);
+// Contrast stroke around vector text outlines: flat at textStrokeMinimum below
+// textStrokeLinearMinPixels, then linear in fontPixels. Shared by painting,
+// textOutputBounds() and EditorCanvas::boundedText() so the search split stays
+// in lockstep with the stroke rule.
+constexpr double textStrokeMinimum=2.0;
+constexpr int textStrokeDivisor=7;
+constexpr int textStrokeLinearMinPixels=int(textStrokeMinimum*textStrokeDivisor);
+constexpr double textStrokeWidth(int fontPixels){
+ return std::max(textStrokeMinimum,fontPixels/double(textStrokeDivisor));
+}
+static_assert(textStrokeLinearMinPixels/double(textStrokeDivisor)>=textStrokeMinimum);
 // Exact glyph outline plus contrast stroke and any picture glyphs, in image pixels.
 QRectF textOutputBounds(const Shape&);
 constexpr int minimumFontPixels=8,maximumFontPixels=200,maximumFontFamilyCharacters=100;
@@ -119,8 +130,12 @@ public:
  QImage analysisSource() const;
  QRect snapHighlight(const QRect& box) const;
  // Axis-aligned display sampling, with sanitized edge patches and no retained source copy.
+ // When `scaledBase` is supplied (already rasterized in device pixels for `target` at
+ // the painter's exact device transform and sub-pixel phase), it replaces the unredacted
+ // base pass while keeping full-resolution edge sanitization.
  void paintPreviewSource(QPainter&,const QRectF& target,const QRectF& source,
-                         const std::function<void(QPainter&,const QRectF&)>& backdrop={},const QRect& samplingBounds={}) const;
+                         const std::function<void(QPainter&,const QRectF&)>& backdrop={},const QRect& samplingBounds={},
+                         const QImage* scaledBase=nullptr) const;
  QImage previewSource(const QRect& area,const QSize& displaySize) const;
  QSize size() const {return base_.size();}
  QRect imageRect() const {return base_.rect();}

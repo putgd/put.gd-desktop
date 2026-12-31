@@ -43,7 +43,7 @@ PR_CONTRACT_FILES = frozenset({
     'tools/ci/check_catalog_render.py', 'tools/ci/check_docs.py', 'tools/ci/check_layers.py',
     'tools/ci/check_test_waits.py', 'tools/ci/contracts.py', 'tools/ci/harness_tree.py', 'tools/ci/redraw.py',
     'tools/ci/reuse_ci.py', 'tools/ci/sanitize_gitleaks_sarif.py', 'tools/ci/stress_suite.py',
-    'tools/ci/stress_weekly.py', 'tools/ci/test-waits-allowlist.json',
+    'tools/ci/test-waits-allowlist.json',
     # Prose that the source archive also carries.
     'docs/release/build.md', 'docs/user/proton-drive.md'})
 # How the test jobs run CTest and build their own SDK.
@@ -84,7 +84,7 @@ SCROLL_FILES = frozenset({
     'src/core/MovingScreen.cpp', 'src/core/MovingScreen.h', 'src/core/SideStep.cpp', 'src/core/SideStep.h',
     'src/core/UnevenLines.cpp', 'src/core/UnevenLines.h', 'src/record/ScrollPointerHistory.h',
     'src/record/ScrollSession.cpp', 'src/record/ScrollSession.h', 'tests/unit/test_scroll_tracker.cpp',
-    'tests/fixtures/RepeatPageRows.h', 'tests/fixtures/scroll-video-step.qz',
+    'tests/fixtures/RepeatPageRows.h', 'tests/fixtures/scroll-chat-first-step.qz', 'tests/fixtures/scroll-video-step.qz',
     # The string library and the log it writes to.
     'src/core/ByteSize.cpp', 'src/core/ByteSize.h', 'src/core/CrashRecord.cpp', 'src/core/CrashRecord.h',
     'src/core/Error.h', 'src/core/ImageTypes.cpp', 'src/core/ImageTypes.h', 'src/core/Log.cpp', 'src/core/Log.h',
@@ -109,9 +109,6 @@ def _documentation(path):
 
 
 def _contract_only(path):
-    # Keep the NixOS builder and installer on the full Nix build path.
-    if path.startswith('tools/lab/nixos66/') and path.endswith('.nix'):
-        return False
     if path in CONTRACT_FILES or path.startswith(CONTRACT_PREFIXES):
         return True
     parent = str(PurePosixPath(path).parent)

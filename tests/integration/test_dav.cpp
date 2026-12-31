@@ -8,12 +8,16 @@
 #include "core/Operation.h"
 #include "fixtures/ChildProcesses.h"
 #include "fixtures/FixtureServer.h"
+#include "fixtures/U2Fixtures.h"
+#include "fixtures/Waits.h"
 #include <QCryptographicHash>
 #include <QFile>
 #include <QJsonDocument>
 #include <QProcess>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QScopeGuard>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUuid>
@@ -1408,6 +1412,254 @@ private slots:
             QCOMPARE(c2["PROPFIND:folder:bob:pw2"].toInt(), base2Start["PROPFIND:folder:bob:pw2"].toInt() + 1);
         }
         QVERIFY(workers().isEmpty());
+    }
+    // #4390: when an https:// public link redirects down to http://, Test upload and link reports
+    // that put.gd refused the redirect instead of a generic HTTP 30x error.
+    void testDestinationExplainsRefusedHttpsToHttpRedirect() {
+        QTemporaryDir serverDir;
+        QVERIFY(serverDir.isValid());
+        const auto openssl = QStandardPaths::findExecutable("openssl");
+        QVERIFY2(!openssl.isEmpty(), "openssl is required to generate the loopback TLS certificate");
+        const QString certPath = serverDir.filePath("cert.pem");
+        const QString keyPath = serverDir.filePath("key.pem");
+        QProcess makeCert;
+        makeCert.start(openssl, {"req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+            "-days", "2", "-subj", "/CN=putgd-dav-test", "-addext", "subjectAltName=IP:127.0.0.1",
+            "-keyout", keyPath, "-out", certPath});
+        QVERIFY(makeCert.waitForFinished(30000));
+        QCOMPARE(makeCert.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(makeCert.exitCode(), 0);
+
+        const bool hadCa = qEnvironmentVariableIsSet("PUTGD_CA_BUNDLE");
+        const QByteArray previousCa = qgetenv("PUTGD_CA_BUNDLE");
+        qputenv("PUTGD_CA_BUNDLE", certPath.toLocal8Bit());
+        const auto restoreCa = qScopeGuard([&] {
+            if (hadCa) qputenv("PUTGD_CA_BUNDLE", previousCa);
+            else qunsetenv("PUTGD_CA_BUNDLE");
+        });
+
+        const QString scriptPath = serverDir.filePath("dav_https_redirect.py");
+        const QByteArray serverPy =
+            "import base64, http.server, socketserver, ssl, sys\n"
+            "cert_path, key_path = sys.argv[1], sys.argv[2]\n"
+            "files = {}\n"
+            "class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):\n"
+            "    daemon_threads = True\n"
+            "class Handler(http.server.BaseHTTPRequestHandler):\n"
+            "    protocol_version = 'HTTP/1.1'\n"
+            "    def log_message(self, *args): pass\n"
+            "    def _send(self, code, body=b'', headers=None):\n"
+            "        self.send_response(code)\n"
+            "        self.send_header('Content-Length', str(len(body)))\n"
+            "        if headers:\n"
+            "            for k, v in headers.items(): self.send_header(k, v)\n"
+            "        self.end_headers()\n"
+            "        if body: self.wfile.write(body)\n"
+            "    def _auth(self):\n"
+            "        h = self.headers.get('Authorization', '')\n"
+            "        if not h.startswith('Basic '): return ''\n"
+            "        return base64.b64decode(h[6:]).decode('utf-8')\n"
+            "    def do_GET(self):\n"
+            "        if self.path == '/status.php':\n"
+            "            self._send(404)\n"
+            "            return\n"
+            "        if self.path.startswith('/dav/'):\n"
+            "            port = self.server.server_address[1]\n"
+            "            self._send(302, b'', {'Location': f'http://127.0.0.1:{port}{self.path}'})\n"
+            "            return\n"
+            "        self._send(404)\n"
+            "    def do_PROPFIND(self):\n"
+            "        n = int(self.headers.get('Content-Length', '0'))\n"
+            "        if n: self.rfile.read(n)\n"
+            "        if self._auth() != 'alice:secret1':\n"
+            "            self._send(401)\n"
+            "            return\n"
+            "        if self.path in ('/dav', '/dav/'):\n"
+            "            xml = (b'<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\"><d:response>'\n"
+            "                   b'<d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop>'\n"
+            "                   b'<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>')\n"
+            "            self._send(207, xml, {'Content-Type': 'application/xml'})\n"
+            "            return\n"
+            "        rec = files.get(self.path)\n"
+            "        if not rec:\n"
+            "            self._send(404)\n"
+            "            return\n"
+            "        xml = (f'<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\"><d:response>'\n"
+            "               f'<d:propstat><d:prop><d:getetag>{rec[\"etag\"]}</d:getetag>'\n"
+            "               f'<d:getcontentlength>{rec[\"size\"]}</d:getcontentlength></d:prop>'\n"
+            "               f'<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>').encode()\n"
+            "        self._send(207, xml, {'Content-Type': 'application/xml'})\n"
+            "    def do_PUT(self):\n"
+            "        n = int(self.headers.get('Content-Length', '0'))\n"
+            "        data = self.rfile.read(n) if n else b''\n"
+            "        if self._auth() != 'alice:secret1':\n"
+            "            self._send(401)\n"
+            "            return\n"
+            "        if self.headers.get('If-None-Match') == '*' and self.path in files:\n"
+            "            self._send(412)\n"
+            "            return\n"
+            "        etag = '\"etag-1\"'\n"
+            "        files[self.path] = {'size': len(data), 'etag': etag}\n"
+            "        self._send(201, b'', {'ETag': etag})\n"
+            "    def do_DELETE(self):\n"
+            "        if self._auth() != 'alice:secret1':\n"
+            "            self._send(401)\n"
+            "            return\n"
+            "        rec = files.get(self.path)\n"
+            "        if not rec:\n"
+            "            self._send(404)\n"
+            "            return\n"
+            "        if self.headers.get('If-Match') != rec['etag']:\n"
+            "            self._send(412)\n"
+            "            return\n"
+            "        del files[self.path]\n"
+            "        self._send(200)\n"
+            "srv = Server(('127.0.0.1', 0), Handler)\n"
+            "ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)\n"
+            "ctx.load_cert_chain(cert_path, key_path)\n"
+            "srv.socket = ctx.wrap_socket(srv.socket, server_side=True)\n"
+            "print(srv.server_address[1], flush=True)\n"
+            "srv.serve_forever()\n";
+        QFile sf(scriptPath);
+        QVERIFY(sf.open(QIODevice::WriteOnly));
+        QCOMPARE(sf.write(serverPy), serverPy.size());
+        sf.close();
+
+        QProcess srv;
+        struct StopServer { QProcess& p; ~StopServer() { test::stopFixtureServer(p); } } stopSrv{srv};
+        const int port = test::startFixtureServer(srv, {scriptPath, certPath, keyPath}).toInt();
+        QVERIFY(port > 0);
+
+        auto settings = dav::webdavDefaults();
+        settings["address"] = QStringLiteral("https://127.0.0.1:%1/dav/").arg(port);
+        Destination dest{dav::webdavId, "dav-https-redirect", "r1", settings, {{"mode", "session"}, {"reference", QJsonValue::Null}}};
+        CredentialStore store;
+        store.setSession(dest.profileId, {"alice", "secret1", dav::binding(settings, dav::webdavId)});
+        DavProvider provider(store, dav::webdavId);
+
+        QJsonObject result;
+        Error error;
+        provider.testDestination(dest,
+            [](const QJsonObject&, std::function<void(Error)> ack) { ack({}); },
+            [&](QJsonObject r, Error e) { result = r; error = e; });
+        QCOMPARE(error.code, QStringLiteral("public_url_unreachable"));
+        QVERIFY2(error.message.contains("redirects to an address put.gd doesn't follow"), qPrintable(error.message));
+        QVERIFY2(!error.message.contains("HTTP 302"), qPrintable(error.message));
+        QCOMPARE(result["cleanupStatus"].toString(), QStringLiteral("removed"));
+    }
+    // #4426: a WebDAV server that ignores If-None-Match. The second of two overlapping uploads of one name checks it while
+    // the first is still being sent; neither may replace the other, nor claim the other's file as its own.
+    void overlappingUploadsOfOneNameKeepBothFiles_data() {
+        QTest::addColumn<QByteArray>("secondBytes");
+        QTest::newRow("different") << QByteArray("second");
+        QTest::newRow("identical") << QByteArray("first");
+    }
+    void overlappingUploadsOfOneNameKeepBothFiles() {
+        QFETCH(QByteArray, secondBytes);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray serverPy = R"PY(
+import http.server, json, threading
+lock = threading.Lock()
+release = threading.Event()
+state = {'files': {}, 'checks': 0, 'puts': 0}
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    def log_message(self, *args): pass
+    def reply(self, code, body=b'', headers={}):
+        self.send_response(code)
+        self.send_header('Content-Length', str(len(body)))
+        for k, v in headers.items(): self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):
+        if self.path == '/__release': release.set()
+        with lock: body = state['files'].get(self.path) or json.dumps(state)
+        self.reply(200, body.encode())
+    def do_PROPFIND(self):
+        self.rfile.read(int(self.headers.get('Content-Length', '0')))
+        if self.path in ('/dav', '/dav/'): prop = '<d:resourcetype><d:collection/></d:resourcetype>'
+        else:
+            with lock:
+                state['checks'] += 1
+                data = state['files'].get(self.path)
+            if data is None: return self.reply(404)
+            prop = f'<d:getetag>"{data}"</d:getetag><d:getcontentlength>{len(data)}</d:getcontentlength>'
+        self.reply(207, ('<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:propstat><d:prop>' + prop +
+                         '</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>').encode(), {'Content-Type': 'application/xml'})
+    def do_PUT(self):
+        data = self.rfile.read(int(self.headers.get('Content-Length', '0'))).decode()
+        with lock:
+            state['puts'] += 1
+            held = state['puts'] == 1
+        if held: release.wait(30)
+        with lock: state['files'][self.path] = data
+        self.reply(201, headers={'ETag': f'"{data}"'})
+srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+print(srv.server_address[1], flush=True)
+srv.serve_forever()
+)PY";
+        QFile script(dir.filePath("dav_ignoring_server.py"));
+        QVERIFY(script.open(QIODevice::WriteOnly));
+        QCOMPARE(script.write(serverPy), serverPy.size());
+        script.close();
+        QProcess srv;
+        struct StopServer { QProcess& p; ~StopServer() { test::stopFixtureServer(p); } } stopSrv{srv};
+        const auto port = test::startFixtureServer(srv, {script.fileName()});
+        QVERIFY(!port.isEmpty());
+        const QString base = "http://127.0.0.1:" + QString::fromUtf8(port);
+        const auto state = [&] { return QJsonDocument::fromJson(fetch(QUrl(base + "/__state"))).object(); };
+
+        auto address = dav::webdavDefaults();
+        address["address"] = base + "/dav/";
+        address["allowInsecureHttp"] = true;
+        CredentialStore store;
+        store.setSession("test", {"alice", "synthetic", dav::binding(address, dav::webdavId)});
+        ProviderRegistry registry;
+        registry.add(dav::webdavId, std::make_shared<DavProvider>(store, dav::webdavId));
+        SettingsService settings(dir.filePath("config.json"), [&](auto id, auto value) { return registry.validate(id, value); });
+        auto doc = test::configuration(dir.path());
+        doc["profiles"] = QJsonArray{QJsonObject{{"id", "test"}, {"label", "Synthetic WebDAV"}, {"provider", dav::webdavId}, {"settings", address},
+                                                 {"credentials", QJsonObject{{"mode", "session"}, {"reference", QJsonValue::Null}}}}};
+        auto naming = doc["naming"].toObject();
+        naming["mode"] = "original";
+        naming["collisionPolicy"] = "rename";
+        doc["naming"] = naming;
+        const auto saved = settings.save(doc, {});
+        QVERIFY2(saved, qPrintable(saved.error.code));
+        test::Source source;
+        OperationService operations(dir.filePath("data"), settings, registry, source);
+        PUTGD_TRY_VERIFY(operations.ready());
+        const auto start = [&](const QString& label, const QByteArray& bytes) {
+            const auto folder = dir.filePath(label);
+            QDir().mkpath(folder);
+            source.payload.kind = "files";
+            source.payload.files = {test::fixture(folder, "capture.txt", bytes)};
+            QString id;
+            operations.invoke("clipboard", [&](auto error, auto value) { if (!error) id = value["operationId"].toString(); });
+            return test::waitFor([&] { return !id.isEmpty(); }, 5000) ? id : QString();
+        };
+        const auto first = start("one", "first");
+        QVERIFY(!first.isEmpty());
+        PUTGD_TRY_COMPARE(state()["puts"].toInt(), 1);
+        const auto second = start("two", secondBytes);
+        QVERIFY(!second.isEmpty());
+        PUTGD_TRY_COMPARE(state()["checks"].toInt(), 2);
+        fetch(QUrl(base + "/__release"));
+        PUTGD_TRY_COMPARE(operations.diagnostics()["activeOperations"].toInt(), 0);
+        HistoryStore journal(operations.databasePath());
+        const auto one = journal.operation(first).items[0], two = journal.operation(second).items[0];
+        QCOMPARE(one.uploadStatus, QString("uploaded"));
+        QCOMPARE(two.uploadStatus, QString("uploaded"));
+        const auto files = state()["files"].toObject();
+        QCOMPARE(files["/dav/" + one.candidate].toString(), QString("first"));
+        QCOMPARE(files["/dav/" + two.candidate].toString(), QString::fromUtf8(secondBytes));
+        QCOMPARE(one.candidate, QString("capture.txt"));
+        QVERIFY(two.candidate != one.candidate);
+        QCOMPARE(state()["puts"].toInt(), 2);
+        // Each name check and each receipt asks once: the second upload checks its name, checks it again, then the new one.
+        QCOMPARE(state()["checks"].toInt(), 6);
+        operations.shutdown();
     }
 };
 QTEST_GUILESS_MAIN(DavIntegrationTest)

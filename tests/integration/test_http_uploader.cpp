@@ -848,19 +848,16 @@ private slots:
     // A reply that ends early is not a reply: whatever its first bytes look like, the
     // outcome is unknown and no link is recorded.
     void aReplyCutOffAfterItsStatusLineIsUnknown_data() {
-        QTest::addColumn<QString>("style");
         QTest::addColumn<QString>("cut");
-        QTest::newRow("json-length") << "json" << "length";
-        QTest::newRow("json-chunk") << "json" << "chunk";
+        QTest::newRow("json-length") << "length";
+        QTest::newRow("json-chunk") << "chunk";
     }
     void aReplyCutOffAfterItsStatusLineIsUnknown() {
-        QFETCH(QString, style);
         QFETCH(QString, cut);
         HttpFixture f;
         f.reset();
         auto destination = f.destination;
-        destination.settings = f.settings(style);
-        if (style == "header") destination.settings["responseUrl"] = "{header:Location}";
+        destination.settings = f.settings("json");
         f.rules({{{"call", "upload"}, {"store", true}, {"cut", cut}}});
         const auto result = f.upload(f.image(), destination);
         QVERIFY2(result.status == "unknown", qPrintable(result.status + " " + result.receipt.directUrl + " " + result.error.code));
@@ -1382,6 +1379,27 @@ private slots:
         const auto ambiguous = remove();
         QVERIFY(ambiguous.unknown);
         QCOMPARE(ambiguous.error.code, QString("shortener_delete_unknown"));
+    }
+    // #4386: short API tokens echoed in base64 or double percent-encoding are still rejected.
+    void shortenerRejectsEncodedShortApiTokens() {
+        HttpFixture f;
+        const QString shortToken = QStringLiteral("a1b2c3d4e5");
+        f.reset({{"token", shortToken}});
+        const QJsonObject def{{"service", "shlink"}, {"baseUrl", f.base}, {"id", "lab"}, {"label", "Lab"}};
+        const QString doubleEncoded = QStringLiteral("%25611b2c3d4e5");
+        const QString base64Encoded = QString::fromLatin1(shortToken.toUtf8().toBase64(QByteArray::Base64Encoding | QByteArray::OmitTrailingEquals));
+        f.rules({{{"call", "shorten"}, {"path", doubleEncoded}},
+                 {{"call", "shorten"}, {"path", base64Encoded}},
+                 {{"call", "shorten"}, {"path", "safe"}}});
+        for (int i = 0; i < 2; ++i) {
+            const auto echoed = shorteners::request(def, shortToken, "https://example.org/page", {});
+            QVERIFY(echoed.url.isEmpty());
+            QVERIFY(echoed.unknown);
+            QCOMPARE(echoed.error.code, QString("shortener_unknown"));
+        }
+        const auto clean = shorteners::request(def, shortToken, "https://example.org/page", {});
+        QVERIFY2(!clean.error, qPrintable(clean.error.message));
+        QCOMPARE(clean.url, f.base + "/safe");
     }
     void shorteningPreservesTheReceiptAndNeverCopiesAnEchoedKey() {
         HttpFixture f;

@@ -147,8 +147,8 @@ public:
  static constexpr const char* fileManagerAction="files";
  // encrypt (#2079): {enabled, passphrase?} overrides the destination's Encrypted links setting; absent keeps it.
  void uploadFiles(const QStringList& paths,const QString& profileId,const QString& installation,JsonReply,const QString& sensitiveMode=QStringLiteral("report"),const QJsonObject& encrypt={});
- // Refuses upload.files with a retryable error (initializing) while it answers one,
- // e.g. while the startup read of saved credentials is still running.
+ // Answers a retryable error (initializing) while uploads can't start yet, e.g. while the startup read of saved
+ // credentials is still running. upload.files and page.share wait for it as a queued upload.
  void setUploadGate(std::function<Error()> gate) {uploadGate_=std::move(gate);}
  // Share as one page (#2179): a page is an operation of this action with exactly one item (OperationItem::page).
  static constexpr const char* pageAction="page";
@@ -337,6 +337,14 @@ public:
  void announceEncryptCheckRequired(const QString& profileId) {if(!profileId.isEmpty())emit encryptCheckRequired(profileId);}
  // Tests may point encrypting at another putgd-cli.
  void setEncryptHelperForTesting(const QString& path) {encryptHelper_=path;}
+ // Tests may point history image decoding at another putgd-ui helper.
+ void setImageHelperForTesting(const QString& path) {imageHelper_=path;}
+ // Fast-path check for a SHA-256-verified history image: returns true when
+ // `bytes` is a sanitized put.gd PNG (`!originalFile && mime == "image/png"`)
+ // ready to pass straight through, or fails closed with `input_excessive`
+ // when its dimensions or byte size exceed `limits`. Returns false so the
+ // caller falls back to ImageJob::decodePng.
+ static bool tryFastPathHistoryPng(const QByteArray& bytes,const QString& mime,bool originalFile,const ResourceLimits& limits,Error& error);
  // Tests may lower the encrypting size limits (64 MiB for one page, 2 GiB in all).
  void setEncryptLimitsForTesting(qint64 inlineBytes,qint64 totalBytes) {encryptInlineLimit_=inlineBytes;encryptTotalLimit_=totalBytes;}
  // This resident's installation class ("system" or "appimage"); tests may set it.
@@ -589,6 +597,7 @@ private:
  static void discardCovered(const QHash<QString,QString>& replaced);
  // #1804: an upload whose capture is checked for sensitive text first, one check at a time.
  void admitUpload(Job);
+ void admitWhenGateOpens(Job);
  bool needsSensitiveCheck(const Job&) const;
  void pumpChecks();
  void runCheck(Job);
@@ -704,6 +713,10 @@ private:
  QHash<QString,std::function<void(const Operation&)>> finishWatchers_;
  QHash<QString,std::weak_ptr<std::timed_mutex>> locks_;
  QHash<QString,std::weak_ptr<DestinationLease>> leases_;
+ // #4426: when an upload was last sent to each object, counted in uploads; kept while any upload runs. Under locksMutex_.
+ QHash<QString,quint64> sentNames_;
+ quint64 sentCount_=0;
+ int uploadRuns_=0;
  std::mutex locksMutex_;
  // Upload slots shared by every operation, and each active item's own cancellation.
  UploadSlots uploadSlots_;
@@ -768,6 +781,7 @@ private:
  std::function<QJsonObject(const QString&,const QJsonObject&)> encryptCheck_;
  std::function<QString(const QString&,const QJsonObject&)> encryptPassphrase_;
  QString encryptHelper_;
+ QString imageHelper_;
  qint64 encryptInlineLimit_=67108864LL,encryptTotalLimit_=2147483648LL;
  QHash<QString,bool> encryptChoices_; // guarded by encryptHooksMutex_
  // The editor's destination choice by operation (recordDestination); session thread only.

@@ -1,9 +1,3 @@
-cmake_minimum_required(VERSION 3.24)
-if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-  project(putgdIconAssets LANGUAGES CXX)
-  include(GNUInstallDirs)
-  include(CTest)
-endif()
 find_package(Qt6 6.4.2 REQUIRED COMPONENTS Core Gui Svg)
 
 # This build tool is never installed. It also works without a display server.

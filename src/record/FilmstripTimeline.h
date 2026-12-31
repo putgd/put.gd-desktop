@@ -123,7 +123,6 @@ public:
     QRect coversRect() const;
     int xFor(qint64 sourceUs) const;
     qint64 timeAt(qreal x) const;
-    QRect trimHandleRect(bool start) const;
     QRect cutRect(const QString& id) const;
     QRect coverBarRect(const QString& id) const;  // empty when the bar is outside the visible lanes
     int coverLane(const QString& id) const;       // logical lane 0..N-1, or -1 if unknown
@@ -218,7 +217,6 @@ signals:
     void zoomChanged(int level);
     // The visible span changed (zoom, scroll, resize): request tileTimes().
     void visibleSpanChanged();
-    void laneScrollChanged();
 protected:
     void paintEvent(QPaintEvent*) override;
     void mousePressEvent(QMouseEvent*) override;
@@ -360,7 +358,7 @@ private:
     QElapsedTimer autoscrollClock_, autoscrollEntered_;
     bool followSuspended_ = false;          // T18: a manual scroll while playing
     // T4: a released edge or slide, painted where it was dropped until answered.
-    struct Pending { Drag drag = Drag::None; QString id; qint64 start = 0, end = 0, fromStart = 0, fromEnd = 0; quint64 revision = 0; bool easing = false; };
+    struct Pending { Drag drag = Drag::None; QString id; qint64 start = 0, end = 0, fromStart = 0, fromEnd = 0; bool easing = false; };
     Pending pending_;
     QTimer pendingTimer_, easeTimer_;
     QElapsedTimer easeClock_;

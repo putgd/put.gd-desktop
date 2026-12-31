@@ -216,6 +216,7 @@ void DiagnosticsBundles::create(const BundleRequest& request,JsonReply reply) {
  Context context;
  context.includeHistory=operations_.ownsJournal();
  context.databasePath=operations_.databasePath();context.logsDirectory=stateRoot_+"/logs";context.defaultFolder=defaultFolder(snapshot);
+ context.fallbackFolder=QFileInfo(context.databasePath).absoluteDir().filePath("diagnostics");
  if(auto* reports=operations_.falseAlarmReports())context.falseAlarmsDirectory=reports->directory();
  context.home=QDir::homePath();context.settings=snapshot.document;
  // Each provider says what of its settings a package may carry: a custom uploader
@@ -269,20 +270,33 @@ void DiagnosticsBundles::check(const QString& profileId,std::function<void(Error
  const auto snapshot=operations_.settingsSnapshot();const auto revision=operations_.settingsRevision();
  const auto profile=snapshot.profiles.value(profileId);
  if(profile.isEmpty()){done({"profile_not_found",putgd::strings::resident::failure::unknown_destination(),{{"profileId",profileId}}},{});return;}
- const auto provider=profile["provider"].toString();const bool proton=provider=="proton-drive";const bool gdrive=provider=="google-drive";const bool dropbox=provider=="dropbox";const bool uguu=provider=="uguu";
+ const auto provider=profile["provider"].toString();const bool proton=provider=="proton-drive";const bool gdrive=provider=="google-drive";const bool dropbox=provider=="dropbox";const bool uguu=provider=="uguu";const bool nextcloud=provider=="nextcloud";
+ const bool bucket=provider=="s3"||provider=="cloudflare-r2"||provider=="backblaze-b2"||provider=="gcs";
  const auto settings=profile["settings"].toObject();const bool authorizedB2=(provider=="backblaze-b2"&&settings["linkMode"]=="authorized")||((provider=="s3"||provider=="cloudflare-r2")&&settings["linkMode"]=="presigned")||(provider=="gcs"&&settings["linkMode"]=="signed");
- QJsonObject target{{"profileId",profileId},{"label",profile["label"].toString()},{"provider",provider},{"publicLink",true},
+ const auto impl=operations_.providers().find(provider);
+ const auto caps=impl?std::optional<ProviderCapabilities>(impl->capabilities(Destination{provider,profileId,revision,settings,profile["credentials"].toObject()})):std::nullopt;
+ const bool canLink=(caps?caps->urls:true)&&!(provider=="sftp"&&settings["publicUrlBase"].toString().isEmpty());
+ const bool acceptsZip=!(caps&&caps->fileProblem(QStringLiteral("putgd-diagnostics.zip"),0,profile["label"].toString()))
+  &&provider!="imgur"
+  &&!(provider=="custom-http"&&settings.contains("accepts")&&!settings["accepts"].toArray().contains(QStringLiteral("file")));
+ const bool customHttpNoDelete=provider=="custom-http"&&settings["deletionUrl"].toString().isEmpty();
+ QJsonObject target{{"profileId",profileId},{"label",profile["label"].toString()},{"provider",provider},{"publicLink",canLink},
   {"warning",provider=="catbox"?putgd::strings::resident::diagnostics_bundle::anyone_with_the_catbox_link()
    :provider=="litterbox"?(settings["expiry"].toString("24h")=="1h"?putgd::strings::resident::diagnostics_bundle::litterbox_1h():settings["expiry"].toString("24h")=="12h"?putgd::strings::resident::diagnostics_bundle::litterbox_12h():settings["expiry"].toString("24h")=="72h"?putgd::strings::resident::diagnostics_bundle::litterbox_72h():putgd::strings::resident::diagnostics_bundle::litterbox_24h())
    :proton?putgd::strings::resident::diagnostics_bundle::proton_link_expires(OperationService::diagnosticsShareDays)
+   :nextcloud?putgd::strings::resident::diagnostics_bundle::nextcloud_link_expires(OperationService::diagnosticsShareDays)
    :gdrive?putgd::strings::resident::diagnostics_bundle::anyone_with_the_google_drive()
    :dropbox?putgd::strings::resident::diagnostics_bundle::anyone_with_the_dropbox_link()
    :uguu?putgd::strings::resident::diagnostics_bundle::uguu_link_access()
+   :customHttpNoDelete?putgd::strings::resident::diagnostics_bundle::custom_http_no_delete()
    :authorizedB2?putgd::strings::resident::diagnostics_bundle::link_expires_in(settings["linkValidityDays"].toInt(7))
-   :putgd::strings::resident::diagnostics_bundle::on_a_read_bucket_anyone()}};
- if(proton)target["shareExpirationDays"]=OperationService::diagnosticsShareDays;
+   :bucket?putgd::strings::resident::diagnostics_bundle::on_a_read_bucket_anyone()
+   :putgd::strings::resident::diagnostics_bundle::anyone_with_the_link()}};
+ if(proton||nextcloud)target["shareExpirationDays"]=OperationService::diagnosticsShareDays;
  // A package on a public host has to be deletable or expire: an anonymous Catbox upload is neither.
  if(provider=="catbox"&&!settings["useUserhash"].toBool()){done({"diagnostics_destination_unsuitable",putgd::strings::resident::diagnostics_bundle::anonymous_catbox_uploads_cant_be(),{{"profileId",profileId}}},target);return;}
+ if(!acceptsZip){done({"diagnostics_destination_unsuitable",putgd::strings::resident::diagnostics_bundle::destination_doesnt_accept_zip(),{{"profileId",profileId}}},target);return;}
+ if(!canLink){done({"diagnostics_destination_unsuitable",putgd::strings::resident::diagnostics_bundle::destination_doesnt_create_links(),{{"profileId",profileId}}},target);return;}
  const auto database=operations_.databasePath();QPointer<DiagnosticsBundles> guarded(this);
  const auto credentials=profile["credentials"].toObject();
  operations_.background([database,profileId,settings,credentials](Error& error){
@@ -420,6 +434,14 @@ QJsonObject DiagnosticsBundles::coredumps(const QString& configured,const QDateT
    {"executable",redactor.text(dump["exe"].toString())},{"storage",dump["corefile"].toString().left(32)},{"stack",redactor.text(text)}});
  }
  return {{"available",true},{"entries",entries}};
+}
+namespace {
+// Whether a package could be saved in this folder, without making it: the nearest folder that exists can be written to.
+bool folderUsable(const QString& folder) {
+ QFileInfo info(folder);
+ while(!info.exists()&&!info.isSymLink()&&info.absolutePath()!=info.absoluteFilePath())info=QFileInfo(info.absolutePath());
+ return info.isDir()&&info.isWritable()&&info.isExecutable();
+}
 }
 int DiagnosticsBundles::prune(const QString& folder,const QDateTime& now) {
  QDir dir(folder);QFileInfoList packages;
@@ -601,20 +623,34 @@ QJsonObject DiagnosticsBundles::build(const Context& context,const BundleRequest
   QJsonArray names;names.append("manifest.json");for(const auto& entry:entries)names.append(entry.first);
   QJsonArray summaries;for(const auto& value:std::as_const(operationList)){const auto op=value.toObject();summaries.append(QJsonObject{{"id",op["id"]},{"action",op["action"]},{"state",op["state"]},{"created",op["created"]},{"items",op["items"].toArray().size()}});}
   const QFileInfo output(request.output);
-  const auto folder=request.output.isEmpty()?context.defaultFolder:output.isDir()?output.absoluteFilePath():output.absolutePath();
+  const bool inDefaultFolder=request.output.isEmpty()&&(context.fallbackFolder.isEmpty()||folderUsable(context.defaultFolder));
+  const auto folder=inDefaultFolder?context.defaultFolder:request.output.isEmpty()?context.fallbackFolder:output.isDir()?output.absoluteFilePath():output.absolutePath();
   return {{"preview",true},{"files",names},{"redaction",request.includeNames?"names":"hashed"},{"scope",scope},{"operations",operationList.size()},
-   {"operationList",summaries},{"logRecords",selected.size()},{"droppedLogRecords",dropped},{"folder",folder},{"defaultFolder",request.output.isEmpty()},
+   {"operationList",summaries},{"logRecords",selected.size()},{"droppedLogRecords",dropped},{"folder",folder},{"defaultFolder",inDefaultFolder},
    {"maximumBytes",maximumBytes},{"falseAlarmReports",reportSummary}};
  }
  ZipWriter zip(now);zip.add("manifest.json",QJsonDocument(manifest).toJson(QJsonDocument::Indented));
  for(const auto& [path,bytes]:entries)zip.add(path,bytes);
  const auto archiveBytes=zip.finish();
- // Saved locally first and only: the default folder belongs to put.gd.
- QString path;bool inDefaultFolder=false;
+ // Saved locally first and only.
+ const auto write=[&archiveBytes](const QString& path)->Error{
+  QSaveFile file(path);file.setDirectWriteFallback(false);
+  if(!file.open(QIODevice::WriteOnly)||!file.setPermissions(QFile::ReadOwner|QFile::WriteOwner)||file.write(archiveBytes)!=archiveBytes.size()||!putgd::commitSaved(file))return {"diagnostics_output_unavailable",putgd::strings::resident::diagnostics_bundle::cannot_write_the_diagnostics_package(),{{"path",path}}};
+  return {};
+ };
+ QString path;bool inDefaultFolder=false;int pruned=0;
  if(request.output.isEmpty()) {
-  if(!QDir().mkpath(context.defaultFolder)){error={"diagnostics_output_unavailable",putgd::strings::resident::diagnostics_bundle::cannot_create_the_diagnostics_folder(),{{"path",context.defaultFolder}}};return {};}
-  QFile::setPermissions(context.defaultFolder,QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner);
-  path=uniqueName(context.defaultFolder,now);inDefaultFolder=true;
+  // Both folders belong to put.gd.
+  const auto saveIn=[&](const QString& folder)->Error{
+   if(!QDir().mkpath(folder))return {"diagnostics_output_unavailable",putgd::strings::resident::diagnostics_bundle::cannot_create_the_diagnostics_folder(),{{"path",folder}}};
+   QFile::setPermissions(folder,QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner);
+   path=uniqueName(folder,now);if(auto failed=write(path))return failed;
+   pruned=prune(folder,now);return {};
+  };
+  error=saveIn(context.defaultFolder);inDefaultFolder=!error;
+  // #4449: the folder for saved files can be what is broken, and that is when someone needs the package. The first error stays if this fails too.
+  if(error&&!context.fallbackFolder.isEmpty()&&!saveIn(context.fallbackFolder))error={};
+  if(error)return {};
  }else {
   const QFileInfo info(request.output);
   if(info.isDir())path=uniqueName(info.absoluteFilePath(),now);
@@ -622,10 +658,8 @@ QJsonObject DiagnosticsBundles::build(const Context& context,const BundleRequest
   else if(!request.output.endsWith(".zip",Qt::CaseInsensitive)){error={"invalid_request",putgd::strings::resident::diagnostics_bundle::the_output_path_must_be(),{}};return {};}
   else if(!info.dir().exists()){error={"diagnostics_output_unavailable",putgd::strings::resident::diagnostics_bundle::the_output_folder_does_not(),{{"path",info.absolutePath()}}};return {};}
   else path=info.absoluteFilePath();
+  if((error=write(path)))return {};
  }
- QSaveFile file(path);file.setDirectWriteFallback(false);
- if(!file.open(QIODevice::WriteOnly)||!file.setPermissions(QFile::ReadOwner|QFile::WriteOwner)||file.write(archiveBytes)!=archiveBytes.size()||!putgd::commitSaved(file)){error={"diagnostics_output_unavailable",putgd::strings::resident::diagnostics_bundle::cannot_write_the_diagnostics_package(),{{"path",path}}};return {};}
- const int pruned=inDefaultFolder?prune(context.defaultFolder,now):0;
  QJsonArray names;names.append("manifest.json");for(const auto& entry:entries)names.append(entry.first);
  return {{"path",path},{"bytes",archiveBytes.size()},{"sha256",sha256(archiveBytes)},{"redaction",request.includeNames?"names":"hashed"},
   {"files",names},{"operations",operationList.size()},{"logRecords",selected.size()},{"droppedLogRecords",dropped},

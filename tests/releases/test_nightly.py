@@ -15,7 +15,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/releases'))
 import quiet_git  # noqa: F401  (disables git background maintenance, #99)
 import nightly
-import github_api
 import release_tag
 
 SHA = 'a' * 40
@@ -26,8 +25,6 @@ class API:
     """Remote tags, refs and releases as one synthetic repository."""
     repository = REPO
     def __init__(self):
-        self.downloaded = []
-        self.after_release = None
         self.release_list = []
         self.assets = {}
         self.commit = SHA
@@ -49,12 +46,11 @@ class API:
             self.created.append(name)
             return {'ref': kwargs['data']['ref']}
         if path.startswith('releases/'):
-            return self.after_release or self.release_list[0]
+            return self.release_list[0]
         if path.startswith('releases?'):
             return [self.release_list]
         raise AssertionError(path)
     def asset_bytes(self, asset_id):
-        self.downloaded.append(asset_id)
         return self.assets[asset_id]
 
 

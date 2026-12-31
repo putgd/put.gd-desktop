@@ -42,8 +42,6 @@ struct PaddleOptions {
  // non-owning). When >= 0, PaddleEngine reads model files strictly via openat()
  // on this descriptor without re-resolving modelDir by pathname.
  int modelDirFd = -1;
- // Optional explicit ORT library probe candidates (empty => OrtRuntime::shared()).
- QStringList ortCandidates;
 
  // When true (always enabled by production putgd-ocr), bypasses filename
  // discovery and enforces exact manifest filenames, byte sizes and SHA-256
@@ -100,24 +98,9 @@ struct PaddleOptions {
  // Optional test-only hooks for deterministic deadline/fault-injection testing.
  // Always nullptr in production.
  struct TestHooks {
-  std::function<void(const std::atomic<bool>* cancel)> onWarmBeforeDetSession;
-  std::function<void()> onWarmDone;
-  std::function<void(bool asyncTimerActive, bool cancelAlreadySet)> onRecJoinWatchdogArmed;
-  std::function<void(const std::atomic<bool>* cancel)> onRecPreloadBeforeSession;
   std::function<void(const std::atomic<bool>* timedOut)> onBeforeDetRun;
-  std::function<void(bool terminatedOk)> onDetRunTerminated;
-  std::function<void(bool runSucceeded)> onDetRunResult;
-  bool failRunOptionsCreate = false;
  };
  const TestHooks* testHooks = nullptr;
-};
-
-struct PaddleModelFiles {
- QString detPath;
- QString recPath;
- QString dictPath;
- bool detIsOrt = false;
- bool recIsOrt = false;
 };
 
 struct PaddleTile {
@@ -165,27 +148,12 @@ struct PaddleSpanToken {
 
 namespace paddle {
 
-// Validate and discover det (.ort/.onnx), rec (.ort/.onnx), and dictionary
-// (ppocrv6_rec.yml / inference.yml / ppocrv5_en_dict.txt / dict.txt) inside
-// modelDir. Rejects symlinks, non-regular files, empty files, and oversized files.
-bool discoverModels(const QString& modelDir,
-                    PaddleModelFiles& out,
-                    QString& error,
-                    qint64 maxModelBytes = 64ll * 1024 * 1024,
-                    qint64 maxDictBytes = 2ll * 1024 * 1024);
-
 // Parse a UTF-8 plain-text character dictionary (index 0 = CTC blank; lines become 1..N).
 QStringList parseDictionary(const QByteArray& bytes);
 
 // Parse PostProcess.character_dict from a PaddleOCR inference.yml file
 // (index 0 = CTC blank; YAML sequence entries become 1..N).
 QStringList parseDictionaryYaml(const QByteArray& bytes);
-
-// Load and parse a dictionary file (.yml/.yaml or plain text) with O_NOFOLLOW + regular-file + size checks.
-bool loadDictionary(const QString& dictPath,
-                    QStringList& vocab,
-                    QString& error,
-                    qint64 maxBytes = 2ll * 1024 * 1024);
 
 // A tile's DBNet input size: its own size, rounded to multiples of 32.
 QSize dbNetInputSize(int width, int height);
@@ -206,9 +174,6 @@ QList<PaddleBox> extractDbNetBoxes(const float* probMap,
                                    const PaddleOptions& options,
                                    bool* truncated = nullptr,
                                    int maxBoxesOverride = 0);
-
-// Cross-tile deduplication and internal-edge clipped-box suppression.
-QList<PaddleBox> deduplicateTileBoxes(QList<PaddleBox> boxes);
 
 // Strict-weak-ordering reading-order sort (visual rows top-to-bottom, boxes
 // left-to-right within each row). Returns how many boxes come before the first row
@@ -245,16 +210,6 @@ QList<PaddleSpanToken> tokensToCropSpans(const QList<PaddleCtcToken>& tokens,
 // Slice crop-local span tokens into tight source-pixel Words and Symbols,
 // splitting on whitespace tokens and wide inter-word visual gaps.
 QList<Word> sliceSpanWords(const QList<PaddleSpanToken>& spans,
-                           const QRect& cropRect,
-                           const QSize& imageSize,
-                           int lineIndex,
-                           float minConfidence = 0.0f);
-
-// Convenience wrapper combining tokensToCropSpans + sliceSpanWords for a single crop.
-QList<Word> sliceLineWords(const QList<PaddleCtcToken>& tokens,
-                           int timesteps,
-                           int recInputWidth,
-                           int recContentWidth,
                            const QRect& cropRect,
                            const QSize& imageSize,
                            int lineIndex,

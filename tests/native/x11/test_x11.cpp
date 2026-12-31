@@ -4,15 +4,23 @@
 #include "platform/x11/NativeRegionOverlay.h"
 #include "platform/x11/X11Reply.h"
 #include "record/RaiseWatch.h"
+#include "ui/FileDialog.h"
 #include "ui/WindowActivation.h"
 #include "fixtures/Waits.h"
 #include "fixtures/CinnamonFixture.h"
 #include "fixtures/X11DesktopFixture.h"
+#include <QApplication>
 #include <QDBusConnection>
+#include <QDBusContext>
+#include <QDBusMessage>
+#include <QDBusObjectPath>
 #include <QScopeGuard>
+#include <QShortcut>
 #include <QTimer>
 #include <QWidget>
 #include <X11/keysym.h>
+#include <algorithm>
+#include <optional>
 using namespace putgd;
 // A screen locker on the disposable bus that x11_isolated supplies (#341).
 class ScreenSaverFixture:public QObject {
@@ -24,6 +32,21 @@ public:
  bool active,registered=false;int calls=0;
 public slots:
  bool GetActive(){++calls;return active;}
+};
+// The desktop's file chooser on the disposable bus (#4437): it accepts a request and answers it when the test says so.
+class FileChooserFixture:public QObject,protected QDBusContext {
+ Q_OBJECT
+ Q_CLASSINFO("D-Bus Interface","org.freedesktop.portal.FileChooser")
+public:
+ FileChooserFixture(){registered=bus.registerObject("/org/freedesktop/portal/desktop",this,QDBusConnection::ExportAllSlots)&&bus.registerService("org.freedesktop.portal.Desktop");}
+ ~FileChooserFixture(){bus.unregisterService("org.freedesktop.portal.Desktop");bus.unregisterObject("/org/freedesktop/portal/desktop");QDBusConnection::disconnectFromBus("x11-file-chooser");}
+ void answer(uint response,const QVariantMap& results={}){auto signal=QDBusMessage::createSignal(std::exchange(request,{}),"org.freedesktop.portal.Request","Response");signal<<response<<results;bus.send(signal);}
+ QDBusConnection bus=QDBusConnection::connectToBus(QDBusConnection::SessionBus,"x11-file-chooser");bool registered=false;QString request;
+public slots:
+ QDBusObjectPath SaveFile(const QString&,const QString&,const QVariantMap& options){
+  request="/org/freedesktop/portal/desktop/request/"+message().service().mid(1).replace('.','_')+"/"+options["handle_token"].toString();
+  return QDBusObjectPath(request);
+ }
 };
 class X11Test:public QObject {
  Q_OBJECT
@@ -116,6 +139,50 @@ private slots:
   QVERIFY(next.grabbed);
  }
 
+ void selectionWaitsForAnOpenMenu_data() {
+  QTest::addColumn<bool>("mouse");
+  QTest::addColumn<bool>("closes");
+  QTest::newRow("the menu is closed")<<true<<true;
+  QTest::newRow("the menu stays open")<<true<<false;
+  QTest::newRow("another program holds only the keyboard")<<false<<false;
+ }
+ void selectionWaitsForAnOpenMenu() {
+  // The resident's own selector, on every X11 desktop but Cinnamon. Another
+  // program's menu gets the drag for as long as it holds the mouse.
+  QFETCH(bool,mouse);QFETCH(bool,closes);
+  X11DesktopFixture desktop;auto* c=desktop.connection;
+  const auto root=xcb_setup_roots_iterator(xcb_get_setup(c)).data->root;
+  const auto shown=[]{return std::ranges::any_of(QApplication::topLevelWidgets(),[](const QWidget* widget){return widget->objectName()=="putgd-region-overlay"&&widget->isVisible();});};
+  X11GrabbingClient menu(mouse);QVERIFY(menu.grabbed);
+  X11Capture capture;Error error;const auto target=capture.freeze("region",error);QVERIFY2(!error,qPrintable(error.message));
+  X11SourceAdapter source;std::optional<RegionSelectionResult> result;
+  source.selectRegionFrozen(target,{},[&](RegionSelectionResult value){result=std::move(value);});
+  const auto send=[&](uint8_t type,uint8_t detail,int16_t x,int16_t y){xcb_test_fake_input(c,type,detail,0,root,x,y,0);xcb_flush(c);putgd::test::settle(50);};
+  // The selection must not ask for a drag that the menu gets.
+  if(mouse)PUTGD_VERIFY_STEADY(!result&&!shown(),500);
+  if(mouse&&!closes){
+   PUTGD_TRY_VERIFY_WITH_TIMEOUT(result,5000);
+   QCOMPARE(result->error.code,QString("capture_unavailable"));
+   QCOMPARE(result->error.details["check"].toString(),QString("input_grab"));
+   return;
+  }
+  if(mouse){
+   // The click that closes the menu: the menu lets go before the button is up,
+   // and the release belongs to the menu.
+   const auto up=qScopeGuard([&]{send(XCB_BUTTON_RELEASE,1,0,0);});
+   send(XCB_BUTTON_PRESS,1,0,0);menu.release();
+   PUTGD_VERIFY_STEADY(!shown(),300);
+  }
+  // Less than the wait for a mouse that is taken: a taken keyboard delays nothing.
+  PUTGD_TRY_VERIFY_WITH_TIMEOUT(shown(),1000);
+  // The first drag selects. Qt needs to have seen the window before the press.
+  putgd::test::settle(100);
+  send(XCB_MOTION_NOTIFY,0,60,50);send(XCB_BUTTON_PRESS,1,0,0);send(XCB_MOTION_NOTIFY,0,100,80);send(XCB_MOTION_NOTIFY,0,160,130);send(XCB_BUTTON_RELEASE,1,0,0);
+  PUTGD_TRY_VERIFY(result);
+  QVERIFY2(!result->error,qPrintable(result->error.message));
+  QCOMPARE(result->rectangle.size().toSize(),QSize(100,80));
+ }
+
  void rawShortcutIsIgnoredWhileTheSessionIsLocked() {
   // A screen locker holds the keyboard too; the raw path must not capture
   // from a locked session (#341).
@@ -131,6 +198,35 @@ private slots:
   saver.active=false;chord();PUTGD_TRY_COMPARE(activated,1);
   QCOMPARE(shortcuts.keyPaths()["lastActivation"].toObject()["path"].toString(),QString("raw"));
   QVERIFY(!shortcuts.keyPaths()["lastActivation"].toObject().contains("suppressed"));
+ }
+
+ void shortcutsWorkAfterTheFileChooserCloses_data() {
+  QTest::addColumn<uint>("response");QTest::addColumn<bool>("elsewhere");
+  QTest::newRow("saved")<<0u<<false;QTest::newRow("cancelled")<<1u<<false;
+  QTest::newRow("saved, another program in use")<<0u<<true;QTest::newRow("cancelled, another program in use")<<1u<<true;
+ }
+ // #4437: Plasma gives the window the keyboard back before the portal answers, while put.gd's window is still blocked.
+ void shortcutsWorkAfterTheFileChooserCloses() {
+  QFETCH(uint,response);QFETCH(bool,elsewhere);
+  X11DesktopFixture chooser;auto* c=chooser.connection;
+  const auto focus=[&](xcb_window_t window){xcb_set_input_focus(c,XCB_INPUT_FOCUS_POINTER_ROOT,window,XCB_CURRENT_TIME);xcb_flush(c);return chooser.inputFocus()==window;};
+  FileChooserFixture portal;QVERIFY(portal.registered);
+  QWidget window;window.resize(60,40);int pressed=0;QShortcut shortcut(QKeySequence("Ctrl+S"),&window);connect(&shortcut,&QShortcut::activated,this,[&]{++pressed;});
+  const auto press=[&]{chooser.key(XK_Control_L,true);chooser.key(XK_s,true);chooser.key(XK_s,false);chooser.key(XK_Control_L,false);chooser.inputFocus();};
+  window.show();QVERIFY(putgd::test::waitForWindowExposed(&window));
+  const auto id=xcb_window_t(window.winId());QVERIFY(focus(id));PUTGD_TRY_VERIFY(window.isActiveWindow());
+  press();PUTGD_TRY_COMPARE(pressed,1);
+
+  FileDialog dialog(&window);bool answered=false;
+  QVERIFY(dialog.open({FileDialog::Mode::Save,"Save a copy",{},"copy.png",{}},[&](const FileDialog::Result&){answered=true;}));
+  PUTGD_TRY_VERIFY(!portal.request.isEmpty());
+  QVERIFY(focus(chooser.window));PUTGD_TRY_VERIFY(!window.isActiveWindow());
+  if(!elsewhere){QVERIFY(focus(id));PUTGD_VERIFY_STEADY(!window.isActiveWindow(),200);}
+  portal.answer(response,response?QVariantMap{}:QVariantMap{{"uris",QStringList{"file:///tmp/copy.png"}}});
+  PUTGD_TRY_VERIFY(answered);
+  if(elsewhere){PUTGD_VERIFY_STEADY(!window.isActiveWindow(),200);QCOMPARE(chooser.inputFocus(),chooser.window);return;}
+  PUTGD_TRY_VERIFY(window.isActiveWindow());
+  press();PUTGD_TRY_COMPARE(pressed,2);
  }
 
  // #3536: Cinnamon refuses a request that is older than the last key press in the window in use, and Qt takes the window

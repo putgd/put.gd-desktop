@@ -72,10 +72,6 @@ class FileUploadsContract final:public QObject {
  std::unique_ptr<ProviderRegistry> registry_;std::unique_ptr<SettingsService> settings_;std::unique_ptr<test::Source> source_;
  std::unique_ptr<OperationService> operations_;
  QString files(const QString& name) const {return dir_.filePath("files/"+name);}
- void patch(const QJsonObject& value){
-  auto document=settings_->document();for(auto it=value.begin();it!=value.end();++it)document[it.key()]=it.value();
-  QVERIFY(settings_->save(document,settings_->revision()));
- }
  QJsonObject finished(const QString& id){
   QJsonObject operation;
   putgd::test::waitFor([&]{operation=wait([&](JsonReply reply){operations_->inspect(id,std::move(reply));});return !Operation::activeState(operation["state"].toString());},30000);
@@ -582,15 +578,85 @@ private slots:
   host->acceptedTypes.clear();
   ignored("pics");
  }
- // A resident started for an upload holds it until its saved credentials are read (#1105).
- void uploadGateRefusesRetryably() {
-  const auto a=write(files("gated.txt"),"x");
-  operations_->setUploadGate([]{return Error{"initializing","put.gd is reading its saved credentials",{}};});
-  Error error;wait([&](JsonReply reply){operations_->uploadFiles({a},{},"system",std::move(reply));},&error);
-  QCOMPARE(error.code,QString("initializing"));
-  operations_->setUploadGate({});
-  wait([&](JsonReply reply){operations_->uploadFiles({a},{},"system",std::move(reply));},&error);
+ // #1105, #4439: files chosen while put.gd still reads its saved credentials wait as a queued upload.
+ void uploadWaitsForTheGate() {
+  const auto a=write(files("gated.txt"),"x");std::atomic_bool reading{true};
+  const auto leave=qScopeGuard([this]{operations_->setUploadGate({});});
+  operations_->setUploadGate([&reading]{return reading?Error{"initializing","put.gd is reading its saved credentials",{}}:Error{};});
+  const auto phase=[this](const QString& id){return wait([&](JsonReply reply){operations_->inspect(id,std::move(reply));})["phase"].toString();};
+  const auto start=[&]{Error error;const auto accepted=wait([&](JsonReply reply){operations_->uploadFiles({a},{},"system",std::move(reply));},&error);
+   if(error)qWarning("%s",qPrintable(error.message));return accepted["operationId"].toString();};
+  const auto cancelled=start(),uploaded=start();QVERIFY(!cancelled.isEmpty()&&!uploaded.isEmpty());
+  PUTGD_COMPARE_STEADY(phase(uploaded),QString("queued"),300);
+  wait([&](JsonReply reply){operations_->cancel(cancelled,std::move(reply));});
+  QCOMPARE(finished(cancelled)["state"].toString(),QString("cancelled"));
+  QCOMPARE(phase(uploaded),QString("queued"));
+  reading=false;
+  QCOMPARE(finished(uploaded)["state"].toString(),QString("completed"));
+  // A destination that binds an upload to its account (Dropbox) needs the credentials for that: it waits too.
+  std::atomic_bool readable{true};const auto unbind=qScopeGuard([this]{provider_->bind={};});
+  provider_->bind=[&](Destination& destination){
+   if(reading||!readable)return Error{"credential_setup_required","Unlock the saved credentials",{}};
+   destination.binding={{"accountId","made-up"}};return Error{};};
+  const auto bound=[this](const QString& id){Error error;return HistoryStore(operations_->databasePath()).operation(id,&error).destination.binding["accountId"].toString();};
+  reading=true;const auto binds=start();QVERIFY(!binds.isEmpty());reading=false;
+  QCOMPARE(finished(binds)["state"].toString(),QString("completed"));QCOMPARE(bound(binds),QString("made-up"));
+  // The credentials couldn't be read: the files are kept for a Retry, which binds it once they are.
+  reading=true;readable=false;const auto kept=start();QVERIFY(!kept.isEmpty());reading=false;
+  const auto failed=finished(kept);
+  QCOMPARE(failed["state"].toString(),QString("failed"));QCOMPARE(failed["error"].toObject()["code"].toString(),QString("credential_setup_required"));
+  // "failed" is saved a moment before the upload is over, and until then a Retry is refused.
+  PUTGD_TRY_COMPARE(operations_->diagnostics()["activeOperations"].toInt(),0);
+  readable=true;Error error;wait([&](JsonReply reply){operations_->retry(kept,std::move(reply));},&error);
   QVERIFY2(!error,qPrintable(error.message));
+  QCOMPARE(finished(kept)["state"].toString(),QString("completed"));QCOMPARE(bound(kept),QString("made-up"));
+  PUTGD_TRY_COMPARE(operations_->diagnostics()["activeOperations"].toInt(),0);
+ }
+ void albumWaitsForTheGate() {
+  const QByteArray bytes("made-up album item");const auto path=write(files("album.txt"),bytes);std::atomic_bool reading{false},readable{true};
+  provider_->pageable=true;QJsonObject returned;operations_->setEncryptHelperForTesting(QCoreApplication::applicationDirPath()+"/putgd-cli");
+  const auto leave=qScopeGuard([this]{operations_->setUploadGate({});operations_->setEncryptHooks({},{});operations_->setPageDraftReturn({},{});provider_->pageable=false;provider_->bind={};});
+  operations_->setUploadGate([&reading]{return reading?Error{"initializing","put.gd is reading its saved credentials",{}}:Error{};});
+  operations_->setEncryptHooks([](const QString&,const QJsonObject&){return QJsonObject{{"state","passed"}};},{});
+  operations_->setPageDraftReturn([&returned](const QJsonObject& draft){returned=draft;return true;},[]{return true;});
+  // As with Dropbox: the album can be bound to its account only once the credentials are read.
+  provider_->bind=[&](Destination& destination){
+   if(reading||!readable)return Error{"credential_setup_required","Unlock the saved credentials",{}};
+   destination.binding={{"accountId","made-up"}};return Error{};};
+  const auto phase=[this](const QString& id){return wait([&](JsonReply reply){operations_->inspect(id,std::move(reply));})["phase"].toString();};
+  // An album holds History items: one is uploaded before the wait.
+  const auto item=wait([&](JsonReply reply){operations_->uploadFiles({path},{},"system",std::move(reply));})["operationId"].toString();
+  QCOMPARE(finished(item)["state"].toString(),QString("completed"));
+  Error error;const auto kept=HistoryStore(operations_->databasePath()).operation(item,&error).items.value(0).artifact;QVERIFY(!kept.id.isEmpty());
+  reading=true;
+  const auto share=[&](const QString& title){
+   OperationService::PageAdmission admission;OperationService::PageSource source;
+   source.path=kept.path;source.historyId=kept.id;source.operationId=item;source.name="album.txt";source.type="text/plain";source.bytes=bytes.size();source.sha256=QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());
+   admission.sources={source};admission.title=title;admission.profileId=operations_->defaultProfileId();admission.composer=true;
+   admission.manifest={{"v",1},{"title",title},{"items",QJsonArray{QJsonObject{{"name",source.name},{"type",source.type},{"size",double(source.bytes)},{"caption",""}}}}};
+   admission.contentBytes=OperationService::pageBundleBytes(admission.manifest);admission.encrypt={{"enabled",false}};admission.draft={{"title",title},{"rows",QJsonArray{}}};
+   Error refused;const auto accepted=wait([&](JsonReply reply){operations_->sharePage(std::move(admission),std::move(reply));},&refused);
+   if(refused)qWarning("%s",qPrintable(refused.message));return accepted["operationId"].toString();};
+  const auto cancelled=share("Cancelled album"),shared=share("Shared album");QVERIFY(!cancelled.isEmpty()&&!shared.isEmpty());
+  PUTGD_COMPARE_STEADY(phase(shared),QString("queued"),300);
+  // Cancel gives the album back to its window.
+  wait([&](JsonReply reply){operations_->cancel(cancelled,std::move(reply));});
+  QCOMPARE(finished(cancelled)["state"].toString(),QString("cancelled"));QCOMPARE(returned["title"].toString(),QString("Cancelled album"));
+  const auto retry=[&](const QString& id){Error refused;wait([&](JsonReply reply){operations_->retry(id,std::move(reply));},&refused);return refused;};
+  QCOMPARE(phase(shared),QString("queued"));
+  reading=false;
+  const auto done=finished(shared);
+  QVERIFY2(done["state"].toString()=="completed",qPrintable(done["error"].toObject()["message"].toString()));
+  QCOMPARE(HistoryStore(operations_->databasePath()).operation(shared,&error).destination.binding["accountId"].toString(),QString("made-up"));
+  // The credentials couldn't be read: the album is kept for a Retry.
+  reading=true;readable=false;const auto unread=share("Kept album");QVERIFY(!unread.isEmpty());reading=false;
+  QCOMPARE(finished(unread)["error"].toObject()["code"].toString(),QString("credential_setup_required"));
+  PUTGD_TRY_COMPARE(operations_->diagnostics()["activeOperations"].toInt(),0);
+  readable=true;const auto refusal=retry(unread);QVERIFY2(!refusal,qPrintable(refusal.message));
+  QCOMPARE(finished(unread)["state"].toString(),QString("completed"));
+  PUTGD_TRY_COMPARE(operations_->diagnostics()["activeOperations"].toInt(),0);
+  // The cancelled album was never checked, so it is shared again only from its window.
+  QCOMPARE(retry(cancelled).code,QString("page_not_checked"));
  }
  void cgroupLeaf() {
   QVERIFY(UploadClient::leafUnitIsService("0::/user.slice/user-1000.slice/user@1000.service/app.slice/dbus-:1.2-org.gnome.Nautilus@0.service\n"));

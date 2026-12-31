@@ -1,14 +1,40 @@
 """The two Noble packages keep their identities. Only the parser is rebuilt."""
+import contextlib
+import hashlib
+import io
 from pathlib import Path
+import re
 import sys
 import tempfile
 import threading
 import time
 import unittest
 from unittest.mock import patch
+import urllib.error
+import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/releases"))
 import appimage_gst as gst
+import http_retry
+
+PRIMARY_DSC = "https://archive.ubuntu.com/ubuntu/pool/universe/g/gst-plugins-bad1.0/" + gst.DSC
+FALLBACK_DSC = "https://azure.archive.ubuntu.com/ubuntu/pool/universe/g/gst-plugins-bad1.0/" + gst.DSC
+
+
+class _FakeResponse:
+    def __init__(self, body):
+        self._stream = io.BytesIO(body)
+        self.headers = {"Content-Length": str(len(body))}
+
+    def read1(self, size=-1):
+        return self._stream.read(size)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self._stream.close()
+        return False
 
 
 class AppImageGStreamer(unittest.TestCase):
@@ -85,3 +111,86 @@ class AppImageGStreamer(unittest.TestCase):
             with gst.rebuilding(self.rebuilt):
                 raise OSError("linuxdeploy")
         self.assertEqual(seen, [True])
+
+    def test_403_falls_back_to_azure_mirror_checks_pin_and_sends_user_agent(self):
+        payload = b"valid noble dsc\n"
+        digest = hashlib.sha256(payload).hexdigest()
+        seen, sleeps = [], []
+        response_body = payload
+
+        def opener(request, timeout):
+            self.assertIsInstance(request, urllib.request.Request)
+            seen.append((request.full_url, request.get_header("User-agent"), timeout))
+            if request.full_url == PRIMARY_DSC:
+                raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", {}, None)
+            self.assertEqual(request.full_url, FALLBACK_DSC)
+            return _FakeResponse(response_body)
+
+        def download(url, target, timeout):
+            return http_retry.download(url, target, timeout, opener=opener, sleep=sleeps.append)
+
+        work = self.root / "fallback-ok"
+        work.mkdir()
+        with contextlib.redirect_stderr(io.StringIO()):
+            fetched = gst.ensure_input(work, gst.DSC, digest, download=download)
+        self.assertEqual(fetched, work / gst.DSC)
+        self.assertEqual((work / gst.DSC).read_bytes(), payload)
+        self.assertEqual(
+            seen,
+            [
+                (PRIMARY_DSC, http_retry.DEFAULT_USER_AGENT, 60),
+                (FALLBACK_DSC, http_retry.DEFAULT_USER_AGENT, 60),
+            ],
+        )
+        self.assertEqual(sleeps, [])
+
+        # Pin mismatch on the fallback mirror still fails, and an explicit User-Agent is kept.
+        seen.clear()
+        response_body = b"tampered bytes\n"
+        tampered = self.root / "fallback-tampered"
+        tampered.mkdir()
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, f"Unexpected GStreamer input: {re.escape(gst.DSC)}"):
+                gst.ensure_input(tampered, gst.DSC, digest, download=download)
+        self.assertEqual(sleeps, [])
+
+        custom_seen = []
+        custom = urllib.request.Request(PRIMARY_DSC, headers={"User-Agent": "custom-agent/2"})
+        http_retry.download(
+            custom,
+            self.root / "custom.out",
+            timeout=60,
+            opener=lambda req, timeout: (custom_seen.append(req.get_header("User-agent")), _FakeResponse(payload))[1],
+            sleep=sleeps.append,
+        )
+        self.assertEqual(custom_seen, ["custom-agent/2"])
+
+    def test_403_on_both_mirrors_fails_fast_with_both_urls(self):
+        digest = hashlib.sha256(b"unused").hexdigest()
+        seen, sleeps = [], []
+
+        def opener(request, timeout):
+            seen.append((request.full_url, request.get_header("User-agent"), timeout))
+            raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", {}, None)
+
+        def download(url, target, timeout):
+            return http_retry.download(url, target, timeout, opener=opener, sleep=sleeps.append)
+
+        work = self.root / "both-403"
+        work.mkdir()
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(RuntimeError) as raised:
+                gst.ensure_input(work, gst.DSC, digest, download=download)
+        self.assertEqual(
+            seen,
+            [
+                (PRIMARY_DSC, http_retry.DEFAULT_USER_AGENT, 60),
+                (FALLBACK_DSC, http_retry.DEFAULT_USER_AGENT, 60),
+            ],
+        )
+        self.assertEqual(sleeps, [])
+        self.assertFalse((work / gst.DSC).exists())
+        message = str(raised.exception)
+        self.assertIn(PRIMARY_DSC, message)
+        self.assertIn(FALLBACK_DSC, message)
+        self.assertIn("403", message)

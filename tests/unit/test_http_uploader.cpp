@@ -586,6 +586,7 @@ private slots:
         const auto with = [&](std::initializer_list<QPair<QString, QJsonValue>> changes) { auto o = base; for (const auto& [k, v] : changes) { if (v.isUndefined()) o.remove(k); else o[k] = v; } return sxcu(o); };
         QTest::newRow("truncated") << sxcu(base).left(40) << "sxcu_invalid" << "JSON object";
         QTest::newRow("select") << with({{"Arguments", QJsonObject{{"album", "{select:a|b}"}}}}) << "sxcu_unsupported" << "value of argument 1 uses a placeholder put.gd can't send";
+        QTest::newRow("empty argument name") << with({{"Arguments", QJsonObject{{"", "value"}}}}) << "sxcu_invalid" << "An argument has an empty or unusable name.";
         QTest::newRow("managed header") << with({{"Headers", QJsonObject{{"Content-Length", "12"}, {"authorization", token}}}}) << "" << "Left out";
     }
     void importCases() {
@@ -639,6 +640,7 @@ private slots:
         QTest::addColumn<QString>("fragment"); // empty: accepted
         QTest::newRow("defaults") << "" << QJsonValue() << "";
         QTest::newRow("secret row with value") << "headers" << QJsonValue(QJsonArray{QJsonObject{{"name", "Authorization"}, {"secret", true}, {"value", token}}}) << "unless secret";
+        QTest::newRow("empty argument name") << "arguments" << QJsonValue(QJsonArray{QJsonObject{{"name", ""}, {"secret", false}, {"value", "value"}}}) << "an argument name is empty";
         QTest::newRow("secret value with a value") << "secrets" << QJsonValue(QJsonArray{QJsonObject{{"name", "url-key"}, {"secret", true}, {"value", token}}}) << "no value in settings";
     }
     void settingsRules() {

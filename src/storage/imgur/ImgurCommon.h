@@ -66,7 +66,4 @@ QString imageId(const QString& link);
 // The receipt's objectReference keeps the image's and its album's delete keys (deletehash,
 // albumDeletehash). They delete the upload by themselves: History's store keeps them, and
 // everything shown outside it gets StorageReceipt::publicReference.
-
-// Reply text a message may quote: one line, printable, at most `limit` characters.
-QString quotable(const QString& text, int limit = 160);
 }

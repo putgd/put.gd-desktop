@@ -503,7 +503,6 @@ void CustomUploaderPanel::clearTypedSecrets() {
 void CustomUploaderPanel::setStored(const QStringList& keys, bool known) {
     if (!built_) return;
     const QSet<QString> set(keys.cbegin(), keys.cend());
-    storedKnown_ = known;
     dataStored_ = set.contains(http::dataSecretKey());
     for (auto* list : lists()) list->setStored(set, known);
     syncVisibility();
@@ -511,7 +510,7 @@ void CustomUploaderPanel::setStored(const QStringList& keys, bool known) {
 QWidget* CustomUploaderPanel::credentialField() const {
     if (!built_) return nullptr;
     for (auto* list : lists()) if (auto* field = list->missingValue(); field && field->isVisibleTo(this)) return field;
-    if (dataSecret_->isChecked() && !dataStored_ && data_->isVisibleTo(this) && data_->toPlainText().isEmpty()) return data_;
+    if (dataSecret_->isChecked() && !dataStored_ && data_->isVisibleTo(this) && data_->toPlainText().isEmpty() && dataTyped_.isEmpty()) return data_;
     return nullptr;
 }
 QStringList CustomUploaderPanel::missingSecrets() const {

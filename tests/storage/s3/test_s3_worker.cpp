@@ -1,9 +1,5 @@
 #include "storage/s3/S3Module.h"
-#include "storage/s3/S3WorkerProtocol.h"
-#include "ipc/UiControl.h"
-#include "core/BuildInfo.h"
 #include "core/Settings.h"
-#include <QUuid>
 #include "fixtures/S3Fixture.h"
 #include "storage/s3/S3ProcessDriver.h"
 #include <QCryptographicHash>
@@ -22,7 +18,6 @@
 #include <chrono>
 #include <future>
 #include <thread>
-#include <stdexcept>
 #include <vector>
 #ifdef Q_OS_UNIX
 #include <cerrno>

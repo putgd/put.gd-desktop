@@ -92,7 +92,6 @@ public:
     ~BoundsOverlay() override;
     void showBounds(const QRect& rootRect, bool dimmed = false);
     void setDimmed(bool dimmed);
-    bool isDimmed() const { return dimmed_; }
     // A clear one-pixel surface at `at`, committed again on every beat(): damage
     // on its output that changes no pixel. KWin's region stream delivers a
     // repaint reliably only when more damage follows it, so the scroll capture
@@ -100,7 +99,6 @@ public:
     void showHeartbeat(const QPoint& at);
     void beat();
     void hideAll();
-    QRect rect() const { return rect_; }
 private:
     void add(QList<QWidget*>& into, const QRect& geometry, const QColor& color);
     // Four strips around rect_ in `color`, replacing any.
@@ -141,20 +139,15 @@ public:
     // Collapse to the handle while recording, paused or stopping.
     void setHandleWhileRecording(bool handle) { handle_ = handle; refresh(); updateTicker(); }
     bool handleWhileRecording() const { return handle_; }
-    bool outside() const { return outside_; }
     void setState(const QString& state);  // ready | recording | paused | stopping
     // The pipeline's retained time in microseconds, or -1 with no recording. The bar reads it on
     // each tick while recording and counts smoothly between frames (#2158).
     void setTimeSource(std::function<qint64()> source) { timeSource_ = std::move(source); }
     // The pipeline's final time, shown as it is.
     void setRetained(qint64 us);
-    // The time the bar shows, in microseconds, and whether its time ticker runs now.
-    qint64 shownUs();
-    bool ticking() const;
     // One row or two for this screen (Qt logical pixels); placement calls it
     // for the recorded area's screen, construction for the primary screen.
     void fitTo(const QRect& screen);
-    bool twoRows() const { return twoRows_; }
     // The in-bar discard question is showing (Discard… while recording or paused).
     bool confirming() const { return confirming_; }
     void askDiscard();
@@ -168,7 +161,6 @@ public:
     QJsonObject microphoneState() const;
     // The input's newest peak level, 0..1, for the meter beside the toggle.
     void setMicrophoneLevel(float level);
-    float microphoneLevel() const;
     // The microphone went away during the recording; the bar says so.
     void setMicrophoneLost(const QString& reason);
     // The input the toggle would open changed while the bar is at Ready: a microphone was plugged
@@ -229,13 +221,13 @@ private:
     Placed placed_ = Placed::None;
     QRect recorded_, spot_;
     int screen_ = -1, layerScreen_ = -1, fitWidth_ = 0;
-    bool outside_ = false, handle_ = false, dragged_ = false, dragging_ = false, twoRows_ = false, confirming_ = false;
+    bool outside_ = false, handle_ = false, dragged_ = false, dragging_ = false, confirming_ = false;
     QPoint dragOffset_, lastStep_, lastLocal_;
     bool lateFromNew_ = false;    // late_ is measured from the bar's new corner
     QTimer rest_;                 // the pointer rests after a move
     std::optional<QPoint> late_;  // where the pointer was last heard while a move was under way
     int moveFrames_ = 0;  // frames until the place a drag asked for last is on the screen
-    QLabel *formatAudio_ = nullptr, *lockedAudio_ = nullptr, *lockedFormat_ = nullptr, *lockedFacts_ = nullptr;
+    QLabel *formatAudio_ = nullptr, *lockedFacts_ = nullptr;
     Ui::Dot* dot_ = nullptr;
     QLabel *state_label_ = nullptr, *time_ = nullptr, *target_ = nullptr, *question_ = nullptr;
     QCheckBox* audio_ = nullptr;

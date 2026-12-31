@@ -139,12 +139,9 @@ QJsonObject DropboxPanel::settings() const {
     return s;
 }
 
-void DropboxPanel::setFolders(const QJsonArray& folders, const QString& selectFolderPath, const QString& selectFolderName) {
+void DropboxPanel::setFolders(const QJsonArray& folders) {
     folders_ = folders;
-    if (!selectFolderPath.isEmpty()) {
-        folderPath_ = selectFolderPath;
-        folderName_ = selectFolderName;
-    } else if (!folderPath_.isEmpty()) {
+    if (!folderPath_.isEmpty()) {
         for (const auto& val : folders_) {
             const auto obj = val.toObject();
             if (obj["path"].toString().compare(folderPath_, Qt::CaseInsensitive) == 0 && !obj["name"].toString().isEmpty()) {

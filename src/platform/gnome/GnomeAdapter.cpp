@@ -6,26 +6,20 @@
 #include <cmath>
 #include <memory>
 #include "GnomeProtocol.h"
-#include "GnomeExtensionSetup.h"
 #include "platform/NativeSession.h"
 #include "core/ImageJob.h"
-#include "core/RecordingModel.h"
 #include "core/Log.h"
 #include "core/Settings.h"
 #include <QThread>
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
-#include <QDBusPendingReply>
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QGuiApplication>
-#include <QDir>
-#include <QFileInfo>
 #include <QKeySequence>
 #include <QUrl>
 #include <QUuid>
-#include <cmath>
 #include <limits>
 #include <utility>
 #include "putgd/strings/core.h"
@@ -88,10 +82,6 @@ GnomeAdapter::GnomeAdapter(QObject* parent):QObject(parent),bus_(QDBusConnection
  });
  discover();
 }
-void GnomeAdapter::setDiscoveryRetryForTesting(int firstMs,int capMs){
- retryFirstMs_=firstMs;retryCapMs_=capMs;retryMs_=firstMs;uiProcessRetry_.setInterval(firstMs);
- if(discoveryRetry_.isActive())discoveryRetry_.start(retryMs_);
-}
 GnomeAdapter::~GnomeAdapter(){
  stopping_=true;discoveryRetry_.stop();uiProcessRetry_.stop();cancelAll("source_unavailable",putgd::strings::platform::gnome_adapter::gnome_adapter_closed());
  auto pending=std::move(pending_);pending_.clear();for(auto& reply:pending)reply({"source_unavailable",putgd::strings::platform::gnome_adapter::gnome_adapter_closed(),{}},{});
@@ -143,7 +133,7 @@ void GnomeAdapter::discover(){
   if(!error)helperSeen_=true;
   if(!error&&(hello["version"].toInt()!=gnome::protocolVersion||!gnome::supportedShellMajor(hello["shellMajor"].toInt())))error={"helper_incompatible",putgd::strings::platform::gnome_adapter::protocol_requirement(),{}};
   if(error){helperUnavailable(error);evaluateSetup();return;}
-  discoveryRetry_.stop();retryMs_=retryFirstMs_;
+  discoveryRetry_.stop();retryMs_=firstRetryMs;
   // Setup may have run before Shell could answer. Recheck on recovery, even
   // if the bus owner stayed the same, so an AppImage update gets staged.
   if(!ready_)setupCheckedForOwner_=false;
@@ -157,7 +147,7 @@ void GnomeAdapter::discover(){
 void GnomeAdapter::helperUnavailable(const Error& error){
  const auto before=capabilities();ready_=false;helperError_=error;invalidateShortcutBindings();
  if(capabilities()!=before)emit capabilitiesChanged();
- if(!stopping_&&!discoveryRetry_.isActive()){discoveryRetry_.start(retryMs_);retryMs_=std::min(retryCapMs_,retryMs_*2);}
+ if(!stopping_&&!discoveryRetry_.isActive()){discoveryRetry_.start(retryMs_);retryMs_=std::min(safetyProbeMs,retryMs_*2);}
 }
 void GnomeAdapter::setUiProcess(qint64 pid){
  uiProcess_=pid>0&&pid<=std::numeric_limits<quint32>::max()?pid:0;uiProcessError_={};
@@ -172,7 +162,7 @@ void GnomeAdapter::setUiProcess(qint64 pid){
 }
 void GnomeAdapter::helperChanged(){
  // A real change: rediscover now and restart the backoff from its first step.
- discoveryRetry_.stop();retryMs_=retryFirstMs_;setupCheckedForOwner_=false;
+ discoveryRetry_.stop();retryMs_=firstRetryMs;setupCheckedForOwner_=false;
  ready_=false;invalidateShortcutBindings();helper_={};++revision_;cancelAll("helper_unavailable",putgd::strings::platform::gnome_adapter::extension_disconnected());emit capabilitiesChanged();discover();
 }
 void GnomeAdapter::dconfNotified(const QString& prefix,const QStringList& changes,const QString&){

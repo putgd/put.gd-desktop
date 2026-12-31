@@ -55,11 +55,6 @@ bool MutterScreenCast::remoteDesktopAvailable(QString* reason) {
     return true;
 }
 
-bool MutterScreenCast::linked() const {
-    std::lock_guard lock(paths_);
-    return !remote_.isEmpty();
-}
-
 void MutterScreenCast::create(const char* method, const QList<QVariant>& arguments, const QRect& logical, const Error& refused, const QString& label, bool linked) {
     auto bus = QDBusConnection::sessionBus();
     closed_.store(false);

@@ -430,7 +430,6 @@ EditorWindow::EditorWindow(editor::EditDocument& doc,QWidget* parent):QWidget(pa
  auto* result=new QWidget(saveFeedback_);result->setObjectName("editorSaveResult");auto* resultRow=new QHBoxLayout(result);resultRow->setContentsMargins(0,0,0,0);resultRow->setSpacing(Ui::space(Space::s));
  auto* actions=new QWidget(saveFeedback_);actions->setObjectName("editorSaveActions");auto* recoveryRow=new QHBoxLayout(actions);recoveryRow->setContentsMargins(0,0,0,0);recoveryRow->setSpacing(Ui::space(Space::s));
  savedLabel_=new Ui::ElidedLabel(saveFeedback_);savedLabel_->setObjectName("editorSaved");savedLabel_->setTextFormat(Qt::PlainText);savedLabel_->setElideMode(Qt::ElideRight);savedLabel_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);savedLabel_->setContextMenuPolicy(Qt::ActionsContextMenu);savedLabel_->hide();resultRow->addWidget(savedLabel_,1);
- saveTarget_=new Ui::ElidedLabel(saveFeedback_);saveTarget_->setObjectName("editorSaveTarget");saveTarget_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);saveTarget_->setTextFormat(Qt::PlainText);saveTarget_->setElideMode(Qt::ElideMiddle);Ui::role(saveTarget_,"secondary");saveTarget_->hide();resultRow->addWidget(saveTarget_,1);
  saveError_=new Ui::ElidedLabel(saveFeedback_);saveError_->setObjectName("editorSaveError");saveError_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);saveError_->setTextFormat(Qt::PlainText);saveError_->setElideMode(Qt::ElideRight);saveError_->setRevealActionName(putgd::strings::editor::editor_window::save_failure_details());saveError_->setRevealTitle(putgd::strings::editor::editor_window::save_to());Ui::role(saveError_,"body");saveError_->hide();resultRow->insertWidget(0,saveError_,2);
  // Details leads the actions group in every result, never ahead of the message.
  auto* details=Ui::toolButton(putgd::strings::editor::editor_window::details(),{},"quiet",saveFeedback_);details->setObjectName("editorSaveDetails");recoveryRow->insertWidget(0,details);connect(details,&QToolButton::clicked,this,[this]{if(auto* popup=saveError_->fullTextPopup();popup&&popup->isVisible())popup->close();else saveError_->reveal();});
@@ -723,7 +722,7 @@ void EditorWindow::placeDestination(){
  result->setVisible(feedback||!message_->isHidden());actions->setVisible(feedback);
  const bool folderFailed=lastSave_.value("status")=="saved"&&!lastShowInFolder_.isEmpty()&&!lastShowInFolder_.value("opened").toBool();
  savedLabel_->setVisible(feedback&&lastSave_.value("status")=="saved"&&!folderFailed);
- saveError_->setVisible(feedback&&lastSave_.value("status")=="failed");saveTarget_->hide();folderError_->setVisible(feedback&&folderFailed);
+ saveError_->setVisible(feedback&&lastSave_.value("status")=="failed");folderError_->setVisible(feedback&&folderFailed);
  chooseAnother_->setVisible(feedback&&lastSave_.value("status")=="failed");
  findChild<QToolButton*>("editorSaveDetails")->setVisible(feedback&&(lastSave_.value("status")=="failed"||(!lastShowInFolder_.isEmpty()&&!lastShowInFolder_.value("opened").toBool())));
  const auto tone=!message_->isHidden()?(message_->property("visualRole")=="error"?Ui::Banner::Tone::Error:Ui::Banner::Tone::Info):folderFailed||lastSave_.value("status")=="failed"?Ui::Banner::Tone::Error:lastSave_.value("status")=="saved"&&savedGeneration_==doc_.generation()?Ui::Banner::Tone::Success:Ui::Banner::Tone::Info;
@@ -1026,7 +1025,7 @@ void EditorWindow::setSavingCopy(bool saving){
  for(auto* button:{save_,saveInstead_,chooseAnother_})button->setEnabled(!saving&&!busy_);
  upload_->setEnabled(!saving&&!busy_);cancel_->setEnabled(!saving&&!busy_);
  if(saving){
-  savedLabel_->hide();saveError_->hide();saveTarget_->hide();
+  savedLabel_->hide();saveError_->hide();
   message_->setText(putgd::strings::editor::editor_window::saving_a_copy());Ui::role(message_,"secondary");message_->show();
  }else message_->hide();
  placeDestination();
@@ -1105,7 +1104,7 @@ void EditorWindow::showSaved(const QString& path){
  ++folderRequest_;lastShowInFolder_={};folderError_->hide();
  lastSave_={{"status","saved"},{"path",file.absoluteFilePath()},{"name",file.fileName()}};savedGeneration_=doc_.generation();
  savedLabel_->setToolTip(file.absoluteFilePath());savedLabel_->setAccessibleDescription(file.absoluteFilePath());savedLabel_->show();
- saveError_->hide();saveTarget_->hide();showFolder_->show();copyPath_->show();chooseAnother_->hide();
+ saveError_->hide();showFolder_->show();copyPath_->show();chooseAnother_->hide();
  Ui::announceShown(saveFeedback_,{});     // the same failure after this is news again
  saveFeedbackVisible_=true;syncSaved();placeDestination();saveFeedbackTimer_->start(6000);
 }
@@ -1128,11 +1127,8 @@ void EditorWindow::showSaveFailed(const QString& path,const QString& reason){
  lastSave_={{"status","failed"},{"stage",path.isEmpty()?"chooser":"write"},{"path",path.isEmpty()?QJsonValue():QJsonValue(file.absoluteFilePath())},{"name",path.isEmpty()?QJsonValue():QJsonValue(file.fileName())},{"reason",reason}};
  ++folderRequest_;lastShowInFolder_={};folderError_->hide();
  // The file and kept draft are also in the accessible description.
- saveTarget_->setText(file.fileName());
- saveTarget_->hide();
  const auto where=path.isEmpty()?putgd::strings::editor::editor_window::the_copy():file.absoluteFilePath();
  saveError_->setText(putgd::strings::editor::editor_window::couldnt_save_reason(reason));saveError_->setRevealText(where+"\n\n"+saveError_->text());
- saveTarget_->setToolTip(where);saveTarget_->setAccessibleDescription(where);
  saveError_->setToolTip(path.isEmpty()?QString():QString("%1").arg(where));saveError_->setAccessibleName(putgd::strings::editor::editor_window::save_a_copy_failed());
  saveError_->setAccessibleDescription(putgd::strings::editor::editor_window::couldnt_save_where_why(where,reason));
  saveError_->show();savedLabel_->hide();showFolder_->hide();copyPath_->hide();chooseAnother_->show();

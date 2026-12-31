@@ -1,4 +1,5 @@
 #include "RecordSession.h"
+#include "core/FastPng.h"
 #include "core/SaveFile.h"
 #include <algorithm>
 #include <chrono>
@@ -6,7 +7,6 @@
 #include "DebugLog.h"
 #include "KdeRegionPlan.h"
 #include "MediaProbe.h"
-#include <QBuffer>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -485,14 +485,12 @@ void RecordSession::prepare(const QJsonObject& params, Reply reply) {
     const auto staging = params["staging"].toString();
     if (staging.isEmpty() || !QFileInfo(staging).isDir()) { reply({"recording_io", putgd::strings::record::record_session::the_staging_directory_is_missing(), {}}, {}); return; }
     enterPhase(HelperPhase::Preparing);
-    id_ = params["id"].toString();
     target_ = target;
     targetClosed_ = false;
     reviewOptions_ = params["reviewOptions"].toObject();
     allCores_ = params["allCores"].toBool(false);
     window_ = target_.kind == "window" ? params["window"].toObject() : QJsonObject{};
     config_ = config;
-    staging_ = staging;
     workingClip_ = staging + "/working.mkv";
     capabilities_ = probeMedia();
     // #1364: which input the toggle would open. Listing asks the sound server and opens no device.
@@ -1122,10 +1120,8 @@ void RecordSession::preview(const QJsonObject& params, Reply reply) {
     QImage image;
     qint64 actual = 0;
     if (auto e = previewFrame(workingClip_, edit, config_, time, int(maxEdge), resolved_.canvas, image, &actual)) { reply(e, {}); return; }
-    QByteArray png;
-    QBuffer buffer(&png);
-    buffer.open(QIODevice::WriteOnly);
-    if (!image.save(&buffer, "PNG")) { reply({"recording_export_failed", putgd::strings::record::record_session::cannot_encode_the_preview(), {}}, {}); return; }
+    const QByteArray png = putgd::fastpng::encode(image, {.preserveMetadata = true});
+    if (png.isEmpty()) { reply({"recording_export_failed", putgd::strings::record::record_session::cannot_encode_the_preview(), {}}, {}); return; }
     reply({}, {{"png", QString::fromLatin1(png.toBase64())}, {"frameTimeUs", double(actual)}, {"width", image.width()}, {"height", image.height()}});
 }
 void RecordSession::exportClip(const QJsonObject& params, Reply reply) {

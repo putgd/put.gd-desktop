@@ -467,7 +467,7 @@ MainWindow::MainWindow(UiSession& session,QWidget* parent):QMainWindow(parent),s
  // Keep the navigation indexes stable without constructing hidden Settings and
  // destination controls for a History-only visit (#558).
  pages_->addWidget(new QWidget(pages_));pages_->addWidget(new QWidget(pages_));
- connect(tabs_,&QTabBar::currentChanged,this,[this](int row){if(settings_)settings_->clearCompletedFeedback();if(row>0)settings();pages_->setCurrentIndex(row);if(row==1)settings_->activateDestinations();updateAvailability();emit viewStateChanged();});
+ connect(tabs_,&QTabBar::currentChanged,this,[this](int row){if(settings_)settings_->clearCompletedFeedback();if(row>0)settings();pages_->setCurrentIndex(row);if(row==1)settings_->activateDestinations();else if(row==2)settings_->ensureCurrentPage();updateAvailability();emit viewStateChanged();});
  connect(history_,&HistoryWindow::viewStateChanged,this,&MainWindow::viewStateChanged);connect(history_,&HistoryWindow::activityChanged,this,&MainWindow::refreshCommands);connect(history_,&HistoryWindow::editRequested,this,&MainWindow::editRequested);connect(history_,&HistoryWindow::chooseImageRequested,this,&MainWindow::chooseImageToEdit);
  connect(history_,&HistoryWindow::pageDraftAdded,this,&MainWindow::pageDraftAdded);connect(history_,&HistoryWindow::pageDraftRequested,this,&MainWindow::pageDraftRequested);connect(history_,&HistoryWindow::pageEditRequested,this,&MainWindow::pageEditRequested);
  auto* captureMenu=findChild<QMenu*>("captureRegionMenu");
@@ -557,8 +557,8 @@ SettingsWindow* MainWindow::settings(){
  pages_->addWidget(settings_->destinationsPage());pages_->addWidget(settings_);
  orderNavigation(findChild<Ui::WindowHeader*>("windowHeader"),tabs_,actionButtons_);
  // New combo popup containers need the same themed delegate/margin refresh
- // that the original eager tree received when the main style was applied.
- Ui::styleWindow(*this);
+ // without re-walking HistoryWindow; lazily built pages style themselves.
+ Ui::styleWindow(*settings_);Ui::styleWindow(*settings_->destinationsPage());
  connect(settings_,&SettingsWindow::viewStateChanged,this,[this]{updateSaveStatus();updateAvailability();emit viewStateChanged();});
  connect(settings_,&SettingsWindow::actionRequested,this,&MainWindow::actionRequested);
  connect(settings_,&SettingsWindow::quitRequested,this,&MainWindow::quitRequested);

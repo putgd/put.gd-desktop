@@ -1279,10 +1279,8 @@ layers:
   stopped attempt's row says `**stopped**`, which limit stopped it and the last line it
   printed. A clean install writes nothing.
 
-The helper can still restore and save an offline package snapshot
-(`PUTGD_PKG_CACHE`), but no workflow sets it since the images replaced the
-`putgd-pkgs-v1-*` snapshots. The 2026-10-22 mirror incident behind this design and its
-demonstration are in [the CI records](../history/ci-records.md#fedora-mirror-incident-and-retry-demonstration-368).
+The 2026-10-22 mirror incident behind this design and its demonstration are in
+[the CI records](../history/ci-records.md#fedora-mirror-incident-and-retry-demonstration-368).
 
 In `package.yml`'s native, source build and AppImage jobs, `npm ci` for the Proton helper runs
 with `npm_config_fetch_retries=5`, beside the check of the pinned SDK source. `ci.yml`'s `linux` job runs the same step with npm's

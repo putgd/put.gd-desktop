@@ -45,7 +45,6 @@ class State:
         self.files_by_id = {}  # file_id -> path_lower
         self.upload_sessions = {}  # session_id -> bytearray
         self.shared_links = {}  # url -> {file_id, path_lower, visibility, rlkey}
-        self.list_cursors = {}  # cursor -> list of remaining entries
         self.seq = 0
         # Fault injection & telemetry
         self.rotate_refresh = False
@@ -71,7 +70,6 @@ class State:
         self.malform_next_list_links = None
         self.omit_token_account_id_once = False
         self.token_account_id_override_once = None
-        self.list_page_size = 200
         self.counts = {
             "token_exchange": 0,
             "token_refresh_started": 0,
@@ -240,11 +238,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if "expire_all_access" in body:
                     for info in st.access_tokens.values():
                         info["expired_forced"] = True
-                if "revoke_all_refresh" in body:
-                    for info in st.refresh_tokens.values():
-                        info["revoked"] = True
-                    for info in st.access_tokens.values():
-                        info["revoked"] = True
                 if "rotate_refresh" in body:
                     st.rotate_refresh = bool(body["rotate_refresh"])
                 if "delay_refresh_ms" in body:
@@ -329,20 +322,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         st.files[old_pl] = repl_meta
                         st.files_by_id[repl_id] = old_pl
                         st.created_replacements.append({k: v for k, v in repl_meta.items() if k != "data"})
-                if "list_page_size" in body:
-                    st.list_page_size = int(body["list_page_size"])
-                if "set_account" in body:
-                    st.account.update(body["set_account"])
-                if "add_folder" in body:
-                    fp = body["add_folder"]
-                    name = fp.rsplit("/", 1)[-1]
-                    st.folders[fp.lower()] = {
-                        ".tag": "folder",
-                        "id": st.next_id("id"),
-                        "name": name,
-                        "path_display": fp,
-                        "path_lower": fp.lower(),
-                    }
                 if "mutate_file_rev" in body:
                     target = body["mutate_file_rev"].lower()
                     if target in st.files:
@@ -487,31 +466,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if not info:
                     return
                 entries = list(st.folders.values())
-                page = entries[:st.list_page_size]
-                rem = entries[st.list_page_size:]
-                if rem:
-                    cursor = "cur-" + secrets.token_hex(8)
-                    st.list_cursors[cursor] = rem
-                    self._send_json(200, {"entries": page, "cursor": cursor, "has_more": True})
-                else:
-                    self._send_json(200, {"entries": page, "cursor": "done", "has_more": False})
-            return
-
-        if path == "/2/files/list_folder/continue":
-            body = self._read_json()
-            with st.lock:
-                _, info = self._require_auth()
-                if not info:
-                    return
-                rem = st.list_cursors.pop(body.get("cursor", ""), [])
-                page = rem[:st.list_page_size]
-                rest = rem[st.list_page_size:]
-                if rest:
-                    cursor = "cur-" + secrets.token_hex(8)
-                    st.list_cursors[cursor] = rest
-                    self._send_json(200, {"entries": page, "cursor": cursor, "has_more": True})
-                else:
-                    self._send_json(200, {"entries": page, "cursor": "done", "has_more": False})
+                self._send_json(200, {"entries": entries, "cursor": "done", "has_more": False})
             return
 
         if path == "/2/files/create_folder_v2":

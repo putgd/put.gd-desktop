@@ -40,6 +40,10 @@ QString kwinVersion() {
     const auto match = version.match(reply.arguments().first().toString().left(65536));
     return match.hasMatch() ? match.captured(1) : QString{};
 }
+bool hidesRequester(const QString& version) {
+    const auto parts = version.split('.');
+    return parts.size() >= 2 && (parts[0].toInt() > 6 || (parts[0].toInt() == 6 && parts[1].toInt() >= 6));
+}
 #endif
 // Plugin version of a registered element factory, or null when absent; the
 // plugin file's directory goes into `directories` (the AppImage audit checks
@@ -83,6 +87,13 @@ QString sessionType() {
     return type.isEmpty() ? QStringLiteral("none") : type;
 }
 
+bool kwinHidesRequester() {
+#ifdef PUTGD_RECORD_KDE_SCREENCAST
+    return hidesRequester(kwinVersion());
+#else
+    return false;
+#endif
+}
 QJsonObject probeMedia() {
     QJsonObject result{{"schemaVersion", 1}, {"session", sessionType()}};
     GError* error = nullptr;
@@ -203,12 +214,9 @@ QJsonObject probeMedia() {
 #ifdef PUTGD_RECORD_KDE_SCREENCAST
         QJsonObject kde; QString reason; KdeScreencast probe;
         const bool ok = probe.available(kde, &reason); kde["available"] = ok; if (!ok) kde["reason"] = reason;
-        // KWin 6.6 leaves the requesting client's own windows (the control bar,
-        // ring and dimming) out of the streams it creates for that client.
         const auto version = kwinVersion();
-        const auto parts = version.split('.');
         kde["kwinVersion"] = version.isEmpty() ? QJsonValue() : QJsonValue(version);
-        kde["hidesRequester"] = parts.size() >= 2 && (parts[0].toInt() > 6 || (parts[0].toInt() == 6 && parts[1].toInt() >= 6));
+        kde["hidesRequester"] = hidesRequester(version);
         result["kdeScreencast"] = kde;
         if (ok) acquisition = "kde-screencast";
 #endif

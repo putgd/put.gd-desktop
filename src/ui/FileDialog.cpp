@@ -1,6 +1,7 @@
 #include "FileDialog.h"
 #include "Theme.h"
 #include "Ui.h"
+#include "WindowActivation.h"
 #include <QAbstractItemView>
 #include <QApplication>
 #include <QComboBox>
@@ -47,13 +48,13 @@ const QString chooserInterface=QStringLiteral("org.freedesktop.portal.FileChoose
 const QString requestInterface=QStringLiteral("org.freedesktop.portal.Request");
 // Accepting a request is quick once the portal runs; the chooser itself then
 // stays open as long as the person needs. A first use may start the portal.
-int portalCallTimeoutMs=8000;
+constexpr int portalCallTimeoutMs=8000;
 // Response 2 is "ended in some other way" (#781). The GTK and GNOME backends
 // answer it when the person presses Escape or closes the chooser's window; the
 // portal answers it when a running backend fails (a backend that fails to start
 // makes the call itself error). The chooser takes about 300 ms to get focus after
 // the request is accepted, so a 2 this soon is a failure, not a person.
-int portalFailureWindowMs=250;
+constexpr int portalFailureWindowMs=250;
 QString modeName(FileDialog::Mode mode){return mode==FileDialog::Mode::Save?"save":mode==FileDialog::Mode::Folder?"folder":mode==FileDialog::Mode::OpenMany?"openMany":"open";}
 QJsonValue text(const QString& value){return value.isEmpty()?QJsonValue(QJsonValue::Null):QJsonValue(value);}
 // Qt's widget dialog in the Theme tokens: the generic platform theme gives it
@@ -114,8 +115,6 @@ FileDialog::~FileDialog(){
 }
 QFileDialog* FileDialog::fallbackDialog()const{return fallback_.data();}
 void FileDialog::setOwner(QWidget* owner){if(!isOpen())owner_=owner;}
-void FileDialog::setPortalCallTimeoutMs(int milliseconds){portalCallTimeoutMs=qMax(1,milliseconds);}
-void FileDialog::setPortalFailureWindowMs(int milliseconds){portalFailureWindowMs=qMax(0,milliseconds);}
 QString FileDialog::parentWindow(const QWidget* owner){
  if(!owner||QGuiApplication::platformName()!="xcb")return {};
  const auto* window=owner->window();
@@ -319,7 +318,13 @@ void FileDialog::block(bool on){
  // Modal like the dialog it replaces: the window takes no input while the
  // portal's chooser is open. Qt does the same for its own native dialogs: a
  // modal widget that is never mapped.
- if(!on){if(blocker_){blocker_->hide();blocker_->deleteLater();blocker_.clear();}return;}
+ if(!on){
+  if(!blocker_)return;
+  blocker_->hide();blocker_->deleteLater();blocker_.clear();
+  // Plasma gives the window the focus as the chooser closes, before the portal's answer lifts the block.
+  if(owner_)noticeRegainedFocus(owner_);
+  return;
+ }
  if(blocker_||!owner_)return;
  auto* blocker=new QWidget(owner_->window(),Qt::Dialog);
  blocker->setObjectName("putgdPortalDialogModal");blocker->setAttribute(Qt::WA_DontShowOnScreen);blocker->setWindowModality(Qt::ApplicationModal);

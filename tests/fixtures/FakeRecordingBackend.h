@@ -12,10 +12,9 @@ class FakeRecordingBackend final:public RecordingBackend {
 public:
  Event sink;QStringList log;QString staging;bool failStart=false,failExport=false,available=true,deferExports=false;QList<std::function<void()>> pendingExports;int exports=0,previews=0,discards=0,cancels=0;qint64 durationUs=12000000;
  QByteArray exportBytes=QByteArray("\0\0\0\x18" "ftypisom",12)+QByteArray(4096,'r');RecordingEdit lastEdit;RecordingConfig lastConfig;qint64 lastPreviewTime=-1;
- QJsonObject lastReviewOptions,lastControlParams;QList<QJsonObject> reviewReplies;  // the window's next review answers, in order; {error: {code, message}} refuses
- QList<std::function<void()>> reviewHooks;QList<QJsonObject> reviewCalls;  // every review command's parameters, in order
+ QJsonObject lastReviewOptions,lastControlParams;
+ QList<QJsonObject> reviewCalls;  // every review command's parameters, in order
  std::function<void()> onExported;  // the clip is written, the service hasn't heard of it yet
- QString failExportCode="recording_export_failed";  // recording_helper_timeout: the deadline passed, the helper still exports  // run as each review command arrives, before its answer
  QJsonObject stopAudioSources;  // stop's audioSources {system, microphone}, when set
  QJsonObject capabilities() const override {return {{"available",available},{"reason",available?QString():QString("fake_off")},{"targets",QJsonArray{"monitor","desktop","region","window"}},{"formats",QJsonArray{"mp4","webm","gif","webp"}},{"codecs",QJsonObject{{"mp4",QJsonArray{"h264","h265"}},{"webm",QJsonArray{"vp9"}}}},{"audio",QJsonObject{{"system",true},{"microphone",false}}},{"overlayExclusion",QJsonObject{{"region",true}}}};}
  void setEventSink(Event e) override {sink=std::move(e);}
@@ -31,12 +30,11 @@ public:
  qint64 processId(const QString&) const override {return 0;}
  void control(const QString&,const QString& command,const QJsonObject& params,Reply reply) override {
   log<<command;lastControlParams=params;
-  if(command=="review"){reviewCalls.append(params);if(!reviewHooks.isEmpty()){const auto hook=reviewHooks.takeFirst();if(hook)hook();}if(!reviewReplies.isEmpty()){const auto next=reviewReplies.takeFirst();if(next.contains("error")){const auto e=next["error"].toObject();reply({e["code"].toString(),e["message"].toString(),{}},{});}else reply({},next);return;}reply({},{{"action",params["action"]},{"playheadUs",3000000.0},{"visible",true}});return;}
+  if(command=="review"){reviewCalls.append(params);reply({},{{"action",params["action"]},{"playheadUs",3000000.0},{"visible",true}});return;}
   if(command=="cancel"){++cancels;reply({},{});return;}
   if(command=="start"&&failStart){reply({"recording_start_failed","Synthetic source refused",{}},{});return;}
   if(command=="start"){reply({},{{"audioEncoder",lastConfig.audio.system?QString("synthetic-aac"):QString()}});return;}
   if(command=="stop"){
-   if(deferStop){pendingStop=std::move(reply);return;}
    QJsonObject stopped{{"durationUs",double(durationUs)},{"canvas",QJsonArray{1280,720}},{"audioEncoder",lastConfig.audio.system||!stopAudioSources.isEmpty()?QString("synthetic-aac"):QString()}};
    if(!stopAudioSources.isEmpty())stopped["audioSources"]=stopAudioSources;
    reply({},stopped);return;
@@ -47,16 +45,15 @@ public:
  void exportClip(const QString&,const RecordingEdit& edit,const RecordingConfig& config,const QString& output,Reply reply) override {
   ++exports;lastEdit=edit;lastConfig=config;log<<"export";
   auto finish=[this,edit,output,reply]{
-   if(failExport){reply({failExportCode,"Synthetic export failure",{}},{});return;}
+   if(failExport){reply({"recording_export_failed","Synthetic export failure",{}},{});return;}
    QFile file(output);if(!file.open(QIODevice::WriteOnly)){reply({"recording_io","cannot write",{}},{});return;}file.write(exportBytes);file.close();if(onExported)onExported();
    reply({},{{"bytes",double(exportBytes.size())},{"durationUs",double(edit.exportDuration(durationUs))}});
   };
   if(deferExports)pendingExports.append(std::move(finish));else finish();
  }
  void discard(const QString&) override {++discards;}
- bool deferStop=false;Reply pendingStop;
  // Every answer the resident gave a window proposal, in order, and the last push of any kind.
- QList<QJsonObject> answers;QJsonObject lastPush;RecordingConfig lastPushedConfig;int pushes=0;
- void setEdit(const QString&,const RecordingEdit&,const RecordingConfig& config,const QJsonObject&,const QJsonObject& answer={}) override {++pushes;lastPush=answer;lastPushedConfig=config;if(answer.contains("proposal"))answers.append(answer);}
+ QList<QJsonObject> answers;QJsonObject lastPush;int pushes=0;
+ void setEdit(const QString&,const RecordingEdit&,const RecordingConfig&,const QJsonObject&,const QJsonObject& answer={}) override {++pushes;lastPush=answer;if(answer.contains("proposal"))answers.append(answer);}
 };
 }

@@ -34,7 +34,7 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
       src/record/WaylandAcquisition.cpp src/record/PipeWireSource.cpp src/record/X11Targets.cpp src/record/AdaptiveRate.cpp
       src/record/RecordingPipeline.cpp src/record/PauseTimeline.cpp src/record/RecordSession.cpp
       src/record/Microphones.cpp src/record/ClickOverlay.cpp src/record/X11Clicks.cpp
-      src/record/Overlays.cpp src/record/record.qrc)
+      src/record/Overlays.cpp)
     # wlr-capture (#1275): ext-image-copy-capture frames into appsrc on compositors
     # with no screencast service (Budgie on labwc, Magpie).
     target_sources(putgd_record_session PRIVATE src/record/ImageCopySource.cpp)
@@ -43,7 +43,7 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Scroll capture (#1376), the helper's second session kind: the same sources
     # into a frame tap and a stitcher, and one injector per desktop (XTest, Mutter
     # RemoteDesktop, KWin fake input, a wlroots virtual pointer).
-    target_sources(putgd_record_session PRIVATE src/core/ScrollTracker.cpp src/core/ScrollSignature.cpp src/core/ScrollCanvas.cpp src/core/ScrollScores.cpp src/core/ScrollSearch.cpp src/core/ScrollChoice.cpp src/core/ScrollRedraw.cpp src/core/ScrollAlignment.cpp src/core/ScrollLists.cpp src/core/ScrollRepeats.cpp src/core/ScrollRecovery.cpp src/core/ScrollWarnings.cpp src/core/ScrollColourCheck.cpp src/core/ScrollWait.cpp src/core/ScrollVideoEdge.cpp src/core/ScrollDynamic.cpp src/core/ScrollLatePictures.cpp src/core/ScrollVeil.cpp src/core/ScrollLearning.cpp src/core/ScrollGround.cpp src/core/ScrollPinMask.cpp src/core/ScrollLoose.cpp src/core/ScrollPaneHistory.cpp src/core/ScrollPaneEdges.cpp src/core/UnevenLines.cpp src/core/SideStep.cpp src/core/MovingScreen.cpp src/record/ScrollSession.cpp src/record/ScrollSpool.cpp src/record/FrameTap.cpp
+    target_sources(putgd_record_session PRIVATE src/core/ScrollTracker.cpp src/core/ScrollSignature.cpp src/core/ScrollCanvas.cpp src/core/ScrollScores.cpp src/core/ScrollSearch.cpp src/core/ScrollChoice.cpp src/core/ScrollRedraw.cpp src/core/ScrollAlignment.cpp src/core/ScrollLists.cpp src/core/ScrollRepeats.cpp src/core/ScrollRecovery.cpp src/core/ScrollWarnings.cpp src/core/ScrollColourCheck.cpp src/core/ScrollWait.cpp src/core/ScrollVideoEdge.cpp src/core/ScrollDynamic.cpp src/core/ScrollLatePictures.cpp src/core/ScrollVeil.cpp src/core/ScrollLearning.cpp src/core/ScrollGround.cpp src/core/ScrollPinMask.cpp src/core/ScrollLoose.cpp src/core/ScrollPaneHistory.cpp src/core/ScrollPaneEdges.cpp src/core/ScrollPaneDraw.cpp src/core/UnevenLines.cpp src/core/SideStep.cpp src/core/MovingScreen.cpp src/record/ScrollSession.cpp src/record/ScrollSpool.cpp src/record/FrameTap.cpp
       src/record/ScrollCapture.cpp src/record/ScrollInjectors.cpp src/record/X11ScrollInjector.cpp)
     target_link_libraries(putgd_record_session PUBLIC PkgConfig::PUTGD_XCB_XTEST putgd_hyprland_ipc putgd_x11_capture putgd_x11_escape_watch)
     target_link_libraries(putgd_record_session PUBLIC putgd_record_review putgd_ui_control
@@ -115,7 +115,7 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
       set_tests_properties(frame_colorspace_contract PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
       # #283: discarding a recording only after its confirmation, upload waiting for edits, and cover masks.
       # The catalog and offscreen review use the same overlays without layer shell.
-      add_library(test_review_window_support OBJECT src/record/Overlays.cpp src/record/record.qrc)
+      add_library(test_review_window_support OBJECT src/record/Overlays.cpp)
       target_link_libraries(test_review_window_support PUBLIC putgd_record_review putgd_region_overlay putgd_x11_escape_watch PkgConfig::PUTGD_XCB PkgConfig::PUTGD_XCB_XINPUT)
       add_executable(test_review_window_actions tests/gui/test_review_window_actions.cpp)
       target_link_libraries(test_review_window_actions PRIVATE test_review_window_support Qt6::Test)

@@ -16,16 +16,6 @@ text = "%{topic} — put.gd"
 params = {topic = "string"}
 context = "Every put.gd window and dialog title: the window's topic (an entry of its own), a dash and the product name. Window switchers, file choosers and agents read it; nothing cuts it apart again."
 
-[core.save.failed]
-text = "Couldn't save %{path}: %{reason}."
-params = {path = "path", reason = "string"}
-context = "Error line when put.gd can't write a file. reason is an already-built sentence fragment."
-
-[core.failure.coded]
-text = "`%{code}` %{message}"
-params = {code = "code", message = "string"}
-context = "An error shown with its failure code first, as docs/user/errors.md lists it."
-
 [core.list.and_pair]
 text = "%{first} and %{second}"
 params = {first = "string", second = "string"}
@@ -911,14 +901,6 @@ context = "User feedback and command results for loading and installing PaddleOC
 
 [core.paddle_model.model_operation_cancelled]
 text = "Model operation cancelled."
-context = "User feedback and command results for loading and installing PaddleOCR models."
-
-[core.paddle_model.paddleocr_model_management_is_only]
-text = "PaddleOCR model management is only available on Linux."
-context = "User feedback and command results for loading and installing PaddleOCR models."
-
-[core.paddle_model.paddleocr_model_removal_is_only]
-text = "PaddleOCR model removal is only available on Linux."
 context = "User feedback and command results for loading and installing PaddleOCR models."
 
 [core.paddle_model.paddleocr_text_recognition_is_currently]

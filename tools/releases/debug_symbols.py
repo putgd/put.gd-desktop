@@ -321,28 +321,6 @@ def write(prepared: dict, output: Path, version: str, timestamp: int) -> dict:
             'builds': [{'label': build['label'], 'programs': build['programs']} for build in prepared['builds']]}
 
 
-def read_asset(path: Path) -> tuple[dict, dict]:
-    """The manifest and {member: bytes} of a written asset (tests and maintainers)."""
-    plain = subprocess.run(['zstd', '-q', '-d', '-c', str(path)], check=True, capture_output=True).stdout
-    with tarfile.open(fileobj=io.BytesIO(plain), mode='r:') as tar:
-        files = {member.name: tar.extractfile(member).read() for member in tar.getmembers()}
-    return json.loads(files.pop('manifest.json')), files
-
-
-def dry_run(downloaded: Path, output: Path) -> dict:
-    """CI without a release tag: the same checks and archive for a development build."""
-    manifests = {label: json.loads((downloaded / _artifact(label) / ('debug-symbols-' + label + '.json')).read_text())
-                 for label in LABELS}
-    reference = manifests['ubuntu24.04']['build']
-    fields = ('version', 'gitCommit', 'gitTree', 'commitCount')
-    same = lambda build: all(build.get(field) == reference.get(field) for field in fields)
-    timestamp = int(subprocess.check_output(['git', 'show', '-s', '--format=%ct', reference['gitCommit']], text=True).strip()) \
-        if reference.get('gitCommit') else 0
-    prepared = prepare({label: downloaded / _artifact(label) for label in LABELS}, same)
-    output.mkdir(parents=True, exist_ok=False)
-    return write(prepared, output, reference['version'], timestamp)
-
-
 def _artifact(label: str) -> str:
     return 'release-appimage' if label == 'appimage' else 'release-native-' + label
 
@@ -356,15 +334,10 @@ def main():
     staged.add_argument('--label', required=True, choices=LABELS)
     staged.add_argument('--output', type=Path, required=True)
     staged.add_argument('--timestamp', type=int, default=0)
-    dry = commands.add_parser('dry-run', help='Assemble a development debug asset from downloaded package artifacts')
-    dry.add_argument('--inputs', type=Path, required=True)
-    dry.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     if args.command == 'stage':
         result = stage(args.build, args.installed, args.output, args.label, args.timestamp)
         print(json.dumps({'label': result['label'], 'files': len(result['files'])}))
-    else:
-        print(json.dumps(dry_run(args.inputs, args.output)))
 
 
 if __name__ == '__main__':

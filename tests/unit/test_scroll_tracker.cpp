@@ -9880,8 +9880,63 @@ void testMenuBackAtTop() {
   }
 }
 
+// #4373, #4376: a header as plain as the page, and a thin scroll bar beside
+// it that moves. The bar made the header's rows count as the page's, and the
+// header's blank middle was written over the title that had passed under it.
+void testHeaderBesideScrollBar() {
+  constexpr int W = 960, H = 560, bar = 58, pageRows = 2000;
+  constexpr uint32_t plain = 0xf6f6f7, ink = 0x202124;
+  for (uint32_t seed : {2u, 4u, 10u, 13u}) {
+    uint32_t state = seed;
+    const auto pick = [&](int lo, int hi) {
+      state = state * 1664525u + 1013904223u;
+      return lo + int((state >> 16) % uint32_t(hi - lo + 1));
+    };
+    Buf page = makePage(W, pageRows);
+    fillBox(page, 0, 0, W, pageRows, plain);
+    // Made-up letters: strokes that start and end at different rows.
+    const auto line = [&](int y, int rows, int right, int stroke) {
+      for (int x = 240; x < right; x += stroke + pick(4, 9))
+        fillBox(page, x, y + pick(0, rows / 2), x + stroke, y + rows - pick(0, 1) * 4, ink);
+    };
+    const int title = pick(84, 110);
+    line(title, 30, 560, 6);
+    for (int y = title + 54; y + 14 < pageRows; y += 27) line(y, 14, 800, 3);
+    const auto frameAt = [&](int pos) {
+      Buf f = cropFrame(page, pos, H);
+      fillBox(f, 0, 0, W, bar, plain);
+      fillBox(f, 0, bar - 2, W, bar, 0xe0e0e0);
+      const int thumb = 2 + pos * H / pageRows;
+      fillBox(f, W - 4, thumb, W - 1, thumb + H * H / pageRows - 4, 0x808080);
+      return f;
+    };
+    const Buf first = frameAt(0);
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    int pos = 0, frames = 0;
+    bool followed = tracker.addFrame(first.view(), {}, 0).status == TrackStatus::Placed;
+    for (int to : {400, 0, 400})
+      while (pos != to) {
+        const int step = pick(0, 2) ? pick(2, 12) : pick(20, 80);
+        pos = to > pos ? std::min(to, pos + step) : std::max(to, pos - step);
+        const auto r = tracker.addFrame(frameAt(pos).view(), {}, ++frames * 50);
+        followed &= r.status == TrackStatus::Placed && r.position == pos;
+      }
+    const auto t = tracker.finish();
+    check("header beside a scroll bar: every frame placed", followed && t.top == 0);
+    const auto image = canvas.image(0, H);
+    int header = 0, below = 0;
+    for (int y = 0; y < H; ++y)
+      (y < bar ? header : below) += std::memcmp(&image[size_t(y) * W * 4], &first.px[size_t(y) * W * 4], (W - 8) * 4) != 0;
+    check("header beside a scroll bar: the header stays whole", header == 0);
+    check("header beside a scroll bar: the page under it stays whole", below == 0);
+    if (header || below) std::fprintf(stderr, "  page %u: %d header rows and %d page rows wrong\n", seed, header, below);
+  }
+}
+
 void testSidebars() {
   testMenuBackAtTop();
+  testHeaderBesideScrollBar();
   testLivePanelWarning();
   testStickySideColumnThinBorders();
   testSideSlideshowDoesNotOverwriteSavedRows();
@@ -11215,7 +11270,49 @@ void testArticleInsert() {
   checkNoMismatch("#3659 next placement agrees with the wheel", automatic, 15);
 }
 
+// #4430: a chat beside the article gets a message in the frame the first step
+// shows. Real first steps of 41 and 3 px on X11 and 1 px on Wayland, counted
+// as 58, 20 and 22. The made-up page and the chat are stored as grey bytes.
+void testFirstStepBesideChat() {
+  QFile file(QFileInfo(QString::fromUtf8(__FILE__)).path() + "/../fixtures/scroll-chat-first-step.qz");
+  const QByteArray bytes = file.open(QIODevice::ReadOnly) ? qUncompress(file.readAll()) : QByteArray{};
+  constexpr int w = 1620, h = 892, article = 1256, chat = w - article, x11Rows = h + 41;
+  constexpr int x11Size = x11Rows * article + 3 * h * chat;
+  constexpr int size = x11Size + (h + 1) * article + 2 * h * chat;
+  check("the article and chat frames loaded", bytes.size() == size);
+  if (bytes.size() != size) return;
+  const auto* x11 = reinterpret_cast<const uint8_t*>(bytes.constData());
+  const auto* wayland = x11 + x11Size;
+  struct Step { const uint8_t* page; int rows, chat, d, ms; };
+  const Step steps[] = {{x11, x11Rows, 0, 41, 1275}, {x11, x11Rows, 1, 3, 2094}, {wayland, h + 1, 0, 1, 861}};
+  for (const auto& s : steps) {
+    for (const bool message : {true, false}) {
+      const auto frame = [&](int top, int state) {
+        Buf f{w, h, std::vector<uint8_t>(size_t(w) * h * 4)};
+        for (int y = 0; y < h; ++y)
+          for (int x = 0; x < w; ++x) {
+            const uint8_t v = x < article ? s.page[(top + y) * article + x]
+                                          : s.page[s.rows * article + (state * h + y) * chat + x - article];
+            std::fill_n(&f.px[(size_t(y) * w + x) * 4], 3, v);
+          }
+        return f;
+      };
+      const Buf from = frame(0, s.chat), to = frame(s.d, s.chat + message);
+      MemoryCanvas canvas(w);
+      ScrollTracker tracker(canvas);
+      tracker.addFrame(from.view(), {}, 0);
+      const auto step = tracker.addFrame(to.view(), {}, s.ms);
+      check(message ? "a new chat message does not change the first step" : "the first step beside a chat at rest",
+            step.status == TrackStatus::Placed && step.offset == s.d);
+      const auto screen = to.view();
+      const auto t = tracker.finish(&screen, true);
+      check("the first lines beside a chat are saved once", t.top == 0 && t.bottom == h + s.d);
+    }
+  }
+}
+
 void testAliases() {
+  testFirstStepBesideChat();
   testJumpInNumberedFiles();
   testFirstStepLookAlikeRows();
   testNumberedFilesAtRest();
@@ -12550,6 +12647,140 @@ Result run(Page& page, bool autoScroll) {
   return out;
 }
 
+// #4421: put.gd's bar inside the captured area, over the page's last rows.
+struct BarPage : Page {
+  enum class Goes { AtOnce, Fades, Stalls, Never, PageMovesOn, PageRedraws, Cancelled };
+  putgd::scroll::TrackerRect bar{100, 424, 204, 44}, around{76, 400, 244, 80};  // with its shadow
+  bool menu = false;  // a list beside the text that stays where it is until the page's end covers it
+  static constexpr int menuLeft = 200, menuEnd = 1850;
+  int step = 60;
+  Goes goes = Goes::AtOnce;
+  int64_t away = -1, back = -1;
+  bool leftOut = false;  // the desktop keeps the bar out of the frames
+  std::atomic<bool> discard{false};
+  // How much of the bar and its shadow is on the screen.
+  double shown() const {
+    if (leftOut) return 0;
+    if (away < 0 || goes == Goes::Never) return 1;
+    const int64_t t = time - away - 40;
+    if (t < 0) return 1;
+    if (goes == Goes::Fades) return std::max(0.0, 1 - double(t) / 180);
+    if (goes == Goes::Stalls) return t < 220 ? 0.5 : 0;  // half gone, and longer still than the wait asks for
+    return 0;
+  }
+  RunFrame barred() {
+    if (away >= 0 && time - away >= 40) {
+      if (goes == Goes::PageMovesOn) at = 1200;
+      if (goes == Goes::PageRedraws) elsewhere = true;
+      if (goes == Goes::Cancelled) discard = true;
+    }
+    take();
+    for (int y = 0; menu && y < height && at + y < menuEnd; ++y)
+      for (int x = menuLeft; x < 304; ++x) {
+        const bool ink = y > 40 && y < 160 && y % 20 < 9 && (x * 7 + y / 20 * 13) % 11 < 4 && x > 210 && x < 280;
+        std::memset(&shot.px[(size_t(y) * 320 + size_t(x)) * 4], ink ? 60 : 250, 3);
+      }
+    const double part = shown();
+    for (int y = around.y; part > 0 && y < around.y + around.h; ++y)
+      for (int x = around.x; x < around.x + around.w; ++x) {
+        const bool inside = x >= bar.x && x < bar.x + bar.w && y >= bar.y && y < bar.y + bar.h;
+        const int own = (x / 7 + y / 9) % 5 == 0 ? 235 : 40;
+        uint8_t* q = &shot.px[(size_t(y) * 320 + size_t(x)) * 4];
+        for (int k = 0; k < 3; ++k) q[k] = uint8_t(std::lround(inside ? own * part + q[k] * (1 - part) : q[k] * (1 - 0.3 * part)));
+      }
+    return {shot.view(), time};
+  }
+  std::optional<RunFrame> nextFrame(int ms) override {
+    time += std::min(ms, 16);
+    if (tick) tick();
+    const RunFrame frame = barred();
+    if (shot.px == sent) return {};
+    sent = shot.px;
+    return frame;
+  }
+  std::optional<RunFrame> freshFrame(int) override {
+    time += 20;
+    return barred();
+  }
+};
+
+void testPageUnderBar() {
+  using Goes = BarPage::Goes;
+  enum class Pointer { NotPainted, OnPage, Off };
+  const auto capture = [](BarPage& page, int cap = 25000, Pointer pointer = Pointer::NotPainted) {
+    // Down a step a frame, a rest, then Done.
+    int64_t rest = -1;
+    page.tick = [&] {
+      if (page.sent.empty() || page.stop) return;
+      if (page.at < 1500) page.turn(page.step), rest = page.time;
+      else if (page.time - rest >= 300) page.stop = true;
+    };
+    SessionOptions opts;
+    opts.tracker.maxOutputRows = cap;
+    opts.excluded = page.around;
+    opts.bar = page.bar;
+    opts.uncover = [&](bool away) { (away ? page.away : page.back) = page.time; };
+    opts.barLeftOut = [&] { return page.leftOut; };
+    if (pointer != Pointer::NotPainted) opts.pointerOffPage = [=] { return pointer == Pointer::Off; };
+    ScrollSession session(page, page, page, page, opts);
+    session.run(page.stop, page.discard);
+    return session.stats();
+  };
+  const auto whole = [](const BarPage& page, const SessionStats& s) {
+    return s.top == 0 && s.bottom == 1980 && page.canvas.image(0, 1980) == cropFrame(page.page, 0, 1980).px;
+  };
+  for (const Goes goes : {Goes::AtOnce, Goes::Fades, Goes::Stalls}) {
+    BarPage page;
+    page.goes = goes;
+    const SessionStats s = capture(page);
+    const bool exact = whole(page, s);
+    std::printf("  bar goes %d: looked %d ms, page shown %d, exact %d, %lld cells covered\n", int(goes), s.uncoverMs, s.uncovered, exact, s.hiddenCells);
+    check("the page under the bar is in the image, nothing of the bar", exact && s.uncovered);
+    check("and nothing is said to be missing", s.mismatched == 0 && s.hiddenCells == 0);
+    check("the bar is back within half a second", page.back - page.away <= 500 && s.uncoverMs == page.back - page.away);
+    if (goes == Goes::AtOnce) check("a bar that goes at once costs little", s.uncoverMs <= 200);
+  }
+  BarPage before;
+  before.goes = Goes::Never;
+  const SessionStats covered = capture(before);
+  const auto plain = before.canvas.image(0, 1980);
+  check("a bar that stays is not in the image, and the gap is said", !covered.uncovered && covered.hiddenCells > 0 && covered.mismatched == 1 && covered.bottom == 1980);
+  check("nobody waits long for it", covered.uncoverMs >= 0 && covered.uncoverMs <= 520);
+  for (const Goes goes : {Goes::PageMovesOn, Goes::PageRedraws, Goes::Cancelled}) {
+    BarPage page;
+    page.goes = goes;
+    const SessionStats s = capture(page);
+    check("a page that moved on or changed leaves the image as it was", !s.uncovered && s.bottom == 1980 && page.canvas.image(0, 1980) == plain);
+    if (goes == Goes::Cancelled) check("Cancel ends the wait", s.uncoverMs >= 0 && s.uncoverMs <= 80);
+  }
+  BarPage without;
+  without.leftOut = true;
+  const SessionStats shown = capture(without);
+  check("frames that never had the bar show the page at once", whole(without, shown) && shown.uncovered && shown.uncoverMs == 0 && without.away < 0);
+  // Rows that passed under the bar's lower edge were seen once, beside a list that stays: no proof of the page.
+  for (const auto [raised, step] : {std::pair{24, 60}, {40, 60}, {56, 60}, {56, 50}, {90, 100}, {40, 40}}) {
+    BarPage beside;
+    beside.step = step;
+    beside.menu = true;
+    beside.bar.y -= raised;
+    beside.around.y -= raised;
+    const SessionStats s = capture(beside);
+    // The page's end that the bar covered on the last screen: its ink (a cell may be drawn in one of the paper's shades).
+    const int from = std::max(BarPage::menuEnd + 10, 1500 + beside.around.y), to = 1500 + beside.around.y + beside.around.h;
+    const auto end = beside.canvas.image(from, to), want = cropFrame(beside.page, from, to - from).px;
+    size_t wrong = 0;
+    for (size_t i = 0; i < std::min(end.size(), want.size()); i += 4)
+      if (int(i / 4 % 320) >= beside.around.x) wrong += std::abs(int(end[i]) - int(want[i])) > 40;
+    std::printf("  the bar %d rows up beside a list, steps of %d: page shown %d, %zu wrong pixels under it\n", raised, step, s.uncovered, wrong);
+    check("what passed under the bar's edge once is in the image too", end.size() == want.size() && wrong == 0);
+  }
+  BarPage painted, clear, capped;
+  check("a pointer in the picture where the bar was: no look", !capture(painted, 25000, Pointer::OnPage).uncovered && painted.away < 0);
+  check("a pointer off the page is no bar to it", whole(clear, capture(clear, 25000, Pointer::Off)));
+  const SessionStats cut = capture(capped, 1000);
+  check("the height cap is as before", cut.capReached && cut.bottom - cut.top == 1000 && capped.away < 0 && cut.mismatched == 0);
+}
+
 void testSessionEndsWhereThePageIs() {
   // A person: to each place in turn by 60 rows a frame, a rest at each, then Done.
   const auto person = [&](int start, const std::vector<int>& places, const Buf* drawn = nullptr) {
@@ -12892,6 +13123,7 @@ constexpr Group groups[] = {
     {"end", testEndByHand},
     {"endsession", session_end::testSessionEndsWhereThePageIs},
     {"endpointer", session_end::testPointerAtEnd},
+    {"endbar", session_end::testPageUnderBar},
     {"endback", session_end::testWayBackAtEnd},
 };
 }  // namespace

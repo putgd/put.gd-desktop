@@ -21,14 +21,14 @@ struct NotificationAction {QString key, label, value; bool onClick = false;};
 class NativeTray final : public QObject {
  Q_OBJECT
 public:
+ // notificationAction's key for a click that opens put.gd's window.
+ static constexpr const char* openWindowKey = "open-window";
  explicit NativeTray(QObject* parent = nullptr);
  NativeTray(const QDBusConnection& bus, QObject* parent = nullptr);
  ~NativeTray() override;
  bool available() const;
  bool availabilityKnown() const;
  void setActivity(const QColor& color, const QString& description, int percent = -1,int recording = 0,const QString& title = {},IconArt::TrayGlyph glyph = IconArt::TrayGlyph::Mark,bool done = false);
- // Shows the "update" menu entry with this label; empty hides it (#293).
- void setUpdateLabel(const QString& label);
  // The menu's live state (TrayMenu's table): the live block, shortcuts,
  // capture delay, output rows and update label. The host hears what changed.
  void setMenu(const traymenu::State& state);

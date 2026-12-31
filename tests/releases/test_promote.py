@@ -3,9 +3,7 @@
 The stable version, the merge commit's UTC date and count, exists only after the
 merge; --finalize names the section once that release is published.
 """
-import contextlib
 import datetime
-import io
 import os
 from pathlib import Path
 import subprocess
@@ -24,26 +22,9 @@ ENV = dict(os.environ, GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@exam
            GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid',
            GIT_AUTHOR_DATE='2026-10-20T12:00:00Z', GIT_COMMITTER_DATE='2026-10-20T12:00:00Z')
 REPO = 'fixture/putgd'
-URL = 'https://github.com/' + REPO
 TODAY = datetime.date(2026, 10, 21)
 METADATA = {3: {'labels': [], 'closes': [11]}, 4: {'labels': ['bug'], 'closes': [12]},
             5: {'labels': [], 'closes': []}, 6: {'labels': [], 'closes': []}}
-
-CHANGES = f"""### Added
-
-- Reorder destinations in Settings ([#3]({URL}/pull/3)), closes [#11]({URL}/issues/11)
-
-### Fixed
-
-- History: keep the selection ([#4]({URL}/pull/4)), closes [#12]({URL}/issues/12)
-
-### Changed
-
-- Keep the bar on its screen ([#5]({URL}/pull/5))
-
-Also 1 documentation changes: [#6]({URL}/pull/6).
-"""
-SECTION = '## [Unreleased]\n\n' + CHANGES
 
 
 class Promotion(unittest.TestCase):
@@ -98,12 +79,6 @@ class Promotion(unittest.TestCase):
     def test_nothing_to_promote_is_refused(self):
         with self.assertRaisesRegex(ValueError, 'nothing to promote'):
             self.plan()
-
-    def merge_changelog(self, text):
-        (self.root / 'CHANGELOG.md').write_text(text)
-        self.git('add', 'CHANGELOG.md')
-        self.git('commit', '-qm', 'changelog: next stable release')
-        self.git('push', '-q', 'origin', 'nightly')
 
     def release(self):
         """Promote nightly into main and tag the merge commit's stable version, as release.yml does."""

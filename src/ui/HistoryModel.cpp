@@ -9,7 +9,6 @@
 #include <QDateTime>
 #include <QFileInfo>
 #include <QImageReader>
-#include <QJsonDocument>
 #include <QLocale>
 #include <QPointer>
 #include <algorithm>
@@ -241,11 +240,6 @@ QJsonObject HistoryModel::record(int row)const{return row>=0&&row<rows_.size()?r
 QJsonArray HistoryModel::activeOperations()const{QJsonArray result;for(const auto& v:operations_)if(Operation::activeState(v.toObject()["state"].toString()))result.append(v);return result;}
 int HistoryModel::operationProgress(const QJsonObject& operation){return aggregateProgress(operation).percent();}
 bool HistoryModel::linkAvailable(int row)const{return record(row)["linkAvailable"].toBool();}
-bool HistoryModel::scanDestinations()const{
- QSet<QString> destinations;
- for(const auto& row:rows_){auto files=row["records"].toArray();if(files.isEmpty())files.append(row);for(const auto& value:std::as_const(files)){const auto file=value.toObject(),destination=file["receipt"].toObject()["destination"].toObject();auto id=file["profileId"].toString();if(id.isEmpty())id=destination["profileId"].toString();if(id.isEmpty())id=row["operation"].toObject()["destination"].toObject()["profileId"].toString();id=file["uploadStatus"]=="local_only"?QString("local:"):!id.isEmpty()?"profile:"+id:"receipt:"+QString::fromUtf8(QJsonDocument(destination).toJson(QJsonDocument::Compact));destinations.insert(id);if(destinations.size()>1)return true;}}
- return false;
-}
 QString HistoryModel::friendlyAction(const QString& action){if(action=="page")return strings::history::model::kind_album();if(action=="region")return strings::history::model::kind_region();if(action=="window")return strings::history::model::kind_window();if(action=="desktop")return strings::history::model::kind_full_desktop();if(action=="monitor")return strings::history::model::kind_monitor();if(action=="clipboard")return strings::history::model::kind_clipboard();if(action=="files")return strings::history::model::kind_file_manager();if(action=="edit")return strings::history::model::kind_region_edit();if(action=="scroll")return strings::history::model::kind_scrolling_region();if(action=="record")return strings::history::model::kind_recording();if(action=="images"||action=="image")return strings::history::model::kind_image();if(action=="text")return strings::history::model::kind_text();if(action=="videos"||action=="video")return strings::history::model::kind_video();return strings::history::model::kind_file();}
 bool HistoryModel::storedNothing(const QJsonObject& r){return r["records"].toArray().isEmpty()&&r["operation"].toObject()["items"].toArray().isEmpty();}
 bool HistoryModel::refusedByRule(const QJsonObject& r){return storedNothing(r)&&putgd::refusedByRule(r["operation"].toObject());}
@@ -446,10 +440,6 @@ bool HistoryModel::inspectorRowSaid(InspectorRow row,const QJsonObject& r,const 
 bool HistoryModel::localCopyUnavailable(const QJsonObject& r){return (r["local"].toObject()["status"]=="saved"||r["uploadStatus"]=="local_only")&&!QFileInfo(r["local"].toObject()["path"].toString()).isFile();}
 QString HistoryModel::joined(const QList<Fact>& facts){QStringList words;for(const auto& fact:facts)words.append(fact.text);return words.join(QStringLiteral(" · "));}
 QString HistoryModel::statusText(const QJsonObject& r){return joined(statusFacts(r));}
-QString HistoryModel::statusText(const QJsonObject& r,bool* failureLead){
- const auto facts=statusFacts(r);if(failureLead)*failureLead=!facts.isEmpty()&&facts.first().key==QLatin1String("failure_lead");
- return joined(facts);
-}
 QList<HistoryModel::Fact> HistoryModel::statusFacts(const QJsonObject& r,const QString& failedTarget,Presentation presentation){
  auto facts=statusFactsOf(r,failedTarget,presentation);
  // A failed row colours only its failure label, whatever the facts after it say.
@@ -612,7 +602,7 @@ QVariant HistoryModel::data(const QModelIndex& i,int role)const{
  if(role==ThumbnailRole){const auto path=r["previewPath"].toString();if(path.isEmpty())return {};if(auto* img=thumbnails_.object(path))return *img;loadThumbnail(path);}
  return {};
 }
-void HistoryModel::setQuery(const UiHistoryQuery& query){query_=query;query_.limit=qBound(1,query.limit,200);query_.offset=qMax(0,query.offset);++request_;queryBusy_=true;initialLoading_=false;emit busyChanged(true);beginResetModel();rows_.clear();createdAt_.clear();facts_.clear();dayLabelsFor_={};multipleDestinations_=false;records_={};total_=0;noFileRows_=0;noFileByDate_.clear();dayCounts_.clear();continued_={};countsKey_.clear();++countsRequest_;endResetModel();refresh();}
+void HistoryModel::setQuery(const UiHistoryQuery& query){query_=query;query_.limit=qBound(1,query.limit,200);query_.offset=qMax(0,query.offset);++request_;queryBusy_=true;initialLoading_=false;emit busyChanged(true);beginResetModel();rows_.clear();createdAt_.clear();facts_.clear();dayLabelsFor_={};records_={};total_=0;noFileRows_=0;noFileByDate_.clear();dayCounts_.clear();continued_={};countsKey_.clear();++countsRequest_;endResetModel();refresh();}
 void HistoryModel::retryLoad(bool filtered){if(!rows_.isEmpty()&&!busy()){refresh();return;}if(filtered){queryBusy_=true;initialLoading_=false;}else{initialLoading_=true;queryBusy_=false;}emit busyChanged(true);refresh();}
 void HistoryModel::setShowCancelled(bool show){if(showCancelled_==show)return;showCancelled_=show;++request_;countsKey_.clear();refresh();}
 void HistoryModel::refresh(){
@@ -686,9 +676,8 @@ void HistoryModel::rebuild(){
  // Whether a row can be dragged moves nothing either: a renewed link makes it draggable again (#4302).
  for(int row=0;keep&&row<rows.size();++row)if(rows[row]!=rows_[row]){auto was=facts_[row];was.draggable=facts[row].draggable;const auto key=[](const QJsonObject& r){return r["id"].toString();};keep=key(rows[row])==key(rows_[row])&&rows[row]["name"]==rows_[row]["name"]&&createdAt[row]==createdAt_[row]&&facts[row]==was;changed.append(row);}
  if(keep)for(int row:changed){const auto before=data(index(row),SubtitleRole);rows_[row]=rows[row];keep=keep&&before==data(index(row),SubtitleRole);}
- const bool destinations=keep?scanDestinations():false;
  const qint64 minute=QDateTime::currentSecsSinceEpoch()/60;const bool timesMoved=std::exchange(timesMinute_,minute)!=minute;
- if(keep&&destinations==multipleDestinations_&&(!dayLabelsFor_.isValid()||dayLabelsFor_==QDate::currentDate())){
+ if(keep&&(!dayLabelsFor_.isValid()||dayLabelsFor_==QDate::currentDate())){
   // A row whose record is unchanged can still have become draggable (its local copy came back, #2182).
   facts_=facts;
   for(int row:changed)emit dataChanged(index(row),index(row),{RecordRole,SubtitleRole,ThumbnailRole,ProgressRole,OutputRole,Qt::ToolTipRole,Qt::AccessibleTextRole});
@@ -700,7 +689,7 @@ void HistoryModel::rebuild(){
  for(const auto& path:std::as_const(thumbnailQueue_))thumbnailRequested_.remove(path);thumbnailQueue_.clear();
  thumbnails_.setMaxCost(thumbnailCacheCost(rows.size()));
  beginResetModel();rows_=rows;createdAt_=createdAt;facts_=facts;dayLabelsFor_={};
- multipleDestinations_=scanDestinations();endResetModel();emit loaded();requestCounts();
+ endResetModel();emit loaded();requestCounts();
 }
 void HistoryModel::requestCounts(){
  // The page's files decide every count; live progress never does.

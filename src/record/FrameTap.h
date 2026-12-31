@@ -75,7 +75,6 @@ public:
     static QString describe(const Source&);
     Error start(const Source&);
     void stop();
-    bool running() const { return pipeline_ != nullptr; }
     // RunFrames, on the loop's thread.
     std::optional<RunFrame> nextFrame(int timeoutMs) override;
     // A frame grabbed after the call began. ximagesrc grabs the screen for
@@ -90,8 +89,6 @@ public:
     void watchPace(bool on);
     Rate rate() const;
     QString lostReason() const;
-    QSize frameSize() const { return QSize(width_.load(), height_.load()); }
-    qint64 frames() const { return frames_.load(); }
     // The loop clock: monotonic milliseconds.
     static int64_t nowMs();
 private:
@@ -176,7 +173,6 @@ private:
     bool fallingBack_ = false;
     Load trigger_;
     std::atomic<bool> lost_{false};
-    std::atomic<int> width_{0}, height_{0};
     std::atomic<qint64> frames_{0};
     mutable std::mutex mutex_;
     QString reason_;

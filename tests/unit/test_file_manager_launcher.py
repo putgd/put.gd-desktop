@@ -17,7 +17,6 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 LAUNCHER = ROOT / "src/app/file-manager-launcher.sh"
 LOGIN = ROOT / "src/app/appimage-login-start.sh"
-APP_RUN = ROOT / "packaging/appimage/AppRun"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_appimage_login_start import FIXTURE, NIGHTLY  # noqa: E402
 
@@ -80,16 +79,6 @@ class LauncherTest(unittest.TestCase):
         text = text.replace("__PUTGD_ID__", "b" * 64)
         self.assertNotIn("__PUTGD_", text)
         self.write(self.script, text)
-
-    def systemd_run(self, body):
-        """A stand-in systemd-run: records its options, then runs `body`."""
-        self.write(self.bin / "systemd-run", """#!/bin/sh
-for argument do
-    shift
-    [ "$argument" = -- ] && break
-    printf '%s\\n' "$argument" >> "$PG_CALLS"
-done
-""" + body)
 
     def run_launcher(self, *args, env=None, path_first=True):
         environment = dict(os.environ, PG_RECEIPT=str(self.receipt), PG_CALLS=str(self.calls))
@@ -192,21 +181,6 @@ done
         (runtime / "systemd").mkdir(parents=True, exist_ok=True)
         with socket.socket(socket.AF_UNIX) as listener:
             listener.bind(str(runtime / "systemd/private"))
-
-    def stand_in_manager(self, run_status=0, run_message=""):
-        """systemctl and systemd-run that record the XDG_RUNTIME_DIR they were given."""
-        self.write(self.bin / "systemctl", """#!/bin/sh
-printf 'systemctl %s\\n' "$XDG_RUNTIME_DIR" >> "$PG_CALLS"
-case "$*" in
- *--property=LoadState*) echo not-found ;;
-esac
-""")
-        self.write(self.bin / "systemd-run", f"""#!/bin/sh
-printf 'systemd-run %s\\n' "$XDG_RUNTIME_DIR" >> "$PG_CALLS"
-[ -z '{run_message}' ] || printf '%s\\n' '{run_message}' >&2
-exit {run_status}
-""")
-
 
     def test_a_foreign_unit_is_named_and_left_alone(self):
         self.manager_socket(self.user_runtime)

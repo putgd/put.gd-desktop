@@ -2,7 +2,6 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -183,16 +182,6 @@ class ReleaseIdentity(unittest.TestCase):
         self.assertEqual(len(set(keys)), len(keys))
         self.assertEqual(parse_version('26.1022.942-nightly').package_version, '26.1022.942~nightly')
         self.assertEqual(parse_version('0.1.1-nightly.925').package_version, '0.1.1~nightly.925')
-
-    # Untagged builds, then the pre-#373 nightlies, candidates and stable, then
-    # calendar versions (#373): upgrades follow this order, with no epoch.
-    PACKAGE_VERSIONS = ['0.1.1~dev.2+g0123456789ab',
-                        '0.1.1~dev.309.20261018030128+gcb26dc713228',
-                        '0.1.1~nightly.2', '0.1.1~nightly.3', '0.1.1~nightly.925',
-                        '0.1.1~rc.2', '0.1.1~rc.10', '0.1.1',
-                        '26.105.990~dev+g0123456789ab', '26.105.990~nightly', '26.105.990',
-                        '26.1011.2~nightly', '26.1011.3~nightly', '26.1011.10~dev+g0123456789ab',
-                        '26.1011.10~nightly', '26.1011.10', '26.1012.5~nightly', '27.101.5~nightly']
 
 
 if __name__ == '__main__': unittest.main()

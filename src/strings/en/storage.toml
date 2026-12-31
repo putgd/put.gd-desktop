@@ -602,15 +602,6 @@ text = "Invalid %{service} settings: leave the link address out (null) instead o
 params = {service = "string"}
 context = "User feedback and command results for WebDAV and Nextcloud settings and request validation. service is the service name."
 
-[storage.dav_common.signed_out]
-text = "Signed out"
-context = "User feedback and command results for WebDAV and Nextcloud settings and request validation."
-
-[storage.dav_common.signed_in_as]
-text = "Signed in as %{account}"
-params = {account = "string"}
-context = "User feedback and command results for WebDAV and Nextcloud settings and request validation."
-
 [storage.common.credentials_unavailable]
 text = "Credentials for this destination are locked or missing. Unlock saved credentials, or enter them and select Save to keychain or Use for this session."
 context = "Shared response to users and agents from destination setup and file transfers."
@@ -1480,7 +1471,7 @@ text = "Invalid custom uploader settings: a parameter name is empty, too long or
 context = "Upload feedback for users and agents from Custom uploader settings and request validation."
 
 [storage.http_common.settings_argument_name]
-text = "Invalid custom uploader settings: a argument name is empty, too long or has control characters"
+text = "Invalid custom uploader settings: an argument name is empty, too long or has control characters"
 context = "Upload feedback for users and agents from Custom uploader settings and request validation."
 
 [storage.http_common.settings_header_managed]
@@ -1710,7 +1701,7 @@ text = "A parameter has an empty or unusable name."
 context = "User feedback and command results for Custom uploader settings and request validation."
 
 [storage.http_common.sxcu_argument_name_unusable]
-text = "A argument has an empty or unusable name."
+text = "An argument has an empty or unusable name."
 context = "User feedback and command results for Custom uploader settings and request validation."
 
 [storage.http_common.sxcu_header_name_invalid]

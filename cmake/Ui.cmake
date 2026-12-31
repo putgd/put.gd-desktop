@@ -37,13 +37,8 @@ endif()
 # Links and folders opened on the host (#326): the desktop portal and the file
 # manager over D-Bus, else a launcher with the host's environment. The resident
 # and putgd-ui share it.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  add_library(putgd_host_open STATIC src/platform/HostOpen.cpp)
-  target_link_libraries(putgd_host_open PUBLIC putgd_core Qt6::DBus)
-else()
-  add_library(putgd_host_open STATIC src/platform/HostOpenDesktopServices.cpp)
-  target_link_libraries(putgd_host_open PUBLIC putgd_core)
-endif()
+add_library(putgd_host_open STATIC src/platform/HostOpen.cpp)
+target_link_libraries(putgd_host_open PUBLIC putgd_core Qt6::DBus)
 # How long the desktop keeps showing what has closed; the tray and putgd-ui share it.
 add_library(putgd_closing_fade STATIC src/ui/ClosingFade.cpp src/ui/PanelTone.cpp)
 target_link_libraries(putgd_closing_fade PUBLIC putgd_visual putgd_core)

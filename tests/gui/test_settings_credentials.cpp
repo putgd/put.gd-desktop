@@ -12,6 +12,7 @@
 #include "storage/dropbox/DropboxCommon.h"
 #include "storage/gdrive/GDriveCommon.h"
 #include "ui/ViewState.h"
+#include "ui/CustomUploaderPanel.h"
 #include "ui/EncryptedLinksPanel.h"
 #include "app/DestinationStatus.h"
 #include "app/SetupService.h"
@@ -19,6 +20,7 @@
 #include <QAccessible>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
@@ -36,7 +38,7 @@ private slots:
   PUTGD_VERIFY_STEADY(!QJsonDocument(service.document()).toJson().contains("synthetic-never-export-me"),50);
  }
  void storedCredentialHintsNeverExportFullKeysOrOverwriteInputs(){
-  QTemporaryDir dir;CredentialStore secrets;S3Provider s3(secrets);auto doc=Settings::developmentTemplate();auto profiles=doc["profiles"].toArray();auto profile=profiles[0].toObject();profile["credentials"]=QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}};profiles[0]=profile;doc["profiles"]=profiles;SettingsService service(dir.filePath("config.json"),[&](auto,auto value){return s3.validateSettings(value);});QVERIFY(service.save(doc,{}));secrets.setSession("development-s3",{"AKIA-synthetic-full-access","synthetic-full-secret","synthetic-token"});UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.settings();auto* hint=window.findChild<QLabel*>("storedCredentialHint");PUTGD_TRY_VERIFY(hint->text().contains("AKIA"));
+  QTemporaryDir dir;CredentialStore secrets;S3Provider s3(secrets);auto doc=Settings::developmentTemplate();auto profiles=doc["profiles"].toArray();auto profile=profiles[0].toObject();profile["credentials"]=QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}};profiles[0]=profile;doc["profiles"]=profiles;SettingsService service(dir.filePath("config.json"),[&](auto,auto value){return s3.validateSettings(value);});QVERIFY(service.save(doc,{}));secrets.setSession("development-s3",{"AKIA-synthetic-full-access","synthetic-full-secret","synthetic-token"});UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.navigate("destinations");auto* hint=window.findChild<QLabel*>("storedCredentialHint");PUTGD_TRY_VERIFY(hint->text().contains("AKIA"));
   QVERIFY(!hint->text().contains("synthetic-full-access"));QVERIFY(window.findChild<QLineEdit*>("credentialAccessKey")->text().isEmpty());QVERIFY(window.findChild<QLineEdit*>("credentialSecretKey")->text().isEmpty());
   const auto state=QJsonDocument(window.settings()->saveViewState()).toJson();QVERIFY(!state.contains("AKIA"));QVERIFY(!state.contains("synthetic-full-secret"));
   bool done=false;QJsonObject reply;fixture.session.request("setup.credentialHint",{{"profileId","development-s3"},{"expectedRevision",service.revision()}},this,[&](Error error,QJsonObject value){QVERIFY(!error);reply=value;done=true;});PUTGD_TRY_VERIFY(done);const auto encoded=QJsonDocument(reply).toJson();QVERIFY(!encoded.contains("synthetic-full-access"));QVERIFY(!encoded.contains("synthetic-full-secret"));QVERIFY(!encoded.contains("synthetic-token"));
@@ -281,7 +283,7 @@ private slots:
   const auto card=[&]{QStringList at{QString::number(hint->parentWidget()->height())};for(const int y:places())at.append(QString::number(y-hint->parentWidget()->mapTo(&window,QPoint()).y()));return at.join(' ');};
   PUTGD_TRY_VERIFY(says("Checking…")&&!client.held.isEmpty());putgd::test::settle(300);const auto checking=card();
   // A preference saved before the answer makes that answer one about the settings as they were: put.gd asks once more.
-  const auto old=service.revision();window.findChild<QCheckBox*>("keepUploadCopies")->click();
+  const auto old=service.revision();QVERIFY(window.settings()->showPage("Output"));window.findChild<QCheckBox*>("keepUploadCopies")->click();
   PUTGD_TRY_VERIFY(service.revision()!=old&&fixture.session.revision()==service.revision());QVERIFY(says("Checking…"));
   answer();PUTGD_TRY_VERIFY(says("None stored"));PUTGD_COMPARE_STEADY(card(),checking,300);const auto start=places();
   again();PUTGD_VERIFY_STEADY(says("None stored")&&places()==start,300);
@@ -356,6 +358,100 @@ private slots:
   // Closing the page clears it as before, and a late Cancel doesn't bring it back.
   QVERIFY(press());window.settings()->close();QVERIFY(holds(here,{}));
   secrets.answer(cancelled);PUTGD_VERIFY_STEADY(holds(here,{}),300);
+ }
+ // #4370 with lazy Settings pages and provider panels: storing a login clears typed inputs
+ // safely while other provider panels were never built, when switching to another page or
+ // destination before the keyring answers, and across closing and reopening Settings.
+ void storedLoginClearsSafelyWithLazyPanels(){
+  struct AskingStore final:CredentialStore{
+   int asked=0;std::function<void(Error)> reply;
+   void unlock(const QString&,const QJsonObject&,std::function<void(Error)> done)override{done({});}
+   void save(const QString&,const QJsonObject&,Credentials,std::function<void(Error)> done)override{++asked;reply=std::move(done);}
+   void answer(const Error& error={}){std::exchange(reply,{})(error);}
+  } secrets;
+  const Error cancelled{"credential_access_denied","Synthetic cancel.",{}};
+  const auto keychain=[](const char* name){return QJsonObject{{"mode","keychain"},{"reference",name}};};
+  const QJsonObject dav{{"address","https://dav.example.com/shots/"},{"linkBase",QJsonValue::Null},{"allowInsecureHttp",false}};
+  const QJsonObject sftpSettings{{"server","127.0.0.1:2222"},{"user","anna"},{"folder","captures"},{"publicUrlBase",QJsonValue::Null},{"hostKeyFingerprint",QJsonValue::Null}};
+  auto s3Profile=Settings::developmentTemplate()["profiles"].toArray().first().toObject();
+  s3Profile["id"]="s3-here";s3Profile["credentials"]=keychain("putgd/s3-here");
+  auto doc=Settings::defaults();
+  doc["profiles"]=QJsonArray{
+   s3Profile,
+   QJsonObject{{"id","dav-other"},{"label","WebDAV"},{"provider","webdav"},{"settings",dav},{"credentials",keychain("putgd/dav-other")}},
+   QJsonObject{{"id","sftp-unopened"},{"label","SFTP"},{"provider","sftp"},{"settings",sftpSettings},{"credentials",keychain("putgd/sftp-unopened")}},
+  };
+  QTemporaryDir dir;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});QVERIFY(service.save(doc,{}));
+  UiSessionFixture fixture(service,secrets);fixture.setup.setNamedCredentials(sftp::namedCredentials);
+  const auto credFields=[](MainWindow& in){return QList<QLineEdit*>{in.findChild<QLineEdit*>("credentialAccessKey"),in.findChild<QLineEdit*>("credentialSecretKey")};};
+  const auto type=[](const QList<QLineEdit*>& into,const QString& text){for(auto* field:into)field->setText(text);};
+  const auto holds=[](const QList<QLineEdit*>& all,const QString& text){return std::all_of(all.begin(),all.end(),[&](auto* field){return field&&field->text()==text;});};
+  const auto answered=[](MainWindow& in){const auto state=in.settings()->saveViewState();return !state.contains("stateError")&&state["setupJobs"].toArray().isEmpty();};
+  const auto idle=[&](MainWindow& in){auto* save=in.findChild<QPushButton*>("storeCredentials");return save&&answered(in)&&save->isEnabled();};
+  const auto press=[&](MainWindow& in){
+   auto* save=in.findChild<QPushButton*>("storeCredentials");
+   const int before=secrets.asked;save->click();
+   return waitFor([&]{return bool(secrets.reply)&&!in.settings()->saveViewState()["setupJobs"].toArray().isEmpty();})&&secrets.asked==before+1&&!save->isEnabled();
+  };
+  const auto unopenedPanelsAbsent=[](MainWindow& in){
+   for(const char* name:{"sftpDestinationEditor","customUploaderEditor","gcsPanel","gdriveDestinationEditor","dropboxDestinationEditor","catboxDestinationEditor","protonDestinationEditor"})
+    if(in.findChild<QWidget*>(name))return false;
+   return true;
+  };
+  QJsonObject savedState;
+  {
+   MainWindow window(fixture.session);window.resize(1120,900);window.navigate("destinations");window.show();
+   const auto fields=credFields(window);auto* list=window.findChild<QListWidget*>("destinationList");
+   QVERIFY(unopenedPanelsAbsent(window));
+   QVERIFY(!window.findChild<QWidget*>("davDestinationEditor"));
+   PUTGD_TRY_VERIFY(idle(window));
+   // 1. Save a login on S3, then switch to another Settings page before the keyring answers,
+   // while no other provider panel was ever constructed.
+   type(fields,"synthetic-page-switch");QVERIFY(press(window));
+   window.navigate("settings");QVERIFY(window.settings()->showPage("Output"));
+   QVERIFY(unopenedPanelsAbsent(window));QVERIFY(!window.findChild<QWidget*>("davDestinationEditor"));
+   secrets.answer();PUTGD_TRY_VERIFY(answered(window));
+   QVERIFY(unopenedPanelsAbsent(window));QVERIFY(!window.findChild<QWidget*>("davDestinationEditor"));
+   window.navigate("destinations");PUTGD_TRY_VERIFY(idle(window));
+   QVERIFY(holds(fields,{}));
+   // 2. Save a login on S3, then switch to another destination (WebDAV) before the keyring answers;
+   // the other destination keeps its draft and never-opened panels stay unbuilt.
+   list->setCurrentRow(1);PUTGD_TRY_VERIFY(idle(window));type(fields,"synthetic-dav-draft");
+   list->setCurrentRow(0);PUTGD_TRY_VERIFY(idle(window));type(fields,"synthetic-dest-switch");QVERIFY(press(window));
+   list->setCurrentRow(1);QVERIFY(holds(fields,"synthetic-dav-draft"));
+   QVERIFY(unopenedPanelsAbsent(window));
+   secrets.answer();PUTGD_TRY_VERIFY(idle(window));
+   QVERIFY(holds(fields,"synthetic-dav-draft"));QVERIFY(unopenedPanelsAbsent(window));
+   list->setCurrentRow(0);PUTGD_TRY_VERIFY(idle(window));QVERIFY(holds(fields,{}));
+   // 3. Save a login on S3, switch to General, capture view state and close Settings before the
+   // keyring answers; typed credentials clear immediately and never leak into the checkpoint.
+   type(fields,"synthetic-reopen");QVERIFY(press(window));
+   window.navigate("settings");QVERIFY(window.settings()->showPage("General"));
+   savedState=window.settings()->saveViewState();
+   QVERIFY(!savedState.contains("stateError"));
+   QVERIFY(!savedState["setupJobs"].toArray().isEmpty());
+   QVERIFY(!QJsonDocument(savedState).toJson().contains("synthetic-reopen"));
+   window.settings()->close();QVERIFY(holds(fields,{}));
+  }
+  // 4. Reopen Settings in a fresh window from saved state (never opening Destinations or other
+  // provider panels first); the keyring answers OK and clears cleanly with all other panels absent.
+  MainWindow reopened(fixture.session);reopened.resize(1120,900);
+  QVERIFY(reopened.settings()->restoreViewState(savedState));
+  QVERIFY(unopenedPanelsAbsent(reopened));QVERIFY(!reopened.findChild<QWidget*>("davDestinationEditor"));
+  secrets.answer();PUTGD_TRY_VERIFY(answered(reopened));
+  QVERIFY(unopenedPanelsAbsent(reopened));QVERIFY(!reopened.findChild<QWidget*>("davDestinationEditor"));
+  reopened.navigate("destinations");reopened.show();PUTGD_TRY_VERIFY(idle(reopened));
+  const auto reopenedFields=credFields(reopened);
+  QVERIFY(holds(reopenedFields,{}));
+  // 5. Save again, close Settings before the keyring cancels, then reopen Settings and Destinations:
+  // a late Cancel never restores a cleared login and never constructs unopened panels.
+  type(reopenedFields,"synthetic-late-cancel");QVERIFY(press(reopened));
+  reopened.navigate("settings");reopened.settings()->close();QVERIFY(holds(reopenedFields,{}));
+  secrets.answer(cancelled);PUTGD_TRY_VERIFY(answered(reopened));
+  reopened.navigate("destinations");reopened.navigate("settings");reopened.navigate("destinations");
+  PUTGD_TRY_VERIFY(idle(reopened));
+  QVERIFY(holds(reopenedFields,{}));
+  QVERIFY(unopenedPanelsAbsent(reopened));QVERIFY(!reopened.findChild<QWidget*>("davDestinationEditor"));
  }
  // #4342: after Trust key, and after Create folder for SFTP and WebDAV, put.gd asks for another test. It says so beside Test upload,
  // brings that row into view and covers nothing of the button.
@@ -893,6 +989,50 @@ private slots:
    if(c.provider==dav::nextcloudId){window.findChild<QPushButton*>("nextcloudUseAppPassword")->click();follow(name+" app password","credentialAccessKey");}
   }
   QVERIFY2(missed.isEmpty(),qPrintable(missed.join("\n")));
+ }
+ // #4392: after importing an .sxcu with a JSON/XML secret body, the body is held waiting for Store,
+ // so "Add credentials…" focuses Store instead of the empty Body text box.
+ void addCredentialsFocusesStoreAfterImportingSecretBody(){
+  QTemporaryDir dir;CredentialStore secrets;
+  SettingsService service(dir.filePath("config.json"),[](auto provider,auto value){return provider==http::providerId?http::validateSettings(value):Error{};});
+  auto doc=Settings::defaults();
+  doc["profiles"]=QJsonArray{QJsonObject{{"id","synthetic-http"},{"label","Custom HTTP"},{"provider",http::providerId},
+   {"settings",http::defaults()},{"credentials",QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}}}}};
+  const auto saved=service.save(doc,{});QVERIFY2(saved,qPrintable(saved.error.message));
+  UiSessionFixture fixture(service,secrets);
+  fixture.setup.setNamedCredentials(http::namedCredentials);
+  MainWindow window(fixture.session);window.resize(1060,680);window.navigate("destinations");window.show();window.activateWindow();
+  auto* panel=window.findChild<CustomUploaderPanel*>("customUploaderEditor");
+  auto* data=window.findChild<QPlainTextEdit*>("uploaderData");
+  auto* link=window.findChild<QPushButton*>("addDestinationCredentials");
+  auto* store=window.findChild<QPushButton*>("storeCredentials");
+  auto* list=window.findChild<QListWidget*>("destinationList");
+  auto* hint=window.findChild<QLabel*>("storedCredentialHint");
+  QVERIFY(panel&&data&&link&&store&&list&&hint);
+  const QByteArray sxcu=QJsonDocument(QJsonObject{{"Version","15.0.0"},{"Name","Paste host"},{"DestinationType","TextUploader"},
+   {"RequestMethod","POST"},{"RequestURL","https://paste.example.test/api"},{"Body","JSON"},
+   {"Data","{\"token\":\"synthetic-body-token-1234\",\"text\":\"{input}\"}"},{"URL","https://paste.example.test/{json:id}"}}).toJson();
+  const auto imported=panel->importBytes(sxcu);QVERIFY2(!imported,qPrintable(imported.message));
+  PUTGD_TRY_VERIFY(window.settings()->flushAutosave());
+  PUTGD_TRY_VERIFY(!hint->text().isEmpty()&&hint->text()!=QStringLiteral("Checking…"));
+  PUTGD_TRY_VERIFY(link->isVisible()&&store->isVisible()&&store->isEnabled());
+  QVERIFY(panel->missingSecrets().isEmpty());
+  QVERIFY(data->toPlainText().isEmpty());
+  QVERIFY(data->placeholderText().contains("imported",Qt::CaseInsensitive));
+
+  // The imported secret body is already held: Add credentials… jumps to Store.
+  list->setFocus();
+  link->click();
+  PUTGD_TRY_VERIFY2(window.focusWidget()==store&&store->visibleRegion().contains(store->rect().center()),
+   qPrintable(QString("expected storeCredentials, got %1").arg(window.focusWidget()?window.focusWidget()->objectName():QString("nothing"))));
+
+  // Once the held body is cleared, the body is missing again and Add credentials… jumps to it.
+  panel->clearTypedSecrets();
+  PUTGD_TRY_VERIFY(!panel->missingSecrets().isEmpty());
+  list->setFocus();
+  link->click();
+  PUTGD_TRY_VERIFY2(window.focusWidget()==data&&data->visibleRegion().contains(data->rect().center()),
+   qPrintable(QString("expected uploaderData, got %1").arg(window.focusWidget()?window.focusWidget()->objectName():QString("nothing"))));
  }
 };
 QTEST_MAIN(SettingsGui)

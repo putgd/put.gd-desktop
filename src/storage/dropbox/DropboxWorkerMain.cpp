@@ -341,7 +341,6 @@ struct DropboxClient {
     QJsonObject settings;
     QString appKey;
     OAuthSession session;
-    bool sessionUpdated = false;
     bool authExpired = false;
     bool mutationStarted = false;
     int connectTimeoutMs = 10000;
@@ -930,7 +929,6 @@ bool initDropboxClient(const QJsonObject& request, DropboxClient& dc, Destinatio
 }
 
 QJsonObject attachUpdatedSession(const DropboxClient& dc, QJsonObject out) {
-    if (dc.sessionUpdated) out["updatedSession"] = sessionJsonForProvider(dc.session);
     if (dc.authExpired && !dc.mutationStarted) out["authExpired"] = true;
     return out;
 }

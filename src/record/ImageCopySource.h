@@ -72,7 +72,6 @@ public:
  // offset (GST_BUFFER_OFFSET); earlier frames carry a smaller one.
  quint64 refresh();
  void stop();
- QJsonObject status()const;
 private:
  friend class RecordingImageCopyStart;
  struct Impl;

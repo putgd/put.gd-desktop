@@ -396,6 +396,14 @@ class ScrollTracker {
   // hiddenRows.
   void setExcluded(TrackerRect rect);
   TrackerRect excluded() const { return excludedRect_; }
+  // Whether part of the page on the last placed screen lies under the
+  // excluded rectangle and no frame has shown it clear, or none has proved it.
+  bool behindExcluded() const;
+  // The screen once more, with nothing over the page in the excluded
+  // rectangle: finish() takes from it what only the rectangle covered.
+  // Refused, and nothing kept, unless the rest of the screen shows the same
+  // page at the same place as the last placed frame.
+  bool showBehindExcluded(const FrameView& clear);
   // Writes what is pinned once (at the top as the first screen showed it, at
   // the bottom as the last), fills what no frame showed clear, and returns
   // the extent. No frame is taken after it. `screen` is the frame given last,
@@ -508,9 +516,9 @@ class ScrollTracker {
   // Of the tiles that two candidates could both explain: those only the one does
   // where the other disagrees, and the other way round; all that the other does
   // and those that both do; and there, how many cells fewer disagree with the
-  // other (a digit).
+  // other (a digit). And in how many cells each agrees in those rows.
   struct Explained {
-    int a = 0, b = 0, byB = 0, both = 0, lessB = 0;
+    int a = 0, b = 0, byB = 0, both = 0, lessB = 0, cellsA = 0, cellsB = 0;
   };
   Explained explainedAlone(const Candidate& a, const Candidate& b) const;
   const Candidate* betterStep(const std::vector<Candidate>& cands, const Candidate& pick, int expected,
@@ -520,7 +528,7 @@ class ScrollTracker {
              const Signature* cur = nullptr, const Signature* ref = nullptr) const;
   int choose(std::vector<Candidate>& cands, int expected, int uncertainty, bool hinted,
              bool* byExpectation, SkipReason* why, int* unexplainedPick,
-             bool rejectEdgePhantom) const;
+             bool rejectEdgePhantom, bool pair) const;
   static std::vector<uint8_t> rowVerdicts(const Tally& cells);
   static bool disagreesInMostRows(const std::vector<uint8_t>& rows);
   bool observeDynamic(const Signature& cur, const Signature& other, long long curPos, long long otherPos,
@@ -1067,6 +1075,8 @@ class ScrollTracker {
   // the frame rows it leaves [effTop_, effBottom_) (rows it covers across the
   // whole width at the top and the bottom are not).
   TrackerRect excludedRect_;
+  std::vector<uint8_t> behind_;  // showBehindExcluded()'s frame, as the page lies; empty: none
+  long long behindPos_ = 0;      // the page row at its top
   std::vector<uint8_t> excl_;
   std::vector<uint16_t> exclLane16_;
   std::vector<uint64_t> exclWords_;

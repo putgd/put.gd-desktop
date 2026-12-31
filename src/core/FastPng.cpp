@@ -4,6 +4,9 @@
 #include <QColorSpace>
 #include <QImageWriter>
 #include <QPixelFormat>
+#include <QPoint>
+#include <QString>
+#include <QStringList>
 #include <QtEndian>
 #include <algorithm>
 #include <array>
@@ -76,6 +79,15 @@ bool hasNonSrgbProfile(const QImage& image) {
     return cs.isValid() && cs != QColorSpace(QColorSpace::SRgb);
 }
 
+bool hasPreservedMetadata(const QImage& image, Options options) {
+    if (!options.stripTextMetadata && !image.textKeys().isEmpty()) return true;
+    if (!options.stripColorProfile && image.colorSpace().isValid()) return true;
+    if (image.offset() != QPoint()) return true;
+    const QImage defaults(1, 1, QImage::Format_RGB32);
+    return image.dotsPerMeterX() != defaults.dotsPerMeterX()
+        || image.dotsPerMeterY() != defaults.dotsPerMeterY();
+}
+
 bool writeViaQtFallback(QIODevice& device, const QImage& image, Options options, bool* outOfMemory) {
     QImage source = image;
     if (options.forceEightBit && isHighBitDepth(source)) {
@@ -100,11 +112,19 @@ bool writeViaQtFallback(QIODevice& device, const QImage& image, Options options,
         }
     }
     QImageWriter writer(&device, "png");
-    writer.setQuality(capturePngQuality);
+    if (!options.preserveMetadata) writer.setQuality(capturePngQuality);
     if (options.stripTextMetadata || options.stripColorProfile) {
         QImage view(source.constBits(), source.width(), source.height(), source.bytesPerLine(), source.format());
         if (source.colorCount() > 0) view.setColorTable(source.colorTable());
         if (!options.stripColorProfile && source.colorSpace().isValid()) view.setColorSpace(source.colorSpace());
+        if (options.preserveMetadata) {
+            if (source.dotsPerMeterX() > 0) view.setDotsPerMeterX(source.dotsPerMeterX());
+            if (source.dotsPerMeterY() > 0) view.setDotsPerMeterY(source.dotsPerMeterY());
+            view.setOffset(source.offset());
+            if (!options.stripTextMetadata) {
+                for (const QString& key : source.textKeys()) view.setText(key, source.text(key));
+            }
+        }
         return writer.write(view);
     }
     return writer.write(source);
@@ -381,11 +401,12 @@ bool write(QIODevice& device, const QImage& image, Options options, bool* outOfM
     if (outOfMemory) *outOfMemory = false;
     if (!device.isWritable() || image.isNull() || image.width() < 1 || image.height() < 1) return false;
 
-    // Preserve >8-bit channel precision and non-sRGB ICC color profiles via Qt's
-    // PNG writer unless the caller explicitly asked to sanitize or downconvert to 8-bit.
+    // Preserve >8-bit channel precision, non-sRGB ICC color profiles, and
+    // caller-requested PNG metadata via Qt's PNG writer.
     const bool preserveBitDepth = !options.scrubTransparentRgb && !options.forceEightBit && isHighBitDepth(image);
     const bool preserveProfile = !options.stripColorProfile && hasNonSrgbProfile(image);
-    if (preserveBitDepth || preserveProfile) {
+    const bool preserveMeta = options.preserveMetadata && hasPreservedMetadata(image, options);
+    if (preserveBitDepth || preserveProfile || preserveMeta) {
         return writeViaQtFallback(device, image, options, outOfMemory);
     }
 
@@ -430,8 +451,9 @@ bool write(QIODevice& device, const QImage& image, Options options, bool* outOfM
     qToBigEndian<quint32>(quint32(ihdrCrc), preamble.data() + 29);
     if (!writeAll(device, reinterpret_cast<const char*>(preamble.data()), qint64(preamble.size()))) return false;
 
+    const int zlibLevel = options.zlibLevel > 0 ? std::clamp(options.zlibLevel, 1, 9) : plan.zlibLevel;
     z_stream zs{};
-    const int initRc = deflateInit2(&zs, plan.zlibLevel, Z_DEFLATED, 15, 8, plan.zlibStrategy);
+    const int initRc = deflateInit2(&zs, zlibLevel, Z_DEFLATED, 15, 8, plan.zlibStrategy);
     if (initRc != Z_OK) {
         if (initRc == Z_MEM_ERROR && outOfMemory) *outOfMemory = true;
         return false;

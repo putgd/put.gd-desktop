@@ -29,6 +29,7 @@
 #include <QPushButton>
 #include <QSet>
 #include <QShortcut>
+#include <QSlider>
 #include <QSpinBox>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -1652,6 +1653,33 @@ private slots:
         discard->click(); QVERIFY(bar.confirming()); QCOMPARE(cancelled.size(), 0);
         bar.findChild<QPushButton*>("keepRecording")->click(); QVERIFY(!bar.confirming()); QCOMPARE(cancelled.size(), 0);
     }
+    // #4382: losing the microphone keeps its disconnect or open-failure reason on
+    // the recording summary label's tooltip instead of overwriting it in refresh().
+    void microphoneLostTooltipKeepsReasonAcrossRefresh() {
+        ControlBar::Options o;
+        o.targetLabel = "Region";
+        o.formats = {"mp4"};
+        o.codecs = {{"mp4", QJsonArray{"h264"}}};
+        o.microphoneAvailable = true;
+        o.microphoneLabel = "USB Mic";
+        RecordingConfig c = config();
+        c.audio.microphone = true;
+        ControlBar bar(o, c);
+        bar.setState("recording");
+        bar.show();
+        auto* facts = bar.findChild<QLabel*>("recordingFacts");
+        QVERIFY(facts && facts->isVisible());
+        QVERIFY(facts->toolTip().contains("Region"));
+
+        const QString reason = QStringLiteral("The microphone was unplugged while recording.");
+        bar.setMicrophoneLost(reason);
+        QCOMPARE(facts->toolTip(), reason);
+        QVERIFY(facts->text().contains(putgd::strings::record::overlays::microphone_disconnected()));
+
+        // Subsequent refreshes (e.g. pausing) must keep the disconnect reason.
+        bar.setState("paused");
+        QCOMPARE(facts->toolTip(), reason);
+    }
 
     // #3340: a folder chooser with no folder to start in opens in the home folder, never where the desktop likes.
     void aFolderChooserAlwaysStartsInAFolder() {
@@ -2457,6 +2485,77 @@ private slots:
         window.setExporting(false, {});
         QCOMPARE(bar->maximum(), 1000);
         QCOMPARE(bar->value(), 0);
+    }
+
+    // #4380: undoing a committed blur-strength edit in narrow Recording Review
+    // must move the compact popup's slider thumb back along with the spinbox.
+    void undoSyncsCompactBlurStrengthSlider() {
+        QTemporaryDir dir;
+        auto o = options();
+        o.workingClip = dir.filePath("blur-undo.mkv");
+        o.durationUs = 1000000;
+        QVERIFY(test::gopclip::write(o.workingClip, 1, 640, 360));
+        ReviewWindow window(o, config());
+        QSignalSpy edits(&window, &ReviewWindow::editProposed);
+        window.show();
+        QVERIFY(putgd::test::waitForWindowExposed(&window));
+        window.resize(1000, 700);
+        QCoreApplication::processEvents();
+
+        RecordingEdit edit;
+        edit.revision = 1;
+        RecordingMask blur = mask("m-blur", "blur", 0, o.durationUs);
+        blur.strength = 16;
+        edit.masks = {blur};
+        window.setEdit(edit);
+        QVERIFY(window.drive({{"action", "selectMask"}, {"maskId", "m-blur"}}).code.isEmpty());
+        QCoreApplication::processEvents();
+
+        auto* inspector = window.findChild<QWidget*>("reviewInspector");
+        QVERIFY(inspector);
+        auto* compact = inspector->findChild<QToolButton*>("reviewPanelStrengthCompact");
+        auto* row = inspector->findChild<QWidget*>("reviewPanelStrengthRow");
+        QVERIFY(compact && row);
+        auto* spin = row->findChild<QSpinBox*>("reviewPanelStrength");
+        auto* slider = row->findChild<QSlider*>();
+        QVERIFY(spin && slider);
+        QCOMPARE(compact->text(), putgd::strings::record::review_panel::radius_compact(16));
+        QCOMPARE(spin->value(), 16);
+        QCOMPARE(slider->value(), 16);
+
+        // Change blur strength to 32 via the popup slider and wait for the 350 ms coalesce commit.
+        slider->setValue(32);
+        QCOMPARE(compact->text(), putgd::strings::record::review_panel::radius_compact(32));
+        QCOMPARE(spin->value(), 32);
+        QCOMPARE(slider->value(), 32);
+        PUTGD_TRY_COMPARE(edits.size(), 1);
+        QCOMPARE(proposed(edits)["mask"].toObject()["strength"].toInt(), 32);
+        edit.revision = 2;
+        edit.masks[0].strength = 32;
+        edit.canUndo = true;
+        window.setEdit(edit, answer(edits.last().at(2).toULongLong()));
+
+        // Undo (Ctrl+Z) reverts the strength back to 16; button, spinbox and slider must all agree.
+        bool firedUndo = false;
+        for (auto* s : window.findChildren<QShortcut*>()) {
+            if (s->key() == QKeySequence(Qt::CTRL | Qt::Key_Z)) {
+                emit s->activated();
+                firedUndo = true;
+                break;
+            }
+        }
+        QVERIFY(firedUndo);
+        QCOMPARE(edits.size(), 2);
+        QCOMPARE(proposed(edits)["op"].toString(), QString("undo"));
+        edit.revision = 3;
+        edit.masks[0].strength = 16;
+        edit.canUndo = false;
+        edit.canRedo = true;
+        window.setEdit(edit, answer(edits.last().at(2).toULongLong()));
+
+        QCOMPARE(compact->text(), putgd::strings::record::review_panel::radius_compact(16));
+        QCOMPARE(spin->value(), 16);
+        QCOMPARE(slider->value(), 16);
     }
 };
 

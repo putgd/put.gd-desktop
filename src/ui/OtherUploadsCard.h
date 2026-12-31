@@ -33,14 +33,10 @@ public:
     // resident's notices say the same), the eligible destinations in order, and the current link
     // (empty for Don't upload). A link that is no longer eligible shows as Don't upload.
     void setChoices(const QString& hostLabel, const QStringList& acceptedTypes, const QList<Choice>& choices, const QString& current);
-    QString current() const { return current_; }
     // As a user picks it (ui.imgurDestination setOtherUploads too): false for an id not offered.
     bool choose(const QString& id);
     QString line() const;
     QJsonObject state() const;
-    QComboBox* picker() const { return picker_; }
-    static QString noneLabel();
-    static QString addChoiceLabel();
 signals:
     void chosen(const QString& id);
     void addRequested();

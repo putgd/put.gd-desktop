@@ -25,8 +25,6 @@ public:
     QJsonObject settings() const;
     // The card the connection test sits in.
     QFormLayout* testHost() const { return serverForm_; }
-    // Typed into the form (ui.uguuDestination), then saved as a user's edit is.
-    bool setServer(const QString& typed);
     void setAllowInsecureHttp(bool allow);
     // What is wrong with the typed server address, or empty. The settings keep the last good one.
     QString problem() const { return problem_; }

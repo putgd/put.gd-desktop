@@ -189,6 +189,54 @@ private slots:
         bus.unregisterObject("/org/freedesktop/portal/desktop");
         QDBusConnection::disconnectFromBus("desktop");
     }
+    // #4457: Omarchy opened the website put.gd for a click on a notification that offered no click of its own.
+    void aClickOpensPutGdOnOmarchy() {
+        auto bus = QDBusConnection::connectToBus(QDBusConnection::SessionBus, "desktop");
+        DesktopFixture desktop;
+        const auto leave = qScopeGuard([&bus] {
+            bus.unregisterService("org.freedesktop.Notifications");
+            bus.unregisterObject("/org/freedesktop/Notifications");
+            QDBusConnection::disconnectFromBus("desktop");
+        });
+        QVERIFY(bus.registerVirtualObject("/org/freedesktop/Notifications", &desktop) && bus.registerService("org.freedesktop.Notifications"));
+        const QList<NotificationAction> save{{"save-diagnostics", "Save diagnostics", "op-1"}};
+        const QStringList saves{"save-diagnostics", "Save diagnostics"}, opens{"default", "Open put.gd"};
+        for (const QString server : {"quickshell", "gnome-shell", "Plasma", "cinnamon", "mako"}) {
+            const bool omarchy = server == "quickshell";
+            desktop.server = server;
+            NativeTray tray(QDBusConnection::sessionBus());
+            PUTGD_TRY_COMPARE(tray.notificationServer(), server);
+            QStringList clicks;
+            connect(&tray, &NativeTray::notificationAction, this, [&clicks](const QString& key, const QString& value, const QString& token) { clicks << key << value << token; });
+            const auto sent = [&](const QUrl& link, const QList<NotificationAction>& actions) {
+                desktop.hints.clear();
+                tray.notify("Finished", "Synthetic notice.", false, link, actions);
+                return waitFor([&] { return !desktop.hints.isEmpty(); });
+            };
+            QVERIFY(sent({}, {}));
+            QCOMPARE(desktop.actions, omarchy ? opens : QStringList{});
+            // The notification stays no longer than one without a click.
+            QCOMPARE(desktop.timeout, 10000);
+            QVERIFY(!desktop.hints.contains("resident"));
+            if (omarchy) {
+                const uint id = desktop.nextId - 1;
+                PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(id));
+                for (const auto& [name, value] : {std::pair{"ActivationToken", "synthetic-token"}, std::pair{"ActionInvoked", "default"}}) {
+                    auto message = QDBusMessage::createSignal("/org/freedesktop/Notifications", "org.freedesktop.Notifications", name);
+                    message << id << QString(value);
+                    QVERIFY(bus.send(message));
+                }
+                PUTGD_TRY_COMPARE(clicks, (QStringList{NativeTray::openWindowKey, "", "synthetic-token"}));
+            }
+            QVERIFY(sent({}, save));
+            QCOMPARE(desktop.actions, omarchy ? saves + opens : saves);
+            // A link, or a button that is also the click, keeps its own.
+            QVERIFY(sent(QUrl("https://example.com/a.png"), {}));
+            QCOMPARE(desktop.actions, (QStringList{"default", "Open in browser"}));
+            QVERIFY(sent({}, {{"show-sensitive", "Show", "op-2", true}}));
+            QCOMPARE(desktop.actions, (QStringList{"show-sensitive", "Show", "default", "Show"}));
+        }
+    }
     // #3763: closeRecentBanners closes only recent routine notices, never warnings or notices with buttons,
     // and does zero work when none is open or recent.
     void closeRecentBannersOnlyClosesRecentRoutineNotices() {
@@ -377,6 +425,75 @@ private slots:
         PUTGD_TRY_COMPARE(desktop.closedIds, (QList<uint>{7u, 8u}));
         PUTGD_COMPARE_STEADY(desktop.closedIds.size(), 2, 150);
         operations.shutdown();
+    }
+    // #4438: on X11 put.gd uses Qt's tray icon, and a failed save's notice came without its Save diagnostics button.
+    void fallbackTrayFailureOffersDiagnosticsAndTheSavedPackageItsFolder() {
+        auto bus = QDBusConnection::connectToBus(QDBusConnection::SessionBus, "desktop-failure");
+        DesktopFixture desktop;
+        desktop.server = "Plasma";
+        const auto leave = qScopeGuard([&bus] {
+            bus.unregisterService("org.freedesktop.Notifications");
+            bus.unregisterObject("/org/freedesktop/Notifications");
+            QDBusConnection::disconnectFromBus("desktop-failure");
+        });
+        QVERIFY(bus.registerVirtualObject("/org/freedesktop/Notifications", &desktop) && bus.registerService("org.freedesktop.Notifications"));
+        QTemporaryDir dir;
+        // A file stands where the local copies' folder should be.
+        { QFile blocked(dir.filePath("archive")); QVERIFY(blocked.open(QIODevice::WriteOnly)); }
+        ProviderRegistry registry;
+        SettingsService settings(dir.filePath("config.json"), [&registry](auto id, auto value) { return registry.validate(id, value); });
+        Source source;
+        source.payload.kind = "files";
+        source.payload.files = {fixture(dir.path(), "made-up.txt", "synthetic")};
+        QVERIFY(settings.save(configuration(dir.path(), true), {}));
+        OperationService operations(dir.filePath("data"), settings, registry, source);
+        QStringList saved;
+        {
+            TrayController tray(operations, [](const QString&, const QString&) {}, [] {});
+            tray.setDiagnosticsSaver([&saved](const QString& id, JsonReply reply) {
+                saved << id;
+                reply({}, {{"path", "/made-up/putgd-diagnostics-20261231-080000Z.zip"}, {"bytes", 1000}});
+            });
+            PUTGD_TRY_VERIFY(operations.ready());
+            const auto press = [&](uint id, const QString& key) {
+                auto signal = QDBusMessage::createSignal("/org/freedesktop/Notifications", "org.freedesktop.Notifications", "ActionInvoked");
+                signal << id << key;
+                return bus.send(signal);
+            };
+
+            QString operation;
+            operations.invoke("clipboard", [&](Error error, QJsonObject result) { QVERIFY(!error); operation = result["operationId"].toString(); });
+            PUTGD_TRY_COMPARE(desktop.actions, (QStringList{"save-diagnostics", "Save diagnostics for this upload"}));
+            // As NativeTray's on Plasma: off the screen after 10 s, and the button stays in Plasma's list.
+            QCOMPARE(desktop.timeout, 10000);
+            QVERIFY(desktop.hints["resident"].toBool());
+            PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(7u));
+            QVERIFY(press(7u, "save-diagnostics"));
+            PUTGD_TRY_COMPARE(saved, QStringList{operation});
+            PUTGD_TRY_COMPARE(desktop.actions, (QStringList{"show-in-folder", "Show in folder"}));
+            PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(8u));
+            QCOMPARE(desktop.closedIds, QList<uint>{7u});
+            // Another server took over: the old numbers are no longer put.gd's to close.
+            QVERIFY(bus.unregisterService("org.freedesktop.Notifications"));
+            PUTGD_TRY_VERIFY(tray.openNotificationIds().isEmpty());
+            QVERIFY(bus.registerService("org.freedesktop.Notifications"));
+            operations.invoke("clipboard", [&](Error error, QJsonObject result) { QVERIFY(!error); operation = result["operationId"].toString(); });
+            PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(9u));
+            // GNOME Shell keeps them in its list without that hint.
+            desktop.server = "gnome-shell";
+            desktop.hints.clear();
+            operations.invoke("clipboard", [&](Error error, QJsonObject result) { QVERIFY(!error); operation = result["operationId"].toString(); });
+            PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(10u));
+            QCOMPARE(desktop.timeout, 10000);
+            QVERIFY(!desktop.hints.contains("resident"));
+            desktop.server = "Plasma";
+            operations.invoke("clipboard", [&](Error error, QJsonObject result) { QVERIFY(!error); operation = result["operationId"].toString(); });
+            PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(11u));
+            operations.shutdown();
+        }
+        // Not used when put.gd quits: no dead button stays in Plasma's list.
+        PUTGD_TRY_COMPARE(desktop.closedIds.size(), 4);
+        QVERIFY(!desktop.closedIds.contains(8u));
     }
     // #3960: Plasma 6.3 strips an expired notification's buttons unless it is resident.
     // Send resident with the 10 s timeout for notifications with buttons on Plasma, and

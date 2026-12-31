@@ -1,6 +1,6 @@
 # Scroll capture (#1515): bounded ScrollTracker memory-safety workload for ASan/UBSan.
 if(BUILD_TESTING)
-  add_executable(test_scroll_tracker tests/unit/test_scroll_tracker.cpp src/core/ScrollTracker.cpp src/core/ScrollSignature.cpp src/core/ScrollCanvas.cpp src/core/ScrollScores.cpp src/core/ScrollSearch.cpp src/core/ScrollChoice.cpp src/core/ScrollRedraw.cpp src/core/ScrollAlignment.cpp src/core/ScrollLists.cpp src/core/ScrollRepeats.cpp src/core/ScrollRecovery.cpp src/core/ScrollWarnings.cpp src/core/ScrollColourCheck.cpp src/core/ScrollWait.cpp src/core/ScrollVideoEdge.cpp src/core/ScrollDynamic.cpp src/core/ScrollLatePictures.cpp src/core/ScrollVeil.cpp src/core/ScrollLearning.cpp src/core/ScrollGround.cpp src/core/ScrollPinMask.cpp src/core/ScrollLoose.cpp src/core/ScrollPaneHistory.cpp src/core/ScrollPaneEdges.cpp src/core/UnevenLines.cpp src/core/SideStep.cpp src/core/MovingScreen.cpp src/record/ScrollSession.cpp)
+  add_executable(test_scroll_tracker tests/unit/test_scroll_tracker.cpp src/core/ScrollTracker.cpp src/core/ScrollSignature.cpp src/core/ScrollCanvas.cpp src/core/ScrollScores.cpp src/core/ScrollSearch.cpp src/core/ScrollChoice.cpp src/core/ScrollRedraw.cpp src/core/ScrollAlignment.cpp src/core/ScrollLists.cpp src/core/ScrollRepeats.cpp src/core/ScrollRecovery.cpp src/core/ScrollWarnings.cpp src/core/ScrollColourCheck.cpp src/core/ScrollWait.cpp src/core/ScrollVideoEdge.cpp src/core/ScrollDynamic.cpp src/core/ScrollLatePictures.cpp src/core/ScrollVeil.cpp src/core/ScrollLearning.cpp src/core/ScrollGround.cpp src/core/ScrollPinMask.cpp src/core/ScrollLoose.cpp src/core/ScrollPaneHistory.cpp src/core/ScrollPaneEdges.cpp src/core/ScrollPaneDraw.cpp src/core/UnevenLines.cpp src/core/SideStep.cpp src/core/MovingScreen.cpp src/record/ScrollSession.cpp)
   target_include_directories(test_scroll_tracker PRIVATE src)
   target_link_libraries(test_scroll_tracker PRIVATE putgd_build_options putgd_strings)
   # The pixel replays dominate both Debug suites. Optimize this executable's
@@ -15,7 +15,7 @@ if(BUILD_TESTING)
                 uneven      veil       videoauto   endpointer  liststeps
                 snapping    listsmooth videobounds endback     endsession
                 stripes     loss       kwin        controls    tables
-                end         sideways   videoedge)
+                end         sideways   videoedge  endbar)
     math(EXPR scroll_shard "${scroll_shard} % 5 + 1")
     set(tracker_test scroll_tracker_contract_${group})
     add_test(NAME ${tracker_test} COMMAND test_scroll_tracker ${group})

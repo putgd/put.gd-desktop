@@ -22,6 +22,10 @@ namespace putgd {
 void activateWindow(QWidget* window, const QString& token = {});
 // Whether one of this process's windows is the one in use, by the desktop's own word where X11 has it.
 bool hasActiveWindow();
+// Lets Qt know on X11 that `window` has the keyboard. Qt drops a focus change that arrives while a modal window
+// blocks `window`, and X11 doesn't repeat it, so shortcuts stayed dead until a click on the title bar (#4437).
+// Only the focus the window already has is reported: it is never taken from another program.
+void noticeRegainedFocus(QWidget* window);
 // Calls `done(true)` once `window` is the active window, or `done(false)` after
 // `timeoutMs`: the desktop's actual answer. Nothing is called if `window` is
 // destroyed first.

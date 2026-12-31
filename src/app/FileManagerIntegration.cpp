@@ -6,7 +6,6 @@
 #include "core/SaveFile.h"
 #include <QCryptographicHash>
 #include <QDir>
-#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -18,11 +17,7 @@
 #include <QDateTime>
 #include <sys/stat.h>
 #include <cerrno>
-#include <cstring>
 #include <fcntl.h>
-#include <grp.h>
-#include <optional>
-#include <pwd.h>
 #include <unistd.h>
 #include <algorithm>
 #include "putgd/strings/resident.h"
@@ -663,35 +658,6 @@ QString recordPath(const FileManagerContext& c,const QString& installation) {ret
 QStringList dingScriptPaths(const FileManagerContext& c) {
  const QDir scripts(QDir(c.home).filePath(".local/share/nautilus/scripts"));
  return {scripts.filePath(scriptName),scripts.filePath(encryptedScriptName)};
-}
-std::optional<gid_t> ownPrivateGroup() {
- const auto uid=::getuid(),gid=::getgid();
- const auto* pw=::getpwuid(uid);const auto* gr=::getgrgid(gid);
- if(!pw||!gr||!pw->pw_name||!gr->gr_name||std::strcmp(pw->pw_name,gr->gr_name)!=0)return std::nullopt;
- for(auto** member=gr->gr_mem;member&&*member;++member)if(std::strcmp(*member,pw->pw_name)!=0)return std::nullopt;
- return gid;
-}
-// Owned by the user and writable by nobody else (matches appimage-login-start.sh's private()).
-bool privatePath(const QString& path) {
- struct stat s{};
- if(::stat(QFile::encodeName(path).constData(),&s)!=0||s.st_uid!=::getuid())return false;
- if(s.st_mode&S_IWOTH)return false;
- if(s.st_mode&S_IWGRP) {
-  const auto own=ownPrivateGroup();
-  if(!own||s.st_gid!=*own)return false;
- }
- return true;
-}
-bool replacementImageName(const QString& name) {
- static const QRegularExpression versioned(QStringLiteral("^putgd-[0-9][0-9A-Za-z.+-]*-x86_64(?:_[^/]*| ?\\([0-9]+\\))?\\.(?:AppImage|appimage)$"));
- static const QRegularExpression canonical(QStringLiteral("^(?:putgd|put\\.gd(?:[._-].+)?)\\.(?:AppImage|appimage)$"));
- return versioned.match(name).hasMatch()||canonical.match(name).hasMatch();
-}
-bool isAppImage(const QString& path) {
- const QFileInfo info(path);
- if(!info.isFile()||info.isSymLink()||!info.isExecutable()||!privatePath(path))return false;
- QFile file(path);
- return file.open(QIODevice::ReadOnly)&&file.read(11).mid(8)=="AI\x02";
 }
 Error ioError(const QString& message,const QString& path) {return {"file_manager_io",message,{{"path",path}}};}
 }
@@ -1420,36 +1386,5 @@ bool FileManagerIntegration::announceOnce(const FileManagerContext& c,const Erro
  // An unrecorded failure is announced again next time rather than never.
  if(file.open(QIODevice::WriteOnly)&&file.write(text)==text.size())putgd::commitSaved(file);
  return true;
-}
-
-Error FileManagerIntegration::cleanupIfMissing(const FileManagerContext& c) {
- const auto own=ownDirectory(c),ownedPath=recordPath(c,"appimage");
- const auto record=readRecord(ownedPath);
- if(record.image.isEmpty()||QFileInfo::exists(record.image))return {};
- // An update or Gear Lever metadata reload (#2337) may have written the next image beside it under a new name.
- const auto folder=QFileInfo(record.image).path();
- if(!record.updateInformation.isEmpty()&&privatePath(folder)) {
-  QDirIterator images(folder,{
-   QStringLiteral("putgd-*.AppImage"),QStringLiteral("putgd-*.appimage"),
-   QStringLiteral("putgd.AppImage"),QStringLiteral("putgd.appimage"),
-   QStringLiteral("put.gd.appimage"),QStringLiteral("put.gd.AppImage"),
-   QStringLiteral("put.gd[._-]?*.appimage"),QStringLiteral("put.gd[._-]?*.AppImage"),
-  },QDir::Files);
-  while(images.hasNext()) {
-   const auto candidate=images.next();
-   if(replacementImageName(QFileInfo(candidate).fileName())&&isAppImage(candidate)&&
-      LoginStartup::appImageUpdateInformation(candidate)==record.updateInformation)return {};
-  }
- }
- Error error;
- auto image=c;image.installation="appimage";
- if(auto stopped=monitor(image,false))error=stopped;
- if(record.cosmic==cosmicPath(c)) {
-  if(auto change=mergeCosmic(record.cosmic,launcherPath(c),false,true);change.error&&!error)error=change.error;
- }
- // Only files still exactly as put.gd wrote them go; anything changed stays where it is (#2132 S2).
- for(const auto& path:record.files)if(retire(c,path,own,nullptr,launcherPath(c),record.files,record.hashes.value(path))==Retired::Failed&&!error)error=ioError(putgd::strings::resident::file_manager_integration::cannot_remove_a_file_manager(),path);
- if(!QFile::remove(ownedPath)&&QFileInfo::exists(ownedPath)&&!error)error=ioError(putgd::strings::resident::file_manager_integration::cannot_remove_the_file_manager(),ownedPath);
- return error;
 }
 }

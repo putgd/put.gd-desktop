@@ -294,7 +294,7 @@ void ScrollTracker::keepStart(const FrameView& f, const Signature& cur, bool fir
 // near the top edge, staying within the top quarter, with saved agreeing rows
 // below it. Returns the row count to hold back (0 for none).
 int ScrollTracker::returningTopBarRows(const Signature& cur, long long pos) const {
-  if (!hasFrame_ || !store_ || pos <= top_ || pageRows_.empty() || !pageRows_[0]) return 0;
+  if (!hasFrame_ || !store_ || pos <= top_ || pageRows_.empty()) return 0;
   const int H = cur.h, B = cur.bands, C = cells_, R = opts_.blockRows;
   const int maxH = H / 4;
   if (maxH < R || B < 4 || C <= 0) return 0;
