@@ -2712,7 +2712,8 @@ void SettingsWindow::ensureDestinations(){
   // Flush just-typed settings so filling the form top to bottom and clicking Test tests what is on screen.
   flushTyping();drainSaves();
   const auto startTest=[this]{beginSetup("testDestination",typedTestCredentials());};
-  if(!conflict_&&!autosaveBlocked_&&savePending()){
+  // Only for a save that is on its way: an unfinished Cloudflare R2 destination's has no end to wait for (#4487).
+  if(!conflict_&&!autosaveBlocked_&&saveUnderWay()){
    const auto target=profileId_->text();
    testAccepting_=true;updateSetupButton();
    saveWaiters_.append([g=QPointer<SettingsWindow>(this),target,startTest](const Error& saveError){
@@ -6264,7 +6265,7 @@ void SettingsWindow::sayOnceRemoved(const QString& profileId,const QString& mess
   if(error||acceptedHas(profileId))return;
   setupFeedback(message);
  };
- if(savePending())saveWaiters_.append(say);else say({});
+ if(saveUnderWay())saveWaiters_.append(say);else say({});
 }
 // #4342: "Test again" is said beside the button it asks for, where the floating receipt would cover it.
 void SettingsWindow::showTestNotice(const QString& message){
@@ -6287,11 +6288,22 @@ void SettingsWindow::setupFeedback(const QString& message,bool success){
   if(success)Ui::success(label,message);else{Ui::feedback(label,message);label->setProperty("setupProgress",true);}
  }
 }
+// What keeps the destination shown from being saved: what the form still misses, else why its values were refused.
+QString SettingsWindow::shownDestinationProblem()const{
+ if(!destinationsBuilt_||profile_->currentIndex()<0)return {};
+ const auto profile=editedProfile();const auto provider=profile["provider"].toString();
+ if(provider==r2::providerId){if(const auto problem=localProblem(profile,r2Group());!problem.isEmpty())return problem;}
+ else if((provider=="s3"||provider=="backblaze-b2"||provider==gcs::providerId)&&profile["settings"].toObject()["bucket"].toString().isEmpty())return putgd::strings::settings::settings_window::enter_bucket_name();
+ for(auto it=notSaved_.cbegin();it!=notSaved_.cend();++it)if(it.key().startsWith(profileId_->text()+"|"))return it.value();
+ return {};
+}
 QString SettingsWindow::setupBlockedReason()const{
  if(conflict_)return putgd::strings::settings::settings_window::resolve_conflict_first();
  if(autosaveBlocked_)return putgd::strings::settings::settings_window::select_retry_saving_before_saving();
- if(savePending())return putgd::strings::settings::settings_window::wait_for_saving();
- if(!destinationsBuilt_||initialProfile_||profile_->currentIndex()<0||selectedDestinationChanged())return putgd::strings::settings::settings_window::finish_valid_edits();
+ // #4487: an unfinished Cloudflare R2 destination waits in the queue for its form. Nothing is being saved, so no other
+ // destination waits with it.
+ if(saveUnderWay())return putgd::strings::settings::settings_window::wait_for_saving();
+ if(!destinationsBuilt_||initialProfile_||profile_->currentIndex()<0||selectedDestinationChanged()){const auto problem=shownDestinationProblem();return problem.isEmpty()?putgd::strings::settings::settings_window::finish_valid_edits():problem;}
  if(setupAccepting_||!setupJobs_.isEmpty())return putgd::strings::settings::destination::setup_pending();
  return {};
 }
@@ -6321,7 +6333,8 @@ QJsonObject SettingsWindow::typedTestCredentials()const{
  return {{"values",values}};
 }
 void SettingsWindow::beginSetup(const QString& kind,const QJsonObject& input){
- if(!destinationsBuilt_||selectedDestinationChanged()||saving_||conflict_||initialProfile_||profile_->currentIndex()<0){status({"save_first",putgd::strings::settings::settings_window::finish_edits_before_connecting(),{}});return;}
+ if(!destinationsBuilt_||selectedDestinationChanged()||saving_||conflict_||initialProfile_||profile_->currentIndex()<0){
+  const auto problem=saving_||conflict_?QString():shownDestinationProblem();status({"save_first",problem.isEmpty()?putgd::strings::settings::settings_window::finish_edits_before_connecting():problem,{}});return;}
  const auto profileId=profileId_->text(),revision=settings_.revision();QJsonObject params{{"profileId",profileId},{"expectedRevision",revision}};if(kind=="storeCredentials"||(kind=="testDestination"&&!input.isEmpty()))params["credentials"]=input;else if(kind=="createFolder"||kind=="storeSharePassword"||kind=="trustHostKey"||kind=="storeEncryptPassphrase"||(kind=="signOut"&&!input.isEmpty()))params["input"]=input;
  if(kind=="inspectAccount"&&input["passive"].toBool())params["passive"]=true;
  const auto testMessage=providerType_->currentData()=="proton-drive"?putgd::strings::settings::settings_window::checking_proton():providerType_->currentData()==SftpPanel::provider()?putgd::strings::settings::settings_window::connecting_testing_upload():UguuPanel::handles(providerType_->currentData().toString())?putgd::strings::settings::settings_window::checking_uguu():ImgurPanel::handles(providerType_->currentData().toString())?putgd::strings::settings::settings_window::uploading_a_test_image_to():CatboxPanel::handles(providerType_->currentData().toString())?putgd::strings::settings::settings_window::checking_service(catbox::serviceName(providerType_->currentData().toString())):putgd::strings::settings::settings_window::testing_upload_link_cleanup();
@@ -6402,7 +6415,7 @@ void SettingsWindow::uploaderCommand(const QJsonObject& params,std::function<voi
 // #1871: reads what ssh resolves the shown SFTP destination to, once per saved address.
 QString SettingsWindow::sftpInspectKey()const{const auto settings=editedProfile()["settings"].toObject();return profileId_->text()+"|"+settings["server"].toString()+"|"+settings["user"].toString()+"|"+settings.value("keyFile").toString();}
 void SettingsWindow::inspectSftp(){
- if(!sftpPanel_||providerType_->currentData()!=SftpPanel::provider()||profileIndex_<0||initialProfile_||conflict_||saving_||savePending()||selectedDestinationChanged())return;
+ if(!sftpPanel_||providerType_->currentData()!=SftpPanel::provider()||profileIndex_<0||initialProfile_||conflict_||saveUnderWay()||selectedDestinationChanged())return;
  const auto settings=editedProfile()["settings"].toObject();
  if(settings["server"].toString().isEmpty()){sftpPanel_->setResolved({});return;}
  const auto key=sftpInspectKey();

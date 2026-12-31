@@ -310,6 +310,34 @@ private slots:
   auto* retry=window.findChild<QPushButton*>("retryDestinationAutosave");PUTGD_TRY_VERIFY(retry->isVisible());retry->click();
   PUTGD_TRY_VERIFY(window.settings()->flushAutosave()&&retry->isHidden());QCOMPARE(service.document()["profiles"].toArray().size(),1);
  }
+ // #4487: a Cloudflare R2 destination whose form isn't finished isn't being saved. Meanwhile another destination's login is
+ // stored and tested, and each unfinished destination says what it still misses.
+ void anUnfinishedDestinationHoldsUpNoOther(){
+  QTemporaryDir dir;CredentialStore secrets;
+  SettingsService service(dir.filePath("config.json"),[](const QString& id,const QJsonObject& value){return id==gcs::providerId?gcs::validateSettings(value):Error{};});
+  const QJsonObject credentials{{"mode","session"},{"reference",QJsonValue::Null}};auto doc=Settings::defaults();QJsonArray profiles;
+  for(const char* id:{"finished","unfinished","bucketless"}){
+   auto profile=Settings::developmentTemplate()["profiles"].toArray().first().toObject();profile["id"]=id;profile["label"]=QString("Synthetic ")+id;profile["credentials"]=credentials;profiles.append(profile);}
+  doc["profiles"]=profiles;QVERIFY(service.save(doc,{}));
+  UiSessionFixture fixture(service,secrets);int tests=0;
+  fixture.setup.setProviderSetup([&tests](const QString& kind,const Destination&,const QJsonObject&,JsonReply reply,auto){if(kind=="testDestination")++tests;reply({},{{"publicReachable",true},{"cleanupStatus","removed"}});});
+  MainWindow window(fixture.session);window.resize(1120,900);window.navigate("destinations");window.show();
+  auto* list=window.findChild<QListWidget*>("destinationList");auto* kind=window.findChild<QComboBox*>("storageProvider");auto* bucket=window.findChild<QLineEdit*>("s3Bucket");
+  auto* save=window.findChild<QPushButton*>("storeCredentials");auto* test=window.findChild<QPushButton*>("testDestination");auto* why=window.findChild<QLabel*>("credentialStoreReason");
+  QVERIFY(list&&kind&&bucket&&save&&test&&why);PUTGD_TRY_COMPARE(list->count(),3);
+  list->setCurrentRow(1);kind->setCurrentIndex(kind->findData(r2::providerId));
+  PUTGD_TRY_COMPARE(why->text(),QString("Enter the Account ID to finish setting up this destination. It is in R2 overview → Account details."));QVERIFY(!save->isEnabled());
+  list->setCurrentRow(0);PUTGD_TRY_VERIFY(save->isEnabled()&&why->isHidden());
+  window.findChild<QLineEdit*>("credentialAccessKey")->setText("synthetic-key");window.findChild<QLineEdit*>("credentialSecretKey")->setText("synthetic-secret");
+  save->click();PUTGD_TRY_VERIFY(secrets.cached("finished",credentials).has_value());
+  PUTGD_TRY_VERIFY(test->isEnabled());test->click();PUTGD_TRY_COMPARE(tests,1);PUTGD_TRY_VERIFY(test->isEnabled()&&save->isEnabled());
+  list->setCurrentRow(2);kind->setCurrentIndex(kind->findData(gcs::providerId));bucket->setFocus();bucket->clear();emit bucket->textEdited({});
+  const QString missing="Enter a bucket name to finish setting up this destination.";
+  PUTGD_TRY_COMPARE(why->text(),missing);QVERIFY(!save->isEnabled());
+  // Test says the same, and starts nothing.
+  PUTGD_TRY_VERIFY(window.settings()->flushAutosave());
+  test->click();PUTGD_TRY_COMPARE(window.findChild<QLabel*>("destinationStatus")->text(),missing);QCOMPARE(tests,1);
+ }
  // The same for the message beside a WebDAV field.
  void refusalBesideAWebdavFieldGoesWithTheSavedValue(){
   QTemporaryDir dir;CredentialStore secrets;S3Provider s3(secrets);SettingsService service(dir.filePath("config.json"),[&](auto provider,auto value){return provider==dav::webdavId?dav::validateSettings(provider,value):s3.validateSettings(value);});QVERIFY(service.save(Settings::developmentTemplate(),{}));
