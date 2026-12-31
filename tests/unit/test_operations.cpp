@@ -2179,7 +2179,7 @@ private slots:
   ProviderRegistry registry;
   registry.add("opaque", provider);
   SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
-  QVERIFY(settings.save(originalNames(d.path()), {}));
+  QVERIFY(settings.save(originalNames(d.path(), policy), {}));
   Source source;
   source.payload.kind = "files";
   source.payload.files = {fixture(d.path(), "shot.txt", "first")};
@@ -2214,7 +2214,7 @@ private slots:
   QCOMPARE(provider->inner.uploads.load(), 3);
   ops.shutdown();
  }
- // A Retry after Cancel keeps the name it had: another upload may have taken it since.
+ // Another upload may take the name between Cancel and Retry.
  void retryAfterCancelDoesNotReplaceALaterUpload() {
   QTemporaryDir d;
   QDir().mkpath(d.filePath("second"));

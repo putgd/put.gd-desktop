@@ -3265,8 +3265,8 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
   bool since(const QString& key,quint64 mark) const {std::lock_guard lock(service.locksMutex_);return service.sentNames_.value(key)>mark;}
  } sentNames(*this);
  const auto preflightMark=sentNames.now();
- // Unset for an item whose name this run didn't check (a Retry after Cancel keeps its earlier check).
- QVector<std::optional<quint64>> checkedAt(op.items.size());
+ // A Retry checks the name again after a failure or a Cancel: another upload may have taken it since.
+ const auto checkedBefore=[](const OperationItem& item){return !item.objectReference.isEmpty()&&!item.condition.isEmpty()&&item.uploadStatus!="failed"&&item.uploadStatus!="cancelled";};
  bool preflightSettled=false;
  // Phase 1: for multi-item batches on parallel, client-named providers, run the read-only
  // initial checkName probes concurrently (bounded by uploadSlots_ and provider concurrency).
@@ -3286,7 +3286,7 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
    item.phase="preflight";
    if(auto e=artifacts.verify(item.uploadArtifact())) {item.error=e;item.uploadStatus="failed";preflightSettled=true;preflightState[index]=2;continue;}
    preflightState[index]=1;
-   if(!item.objectReference.isEmpty()&&!item.condition.isEmpty()&&item.uploadStatus!="failed")continue;
+   if(checkedBefore(item))continue;
    probes.append({index,item.candidate});
   }
   if(!probes.isEmpty())observe(op.publicJson());
@@ -3320,7 +3320,7 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
   if(!preflightState.isEmpty()&&preflightState[index]==2)continue;
   item.phase="preflight";if(firstChecks.isEmpty())observe(op.publicJson());
   if(preflightState.isEmpty()||preflightState[index]==0)if(auto e=artifacts.verify(item.uploadArtifact())) {item.error=e;item.uploadStatus="failed";preflightSettled=true;continue;}
-  if(!item.objectReference.isEmpty()&&!item.condition.isEmpty()&&item.uploadStatus!="failed") {targets[QJsonDocument(item.objectReference).toJson(QJsonDocument::Compact)].append(index);continue;}
+  if(checkedBefore(item)) {targets[QJsonDocument(item.objectReference).toJson(QJsonDocument::Compact)].append(index);continue;}
   bool checked=false;
   for(int attempts=0;attempts<32&&!job.cancelled->load();++attempts) {
    NameCheck check;
@@ -3332,14 +3332,14 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
    if(check.status=="present"&&op.settings.collisionPolicy=="rename") {item.candidate=renamedAwayFrom(op.settings,item.candidate,capabilities.maximumNameBytes,otherCandidates(op.items,index));observe(op.publicJson());continue;}
    item.objectReference=check.objectReference;item.concurrencyToken=check.concurrencyToken;item.condition=check.status=="present"?"match":"absent";
    if(item.condition=="match"&&item.concurrencyToken.isEmpty()) {item.error={"precondition_missing",putgd::strings::resident::operation_service::couldnt_verify_the_existing_file(),{}};item.uploadStatus="failed";break;}
-   item.uploadStatus="stored";targets[QJsonDocument(item.objectReference).toJson(QJsonDocument::Compact)].append(index);checkedAt[index]=preflightMark;checked=true;break;
+   item.uploadStatus="stored";targets[QJsonDocument(item.objectReference).toJson(QJsonDocument::Compact)].append(index);checked=true;break;
   }
   if(job.cancelled->load()) {
    const bool byQuit=quitInterrupted();
    item.uploadStatus=byQuit?QStringLiteral("failed"):QStringLiteral("cancelled");item.phase=item.uploadStatus;
    item.error=byQuit?quitError():recoveryError("cancelled", putgd::strings::resident::operation_service::upload_cancelled_before_it_started(), strings::resident::recovery::retry(), {});
   }
-  else if(!checked&&item.uploadStatus=="stored") {item.uploadStatus="failed";item.error={"collision_exhausted",putgd::strings::resident::operation_service::couldnt_find_an_unused_file(),{}};}
+  else if(!checked&&(item.uploadStatus=="stored"||item.uploadStatus=="cancelled")) {item.uploadStatus="failed";item.error={"collision_exhausted",putgd::strings::resident::operation_service::couldnt_find_an_unused_file(),{}};}
   if(item.uploadStatus!="stored")preflightSettled=true;
  }
  adoptPreviews(true);
@@ -3499,7 +3499,7 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
   if(!sendable(item,encrypting))return;
   ArtifactStore artifacts(root_+"/artifacts");
   auto lock=objectLock(op.destination,item.objectReference,item.candidate);std::unique_lock guard(*lock);
-  auto nameChecked=checkedAt.at(index);
+  auto nameChecked=preflightMark;
   const auto nameKey=[&]{return provider->serializationKey(op.destination,item.objectReference,item.candidate);};
   // What a failed or cancelled attempt leaves the item as.
   QString undone=QStringLiteral("failed");
@@ -3561,7 +3561,7 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
   // name after this item's check. Only then is the name checked again, under its lock; a taken one is a collision,
   // handled below like one the server reports. Nothing of this item is there: an unknown outcome was reconciled above.
   const auto takenSinceCheck=[&]()->std::optional<UploadResult>{
-   if(capabilities.serverNamesObjects||(nameChecked&&!sentNames.since(nameKey(),*nameChecked)))return {};
+   if(capabilities.serverNamesObjects||!sentNames.since(nameKey(),nameChecked))return {};
    item.phase="preflight";show(item,index);
    const auto check=storageRequest<NameCheck>([&](auto cb) {provider->checkName(op.destination,item.candidate,cb,cancel);});
    // A Cancel or quit meanwhile ends the attempt as one that failed, whatever the check found.
