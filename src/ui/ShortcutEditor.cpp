@@ -1487,7 +1487,7 @@ void ShortcutEditor::refreshAll() {
   }
   unavailableBanner_->setTone(Ui::Banner::Tone::Warning);
   unavailableBanner_->setText(bannerText);
-  unavailableBanner_->setAction(checking_ && !bannerAction.isEmpty() ? QStringLiteral("Checking\u2026") : bannerAction);
+  unavailableBanner_->setAction(checking_ && !bannerAction.isEmpty() ? putgd::strings::settings::shortcut_editor::checking() : bannerAction);
   unavailableBanner_->show();
   holder_->hide();
   statusSlot_->hide();
@@ -1510,7 +1510,7 @@ void ShortcutEditor::refreshAll() {
   const bool wasActionFocused = statusAction_->hasFocus();
   if (checking_) {
    statusAction_->setAccessibleDescription(putgd::strings::settings::shortcut_editor::checking_desktop_hotkeys());
-   statusNote->setContent(QStringLiteral("Checking\u2026"), QStringLiteral("muted"), QStringLiteral("Checking\u2026"));
+   statusNote->setContent(putgd::strings::settings::shortcut_editor::checking_desktop_hotkeys_status(), QStringLiteral("muted"), {});
   } else if (!checkError_.isEmpty()) {
    statusAction_->setAccessibleDescription(putgd::strings::settings::shortcut_editor::recheck_registered_desktop_hotkeys());
    statusNote->setContent(checkError_, QStringLiteral("danger"), putgd::strings::settings::shortcut_editor::check_again());
@@ -1895,6 +1895,9 @@ void ShortcutEditor::triggerCheck(std::function<void(Error)> done) {
     guard->checkError_ = putgd::strings::settings::shortcut_editor::check_hotkeys_failed(error.message);
     guard->refreshAll();
     guard->announce(guard->checkError_);
+    if (guard->checkHadFocus_ && guard->statusSlot_->isVisible() && !guard->statusAction_->isHidden()) {
+     guard->statusAction_->setFocus(Qt::OtherFocusReason);
+    }
     if (done) done(error);
     return;
    }
@@ -1922,11 +1925,15 @@ void ShortcutEditor::triggerCheck(std::function<void(Error)> done) {
      guard->announce(putgd::strings::settings::shortcut_editor::still_not_updated(afterCount));
     }
    }
-   if (guard->checkHadFocus_ && !guard->statusSlot_->isVisible() && !guard->unavailableBanner_->isVisible()) {
-    for (const auto& action : Settings::shortcutOrder()) {
-     if (auto* r = guard->rows_.value(action); r && r->keyButton->isEnabled()) {
-      r->keyButton->setFocus(Qt::OtherFocusReason);
-      break;
+   if (guard->checkHadFocus_) {
+    if (guard->statusSlot_->isVisible() && !guard->statusAction_->isHidden()) {
+     guard->statusAction_->setFocus(Qt::OtherFocusReason);
+    } else if (!guard->statusSlot_->isVisible() && !guard->unavailableBanner_->isVisible()) {
+     for (const auto& action : Settings::shortcutOrder()) {
+      if (auto* r = guard->rows_.value(action); r && r->keyButton->isEnabled()) {
+       r->keyButton->setFocus(Qt::OtherFocusReason);
+       break;
+      }
      }
     }
    }
