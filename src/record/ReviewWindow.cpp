@@ -1712,7 +1712,7 @@ ReviewWindow::ReviewWindow(const Options& options, const RecordingConfig& config
             formats_->addAction(action);
             formatBox_->addItem(formatLabel(format, c), QStringList{format, c});
             const int idx = formatBox_->count() - 1;
-            formatBox_->setItemData(idx, formatLabel(format, c) + "\n" + formatHint(format, c), Qt::ToolTipRole);
+            formatBox_->setItemData(idx, formatTitle(format, c) + "\n" + formatHint(format, c), Qt::ToolTipRole);
             formatBox_->setItemData(idx, formatTitle(format, c), FormatBox::TitleRole);
             formatBox_->setItemData(idx, formatClosedLabel(format, c), FormatBox::PurposeRole);
         }
@@ -3451,7 +3451,7 @@ void ReviewWindow::refreshTransport() {
 void ReviewWindow::refreshFooter() {
     if (!format_ || !formatBox_) return;
     format_->setText(QStringLiteral("%1 · %2").arg(formatShort(config_.format), audioSummary()));
-    format_->setToolTip(formatLabel(config_.format, config_.codec) + "\n" + formatHint(config_.format, config_.codec));
+    format_->setToolTip(formatTitle(config_.format, config_.codec) + "\n" + formatHint(config_.format, config_.codec));
     format_->setAccessibleDescription(format_->text() + "\n" + format_->toolTip());
     for (auto* action : formats_->actions()) {
         const auto value = action->data().toStringList();
@@ -3509,11 +3509,13 @@ void ReviewWindow::refreshFooter() {
     destinationMenu_->setText(shown);
     destinationMenu_->setProperty("destinationName", destinationName.isEmpty() ? summary : destinationName);
     destinationMenu_->setProperty("sharingSuffix", destinationName.isEmpty() ? QString() : QStringLiteral(" · ") + mode);
+    // Each fact once (#4508): the summary only repeats the first two lines, and the hint says what is recommended.
     QStringList lines;
-    if (!local) lines << putgd::strings::record::review_window::destination_line(destinationName)
+    if (local) lines << summary;
+    else lines << putgd::strings::record::review_window::destination_line(destinationName)
                       << putgd::strings::record::review_window::sharing_line(mode) << QString();
     if (followed) lines << putgd::strings::record::review_window::destination_doesnt_accept_format(options_.destination, formatShort(config_.format), followed->label);
-    lines << summary << formatLabel(config_.format, config_.codec) << formatHint(config_.format, config_.codec) << putgd::strings::record::review_window::audio_line(audioSummary());
+    lines << formatTitle(config_.format, config_.codec) << formatHint(config_.format, config_.codec) << putgd::strings::record::review_window::audio_line(audioSummary());
     const auto details = lines.join(QLatin1Char('\n'));
     destinationFull_->setText(details);
     destinationMenu_->setToolTip(details);

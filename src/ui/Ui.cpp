@@ -686,6 +686,8 @@ void Style::polish(QWidget* widget) {
         if (auto* delegate = combo->itemDelegate(); delegate && QByteArray(delegate->metaObject()->className()) == "QComboBoxDelegate")
             combo->setItemDelegate(new QStyledItemDelegate(combo));
         combo->view()->setProperty("uiRowHeight", scaled(32));
+        // #4509: a row's text starts where the closed box's does. Qt adds one pixel to the margin, the popup's frame another.
+        combo->view()->setProperty("uiRowMargin", space(combo->hasFrame() ? Space::m : Space::xs) - 2);
     }
     if (QByteArray(widget->metaObject()->className()) == "QTipLabel") {
         // Qt seeds a tip's palette from the desktop's tooltip colours, which
@@ -863,7 +865,8 @@ int Style::pixelMetric(PixelMetric metric, const QStyleOption* option, const QWi
     case PM_TabBarTabVSpace: return 16;
     case PM_SliderLength: case PM_SliderControlThickness: case PM_SliderThickness: return 32;
     case PM_ToolBarIconSize: case PM_ButtonIconSize: case PM_SmallIconSize: return scaled(Metric::icon);
-    case PM_FocusFrameHMargin: case PM_FocusFrameVMargin: return 0;
+    case PM_FocusFrameHMargin: return widget ? widget->property("uiRowMargin").toInt() : 0;
+    case PM_FocusFrameVMargin: return 0;
     case PM_HeaderMargin: return 8;
     case PM_ProgressBarChunkWidth: return 1;
     case PM_MenuBarItemSpacing: return 4;

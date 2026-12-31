@@ -8,6 +8,7 @@
 #include "record/Filmstrip.h"
 #include "record/FilmstripTimeline.h"
 #include "record/Overlays.h"
+#include "record/FormatBox.h"
 #include "record/ReviewWindow.h"
 #include "record/ScrollBar.h"
 #include "ui/Fonts.h"
@@ -1832,6 +1833,44 @@ private slots:
         window.findChild<QPushButton*>("upload")->click();
         QCOMPARE(uploads.size(), 1);
         QCOMPARE(uploads[0][2].toString(), QString("public"));
+    }
+    // #4508: the box said the destination, how it is shared and the recommendation twice.
+    void destinationDetailsSayEachFactOnce() {
+        ReviewWindow window(options(), config());
+        const auto* details = window.findChild<QLabel*>("uploadDestinationWrapped");
+        auto* format = window.findChild<QComboBox*>("format");
+        QVERIFY(details && format);
+        for (const auto* fact : {"Project archive", "Shared link", "ecommended", "MP4 (H.264)"}) QCOMPARE(details->text().count(QLatin1String(fact)), 1);
+        QCOMPARE(format->toolTip().count(QLatin1String("ecommended")), 1);
+        auto kept = options();
+        kept.destination = kept.sharingMode = "local";
+        kept.links = false;
+        kept.uploadSummary = "Save to the local archive";
+        ReviewWindow local(kept, config());
+        details = local.findChild<QLabel*>("uploadDestinationWrapped");
+        QCOMPARE(details->text().count(QLatin1String("Save to the local archive")), 1);
+        QCOMPARE(details->text().count(QLatin1String("ecommended")), 1);
+    }
+    // #4506: the list was measured with another font and margin than its rows are painted with.
+    void formatListShowsEveryEntryWhole() {
+        auto o = options();
+        o.formats = QStringList{"mp4", "webm", "gif", "webp"};
+        ReviewWindow window(o, config());
+        window.show();
+        QVERIFY(putgd::test::waitForWindowExposed(&window));
+        auto* format = window.findChild<QComboBox*>("format");
+        QVERIFY(format);
+        QCOMPARE(format->itemData(format->count() - 1).toStringList().value(0), QString("webp"));
+        format->showPopup();
+        auto* list = format->view();
+        PUTGD_TRY_VERIFY(list->isVisible());
+        const QFontMetricsF title(Ui::font());
+        for (int row = 0; row < format->count(); ++row) {
+            const auto text = format->itemData(row, FormatBox::TitleRole).toString();
+            const auto place = list->visualRect(format->model()->index(row, 0)).intersected(list->viewport()->rect());
+            QVERIFY2(title.horizontalAdvance(text) <= place.width() - 2 * Ui::space(Ui::Space::m), qPrintable(text));
+        }
+        format->hidePopup();
     }
     void localReviewKeepsTheClipInTheArchive() {
         auto o = options();
