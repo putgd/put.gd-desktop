@@ -1266,10 +1266,45 @@ void SettingsWindow::updateErrorsBadge(){
  item->setData(Ui::NavigationDelegate::TrailingRole,open>0?QString::number(open):QString{});
  item->setData(Qt::AccessibleDescriptionRole,open>0?putgd::strings::settings::settings_window::open_open(open):QString{});
 }
+namespace {
+// A control that turns itself off while it works loses the keyboard. Qt gives it to the next control and QScrollArea scrolls there,
+// away from the control and its result (#4460). This page holds the keyboard meanwhile and hands it back, unless the person has moved on.
+class SettingsPageScroll final:public QScrollArea {
+ QPointer<QWidget> paused_;
+ void waitFor(QWidget* control){if(paused_)paused_->removeEventFilter(this);paused_=control;if(control)control->installEventFilter(this);}
+ static bool takesTab(const QWidget* control){return (control->focusPolicy()&Qt::TabFocus)&&control->isEnabled()&&control->isVisible();}
+ // Once the control has left the page: the closest one that is in view.
+ QWidget* closestTo(QWidget* gone)const{
+  const auto place=[this](QWidget* control){return control->mapTo(widget(),control->rect().center());};QWidget* closest=nullptr;
+  for(auto* control:widget()->findChildren<QWidget*>())if(takesTab(control)&&!control->visibleRegion().isEmpty()&&(!closest||(place(control)-place(gone)).manhattanLength()<(place(closest)-place(gone)).manhattanLength()))closest=control;
+  return closest;
+ }
+ void handBack(){
+  if(!paused_||!isVisible()||window()->focusWidget()!=this)return;
+  auto* to=!paused_->isVisible()?closestTo(paused_):paused_->isEnabled()?paused_.data():nullptr;
+  if(to){waitFor(nullptr);to->setFocus(Qt::OtherFocusReason);}
+ }
+ void handBackSoon(){QMetaObject::invokeMethod(this,[this]{handBack();},Qt::QueuedConnection);}
+protected:
+ bool focusNextPrevChild(bool next)override{
+  auto* from=focusWidget();
+  if(isVisible()&&from&&from!=this&&(!from->isEnabled()||!from->isVisible())){waitFor(from);setFocus(Qt::OtherFocusReason);handBackSoon();return true;}
+  // Tab meanwhile goes on from that control, not from the top of the page.
+  if(from==this&&paused_)for(auto* at=paused_.data();(at=next?at->nextInFocusChain():at->previousInFocusChain())!=paused_;)
+   if(at!=this&&takesTab(at)){at->setFocus(next?Qt::TabFocusReason:Qt::BacktabFocusReason);if(isAncestorOf(at))ensureWidgetVisible(at);return true;}
+  return QScrollArea::focusNextPrevChild(next);
+ }
+ void focusOutEvent(QFocusEvent* event)override{if(event->reason()!=Qt::ActiveWindowFocusReason&&event->reason()!=Qt::PopupFocusReason)waitFor(nullptr);QScrollArea::focusOutEvent(event);}
+ bool eventFilter(QObject* watched,QEvent* event)override{
+  if(watched==paused_&&(event->type()==QEvent::EnabledChange||event->type()==QEvent::Hide))handBackSoon();
+  return QScrollArea::eventFilter(watched,event);
+ }
+};
+}
 QScrollArea* SettingsWindow::createScrollPage(const QString& title,QVBoxLayout** outBox,QHBoxLayout** outTitleRow){
  // Hidden on purpose (CompactPageHeading); kept true for agents and accessibility.
  static const QHash<QString,QString> pageIntros{{"Shorteners",strings::settings::shorteners::intro()},{"General",putgd::strings::settings::settings_window::startup_notifications_appearance_updates()},{"Capture",putgd::strings::settings::settings_window::region_selection_capture_delay_scrolling()},{"Output",putgd::strings::settings::settings_window::where_captures_go_sharing_local()},{"Text",putgd::strings::settings::settings_window::text_recognition_languages_your_redaction()},{"Shortcuts",putgd::strings::settings::settings_window::global_shortcuts_captures_uploads()},{"Advanced",putgd::strings::settings::settings_window::limits_history_retention_diagnostics_configuration()}};
- auto* body=new Ui::Surface("preferencePage");auto* box=new QVBoxLayout(body);box->setContentsMargins(space(Space::xxl),qMin(Ui::pageHeaderTop(),space(Space::l)),space(Space::xxl),space(Space::xl));box->setSpacing(space(Space::xxl));box->setAlignment(Qt::AlignTop);auto* header=new QWidget(body);header->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Maximum);auto* headerBox=new QVBoxLayout(header);headerBox->setContentsMargins(0,0,0,0);headerBox->setSpacing(space(Space::s));auto* heading=new QLabel(pageName(title),header);Ui::role(heading,"title");heading->setMinimumHeight(Ui::scaled(Ui::Metric::control));heading->setAlignment(Qt::AlignLeft|Qt::AlignVCenter);auto* titleRow=new QHBoxLayout;titleRow->setContentsMargins(0,0,0,0);titleRow->setSpacing(space(Space::l));titleRow->addWidget(heading,1,Qt::AlignVCenter);headerBox->addLayout(titleRow);auto* intro=new QLabel(pageIntros.value(title),header);intro->setWordWrap(true);Ui::role(intro,"muted");headerBox->addWidget(intro);addPreferenceWidget(box,header);auto* scroll=new QScrollArea;scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);scroll->setWidget(body);
+ auto* body=new Ui::Surface("preferencePage");auto* box=new QVBoxLayout(body);box->setContentsMargins(space(Space::xxl),qMin(Ui::pageHeaderTop(),space(Space::l)),space(Space::xxl),space(Space::xl));box->setSpacing(space(Space::xxl));box->setAlignment(Qt::AlignTop);auto* header=new QWidget(body);header->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Maximum);auto* headerBox=new QVBoxLayout(header);headerBox->setContentsMargins(0,0,0,0);headerBox->setSpacing(space(Space::s));auto* heading=new QLabel(pageName(title),header);Ui::role(heading,"title");heading->setMinimumHeight(Ui::scaled(Ui::Metric::control));heading->setAlignment(Qt::AlignLeft|Qt::AlignVCenter);auto* titleRow=new QHBoxLayout;titleRow->setContentsMargins(0,0,0,0);titleRow->setSpacing(space(Space::l));titleRow->addWidget(heading,1,Qt::AlignVCenter);headerBox->addLayout(titleRow);auto* intro=new QLabel(pageIntros.value(title),header);intro->setWordWrap(true);Ui::role(intro,"muted");headerBox->addWidget(intro);addPreferenceWidget(box,header);auto* scroll=new SettingsPageScroll;scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);scroll->setWidget(body);
  if(Ui::hasHannahBackdrop(this)){Ui::transparentView(scroll);body->setAutoFillBackground(false);}
  heading->setObjectName("settingsPageHeading"+title);intro->setObjectName("settingsPageDescription"+title);new CompactPageHeading(scroll,heading,intro,false,title=="Shortcuts"?space(Space::s):-1);Ui::responsiveColumns(titleRow,scroll->viewport(),400);scroll->setProperty(kPageKey,title);
  const int idx=pageIndex(title);
@@ -2278,7 +2313,7 @@ void SettingsWindow::ensureDestinations(){
  auto* destinationContent=new QWidget;destinationContent->setObjectName("destinationContent");auto* destinationContentLayout=new QVBoxLayout(destinationContent);destinationContentLayout->setContentsMargins(0,0,0,0);destinationContentLayout->setSpacing(0);
  destinationReceipt_=Ui::floatingFeedback(destinationContent);
  destinationPane->insertWidget(0,destinationContent,1);
- auto* destinationBody=destinationBody_=new Ui::Surface("preferencePage");auto* pageLayout=new QVBoxLayout(destinationBody);pageLayout->setContentsMargins(space(Space::xxl),qMin(Ui::pageHeaderTop(),space(Space::l)),space(Space::xxl),space(Space::xl));pageLayout->setSpacing(space(Space::xxl));pageLayout->setAlignment(Qt::AlignTop);auto* destinationScroll=destinationScroll_=new QScrollArea;destinationScroll->setObjectName("destinationScroll");destinationScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);destinationScroll->setWidgetResizable(true);destinationScroll->setFrameShape(QFrame::NoFrame);destinationScroll->setWidget(destinationBody);destinationContentLayout->addWidget(destinationScroll,1);
+ auto* destinationBody=destinationBody_=new Ui::Surface("preferencePage");auto* pageLayout=new QVBoxLayout(destinationBody);pageLayout->setContentsMargins(space(Space::xxl),qMin(Ui::pageHeaderTop(),space(Space::l)),space(Space::xxl),space(Space::xl));pageLayout->setSpacing(space(Space::xxl));pageLayout->setAlignment(Qt::AlignTop);auto* destinationScroll=destinationScroll_=new SettingsPageScroll;destinationScroll->setObjectName("destinationScroll");destinationScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);destinationScroll->setWidgetResizable(true);destinationScroll->setFrameShape(QFrame::NoFrame);destinationScroll->setWidget(destinationBody);destinationContentLayout->addWidget(destinationScroll,1);
  auto* emptyDestinations=new QLabel;emptyDestinations->setObjectName("destinationsEmpty");emptyDestinations->setWordWrap(true);emptyDestinations->setAlignment(Qt::AlignCenter);Ui::role(emptyDestinations,"muted");
  {
   namespace labels=strings::settings::settings_window;
