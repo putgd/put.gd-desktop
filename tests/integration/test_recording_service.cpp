@@ -1956,7 +1956,7 @@ for line in sys.stdin:
   const QString dataRoot=h.dir.filePath("data");
   const QString outDir=h.dir.filePath("hung-folder");QVERIFY(QDir().mkpath(outDir));
   const QString dstHung=outDir+"/hung-clip.mp4";
-  h.operations->recording().setSaveCopyShutdownTimeoutsForTesting(50,200);
+  h.operations->recording().setSaveCopyShutdownStallTimeoutForTesting(50);
   h.operations->recording().setSaveCopyWorkerExitHookForTesting([gate]{gate->exited.store(true);});
   h.operations->recording().setSaveCopyHooksForTesting(
    [](const QString&,const QString&,bool){return RecordingService::CopyPlacement::CrossDevice;},
@@ -2408,6 +2408,275 @@ for line in sys.stdin:
    QVERIFY(restarted.takeRecoveredRecordingCopies().isEmpty());
    QVERIFY(!QDir(dataRoot+QStringLiteral("/recovered-recordings")).exists());
    restarted.shutdown();
+  }
+ }
+ // Slow cross-FS copy that streams steady progress for > 15 s during shutdown() finishes
+ // completely under the real default 10 s stall timeout (no total cap while progressing)
+ // and lands intact (0600, no .part, empty pending-copies/, no next-start recovery notice).
+ void crossFsSaveCopySlowProgressExceedsFifteenSecondsDuringShutdown(){
+  auto readFile=[](const QString& path){
+   QFile f(path);
+   return f.open(QIODevice::ReadOnly)?f.readAll():QByteArray();
+  };
+  const auto noPartFiles=[](const QString& dir){
+   for(const auto& name:QDir(dir).entryList(QDir::Files|QDir::Hidden))
+    if(name.endsWith(QStringLiteral(".part")))return false;
+   return true;
+  };
+  constexpr qint64 chunkSize=128*1024;
+  constexpr int chunkCount=17;
+  QByteArray payload;
+  payload.reserve(int(chunkCount*chunkSize));
+  for(int i=0;i<chunkCount;++i)payload.append(int(chunkSize),char('A'+(i%26)));
+  const qint64 totalBytes=payload.size();
+
+  struct Gate {
+   std::atomic_bool entered{false};
+   std::atomic_bool exited{false};
+   std::atomic_bool abort{false};
+   std::atomic<const std::atomic_bool*> cancel{nullptr};
+   QSemaphore allowStream;
+  };
+  auto gate=std::make_shared<Gate>();
+  bool released=false;
+  Harness h(true);PUTGD_TRY_VERIFY(h.operations->ready());
+  const auto unblock=qScopeGuard([&]{
+   gate->abort.store(true,std::memory_order_release);
+   if(!released)gate->allowStream.release();
+  });
+  const auto id=reviewing(h);QVERIFY(!id.isEmpty());
+  h.backend->exportBytes=payload;
+  const QString dataRoot=h.dir.filePath("data");
+  const QString pendingDir=dataRoot+QStringLiteral("/recording/pending-copies");
+  const QString outDir=h.dir.filePath("slow-progress-out");QVERIFY(QDir().mkpath(outDir));
+  const QString dst=outDir+"/slow-progress.mp4";
+  h.operations->recording().setSaveCopyWorkerExitHookForTesting([gate]{
+   gate->exited.store(true,std::memory_order_release);
+  });
+  h.operations->recording().setSaveCopyHooksForTesting(
+   [](const QString&,const QString&,bool){return RecordingService::CopyPlacement::CrossDevice;},
+   [gate](QThread*,const std::atomic_bool& cancel){
+    gate->cancel.store(&cancel,std::memory_order_release);
+   },
+   [gate,totalBytes](const QString&,qint64 bytesWritten){
+    if(!gate->entered.exchange(true,std::memory_order_acq_rel)){
+     gate->allowStream.acquire();
+    }
+    if(bytesWritten>=totalBytes)return;
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(1000);
+    while(std::chrono::steady_clock::now()<deadline){
+     const auto* cancel=gate->cancel.load(std::memory_order_acquire);
+     if(gate->abort.load(std::memory_order_acquire)||(cancel&&cancel->load()))return;
+     std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+   });
+  QVERIFY(!h.rec("saveCopy",{{"id",id},{"path",dst}}).error);
+  PUTGD_TRY_VERIFY(gate->entered.load(std::memory_order_acquire));
+
+  QElapsedTimer elapsed;
+  elapsed.start();
+  released=true;
+  gate->allowStream.release();
+  h.operations->shutdown();
+  const qint64 shutdownMs=elapsed.elapsed();
+  QVERIFY2(shutdownMs>=15500,qPrintable(QStringLiteral("expected > 15 s slow copy during shutdown, took %1 ms").arg(shutdownMs)));
+  QVERIFY(gate->exited.load(std::memory_order_acquire));
+  QVERIFY(QFileInfo::exists(dst));
+  struct stat dstSt{};
+  QCOMPARE(::lstat(QFile::encodeName(dst).constData(),&dstSt),0);
+  QVERIFY(S_ISREG(dstSt.st_mode));
+  QCOMPARE(dstSt.st_mode&mode_t(0777),mode_t(0600));
+  QCOMPARE(readFile(dst),payload);
+  QVERIFY(noPartFiles(outDir));
+  QVERIFY(QDir(pendingDir).entryList(QDir::Files|QDir::Hidden|QDir::System|QDir::NoDotAndDotDot).isEmpty());
+
+  h.server.reset();h.history.reset();h.operations.reset();
+  OperationService restarted(dataRoot,h.settings,h.registry,h.source);
+  QSignalSpy recoveredSpy(&restarted,&OperationService::recordingCopiesRecovered);
+  PUTGD_TRY_VERIFY(restarted.ready());
+  QCOMPARE(recoveredSpy.count(),0);
+  QVERIFY(restarted.takeRecoveredRecordingCopies().isEmpty());
+  QVERIFY(!QDir(dataRoot+QStringLiteral("/recovered-recordings")).exists());
+  restarted.shutdown();
+ }
+ // A 5-second zero-progress pause mid-copy during shutdown() stays under the default 10 s
+ // stall timeout, resumes cleanly, and lands intact at the chosen destination.
+ void crossFsSaveCopyFiveSecondPauseDuringShutdownCompletes(){
+  auto readFile=[](const QString& path){
+   QFile f(path);
+   return f.open(QIODevice::ReadOnly)?f.readAll():QByteArray();
+  };
+  const auto noPartFiles=[](const QString& dir){
+   for(const auto& name:QDir(dir).entryList(QDir::Files|QDir::Hidden))
+    if(name.endsWith(QStringLiteral(".part")))return false;
+   return true;
+  };
+  constexpr qint64 chunkSize=128*1024;
+  constexpr int chunkCount=4;
+  QByteArray payload;
+  payload.reserve(int(chunkCount*chunkSize));
+  for(int i=0;i<chunkCount;++i)payload.append(int(chunkSize),char('a'+(i%26)));
+
+  struct Gate {
+   std::atomic_bool entered{false};
+   std::atomic_bool exited{false};
+   std::atomic_bool abort{false};
+   std::atomic<const std::atomic_bool*> cancel{nullptr};
+   QSemaphore allowStream;
+  };
+  auto gate=std::make_shared<Gate>();
+  bool released=false;
+  Harness h(true);PUTGD_TRY_VERIFY(h.operations->ready());
+  const auto unblock=qScopeGuard([&]{
+   gate->abort.store(true,std::memory_order_release);
+   if(!released)gate->allowStream.release();
+  });
+  const auto id=reviewing(h);QVERIFY(!id.isEmpty());
+  h.backend->exportBytes=payload;
+  const QString dataRoot=h.dir.filePath("data");
+  const QString pendingDir=dataRoot+QStringLiteral("/recording/pending-copies");
+  const QString outDir=h.dir.filePath("mid-pause-out");QVERIFY(QDir().mkpath(outDir));
+  const QString dst=outDir+"/mid-pause.mp4";
+  h.operations->recording().setSaveCopyWorkerExitHookForTesting([gate]{
+   gate->exited.store(true,std::memory_order_release);
+  });
+  h.operations->recording().setSaveCopyHooksForTesting(
+   [](const QString&,const QString&,bool){return RecordingService::CopyPlacement::CrossDevice;},
+   [gate](QThread*,const std::atomic_bool& cancel){
+    gate->cancel.store(&cancel,std::memory_order_release);
+   },
+   [gate](const QString&,qint64){
+    if(gate->entered.exchange(true,std::memory_order_acq_rel))return;
+    gate->allowStream.acquire();
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(5100);
+    while(std::chrono::steady_clock::now()<deadline){
+     const auto* cancel=gate->cancel.load(std::memory_order_acquire);
+     if(gate->abort.load(std::memory_order_acquire)||(cancel&&cancel->load()))return;
+     std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+   });
+  QVERIFY(!h.rec("saveCopy",{{"id",id},{"path",dst}}).error);
+  PUTGD_TRY_VERIFY(gate->entered.load(std::memory_order_acquire));
+
+  QElapsedTimer elapsed;
+  elapsed.start();
+  released=true;
+  gate->allowStream.release();
+  h.operations->shutdown();
+  const qint64 shutdownMs=elapsed.elapsed();
+  QVERIFY2(shutdownMs>=5000,qPrintable(QStringLiteral("expected >= 5 s pause during shutdown, took %1 ms").arg(shutdownMs)));
+  QVERIFY(gate->exited.load(std::memory_order_acquire));
+  QVERIFY(QFileInfo::exists(dst));
+  struct stat dstSt{};
+  QCOMPARE(::lstat(QFile::encodeName(dst).constData(),&dstSt),0);
+  QVERIFY(S_ISREG(dstSt.st_mode));
+  QCOMPARE(dstSt.st_mode&mode_t(0777),mode_t(0600));
+  QCOMPARE(readFile(dst),payload);
+  QVERIFY(noPartFiles(outDir));
+  QVERIFY(QDir(pendingDir).entryList(QDir::Files|QDir::Hidden|QDir::System|QDir::NoDotAndDotDot).isEmpty());
+
+  h.server.reset();h.history.reset();h.operations.reset();
+  OperationService restarted(dataRoot,h.settings,h.registry,h.source);
+  QSignalSpy recoveredSpy(&restarted,&OperationService::recordingCopiesRecovered);
+  PUTGD_TRY_VERIFY(restarted.ready());
+  QCOMPARE(recoveredSpy.count(),0);
+  QVERIFY(restarted.takeRecoveredRecordingCopies().isEmpty());
+  QVERIFY(!QDir(dataRoot+QStringLiteral("/recovered-recordings")).exists());
+  restarted.shutdown();
+ }
+ // A permanently hung write (zero progress) during shutdown() returns after the real default
+ // ~10 s stall timeout, detaches the worker safely, and recovers the intact copy on next start.
+ void crossFsSaveCopyPermanentHangDetachesAfterTenSecondsAndRecovers(){
+  auto readFile=[](const QString& path){
+   QFile f(path);
+   return f.open(QIODevice::ReadOnly)?f.readAll():QByteArray();
+  };
+  const auto noPartFiles=[](const QString& dir){
+   for(const auto& name:QDir(dir).entryList(QDir::Files|QDir::Hidden))
+    if(name.endsWith(QStringLiteral(".part")))return false;
+   return true;
+  };
+  constexpr qint64 chunkSize=128*1024;
+  QByteArray payload;
+  payload.reserve(int(2*chunkSize));
+  payload.append(int(chunkSize),'H');
+  payload.append(int(chunkSize),'Z');
+
+  struct Gate {
+   std::atomic_bool entered{false};
+   std::atomic_bool exited{false};
+   QSemaphore allowUnblock;
+  };
+  auto gate=std::make_shared<Gate>();
+  bool released=false;
+  Harness h(true);PUTGD_TRY_VERIFY(h.operations->ready());
+  const auto unblock=qScopeGuard([&]{if(!released)gate->allowUnblock.release();});
+  const auto id=reviewing(h);QVERIFY(!id.isEmpty());
+  h.backend->exportBytes=payload;
+  const QString dataRoot=h.dir.filePath("data");
+  const QString pendingDir=dataRoot+QStringLiteral("/recording/pending-copies");
+  const QString outDir=h.dir.filePath("perm-hang-out");QVERIFY(QDir().mkpath(outDir));
+  const QString dstHung=outDir+"/hung-ten-sec.mp4";
+  h.operations->recording().setSaveCopyWorkerExitHookForTesting([gate]{
+   gate->exited.store(true,std::memory_order_release);
+  });
+  h.operations->recording().setSaveCopyHooksForTesting(
+   [](const QString&,const QString&,bool){return RecordingService::CopyPlacement::CrossDevice;},
+   {},
+   [gate](const QString&,qint64){
+    if(!gate->entered.exchange(true,std::memory_order_acq_rel)){
+     gate->allowUnblock.acquire();
+    }
+   });
+  QVERIFY(!h.rec("saveCopy",{{"id",id},{"path",dstHung}}).error);
+  PUTGD_TRY_VERIFY(gate->entered.load(std::memory_order_acquire));
+
+  QElapsedTimer elapsed;
+  elapsed.start();
+  h.operations->shutdown();
+  h.server.reset();
+  h.history.reset();
+  h.operations.reset();
+  const qint64 shutdownMs=elapsed.elapsed();
+  const qint64 maxAllowedMs=10000+putgd::test::scaled(3000);
+  QVERIFY2(shutdownMs>=9500&&shutdownMs<maxAllowedMs,
+   qPrintable(QStringLiteral("expected ~10 s stall timeout (9500..%1 ms), took %2 ms").arg(maxAllowedMs).arg(shutdownMs)));
+  QVERIFY(!QFileInfo::exists(dstHung));
+  QCOMPARE(QDir(pendingDir).entryList(QStringList{"*.json"},QDir::Files).size(),1);
+  QCOMPARE(QDir(pendingDir).entryList(QStringList{"*.mp4"},QDir::Files).size(),1);
+
+  // Release the hung worker and wait for it to unwind cleanly for ASan/LSan hygiene.
+  released=true;
+  gate->allowUnblock.release();
+  PUTGD_TRY_VERIFY(gate->exited.load(std::memory_order_acquire));
+  QVERIFY(!QFileInfo::exists(dstHung));
+  QVERIFY(noPartFiles(outDir));
+
+  // Next startup recovers the full recording once.
+  {
+   OperationService restarted(dataRoot,h.settings,h.registry,h.source);
+   QSignalSpy recoveredSpy(&restarted,&OperationService::recordingCopiesRecovered);
+   PUTGD_TRY_VERIFY(restarted.ready());
+   QCOMPARE(recoveredSpy.count(),1);
+   const QJsonArray copies=recoveredSpy.at(0).at(0).toJsonArray();
+   QCOMPARE(copies.size(),1);
+   const QString recoveredPath=copies.first().toObject()["path"].toString();
+   QCOMPARE(recoveredPath,dataRoot+QStringLiteral("/recovered-recordings/hung-ten-sec.mp4"));
+   struct stat recSt{};
+   QCOMPARE(::lstat(QFile::encodeName(recoveredPath).constData(),&recSt),0);
+   QVERIFY(S_ISREG(recSt.st_mode));
+   QCOMPARE(recSt.st_mode&mode_t(0777),mode_t(0600));
+   QCOMPARE(readFile(recoveredPath),payload);
+   QVERIFY(QDir(pendingDir).entryList(QDir::Files|QDir::Hidden|QDir::System|QDir::NoDotAndDotDot).isEmpty());
+   restarted.shutdown();
+  }
+  {
+   OperationService restarted2(dataRoot,h.settings,h.registry,h.source);
+   QSignalSpy recoveredSpy2(&restarted2,&OperationService::recordingCopiesRecovered);
+   PUTGD_TRY_VERIFY(restarted2.ready());
+   QCOMPARE(recoveredSpy2.count(),0);
+   QVERIFY(restarted2.takeRecoveredRecordingCopies().isEmpty());
+   restarted2.shutdown();
   }
  }
 };

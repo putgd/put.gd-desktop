@@ -197,7 +197,9 @@ CopyResult copyFdToDestination(
         if (dstFd >= 0) ::close(dstFd);
         if (!committed) ::unlink(partBytes.constData());
     });
-    std::vector<char> buffer(256 * 1024);
+    // 128 KiB chunks align with Linux FUSE max_write and keep progress timestamps
+    // advancing well within the 10 s shutdown stall bound even on very slow (~20-50 KB/s) folders.
+    std::vector<char> buffer(128 * 1024);
     qint64 totalWritten = 0;
     for (;;) {
         if (cancel && cancel->load()) return CopyResult::Cancelled;
@@ -484,17 +486,16 @@ void RecordingService::shutdown() {
         std::lock_guard<std::mutex> lock(saveCopyGate_->mutex);
         saveCopyGate_->service = nullptr;
     }
-    // Wait with progress-aware bounds for any in-flight cross-FS Save a copy worker.
-    // A copy finishing within the grace window commits cleanly and unlinks its pending handoff;
-    // a stalled or slow folder is detached promptly with its pending-copies/ handoff intact
-    // so next startup recovers the full recording without hanging Quit.
+    // Wait for any in-flight cross-FS Save a copy worker as long as bytes keep advancing.
+    // A progressing copy finishes and commits cleanly (unlinking its pending handoff);
+    // a stalled folder (no progress for saveCopyStallTimeoutMs_) is detached with its
+    // pending-copies/ handoff intact so next startup recovers the full recording without hanging Quit.
     const qint64 shutdownStartMs = steadyNowMs();
     for (auto& worker : saveCopyWorkers_) {
         if (!worker.thread.joinable()) continue;
         const auto& task = worker.task;
         const bool discarded = task->discardPending.load();
-        const int stallLimit = discarded ? 100 : std::max(0, saveCopyStallTimeoutMs_);
-        const int maxLimit = discarded ? 100 : std::max(stallLimit, saveCopyMaxTimeoutMs_);
+        const qint64 stallLimit = discarded ? 100 : std::max(0, saveCopyStallTimeoutMs_);
         bool finished = false;
         {
             std::unique_lock<std::mutex> lock(task->mutex);
@@ -504,14 +505,14 @@ void RecordingService::shutdown() {
                     break;
                 }
                 const qint64 nowMs = steadyNowMs();
-                const qint64 totalElapsed = nowMs - shutdownStartMs;
-                const qint64 stallElapsed = discarded
-                    ? totalElapsed
-                    : (nowMs - task->lastProgressMs.load(std::memory_order_relaxed));
-                if (totalElapsed >= maxLimit || stallElapsed >= stallLimit) break;
-                const qint64 remainingTotal = maxLimit - totalElapsed;
+                const qint64 stallElapsed = std::max<qint64>(
+                    0,
+                    discarded
+                        ? (nowMs - shutdownStartMs)
+                        : (nowMs - task->lastProgressMs.load(std::memory_order_relaxed)));
+                if (stallElapsed >= stallLimit) break;
                 const qint64 remainingStall = stallLimit - stallElapsed;
-                const qint64 sliceMs = std::min<qint64>({200, remainingTotal, remainingStall});
+                const qint64 sliceMs = std::min<qint64>(200, remainingStall);
                 if (sliceMs <= 0) break;
                 task->cv.wait_for(lock, std::chrono::milliseconds(sliceMs), [&] { return task->finished; });
             }

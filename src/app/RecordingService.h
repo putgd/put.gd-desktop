@@ -127,9 +127,8 @@ public:
         saveCopyWorkerHookForTesting_ = std::move(workerHook);
         saveCopyChunkHookForTesting_ = std::move(chunkHook);
     }
-    void setSaveCopyShutdownTimeoutsForTesting(int stallMs, int maxMs) {
+    void setSaveCopyShutdownStallTimeoutForTesting(int stallMs) {
         saveCopyStallTimeoutMs_ = stallMs;
-        saveCopyMaxTimeoutMs_ = maxMs;
     }
     void setSaveCopyWorkerExitHookForTesting(std::function<void()> hook) {
         saveCopyWorkerExitHookForTesting_ = std::move(hook);
@@ -308,8 +307,7 @@ private:
     QThreadPool diagnosticCopies_{this};
     std::shared_ptr<ServiceGate> saveCopyGate_;
     std::vector<SaveCopyWorker> saveCopyWorkers_;
-    int saveCopyStallTimeoutMs_ = 3000;
-    int saveCopyMaxTimeoutMs_ = 15000;
+    int saveCopyStallTimeoutMs_ = 10000;
     SaveCopyRenameHook saveCopyRenameHookForTesting_;
     SaveCopyWorkerHook saveCopyWorkerHookForTesting_;
     SaveCopyChunkHook saveCopyChunkHookForTesting_;
