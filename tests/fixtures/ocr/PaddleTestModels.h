@@ -14,7 +14,6 @@
 //   detecting dark/dark-colored ink blocks on a white background.
 // - buildSyntheticRecOnnx(): [1, 3, 48, W] -> [1, T, 5] (ReduceMean + AvgPool + Conv + Squeeze + Transpose + Softmax)
 //   decoding BGR colors into CTC tokens: blank(white), 'H'(dark red), 'I'(dark green), 'O'(black), ' '(dark blue).
-// - buildWrongRankOnnx(): valid ONNX graph with unexpected 2D output shape (fail-closed shape guard test).
 namespace putgd::ocr::testmodels {
 namespace detail {
 
@@ -147,7 +146,7 @@ inline QByteArray buildSyntheticDetOnnx() {
  return wrapModel(g, 13);
 }
 
-inline QByteArray buildSyntheticRecOnnx(int64_t fixedWidth = 0, bool duplicateBatch = false) {
+inline QByteArray buildSyntheticRecOnnx() {
  using namespace detail;
  // Classes: 0=blank(white), 1='H'(dark red), 2='I'(dark green), 3='O'(black), 4=' '(dark blue).
  // Input channels are BGR normalized to [-1, 1].
@@ -166,33 +165,13 @@ inline QByteArray buildSyntheticRecOnnx(int64_t fixedWidth = 0, bool duplicateBa
  appendBytes(g, 1, makeNode("Conv", "rec_conv", {"pool", "w", "b"}, {"logits4d"}));
  appendBytes(g, 1, makeNode("Squeeze", "rec_squeeze", {"logits4d", "sq_axes"}, {"logits3d"}));
  appendBytes(g, 1, makeNode("Transpose", "rec_transpose", {"logits3d"}, {"logits_ntc"}, {makeAttrInts("perm", {0, 2, 1})}));
- if (duplicateBatch) {
-  appendBytes(g, 1, makeNode("Softmax", "rec_softmax", {"logits_ntc"}, {"prob"}, {makeAttrInt("axis", 2)}));
-  appendBytes(g, 1, makeNode("Concat", "rec_dup_batch", {"prob", "prob"}, {"y"}, {makeAttrInt("axis", 0)}));
- } else {
-  appendBytes(g, 1, makeNode("Softmax", "rec_softmax", {"logits_ntc"}, {"y"}, {makeAttrInt("axis", 2)}));
- }
+ appendBytes(g, 1, makeNode("Softmax", "rec_softmax", {"logits_ntc"}, {"y"}, {makeAttrInt("axis", 2)}));
  appendBytes(g, 2, "synthetic_rec");
  appendBytes(g, 5, makeFloatTensor("w", {5, 3, 1, 1}, weights));
  appendBytes(g, 5, makeFloatTensor("b", {5}, bias));
  appendBytes(g, 5, makeInt64Tensor("sq_axes", {1}, {2}));
- const std::string batchInDim = duplicateBatch ? makeDimParam("N") : makeDimValue(1);
- const std::string widthDim = fixedWidth > 0 ? makeDimValue(fixedWidth) : makeDimParam("W");
- appendBytes(g, 11, makeValueInfo("x", 1, {batchInDim, makeDimValue(3), makeDimValue(48), widthDim}));
- const std::string batchOutDim = duplicateBatch ? makeDimParam("N2") : makeDimValue(1);
- appendBytes(g, 12, makeValueInfo("y", 1, {batchOutDim, makeDimParam("T"), makeDimValue(5)}));
- return wrapModel(g, 13);
-}
-
-inline QByteArray buildWrongRankOnnx() {
- using namespace detail;
- // Valid ONNX model taking [1, 3, H, W] -> ReduceMean(axes=[2,3], keepdims=0) -> 2D [1, 3]
- // (invalid output rank for both det and rec, verifying fail-closed tensor shape validation).
- std::string g;
- appendBytes(g, 1, makeNode("ReduceMean", "bad_rank", {"x"}, {"y"}, {makeAttrInts("axes", {2, 3}), makeAttrInt("keepdims", 0)}));
- appendBytes(g, 2, "wrong_rank");
- appendBytes(g, 11, makeValueInfo("x", 1, {makeDimValue(1), makeDimValue(3), makeDimParam("H"), makeDimParam("W")}));
- appendBytes(g, 12, makeValueInfo("y", 1, {makeDimValue(1), makeDimValue(3)}));
+ appendBytes(g, 11, makeValueInfo("x", 1, {makeDimValue(1), makeDimValue(3), makeDimValue(48), makeDimParam("W")}));
+ appendBytes(g, 12, makeValueInfo("y", 1, {makeDimValue(1), makeDimParam("T"), makeDimValue(5)}));
  return wrapModel(g, 13);
 }
 

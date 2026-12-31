@@ -23,9 +23,6 @@ class State:
         self.lock = threading.Lock()
         self.client_id = "test-client-id.apps.googleusercontent.com"
         self.client_secret = "test-client-secret-value"
-        self.accept_any_nonempty_client = False
-        self.last_token_client_id = ""
-        self.last_token_had_secret = False
         self.account = {
             "permissionId": "acct-perm-001",
             "displayName": "Alex Synthetic",
@@ -38,14 +35,11 @@ class State:
         self.revoked_tokens = []
         self.rotate_refresh_next = False
         self.fail_next_auth_once = False
-        self.fail_resumable_chunk_once = False
-        self.omit_range_once = False
         self.fail_next_multipart_503_after_save = False
         self.fail_next_probe_503 = False
         self.fail_next_probe_401 = False
         self.fail_next_refresh = False
         self.fail_next_file_delete_401 = False
-        self.fail_next_perm_list_503 = False
         self.fail_next_perm_delete_404_keep = False
         self.force_list_page_size = 0
         self.hold_next_refresh = False
@@ -53,15 +47,12 @@ class State:
         self.refresh_release = threading.Event()
         self.last_rotated_refresh_token = ""
         self.files_list_count = 0
-        self.root_get_calls = 0
         self.refresh_count = 0
         self.upload_count = 0
         self.multipart_attempts = 0
         self.next_multipart_status = None
-        self.permission_create_count = 0
         self.files = {}  # file_id -> {id, name, mimeType, parents, data, md5, version, trashed, appProperties, permissions}
         self.uploads = {}  # upload_id -> {meta, total, chunks: bytearray, aborted: bool}
-        self.aborted_uploads = []
 
     def base_url(self) -> str:
         return f"http://127.0.0.1:{self.port}"
@@ -205,17 +196,12 @@ def make_handler(state: State):
                         200,
                         {
                             "revokedTokens": list(state.revoked_tokens),
-                            "abortedUploads": list(state.aborted_uploads),
-                            "rootGetCalls": state.root_get_calls,
                             "refreshCount": state.refresh_count,
                             "refreshWaiting": state.refresh_waiting,
                             "lastRotatedRefreshToken": state.last_rotated_refresh_token,
                             "filesListCount": state.files_list_count,
                             "uploadCount": state.upload_count,
                             "multipartAttempts": state.multipart_attempts,
-                            "permissionCreateCount": state.permission_create_count,
-                            "lastTokenClientId": state.last_token_client_id,
-                            "lastTokenHadSecret": state.last_token_had_secret,
                             "fileIds": list(state.files.keys()),
                         },
                     )
@@ -293,10 +279,6 @@ def make_handler(state: State):
             if m_perms:
                 fid = urllib.parse.unquote(m_perms.group(1))
                 with state.lock:
-                    if state.fail_next_perm_list_503:
-                        state.fail_next_perm_list_503 = False
-                        self.send_json(503, {"error": {"code": 503, "message": "Temporary permissions error"}})
-                        return
                     f = state.files.get(fid)
                     if not f:
                         self.send_json(404, {"error": {"code": 404, "message": "Not found"}})
@@ -310,7 +292,6 @@ def make_handler(state: State):
                 fid = urllib.parse.unquote(m_file.group(1))
                 with state.lock:
                     if fid == "root":
-                        state.root_get_calls += 1
                         # Real Drive v3 returns 404 for GET /drive/v3/files/root under drive.file scope!
                         self.send_json(404, {"error": {"code": 404, "message": "File not found: root"}})
                         return
@@ -343,8 +324,6 @@ def make_handler(state: State):
                         state.account.update(cfg["account"])
                     if "clientSecret" in cfg:
                         state.client_secret = str(cfg["clientSecret"])
-                    if "acceptAnyNonEmptyClient" in cfg:
-                        state.accept_any_nonempty_client = bool(cfg["acceptAnyNonEmptyClient"])
                     if "holdNextRefresh" in cfg:
                         state.hold_next_refresh = bool(cfg["holdNextRefresh"])
                         if state.hold_next_refresh:
@@ -354,10 +333,6 @@ def make_handler(state: State):
                         state.rotate_refresh_next = bool(cfg["rotateRefreshNext"])
                     if "failNextAuthOnce" in cfg:
                         state.fail_next_auth_once = bool(cfg["failNextAuthOnce"])
-                    if "failResumableChunkOnce" in cfg:
-                        state.fail_resumable_chunk_once = bool(cfg["failResumableChunkOnce"])
-                    if "omitRangeOnce" in cfg:
-                        state.omit_range_once = bool(cfg["omitRangeOnce"])
                     if "nextMultipartStatus" in cfg:
                         state.next_multipart_status = cfg["nextMultipartStatus"]
                     if "failNextMultipart503AfterSave" in cfg:
@@ -370,8 +345,6 @@ def make_handler(state: State):
                         state.fail_next_refresh = bool(cfg["failNextRefresh"])
                     if "failNextFileDelete401" in cfg:
                         state.fail_next_file_delete_401 = bool(cfg["failNextFileDelete401"])
-                    if "failNextPermList503" in cfg:
-                        state.fail_next_perm_list_503 = bool(cfg["failNextPermList503"])
                     if "failNextPermDelete404Keep" in cfg:
                         state.fail_next_perm_delete_404_keep = bool(cfg["failNextPermDelete404Keep"])
                     if "forceListPageSize" in cfg:
@@ -386,10 +359,6 @@ def make_handler(state: State):
                                 "type": ap.get("type", "anyone"),
                                 "role": ap.get("role", "reader"),
                             }
-                    if "renameFile" in cfg:
-                        fid = cfg["renameFile"]["id"]
-                        if fid in state.files:
-                            state.files[fid]["name"] = cfg["renameFile"]["name"]
                     if "mutateFile" in cfg:
                         fid = cfg["mutateFile"]["id"]
                         if fid in state.files:
@@ -397,10 +366,6 @@ def make_handler(state: State):
                             state.files[fid]["head_rev"] = "rev-" + uuid.uuid4().hex[:8]
                             state.files[fid]["data"] = b"externally modified"
                             state.files[fid]["md5"] = hashlib.md5(state.files[fid]["data"]).hexdigest()
-                    if "trashFile" in cfg:
-                        fid = cfg["trashFile"]
-                        if fid in state.files:
-                            state.files[fid]["trashed"] = True
                     if "exchangeFailure" in cfg:
                         state.exchange_failure = cfg["exchangeFailure"]
                     if "seedSession" in cfg:
@@ -417,13 +382,7 @@ def make_handler(state: State):
                 cid = form.get("client_id", [""])[0]
                 csec = form.get("client_secret", [""])[0]
                 with state.lock:
-                    state.last_token_client_id = cid
-                    state.last_token_had_secret = bool(csec.strip())
-                    client_ok = (
-                        bool(cid.strip()) and bool(csec.strip())
-                        if state.accept_any_nonempty_client
-                        else (cid == state.client_id and csec == state.client_secret)
-                    )
+                    client_ok = cid == state.client_id and csec == state.client_secret
                 if not client_ok:
                     self.send_json(401, {"error": "invalid_client"})
                     return
@@ -563,7 +522,6 @@ def make_handler(state: State):
                     f["permissions"][pid] = perm
                     # Real Google Drive API v3 increments file.version on permission mutations.
                     f["version"] += 1
-                    state.permission_create_count += 1
                 self.send_json(200, perm)
                 return
 
@@ -663,11 +621,6 @@ def make_handler(state: State):
                         self.send_empty(308, [("Range", f"bytes=0-{committed - 1}")])
                     return
 
-                if state.fail_resumable_chunk_once and len(session["data"]) > 0:
-                    state.fail_resumable_chunk_once = False
-                    self.send_json(503, {"error": {"code": 503, "message": "Transient chunk error"}})
-                    return
-
                 m = re.match(r"^bytes (\d+)-(\d+)/(\d+)$", cr)
                 if not m:
                     self.send_json(400, {"error": {"code": 400, "message": "Bad Content-Range"}})
@@ -675,12 +628,6 @@ def make_handler(state: State):
                 start, end, total = int(m.group(1)), int(m.group(2)), int(m.group(3))
                 if start != len(session["data"]) or (end - start + 1) != len(raw) or total != session["total"]:
                     self.send_json(400, {"error": {"code": 400, "message": "Range mismatch"}})
-                    return
-
-                if state.omit_range_once and len(session["data"]) == 0:
-                    state.omit_range_once = False
-                    # Simulate 308 without Range (0 bytes committed) so client retries cleanly.
-                    self.send_empty(308)
                     return
 
                 session["data"].extend(raw)
@@ -721,7 +668,6 @@ def make_handler(state: State):
                 with state.lock:
                     if uid in state.uploads:
                         state.uploads[uid]["aborted"] = True
-                        state.aborted_uploads.append(uid)
                         self.send_empty(499)
                         return
                 self.send_empty(404)

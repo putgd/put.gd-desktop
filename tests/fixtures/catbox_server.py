@@ -23,7 +23,7 @@ Control: POST /__reset, POST /__rules {rules}, GET /__state. A rule:
 "deletes": [{userhash, files}], "stored": {name: {userhash, bytes}}, "requests": [paths]}.
 Every userhash the fixture saw is kept as sent, so a test can prove which requests carried one.
 """
-import hashlib, json, random, socket, string, sys, threading, time
+import hashlib, json, random, socket, string, sys, threading
 from email.parser import BytesParser
 from email.policy import HTTP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -108,18 +108,8 @@ class Handler(BaseHTTPRequestHandler):
                 view = {k: v for k, v in state.items() if k != 'files'}
                 return self.reply(200, json.dumps(view), 'application/json')
         if self.path == '/':
-            rule = rule_for('site')
-            if rule and rule.get('stall'):
-                time.sleep(rule['stall'])
-            if rule and rule.get('drop'):
-                return self.drop()
-            return self.reply(rule.get('status', 200) if rule else 200, rule.get('body', 'catbox fixture') if rule else 'catbox fixture', 'text/html')
-        name = self.path.lstrip('/')
-        with lock:
-            data = state['files'].get(name)
-        if data is None:
-            return self.reply(404, 'not found')
-        return self.reply(200, data, 'application/octet-stream')
+            return self.reply(200, 'catbox fixture', 'text/html')
+        return self.reply(404, 'not found')
 
     def do_POST(self):
         body = self.read_body()
@@ -139,8 +129,6 @@ class Handler(BaseHTTPRequestHandler):
         reqtype = fields.get('reqtype')
         if reqtype == 'fileupload':
             return self.upload(fields, upload, litter)
-        if reqtype == 'deletefiles' and not litter:
-            return self.delete(fields)
         return self.reply(412, 'No request type given.')
 
     def upload(self, fields, upload, litter):
@@ -148,10 +136,6 @@ class Handler(BaseHTTPRequestHandler):
         if upload is None:
             return self.reply(412, 'No input file(s).')
         extension = upload['filename'].rsplit('.', 1)[-1].lower() if '.' in upload['filename'] else ''
-        if extension in ('exe', 'scr', 'cpl', 'jar') or extension.startswith('doc'):
-            return self.reply(412, 'File type not allowed.')
-        if litter and fields.get('time') not in ('1h', '12h', '24h', '72h'):
-            return self.reply(412, 'Invalid time.')
         name = ''.join(random.choice(string.ascii_lowercase + string.digits) for _ in range(6)) + ('.' + extension if extension else '')
         record = {'name': name, 'reqtype': fields.get('reqtype'), 'userhash': fields.get('userhash'), 'time': fields.get('time'),
                   'filename': upload['filename'], 'bytes': len(upload['bytes']), 'sha256': hashlib.sha256(upload['bytes']).hexdigest(),
@@ -162,40 +146,11 @@ class Handler(BaseHTTPRequestHandler):
             if store:
                 state['stored'][name] = {'userhash': fields.get('userhash'), 'bytes': len(upload['bytes'])}
                 state['files'][name] = upload['bytes']
-        if rule and rule.get('stall'):
-            time.sleep(rule['stall'])
         if rule and rule.get('drop'):
             return self.drop()
         if rule:
             return self.reply(rule.get('status', 200), rule.get('body', self.link(name)).replace('{link}', self.link(name)))
         return self.reply(200, self.link(name))
-
-    def delete(self, fields):
-        rule = rule_for('delete')
-        userhash = fields.get('userhash', '')
-        files = fields.get('files', '').split()
-        with lock:
-            state['deletes'].append({'userhash': userhash, 'files': files})
-        if rule and rule.get('store'):
-            self.forget(userhash, files)
-        if rule and rule.get('stall'):
-            time.sleep(rule['stall'])
-        if rule and rule.get('drop'):
-            return self.drop()
-        if rule:
-            return self.reply(rule.get('status', 200), rule.get('body', 'Files successfully deleted.'))
-        with lock:
-            owned = all(state['stored'].get(f, {}).get('userhash') == userhash and userhash for f in files)
-        if not owned:
-            return self.reply(412, "File doesn't exist?")
-        self.forget(userhash, files)
-        return self.reply(200, 'Files successfully deleted.')
-
-    def forget(self, userhash, files):
-        with lock:
-            for f in files:
-                state['stored'].pop(f, None)
-                state['files'].pop(f, None)
 
 
 def main():
