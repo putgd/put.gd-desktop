@@ -448,8 +448,10 @@ void appendInputColorArgs(QStringList& args, const AVCodecContext& video, AVColo
 // rectangle to RGB24 for exact two-pass avgblur, avoiding a full-frame
 // YUV -> RGB24 -> YUV round-trip while matching RGB preview on chroma seams
 // and thin boxes. Safe when the input is limited-range planar YUV420P in a
-// known YUV matrix with even dimensions, no BGRA drawing pass is needed, and
-// every active blur cover expands to at least 8x8 even pixels.
+// known YUV matrix with even dimensions, no BGRA drawing pass is needed, the
+// output is not GIF (GIF converts to RGB anyway, so an RGB -> YUVA420P -> RGB
+// blur round-trip would only add 4:2:0 chroma subsampling loss), and every
+// active blur cover expands to at least 8x8 even pixels.
 bool canApplyCoversInYuv(const ExportRequest& request, const FrameGrid& grid, qint64 presentUnitUs,
                          const AVCodecContext& video, AVColorSpace untagged, bool drawing) {
     if (drawing) return false;
@@ -459,11 +461,13 @@ bool canApplyCoversInYuv(const ExportRequest& request, const FrameGrid& grid, qi
     const AVColorSpace inSpace = video.colorspace != AVCOL_SPC_UNSPECIFIED ? video.colorspace : untagged;
     if (inSpace != AVCOL_SPC_BT709 && inSpace != AVCOL_SPC_SMPTE170M
         && inSpace != AVCOL_SPC_BT470BG && inSpace != AVCOL_SPC_UNSPECIFIED) return false;
+    const bool isGif = request.config.format == QLatin1String("gif");
     for (const auto& mask : request.edit.masks) {
         if (mask.kind != QLatin1String("blur")) continue;
         if (grid.maskTicks(mask, presentUnitUs).isEmpty()) continue;
         const auto r = mask.rect.intersected(QRect(QPoint(0, 0), request.canvas));
         if (r.width() < 2 || r.height() < 2) continue;
+        if (isGif) return false;
         const int x0 = r.x() & ~1;
         const int y0 = r.y() & ~1;
         const int x1 = std::min(video.width, (r.x() + r.width() + 1) & ~1);

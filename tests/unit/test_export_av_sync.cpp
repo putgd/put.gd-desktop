@@ -1889,7 +1889,8 @@ private slots:
             QVERIFY(g.main.endsWith(",scale=w=320:h=180:flags=lanczos:in_color_matrix=bt709:in_range=tv:out_color_matrix=bt601:out_range=tv,format=yuv420p[out]"));
         }
 
-        // 3. Masked GIF (solid + odd blur rect, BT.709 tv, downscaled): fps/trim -> native YUV main + crop-only RGB blur -> scale -> format=rgb24.
+        // 3. Blurred GIF (solid + odd blur rect, BT.709 tv, downscaled): fps/trim BEFORE single format=rgb24,
+        //    enable-gated RGB avgblur, zero YUVA420P chroma round-trip, then scale -> palettegen/paletteuse.
         {
             auto req = baseReq(bt709Clip, "gif", "", 320);
             req.edit.masks.append({"s", "solid", QRect(16, 16, 64, 48), 200'000, 600'000});
@@ -1898,33 +1899,34 @@ private slots:
             const auto err = inspectExportVideoGraphsForTesting(req, g);
             QVERIFY2(!err, qPrintable(err.message));
             QVERIFY(!g.usesTaggedScalers);
-            const qsizetype cropPos = g.palette.indexOf("crop=w=122:h=72:x=100:y=102,");
-            QVERIFY(g.palette.indexOf("fps=15:start_time=0") < g.palette.indexOf("drawbox="));
-            QVERIFY(g.palette.indexOf("drawbox=") < cropPos);
-            QVERIFY(g.palette.indexOf("format=rgb24") > cropPos);
-            QCOMPARE(g.palette.count("format=rgb24"), qsizetype(2));
-            QVERIFY(g.palette.contains("crop=w=122:h=72:x=100:y=102,scale=in_color_matrix=bt709:in_range=tv,format=rgb24,avgblur=sizeX=16:enable='"));
-            QVERIFY(g.palette.contains(",scale=out_color_matrix=bt709:out_range=tv,format=yuva420p[m0];"));
-            QVERIFY(g.palette.contains("overlay=x=100:y=102:enable='"));
-            QVERIFY(g.palette.indexOf("overlay=x=100:y=102:enable='") < g.palette.indexOf("scale=w=320:h=180"));
-            QVERIFY(g.palette.endsWith(",scale=w=320:h=180:flags=lanczos:in_color_matrix=bt709:in_range=tv,format=rgb24[out]"));
-            QCOMPARE(g.main.count("format=rgb24"), qsizetype(1));
-            QVERIFY(g.main.indexOf("format=rgb24") > g.main.indexOf("crop=w=122:h=72:x=100:y=102,"));
-            QVERIFY(g.main.contains("scale=w=320:h=180:flags=lanczos:in_color_matrix=bt709:in_range=tv[pv];[pv][pal]paletteuse="));
+            const qsizetype fpsPos = g.palette.indexOf("fps=15:start_time=0");
+            const qsizetype trimPos = g.palette.indexOf("trim=end_frame=");
+            const qsizetype rgbPos = g.palette.indexOf(",format=rgb24");
+            const qsizetype drawPos = g.palette.indexOf("drawbox=");
+            const qsizetype cropPos = g.palette.indexOf("crop=w=121:h=71:x=101:y=103,");
+            QVERIFY(fpsPos >= 0 && trimPos > fpsPos && rgbPos > trimPos && drawPos > rgbPos && cropPos > drawPos);
+            QVERIFY(!g.palette.contains("yuva420p"));
+            QVERIFY(g.palette.contains("avgblur=sizeX=16:enable='"));
+            QVERIFY(g.palette.contains("overlay=x=101:y=103:enable='"));
+            QVERIFY(g.palette.indexOf("overlay=x=101:y=103:enable='") < g.palette.indexOf("scale=w=320:h=180"));
+            QVERIFY(g.palette.endsWith(",scale=w=320:h=180:flags=lanczos,format=rgb24[out]"));
+            QVERIFY(!g.main.contains("yuva420p"));
+            QVERIFY(g.main.indexOf("trim=end_frame=") < g.main.indexOf(",format=rgb24"));
+            QVERIFY(g.main.contains("scale=w=320:h=180:flags=lanczos[pv];[pv][pal]paletteuse="));
         }
 
-        // 4. Masked GIF without resize still preserves BT.709 tv explicitly in YUV->RGB conversion.
+        // 4. Solid-only GIF without resize stays in YUV through drawbox and preserves BT.709 tv explicitly.
         {
             auto req = baseReq(bt709Clip, "gif", "", 0);
-            addBlur(req, QRect(100, 100, 120, 72), 16);
+            req.edit.masks.append({"s", "solid", QRect(16, 16, 64, 48), 200'000, 600'000});
             ExportVideoGraphsForTesting g;
             const auto err = inspectExportVideoGraphsForTesting(req, g);
             QVERIFY2(!err, qPrintable(err.message));
-            QVERIFY(g.palette.indexOf("format=rgb24") > g.palette.indexOf("crop=w=120:h=72:x=100:y=100,"));
-            QCOMPARE(g.palette.count("format=rgb24"), qsizetype(2));
+            QVERIFY(g.palette.indexOf("fps=15:start_time=0") < g.palette.indexOf("drawbox="));
+            QVERIFY(g.palette.indexOf("drawbox=") < g.palette.indexOf("scale=in_color_matrix=bt709:in_range=tv"));
+            QCOMPARE(g.palette.count("format=rgb24"), qsizetype(1));
             QVERIFY(g.palette.endsWith(",scale=in_color_matrix=bt709:in_range=tv,format=rgb24[out]"));
-            QCOMPARE(g.main.count("format=rgb24"), qsizetype(1));
-            QVERIFY(g.main.indexOf("format=rgb24") > g.main.indexOf("crop=w=120:h=72:x=100:y=100,"));
+            QVERIFY(!g.main.contains("format=rgb24"));
             QVERIFY(g.main.contains(",scale=in_color_matrix=bt709:in_range=tv[pv];[pv][pal]paletteuse="));
         }
 
