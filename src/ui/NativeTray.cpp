@@ -513,6 +513,8 @@ int NativeTray::notificationTimeoutMs(const QString& server,bool actions) {
  // (Cinnamon, #151, and servers not yet known) a notification with buttons stays
  // until it is used or dismissed.
  if(!actions||server=="gnome-shell"||server=="Plasma")return 10000;
+ // Budgie shows a notification for 6 to 12 s whatever is asked, so 0 would be the shortest, and its list has no buttons.
+ if(server=="Budgie Notification Server")return 12000;
  return 0;
 }
 NativeTray::Notice NativeTray::notice(const QString& server, const QString& title, const QString& message, bool warning, const QUrl& link, const QList<NotificationAction>& actions) {

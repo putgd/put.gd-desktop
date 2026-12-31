@@ -71,7 +71,7 @@ public:
  // Closes the notifications that carry a button with this key, one still on its way to the server included.
  void closeNotificationsWith(const QString& actionKey);
  // expire_timeout for a notification on this server (GetServerInformation name):
- // 10 s, or 0 (until used or dismissed) for buttons the server would otherwise lose.
+ // 10 s, or for buttons the server would otherwise lose 0 (until used or dismissed), on Budgie its longest.
  static int notificationTimeoutMs(const QString& server, bool actions);
  // The Notify call for a notice, and how it behaves. Every notice of the resident's is built
  // here, for this tray and for Qt's (TrayController), so that the name, the logo and the

@@ -535,13 +535,18 @@ private slots:
             PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(10u));
             QCOMPARE(desktop.timeout, 10000);
             QVERIFY(!desktop.hints.contains("resident"));
-            desktop.server = "Plasma";
+            // Budgie shows it for 6 to 12 s whatever is asked, and drops the buttons in its list.
+            desktop.server = "Budgie Notification Server";
             operations.invoke("clipboard", [&](Error error, QJsonObject result) { QVERIFY(!error); operation = result["operationId"].toString(); });
             PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(11u));
+            QCOMPARE(desktop.timeout, 12000);
+            desktop.server = "Plasma";
+            operations.invoke("clipboard", [&](Error error, QJsonObject result) { QVERIFY(!error); operation = result["operationId"].toString(); });
+            PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(12u));
             operations.shutdown();
         }
         // Not used when put.gd quits: no dead button stays in Plasma's list.
-        PUTGD_TRY_COMPARE(desktop.closedIds.size(), 4);
+        PUTGD_TRY_COMPARE(desktop.closedIds.size(), 5);
         QVERIFY(!desktop.closedIds.contains(8u));
     }
     // #3960: Plasma 6.3 strips an expired notification's buttons unless it is resident.
