@@ -391,12 +391,12 @@ through the resident's native clipboard adapter, the one that copies links:
    sanitized-PNG chunk structure and the 24-megapixel admission, and hands the
    bytes to the native adapter as an explicit copy (it supersedes pending
    automatic link copies, like History's Copy image). It answers `copyResult`
-   with the same copy ID. Clipboard eligibility for the edit's own **Upload** (or
-   **Keep in archive**) is taken when that action is clicked (#4598), without
-   cancelling an in-flight copy from the editor. Only a copy made after that
-   click keeps the result off the clipboard; anything copied earlier (in the
-   editor, in another app or from History, even after a failed Copy image) is
-   replaced once the upload or save finishes.
+   with the same copy ID. put.gd notes what is on the clipboard when **Upload**
+   (or **Keep in archive**) is clicked (#4598), without cancelling an in-flight
+   copy from the editor. Only a copy made after that click keeps the result off
+   the clipboard; anything copied earlier (in the editor, in another app or from
+   History, even after a failed Copy image) is replaced by the link (or whatever
+   put.gd is set to copy) once the upload or save finishes.
 3. Nothing else keeps the bytes: no artifact, History item, archive copy or
    upload input, and the operation stays `editing`. A failed check or an
    unavailable clipboard (`clipboard_unavailable`) is reported to the window and
