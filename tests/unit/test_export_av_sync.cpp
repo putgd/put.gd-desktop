@@ -14,6 +14,7 @@
 #include <QTest>
 #include <QtEndian>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -1392,6 +1393,371 @@ private slots:
             std::atomic_bool cancelled{false};
             const auto err = exportClip(req, res, cancelled, [&](double f) { if (f > 0.1) cancelled.store(true); });
             QCOMPARE(err.code, QString("cancelled"));
+        }
+    }
+
+    // Skipping format=rgb24 on non-masked exports must preserve #4290's limited-range
+    // BT.601 matrix + BT.709 primaries/transfer tags and exact RGB colors across MP4,
+    // WebM, WebP, and GIF (uncovered, solid+blur covered, maxEdge downscale, two-pass
+    // BGRA drawing, BT.601 passthrough, untagged >=720p/<720p, full-range yuvj420p/pc,
+    // and NV12->YUV420P repack).
+    void nonMaskedYuvPathAndPrivacyCoversStayExact() {
+        constexpr int w = 640, h = 360, fps = 30, totalFrames = 15;
+        auto fillRgbPatches = [](AVFrame* rgb, int cw, int ch, bool withStripes) {
+            for (int y = 0; y < ch; ++y) {
+                auto* row = rgb->data[0] + qint64(y) * rgb->linesize[0];
+                for (int x = 0; x < cw; ++x) {
+                    const int col = x * 4 / cw;
+                    uint8_t r = 128, g = 128, b = 128;
+                    if (col == 0) { r = 255; g = 0; b = 0; }
+                    else if (col == 1) { r = 0; g = 255; b = 0; }
+                    else if (col == 2) { r = 0; g = 0; b = 255; }
+                    else if (withStripes && y >= ch / 2) { const uint8_t v = ((x / 6) % 2) ? 230 : 30; r = g = b = v; }
+                    row[3 * x + 0] = r; row[3 * x + 1] = g; row[3 * x + 2] = b;
+                }
+            }
+        };
+
+        auto writeColorClip = [&](const QString& path, AVCodecID codecId, AVPixelFormat pixFmt,
+                                  int cw, int ch, int frames, AVColorSpace tagSpace, AVColorRange tagRange,
+                                  int encodeSwsCs, bool withStripes) -> bool {
+            const AVCodec* enc = (codecId == AV_CODEC_ID_H264) ? avcodec_find_encoder_by_name("libx264") : nullptr;
+            if (!enc) enc = avcodec_find_encoder(codecId);
+            if (!enc) return false;
+            AVFormatContext* fmt = nullptr;
+            if (avformat_alloc_output_context2(&fmt, nullptr, "matroska", QFile::encodeName(path).constData()) < 0 || !fmt) return false;
+            const auto closeOut = qScopeGuard([&] { if (fmt->pb) avio_closep(&fmt->pb); avformat_free_context(fmt); });
+            AVCodecContext* c = avcodec_alloc_context3(enc);
+            if (!c) return false;
+            const auto freeEnc = qScopeGuard([&] { avcodec_free_context(&c); });
+            c->width = cw; c->height = ch; c->pix_fmt = pixFmt;
+            c->time_base = {1, fps}; c->framerate = {fps, 1}; c->gop_size = fps; c->max_b_frames = 0;
+            c->colorspace = tagSpace;
+            c->color_range = tagRange;
+            if (tagSpace == AVCOL_SPC_BT709) { c->color_primaries = AVCOL_PRI_BT709; c->color_trc = AVCOL_TRC_IEC61966_2_1; }
+            else if (tagSpace == AVCOL_SPC_SMPTE170M) { c->color_primaries = AVCOL_PRI_SMPTE170M; c->color_trc = AVCOL_TRC_SMPTE170M; }
+            if (fmt->oformat->flags & AVFMT_GLOBALHEADER) c->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+            if (std::strcmp(enc->name, "libx264") == 0) { av_opt_set(c->priv_data, "preset", "ultrafast", 0); av_opt_set(c->priv_data, "crf", "12", 0); }
+            if (avcodec_open2(c, enc, nullptr) != 0) return false;
+            AVStream* st = avformat_new_stream(fmt, nullptr);
+            if (!st || avcodec_parameters_from_context(st->codecpar, c) < 0) return false;
+            st->time_base = c->time_base;
+            if (avio_open(&fmt->pb, QFile::encodeName(path).constData(), AVIO_FLAG_WRITE) < 0) return false;
+            if (avformat_write_header(fmt, nullptr) < 0) return false;
+
+            AVFrame* rgb = av_frame_alloc();
+            AVFrame* yuv = av_frame_alloc();
+            AVPacket* pkt = av_packet_alloc();
+            const auto freeMedia = qScopeGuard([&] { av_frame_free(&rgb); av_frame_free(&yuv); av_packet_free(&pkt); });
+            if (!rgb || !yuv || !pkt) return false;
+            rgb->format = AV_PIX_FMT_RGB24; rgb->width = cw; rgb->height = ch;
+            if (av_frame_get_buffer(rgb, 32) < 0) return false;
+            fillRgbPatches(rgb, cw, ch, withStripes);
+
+            SwsContext* sws = sws_getContext(cw, ch, AV_PIX_FMT_RGB24, cw, ch, pixFmt, SWS_BICUBIC, nullptr, nullptr, nullptr);
+            if (!sws) return false;
+            const auto freeSws = qScopeGuard([&] { sws_freeContext(sws); });
+            const int dstRange = (tagRange == AVCOL_RANGE_JPEG || pixFmt == AV_PIX_FMT_YUVJ420P) ? 1 : 0;
+            sws_setColorspaceDetails(sws, sws_getCoefficients(SWS_CS_DEFAULT), 1, sws_getCoefficients(encodeSwsCs), dstRange, 0, 1 << 16, 1 << 16);
+            yuv->format = pixFmt; yuv->width = cw; yuv->height = ch;
+            yuv->colorspace = tagSpace; yuv->color_range = tagRange;
+            if (av_frame_get_buffer(yuv, 32) < 0) return false;
+            sws_scale(sws, rgb->data, rgb->linesize, 0, ch, yuv->data, yuv->linesize);
+
+            auto writeEncoded = [&](AVFrame* frame) -> bool {
+                if (avcodec_send_frame(c, frame) < 0) return false;
+                while (avcodec_receive_packet(c, pkt) == 0) {
+                    av_packet_rescale_ts(pkt, c->time_base, st->time_base);
+                    pkt->stream_index = 0;
+                    if (av_interleaved_write_frame(fmt, pkt) < 0) { av_packet_unref(pkt); return false; }
+                    av_packet_unref(pkt);
+                }
+                return true;
+            };
+            for (int i = 0; i < frames; ++i) { yuv->pts = i; if (!writeEncoded(yuv)) return false; }
+            if (codecId != AV_CODEC_ID_RAWVIDEO && !writeEncoded(nullptr)) return false;
+            return av_write_trailer(fmt) >= 0;
+        };
+
+        struct DecodedColors {
+            QImage rgb;
+            AVColorSpace colorspace = AVCOL_SPC_UNSPECIFIED;
+            AVColorPrimaries primaries = AVCOL_PRI_UNSPECIFIED;
+            AVColorTransferCharacteristic transfer = AVCOL_TRC_UNSPECIFIED;
+            AVColorRange range = AVCOL_RANGE_UNSPECIFIED;
+        };
+        auto decodeColorFrame = [](const QString& path, bool isWebp, DecodedColors& out) -> bool {
+            AVFormatContext* fmt = nullptr;
+            if (avformat_open_input(&fmt, QFile::encodeName(path).constData(), nullptr, nullptr) < 0) return false;
+            const auto closeFmt = qScopeGuard([&] { avformat_close_input(&fmt); });
+            if (avformat_find_stream_info(fmt, nullptr) < 0) return false;
+            int si = -1;
+            for (unsigned i = 0; i < fmt->nb_streams; ++i)
+                if (fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) { si = int(i); break; }
+            if (si < 0) return false;
+            const AVCodecParameters* par = fmt->streams[si]->codecpar;
+            const AVCodec* decC = avcodec_find_decoder(par->codec_id);
+            if (!decC) return false;
+            AVCodecContext* dec = avcodec_alloc_context3(decC);
+            if (!dec) return false;
+            const auto closeDec = qScopeGuard([&] { avcodec_free_context(&dec); });
+            if (avcodec_parameters_to_context(dec, par) < 0 || avcodec_open2(dec, decC, nullptr) < 0) return false;
+            AVPacket* pkt = av_packet_alloc();
+            AVFrame* f = av_frame_alloc();
+            AVFrame* best = av_frame_alloc();
+            const auto freeMedia = qScopeGuard([&] { av_packet_free(&pkt); av_frame_free(&f); av_frame_free(&best); });
+            int got = 0;
+            while (av_read_frame(fmt, pkt) >= 0) {
+                if (pkt->stream_index == si && avcodec_send_packet(dec, pkt) >= 0) {
+                    while (avcodec_receive_frame(dec, f) == 0) {
+                        av_frame_unref(best);
+                        av_frame_move_ref(best, f);
+                        if (++got == 4) break;
+                    }
+                }
+                av_packet_unref(pkt);
+                if (got == 4) break;
+            }
+            if (got == 0) { avcodec_send_packet(dec, nullptr); if (avcodec_receive_frame(dec, f) == 0) { av_frame_move_ref(best, f); got = 1; } }
+            if (got == 0 || best->format < 0) return false;
+            out.colorspace = best->colorspace != AVCOL_SPC_UNSPECIFIED ? best->colorspace : par->color_space;
+            out.primaries = par->color_primaries != AVCOL_PRI_UNSPECIFIED ? par->color_primaries : best->color_primaries;
+            out.transfer = par->color_trc != AVCOL_TRC_UNSPECIFIED ? par->color_trc : best->color_trc;
+            out.range = best->color_range != AVCOL_RANGE_UNSPECIFIED ? best->color_range : par->color_range;
+            int swsCs = SWS_CS_ITU601;
+            if (!isWebp) {
+                if (out.colorspace == AVCOL_SPC_BT709) swsCs = SWS_CS_ITU709;
+                else if (out.colorspace == AVCOL_SPC_SMPTE170M || out.colorspace == AVCOL_SPC_BT470BG) swsCs = SWS_CS_ITU601;
+                else swsCs = (best->height >= 720) ? SWS_CS_ITU709 : SWS_CS_ITU601;
+            }
+            const int srcRange = (out.range == AVCOL_RANGE_JPEG) ? 1 : 0;
+            SwsContext* sws = sws_getContext(best->width, best->height, AVPixelFormat(best->format),
+                                             best->width, best->height, AV_PIX_FMT_RGB24, SWS_BILINEAR, nullptr, nullptr, nullptr);
+            if (!sws) return false;
+            const auto freeSws = qScopeGuard([&] { sws_freeContext(sws); });
+            const int* tbl = sws_getCoefficients(swsCs);
+            sws_setColorspaceDetails(sws, tbl, srcRange, tbl, 1, 0, 1 << 16, 1 << 16);
+            AVFrame* rgb = av_frame_alloc();
+            const auto freeRgb = qScopeGuard([&] { av_frame_free(&rgb); });
+            rgb->format = AV_PIX_FMT_RGB24; rgb->width = best->width; rgb->height = best->height;
+            if (av_frame_get_buffer(rgb, 32) < 0) return false;
+            sws_scale(sws, best->data, best->linesize, 0, best->height, rgb->data, rgb->linesize);
+            out.rgb = QImage(best->width, best->height, QImage::Format_RGB888);
+            for (int y = 0; y < best->height; ++y)
+                std::memcpy(out.rgb.scanLine(y), rgb->data[0] + qint64(y) * rgb->linesize[0], size_t(best->width) * 3);
+            return true;
+        };
+        auto meanRgb = [](const QImage& img, const QRect& r) -> std::array<int, 3> {
+            qint64 sr = 0, sg = 0, sb = 0, n = 0;
+            for (int y = r.top(); y <= r.bottom(); ++y) {
+                const auto* row = img.constScanLine(y);
+                for (int x = r.left(); x <= r.right(); ++x) { sr += row[3 * x]; sg += row[3 * x + 1]; sb += row[3 * x + 2]; ++n; }
+            }
+            return {int(std::lround(double(sr) / n)), int(std::lround(double(sg) / n)), int(std::lround(double(sb) / n))};
+        };
+        auto colRect = [](const QImage& img, int col) {
+            const int cw = img.width() / 4;
+            return QRect(col * cw + cw / 4, img.height() / 6, cw / 2, img.height() * 2 / 3);
+        };
+        auto patchMaxDiff = [&](const QImage& a, const QImage& b) {
+            int worst = 0;
+            for (int col = 0; col < 3; ++col) {
+                const auto ca = meanRgb(a, colRect(a, col)), cb = meanRgb(b, colRect(b, col));
+                for (int k = 0; k < 3; ++k) worst = std::max(worst, std::abs(ca[k] - cb[k]));
+            }
+            return worst;
+        };
+        auto horizContrast = [](const QImage& img, const QRect& r) {
+            double sum = 0; int n = 0;
+            for (int y = r.top(); y <= r.bottom(); ++y) {
+                const auto* row = img.constScanLine(y);
+                for (int x = r.left(); x < r.right(); ++x) { sum += std::abs(int(row[3 * (x + 1)]) - int(row[3 * x])); ++n; }
+            }
+            return n ? sum / n : 0.0;
+        };
+        auto checkTaggedContract = [](const DecodedColors& dec) {
+            QCOMPARE(int(dec.colorspace), int(AVCOL_SPC_SMPTE170M));
+            QCOMPARE(int(dec.primaries), int(AVCOL_PRI_BT709));
+            QCOMPARE(int(dec.transfer), int(AVCOL_TRC_BT709));
+            QCOMPARE(int(dec.range), int(AVCOL_RANGE_MPEG));
+        };
+
+        // 1. Primary 640x360 BT.709 limited-range H.264 clip across MP4, WebM, WebP, and GIF.
+        const QString bt709Clip = dir_.filePath("bt709-rgb-patches.mkv");
+        if (!writeColorClip(bt709Clip, AV_CODEC_ID_H264, AV_PIX_FMT_YUV420P, w, h, totalFrames,
+                            AVCOL_SPC_BT709, AVCOL_RANGE_MPEG, SWS_CS_ITU709, true)) {
+            QSKIP("no H.264 encoder available for BT.709 color fixture");
+        }
+        DecodedColors src;
+        QVERIFY(decodeColorFrame(bt709Clip, false, src));
+        QCOMPARE(src.colorspace, AVCOL_SPC_BT709);
+
+        struct FormatSpec { const char* format; const char* codec; bool isWebp; bool tagged; int maxErrVsSrc; int maxErrPair; };
+        const FormatSpec formats[] = {
+            {"mp4",  "h264", false, true,  12, 8},
+            {"webm", "vp9",  false, true,  12, 8},
+            {"webp", "",     true,  false, 14, 10},
+            {"gif",  "",     false, false, 12, 10},
+        };
+        int tested = 0;
+        for (const auto& fs : formats) {
+            auto runOne = [&](const QString& suffix, bool withCovers, int maxEdge, bool withDrawing, DecodedColors& dec, bool& supported) {
+                supported = true;
+                ExportRequest req;
+                req.input = bt709Clip;
+                req.output = dir_.filePath(QStringLiteral("color-%1-%2.%1").arg(fs.format, suffix));
+                req.durationUs = 500'000;
+                req.canvas = {w, h};
+                req.edit.trimStart = 0;
+                req.edit.trimEnd = 500'000;
+                req.config.format = fs.format;
+                req.config.codec = fs.codec;
+                req.config.fps = fps;
+                if (maxEdge > 0) req.config.maxEdge = maxEdge;
+                if (withCovers) {
+                    req.edit.masks.append({"s", "solid", QRect(496, 16, 128, 128), 0, 500'000});
+                    putgd::RecordingMask blur;
+                    blur.kind = "blur"; blur.rect = QRect(496, 192, 128, 72); blur.start = 0; blur.end = 500'000; blur.strength = 16;
+                    req.edit.masks.append(blur);
+                }
+                if (withDrawing) {
+                    putgd::RecordingMask ann;
+                    ann.kind = "rectangle";
+                    ann.rect = QRect(504, 24, 112, 96);
+                    ann.start = 0; ann.end = 500'000;
+                    ann.mark.color = "#ffff00";
+                    ann.mark.size = 12;
+                    req.edit.masks.append(ann);
+                }
+                ExportResult res;
+                std::atomic_bool cancelled{false};
+                const auto err = exportClip(req, res, cancelled);
+                if (err.code == "recording_unsupported") { supported = false; return; }
+                QVERIFY2(!err, qPrintable(QStringLiteral("%1 (%2): %3").arg(fs.format, suffix, err.message)));
+                QVERIFY2(decodeColorFrame(req.output, fs.isWebp, dec), qPrintable(QStringLiteral("decode failed for %1 %2").arg(fs.format, suffix)));
+            };
+            auto checkColor = [&](const QString& label, const DecodedColors& dec, const DecodedColors& peer) {
+                if (fs.tagged) checkTaggedContract(dec);
+                if (QTest::currentTestFailed()) return;
+                const int errSrc = patchMaxDiff(src.rgb, dec.rgb);
+                const int errPeer = patchMaxDiff(peer.rgb, dec.rgb);
+                QVERIFY2(errSrc <= fs.maxErrVsSrc, qPrintable(QStringLiteral("%1 %2 RGB shift vs source=%3").arg(fs.format, label).arg(errSrc)));
+                QVERIFY2(errPeer <= fs.maxErrPair, qPrintable(QStringLiteral("%1 %2 RGB diff vs peer=%3").arg(fs.format, label).arg(errPeer)));
+            };
+
+            DecodedColors uncov, cov, scaledUncov, scaledCov, drawn;
+            bool supported = false;
+            runOne("uncov", false, 0, false, uncov, supported);
+            if (QTest::currentTestFailed()) return;
+            if (!supported) continue;
+            ++tested;
+
+            runOne("cov", true, 0, false, cov, supported);
+            if (QTest::currentTestFailed()) return;
+            QVERIFY(supported);
+            checkColor("uncov", uncov, uncov);
+            checkColor("cov", cov, uncov);
+            if (QTest::currentTestFailed()) return;
+
+            const auto solidRgb = meanRgb(cov.rgb, QRect(512, 32, 96, 96));
+            QVERIFY2(solidRgb[0] < 25 && solidRgb[1] < 25 && solidRgb[2] < 25,
+                     qPrintable(QStringLiteral("%1 solid cover leaked: (%2,%3,%4)").arg(fs.format).arg(solidRgb[0]).arg(solidRgb[1]).arg(solidRgb[2])));
+            const double blurred = horizContrast(cov.rgb, QRect(512, 204, 96, 48));
+            const double sharp = horizContrast(cov.rgb, QRect(512, 288, 96, 48));
+            QVERIFY2(blurred < sharp * 0.45 && sharp > 15.0,
+                     qPrintable(QStringLiteral("%1 blur contrast too high: blurred=%2 sharp=%3").arg(fs.format).arg(blurred).arg(sharp)));
+
+            runOne("scaled-uncov", false, 320, false, scaledUncov, supported);
+            if (QTest::currentTestFailed()) return;
+            QCOMPARE(scaledUncov.rgb.size(), QSize(320, 180));
+            checkColor("scaled-uncov", scaledUncov, uncov);
+            if (QTest::currentTestFailed()) return;
+
+            runOne("scaled-cov", true, 320, false, scaledCov, supported);
+            if (QTest::currentTestFailed()) return;
+            QCOMPARE(scaledCov.rgb.size(), QSize(320, 180));
+            checkColor("scaled-cov", scaledCov, scaledUncov);
+            if (QTest::currentTestFailed()) return;
+
+            runOne("drawn", false, 0, true, drawn, supported);
+            if (QTest::currentTestFailed()) return;
+            checkColor("drawn", drawn, uncov);
+            if (QTest::currentTestFailed()) return;
+            int yellowPixels = 0;
+            for (int y = 16; y <= 128; ++y) {
+                const auto* row = drawn.rgb.constScanLine(y);
+                for (int x = 496; x <= 624; ++x)
+                    if (row[3 * x] > 180 && row[3 * x + 1] > 180 && row[3 * x + 2] < 80) ++yellowPixels;
+            }
+            QVERIFY2(yellowPixels > 200, qPrintable(QStringLiteral("%1 drawing annotation missing: yellow=%2").arg(fs.format).arg(yellowPixels)));
+        }
+        QVERIFY2(tested >= 3, qPrintable(QStringLiteral("only %1 export formats tested").arg(tested)));
+
+        // 2. Additional input-matrix, full-range & repack paths on MP4 (uncovered + covered):
+        //    - BT.601 limited-range (zero-scale pure YUV passthrough when uncovered)
+        //    - Untagged >=720p (BT.709 pixels, no stream tags -> converted to BT.601)
+        //    - Untagged <720p (BT.601 pixels, no stream tags)
+        //    - Full-range BT.709 yuvj420p / AVCOL_RANGE_JPEG (exercises inFullRange & in_range=pc)
+        //    - Full-range BT.601 yuv420p / AVCOL_RANGE_JPEG (exercises in_range=pc on BT.601)
+        //    - NV12 BT.709 -> YUV420P repack (mirrors VA-API yuv420p -> nv12)
+        if (avcodec_find_encoder(AV_CODEC_ID_RAWVIDEO)) {
+            struct InputCase {
+                const char* name;
+                AVCodecID codecId;
+                AVPixelFormat pixFmt;
+                int cw;
+                int ch;
+                AVColorSpace tagSpace;
+                AVColorRange tagRange;
+                int encodeSwsCs;
+            };
+            const InputCase cases[] = {
+                {"bt601-passthrough",  AV_CODEC_ID_RAWVIDEO, AV_PIX_FMT_YUV420P,   640, 360, AVCOL_SPC_SMPTE170M,   AVCOL_RANGE_MPEG,        SWS_CS_ITU601},
+                {"untagged-hd",        AV_CODEC_ID_RAWVIDEO, AV_PIX_FMT_YUV420P,  1280, 720, AVCOL_SPC_UNSPECIFIED, AVCOL_RANGE_UNSPECIFIED, SWS_CS_ITU709},
+                {"untagged-sd",        AV_CODEC_ID_RAWVIDEO, AV_PIX_FMT_YUV420P,   640, 360, AVCOL_SPC_UNSPECIFIED, AVCOL_RANGE_UNSPECIFIED, SWS_CS_ITU601},
+                {"full-range-bt709",   AV_CODEC_ID_H264,     AV_PIX_FMT_YUVJ420P,  640, 360, AVCOL_SPC_BT709,       AVCOL_RANGE_JPEG,        SWS_CS_ITU709},
+                {"full-range-bt601",   AV_CODEC_ID_H264,     AV_PIX_FMT_YUV420P,   640, 360, AVCOL_SPC_SMPTE170M,   AVCOL_RANGE_JPEG,        SWS_CS_ITU601},
+                {"nv12-bt709-repack",  AV_CODEC_ID_RAWVIDEO, AV_PIX_FMT_NV12,      640, 360, AVCOL_SPC_BT709,       AVCOL_RANGE_MPEG,        SWS_CS_ITU709},
+            };
+            for (const auto& ic : cases) {
+                const QString clip = dir_.filePath(QStringLiteral("input-%1.mkv").arg(ic.name));
+                QVERIFY(writeColorClip(clip, ic.codecId, ic.pixFmt, ic.cw, ic.ch, 6,
+                                       ic.tagSpace, ic.tagRange, ic.encodeSwsCs, false));
+                if (ic.tagRange == AVCOL_RANGE_JPEG) {
+                    DecodedColors inChk;
+                    QVERIFY(decodeColorFrame(clip, false, inChk));
+                    QCOMPARE(int(inChk.range), int(AVCOL_RANGE_JPEG));
+                }
+                DecodedColors decUncov, decCov;
+                for (bool cov : {false, true}) {
+                    ExportRequest req;
+                    req.input = clip;
+                    req.output = dir_.filePath(QStringLiteral("out-%1-%2.mp4").arg(ic.name, cov ? "cov" : "uncov"));
+                    req.durationUs = 200'000;
+                    req.canvas = {ic.cw, ic.ch};
+                    req.edit.trimStart = 0;
+                    req.edit.trimEnd = 200'000;
+                    req.config.format = "mp4";
+                    req.config.codec = "h264";
+                    req.config.fps = fps;
+                    if (cov) req.edit.masks.append({"s", "solid", QRect(ic.cw * 3 / 4 + 16, 16, ic.cw / 5, ic.ch / 3), 0, 200'000});
+                    ExportResult res;
+                    std::atomic_bool cancelled{false};
+                    const auto err = exportClip(req, res, cancelled);
+                    if (err.code == "recording_unsupported") break;
+                    QVERIFY2(!err, qPrintable(QStringLiteral("%1 (%2): %3").arg(ic.name, cov ? "cov" : "uncov", err.message)));
+                    DecodedColors& dst = cov ? decCov : decUncov;
+                    QVERIFY(decodeColorFrame(req.output, false, dst));
+                    checkTaggedContract(dst);
+                    if (QTest::currentTestFailed()) return;
+                    const int errSrc = patchMaxDiff(src.rgb, dst.rgb);
+                    QVERIFY2(errSrc <= 12, qPrintable(QStringLiteral("%1 (%2) RGB shift vs source=%3").arg(ic.name, cov ? "cov" : "uncov").arg(errSrc)));
+                    if (cov) {
+                        const int errPair = patchMaxDiff(decUncov.rgb, decCov.rgb);
+                        QVERIFY2(errPair <= 8, qPrintable(QStringLiteral("%1 cov vs uncov diff=%2").arg(ic.name).arg(errPair)));
+                    }
+                }
+            }
         }
     }
 };
