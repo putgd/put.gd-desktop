@@ -594,6 +594,66 @@ private slots:
             QCOMPARE(f.events("HEAD").size(), 32);
         }
     }
+    // #4426: like Garage and Zenko, the server ignores "only if free". Two uploads of one name overlap: the second checks
+    // the name while the first is still being sent. Neither may replace the other.
+    void overlappingUploadsOfOneNameKeepBothFiles() {
+        S3Fixture f;
+        // The first PUT is held while the test watches the second upload.
+        f.destination.settings["requestTimeoutMs"] = scaled(15000);
+        f.destination.settings["lowSpeedTimeSeconds"] = 600;
+        f.reset({{"ignoreConditions", true}, {"rules", QJsonArray{QJsonObject{{"method", "PUT"}, {"barrier", "first-upload"}}}}});
+        ProviderRegistry registry;
+        registry.add("s3", std::make_shared<S3Provider>(f.credentials));
+        SettingsService settings(f.directory.filePath("config.json"), [&](auto id, auto value) { return registry.validate(id, value); });
+        QVERIFY(settings.save(configuration(f, "rename"), {}));
+        Source source;
+        OperationService operations(f.directory.filePath("data"), settings, registry, source);
+        PUTGD_TRY_VERIFY(operations.ready());
+        const QString name = "capture.txt", key = "prefix é/capture.txt";
+        const auto start = [&](const QByteArray& bytes) {
+            const auto folder = f.directory.filePath(QString::fromUtf8(bytes));
+            QDir().mkpath(folder);
+            source.payload.kind = "files";
+            source.payload.files = {putgd::test::fixture(folder, name, bytes)};
+            QString id;
+            operations.invoke("clipboard", [&](auto error, auto value) { if (!error) id = value["operationId"].toString(); });
+            putgd::test::waitFor([&] { return !id.isEmpty(); }, 5000);
+            return id;
+        };
+        const auto checks = [&] {
+            int count = 0;
+            for (const auto& event : f.events("HEAD")) count += event.toObject()["key"] == key;
+            return count;
+        };
+        const auto first = start("first");
+        QVERIFY(!first.isEmpty());
+        PUTGD_TRY_COMPARE(f.events("PUT").size(), 1);
+        const auto second = start("second");
+        QVERIFY(!second.isEmpty());
+        PUTGD_TRY_COMPARE(checks(), 2);
+        f.control("/__release", {{"barrier", "first-upload"}}, true);
+        const auto one = waitOperation(operations, first).items[0], two = waitOperation(operations, second).items[0];
+        QCOMPARE(one.uploadStatus, QString("uploaded"));
+        QCOMPARE(two.uploadStatus, QString("uploaded"));
+        const auto objects = f.state()["objects"].toObject();
+        const auto content = [&](const OperationItem& item) {
+            return QByteArray::fromBase64(objects[item.receipt.objectReference["key"].toString()].toArray().last().toObject()["body"].toString().toUtf8());
+        };
+        QCOMPARE(content(one), QByteArray("first"));
+        QCOMPARE(content(two), QByteArray("second"));
+        QCOMPARE(one.candidate, name);
+        QVERIFY(two.candidate != name);
+        QCOMPARE(f.events("PUT").size(), 2);
+        // One more check of the taken name, and one of the new name.
+        QCOMPARE(checks(), 3);
+        QCOMPARE(f.events("HEAD").size(), 4);
+        // An upload no other one overlaps is still one check and one PUT.
+        PUTGD_TRY_COMPARE(operations.diagnostics()["activeOperations"].toInt(), 0);
+        f.reset({{"ignoreConditions", true}});
+        QCOMPARE(waitOperation(operations, start("alone")).items[0].candidate, name);
+        QCOMPARE(f.events("HEAD").size(), 1);
+        QCOMPARE(f.events("PUT").size(), 1);
+    }
 };
 QTEST_GUILESS_MAIN(CollisionTest)
 #include "test_collision_policy.moc"
