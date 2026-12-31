@@ -1560,13 +1560,9 @@ bar->addWidget(selectionNote_,1);
  // Recordings nobody saved (#4568) can still be found when their notice is gone, as long as there are any.
  auto* recovered=management->addAction(strings::history::window::open_recovered_recordings());recovered->setObjectName("historyOpenRecovered");recovered->setVisible(false);
  connect(recovered,&QAction::triggered,this,[this,recovered]{host::openFile(recovered->data().toString(),[g=QPointer<HistoryWindow>(this)](const QJsonObject& result){if(g&&!result["opened"].toBool())Ui::feedback(g->status_,strings::history::window::couldnt_open_recovered_recordings(),true);});});
- connect(managementToggle,&QToolButton::toggled,this,[this,management,managementToggle,recovered](bool on){
-  if(!on){management->hide();return;}
-  session_.request("recording.recovered",{},this,[management,managementToggle,recovered](Error error,QJsonObject result){
-   recovered->setData(result["folder"].toString());recovered->setVisible(!error&&result["files"].toInt()>0);
-   if(managementToggle->isChecked())management->popup(managementToggle->mapToGlobal(QPoint(0,managementToggle->height())));
-  });
- });
+ // Asked for when History shows, so the entry is there at once, and again whenever the menu opens.
+ connect(management,&QMenu::aboutToShow,this,&HistoryWindow::checkRecovered);
+ connect(managementToggle,&QToolButton::toggled,this,[management,managementToggle](bool on){if(on)management->popup(managementToggle->mapToGlobal(QPoint(0,managementToggle->height())));else management->hide();});
  connect(management,&QMenu::aboutToHide,this,[managementToggle]{managementToggle->setChecked(false);});layout->addWidget(footerBar);
  sharingTimer_=new QTimer(this);sharingTimer_->setInterval(500);connect(sharingTimer_,&QTimer::timeout,this,&HistoryWindow::pollSharing);deletionTimer_=new QTimer(this);deletionTimer_->setInterval(500);connect(deletionTimer_,&QTimer::timeout,this,&HistoryWindow::pollDeletion);
 
@@ -2770,8 +2766,14 @@ void HistoryWindow::showSavedCopy(){
 }
 void HistoryWindow::hideEvent(QHideEvent* event){dismissNotice();dismissSavedCopy();if(auto* menu=findChild<QMenu*>("historyManagementMenu"))menu->close();releasePreview();timesTimer_->stop();RetainedWindow::hideEvent(event);}
 void HistoryWindow::showEvent(QShowEvent* event){
- RetainedWindow::showEvent(event);selectionChanged();table_->viewport()->update();timesTimer_->start();
+ RetainedWindow::showEvent(event);selectionChanged();table_->viewport()->update();timesTimer_->start();checkRecovered();
  if(filmMode_&&strip_->isVisible())strip_->setFocus(Qt::OtherFocusReason);
+}
+void HistoryWindow::checkRecovered(){
+ session_.request("recording.recovered",{},this,[g=QPointer<HistoryWindow>(this)](Error error,QJsonObject result){
+  auto* entry=g?g->findChild<QAction*>("historyOpenRecovered"):nullptr;if(!entry)return;
+  entry->setData(result["folder"].toString());entry->setVisible(!error&&result["files"].toInt()>0);
+ });
 }
 void HistoryWindow::exportLocal(bool image){
  if(image){const auto record=selectedRecord();if(record.isEmpty())return;session_.request("history.copyImage",{{"id",record["id"]}},this,[g=QPointer<HistoryWindow>(this)](Error e,QJsonObject){if(g)g->notify(e,strings::history::window::original_image_copied());});return;}

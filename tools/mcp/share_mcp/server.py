@@ -1285,7 +1285,7 @@ def create_server(adapter: CliAdapter) -> MCPServer:
 
     @server.tool(annotations=read)
     async def list_recovered_recordings() -> Json:
-        """List the recordings put.gd kept since it started because nobody saved, uploaded or discarded them: put.gd quit or stopped, or the recording ended by itself. folder is where they go; recordings [{id, path, fileName, bytes, created, original, moved}]. original true: the clip as it was captured, so blurs, covers and every other edit from the review are missing; check it before you share it. moved false: put.gd couldn't move it to folder and it is still at path. original missing: an unfinished Save a copy, with its edits. message is what the notice said."""
+        """List the recordings put.gd kept since it started because nobody saved, uploaded or discarded them: put.gd quit or stopped, or the recording ended by itself. folder is where they go, files how many files it holds, older ones too; recordings [{id, path, fileName, bytes, created, original, moved}]. original true: the clip as it was captured, so blurs, covers and every other edit from the review are missing; check it before you share it. moved false: put.gd couldn't move it to folder and it is still at path. original missing: an unfinished Save a copy, with its edits. message is what the notice said."""
         return await adapter.call('recording.recovered', {})
 
     @server.tool(annotations=read)
