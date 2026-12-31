@@ -211,7 +211,7 @@ private slots:
             const auto sent = [&](const QUrl& link, const QList<NotificationAction>& actions) {
                 desktop.hints.clear();
                 tray.notify("Finished", "Synthetic notice.", false, link, actions);
-                return QTest::qWaitFor([&] { return !desktop.hints.isEmpty(); });
+                return waitFor([&] { return !desktop.hints.isEmpty(); });
             };
             QVERIFY(sent({}, {}));
             QCOMPARE(desktop.actions, omarchy ? opens : QStringList{});
