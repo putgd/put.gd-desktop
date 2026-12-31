@@ -317,7 +317,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(201, {'link': self.origin() + '/sample', 'id': '5d8f0097-c731-4eb6-8204-1afd033a46ab'})
         if self.path == '/rest/v3/short-urls':
             value = json.loads(self.body())
-            if self.headers.get('X-Api-Key') != TOKEN:
+            with lock:
+                expected = state['token']
+            if self.headers.get('X-Api-Key') != expected:
                 return self.reply(401, {})
             self.record('shorten', {'target': value['longUrl']})
             rule = self.rule('shorten')
