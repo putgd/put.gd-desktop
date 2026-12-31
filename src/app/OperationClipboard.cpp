@@ -205,15 +205,18 @@ void OperationService::refreshCopyAtSubmission(Operation& op,bool upload) {
  const auto revision=source_.clipboardRevision();
  if(!upload) {
   abandonUploadCopies(op.id);
-  op.invocation=invalidateCopyEligibility();
+  op.invocation=invocation_;
   op.clipboardRevision=revision;
   return;
  }
  op.clipboardRevision=revision;
  const auto state=uploadCopies_.value(op.id);
  if(!state) {
-  op.invocation=++invocation_;
-  beginUploadCopies(op,false);
+  auto created=std::make_shared<UploadCopy>();
+  created->operation=op;created->epoch=uploadCopyEpoch_;created->revision=revision;
+  created->cancellation=active_.value(op.id);
+  uploadCopies_.insert(op.id,created);
+  if(op.settings.uploadClipboardBehavior=="list")joinUploadList(created);
   return;
  }
  if(state->recorded)return;
@@ -227,7 +230,6 @@ void OperationService::refreshCopyAtSubmission(Operation& op,bool upload) {
    state->group.reset();
    state->waitingForGroup=false;
   }
-  op.invocation=++invocation_;
   state->operation=op;
   state->epoch=uploadCopyEpoch_;
   state->revision=revision;
@@ -235,7 +237,6 @@ void OperationService::refreshCopyAtSubmission(Operation& op,bool upload) {
  } else {
   state->operation=op;
  }
- if(currentCopy_&&!currentCopy_->upload){if(currentCopy_->preparationState)currentCopy_->preparationState->cancelled->store(true);source_.invalidateCopyEligibility();}
 }
 // #4464: a copy made in the window that also uploads (the image editor, the recording review) belongs to that upload: its link still
 // follows it. Call right after invalidateCopyEligibility(). Nothing changes until that copy is on the clipboard, so when it fails or

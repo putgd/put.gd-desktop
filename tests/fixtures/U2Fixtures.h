@@ -24,7 +24,12 @@ public:
  void cancelAcquisition() override {if(!acquisitions.isEmpty()) {auto cb=acquisitions.takeFirst();cb({{}, {"source_cancelled","Selection cancelled",{}}});}}
  // What the next copies are refused with, if anything.
  Error copyError;
- void copy(const CopyPayload& p,std::function<void(Error)> cb) override {if(copyError){cb(copyError);return;}++copies;copied=p;copiedTexts.append(p.text);++revision;copiedRevision=revision;cb({});}
+ bool deferCopy=false;int copyInvalidations=0;QList<std::function<void()>> copyCompletions;
+ void invalidateCopyEligibility() override {++copyInvalidations;}
+ void copy(const CopyPayload& p,std::function<void(Error)> cb) override {
+  auto finish=[this,p,cb]{if(copyError){cb(copyError);return;}++copies;copied=p;copiedTexts.append(p.text);++revision;copiedRevision=revision;cb({});};
+  if(deferCopy)copyCompletions.append(std::move(finish));else finish();
+ }
 };
 class OpaqueProvider final:public StorageProvider {
 public:
