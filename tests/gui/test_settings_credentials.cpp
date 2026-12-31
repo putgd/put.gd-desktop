@@ -333,15 +333,19 @@ private slots:
   else if(meanwhile=="closes the window")window.close();
   else test->hide();
   putgd::test::settle(50);QPointer<QWidget> chosen=window.focusWidget();const int now=scroll->verticalScrollBar()->value();
-  if(meanwhile=="types"){QCOMPARE(now,place);QCOMPARE(asked,1);QCOMPARE(service.revision(),saved);QCOMPARE(window.findChild<QLineEdit*>("s3Bucket")->text(),profile);}
+  if(meanwhile=="types"||meanwhile=="the button goes")QCOMPARE(now,place);
+  if(meanwhile=="types"){QCOMPARE(asked,1);QCOMPARE(service.revision(),saved);QCOMPARE(window.findChild<QLineEdit*>("s3Bucket")->text(),profile);}
   if(meanwhile=="tabs away"||meanwhile=="clicks elsewhere"||meanwhile=="shows History")QVERIFY2(chosen&&chosen!=scroll&&chosen!=test,qPrintable(chosen?chosen->objectName():QString("nothing")));
   finish({});PUTGD_TRY_VERIFY(idle());PUTGD_TRY_VERIFY(test->isEnabled());putgd::test::settle(150);
-  auto* after=window.focusWidget();const auto told=qPrintable(QString("the keyboard was on %1 and is on %2").arg(chosen?chosen->objectName():QString("nothing"),after?after->objectName():QString("nothing")));
+  auto* after=window.focusWidget();const auto told=QString("the keyboard was on %1 and is on %2").arg(chosen?chosen->objectName():QString("nothing"),after?after->objectName():QString("nothing"));
   QCOMPARE(asked,1);QCOMPARE(service.revision(),saved);
-  if(meanwhile=="types")QVERIFY2(after==test,told);
-  else if(meanwhile=="the button goes")QVERIFY2(after&&after!=scroll&&after->isEnabled()&&!after->visibleRegion().isEmpty()&&scroll->isAncestorOf(after),told);
-  else if(meanwhile=="closes the window")QVERIFY(!window.isVisible());
-  else QVERIFY2(after==chosen,told);
+  if(meanwhile=="types")QVERIFY2(after==test,qPrintable(told));
+  else if(meanwhile=="the button goes")QVERIFY2(after&&after!=scroll&&after->isEnabled()&&!after->visibleRegion().isEmpty()&&scroll->isAncestorOf(after),qPrintable(told));
+  else if(meanwhile=="closes the window"){
+   QVERIFY(!window.isVisible());QVERIFY2(after!=test,qPrintable(told));
+   window.show();window.activateWindow();QVERIFY(putgd::test::waitForWindowActive(&window));PUTGD_VERIFY_STEADY(window.focusWidget()!=test,150);QCOMPARE(scroll->verticalScrollBar()->value(),place);
+  }
+  else QVERIFY2(after==chosen,qPrintable(told));
   if(meanwhile!="shows History")QCOMPARE(scroll->verticalScrollBar()->value(),now);
  }
  // #4366: the Stored login row is there, as high and never empty, while put.gd checks, once it knows and when it can't find out.
