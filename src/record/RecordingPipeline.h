@@ -59,6 +59,8 @@ public:
         // Mutter's window stream draws the window into a larger buffer and says
         // where in each frame's PipeWire crop region; follow it per frame.
         bool followCrop = false;
+        // That place can be smaller than the window GNOME drew (#4562): find the window's edges in the frame.
+        bool findDrawnWindow = false;
         // A source error is reported as sourceLost rather than failed and the
         // pipeline keeps running, so the session can reopen the stream
         // (reopenSource) or end it as a stop (a recorded window closed).
@@ -217,7 +219,7 @@ private:
     static GstPadProbeReturn tagRgbColorimetry(GstPad*, GstPadProbeInfo*, gpointer);
     // followCrop: sets the window crop from the frame's crop meta, on videocrop's sink pad.
     static GstPadProbeReturn applyCropMeta(GstPad*, GstPadProbeInfo*, gpointer);
-    struct CropFollow { GstElement* crop = nullptr; QRect applied; gint64 changes = 0; };
+    struct CropFollow { GstElement* crop = nullptr; bool findDrawn = false; QSize frame; QRect said, applied; gint64 changes = 0; };
     CropFollow cropFollow_;
     // Probes on a (new) source pad: frame stamping or the rate gate, and the EOS guard.
     void attachSourceProbes(GstElement* source, bool stamped, bool guardEos);

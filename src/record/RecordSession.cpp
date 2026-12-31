@@ -1002,6 +1002,7 @@ void RecordSession::begin(Reply reply) {
         // keep the canvas, and survive a source that fails to renegotiate.
         options.canvas = resolved_.canvas;
         options.followCrop = true;
+        options.findDrawnWindow = capabilities_["acquisition"] == "mutter-screencast";
         options.reopenableSource = true;
     }
     options.fps = config_.fps;
