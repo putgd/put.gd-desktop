@@ -13408,7 +13408,7 @@ void testBoxAtPageEnd() {
   // a page that scrolls smoothly. And with a contents list at the other edge
   // that sticks as well and takes the wheel there, or has nothing left to
   // scroll and keeps the wheel from the page all the same (#4583). In the last
-  // two that list sticks 1,000 rows later: until then the page goes on in its margin.
+  // two that list sticks 1,000 rows later: the page has gone on from the middle by then.
   constexpr int bar = 44, list = 250;
   for (const int sticks : {200, 1100})
     for (const int kind : {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}) {

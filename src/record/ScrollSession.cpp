@@ -560,7 +560,7 @@ void ScrollSession::feed(const RunFrame& frame) {
         return;
     }
     leftOutAt_ = -1;
-    if (auto_ && phase_ == Phase::Settle && stillSteps_ == 0 && stepFirstMoveAt_ < 0 && !provesEnd_ && inMargin()) digestRows(view, seenDigest_);
+    if (auto_ && phase_ == Phase::Settle && stillSteps_ == 0 && stepFirstMoveAt_ < 0 && wheelAt_ == 0) digestRows(view, seenDigest_);
     width_ = view.width;
     height_ = view.height;
     if (phase_ == Phase::ToTop) {
@@ -721,7 +721,12 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                 if ((stepNotches_ > 0 && pending_ < 0) || (stepNotches_ < 0 && pending_ > 0)) pending_ = 0;
             }
             resetChain();
-            if (d > 0) provesEnd_ = false;  // the page goes on in the middle
+            if (d > 0) {
+                // The page goes on, and from the middle: at its other margin a contents list may stick later and
+                // take the wheel.
+                if (provesEnd_) wheelAt_ = centreIndex();
+                provesEnd_ = false;
+            }
             if (d != 0) {
                 // A single wheel send can be drawn in several frames. Keep
                 // only the unaccounted whole notches of that same send.
@@ -891,7 +896,7 @@ void ScrollSession::startAuto() {
         const size_t before = wheelPoints(frameW_, frameH_).size();
         away_ = opts_.beforeAuto();
         // The points moved with the rest: start again at the first.
-        if (wheelPoints(frameW_, frameH_).size() != before) wheelAt_ = 0;
+        if (wheelPoints(frameW_, frameH_).size() != before) { wheelAt_ = 0; provesEnd_ = false; }
     }
     if (stopping()) return;
     auto_ = true;
@@ -905,6 +910,7 @@ void ScrollSession::startAuto() {
     videoRowsBefore_ = 0;
     triesHere_ = 0;
     proofs_ = 0;
+    if (provesEnd_) wheelAt_ = centreIndex();
     answered_ = afterProof_ = stillSince_ = provesEnd_ = cutShort_ = false;
     owed_ = asked_ = 0;
     stepSentAt_ = -1;
@@ -1427,7 +1433,7 @@ void ScrollSession::stillStep(int64_t now) {
         return;
     }
     // What the second step in the margin is compared with (lookAtEnd).
-    if (stillSteps_ == 1 && !provesEnd_ && inMargin()) {
+    if (stillSteps_ == 1 && wheelAt_ == 0) {
         if (seenDigest_.empty())
             if (const auto fresh = source_.freshFrame(2000)) digestRows(fresh->view, seenDigest_);
         marginDigest_ = seenDigest_;
@@ -1492,8 +1498,8 @@ void ScrollSession::lookAtEnd() {
         std::swap(scratchDigest_, marginDigest_);
         const bool cut = cutShort_ || endedOnTheWay();
         if (opts_.onMarginEnd) opts_.onMarginEnd(lastProvedStill_, changed, cut);
-        if (!stands || !(cut || provesEnd_)) {
-            proveEndAt(stands && wheelAt_ == 0 ? otherMarginIndex() : centreIndex(), clock_.nowMs());
+        if (!stands || (wheelAt_ == 0 && !cut)) {
+            proveEndAt(stands ? otherMarginIndex() : centreIndex(), clock_.nowMs());
             return;
         }
     }
