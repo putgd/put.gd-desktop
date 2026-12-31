@@ -527,7 +527,8 @@ private slots:
   QCOMPARE(PageComposer::thumbnailEstimateBytes(QSize(0,100)),std::uint64_t(0));
   QCOMPARE(PageComposer::thumbnailEstimateBytes(QSize(-4,10)),std::uint64_t(0));
   QCOMPARE(PageComposer::thumbnailEstimateBytes(QSize(3840,2160)),std::uint64_t(3840)*2160*4);
-  QCOMPARE(PageComposer::thumbnailEstimateBytes(QSize(std::numeric_limits<int>::max(),std::numeric_limits<int>::max())),std::numeric_limits<std::uint64_t>::max());
+  const std::uint64_t maxInt=static_cast<std::uint64_t>(std::numeric_limits<int>::max());
+  QCOMPARE(PageComposer::thumbnailEstimateBytes(QSize(std::numeric_limits<int>::max(),std::numeric_limits<int>::max())),maxInt*maxInt*4ULL);
  }
  // 10WH: visible rows enqueue ahead of off-screen rows (whether at the top or scrolled to the bottom),
  // and real PNG files decode end-to-end onto row thumbnails.
