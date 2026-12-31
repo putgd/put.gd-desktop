@@ -4,10 +4,12 @@
 #include "platform/x11/X11Reply.h"
 #include <QApplication>
 #include <QComboBox>
+#include <QImage>
 #include <QJsonArray>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QTest>
+#include <algorithm>
 
 using namespace putgd;
 using namespace putgd::record;
@@ -79,6 +81,52 @@ private slots:
         escape(other);
         PUTGD_TRY_COMPARE(cancelled.size(), 1);
         PUTGD_COMPARE_STEADY(cancelled.size(), 1, 150);
+    }
+    // #4497: for a screenshot the frame, the dimming and the controls are drawn empty. They stay open where they are.
+    void aScreenshotFindsTheFrameAndControlsEmpty() {
+        ControlBar bar(options(), RecordingConfig{});
+        BoundsOverlay bounds;
+        const QRect area(300, 300, 400, 300);
+        bounds.showBounds(area, true);
+        bar.show();
+        QVERIFY(putgd::test::waitForWindowExposed(&bar));
+        auto windows = bounds.windows();
+        QVERIFY(!windows.isEmpty());
+        windows.append(&bar);
+        // Drawn over `before`, as over the picture a buffer still holds on Wayland.
+        const auto drawnOver = [](QWidget* window, const QColor& before) {
+            QImage image(window->size(), QImage::Format_ARGB32_Premultiplied);
+            image.fill(before);
+            window->render(&image, {}, {}, QWidget::DrawChildren);
+            QImage empty(image.size(), image.format());
+            empty.fill(Qt::transparent);
+            return image != empty;
+        };
+        const auto drawn = [&](QWidget* window) { return drawnOver(window, Qt::transparent); };
+        const auto allDrawn = [&] { return std::all_of(windows.begin(), windows.end(), drawn); };
+        const auto noneDrawn = [&] { return std::none_of(windows.begin(), windows.end(), [&](QWidget* window) { return drawnOver(window, Qt::red); }); };
+        PUTGD_TRY_VERIFY(allDrawn());
+        EmptyDrawing emptyDrawing;
+        int shown = 0;
+        emptyDrawing.start(windows, [&] { ++shown; });
+        QVERIFY(noneDrawn());
+        QCOMPARE(shown, 0);
+        PUTGD_TRY_COMPARE(shown, 1);
+        QVERIFY(emptyDrawing.active() && noneDrawn());
+        for (auto* window : std::as_const(windows)) QVERIFY(window->isVisible());
+        emptyDrawing.stop();
+        QVERIFY(allDrawn());
+        // put.gd ended in the middle: they come back without being asked for.
+        emptyDrawing.start(windows, [] {});
+        QVERIFY(noneDrawn());
+        PUTGD_TRY_VERIFY(!emptyDrawing.active());
+        QVERIFY(allDrawn());
+        // Nothing open, nothing to wait for.
+        bounds.hideAll();
+        bar.hide();
+        emptyDrawing.start({&bar}, [&] { ++shown; });
+        QCOMPARE(shown, 2);
+        QVERIFY(!emptyDrawing.active());
     }
     void escapeInTheFormatListOnlyClosesIt() {
         ControlBar bar(options(), RecordingConfig{});

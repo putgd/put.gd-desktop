@@ -413,12 +413,73 @@ void BoundsOverlay::hideAll() {
     dimmed_ = false;
 }
 
+namespace {
+// A frame takes 17 ms at 60 Hz. The second answer counts, as the first can still be for a frame from before; the screen
+// shows it a frame later. A compositor that doesn't answer gets this long instead.
+constexpr int emptyFrames = 2, frameMarginMs = 34, lateFrameMs = 120;
+}
+EmptyDrawing::EmptyDrawing(QObject* parent) : QObject(parent), limit_(this), late_(this) {
+    limit_.setSingleShot(true);
+    limit_.setInterval(limitMs);
+    connect(&limit_, &QTimer::timeout, this, &EmptyDrawing::stop);
+    late_.setSingleShot(true);
+    late_.setInterval(lateFrameMs);
+    connect(&late_, &QTimer::timeout, this, &EmptyDrawing::finish);
+}
+EmptyDrawing::~EmptyDrawing() { if (qApp) qApp->removeEventFilter(this); }
+void EmptyDrawing::start(const QList<QWidget*>& windows, std::function<void()> shown) {
+    waiting_.append(std::move(shown));
+    limit_.start();
+    if (!active()) qApp->installEventFilter(this);
+    windows_.clear();
+    watched_ = nullptr;
+    for (auto* window : windows) if (window->isVisible()) { windows_.append(window); watched_ = window->windowHandle(); }
+    if (!watched_) { finish(); return; }
+    for (const auto& window : std::as_const(windows_)) window->repaint();
+    frames_ = 0;
+    late_.start();
+    nextFrame();
+}
+void EmptyDrawing::nextFrame() {
+    if (!watched_ || late_.remainingTime() < 0) return;
+    if (frames_ >= emptyFrames) { late_.start(std::min(frameMarginMs, late_.remainingTime())); watched_ = nullptr; return; }
+    if (frames_) for (const auto& window : std::as_const(windows_)) if (window && window->windowHandle() == watched_) window->repaint();
+    watched_->requestUpdate();
+}
+void EmptyDrawing::finish() {
+    late_.stop();
+    late_.setInterval(lateFrameMs);
+    watched_ = nullptr;
+    if (windows_.isEmpty()) stop();
+    for (const auto& run : std::exchange(waiting_, {})) run();
+}
+void EmptyDrawing::stop() {
+    limit_.stop();
+    qApp->removeEventFilter(this);
+    for (const auto& window : std::exchange(windows_, {})) if (window) window->update();
+}
+bool EmptyDrawing::eventFilter(QObject* object, QEvent* event) {
+    if (event->type() == QEvent::Paint && object->isWidgetType()) {
+        auto* widget = static_cast<QWidget*>(object);
+        if (!windows_.contains(widget->window())) return false;
+        // Leaving the event out isn't enough: on Wayland a new buffer starts with the picture of the one before.
+        QPainter painter(widget);
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
+        painter.fillRect(widget->rect(), Qt::transparent);
+        return true;
+    }
+    if (event->type() == QEvent::UpdateRequest && watched_ && object == watched_) { ++frames_; QTimer::singleShot(0, this, &EmptyDrawing::nextFrame); }
+    return false;
+}
+
 ControlBar::ControlBar(const Options& options, const RecordingConfig& config, QWidget* parent) : QWidget(parent, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::X11BypassWindowManagerHint), config_(config), audioIntent_(config.audio.system), microphoneIntent_(config.audio.microphone), options_(options) {
     config_.audio.system = audioIntent_ && options_.audioSupported && !config_.silent();
     config_.audio.microphone = microphoneIntent_ && options_.microphoneAvailable && !config_.silent();
     setObjectName("putgd-record-bar");
     setWindowTitle(controlBarTitle());
     setAttribute(Qt::WA_ShowWithoutActivating);
+    // Drawn empty for a screenshot (#4497), the bar has to let the screen show through.
+    setAttribute(Qt::WA_TranslucentBackground);
     // The app's painted controls; the bar paints its own surface.
     Fonts::load();
     if (auto* app = qobject_cast<QApplication*>(QCoreApplication::instance())) Ui::apply(*app);

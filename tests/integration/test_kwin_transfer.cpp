@@ -8,7 +8,7 @@
 using namespace putgd;
 namespace {
 // Two or more monitors whose pictures arrive when the test says so.
-struct Monitors:QObject {
+struct Monitors:QObject,ScreenGate {
  quint64 generation_=1;bool same=true;
  QList<CaptureSequence::FrameReply> asked;QStringList names;
  int answers=0;QList<CaptureFrame> frames;Error error;
@@ -58,6 +58,21 @@ private slots:
   Monitors atOnce;atOnce.read(2,{},{"capture_permission","",{}});QCOMPARE(atOnce.answers,1);QCOMPARE(atOnce.names.size(),1);
   Monitors moved;moved.read(2);moved.answer(0,10);moved.same=false;moved.answer(1,10);QCOMPARE(moved.answers,1);QCOMPARE(moved.error.code,QString("display_changed"));
   Monitors ended;ended.read(2);++ended.generation_;ended.answer(0,10);QCOMPARE(ended.answers,1);QCOMPARE(ended.error.code,QString("cancelled"));
+ }
+ // #4497: during a recording nothing is read before its frame and controls are off the screen, and they come back once
+ // the last picture is in, before the capture goes on.
+ void aRecordingsFrameIsOffTheScreenWhileItIsRead(){
+  struct Recorder {std::function<void()> cleared;int clears=0,restores=0;};
+  const auto during=[](Monitors& monitors,Recorder& recorder){monitors.setScreenClearing({[]{return true;},[&recorder](std::function<void()> read){++recorder.clears;recorder.cleared=std::move(read);},[&recorder]{++recorder.restores;}});};
+  const auto cleared=[](Recorder& recorder){std::exchange(recorder.cleared,{})();};
+  Recorder recorder;Monitors two;during(two,recorder);
+  two.read(2);QCOMPARE(recorder.clears,1);QVERIFY(two.names.isEmpty());
+  cleared(recorder);QCOMPARE(two.names.size(),2);two.answer(0,10);QCOMPARE(recorder.restores,0);
+  two.answer(1,20);QCOMPARE(two.answers,1);QVERIFY(!two.error);QCOMPARE(recorder.restores,1);
+  Recorder refusing;Monitors refused;during(refused,refusing);refused.read(2);cleared(refusing);refused.asked[0]({},{},{"capture_failed","",{}});
+  QCOMPARE(refused.error.code,QString("capture_failed"));refused.asked.clear();QCOMPARE(refusing.restores,1);
+  Recorder ending;Monitors ended;during(ended,ending);ended.read(2);++ended.generation_;cleared(ending);
+  QCOMPARE(ended.error.code,QString("cancelled"));QVERIFY(ended.names.isEmpty());QCOMPARE(ending.restores,1);
  }
 };
 QTEST_GUILESS_MAIN(KWinTransferTest)

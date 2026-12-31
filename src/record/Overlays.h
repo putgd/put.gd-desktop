@@ -8,10 +8,12 @@
 #include <QJsonObject>
 #include <QList>
 #include <QObject>
+#include <QPointer>
 #include <QStringList>
 #include <QRect>
 #include <QTimer>
 #include <QWidget>
+#include <QWindow>
 class QTimer;
 #include <functional>
 #include "ui/RegionSelection.h"
@@ -101,6 +103,8 @@ public:
     void showHeartbeat(const QPoint& at);
     void beat();
     void hideAll();
+    // What a screenshot must not show (#4497). The heartbeat stays: it is clear anyway.
+    QList<QWidget*> windows() const { return ring_ + dim_; }
 private:
     void add(QList<QWidget*>& into, const QRect& geometry, const QColor& color);
     // Four strips around rect_ in `color`, replacing any.
@@ -109,6 +113,31 @@ private:
     QRect rect_;
     QList<QWidget*> ring_, dim_, heart_;
     bool dimmed_ = false;
+};
+
+// #4497: draws windows of ours empty while a screenshot reads the screen. They stay open, so nothing fades out, moves or
+// loses its place above the others, and a click still reaches them. Each needs an alpha channel.
+class EmptyDrawing final : public QObject {
+    Q_OBJECT
+public:
+    explicit EmptyDrawing(QObject* parent = nullptr);
+    ~EmptyDrawing() override;
+    // `shown` runs once the compositor has had time to show the empty windows.
+    void start(const QList<QWidget*>& windows, std::function<void()> shown);
+    // Also on its own after `limitMs`: a resident that is gone can't ask for the windows back.
+    void stop();
+    bool active() const { return !windows_.isEmpty(); }
+    static constexpr int limitMs = 3000;
+protected:
+    bool eventFilter(QObject*, QEvent*) override;
+private:
+    void nextFrame();
+    void finish();
+    QList<QPointer<QWidget>> windows_;
+    QPointer<QWindow> watched_;
+    int frames_ = 0;
+    QTimer limit_, late_;
+    QList<std::function<void()>> waiting_;
 };
 
 // The floating controls: state dot and retained time, target and output,

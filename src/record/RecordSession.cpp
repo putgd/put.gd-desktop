@@ -70,7 +70,7 @@ QRect desktopRoot() {
 }
 }
 
-RecordSession::RecordSession(QObject* parent) : QObject(parent), pipeline_(this), monitor_(this), levelTimer_(this), progress_(this), bounds_(this) {
+RecordSession::RecordSession(QObject* parent) : QObject(parent), pipeline_(this), monitor_(this), levelTimer_(this), progress_(this), bounds_(this), emptyDrawing_(this) {
     // The meter beside the microphone toggle, about 12 times a second while an input is open.
     levelTimer_.setInterval(80);
     microphoneWatch_.setInterval(1000);
@@ -334,6 +334,16 @@ void RecordSession::command(const QString& command, const QJsonObject& params, R
         return;
     }
     if (command == "overlay") {
+        // {clear}: a screenshot is about to be taken, or done (#4497). The answer comes once the screen is clear. A bar
+        // inside the recorded area stays: the recording would show it blink.
+        if (params["clear"].isBool()) {
+            if (!params["clear"].toBool()) { emptyDrawing_.stop(); reply({}, {{"clear", false}}); return; }
+            auto windows = bounds_.windows();
+            const bool recording = phase_ == HelperPhase::Starting || phase_ == HelperPhase::Recording || phase_ == HelperPhase::Paused;
+            if (bar_ && !(recording && bar_->handleWhileRecording())) windows.append(bar_);
+            emptyDrawing_.start(windows, [reply] { reply({}, {{"clear", true}}); });
+            return;
+        }
         // {visible} hides or shows the bar; {handle} (from the resident, when the
         // GNOME Shell had to leave the bar inside the area) collapses it from Record on.
         if (params["handle"].isBool() && bar_) bar_->setHandleWhileRecording(params["handle"].toBool());

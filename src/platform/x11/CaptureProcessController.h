@@ -40,6 +40,9 @@ public:
  // The monitors that selection was made on, as the helper described them.
  QJsonArray selectionLayout()const{return selectionLayout_;}
  void begin(const Ticket&,std::function<void(PayloadResult)>);
+ // #4497: ScreenGate::screenNeedsClearing and clearScreen of the adapter. The helper reads the pixels, so it asks for
+ // a clear screen right before that; a region's selection comes first.
+ void setClearScreen(std::function<bool()> needed,std::function<void(std::function<void(std::shared_ptr<void>)>)> clear){screenNeedsClearing_=std::move(needed);clearScreen_=std::move(clear);}
  void discard(const Ticket&);
  void start(const QJsonObject& frozen,const ResourceLimits&,std::function<void(PayloadResult)>,QString outcome={},bool screenshotFirst=false,QJsonObject appearance={},int delaySeconds=0,QString tool={});
  void cancel();
@@ -70,6 +73,9 @@ private:
  void complete();
  void acceptResult(PayloadResult result);
  QString tool_;
+ std::function<bool()> screenNeedsClearing_;std::function<void(std::function<void(std::shared_ptr<void>)>)> clearScreen_;
+ // While the helper reads. Letting go brings back what was cleared away.
+ std::shared_ptr<void> screenHeld_;
  QString helperPath_,nonce_,launchStartTicks_;quint64 generation_=0;qint64 launchPid_=0;
  QProcess* process_=nullptr;CaptureControl* control_=nullptr;
  CaptureArtifactLease artifact_;std::unique_ptr<QTemporaryDir> directory_;QString path_,device_,inode_;

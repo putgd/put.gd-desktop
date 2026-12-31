@@ -90,6 +90,13 @@ public:
     // "toggle" starts a ready session or stops a recording (paused) one.
     // activationToken: the desktop's permission to bring that window forward, when the click or key brought one.
     void invoke(const QString& mode, JsonReply, const QString& activationToken = {});
+    // #4497: a screenshot during a recording shows neither its frame and dimming nor its controls. clearScreen runs `read`
+    // once the helper has emptied them, or after screenClearMs: the screenshot never waits longer or fails over it.
+    // Each clearScreen ends with a restoreScreen.
+    bool drawsOnScreen() const;
+    void clearScreen(std::function<void()> read);
+    void restoreScreen();
+    static constexpr int screenClearMs = 250;
     void shutdown();
     // Abandoned exports never survive their resident.
     static void discardStaging(const QString& root);
@@ -244,6 +251,7 @@ private:
     RecordingWindows* windows_ = nullptr;
     RecordingClicks* clicks_ = nullptr;
     bool clicksWatched_ = false;
+    int screenClears_ = 0;
     std::optional<Session> session_;
     quint64 generation_ = 0;
     bool stopping_ = false;

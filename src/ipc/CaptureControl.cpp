@@ -5,7 +5,7 @@
 #include <limits>
 #include "putgd/strings/resident.h"
 namespace putgd {
-namespace {bool known(const QString& type){return QStringList{"bootstrap","ready","preview","begin","handoff","handoff_done","cursor_image","result","accept","cancel","cancelled","error","pointer","takeover"}.contains(type);}}
+namespace {bool known(const QString& type){return QStringList{"bootstrap","ready","preview","begin","handoff","handoff_done","cursor_image","screen_wanted","screen_clear","screen_read","result","accept","cancel","cancelled","error","pointer","takeover"}.contains(type);}}
 CaptureControl::CaptureControl(QIODevice& device,QObject* parent):QObject(parent),device_(&device){rate_.start();connect(&device,&QIODevice::readyRead,this,&CaptureControl::read);connect(&device,&QIODevice::bytesWritten,this,[this]{write();});}
 void CaptureControl::stop(){stopped_=true;input_.clear();scanned_=0;output_.clear();}
 void CaptureControl::fail(){if(stopped_)return;stop();emit failed({"capture_protocol",putgd::strings::resident::capture_control::the_capture_helper_connection_failed(),{}});}
