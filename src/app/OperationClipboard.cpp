@@ -201,17 +201,18 @@ void OperationService::beginUploadCopies(const Operation& op,bool importing) {
  if(currentCopy_&&!currentCopy_->upload){if(currentCopy_->preparationState)currentCopy_->preparationState->cancelled->store(true);source_.invalidateCopyEligibility();}
 }
 // #4464: a copy made in the window that also uploads (the image editor, the recording review) belongs to that upload: its link still
-// follows it. Call right after invalidateCopyEligibility(). Any later copy put.gd makes, or one from another app, still wins.
+// follows it. Call right after invalidateCopyEligibility(). Nothing changes until that copy is on the clipboard, so when it fails or
+// put.gd copies something else after it, the upload still keeps off what is there. The answer comes before the next queued copy starts.
 std::function<void(Error)> OperationService::ownWindowCopy(const QString& id,std::function<void(Error)> done) {
- const auto state=uploadCopies_.value(id);
- if(!state||state->finished)return done;
- const auto earlier=state->revision,now=source_.clipboardRevision();
- state->epoch=uploadCopyEpoch_;state->revision=now;
- // One list with other uploads: those keep to the copy they expected, this one goes on without them.
- if(const auto group=state->group){group->members.remove(state->operation.invocation);--group->pending;settleUploadGroup(group);joinUploadList(state);}
- return [state,earlier,now,done=std::move(done)](Error error){
-  // Nothing was copied, so what the clipboard held before still counts as someone else's.
-  if(error&&state->revision==now){state->revision=earlier;if(state->group&&state->group->members.size()==1)state->group->revision=earlier;}
+ return [this,id,epoch=uploadCopyEpoch_,done=std::move(done)](Error error){
+  const auto revision=error?std::nullopt:source_.lastCopyRevision();
+  if(const auto state=uploadCopies_.value(id);revision&&state&&!state->recorded&&epoch==uploadCopyEpoch_){
+   state->epoch=epoch;state->revision=*revision;
+   if(const auto group=state->group;group&&!state->finished){
+    // One list with other uploads: those keep to the copy they expected, this one goes on without them.
+    group->members.remove(state->operation.invocation);--group->pending;settleUploadGroup(group);joinUploadList(state);
+   }else if(group&&group->members.size()==1){group->epoch=epoch;group->revision=*revision;}
+  }
   done(error);
  };
 }

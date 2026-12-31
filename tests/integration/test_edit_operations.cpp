@@ -139,6 +139,19 @@ private slots:
   QCOMPARE(f.source.copies,copies+(link?1:0));
   if(link)QCOMPARE(f.source.copied.text,journal.operation(id).items.first().link());
  }
+ // #4464: an editor's copy that fails leaves the clipboard to whoever had it, so the link stays off it.
+ void failedEditorCopyKeepsTheLinkOffTheClipboard_data(){QTest::addColumn<QString>("behavior");QTest::newRow("each_link")<<"each_link";QTest::newRow("list")<<"list";}
+ void failedEditorCopyKeepsTheLinkOffTheClipboard(){
+  QFETCH(QString,behavior);
+  Fixture f;auto doc=f.settings->document();auto preferences=doc["preferences"].toObject();preferences["uploadClipboardBehavior"]=behavior;doc["preferences"]=preferences;QVERIFY(f.settings->save(doc,f.settings->revision()));
+  PUTGD_TRY_VERIFY(f.operations->ready());HistoryStore journal(f.operations->databasePath());
+  const auto id=call([&](JsonReply r){f.operations->invoke("edit",r);}).result["operationId"].toString();QVERIFY(!id.isEmpty());
+  QVERIFY(!command(*f.operations,id,"inspect").error);
+  const QString earlier="https://files.example.test/earlier.png";QVERIFY(!call([&](JsonReply r){f.operations->copyHistoryUrl(earlier,r);}).error);
+  f.source.copyError={"clipboard_copy_failed","Synthetic refusal.",{}};QVERIFY(command(*f.operations,id,"copy").error);f.source.copyError={};
+  QVERIFY(!command(*f.operations,id,"submit").error);
+  PUTGD_TRY_COMPARE_WITH_TIMEOUT(journal.operation(id).copyStatus,QString("suppressed"),20000);QCOMPARE(f.source.copied.text,earlier);
+ }
  // #4464: with one list for several uploads, only the upload whose own window copied goes on. Another one that waits in the
  // same list started before that copy, so its link stays off the clipboard.
  void anotherUploadsLinkStaysOffTheClipboardAfterTheEditorsCopy(){
