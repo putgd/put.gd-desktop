@@ -11345,6 +11345,7 @@ struct LostWheelHarness {
     std::shared_ptr<std::atomic<putgd::record::PointerCheck>> reply;
     int slack = 0;                     // how far past its end it can be pulled (GTK 4 on Plasma)
     int held = 0;                      // the screen shows no place above this one until it is drawn again
+    bool begun = false;                // the way to the top is over, and the image begins
     bool here = true, header = false, up = false;
     std::function<int(int)> readAfter;  // when the page reads this step, in ms; never if less than 0
     std::function<void()> tick;
@@ -11409,7 +11410,7 @@ struct LostWheelHarness {
       return now;
     }
     std::optional<putgd::record::RunFrame> freshFrame(int) override { time += 20; return frame(); }
-    void clear() override { canvas = MemoryCanvas(320); }
+    void clear() override { canvas = MemoryCanvas(320); begun = true; }
     long long top() const override { return canvas.top(); }
     long long bottom() const override { return canvas.bottom(); }
     bool readRow(long long y, uint8_t* p) const override { return canvas.readRow(y, p); }
@@ -11654,7 +11655,7 @@ void testLostWheelStepsToTop() {
       p.page = makePage(320, 7000);
       p.rail = 0;
       p.tick = [&, held, parts] {
-        if (drawnAt < 0 && p.canvas.bottom() > 0 && p.here && p.steps == p.ups) drawnAt = p.time;
+        if (drawnAt < 0 && p.begun && p.here && p.steps == p.ups) drawnAt = p.time;
         p.held = drawnAt < 0 ? held : parts && p.time < drawnAt + 30 ? held / 2 : 0;
       };
     });
@@ -11688,10 +11689,13 @@ void testLostWheelStepsToTop() {
       p.page = makePage(320, 7000);
       p.rail = 0;
       p.tick = [&, before, back] {
-        if (downAt < 0 && (before ? p.canvas.bottom() > 0 : p.steps > p.ups)) { downAt = p.time; p.turn(400); }
+        if (downAt < 0 && (before ? p.begun : p.steps > p.ups)) { downAt = p.time; p.turn(400); }
         if (downAt >= 0 && !up && p.steps > p.ups && p.time - downAt >= 200) { up = true; p.turn(-back); }
       };
     });
+    if (!up || person.by != HandBack::Scrolled || person.steps != person.ups + 1)
+      std::printf("the person scrolls at the top, before %d back %d: down at %lld ms, up %d, %s by '%s' reached %d, %d steps, %d up\n", before, back, static_cast<long long>(downAt), up,
+                  toString(person.end), toString(person.by), person.reached, person.steps, person.ups);
     check("scrolling up at the top pauses as before", up && person.by == HandBack::Scrolled && !person.reached);
     check("in the first step down", person.steps == person.ups + 1);
   }
