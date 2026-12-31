@@ -1391,18 +1391,26 @@ void ScrollSession::stillStep(int64_t now) {
         return;
     }
     stillSince_ = true;
+    ++stillSteps_;
     const int other = otherMarginIndex();
-    if (++stillSteps_ >= 2 && wheelAt_ != centreIndex() && wheelAt_ != other) {
+    if (wheelAt_ != centreIndex() && wheelAt_ != other) {
         // Still twice, but only here: the wheel may be over a part
         // that scrolls by itself once the page has moved (Python's
         // documentation has a side bar that sticks and then takes the wheel
         // at the left edge; a false end at 1,071 of 110,440 px, 2026-11-14).
         // The end is proved elsewhere, and the wheel stays there from here on:
-        // in the page's other margin, since at the centre a box may take it (#4583).
-        const auto stands = wheelAt_ == 0 && other >= 0 ? source_.freshFrame(2000) : std::nullopt;
-        if (stands) digestRows(stands->view, marginDigest_);
-        proveEndAt(stands ? other : centreIndex(), now);
-        return;
+        // in the page's other margin, since at the centre a box may take it
+        // (#4583), but only where the second step changed nothing on the screen.
+        bool stands = false;
+        if (const auto fresh = wheelAt_ == 0 && other >= 0 ? source_.freshFrame(2000) : std::nullopt) {
+            digestRows(fresh->view, scratchDigest_);
+            stands = differingRows(scratchDigest_, marginDigest_) <= samePictureRows;
+            std::swap(scratchDigest_, marginDigest_);
+        }
+        if (stillSteps_ >= 2) {
+            proveEndAt(stands ? other : centreIndex(), now);
+            return;
+        }
     }
     if (stillSteps_ >= 2) { lookAtEnd(); return; }
     // Once more, one notch with twice the patience: a busy page may answer late.

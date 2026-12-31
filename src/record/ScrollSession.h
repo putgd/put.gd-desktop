@@ -462,7 +462,7 @@ private:
     int64_t changedAt_ = -1, visitedAt_ = -1;
     bool staying_ = false, stillSince_ = false, missedStep_ = false;
     bool provesEnd_ = false;  // the wheel went elsewhere to prove the end, and the page has not moved there yet
-    std::vector<uint64_t> marginDigest_;  // the screen then
+    std::vector<uint64_t> marginDigest_;  // the screen after the last still step in the margin
     // The proof of the end then: rounds since the image last grew, whether the
     // page answered a step up in one, and the round under way.
     int proofs_ = 0, proofNotches_ = 0;
