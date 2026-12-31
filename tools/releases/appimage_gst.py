@@ -35,7 +35,6 @@ INPUTS = {
     f"gst-plugins-bad1.0_{VERSION}.debian.tar.xz": "05fefdaf55bd00dfd434caa10e837a4f01fb5ff6fdd54c9c8a0ddddcec15620b",
 }
 DOWNLOAD_ERRORS = (
-    urllib.error.HTTPError,
     urllib.error.URLError,
     TimeoutError,
     ConnectionError,
@@ -49,12 +48,12 @@ def check(path, expected):
         raise ValueError("Unexpected GStreamer input: " + path.name)
 
 
-def ensure_input(work, name, digest, *, download=http_retry.download, mirrors=MIRRORS):
+def ensure_input(work, name, digest, *, download=http_retry.download):
     destination = Path(work) / name
     if not destination.exists():  # Also rebuild offline from the complete-source archive.
         failures = []
         last_error = None
-        for index, mirror in enumerate(mirrors):
+        for index, mirror in enumerate(MIRRORS):
             url = mirror + POOL_PATH + name
             try:
                 download(url, destination, timeout=60)
@@ -64,8 +63,8 @@ def ensure_input(work, name, digest, *, download=http_retry.download, mirrors=MI
                 detail = str(error) or type(error).__name__
                 failures.append(f"{url}: {detail}")
                 last_error = error
-                if index + 1 < len(mirrors):
-                    next_url = mirrors[index + 1] + POOL_PATH + name
+                if index + 1 < len(MIRRORS):
+                    next_url = MIRRORS[index + 1] + POOL_PATH + name
                     print(
                         f"failed to fetch {url} ({detail}); trying fallback {next_url}",
                         file=sys.stderr,
