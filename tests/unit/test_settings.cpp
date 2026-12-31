@@ -1373,6 +1373,55 @@ private slots:
             QCOMPARE(err.details["path"].toString(), QStringLiteral("/preferences/textRecognitionEngine"));
         }
     }
+    void fallbackTimerStopsWhileWatchingAndRestartsOnLoss() {
+        QTemporaryDir dir;
+        const auto sub = dir.filePath(QStringLiteral("cfg"));
+        const auto path = sub + QStringLiteral("/config.json");
+        QVERIFY(QDir().mkpath(sub));
+        auto doc = putgd::SettingsService::defaults();
+        putgd::SettingsService service(path);
+        QVERIFY(service.metadata()["watching"].toBool());
+        QVERIFY(!service.fallbackActive());
+        QVERIFY(service.save(doc, QString{}));
+        QVERIFY(service.metadata()["watching"].toBool());
+        QVERIFY(!service.fallbackActive());
+        // External replacement still reloads via inotify with fallback stopped.
+        auto preferences = doc["preferences"].toObject();
+        preferences["notifications"] = !preferences["notifications"].toBool();
+        doc["preferences"] = preferences;
+        const auto beforeEdit = service.revision();
+        replace(path, QJsonDocument(doc).toJson());
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(service.revision() != beforeEdit, 2000);
+        QCOMPARE(service.document(), doc);
+        QVERIFY(service.metadata()["watching"].toBool());
+        QVERIFY(!service.fallbackActive());
+        // Deleting the file keeps watching the parent; recreating it reloads without polling.
+        QVERIFY(QFile::remove(path));
+        PUTGD_TRY_COMPARE_WITH_TIMEOUT(service.metadata()["validation"].toObject()["ok"].toBool(), false, 2000);
+        QVERIFY(service.metadata()["watching"].toBool());
+        QVERIFY(!service.fallbackActive());
+        preferences["notifications"] = !preferences["notifications"].toBool();
+        doc["preferences"] = preferences;
+        const auto beforeRecreate = service.revision();
+        replace(path, QJsonDocument(doc).toJson());
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(service.revision() != beforeRecreate, 2000);
+        QCOMPARE(service.document(), doc);
+        QVERIFY(!service.fallbackActive());
+        // Removing the watched parent directory drops inotify and restarts fallback polling;
+        // recreating the directory and file stops fallback polling again once re-armed.
+        QVERIFY(QFile::remove(path));
+        QVERIFY(QDir().rmdir(sub));
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(!service.metadata()["watching"].toBool(), 2000);
+        QVERIFY(service.fallbackActive());
+        QVERIFY(QDir().mkpath(sub));
+        preferences["notifications"] = !preferences["notifications"].toBool();
+        doc["preferences"] = preferences;
+        const auto beforeRestore = service.revision();
+        replace(path, QJsonDocument(doc).toJson());
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(service.revision() != beforeRestore && service.metadata()["watching"].toBool(), 4000);
+        QCOMPARE(service.document(), doc);
+        QVERIFY(!service.fallbackActive());
+    }
 };
 QTEST_GUILESS_MAIN(SettingsContract)
 #include "test_settings.moc"

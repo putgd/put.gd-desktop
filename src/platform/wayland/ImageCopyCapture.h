@@ -35,6 +35,7 @@ public:
  // Per-protocol facts: which globals exist, at which versions, and why a
  // capture kind is unavailable.
  QJsonObject status() const;
+ bool reconnectActive() const;
  const CaptureConnection& connection() const;
  bool outputsAvailable(QString* reason=nullptr) const;
  bool windowsAvailable(QString* reason=nullptr) const;

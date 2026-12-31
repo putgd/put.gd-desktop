@@ -232,7 +232,6 @@ SettingsService::SettingsService(QString path, ProfileValidator validator, QObje
     worker_=new QObject;worker_->moveToThread(&workerThread_);
     connect(&workerThread_,&QThread::finished,worker_,&QObject::deleteLater);workerThread_.start();
     reload();
-    fallback_.start();
 }
 
 void SettingsService::scheduleReload() { debounce_.start(); }
@@ -242,6 +241,8 @@ void SettingsService::armWatcher() {
     if (QDir(parent).exists() && !watcher_.directories().contains(parent)) watcher_.addPath(parent);
     if (QFile::exists(path_) && !watcher_.files().contains(path_)) watcher_.addPath(path_);
     watching_ = watcher_.directories().contains(parent) && (!QFile::exists(path_) || watcher_.files().contains(path_));
+    if (watching_) fallback_.stop();
+    else if (!fallback_.isActive()) fallback_.start();
 }
 
 QJsonObject SettingsService::metadata() const {
