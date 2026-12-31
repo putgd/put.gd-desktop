@@ -13,6 +13,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTimer>
+#include <array>
 #include <atomic>
 #include <deque>
 #include <functional>
@@ -203,6 +204,9 @@ private:
     static QByteArray drmVendor(const QString& nodePath, const QString& sysDrmDir = QStringLiteral("/sys/class/drm"));
     // The node a VA element works on, or empty.
     static QString vaDevicePath(GstElement*);
+    static constexpr std::array<const char*, 2> cardEncoders{"vah264lpenc", "vah264enc"};
+    static bool encoderTakes(const QString& encoder, const QSize& size);
+    static QSize encodedSize(const Options&);
     static bool isAmdDrmNode(const QString& nodePath, const QString& sysDrmDir = QStringLiteral("/sys/class/drm"));
     static VaBoundedVbrProbe probeVaBoundedVbr(const QString& name);
     static QString videoEncoderDescription(const QString& name, int kbps, int fps, const QSize& size, bool allCores, bool amdDevice, bool supportsBoundedVbr);
@@ -211,6 +215,8 @@ private:
     static GstPadProbeReturn followSize(GstPad*, GstPadProbeInfo*, gpointer);
     struct SizeFollow { GstElement *crop = nullptr, *size = nullptr; QSize stated; QRect wanted; std::atomic<bool>* mismatch = nullptr; bool fixed = false; };
     SizeFollow sizeFollow_;
+    struct SizeCheck { QString encoder; std::atomic<QSize>* size; };
+    static GstPadProbeReturn checkEncodedSize(GstPad*, GstPadProbeInfo*, gpointer);
     static GstPadProbeReturn notePictureSize(GstPad*, GstPadProbeInfo*, gpointer);
     static GstPadProbeReturn stampFrame(GstPad*, GstPadProbeInfo*, gpointer);
     static GstPadProbeReturn gateFrame(GstPad*, GstPadProbeInfo*, gpointer);
@@ -239,6 +245,8 @@ private:
     // fail once with a clear error instead of retrying encoders.
     std::atomic<bool> streamSizeMismatch_{false};
     std::atomic<QSize> pictureSize_{};
+    // The size the encoder is to take, empty until it is known.
+    std::atomic<QSize> encodedSize_{};
     static Error pipewireUnreachable(const QStringList& attempts);
     // What each throttled relaunch attempt failed on.
     QStringList relaunchFailures_;
