@@ -6,6 +6,7 @@
 #include "ScrollSpool.h"
 #include "X11ScrollInjector.h"
 #include "X11Targets.h"
+#include "core/FastPng.h"
 #include "platform/NativeSession.h"
 #include "platform/hyprland/HyprlandIpc.h"
 #include "platform/x11/CinnamonRegionCapture.h"
@@ -16,12 +17,12 @@
 #ifdef PUTGD_RECORD_LAYER_SHELL
 #include "platform/wayland/LayerShellRegionOverlay.h"
 #endif
+#include <QByteArrayView>
 #include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
-#include <QImageWriter>
 #include <QJsonArray>
 #include <QPointer>
 #include <QEnterEvent>
@@ -68,22 +69,35 @@ constexpr int pullBackMs = 12;
 // in a capture. With damage somewhere on the output every 30 ms it sent every
 // repaint within 90 ms.
 constexpr int heartbeatMs = 30;
-// The PNG writer may fail before its output exceeds the accepted bound, and
-// stops at once when the capture is discarded.
+// The PNG writer may fail before its output exceeds the accepted bound, stops
+// at once when the capture is discarded, and streams SHA-256 as bytes are
+// written sequentially so finish does not re-read the encoded file from disk.
 class BoundedFile final : public QFile {
 public:
     BoundedFile(qint64 bound, const std::atomic<bool>& abandon) : bound_(bound), abandon_(abandon) {}
     bool exceeded() const { return exceeded_; }
+    QByteArray inlineHash() const { return hashValid_ ? hash_.result().toHex() : QByteArray{}; }
+    qint64 hashedBytes() const { return hashedBytes_; }
 protected:
     qint64 writeData(const char* bytes, qint64 count) override {
         if (abandon_.load()) return -1;
-        if (count < 0 || pos() > bound_ || count > bound_ - pos()) { exceeded_ = true; return -1; }
-        return QFile::writeData(bytes, count);
+        const qint64 at = pos();
+        if (count < 0 || at < 0 || at > bound_ || count > bound_ - at) { exceeded_ = true; return -1; }
+        if (at != hashedBytes_) hashValid_ = false;
+        const qint64 written = QFile::writeData(bytes, count);
+        if (written > 0 && hashValid_) {
+            hash_.addData(QByteArrayView(bytes, qsizetype(written)));
+            hashedBytes_ += written;
+        }
+        return written;
     }
 private:
     qint64 bound_;
     const std::atomic<bool>& abandon_;
     bool exceeded_ = false;
+    QCryptographicHash hash_{QCryptographicHash::Sha256};
+    qint64 hashedBytes_ = 0;
+    bool hashValid_ = true;
 };
 // A private file of the session: created here, 0600, never followed.
 int createPrivate(const QString& path) { return ::open(QFile::encodeName(path).constData(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600); }
@@ -1720,22 +1734,33 @@ void ScrollCapture::work(std::shared_ptr<Job> job) {
             const QImage image(pixels, width, int(rows), qsizetype(width) * 4, QImage::Format_RGB32);
             BoundedFile png(raw + raw / 1000 + rows + 65536, job->discard);
             const int fd = createPrivate(job->pngPath);
-            bool written = fd >= 0 && png.open(fd, QIODevice::WriteOnly, QFileDevice::AutoCloseHandle);
+            bool written = fd >= 0 && png.open(fd, QIODevice::WriteOnly | QIODevice::Unbuffered, QFileDevice::AutoCloseHandle);
             if (fd >= 0 && !written) ::close(fd);
             if (written) {
-                QImageWriter writer(&png, "png");
-                // A fast zlib level: a 30,000-row image must encode inside the stop deadline.
-                writer.setQuality(50);
-                written = writer.write(image) && png.flush();
+                putgd::fastpng::Options opts;
+                opts.zlibLevel = 4;
+                written = putgd::fastpng::write(png, image, opts) && png.flush();
             }
-            const qint64 bytes = png.size();
+            const qint64 bytes = written ? png.size() : 0;
+            const QByteArray inlineHash = written ? png.inlineHash() : QByteArray{};
+            const qint64 hashedBytes = png.hashedBytes();
             png.close();
-            QCryptographicHash hash(QCryptographicHash::Sha256);
-            QFile check(job->pngPath);
-            if (written && !job->discard.load() && check.open(QIODevice::ReadOnly) && hash.addData(&check) && check.size() == bytes) {
+            if (png.error() != QFileDevice::NoError) written = false;
+            QString sha256;
+            if (written && !job->discard.load() && bytes > 0) {
+                if (!inlineHash.isEmpty() && hashedBytes == bytes) {
+                    sha256 = QString::fromLatin1(inlineHash);
+                } else {
+                    QCryptographicHash hash(QCryptographicHash::Sha256);
+                    QFile check(job->pngPath);
+                    if (check.open(QIODevice::ReadOnly) && hash.addData(&check) && check.size() == bytes)
+                        sha256 = QString::fromLatin1(hash.result().toHex());
+                }
+            }
+            if (!sha256.isEmpty()) {
                 const QString scrolledBy = stats.movedByUser > 0 && stats.movedByPutgd > 0 ? QStringLiteral("both") : stats.movedByPutgd > 0 ? QStringLiteral("putgd") : stats.movedByUser > 0 ? QStringLiteral("user") : QStringLiteral("none");
                 const double fps = stats.readMs > 0 ? std::round(10000.0 * (stats.framesSeen - 1) / double(stats.readMs)) / 10 : 0;
-                outcome->descriptor = {{"path", job->pngPath}, {"bytes", double(bytes)}, {"sha256", QString::fromLatin1(hash.result().toHex())}, {"width", width}, {"height", int(rows)},
+                outcome->descriptor = {{"path", job->pngPath}, {"bytes", double(bytes)}, {"sha256", sha256}, {"width", width}, {"height", int(rows)},
                     {"endReason", reason}, {"truncated", truncated}, {"appliedMaxHeight", applied},
                     {"scrolledBy", scrolledBy}, {"framesPlaced", stats.placed}, {"framesSkipped", stats.skipped}, {"endedLost", stats.endedLost}, {"reachedEnd", stats.reachedEnd},
                     {"foundAgain", stats.foundAgain}, {"mismatched", stats.mismatched}, {"orderUnsure", stats.orderUnsure},

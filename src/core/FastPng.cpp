@@ -430,8 +430,9 @@ bool write(QIODevice& device, const QImage& image, Options options, bool* outOfM
     qToBigEndian<quint32>(quint32(ihdrCrc), preamble.data() + 29);
     if (!writeAll(device, reinterpret_cast<const char*>(preamble.data()), qint64(preamble.size()))) return false;
 
+    const int zlibLevel = options.zlibLevel > 0 ? std::clamp(options.zlibLevel, 1, 9) : plan.zlibLevel;
     z_stream zs{};
-    const int initRc = deflateInit2(&zs, plan.zlibLevel, Z_DEFLATED, 15, 8, plan.zlibStrategy);
+    const int initRc = deflateInit2(&zs, zlibLevel, Z_DEFLATED, 15, 8, plan.zlibStrategy);
     if (initRc != Z_OK) {
         if (initRc == Z_MEM_ERROR && outOfMemory) *outOfMemory = true;
         return false;

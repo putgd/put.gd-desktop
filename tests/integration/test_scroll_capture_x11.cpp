@@ -6,11 +6,13 @@
 // its control pipe, and nothing once another client moved the pointer (#1514).
 #include "app/ScrollHelperBackend.h"
 #include "core/BuildInfo.h"
+#include "core/SanitizedPng.h"
 #include "fixtures/CinnamonFixture.h"
 #include "fixtures/ScrollRuler.h"
 #include "fixtures/Waits.h"
 #include "ipc/UiControl.h"
 #include "record/FramePace.h"
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -22,6 +24,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUuid>
+#include <QtEndian>
 #include <algorithm>
 #include <memory>
 #include <xcb/xcb.h>
@@ -55,6 +58,26 @@ constexpr double cpuBudgetFrames = 1;
 constexpr double cpuBudgetFrames = 2;
 #endif
 QJsonArray rectJson(const QRect& r) { return {r.x(), r.y(), r.width(), r.height()}; }
+
+void verifyEncodedPng(const QJsonObject& result) {
+    const QString path = result["path"].toString();
+    const qint64 bytes = result["bytes"].toInteger();
+    const int width = result["width"].toInt();
+    const int height = result["height"].toInt();
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QByteArray png = file.readAll();
+    QCOMPARE(qint64(png.size()), bytes);
+    QVERIFY(bytes >= 33);
+    QCOMPARE(QString::fromLatin1(QCryptographicHash::hash(png, QCryptographicHash::Sha256).toHex()),
+             result["sha256"].toString());
+    QSize inspected;
+    const Error structure = inspectSanitizedPng(png, &inspected);
+    QVERIFY2(!structure, qPrintable(structure.code + ": " + structure.message));
+    QCOMPARE(inspected, QSize(width, height));
+    QCOMPARE(qFromBigEndian<quint32>(png.constData() + 16), quint32(width));
+    QCOMPARE(qFromBigEndian<quint32>(png.constData() + 20), quint32(height));
+}
 
 // The fixture window, at `page`.
 struct Fixture {
@@ -393,6 +416,7 @@ private slots:
                 }
             }
         }
+        verifyEncodedPng(done.result);
         const QImage image(done.result["path"].toString());
         const auto verdict = ruler::verify(image, 0, 0, 0, 59);
         QVERIFY2(verdict.problem.isEmpty(), qPrintable(verdict.problem));
@@ -474,6 +498,7 @@ private slots:
         QVERIFY2(putgd::test::waitFor([&] { return capture.ended(); }, 90000), endOf(capture.last("progress")).constData());
         const auto finished = capture.last("finished");
         QVERIFY2(!finished.isEmpty(), qPrintable(QJsonDocument(capture.last("failed")).toJson(QJsonDocument::Compact)));
+        verifyEncodedPng(finished);
         const QImage image(finished["path"].toString());
         const auto verdict = ruler::verify(image, 0, 0, 0, 59);
         QVERIFY2(verdict.problem.isEmpty(), qPrintable(verdict.problem + "\n" + QString::fromUtf8(endOf(finished))));

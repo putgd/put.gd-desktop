@@ -4,7 +4,9 @@
 #include "core/PreviewSize.h"
 #include "core/SanitizedPng.h"
 #include <QBuffer>
+#include <QByteArrayView>
 #include <QColorSpace>
+#include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
@@ -14,7 +16,9 @@
 #include <QTest>
 #include <QUuid>
 #include <QtEndian>
+#include <atomic>
 #include <cstring>
+#include <vector>
 #include <zlib.h>
 
 using namespace putgd;
@@ -35,6 +39,35 @@ protected:
 private:
     qint64 limit_ = 0;
     qint64 written_ = 0;
+};
+
+class BoundedHashFile final : public QFile {
+public:
+    BoundedHashFile(const QString& path, qint64 bound, const std::atomic<bool>& abandon)
+        : QFile(path), bound_(bound), abandon_(abandon) {}
+    bool exceeded() const { return exceeded_; }
+    QByteArray inlineHash() const { return hashValid_ ? hash_.result().toHex() : QByteArray{}; }
+    qint64 hashedBytes() const { return hashedBytes_; }
+protected:
+    qint64 writeData(const char* bytes, qint64 count) override {
+        if (abandon_.load()) return -1;
+        const qint64 at = pos();
+        if (count < 0 || at < 0 || at > bound_ || count > bound_ - at) { exceeded_ = true; return -1; }
+        if (at != hashedBytes_) hashValid_ = false;
+        const qint64 written = QFile::writeData(bytes, count);
+        if (written > 0 && hashValid_) {
+            hash_.addData(QByteArrayView(bytes, qsizetype(written)));
+            hashedBytes_ += written;
+        }
+        return written;
+    }
+private:
+    qint64 bound_;
+    const std::atomic<bool>& abandon_;
+    bool exceeded_ = false;
+    QCryptographicHash hash_{QCryptographicHash::Sha256};
+    qint64 hashedBytes_ = 0;
+    bool hashValid_ = true;
 };
 
 QByteArray pngChunk(const char* type, const QByteArray& payload) {
@@ -245,6 +278,145 @@ private slots:
         QVERIFY(mid.open(QIODevice::WriteOnly));
         QVERIFY(!fastpng::write(mid, makePhotoTile(64, 64, QImage::Format_RGB32)));
         QVERIFY(fastpng::encode(QImage()).isEmpty());
+    }
+
+    void streamingBoundedUnbufferedScrollCaptureWriteAndSha256() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        constexpr int width = 480;
+        constexpr int height = 2400;
+        const qint64 raw = qint64(height) * qint64(width) * 4;
+        const qint64 fullBound = raw + raw / 1000 + height + 65536;
+
+        for (const bool photo : {false, true}) {
+            std::vector<QRgb> backing(size_t(width) * size_t(height));
+            if (photo) {
+                quint32 rng = 0x9e3779b9U;
+                for (int y = 0; y < height; ++y) {
+                    QRgb* row = backing.data() + size_t(y) * size_t(width);
+                    for (int x = 0; x < width; ++x) {
+                        rng ^= rng << 13;
+                        rng ^= rng >> 17;
+                        rng ^= rng << 5;
+                        row[x] = qRgb((x * 7 + y * 3 + int(rng % 15U)) & 255,
+                                      (x * 3 + y * 11 + int(rng % 15U)) & 255,
+                                      (x * 5 + y * 7 + int(rng % 15U)) & 255);
+                    }
+                }
+            } else {
+                for (int y = 0; y < height; ++y) {
+                    QRgb* row = backing.data() + size_t(y) * size_t(width);
+                    const bool header = (y % 400) < 48;
+                    const bool rule = (y % 32) == 0;
+                    for (int x = 0; x < width; ++x) {
+                        if (header) row[x] = qRgb(34, 40, 49);
+                        else if (rule && x >= 24 && x < width - 24 && (x % 9) < 4) row[x] = qRgb(34, 40, 49);
+                        else row[x] = qRgb(246, 247, 249);
+                    }
+                }
+            }
+            // Mirrors ScrollCapture.cpp's non-owning RGB32 view over mapped spool pages.
+            const QImage view(reinterpret_cast<const uchar*>(backing.data()), width, height,
+                              qsizetype(width) * 4, QImage::Format_RGB32);
+            const QString outPath = dir.filePath(photo ? "scroll-photo.png" : "scroll-ui.png");
+
+            std::atomic<bool> abandon{false};
+            BoundedHashFile out(outPath, fullBound, abandon);
+            QVERIFY(out.open(QIODevice::WriteOnly | QIODevice::Unbuffered));
+            fastpng::Options scrollOpts;
+            scrollOpts.zlibLevel = 4;
+            QVERIFY(fastpng::write(out, view, scrollOpts));
+            QVERIFY(out.flush());
+            const qint64 bytes = out.size();
+            const QByteArray streamedSha = out.inlineHash();
+            const qint64 hashedBytes = out.hashedBytes();
+            out.close();
+
+            QCOMPARE(out.error(), QFileDevice::NoError);
+            QVERIFY(!out.exceeded());
+            QVERIFY(bytes >= 59);
+            QCOMPARE(hashedBytes, bytes);
+            QCOMPARE(streamedSha.size(), 64);
+
+            QFile check(outPath);
+            QVERIFY(check.open(QIODevice::ReadOnly));
+            const QByteArray diskBytes = check.readAll();
+            QCOMPARE(qint64(diskBytes.size()), bytes);
+            QCOMPARE(streamedSha, QCryptographicHash::hash(diskBytes, QCryptographicHash::Sha256).toHex());
+
+            QSize inspected;
+            QVERIFY(!inspectSanitizedPng(diskBytes, &inspected));
+            QCOMPARE(inspected, QSize(width, height));
+
+            const QImage decoded = decodePng(diskBytes).convertToFormat(QImage::Format_RGB32);
+            QCOMPARE(decoded.size(), QSize(width, height));
+            for (int y = 0; y < height; ++y) {
+                QCOMPARE(std::memcmp(decoded.constScanLine(y), view.constScanLine(y), size_t(width) * 4), 0);
+            }
+
+            if (photo) {
+                // Tight bound triggers exceeded() mid-stream across multi-chunk IDAT output.
+                const qint64 tightBound = bytes / 2;
+                const QString cappedPath = dir.filePath("scroll-capped.png");
+                BoundedHashFile capped(cappedPath, tightBound, abandon);
+                QVERIFY(capped.open(QIODevice::WriteOnly | QIODevice::Unbuffered));
+                QVERIFY(!fastpng::write(capped, view, scrollOpts));
+                QVERIFY(capped.exceeded());
+                QVERIFY(capped.size() <= tightBound);
+                capped.close();
+
+                // Abandon aborts immediately without reporting input_excessive.
+                abandon.store(true);
+                const QString abortedPath = dir.filePath("scroll-aborted.png");
+                BoundedHashFile aborted(abortedPath, fullBound, abandon);
+                QVERIFY(aborted.open(QIODevice::WriteOnly | QIODevice::Unbuffered));
+                QVERIFY(!fastpng::write(aborted, view, scrollOpts));
+                QVERIFY(!aborted.exceeded());
+                aborted.close();
+            }
+        }
+    }
+
+    void customZlibLevelIsLosslessAndLeavesDefaultUnchanged() {
+        const QList<QImage> samples = {
+            makeUiTile(128, 96, QImage::Format_RGB32),
+            makePhotoTile(128, 96, QImage::Format_RGB32),
+            makePhotoTile(65, 37, QImage::Format_ARGB32),
+        };
+        for (const QImage& img : samples) {
+            const QByteArray defaultPng = fastpng::encode(img);
+            const QByteArray explicitZero = fastpng::encode(img, {.zlibLevel = 0});
+            const QByteArray negativeLevel = fastpng::encode(img, {.zlibLevel = -1});
+            const QByteArray levelOne = fastpng::encode(img, {.zlibLevel = 1});
+            QVERIFY(!defaultPng.isEmpty());
+            QCOMPARE(explicitZero, defaultPng);
+            QCOMPARE(negativeLevel, defaultPng);
+            QCOMPARE(levelOne, defaultPng);
+
+            const QByteArray levelFour = fastpng::encode(img, {.zlibLevel = 4});
+            QVERIFY(!levelFour.isEmpty());
+            QSize inspected;
+            QVERIFY(!inspectSanitizedPng(levelFour, &inspected));
+            QCOMPARE(inspected, img.size());
+            const QImage decodedFour = decodePng(levelFour).convertToFormat(img.format());
+            QCOMPARE(decodedFour.size(), img.size());
+            for (int y = 0; y < img.height(); ++y) {
+                QCOMPARE(std::memcmp(decodedFour.constScanLine(y), img.constScanLine(y), size_t(img.width()) * 4), 0);
+            }
+
+            const QByteArray levelNine = fastpng::encode(img, {.zlibLevel = 9});
+            const QByteArray clampedHigh = fastpng::encode(img, {.zlibLevel = 99});
+            QVERIFY(!levelNine.isEmpty());
+            QCOMPARE(clampedHigh, levelNine);
+            QSize clampedInspected;
+            QVERIFY(!inspectSanitizedPng(clampedHigh, &clampedInspected));
+            QCOMPARE(clampedInspected, img.size());
+            const QImage decodedHigh = decodePng(clampedHigh).convertToFormat(img.format());
+            QCOMPARE(decodedHigh.size(), img.size());
+            for (int y = 0; y < img.height(); ++y) {
+                QCOMPARE(std::memcmp(decodedHigh.constScanLine(y), img.constScanLine(y), size_t(img.width()) * 4), 0);
+            }
+        }
     }
 
     void sanitizedPngRejectsHiddenAlphaAtEveryLaneAndBadChunks() {
