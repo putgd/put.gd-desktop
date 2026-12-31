@@ -320,10 +320,10 @@ TrayController::TrayController(OperationService& operations,
    else if(key.startsWith("restart-file-manager-"))restartFileManager(value);
    else if(key=="show-sensitive")operations_.raiseSensitivePrompt(value,!token.isEmpty()?token:(makeActivationTokenForViews_&&makeActivationToken_?makeActivationToken_():QString{}));
    else if(key==showRecordingKey)showWaitingRecording(value,token);
-   else if(key==chooseOtherUploadsKey){
+   else if(key==chooseOtherUploadsKey||key==NativeTray::openWindowKey){
     const auto previousToken=std::exchange(activationToken_,token);const auto previousUser=std::exchange(userInitiated_,true);
     const auto restore=qScopeGuard([this,previousToken,previousUser]{activationToken_=previousToken;userInitiated_=previousUser;});
-    chooseOtherUploads(value);
+    if(key==chooseOtherUploadsKey)chooseOtherUploads(value);else showHistory();
    }
   });
   connect(native_.get(), &NativeTray::menuAboutToShow,this,&TrayController::refreshMenu);

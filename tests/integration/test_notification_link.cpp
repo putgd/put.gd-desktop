@@ -189,6 +189,54 @@ private slots:
         bus.unregisterObject("/org/freedesktop/portal/desktop");
         QDBusConnection::disconnectFromBus("desktop");
     }
+    // #4457: Omarchy opened the website put.gd for a click on a notification that offered no click of its own.
+    void aClickOpensPutGdOnOmarchy() {
+        auto bus = QDBusConnection::connectToBus(QDBusConnection::SessionBus, "desktop");
+        DesktopFixture desktop;
+        const auto leave = qScopeGuard([&bus] {
+            bus.unregisterService("org.freedesktop.Notifications");
+            bus.unregisterObject("/org/freedesktop/Notifications");
+            QDBusConnection::disconnectFromBus("desktop");
+        });
+        QVERIFY(bus.registerVirtualObject("/org/freedesktop/Notifications", &desktop) && bus.registerService("org.freedesktop.Notifications"));
+        const QList<NotificationAction> save{{"save-diagnostics", "Save diagnostics", "op-1"}};
+        const QStringList saves{"save-diagnostics", "Save diagnostics"}, opens{"default", "Open put.gd"};
+        for (const QString server : {"quickshell", "gnome-shell", "Plasma", "cinnamon", "mako"}) {
+            const bool omarchy = server == "quickshell";
+            desktop.server = server;
+            NativeTray tray(QDBusConnection::sessionBus());
+            PUTGD_TRY_COMPARE(tray.notificationServer(), server);
+            QStringList clicks;
+            connect(&tray, &NativeTray::notificationAction, this, [&clicks](const QString& key, const QString& value, const QString& token) { clicks << key << value << token; });
+            const auto sent = [&](const QUrl& link, const QList<NotificationAction>& actions) {
+                desktop.hints.clear();
+                tray.notify("Finished", "Synthetic notice.", false, link, actions);
+                return QTest::qWaitFor([&] { return !desktop.hints.isEmpty(); });
+            };
+            QVERIFY(sent({}, {}));
+            QCOMPARE(desktop.actions, omarchy ? opens : QStringList{});
+            // The notification stays no longer than one without a click.
+            QCOMPARE(desktop.timeout, 10000);
+            QVERIFY(!desktop.hints.contains("resident"));
+            if (omarchy) {
+                const uint id = desktop.nextId - 1;
+                PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(id));
+                for (const auto& [name, value] : {std::pair{"ActivationToken", "synthetic-token"}, std::pair{"ActionInvoked", "default"}}) {
+                    auto message = QDBusMessage::createSignal("/org/freedesktop/Notifications", "org.freedesktop.Notifications", name);
+                    message << id << QString(value);
+                    QVERIFY(bus.send(message));
+                }
+                PUTGD_TRY_COMPARE(clicks, (QStringList{NativeTray::openWindowKey, "", "synthetic-token"}));
+            }
+            QVERIFY(sent({}, save));
+            QCOMPARE(desktop.actions, omarchy ? saves + opens : saves);
+            // A link, or a button that is also the click, keeps its own.
+            QVERIFY(sent(QUrl("https://example.com/a.png"), {}));
+            QCOMPARE(desktop.actions, (QStringList{"default", "Open in browser"}));
+            QVERIFY(sent({}, {{"show-sensitive", "Show", "op-2", true}}));
+            QCOMPARE(desktop.actions, (QStringList{"show-sensitive", "Show", "default", "Show"}));
+        }
+    }
     // #3763: closeRecentBanners closes only recent routine notices, never warnings or notices with buttons,
     // and does zero work when none is open or recent.
     void closeRecentBannersOnlyClosesRecentRoutineNotices() {

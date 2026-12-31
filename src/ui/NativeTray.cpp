@@ -542,6 +542,13 @@ void NativeTrayPrivate::notify(const QString& title, const QString& message, boo
  const bool plasmaResident=hasActions&&notificationServer_=="Plasma";
  const bool resident=timeout==0||plasmaResident;
  if(resident)hints.insert("resident",true);
+ // For a click on a notification without a default action Omarchy's shell opens https://<app name>/ if that is a
+ // host name, and "put.gd" is one (#4457). Added after `hasActions`: the notification stays only as long as before.
+ // Omarchy draws no button for it.
+ if(notificationServer_=="quickshell"&&!names.contains("default")){
+  names<<"default"<<putgd::strings::tray::menu::open_putgd();
+  values.insert("default",QString(NativeTray::openWindowKey)+'\n');
+ }
  call.setArguments({QString("put.gd"), uint(0), putgd::notifications::appIcon(), title.left(512), message.left(4096), names, hints, timeout});
  ++notificationsInFlight_;
  const auto generation=notificationGeneration_;
