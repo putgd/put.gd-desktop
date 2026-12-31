@@ -2969,6 +2969,24 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   int d = 0;
   bool recovered = false;
   std::vector<Candidate> pairCands;  // the pair's own, where the image gave the place
+  // Whether the whole width, margins too, matches in every cell at D ...
+  const auto exactStep = [&](int d) { return matches(std::max(0, -d), std::max(0, d), height_ - std::abs(d), true, true); };
+  // ... and at no other step found.
+  const auto onlyExactStep = [&](int d) {
+    return 2 * d <= height_ && exactStep(d) && !cachedRepeats(d, true) &&
+           std::none_of(cands.begin(), cands.end(), [&](const Candidate& other) { return other.d != d && exactStep(other.d); });
+  };
+  // Of a table's rows that are alike but for their text, a wrong step that fits
+  // the timing can agree in every tile that moved with it and win over the page's
+  // own, which the desktop showed a frame late (#4465).
+  if (pick >= 0 && hint.driven && !wholeMove && !exactStep(cands[size_t(pick)].d))
+    for (size_t i = 0; i < cands.size(); ++i) {
+      const Candidate& c = cands[i];
+      if (!c.accepted || !owedStep(c) || c.cells != 1.0 || c.bands != 1.0 || !spansPage(c, true) || !onlyExactStep(c.d)) continue;
+      pick = int(i);
+      byExp = false;
+      break;
+    }
   // Most of the frame stood still and what moved does not span it: an inner
   // scroll area under the pointer (a page's code block), not the page.
   // (Not a movement the whole overlap agrees with: that is no box. A box's
@@ -2995,10 +3013,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
         return noMovement(true);
       // Placed only where the margins agree, too, and nothing else fits as well.
       // Else refused: the next frame is matched against the last placed one.
-      const auto exact = [&](int step) { return matches(std::max(0, -step), std::max(0, step), height_ - std::abs(step), true, true); };
-      if (2 * c.d > height_ || !exact(c.d) || cachedRepeats(c.d, true) ||
-          std::any_of(cands.begin(), cands.end(), [&](const Candidate& other) { return other.d != c.d && exact(other.d); }))
-        return skip(SkipReason::Ambiguous);
+      if (!onlyExactStep(c.d)) return skip(SkipReason::Ambiguous);
     }
   }
   // The image's say on a place. Lenient while following (what changes in

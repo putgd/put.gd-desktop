@@ -7061,6 +7061,39 @@ void testTableRowAfterSamePicture() {
       }
   }
   check("the wheel step's own distance decides it", unknown > 5);
+  // The capture's first wheel step, whose length isn't known yet, and the end of a
+  // later one, where a wrong step fits the timing better than the page's own.
+  struct Frame {
+    int by, offset, uncertainty, left;  // offset -1: no hint
+  };
+  const std::vector<Frame> orders[] = {
+      {{0, -1, 0, 0}, {27, -1, 0, 360}, {0, 13, 17, 360}, {40, 13, 17, 360}, {0, 13, 17, 360}, {24, 13, 17, 360}, {0, 12, 16, 360}},
+      {{0, -1, 0, 0}, {40, -1, 0, 360}, {0, 20, 24, 360}, {40, 20, 24, 360}, {0, 20, 24, 360}, {34, 20, 24, 360}, {0, 17, 21, 360}},
+      {{0, -1, 0, 0}, {114, -1, 0, 360}, {102, 82, 42, 228}, {0, 13, 9, 126}, {54, 16, 13, 126}, {41, 10, 10, 72}, {0, 7, 6, 31}, {26, 9, 10, 31}, {0, 5, 6, 5}},
+      {{0, -1, 0, 0}, {114, -1, 0, 360}, {102, 82, 42, 228}, {0, 13, 9, 126}, {54, 16, 13, 126}, {72, 10, 10, 72}, {0, 5, 6, 0}},
+      {{0, -1, 0, 0}, {114, -1, 0, 360}, {102, 82, 42, 228}, {85, 60, 30, 126}, {41, 15, 9, 41}, {0, 5, 6, 0}},
+      {{0, -1, 0, 0}, {114, -1, 0, 360}, {102, 82, 42, 228}, {45, 40, 22, 126}, {81, 52, 22, 81}, {0, 5, 6, 0}},
+  };
+  for (const bool paid : {false, true}) {
+    const Buf page = table(1, paid);
+    for (const auto& order : orders)
+      for (int start = 0; start < 1200; start += 171) {
+        MemoryCanvas canvas(kWidth);
+        ScrollTracker tracker(canvas);
+        int at = start;
+        for (const Frame& f : order) {
+          at += f.by;
+          TrackerHint hint{f.offset >= 0, std::max(0, f.offset), f.uncertainty};
+          hint.driven = true;
+          hint.stepLeft = f.left;
+          tracker.addFrame(cropFrame(page, at, kHeight).view(), hint);
+        }
+        const auto totals = tracker.finish();
+        check("no row is missing from the first step or a step's end",
+              totals.bottom - totals.top == at - start + kHeight &&
+                  canvas.image(totals.top, totals.bottom) == cropFrame(page, start, at - start + kHeight).px);
+      }
+  }
   // Rows that are the same below each other can fit in more than one place: the
   // frame may be refused, but it is never placed anywhere else than where it is.
   for (const bool paid : {false, true})
@@ -7143,7 +7176,9 @@ void testStepLeft() {
     opts.onFrame = [&](const TrackResult& r, const TrackerHint& hint, int64_t) {
       const long long left = sim.target - at;
       if (!automatic || !sim.sent) check("nothing is owed without a wheel step of its own", hint.stepLeft == 0);
-      // The first step measures the notch, and the last one meets the page's end.
+      // The first step measures the notch: up to half the frame is believed.
+      else if (sim.sent == 1) check("the first step may owe half the frame", hint.stepLeft == 240 || hint.stepLeft == 0);
+      // The last one meets the page's end.
       else if (sim.sent > 1 && sim.target < sim.page.h - 480) {
         check("what the step still owes, never less", hint.stepLeft >= left && hint.stepLeft <= left + 1);
         moving += left > 0;
