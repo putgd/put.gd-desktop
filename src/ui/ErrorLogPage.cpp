@@ -325,11 +325,12 @@ void ErrorLogPage::showDetails(const QJsonObject& entry) {
  for(const auto& field:detailFields()){if(!details.contains(field.key)||shown.contains(field.id))continue;const auto text=detailValue(field.key,details[field.key]);if(text.isEmpty())continue;shown.insert(field.id);facts.append({field.id,field.label,text,field.mono});}
  for(const auto& field:QList<DetailField>{{"operationId","OperationID",putgd::strings::settings::error_log_page::operation_id(),true},{"historyId","ItemID",putgd::strings::settings::error_log_page::item_id(),true},{"deletionId","DeletionID",putgd::strings::settings::error_log_page::deletion_id(),true},{"sharingId","LinkchangeID",putgd::strings::settings::error_log_page::link_change_id(),true},{"setupId","SetupID",putgd::strings::settings::error_log_page::setup_id(),true}})
   if(!entry[field.key].toString().isEmpty())facts.append({field.id,field.label,entry[field.key].toString(),field.mono});
- int row=0;for(const auto& [id,label,value,mono]:facts){
+ // Tab goes from the message through the facts to the steps below them.
+ int row=0;QWidget* above=detailMessage_;for(const auto& [id,label,value,mono]:facts){
   auto* caption=new QLabel(label,details_);Ui::role(caption,"meta");caption->setAlignment(Qt::AlignLeft|Qt::AlignTop);
   auto* text=new QLabel(value,details_);text->setTextFormat(Qt::PlainText);text->setWordWrap(true);Ui::readOnlyText(text);text->setObjectName("errorLogFact_"+id);
   if(mono)Ui::role(text,"mono");
-  facts_->addWidget(caption,row,0);facts_->addWidget(text,row,1);++row;
+  facts_->addWidget(caption,row,0);facts_->addWidget(text,row,1);++row;QWidget::setTabOrder(above,text);above=text;
  }
  const auto steps=entry["nextSteps"].toArray();
  // A resolved problem keeps the steps that look at it, not those that fix it.

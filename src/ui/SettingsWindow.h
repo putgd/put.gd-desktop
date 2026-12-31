@@ -133,6 +133,8 @@ public:
  bool selectDestination(const QString& profileId);
 signals:
  void viewStateChanged();
+ // A page or a destination's form was just built; the window puts it in its place for Tab.
+ void controlsAdded();
  void actionRequested(const QString&);
  void quitRequested();
  // Capture's "Add a destination…" when none exists: the main window shows Destinations.
@@ -175,6 +177,7 @@ private:
  void wirePageInputs(QWidget* root);
  void styleDestinationSubtree(QWidget* root);
  void refreshSettingsAlignment();
+ void tabFromTopToBottom(QWidget* page);
  void refreshDestinationAlignment();
  void updateErrorsBadge();
  void ensurePage(const QString& key);
