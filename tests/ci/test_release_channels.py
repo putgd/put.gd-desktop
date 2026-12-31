@@ -481,6 +481,18 @@ exit "$STATUS"
             gate = job(nightly, name).split('runs-on:', 1)[0]
             self.assertIn("!cancelled() && needs.publish.result == 'success'", gate)
             self.assertIn("needs.plan.outputs.skip == 'false' && needs.publish.outputs.published_tag == needs.plan.outputs.tag", gate)
+            self.assertNotIn('cleanup', gate)
+        # A failed clean-up leaves `publish` green, so those two run (#4539). Only a job that nothing needs turns red.
+        steps = publish.split('      - name: ')
+        self.assertEqual([step.splitlines()[0] for step in steps if 'continue-on-error' in step],
+                         ['Prune older nightly releases and unreferenced paired sources'])
+        self.assertIn('        id: cleanup\n        continue-on-error: true\n', publish)
+        self.assertIn('cleanup: ${{ steps.cleanup.outcome }}', publish)
+        self.assertIn('value: ${{ jobs.publish.outputs.cleanup }}', locked)
+        failed = job(nightly, 'cleanup-failed')
+        self.assertIn("needs.publish.result == 'success' && needs.publish.outputs.cleanup != 'success'", failed)
+        self.assertIn('exit 1', failed)
+        self.assertEqual(nightly.count('cleanup-failed'), 1)
         self.assertIn("needs.ui-catalog.result == 'success'", job(nightly, 'surface-map'))
         self.assertIn("if: needs.plan.outputs.skip == 'false'", job(nightly, 'ui-catalog'))
         for name in ('ui-catalog', 'images', 'sanitizers', 'sanitizer-report'):

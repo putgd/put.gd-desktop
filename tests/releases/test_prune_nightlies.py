@@ -36,6 +36,9 @@ class API:
         assert path == 'releases?per_page=100' and kwargs['paginate']
         return [copy.deepcopy(self.releases[:4]), copy.deepcopy(self.releases[4:])]
 
+    def delete(self, path):
+        self.mutations.append((path, 'DELETE'))
+
     def asset_bytes(self, asset_id):
         return self.data[asset_id]
 
@@ -207,15 +210,12 @@ class Retention(unittest.TestCase):
 
     def test_failed_installer_deletion_leaves_its_sources_untouched(self):
         self.releases.append(release(prune.source_tag(self.releases[0]['tag_name']), 10))
-        original = self.api.json
         attempted = []
-        def fail(path, **kwargs):
-            if kwargs.get('method'):
-                attempted.append(path)
-                raise OSError('deletion failed')
-            return original(path, **kwargs)
+        def fail(path):
+            attempted.append(path)
+            raise OSError('deletion failed')
         with patch.object(prune, 'repository_tags', return_value={}), \
-                patch.object(self.api, 'json', side_effect=fail), patch('sys.stdout', new=io.StringIO()):
+                patch.object(self.api, 'delete', side_effect=fail), patch('sys.stdout', new=io.StringIO()):
             with self.assertRaises(OSError):
                 prune.run(self.api, dry_run=False, get=lambda _: json.dumps(self.site).encode())
         # The installer is deleted first; its failure stops before any source release.
@@ -237,6 +237,43 @@ class Retention(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'inputs changed'):
                 prune.run(self.api, dry_run=False, get=lambda _: json.dumps(self.site).encode())
         self.assertFalse(self.api.mutations)
+
+
+class Delete(unittest.TestCase):
+    """One release is deleted through a stand-in for gh, which gives these replies in turn."""
+    EMPTY = subprocess.CalledProcessError(1, 'gh', stderr='unexpected end of JSON input\n')
+    GONE = subprocess.CalledProcessError(1, 'gh', stderr='gh: Not Found (HTTP 404)\n')
+    BUSY = subprocess.CalledProcessError(1, 'gh', stderr='gh: Bad Gateway (HTTP 502)\n')
+    SLOW = subprocess.TimeoutExpired('gh', 60)
+
+    def delete(self, *replies):
+        pauses = []
+        api = prune.GitHub('owner/repo', sleep=pauses.append, clock=lambda: 0)
+        with patch.object(subprocess, 'check_output', side_effect=replies) as gh, patch('sys.stderr', new=io.StringIO()):
+            try:
+                api.delete('releases/7')
+            finally:
+                self.assertEqual({tuple(call.args[0]) for call in gh.call_args_list},
+                                 {('gh', 'api', 'repos/owner/repo/releases/7', '--method', 'DELETE')})
+                self.assertEqual(gh.call_count, len(replies))
+                self.assertEqual(len(pauses), len(replies) - 1)
+
+    def test_a_lost_or_failed_reply_is_tried_again(self):
+        for reply in (self.EMPTY, self.BUSY, self.SLOW):
+            with self.subTest(reply=str(reply)):
+                self.delete(reply, '')
+                self.delete(reply, reply, reply, '')
+
+    def test_a_release_that_is_already_gone_counts_as_deleted(self):
+        self.delete(self.GONE)
+        self.delete(self.EMPTY, self.GONE)  # the first attempt worked, and only its reply was lost
+
+    def test_a_deletion_that_keeps_failing_or_is_refused_still_fails(self):
+        for reply in (self.EMPTY, self.BUSY):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.delete(*[reply] * 4)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.delete(subprocess.CalledProcessError(1, 'gh', stderr='gh: Resource not accessible (HTTP 403)\n'))
 
 
 class Repositories(unittest.TestCase):

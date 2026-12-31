@@ -341,7 +341,7 @@ def run(api, *, dry_run, get=fetch, output=None):
                     key: value for key, value in result.items() if key != 'dryRun'}):
             raise ValueError('Retention inputs changed; rerun to calculate a fresh plan')
         for item in result['delete']:
-            api.json('releases/' + str(item['releaseId']), method='DELETE')
+            api.delete('releases/' + str(item['releaseId']))
             print('Deleted release only: ' + item['tag'], flush=True)
     return result
 

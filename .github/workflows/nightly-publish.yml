@@ -7,6 +7,9 @@ on:
       published_tag:
         description: The tag this run published, empty when publication was skipped
         value: ${{ jobs.publish.outputs.published_tag }}
+      cleanup:
+        description: How removing old nightlies ended, such as success or failure
+        value: ${{ jobs.publish.outputs.cleanup }}
     secrets:
       PUTGD_GDRIVE_OAUTH_CLIENT_ID:
         description: Optional built-in Google Drive Desktop OAuth client_id
@@ -135,6 +138,7 @@ jobs:
     timeout-minutes: 60
     outputs:
       published_tag: ${{ steps.summary.outputs.published_tag }}
+      cleanup: ${{ steps.cleanup.outcome }}
     permissions:
       contents: write  # stage and publish the prerelease
       pull-requests: read  # labels for the release notes' changes section
@@ -233,6 +237,11 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
       - name: Prune older nightly releases and unreferenced paired sources
+        # The new nightly is public by now, and its Nix cache and map need this job to be green (#4539).
+        # nightly.yml's `cleanup-failed` job shows a failure here.
+        id: cleanup
+        continue-on-error: true
+        timeout-minutes: 10
         run: |
           # Check and use the same Ubuntu zstd for the RPM repository indexes.
           export PATH="/usr/bin:$PATH"
