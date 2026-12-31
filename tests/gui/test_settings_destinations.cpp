@@ -330,7 +330,7 @@ private slots:
   list->setCurrentRow(0);PUTGD_TRY_VERIFY(save->isEnabled()&&why->isHidden());
   window.findChild<QLineEdit*>("credentialAccessKey")->setText("synthetic-key");window.findChild<QLineEdit*>("credentialSecretKey")->setText("synthetic-secret");
   save->click();PUTGD_TRY_VERIFY(secrets.cached("finished",credentials).has_value());
-  PUTGD_TRY_VERIFY(test->isEnabled());test->click();PUTGD_TRY_COMPARE(tests,1);PUTGD_TRY_VERIFY(test->isEnabled()&&save->isEnabled());
+  PUTGD_TRY_VERIFY(save->isEnabled()&&test->isEnabled());test->click();PUTGD_TRY_COMPARE(tests,1);PUTGD_TRY_VERIFY(test->isEnabled()&&save->isEnabled());
   list->setCurrentRow(2);kind->setCurrentIndex(kind->findData(gcs::providerId));bucket->setFocus();bucket->clear();emit bucket->textEdited({});
   const QString missing="Enter a bucket name to finish setting up this destination.";
   PUTGD_TRY_COMPARE(why->text(),missing);QVERIFY(!save->isEnabled());

@@ -6294,7 +6294,9 @@ QString SettingsWindow::shownDestinationProblem()const{
  const auto profile=editedProfile();const auto provider=profile["provider"].toString();
  if(provider==r2::providerId){if(const auto problem=localProblem(profile,r2Group());!problem.isEmpty())return problem;}
  else if((provider=="s3"||provider=="backblaze-b2"||provider==gcs::providerId)&&profile["settings"].toObject()["bucket"].toString().isEmpty())return putgd::strings::settings::settings_window::enter_bucket_name();
- for(auto it=notSaved_.cbegin();it!=notSaved_.cend();++it)if(it.key().startsWith(profileId_->text()+"|"))return it.value();
+ // A key without an ID belongs to a setting, not to a destination.
+ const auto id=profileId_->text();if(id.isEmpty())return {};
+ for(auto it=notSaved_.cbegin();it!=notSaved_.cend();++it)if(it.key().startsWith(id+"|"))return it.value();
  return {};
 }
 QString SettingsWindow::setupBlockedReason()const{
