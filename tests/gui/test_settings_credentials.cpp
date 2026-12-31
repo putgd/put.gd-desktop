@@ -1,4 +1,5 @@
 #include "SettingsGuiFixture.h"
+#include "fixtures/Parts.h"
 #include "Announcements.h"
 #include "storage/b2/B2Common.h"
 #include "storage/s3/R2Settings.h"
@@ -11,22 +12,32 @@
 #include "storage/dav/DavCommon.h"
 #include "storage/dropbox/DropboxCommon.h"
 #include "storage/gdrive/GDriveCommon.h"
+#include "storage/imgur/ImgurCommon.h"
+#include "storage/proton/ProtonRules.h"
+#include "storage/uguu/UguuCommon.h"
+#include "ui/Ui.h"
 #include "ui/ViewState.h"
 #include "ui/CustomUploaderPanel.h"
 #include "ui/EncryptedLinksPanel.h"
 #include "app/DestinationStatus.h"
+#include "app/ErrorLog.h"
 #include "app/SetupService.h"
 #include "core/DestinationCheck.h"
 #include <QAccessible>
 #include <QFormLayout>
+#include <QHash>
 #include <QHBoxLayout>
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSet>
 #include <QScrollBar>
 #include <QToolButton>
+#include <QTabBar>
+#include <QTabWidget>
 #include <QToolTip>
+#include <QTreeWidget>
 // Secrets typed, stored or revealed in Settings never reach the configuration,
 // saved view state, a credential hint reply or another destination.
 class SettingsGui:public QObject {
@@ -196,6 +207,8 @@ private slots:
   answer("Connects as dora");
   const auto stored=[&]{return secrets.cached("sftp-typed",QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}});};
   PUTGD_TRY_VERIFY(stored().has_value());QCOMPARE(stored()->values.value("password"),QString("abcefghd"));QCOMPARE(stored()->values.value("passphrase"),QString("abcefghd"));
+  // A stored password can change how ssh signs in, so that is looked up again (#4498).
+  PUTGD_TRY_VERIFY(!lookups.isEmpty());answer("Connects as dora with a password");
   PUTGD_TRY_VERIFY(idle()&&password->isEnabled()&&password->text().isEmpty());
 
   // So is Test upload; a running test holds the fields.
@@ -308,10 +321,11 @@ private slots:
    putgd::test::settle(50);row=bar->value();const auto at=button->mapTo(&window,button->rect().center());
    // Nothing is proven on a page that has nowhere to go.
    QVERIFY2(bar->maximum()>0,"The page fits the window, so it can't scroll");moves.clear();focus.clear();
-   if(keyboard||top){button->setFocus(Qt::TabFocusReason);QTest::keyClick(button,Qt::Key_Space);}else QTest::mouseClick(window.windowHandle(),Qt::LeftButton,{},at);
+   if(keyboard||top){button->setFocus(Qt::TabFocusReason);window.setAttribute(Qt::WA_KeyboardFocusChange);QTest::keyClick(button,Qt::Key_Space);}else QTest::mouseClick(window.windowHandle(),Qt::LeftButton,{},at);
    QVERIFY(!button->isEnabled());PUTGD_TRY_VERIFY(idle()&&button->isEnabled());putgd::test::settle(100);
    const auto told=QString("%1: page moved [%2]\n focus went [%3], button from %4 to %5").arg(keyboard||top?"keyboard":"mouse",moves.join("; "),focus.join(", ")).arg(at.y()).arg(button->mapTo(&window,button->rect().center()).y());
    if(!moves.isEmpty()||window.focusWidget()!=button)wrong.append(told);
+   if((keyboard||top)&&!Ui::keyboardFocus(button))wrong.append("no focus frame after "+told);
    if(press=="storeCredentials")break;   // the login is stored now and its fields are empty
   }
   QVERIFY2(wrong.isEmpty(),qPrintable(wrong.join("\n")));
@@ -351,6 +365,63 @@ private slots:
   }
   else QVERIFY2(after==chosen,qPrintable(told));
   if(meanwhile!="shows History")QCOMPARE(scroll->verticalScrollBar()->value(),now);
+ }
+ // #4469: Tab goes through the header, the list on the left and then the page from top to bottom, and Shift+Tab the same way back:
+ // on every page and every kind of destination. Tab walks each one the first time it shows, Shift+Tab when it is shown again.
+ void tabGoesDownEveryPage(){
+  QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  const QJsonObject login{{"mode","keychain"},{"reference","putgd/synthetic"}},none{{"mode","session"},{"reference",QJsonValue::Null}};
+  const auto s3=Settings::developmentTemplate()["profiles"].toArray().first().toObject()["settings"].toObject();
+  // A custom uploader's rows are made when it loads, or by a press on their button.
+  auto uploader=http::defaults();for(const auto& [list,secret]:QList<QPair<QString,bool>>{{"headers",true},{"parameters",false},{"arguments",false},{"secrets",true}})uploader[list]=QJsonArray{QJsonObject{{"name","first"},{"secret",secret}},QJsonObject{{"name","second"},{"secret",secret}}};
+  const QList<QPair<QString,QJsonObject>> kinds{{"s3",s3},{"backblaze-b2",b2::defaults()},{r2::providerId,r2::defaults()},{dav::webdavId,{{"address","https://dav.example.com/shots/"},{"linkBase",QJsonValue::Null},{"allowInsecureHttp",false}}},{dav::nextcloudId,dav::nextcloudDefaults()},
+   {sftp::providerId,sftp::defaults()},{gcs::providerId,gcs::defaults()},{gdrive::providerId,gdrive::defaults()},{dropbox::providerId,dropbox::defaults()},{"catbox",catbox::defaults("catbox")},{"litterbox",catbox::defaults("litterbox")},{uguu::providerId,uguu::defaults()},{imgur::providerId,imgur::defaults()},{"proton-drive",proton::defaults()},{http::providerId,uploader}};
+  QJsonArray profiles;for(const auto& [kind,settings]:kinds)profiles.append(QJsonObject{{"id","demo-"+kind},{"label",kind},{"provider",kind},{"settings",settings},{"credentials",kind=="s3"?login:none}});
+  auto doc=Settings::defaults();doc["profiles"]=profiles;const auto saved=service.save(doc,{});QVERIFY2(saved,qPrintable(saved.error.message));
+  UiSessionFixture fixture(service,secrets);fixture.setup.setNamedCredentials(sftp::namedCredentials);
+  ErrorLog log(fixture.operations());fixture.server.setErrorLog(&log);QVERIFY(!log.record("upload",{"s3_network","Upload failed.",{}}).isEmpty());
+  MainWindow window(fixture.session);window.resize(1000,640);window.show();window.activateWindow();QVERIFY(putgd::test::waitForWindowActive(&window));
+  auto* header=window.findChild<Ui::WindowHeader*>("windowHeader");auto* menu=header->menuButton();QStringList wrong;QHash<QString,QList<QPointer<QWidget>>> orders;
+  const auto name=[](QWidget* w){for(auto* at=w;at;at=at->parentWidget())if(!at->objectName().isEmpty())return at->objectName();return QString(w->metaObject()->className());};
+  const auto press=[&](Qt::Key key,const QString& page){QList<QWidget*> stops;menu->setFocus(Qt::TabFocusReason);
+   do{QTest::keyClick(window.focusWidget(),key,key==Qt::Key_Backtab?Qt::ShiftModifier:Qt::NoModifier);stops.append(window.focusWidget());}while(stops.last()&&stops.last()!=menu&&stops.size()<200);
+   if(stops.last()!=menu)wrong.append(page+": never comes back to the menu button");
+   stops.removeLast();if(QSet<QWidget*>(stops.cbegin(),stops.cend()).size()!=stops.size())wrong.append(page+": stops at a control twice");
+   return stops;};
+  const auto walk=[&](QWidget* list,QWidget* shown,const QString& page,const QStringList& below){
+   auto* scroll=qobject_cast<QScrollArea*>(shown);auto* body=scroll?scroll->widget():shown;
+   // Reload from file… and Retry saving stand below every page.
+   const bool again=orders.contains(page);const QString key=again?"Shift+Tab":"Tab";for(const auto& button:below){auto* at=window.findChild<QWidget*>(button);at->parentWidget()->show();at->show();}
+   // Where everything stands once nothing moves any more.
+   const auto places=[&]{QHash<QWidget*,QRect> at;for(auto* control:body->findChildren<QWidget*>())at.insert(control,{control->mapTo(body,QPoint()),control->size()});return at;};
+   QHash<QWidget*,QRect> at;for(int turn=0;turn<50;++turn){const auto now=places();if(turn&&now==at)break;at=now;putgd::test::settle(20);}
+   auto there=press(again?Qt::Key_Backtab:Qt::Key_Tab,page);
+   for(auto* control:body->findChildren<QWidget*>())if(control->isVisible()&&control->isEnabled()&&(control->focusPolicy()&Qt::TabFocus)&&!control->focusProxy()&&!there.contains(control))wrong.append(QString("%1: %2 never reaches %3").arg(page,key,name(control)));
+   if(again){
+    std::reverse(there.begin(),there.end());QList<QWidget*> first;for(const auto& stop:std::as_const(orders[page]))if(stop)first.append(stop);
+    // A page can show more or fewer controls by then. Those it had both times keep their order.
+    auto second=there;second.removeIf([&](QWidget* stop){return !first.contains(stop);});first.removeIf([&](QWidget* stop){return !there.contains(stop);});
+    if(first.size()<8||first!=second)wrong.append(page+": Shift+Tab goes another way back");
+   }else for(auto* stop:there)orders[page].append(stop);
+   // The parts in the order they come: the header, the list and its button, the page, what stands below it, and the header's window buttons.
+   QString parts;QWidget* last=nullptr;for(auto* stop:there){const QChar part=header->isAncestorOf(stop)?'h':list->parentWidget()->isAncestorOf(stop)&&!shown->isAncestorOf(stop)?'l':below.contains(stop->objectName())?'b':stop!=shown&&shown->isAncestorOf(stop)?'p':'-';if(part!='-'&&!parts.endsWith(part))parts.append(part);
+    if(part!='p')continue;
+    // What a list or a pane holds can be scrolled out above it.
+    if(last&&!last->isAncestorOf(stop)&&at[stop].bottom()<at[last].top())wrong.append(QString("%1: %2 has %3 at %4 before %5 at %6, which stands higher").arg(page,key,name(last)).arg(at[last].top()).arg(name(stop)).arg(at[stop].top()));
+    last=stop;}
+   if(!parts.startsWith("hlpb")||parts.count('p')!=1||parts.count('b')!=1)wrong.append(QString("%1: with %2 the parts come as %3").arg(page,key,parts));};
+  for(int time=0;time<2;++time){
+   window.navigate("settings");auto* tabs=window.findChild<QTabWidget*>("settingsTabs");
+   for(const char* page:{"General","Capture","Output","Shorteners","Text","Shortcuts","Advanced","Errors"}){window.settings()->showPage(page);
+    // A selected entry's facts are made when it is selected.
+    if(QString(page)=="Errors"){auto* table=window.findChild<QTreeWidget*>("errorLogTable");PUTGD_TRY_COMPARE(table->topLevelItemCount(),1);table->setCurrentItem(table->topLevelItem(0));PUTGD_TRY_VERIFY(window.findChild<QWidget*>("errorLogFact_When"));}
+    walk(window.findChild<QWidget*>("settingsNavigation"),tabs->currentWidget(),page,{"reloadConflict","retryAutosave"});}
+   window.navigate("destinations");auto* scroll=window.findChild<QScrollArea*>("destinationScroll");auto* advanced=window.findChild<QToolButton*>("advancedSettings");
+   for(const auto& [kind,settings]:kinds){QVERIFY(window.settings()->selectDestination("demo-"+kind));
+    if(kind==http::providerId)for(const char* add:{"uploaderAddHeader","uploaderAddParameter","uploaderAddField","uploaderAddSecret"})window.findChild<QPushButton*>(add)->click();
+    for(const bool open:{false,true}){if(open&&!advanced->isVisible())break;advanced->setChecked(open);walk(window.findChild<QWidget*>("destinationList"),scroll,kind+(open?" with advanced settings":""),{"reloadDestinationConflict","retryDestinationAutosave"});}}
+  }
+  QVERIFY(orders.size()>23);QVERIFY2(wrong.isEmpty(),qPrintable(QString::number(wrong.size())+"\n"+wrong.join("\n")));
  }
  // #4366: the Stored login row is there, as high and never empty, while put.gd checks, once it knows and when it can't find out.
  // Nothing below it moves.
@@ -1174,5 +1245,5 @@ private slots:
    qPrintable(QString("expected uploaderData, got %1").arg(window.focusWidget()?window.focusWidget()->objectName():QString("nothing"))));
  }
 };
-QTEST_MAIN(SettingsGui)
+PUTGD_TEST_MAIN_IN_PARTS(SettingsGui)
 #include "test_settings_credentials.moc"

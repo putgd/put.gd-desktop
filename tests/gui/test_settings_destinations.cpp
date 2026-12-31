@@ -13,6 +13,7 @@
 #include "storage/imgur/ImgurProvider.h"
 #include "ui/GDrivePanel.h"
 #include "ui/DropboxPanel.h"
+#include "storage/s3/PublicUrl.h"
 #include "storage/s3/R2Provider.h"
 #include "storage/s3/R2Settings.h"
 #include "storage/s3/S3Provider.h"
@@ -25,6 +26,7 @@
 #include <QScrollBar>
 #include <QSpinBox>
 #include <QTimer>
+#include <QToolButton>
 #include <QRandomGenerator>
 namespace {
 // One Cloudflare R2 destination with expiring links.
@@ -337,6 +339,78 @@ private slots:
   // Test says the same, and starts nothing.
   PUTGD_TRY_VERIFY(window.settings()->flushAutosave());
   test->click();PUTGD_TRY_COMPARE(window.findChild<QLabel*>("destinationStatus")->text(),missing);QCOMPARE(tests,1);
+ }
+ // #4500: a destination just added has no bucket yet. That is unfinished, not wrong, so nothing is red before anything was
+ // typed. A bucket name that is wrong is still said, and goes with the name.
+ void aNewDestinationWithoutABucketIsNotCalledWrong_data(){
+  QTest::addColumn<QString>("action");for(const char* action:{"addS3","addBackblazeB2","addGoogleCloudStorage"})QTest::newRow(action)<<action;
+ }
+ void aNewDestinationWithoutABucketIsNotCalledWrong(){
+  QFETCH(QString,action);QTemporaryDir dir;CredentialStore secrets;S3Provider s3(secrets);int refused=0;
+  SettingsService service(dir.filePath("config.json"),[&](const QString& id,const QJsonObject& value){const auto error=id=="backblaze-b2"?b2::validateSettings(value):id==gcs::providerId?gcs::validateSettings(value):s3.validateSettings(value);if(error)++refused;return error;});
+  QVERIFY(service.save(Settings::defaults(),{}));
+  UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.navigate("destinations");window.show();
+  auto* add=window.findChild<QAction*>(action);auto* footer=window.findChild<QLabel*>("destinationStatus");auto* bucket=window.findChild<QLineEdit*>("s3Bucket");QVERIFY(add&&footer&&bucket);
+  QTimer::singleShot(0,[]{for(auto* widget:QApplication::topLevelWidgets())if(auto* dialog=qobject_cast<QInputDialog*>(widget)){dialog->setTextValue("Later");dialog->accept();}});add->trigger();
+  PUTGD_TRY_VERIFY(refused>0&&window.settings()->flushAutosave());QCOMPARE(footer->text(),QString());
+  const auto type=[&](const QString& name){const int before=refused;bucket->setFocus();bucket->setText(name);emit bucket->textEdited(name);emit bucket->editingFinished();return waitFor([&]{return refused>before&&window.settings()->flushAutosave();});};
+  QVERIFY(type("no spaces here"));PUTGD_TRY_VERIFY(!footer->text().isEmpty());
+  QVERIFY(type({}));PUTGD_TRY_COMPARE(footer->text(),QString());
+  if(action!="addS3")return;
+  // An endpoint that is wrong is the form's to say, and stays while the bucket is still missing.
+  auto* endpoint=window.findChild<QLineEdit*>("s3Endpoint");const QString address="https://storage.example.com/folder";const auto problem=s3EndpointProblem(address,true);QVERIFY(!problem.isEmpty());
+  endpoint->setFocus();endpoint->setText(address);emit endpoint->textEdited(address);emit endpoint->editingFinished();
+  PUTGD_TRY_COMPARE(footer->text(),problem);PUTGD_TRY_VERIFY(window.settings()->flushAutosave());PUTGD_VERIFY_STEADY(footer->text()==problem,300);
+ }
+ // #4498: how ssh signs in is asked again once a password is stored, without another destination being opened first.
+ void aStoredPasswordChangesHowSftpSaysItSignsIn(){
+  QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  const QJsonObject credentials{{"mode","session"},{"reference",QJsonValue::Null}};auto doc=Settings::defaults();
+  doc["profiles"]=QJsonArray{QJsonObject{{"id","sftp"},{"label","SFTP"},{"provider","sftp"},{"settings",QJsonObject{{"server","files.example.com"},{"user","alice"},{"folder","shots"},{"publicUrlBase",QJsonValue::Null},{"hostKeyFingerprint",QJsonValue::Null}}},{"credentials",credentials}}};
+  QVERIFY(service.save(doc,{}));UiSessionFixture fixture(service,secrets);fixture.setup.setNamedCredentials(sftp::namedCredentials);
+  fixture.setup.setProviderSetup([&](const QString& kind,const Destination&,const QJsonObject&,JsonReply reply,auto){
+   const auto stored=secrets.cached("sftp",credentials);const bool password=stored&&!stored->values.value(sftp::passwordKey()).isEmpty();
+   if(kind=="inspectAccount")reply({},{{"line",password?"with a password":"with the agent's keys"}});else reply({},{});});
+  MainWindow window(fixture.session);window.navigate("destinations");window.show();
+  auto* line=window.findChild<QLabel*>("sftpResolved");auto* password=window.findChild<QLineEdit*>("sftpPassword");auto* store=window.findChild<QPushButton*>("storeCredentials");QVERIFY(line&&password&&store);
+  PUTGD_TRY_COMPARE(line->text(),QString("with the agent's keys"));
+  password->setText("synthetic-password");PUTGD_TRY_VERIFY(store->isEnabled());store->click();
+  PUTGD_TRY_COMPARE(line->text(),QString("with a password"));
+  auto* clear=window.findChild<QPushButton*>("sftpPasswordClear");QVERIFY(clear);PUTGD_TRY_VERIFY(clear->isVisible()&&clear->isEnabled());clear->click();
+  PUTGD_TRY_COMPARE(line->text(),QString("with the agent's keys"));
+ }
+ // #4507: a destination on a server of its own shows Use a custom endpoint ticked whenever it is opened, and one on Amazon S3
+ // doesn't. For the destination shown, the box stays as it was set.
+ void theCustomEndpointBoxFollowsTheDestination(){
+  QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  auto doc=Settings::defaults();const auto first=Settings::developmentTemplate()["profiles"].toArray().first().toObject();QJsonArray profiles;
+  for(const auto& [id,endpoint]:{std::pair{"own","https://storage.example.com"},std::pair{"amazon","https://s3.us-east-1.amazonaws.com"}}){auto profile=first;auto settings=profile["settings"].toObject();settings["endpoint"]=endpoint;profile["settings"]=settings;profile["id"]=id;profile["label"]=id;profiles.append(profile);}
+  doc["profiles"]=profiles;QVERIFY(service.save(doc,{}));
+  UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.navigate("destinations");window.show();
+  auto* list=window.findChild<QListWidget*>("destinationList");auto* custom=window.findChild<QCheckBox*>("customEndpoint");auto* advanced=window.findChild<QToolButton*>("advancedSettings");QVERIFY(list&&custom&&advanced);
+  PUTGD_TRY_COMPARE(list->count(),2);advanced->setChecked(true);
+  PUTGD_TRY_VERIFY(custom->isChecked());PUTGD_TRY_VERIFY(window.findChild<QLineEdit*>("s3Endpoint")->isVisible());
+  list->setCurrentRow(1);PUTGD_TRY_VERIFY(!custom->isChecked());
+  list->setCurrentRow(0);PUTGD_TRY_VERIFY(custom->isChecked());
+  // A save of the same destination leaves the box alone.
+  custom->setChecked(false);auto* label=window.findChild<QLineEdit*>("destinationLabel");label->setText("Renamed");emit label->textEdited("Renamed");emit label->editingFinished();
+  PUTGD_TRY_VERIFY(service.document()["profiles"].toArray().first().toObject()["label"]=="Renamed"&&window.settings()->flushAutosave());QVERIFY(!custom->isChecked());
+ }
+ // #4504: Create folder is offered for the address the test tried, not for the one typed after it.
+ void createFolderGoesWithTheAddressThatWasTested(){
+  QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  auto doc=Settings::developmentTemplate();auto profile=doc["profiles"].toArray().first().toObject();profile["provider"]=dav::webdavId;
+  profile["settings"]=QJsonObject{{"address","https://dav.example.com/shotz/"},{"linkBase",QJsonValue::Null},{"allowInsecureHttp",false}};profile["credentials"]=QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}};
+  doc["profiles"]=QJsonArray{profile};QVERIFY(service.save(doc,{}));
+  UiSessionFixture fixture(service,secrets);
+  fixture.setup.setProviderSetup([](const QString& kind,const Destination&,const QJsonObject&,JsonReply reply,auto){if(kind=="testDestination")reply({"webdav_folder_missing","No such folder",{{"createFolder",true}}},{});else reply({},{});});
+  secrets.setSession(profile["id"].toString(),{"synthetic-user","synthetic-password",{}});
+  MainWindow window(fixture.session);window.navigate("destinations");window.show();
+  auto* test=window.findChild<QPushButton*>("testDestination");auto* create=window.findChild<QPushButton*>("webdavCreateFolder");auto* address=window.findChild<QLineEdit*>("webdavAddress");QVERIFY(test&&create&&address);
+  PUTGD_TRY_VERIFY(test->isEnabled());test->click();PUTGD_TRY_VERIFY(create->isVisible());
+  address->setFocus();address->setText("https://dav.example.com/shots/");emit address->textEdited(address->text());QVERIFY(!create->isVisible());
+  emit address->editingFinished();PUTGD_TRY_VERIFY(service.document()["profiles"].toArray().first().toObject()["settings"].toObject()["address"]=="https://dav.example.com/shots/"&&window.settings()->flushAutosave());
+  QVERIFY(!create->isVisible());
  }
  // The same for the message beside a WebDAV field.
  void refusalBesideAWebdavFieldGoesWithTheSavedValue(){

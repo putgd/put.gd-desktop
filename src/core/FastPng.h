@@ -39,4 +39,8 @@ struct Options {
 bool write(QIODevice& device, const QImage& image, Options options = {}, bool* outOfMemory = nullptr);
 QByteArray encode(const QImage& image, Options options = {}, bool* outOfMemory = nullptr);
 
+// Test hook: overrides the parallel deflate worker cap (0 restores automatic
+// detection capped at 4 threads; positive values clamp to 1..4).
+void setMaxThreadsForTesting(int maxThreads);
+
 }  // namespace putgd::fastpng

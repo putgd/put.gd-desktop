@@ -48,6 +48,8 @@ void barToLayer(QWidget* widget, QScreen* screen, const QRect& logical, bool key
 
 // Drag-to-select over every screen. Reports the selection in X11 root pixels;
 // Escape or a right click cancels. Surfaces are released before reporting.
+// The selection holds the mouse until it ends, so a drag can also start on
+// GNOME's top bar or dock, which GNOME keeps above every window.
 class SelectionOverlay final : public QObject {
     Q_OBJECT
 public:

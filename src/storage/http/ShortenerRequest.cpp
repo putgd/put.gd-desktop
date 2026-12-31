@@ -18,6 +18,8 @@ namespace putgd::shorteners {
 namespace {
 namespace msg = strings::resident::shorteners;
 Result refused() { return {{}, {"shortener_refused", msg::refused(), {}}}; }
+// Answers 401 and 403: the key is wrong, or isn't allowed to do this.
+Result keyRefused() { return {{}, {"shortener_key_refused", msg::key_refused(), {}}}; }
 Result uncertain(bool test) {
     return test ? Result{{}, {"shortener_unreachable", msg::unreachable(), {}}}
                 : Result{{}, {"shortener_unknown", msg::unknown(), {}}, true};
@@ -185,6 +187,7 @@ Result runRequest(const QJsonObject& def, const QString& token, const QString& t
     const auto json = doc.object();
     if (api.auth == Auth::None && json.contains("errorcode"))
         return json["errorcode"].toVariant().toInt() == 3 ? limited() : refused();
+    if (api.auth != Auth::None && (status == 401 || status == 403)) return keyRefused();
     const bool existing = id == "yourls" && json["statusCode"].toVariant().toInt() == 409 && !test;
     if (!existing && (status < 200 || status >= 300)) return refused();
     if (!existing && reply->error() != QNetworkReply::NoError) return uncertain(test);

@@ -21,6 +21,9 @@ public:
  // selection ends and says what to do. A frozen selection already holds the
  // menu's pixels and waits longer.
  static constexpr int grabWaitMs=3000,grabRetryMs=50,frozenGrabWaitMs=60000;
+ // The selection then holds the mouse until it ends. GNOME puts its top bar and
+ // dock above every window, so a drag that starts there would otherwise go to
+ // GNOME.
  void start() override;
  void cancel();
  void cancel(Error error) override;

@@ -25,6 +25,8 @@ private:
     QPushButton *save_, *remove_, *test_, *unlock_;
     QWidget *baseRow_, *domainRow_, *groupRow_, *tokenRow_, *card_;
     QJsonObject editing_;
+    // The ID a new shortener is tested and then saved under, so the resident knows the saved one passed its test.
+    QString newId_;
     bool busy_ = false;
     bool eventFilter(QObject*, QEvent*) override;
     void closeForm();

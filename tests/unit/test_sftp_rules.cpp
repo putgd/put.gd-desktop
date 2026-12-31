@@ -5,6 +5,11 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QtEndian>
+#include <cstring>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <thread>
+#include <unistd.h>
 using namespace putgd;
 // SFTP destination (#1871). The Server field decides which machine ssh signs in to and the
 // folder decides where files land; a paste read wrongly would send files, and the user's
@@ -161,6 +166,52 @@ private slots:
         r.identityFiles = {"/home/alice/keys/deploy_ed25519", "/home/alice/.ssh/id_rsa"};
         r.chosenKey = "/home/alice/keys/deploy_ed25519";
         QCOMPARE(sftp::resolvedLine(r, false), QString("Connects to files.example.com:2222 as alice with key deploy_ed25519"));
+    }
+    // #4498: a desktop often runs an agent that holds no key. ssh then signs in with the password, and the line says so.
+    void anAgentWithoutKeysIsNotWhatSignsIn() {
+        QTemporaryDir dir;
+        const auto socket = dir.filePath("agent");
+        // Answers one request with `reply`, as an agent would, and tells whether it was asked for its keys.
+        const auto ask = [&](const QByteArray& reply, bool* asked = nullptr) {
+            QFile::remove(socket);
+            const int server = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+            sockaddr_un address {};
+            address.sun_family = AF_UNIX;
+            const auto path = QFile::encodeName(socket);
+            std::memcpy(address.sun_path, path.constData(), size_t(path.size()));
+            if (server < 0 || ::bind(server, reinterpret_cast<const sockaddr*>(&address), sizeof address) != 0 || ::listen(server, 1) != 0) return false;
+            std::thread agent([&] {
+                const int client = ::accept(server, nullptr, nullptr);
+                char request[5] {};
+                const auto n = ::recv(client, request, sizeof request, MSG_WAITALL);
+                if (asked) *asked = n == 5 && request[3] == 1 && request[4] == 11;
+                if (!reply.isEmpty() && ::send(client, reply.constData(), size_t(reply.size()), MSG_NOSIGNAL) < 0) qWarning("no reply sent");
+                // An agent keeps the connection open; whoever asked closes it.
+                char more;
+                if (!reply.isEmpty() && ::recv(client, &more, 1, 0) > 0) qWarning("more than one request");
+                ::close(client);
+            });
+            const bool empty = sftp::agentIsEmpty(socket);
+            agent.join();
+            ::close(server);
+            return empty;
+        };
+        bool asked = false;
+        QVERIFY(ask(packet(12, u32(0)), &asked));
+        QVERIFY(asked);
+        // One key, a refusal, no answer, or no agent there: it may hold keys, so the line stays as it was.
+        QVERIFY(!ask(packet(12, u32(1) + u32(3) + "key" + u32(4) + "name")));
+        QVERIFY(!ask(packet(5, {})));
+        QVERIFY(!ask({}));
+        QVERIFY(!sftp::agentIsEmpty(dir.filePath("none")));
+        sftp::Resolved r;
+        r.host = "files.example.com";
+        r.port = 22;
+        r.user = "alice";
+        r.agent = true;
+        QCOMPARE(sftp::resolvedLine(r, true), QString("Connects to files.example.com as alice with the agent's keys"));
+        r.agent = false;
+        QCOMPARE(sftp::resolvedLine(r, true), QString("Connects to files.example.com as alice with a password"));
     }
     // A key file ssh would skip says why, in words that say how to fix it, before ssh runs.
     void keyFilesSshCannotUseSayWhy() {

@@ -3808,6 +3808,10 @@ context = "Shortener request · locked."
 text = "The service declined the request."
 context = "Shortener request · refused."
 
+[resident.shorteners.key_refused]
+text = "The service didn’t accept the key. Check the key and its permissions."
+context = "Shortener request · the service answered 401 or 403."
+
 [resident.shorteners.unreachable]
 text = "Couldn’t reach the shortener or read its reply."
 context = "Shortener request · unreachable."

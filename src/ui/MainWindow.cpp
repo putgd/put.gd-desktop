@@ -122,9 +122,12 @@ private:
  QPixmap photo_;
 };
 void orderNavigation(Ui::WindowHeader* header,QWidget* tabs_,const QList<QToolButton*>& actionButtons_){
+ // Each page's internal order stays. It is read from the tabs on, before anything moves: a page made later stands before them.
+ QList<QWidget*> content;for(auto* next=tabs_->nextInFocusChain();next!=tabs_;next=next->nextInFocusChain())if(next!=header&&!header->isAncestorOf(next)&&!actionButtons_.contains(qobject_cast<QToolButton*>(next))&&next->focusPolicy()!=Qt::NoFocus)content.append(next);
+ // The persistent commands come first, then the content. Chrome is last.
+ // The recovery buttons of Settings and Destinations stand below every page, also one made after them.
+ std::stable_partition(content.begin(),content.end(),[](QWidget* control){return !control->property("belowPages").toBool();});
  QWidget* last=header->menuButton();QWidget::setTabOrder(last,tabs_);last=tabs_;for(auto* button:actionButtons_){QWidget::setTabOrder(last,button);last=button;}
- // Preserve each page's internal order, after the persistent commands; chrome is last.
- QList<QWidget*> content;auto* next=last->nextInFocusChain();while(next!=last){if(next!=header->menuButton()&&next!=tabs_&&!header->isAncestorOf(next)&&!actionButtons_.contains(qobject_cast<QToolButton*>(next))&&next->focusPolicy()!=Qt::NoFocus)content.append(next);next=next->nextInFocusChain();}
  for(auto* control:content){QWidget::setTabOrder(last,control);last=control;}header->chromeAfter(last);
 }
 QString outputSpan(const QString& text,const QFont& font,const QColor& color){return "<span style=\"font-family:'"+font.family()+"';font-size:"+QString::number(font.pixelSize())+"px;font-weight:"+QString::number(font.weight())+";color:"+color.name()+"\">"+text+"</span>";}
@@ -556,6 +559,7 @@ SettingsWindow* MainWindow::settings(){
  pages_->removeWidget(destinations);pages_->removeWidget(preferences);delete destinations;delete preferences;
  pages_->addWidget(settings_->destinationsPage());pages_->addWidget(settings_);
  orderNavigation(findChild<Ui::WindowHeader*>("windowHeader"),tabs_,actionButtons_);
+ connect(settings_,&SettingsWindow::controlsAdded,this,[this]{orderNavigation(findChild<Ui::WindowHeader*>("windowHeader"),tabs_,actionButtons_);});
  // New combo popup containers need the same themed delegate/margin refresh
  // without re-walking HistoryWindow; lazily built pages style themselves.
  Ui::styleWindow(*settings_);Ui::styleWindow(*settings_->destinationsPage());

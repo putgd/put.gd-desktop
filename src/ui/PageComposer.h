@@ -208,6 +208,8 @@ private:
  bool sharing_=false,live_=true,focusOnOpen_=true;
  // A page.draft get is on its way (the window opened, or an agent asked): Share waits for it.
  bool refreshing_=false;
+ // The resident named another revision while a save was on its way.
+ bool movedWhileSaving_=false;
  // page.draft get, one at a time, each numbered (`read`, for adopt()). Requests made while a read is on its way share
  // the next.
  void readDraft(std::function<void(Error,const QJsonObject&,quint64 read)> then);
