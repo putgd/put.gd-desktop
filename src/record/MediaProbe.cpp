@@ -94,6 +94,14 @@ bool kwinHidesRequester() {
     return false;
 #endif
 }
+void imageCopyTargets(int outputs, bool windows, const QString& windowReason, QJsonArray* targets, QJsonObject* targetReasons) {
+    // An image-copy session records one output, so a desktop of several isn't a target.
+    *targets = outputs > 1 ? QJsonArray{"monitor", "region"} : QJsonArray{"monitor", "desktop", "region"};
+    if (outputs > 1) (*targetReasons)["desktop"] = putgd::strings::record::failure::single_monitor_only();
+    if (windows) targets->append("window");
+    else if (!windowReason.isEmpty()) (*targetReasons)["window"] = windowReason;
+}
+
 QJsonObject probeMedia() {
     QJsonObject result{{"schemaVersion", 1}, {"session", sessionType()}};
     GError* error = nullptr;
@@ -232,10 +240,9 @@ QJsonObject probeMedia() {
     QJsonArray targets;
     if (session == "x11" && liveSource) targets = QJsonArray{"monitor", "desktop", "region", "window"};
     else if (imageCopyOk && liveSource) {
-        // An image-copy session records one output, so a desktop of several isn't a target.
-        targets = imageCopy.outputs > 1 ? QJsonArray{"monitor", "region"} : QJsonArray{"monitor", "desktop", "region"};
-        if (imageCopy.windows) targets.append("window");
-        if (imageCopy.outputs > 1) result["targetReasons"] = QJsonObject{{"desktop", putgd::strings::record::failure::single_monitor_only()}};
+        QJsonObject targetReasons;
+        imageCopyTargets(imageCopy.outputs, imageCopy.windows, imageCopy.windowReason, &targets, &targetReasons);
+        if (!targetReasons.isEmpty()) result["targetReasons"] = targetReasons;
     }
     else if ((portalOk || nativeOk) && liveSource) { targets = QJsonArray{"monitor", "desktop", "region"}; if (nativeOk || (portalOk && (sourceTypes & int(PortalScreenCast::Window)))) targets.append("window"); }
     result["targets"] = targets;
