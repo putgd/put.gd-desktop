@@ -116,7 +116,7 @@ private slots:
         });
         QVERIFY(bus.registerVirtualObject("/org/freedesktop/Notifications", &desktop) && bus.registerService("org.freedesktop.Notifications"));
         NativeTray tray(QDBusConnection::sessionBus());
-        // The warning goes second: by then the server's name has been answered.
+        PUTGD_TRY_COMPARE(tray.notificationServer(), QStringLiteral("quickshell"));
         for (const bool warning : {false, true}) {
             desktop.hints.clear();
             tray.notify("Scrolling capture stopped", "Stopped at 2,500 px.", warning);
@@ -155,6 +155,7 @@ private slots:
         PUTGD_TRY_VERIFY(!desktop.hints.isEmpty());
         QCOMPARE(desktop.hints["desktop-entry"].toString(), QStringLiteral("putgd"));
         QCOMPARE(desktop.appIcon, QStringLiteral("putgd"));
+        QVERIFY(!desktop.hints.contains("image-path"));
         QVERIFY(QDir().mkpath(xdg.filePath("applications")));
         { QFile entry(xdg.filePath("applications/putgd-ui.desktop")); QVERIFY(entry.open(QIODevice::WriteOnly)); }
         QVERIFY(QDir().mkpath(xdg.filePath("cache/putgd")));
@@ -164,7 +165,12 @@ private slots:
         tray.notify("Local save failed", "AppImage entry present.", true);
         PUTGD_TRY_VERIFY(!desktop.hints.isEmpty());
         QCOMPARE(desktop.hints["desktop-entry"].toString(), QStringLiteral("putgd-ui"));
-        QCOMPARE(desktop.appIcon, cachedSvg);
+        // #4549: Omarchy draws the AppImage's logo only as the notice's picture, and in its list by the entry's name. Plasma would draw it twice.
+        QCOMPARE(desktop.appIcon, QStringLiteral("putgd-ui"));
+        QCOMPARE(desktop.hints["image-path"].toString(), cachedSvg);
+        const auto plasma = NativeTray::notice("Plasma", "Saved locally", "Synthetic.", false, {}, {}).call.arguments();
+        QCOMPARE(plasma.value(2).toString(), cachedSvg);
+        QVERIFY(!plasma.value(6).toMap().contains("image-path"));
     }
     // #3109: a click on a notification with a link hands the desktop's permission on, so a hidden browser comes forward.
     void clickBringsTheBrowserForward() {

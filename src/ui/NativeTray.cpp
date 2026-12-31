@@ -554,7 +554,8 @@ NativeTray::Notice NativeTray::notice(const QString& server, const QString& titl
   names<<"default"<<putgd::strings::tray::menu::open_putgd();
   values.insert("default",QString(NativeTray::openWindowKey)+'\n'+(open==actions.cend()?QString():open->value));
  }
- notice.call.setArguments({QString("put.gd"), uint(0), putgd::notifications::appIcon(), title.left(512), message.left(4096), names, hints, timeout});
+ const auto icon=putgd::notifications::iconFor(server,putgd::notifications::appIcon(),putgd::notifications::desktopEntry(),hints);
+ notice.call.setArguments({QString("put.gd"), uint(0), icon, title.left(512), message.left(4096), names, hints, timeout});
  return notice;
 }
 void NativeTrayPrivate::notify(const QString& title, const QString& message, bool warning, const QUrl& link, const QList<NotificationAction>& actions, std::function<void()> undelivered) {
