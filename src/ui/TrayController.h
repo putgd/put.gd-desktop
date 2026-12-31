@@ -140,6 +140,8 @@ public:
  QJsonObject trayMenuState()const;
  // Live notification IDs sent by this tray and not yet closed (for GNOME extension banner dismissal, #3763).
  QList<uint> openNotificationIds() const;
+ // Before a scrolling capture; see NativeTray::closeNotifications.
+ int closeOwnNotifications(std::function<void()> gone,int plasmaPopupWindowMs);
  // Fallback before a screen capture when the adapter does not hide banners itself (#3763):
  // closes recent routine own notifications and invokes `ready` once they have faded out.
  // Returns false immediately (zero overhead) when no recent routine banner is open or not applicable.
@@ -174,11 +176,12 @@ private:
  int trayMessagesInFlight_ = 0, trayClosesInFlight_ = 0;
  // Its buttons, by notification id: the server shows them and reports the click.
  QHash<uint,QHash<QString,QString>> trayActions_;
- QString trayServer_; // GetServerInformation's name, asked with each notice that has buttons
+ QString trayServer_; // GetServerInformation's name, empty until asked and once that server is gone
  QDBusServiceWatcher* trayServerWatcher_ = nullptr;
  bool trayBalloon_ = false;
  quint64 trayNoticeGeneration_ = 0;
  QList<uint> trayOpen_; // the newest few it sent, for closeOwnNotifications()
+ QHash<uint,QElapsedTimer> trayListed_; // when Plasma showed those that it keeps in its list, buttons and all
  bool trayActionsConnected_ = false, trayClosedConnected_ = false;
  QList<uint> trayKnownClosed_,trayClosingIds_;
  Q_SLOT void trayNotificationClosed(uint id,uint reason);
@@ -228,8 +231,6 @@ private:
  // request's one notice.
  void collectSplitPart(const QJsonObject& operation);
  bool holdNotices_ = false;
- // `gone`: see NativeTray::closeNotifications.
- int closeOwnNotifications(std::function<void()> gone={});
  std::function<void(const QString&,JsonReply)> saveDiagnostics_;
  QPointer<ErrorLog> errorLog_;
  void logError(const QString& kind,const Error& error,const QString& subject={},const QString& action={});

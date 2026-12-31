@@ -889,6 +889,10 @@ text = "Local save failed: %{reason}."
 params = {reason = "string"}
 context = "Notification body: the local copy couldn't be saved; reason is a tray.reason clause."
 
+[tray.completion.local_failed_retry]
+text = "Check the folder, then select Retry local save in History."
+context = "Notification body under the title tray.completion.local_save_failed: the next step. Retry local save is the button in History."
+
 [tray.completion.some_failed]
 text = "%{uploaded} of %{total} files uploaded. %{failed} failed."
 params = {uploaded = "int", total = "int", failed = "int"}
