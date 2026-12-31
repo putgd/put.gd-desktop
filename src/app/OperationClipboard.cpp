@@ -203,10 +203,12 @@ void OperationService::beginUploadCopies(const Operation& op,bool importing) {
 // #4464: a copy made in the window that also uploads (the image editor, the recording review) belongs to that upload: its link still
 // follows it. Call right after invalidateCopyEligibility(). Nothing changes until that copy is on the clipboard, so when it fails or
 // put.gd copies something else after it, the upload still keeps off what is there. The answer comes before the next queued copy starts.
+// performCopy() follows it too, for an operation that only saves (#4548).
 std::function<void(Error)> OperationService::ownWindowCopy(const QString& id,std::function<void(Error)> done) {
- return [this,id,epoch=uploadCopyEpoch_,done=std::move(done)](Error error){
-  const auto revision=error?std::nullopt:source_.lastCopyRevision();
-  if(const auto state=uploadCopies_.value(id);revision&&state&&!state->recorded&&epoch==uploadCopyEpoch_){
+ return [this,id,epoch=uploadCopyEpoch_,ticket=invocation_,done=std::move(done)](Error error){
+  const auto revision=error||epoch!=uploadCopyEpoch_?std::nullopt:source_.lastCopyRevision();
+  if(revision&&active_.contains(id))windowCopies_.insert(id,{ticket,*revision});
+  if(const auto state=uploadCopies_.value(id);revision&&state&&!state->recorded){
    state->epoch=epoch;state->revision=*revision;
    if(const auto group=state->group;group&&!state->finished){
     // One list with other uploads: those keep to the copy they expected, this one goes on without them.
