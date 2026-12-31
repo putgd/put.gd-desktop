@@ -1,14 +1,11 @@
 // History actions that remove or cancel something: each reaches exactly the
 // confirmed targets. Layout, copy and view states are left to acceptance and
 // the rendered catalog, except a layout that puts a control out of reach.
-#include <QSplitter>
 #include <QVBoxLayout>
-#include <QAccessible>
 #include <QDateTime>
 #include <QFontMetricsF>
 #include <QJsonDocument>
 #include <QFile>
-#include <QMimeData>
 #include <QTextDocument>
 #include <cmath>
 #include <memory>
@@ -16,7 +13,6 @@
 #include <QDialog>
 #include <QFileDialog>
 #include "ui/FileDialog.h"
-#include <QCheckBox>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
@@ -32,7 +28,6 @@
 #include <QToolButton>
 #include <QStandardItemModel>
 #include "Announcements.h"
-#include "ui/HistoryDrag.h"
 #include "ui/HistoryFilmstrip.h"
 #include "ui/ViewState.h"
 #include "ui/HistoryModel.h"
@@ -40,29 +35,10 @@
 #include "ui/HistoryWindow.h"
 #include "ui/Ui.h"
 #include "putgd/strings/history.h"
-#include <QTemporaryFile>
 #include "fixtures/UiSessionFixture.h"
 #include "fixtures/FakeRecordingBackend.h"
 #include "fixtures/Waits.h"
 using namespace putgd;using namespace putgd::test;
-// A destination with a separate link step whose create reply can be lost (#1496).
-class LinkStepFixture final:public StorageProvider {
-public:
- OpaqueProvider storage;std::atomic_int shares{0},inspections{0};std::atomic_bool loseReply{true};
- ProviderCapabilities capabilities(const Destination& d)const override{auto c=storage.capabilities(d);c.sharing=true;c.privateUploads=true;return c;}
- QString defaultPublicationMode(const Destination&)const override{return "share";}
- QString serializationKey(const Destination& d,const QJsonObject& o,const QString& n)const override{return storage.serializationKey(d,o,n);}
- Error validateSettings(const QJsonObject& s)const override{return storage.validateSettings(s);}
- void checkName(const Destination& d,const QString& n,std::function<void(NameCheck)> cb,std::shared_ptr<std::atomic_bool> c={})override{storage.checkName(d,n,cb,c);}
- void upload(const UploadRequest& r,std::function<void(UploadResult)> cb)override{storage.upload(r,[cb](UploadResult result){result.receipt.directUrl.clear();cb(result);});}
- void stat(const StorageReceipt& r,std::function<void(StatResult)> cb)override{storage.stat(r,cb);}
- void reconcile(const UploadRequest& r,std::function<void(StatResult)> cb)override{storage.reconcile(r,cb);}
- void remove(const DeleteRequest& r,DurableCheckpoint d,std::function<void(DeleteResult)> cb)override{storage.remove(r,d,cb);}
- void share(const ShareRequest& r,DurableCheckpoint durable,std::function<void(ShareResult)> cb)override{
-  auto receipt=r.receipt;if(r.action=="inspect"){++inspections;receipt.directUrl.clear();cb({"private",receipt,{},{}});return;}
-  durable({{"schemaVersion",1},{"phase","intent"}},[this,r,receipt,cb](Error e)mutable{if(e){cb({"failed",r.receipt,{},e});return;}++shares;if(r.action=="create")receipt.directUrl="https://example.invalid/finished#secret";cb({loseReply.load()?"unknown":"shared",receipt,{},{}});});
- }
-};
 class HistoryGui:public QObject {
  Q_OBJECT
  // The remote-deletion confirmation, as an agent or test finds it.

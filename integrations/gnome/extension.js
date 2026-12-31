@@ -935,7 +935,6 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
         this.add_child(this._hint);
         this._size = new St.Label({reactive: false, visible: false, text: '', style});
         this.add_child(this._size);
-        this._instructionText = '';
         this._region = null;
         this._start = null;
         this._finish = null;
@@ -1042,7 +1041,6 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
             width: Math.abs(x - this._start[0]), height: Math.abs(y - this._start[1])};
     }
     _update(point) {
-        this._pointer = point;
         this._showRegion(this._geometry(point));
     }
     _monitor() {
@@ -1088,7 +1086,6 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
         const display = str('gnome.region_selection.display', {number: index + 1});
         // The full keyboard help and outcome stay in the accessible description.
         const instructions = RegionSelection.instructions(rect, this._recording, display, monitor, this._outputList(), !!this._start, this._outcome);
-        this._instructionText = instructions;
         const description = rect && rect.width > 0 && rect.height > 0
             ? str('gnome.region_selection.region', {width: rect.width, height: rect.height, x: rect.x, y: rect.y, instructions})
             : str('gnome.region_selection.no_region', {instructions});

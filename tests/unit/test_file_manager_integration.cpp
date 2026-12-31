@@ -1,8 +1,6 @@
 #include "app/CommandLineTools.h"
 #include "app/FileManagerIntegration.h"
 #include "app/AppImageWatch.h"
-#include "app/FileManagerWatch.h"
-#include "filemanager/encrypted-entry.h"
 #include "fixtures/ElfImage.h"
 #include "fixtures/Waits.h"
 #include <QCoreApplication>
@@ -12,10 +10,7 @@
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QTest>
-#include <QtEndian>
-#include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/un.h>
 #include <unistd.h>
 #include <cstdio>
 #include <cstring>
@@ -524,14 +519,6 @@ private slots:
  // (or a numbered/versioned put.gd*.appimage). Cleanup preserves menu entries only for matching put.gd names.
  // An older AppImage wrote one COSMIC entry: the next start replaces it with both, in order,
  // and the launcher's shell cleanup later removes both lines (#2119).
- // A user manager at this runtime directory; nothing answers the socket (#1112).
- static void managerSocket(const QString& runtime) {
-  QVERIFY(QDir().mkpath(runtime+"/systemd"));
-  const int fd=::socket(AF_UNIX,SOCK_STREAM,0);QVERIFY(fd>=0);
-  sockaddr_un address{};address.sun_family=AF_UNIX;const auto bytes=QFile::encodeName(runtime+"/systemd/private");
-  QVERIFY(size_t(bytes.size())<sizeof(address.sun_path));std::memcpy(address.sun_path,bytes.constData(),size_t(bytes.size()));
-  QCOMPARE(::bind(fd,reinterpret_cast<const sockaddr*>(&address),sizeof(address)),0);::close(fd);
- }
  // "Other uploads go to": the image host's marker lists the types Upload with put.gd takes, at the path the
  // plugins read, and the one matcher the Nautilus, Caja and Peony plugins share reads names and URIs by it.
  // #2136: the resident's marker hides Upload encrypted with put.gd. The Nemo and PCManFM-Qt

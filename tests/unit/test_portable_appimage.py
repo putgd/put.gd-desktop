@@ -4,7 +4,6 @@ import os
 import importlib.util
 import json
 import sys
-import re
 from pathlib import Path
 import shutil
 import signal
@@ -59,11 +58,6 @@ class AppRunTest(unittest.TestCase):
         icon.parent.mkdir(parents=True)
         icon.write_text("<svg/>\n")
         return icon
-
-    @staticmethod
-    def identity(pid):
-        fields = Path("/proc/%d/stat" % pid).read_text().rsplit(") ", 1)[1].split()
-        return "%d %s" % (pid, fields[19])
 
     def entries(self):
         applications = self.data / "applications"
@@ -156,21 +150,6 @@ while :; do sleep 0.05; done
             if process.poll() is None:
                 process.kill()
                 process.wait()
-
-    def plasma_without_kbuildsycoca6(self, *tools):
-        """A PATH holding only what AppRun itself needs, plus the given fake host tools."""
-        bin_dir = self.root / "host-bin"
-        bin_dir.mkdir()
-        for name in ("awk", "cat", "dirname", "fold", "mkdir", "mktemp", "rm", "sed"):
-            (bin_dir / name).symlink_to(shutil.which(name))
-        for name, script in tools:
-            self.write(bin_dir / name, script)
-        self.env.update(PATH=str(bin_dir), LD_LIBRARY_PATH="/ambient/libraries", QT_PLUGIN_PATH="/ambient/plugins",
-                        WAYLAND_DISPLAY="wayland-0")
-        self.write(self.app / "usr/bin/putgd-launcher", "#!/bin/sh\n: > \"$PG_TEST_RECEIPT\"\n")
-
-    RECORD_TOOL = "#!/bin/sh\nprintf '%s\\n' \"$LD_LIBRARY_PATH\" \"$QT_PLUGIN_PATH\" \"$@\" >> \"$PG_HOST_RECEIPT\"\nexit {}\n"
-
 
     def test_window_icon_keeps_its_path_when_the_mount_moves(self):
         # GNOME Shell can keep the icon path of an earlier start, and that start's mount is gone (#2909).

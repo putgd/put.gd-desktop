@@ -72,10 +72,6 @@ class FileUploadsContract final:public QObject {
  std::unique_ptr<ProviderRegistry> registry_;std::unique_ptr<SettingsService> settings_;std::unique_ptr<test::Source> source_;
  std::unique_ptr<OperationService> operations_;
  QString files(const QString& name) const {return dir_.filePath("files/"+name);}
- void patch(const QJsonObject& value){
-  auto document=settings_->document();for(auto it=value.begin();it!=value.end();++it)document[it.key()]=it.value();
-  QVERIFY(settings_->save(document,settings_->revision()));
- }
  QJsonObject finished(const QString& id){
   QJsonObject operation;
   putgd::test::waitFor([&]{operation=wait([&](JsonReply reply){operations_->inspect(id,std::move(reply));});return !Operation::activeState(operation["state"].toString());},30000);

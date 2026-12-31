@@ -848,19 +848,16 @@ private slots:
     // A reply that ends early is not a reply: whatever its first bytes look like, the
     // outcome is unknown and no link is recorded.
     void aReplyCutOffAfterItsStatusLineIsUnknown_data() {
-        QTest::addColumn<QString>("style");
         QTest::addColumn<QString>("cut");
-        QTest::newRow("json-length") << "json" << "length";
-        QTest::newRow("json-chunk") << "json" << "chunk";
+        QTest::newRow("json-length") << "length";
+        QTest::newRow("json-chunk") << "chunk";
     }
     void aReplyCutOffAfterItsStatusLineIsUnknown() {
-        QFETCH(QString, style);
         QFETCH(QString, cut);
         HttpFixture f;
         f.reset();
         auto destination = f.destination;
-        destination.settings = f.settings(style);
-        if (style == "header") destination.settings["responseUrl"] = "{header:Location}";
+        destination.settings = f.settings("json");
         f.rules({{{"call", "upload"}, {"store", true}, {"cut", cut}}});
         const auto result = f.upload(f.image(), destination);
         QVERIFY2(result.status == "unknown", qPrintable(result.status + " " + result.receipt.directUrl + " " + result.error.code));

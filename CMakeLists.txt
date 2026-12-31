@@ -116,9 +116,9 @@ if(BUILD_TESTING)
   include(cmake/TestsRecordingService.cmake)
   # Settings, logging, crash handler and diagnostics tests.
   include(cmake/TestsDiagnostics.cmake)
+  # History and Settings views, login startup, file uploads, local IPC, and the Qt Network links.
+  include(cmake/TestsHistoryUploads.cmake)
 endif()
-# History and Settings views, login startup, file uploads, local IPC, and the Qt Network links.
-include(cmake/TestsHistoryUploads.cmake)
 # The Proton Drive destination.
 include(cmake/Proton.cmake)
 # The Backblaze B2 tests.

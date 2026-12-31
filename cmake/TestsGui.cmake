@@ -24,12 +24,8 @@
   add_executable(test_appearance tests/unit/test_appearance.cpp)
   target_include_directories(test_appearance PRIVATE tests src)
   target_link_libraries(test_appearance PRIVATE putgd_appearance Qt6::Test)
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_libraries(test_appearance PRIVATE Qt6::DBus)
-    add_test(NAME appearance_contract COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dbus-session-isolated.conf -- $<TARGET_FILE:test_appearance>)
-  else()
-    add_test(NAME appearance_contract COMMAND test_appearance)
-  endif()
+  target_link_libraries(test_appearance PRIVATE Qt6::DBus)
+  add_test(NAME appearance_contract COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dbus-session-isolated.conf -- $<TARGET_FILE:test_appearance>)
   set_tests_properties(appearance_contract PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     ENVIRONMENT_MODIFICATION "XDG_CURRENT_DESKTOP=unset:;QT_QPA_PLATFORMTHEME=unset:"

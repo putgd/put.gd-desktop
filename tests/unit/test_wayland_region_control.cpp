@@ -1,6 +1,5 @@
 #include "platform/wayland/RegionProcess.h"
 #include "platform/CountdownProcess.h"
-#include "platform/wayland/CaptureCompose.h"
 #include "platform/wayland/RegionProtocol.h"
 #include "putgd/strings/platform.h"
 #include <QScopeGuard>
@@ -17,10 +16,6 @@
 #include <limits>
 #include <memory>
 #include <thread>
-#include <algorithm>
-#include <csignal>
-#include <fcntl.h>
-#include <unistd.h>
 #include "fixtures/Waits.h"
 
 using namespace putgd;
@@ -44,13 +39,8 @@ int fixture(const QString& mode) {
  auto envelope=[&]{return QJsonObject{{"nonce",nonce},{"generation",generation}};};
  if(mode=="appearance-light" && first["appearance"]["scheme"]!="light") return 4;
  if(mode=="frozen-without-input-check" && (!first.contains("frozen")||first.contains("checkInputFocus"))) return 4;
- if(mode=="early-eof") return 0;
- if(mode=="malformed") { std::cout<<"{broken-frame}\n"<<std::flush;std::this_thread::sleep_for(std::chrono::seconds(10));return 0; }
  auto ready=envelope(); ready["build"]=first["build"];
- if(mode=="wrong-build") ready["build"]=QJsonObject{};
- if(mode=="stale-generation") ready["generation"]="18446744073709551615";
  send("ready",ready);
- if(mode=="wrong-build" || mode=="stale-generation") return 0;
  if(!std::getline(std::cin,line)) return 3;
  const auto next=QJsonDocument::fromJson(QByteArray::fromStdString(line)).object();
  if(mode=="wait-cancel") {
@@ -59,45 +49,21 @@ int fixture(const QString& mode) {
   }
   auto cancelled=envelope(); cancelled["code"]="cancelled";send("cancelled",cancelled);return 0;
  }
- if(mode=="pointer-relay") {
-  // The press, the latest move and the release.
-  for(const char* expected:{"press:10:20","move:30:40","release:31:41"}) {
-   if(!std::getline(std::cin,line)) return 3;
-   const auto frame=QJsonDocument::fromJson(QByteArray::fromStdString(line)).object();const auto p=frame["payload"].toObject();
-   if(frame["type"]!="pointer" || QStringLiteral("%1:%2:%3").arg(p["kind"].toString()).arg(p["x"].toDouble()).arg(p["y"].toDouble())!=QLatin1String(expected)) return 9;
-  }
- }
- if(mode=="crash-before-teardown") { std::raise(SIGKILL); return 8; }
  if(mode=="checked-input-held" || mode=="unexpected-input-held") {
   if(first.contains("checkInputFocus")!=(mode=="checked-input-held") || next["type"]!="begin") return 9;
   auto terminal=envelope();terminal["code"]="region_input_held";
   send("error",terminal);return 0;
- }
- if(mode=="terminal-flood" || mode=="mismatched-terminal") {
-  auto terminal=envelope();terminal["code"]=mode=="terminal-flood"?"cancelled":"display_changed";
-  for(int i=0;i<80;++i) { send("cancelled",terminal);std::this_thread::sleep_for(std::chrono::milliseconds(100)); }
-  return 0;
- }
- if(mode=="keyboard-grant") {
-  // The selector was told to wait for the keyboard, and gets it with the key that asked.
-  if(first["deferKeyboard"]!=true) return 9;
-  if(!std::getline(std::cin,line)) return 3;
-  const auto frame=QJsonDocument::fromJson(QByteArray::fromStdString(line)).object();
-  if(frame["type"]!="takeover"||frame["payload"]["key"].toInt()!=int(Qt::Key_Left)||frame["payload"]["modifiers"].toInt()!=int(Qt::ShiftModifier)) return 9;
  }
  if(mode.startsWith("window-")) {
   if(first["tool"]!="window"||first["windows"].toArray()!=QJsonArray{QJsonArray{0,0,60,60,false},QJsonArray{0,0,200,200,true}}) return 9;
   auto chosen=envelope();chosen["reading"]=QJsonObject{{"window",mode.section('-',1).toInt()}};send("result",chosen);
   std::getline(std::cin,line);return 0;
  }
- auto result=envelope(); result["rectangle"]=waylandRegionRectangle(mode=="outside"?QRectF(900,0,20,20):QRectF(-20,20,60,40));
+ auto result=envelope(); result["rectangle"]=waylandRegionRectangle(QRectF(-20,20,60,40));
  send("result",result);
- if(mode=="duplicate") send("result",result);
  if(!std::getline(std::cin,line)) return 3;
- if(mode=="crash") { std::raise(SIGKILL); return 8; }
- if(mode=="no-exit") { std::this_thread::sleep_for(std::chrono::seconds(10));return 0; }
  std::this_thread::sleep_for(std::chrono::milliseconds(25));
- return mode=="nonzero-exit"?7:0;
+ return 0;
 }
 }
 class WaylandRegionControlTest:public QObject {

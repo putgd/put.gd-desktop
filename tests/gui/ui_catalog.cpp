@@ -467,10 +467,9 @@ QJsonObject inventory(QWidget& root){
  for(auto* s:root.findChildren<QShortcut*>()){if(s->key().isEmpty())continue;keys.append(QJsonObject{{"name",s->objectName()},{"text",s->whatsThis()},{"keys",QJsonArray{s->key().toString(QKeySequence::PortableText)}},{"enabled",s->isEnabled()},{"context",int(s->context())}});}
  return {{"width",root.width()},{"height",root.height()},{"class",QString::fromLatin1(root.metaObject()->className())},{"controls",controls},{"keys",keys}};
 }
-// Every string a capture's widgets hold, shown or not: the English string catalog's
-// migration compares this dump before and after (tools/strings/compare_renders.py), so
-// a moved string that changed shows by name even where no pixel does. A widget is named
-// by its path from the root: objectName, else class[index among same-class siblings].
+// Every string a capture's widgets hold, shown or not, written alongside the controls
+// inventory as <name>.text.json for catalog inventory and surface-driver checks. A widget
+// is named by its path from the root: objectName, else class[index among same-class siblings].
 QJsonObject textDump(QWidget& root){
  QJsonArray widgets;
  auto pathOf=[&](QObject* o){QStringList parts;for(auto* at=o;at&&at!=&root;at=at->parent()){QString part=at->objectName();if(part.isEmpty()){int index=0;if(auto* parent=at->parent())for(auto* sibling:parent->children()){if(sibling==at)break;if(sibling->metaObject()==at->metaObject())++index;}part=QString::fromLatin1(at->metaObject()->className())+"["+QString::number(index)+"]";}parts.prepend(part);}return parts.join('/');};

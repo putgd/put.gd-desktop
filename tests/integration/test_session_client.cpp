@@ -1,15 +1,11 @@
 #include "client/SessionClient.h"
-#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QPointer>
-#include <QSet>
 #include <QTemporaryDir>
 #include <QTest>
-#include <QTimer>
-#include <QUuid>
 #include <iterator>
 #include <memory>
 #include "fixtures/Waits.h"
