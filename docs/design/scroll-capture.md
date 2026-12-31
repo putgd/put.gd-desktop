@@ -1582,18 +1582,25 @@ finds the page, it says **Found the page again** (`paused`, `pausedBy: lost`), a
 **The end of the page.** A step that moved nothing for its response time (600 ms, or three
 times the slowest answer seen, at most 3 s) is still. A second one, of one notch with
 twice the patience, that also shows the page where it was in frames that arrived after its
-response time, is the end, but not where the wheel has been turned until then: still steps
-move it to another point, which keeps it from then on, and the two steps are made again
-there. (A side bar that sticks once the page has moved can take the wheel for its own list;
-Python's documentation in Chrome ended at 1,071 of 110,440 px before this rule.) From one
-margin of the page that point is the other margin, 5 px from the opposite edge, because a
-box that scrolls by itself may lie at the centre: there the wheel that was to prove the end
-turned a log at the foot of a forum topic, and the image got rows of it
-([#4583](https://github.com/putgd/put.gd-desktop/issues/4583)). Two still margins are the
-end, and no box is turned. The margins count only where the wheel changed nothing on the
-screen in either of them. Where it did (a side list, a box that reaches to the edge, a
-picture that moves by itself), and from every other wheel point, the end is proved at the
-centre of the region.
+response time, is the end. Where the two were turned decides whether that is enough, because
+the wheel may be over a part that scrolls by itself. (A side bar that sticks once the page has
+moved can take it for its own list; Python's documentation in Chrome ended at 1,071 of
+110,440 px before this rule.) At the centre of the region it is enough. In a margin of the
+page a part that moved is seen, so there the second step must have changed nothing on the
+screen, and one of these must hold as well
+([#4583](https://github.com/putgd/put.gd-desktop/issues/4583)):
+
+- The last step that moved the page was cut short: what it left is no whole number of
+  notches (by more than 4 px and 5%). Only the page's end stops a step on its way, and a part
+  that takes the wheel takes whole ones. No other wheel point is visited.
+- Two steps in the page's other margin, 5 px from the opposite edge, change nothing either.
+
+Where something did change (a side list, a box that reaches to the edge, a picture that
+moves by itself), and from every other wheel point, the steps are made again at the centre,
+which keeps the wheel from then on. That stays the last resort: a box that scrolls by itself
+may lie there. The wheel that was to prove the end turned a log at the foot of a forum topic,
+and the image got rows of it.
+
 The stream alone does not prove the end: one that sent no frame (a damage-driven stream
 while the screen is still) has nothing from after the steps, and one that went stale sends
 its last picture again with new times. So every end is taken from a fresh frame of the
