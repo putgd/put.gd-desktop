@@ -203,8 +203,9 @@ packages) report the choice as `trayTint {panel, source, color}`.
 The glyphs in the tray menu don't follow the panel. Under X11 the desktop draws
 that menu in a colour put.gd can't ask for, often light over a dark panel, so
 they have one mid grey, `#878783` (`Theme::trayMenuIcon`), at least 3:1 on light
-and on dark menus (#4452). put.gd's own menu, under Wayland and on Cinnamon, has
-no glyphs.
+and on dark menus (#4452). A row that is off has a weaker one, because Plasma and
+GNOME dim only its words on a dark menu. put.gd's own menu, under Wayland and on
+Cinnamon, has no glyphs.
 
 The item publishes its glyph as `IconPixmap`. Ayatana's and Canonical's
 `indicator-application-service` (the tray of Ubuntu Budgie 26.04's default
