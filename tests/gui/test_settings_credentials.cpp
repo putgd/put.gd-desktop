@@ -390,7 +390,10 @@ private slots:
    auto* scroll=qobject_cast<QScrollArea*>(shown);auto* body=scroll?scroll->widget():shown;
    // Reload from file… and Retry saving stand below every page.
    const bool again=orders.contains(page);const QString key=again?"Shift+Tab":"Tab";for(const auto& button:below){auto* at=window.findChild<QWidget*>(button);at->parentWidget()->show();at->show();}
-   putgd::test::settle(20);auto there=press(again?Qt::Key_Backtab:Qt::Key_Tab,page);
+   // Where everything stands once nothing moves any more.
+   const auto places=[&]{QHash<QWidget*,QRect> at;for(auto* control:body->findChildren<QWidget*>())at.insert(control,{control->mapTo(body,QPoint()),control->size()});return at;};
+   QHash<QWidget*,QRect> at;for(int turn=0;turn<50;++turn){const auto now=places();if(turn&&now==at)break;at=now;putgd::test::settle(20);}
+   auto there=press(again?Qt::Key_Backtab:Qt::Key_Tab,page);
    for(auto* control:body->findChildren<QWidget*>())if(control->isVisible()&&control->isEnabled()&&(control->focusPolicy()&Qt::TabFocus)&&!control->focusProxy()&&!there.contains(control))wrong.append(QString("%1: %2 never reaches %3").arg(page,key,name(control)));
    if(again){
     std::reverse(there.begin(),there.end());QList<QWidget*> first;for(const auto& stop:std::as_const(orders[page]))if(stop)first.append(stop);
@@ -399,11 +402,11 @@ private slots:
     if(first.size()<8||first!=second)wrong.append(page+": Shift+Tab goes another way back");
    }else for(auto* stop:there)orders[page].append(stop);
    // The parts in the order they come: the header, the list and its button, the page, what stands below it, and the header's window buttons.
-   QString parts;QRect before;QWidget* last=nullptr;for(auto* stop:there){const QChar part=header->isAncestorOf(stop)?'h':list->parentWidget()->isAncestorOf(stop)&&!shown->isAncestorOf(stop)?'l':below.contains(stop->objectName())?'b':stop!=shown&&shown->isAncestorOf(stop)?'p':'-';if(part!='-'&&!parts.endsWith(part))parts.append(part);
+   QString parts;QWidget* last=nullptr;for(auto* stop:there){const QChar part=header->isAncestorOf(stop)?'h':list->parentWidget()->isAncestorOf(stop)&&!shown->isAncestorOf(stop)?'l':below.contains(stop->objectName())?'b':stop!=shown&&shown->isAncestorOf(stop)?'p':'-';if(part!='-'&&!parts.endsWith(part))parts.append(part);
     if(part!='p')continue;
-    const QRect at(stop->mapTo(body,QPoint()),stop->size());
-    if(last&&at.bottom()<before.top())wrong.append(QString("%1: %2 has %3 before %4, which stands higher").arg(page,key,name(last),name(stop)));
-    before=at;last=stop;}
+    // What a list or a pane holds can be scrolled out above it.
+    if(last&&!last->isAncestorOf(stop)&&at[stop].bottom()<at[last].top())wrong.append(QString("%1: %2 has %3 at %4 before %5 at %6, which stands higher").arg(page,key,name(last)).arg(at[last].top()).arg(name(stop)).arg(at[stop].top()));
+    last=stop;}
    if(!parts.startsWith("hlpb")||parts.count('p')!=1||parts.count('b')!=1)wrong.append(QString("%1: with %2 the parts come as %3").arg(page,key,parts));};
   for(int time=0;time<2;++time){
    window.navigate("settings");auto* tabs=window.findChild<QTabWidget*>("settingsTabs");
