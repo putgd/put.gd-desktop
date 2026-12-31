@@ -75,6 +75,23 @@ private slots:
         pin.remember({laptop});
         pin.arrange({laptop, monitor});
         QCOMPARE(pin.rect, QRect(10, 20, 200, 100));
+
+        // B1: scaling up the pin's own display shrinks its logical width; the pin scales
+        // proportionally and stays inside its own display instead of spilling onto Display 2.
+        const PinScreen wide{"eDP-1", {0, 0, 2560, 1440}}, right{"DP-1", {2560, 0, 1920, 1080}};
+        putgd::PinGeometry onRightEdge{QRect(2000, 200, 200, 100), QSize(200, 100)};
+        onRightEdge.remember({wide, right});
+        const PinScreen scaled{"eDP-1", {0, 0, 1707, 960}}, shiftedRight{"DP-1", {1707, 0, 1920, 1080}};
+        onRightEdge.arrange({scaled, shiftedRight});
+        QVERIFY(scaled.rect.contains(onRightEdge.rect));
+        // Switching back to the original scale restores the remembered position.
+        onRightEdge.arrange({wide, right});
+        QCOMPARE(onRightEdge.rect, QRect(2000, 200, 200, 100));
+
+        // S2: unnamed displays or an unremembered pin never match empty home names.
+        putgd::PinGeometry unnamed{QRect(100, 100, 200, 100), QSize(200, 100)};
+        unnamed.arrange({{"", {0, 0, 1280, 720}}, {"", {1280, 0, 1280, 720}}});
+        QCOMPARE(unnamed.rect, QRect(100, 100, 200, 100));
     }
     void pinInitialRectScalesImagePixelsByDisplayScale() {
         using putgd::PinGeometry;

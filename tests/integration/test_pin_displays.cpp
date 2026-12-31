@@ -107,9 +107,17 @@ private slots:
     }
     void cleanup()
     {
-        pin_.closeWriteChannel();
-        if (pin_.state() != QProcess::NotRunning && !pin_.waitForFinished(3000)) pin_.kill();
-        pin_.waitForFinished(1000);
+        if (pin_.state() != QProcess::NotRunning) {
+            pin_.closeWriteChannel();
+            const bool exited = pin_.waitForFinished(test::scaled(3000));
+            if (!exited) {
+                pin_.kill();
+                pin_.waitForFinished(1000);
+            }
+            QVERIFY2(exited, "the layer pin did not exit cleanly on close");
+            QCOMPARE(pin_.exitStatus(), QProcess::NormalExit);
+            QCOMPARE(pin_.exitCode(), 0);
+        }
     }
     void cleanupTestCase()
     {
@@ -139,6 +147,14 @@ private slots:
         open({1400, 100, 200, 100});
         after({"--output", first, "--scale", "2", "--output", second, "--pos", "640,0"});
         QCOMPARE(place_, QRect(760, 100, 200, 100));
+    }
+    void itsOwnDisplayGetsAnotherScale()
+    {
+        // Pin sits on the right side of HEADLESS-1 (1280x720); scaling HEADLESS-1 to 2
+        // shrinks it to 640x360 and moves HEADLESS-2 to x=640. The pin must stay on HEADLESS-1.
+        open({1000, 100, 200, 100});
+        after({"--output", first, "--scale", "2", "--output", second, "--pos", "640,0"});
+        QVERIFY2(QRect(0, 0, 640, 360).contains(place_), qPrintable(QString("pin spilled off HEADLESS-1: %1,%2 %3x%4").arg(place_.x()).arg(place_.y()).arg(place_.width()).arg(place_.height())));
     }
     void bothDisplaysAreSwitchedOffAndOnAgain()
     {

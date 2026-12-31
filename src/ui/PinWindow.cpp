@@ -37,6 +37,7 @@ struct Picture {
  QPointer<QScreen> autoScreen;
  QJsonObject queuedUpdate;
  std::vector<std::unique_ptr<Surface>> views,discarded;
+ std::unique_ptr<QObject> screenWatch;
  QTimer settle;   // runs while the displays are changing
  int refused=0;
  QByteArray output;
@@ -59,6 +60,7 @@ struct Picture {
  void apply(const QJsonObject& msg);
  void copy(){send({{"event","copy"}});}
  bool arranging()const{return views.empty();}
+ void watchScreens();
  void cover();
  void layoutChanged();
  void arrange();
@@ -244,7 +246,7 @@ protected:
  void leaveEvent(QEvent*)override{controls(false);}
  void closeEvent(QCloseEvent* e)override{
   // A person closes a layer with its button, Escape or the middle button. The desktop closes it with its display.
-  if(!pin_.layer||++pin_.refused>5)QCoreApplication::quit();
+  if(!pin_.layer||(!pin_.mapped&&++pin_.refused>5))QCoreApplication::quit();
   else{e->accept();pin_.layoutChanged();}
  }
  void mousePressEvent(QMouseEvent* e)override{
@@ -287,12 +289,20 @@ protected:
  }
 };
 
+// Watch every QScreen (even one temporarily reporting an empty geometry) so
+// gaining or changing size triggers a clean rearrange.
+void Picture::watchScreens(){
+ screenWatch=std::make_unique<QObject>();
+ for(auto* screen:QGuiApplication::screens())
+  QObject::connect(screen,&QScreen::geometryChanged,screenWatch.get(),[this]{layoutChanged();});
+}
+
 // A layer belongs to one display for life.
 void Picture::cover(){
+ watchScreens();
  for(auto* screen:QGuiApplication::screens()){
   if(screen->geometry().isEmpty())continue;
   views.push_back(std::make_unique<Surface>(*this,screen));
-  QObject::connect(screen,&QScreen::geometryChanged,views.back().get(),[this]{layoutChanged();});
  }
 }
 
@@ -306,6 +316,7 @@ void Picture::layoutChanged(){
 
 void Picture::arrange(){
  discarded.clear();
+ watchScreens();
  const auto screens=pinScreens();
  if(screens.isEmpty())return;   // until one is added
  geometry.arrange(screens);
@@ -402,7 +413,6 @@ int runPin(QApplication& app,QIODevice& pipe){
    }
    g.original=g.rect.size();
    if(pin.layer){
-    app.setQuitOnLastWindowClosed(false);   // the pin outlives its display
     pin.settle.setSingleShot(true);pin.settle.setInterval(250);
     QObject::connect(&pin.settle,&QTimer::timeout,&pipe,[&]{pin.arrange();});
     QObject::connect(&app,&QGuiApplication::screenAdded,&pipe,[&]{pin.layoutChanged();});
