@@ -139,7 +139,8 @@ RecordSession::RecordSession(QObject* parent) : QObject(parent), pipeline_(this)
     });
 }
 void RecordSession::targetLost() {
-    if (targetClosed_ || phase_ == HelperPhase::Cancelled || phase_ == HelperPhase::Recorded || phase_ == HelperPhase::Failed) return;
+    // While the clip is being closed, whatever ended the capture says why.
+    if (targetClosed_ || phase_ == HelperPhase::Stopping || phase_ == HelperPhase::Cancelled || phase_ == HelperPhase::Recorded || phase_ == HelperPhase::Failed) return;
     targetClosed_ = true;
     const bool isWindow = target_.kind == "window";
     debugLog(isWindow ? "window: the compositor ended the stream (the window closed)" : "screencast: the desktop ended the stream");

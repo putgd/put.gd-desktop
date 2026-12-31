@@ -102,7 +102,10 @@ private slots:
         QTest::addColumn<bool>("closed");
         QTest::newRow("encoder") << QStringLiteral("venc") << true;
         QTest::newRow("source") << QStringLiteral("src") << true;
-        QTest::newRow("converter") << QStringLiteral("eq") << true;
+        QTest::newRow("parser") << QStringLiteral("h264p") << true;
+        QTest::newRow("converter") << QStringLiteral("vconv") << true;
+        QTest::newRow("stream size") << QStringLiteral("vconv") << true;
+        QTest::newRow("window closed meanwhile") << QStringLiteral("vconv") << true;
         QTest::newRow("file") << QStringLiteral("sink") << false;
     }
     void failureKeepsWhatWasRecorded() {
@@ -117,6 +120,9 @@ private slots:
         const auto recorded = pipeline.retainedUs();
         GstElement* failing = gst_bin_get_by_name(GST_BIN(pipeline.pipeline_), qPrintable(element)); QVERIFY(failing);
         const auto release = qScopeGuard([&] { gst_object_unref(failing); });
+        const QByteArray row = QTest::currentDataTag();
+        if (row == "stream size") pipeline.streamSizeMismatch_.store(true);
+        if (row == "window closed meanwhile") connect(&pipeline, &RecordingPipeline::finishing, &session, [&] { session.targetLost(); });
         if (element == "venc") {
             // As vah264enc does it: the picture is lost, the element reports an error and refuses all that follows.
             GstPad* pad = gst_element_get_static_pad(failing, "src");
@@ -136,6 +142,7 @@ private slots:
         QCOMPARE(stopped["reason"].toString(), QString("error"));
         const auto cause = stopped["stopDetails"].toObject()["cause"].toObject();
         QCOMPARE(cause["details"].toObject()["element"].toString(), element);
+        QCOMPARE(cause["details"].toObject()["reason"].toString(), QString(row == "stream size" ? "stream_size_mismatch" : ""));
         QVERIFY(!cause["message"].toString().isEmpty());
         QVERIFY(!pipeline.running());
         QVERIFY(session.phase_ == HelperPhase::Recorded); QVERIFY(session.review_); QVERIFY(session.review_->isVisible());

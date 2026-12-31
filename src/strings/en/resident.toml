@@ -3549,7 +3549,7 @@ params = {hint = "string"}
 context = "Text recognition error: hint is core.paddle_model's list of packages to install."
 
 [resident.recording_service.stopped_capture_failed]
-text = "Recording stopped at %{at} because of an error. %{error} The clip so far is ready for review."
+text = "Recording stopped at %{at} because of an error. The clip so far is ready for review. %{error}"
 params = {at = "string", error = "string"}
 context = "In the review window, a notification and recording.inspect, after a recording ended by itself: at is the clip time it stopped at, error is a whole sentence."
 

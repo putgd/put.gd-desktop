@@ -783,7 +783,7 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
                        .arg(encoderFormat(encoder),
                             colorimetry.isEmpty() ? QString() : QStringLiteral(",colorimetry=") + colorimetry,
                             QString::number(options.fps))
-                   + encodeQueue() + QStringLiteral(" ! %1 name=venc ! h264parse ! queue name=vq max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! matroskamux name=mux ! filesink name=sink location=%2")
+                   + encodeQueue() + QStringLiteral(" ! %1 name=venc ! h264parse name=h264p ! queue name=vq max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! matroskamux name=mux ! filesink name=sink location=%2")
                          .arg(videoEncoderDescription(encoder, kbps, options.fps, encoded, options.allCores, vaVbr.amdDevice, vaVbr.supportsBoundedVbr), shellQuote(options.output));
     const bool mixed = options.audio && options.microphone && !audioEncoder.isEmpty();
     if (mixed)
@@ -1162,10 +1162,10 @@ void RecordingPipeline::stop(std::function<void(Error, qint64)> done) {
 void RecordingPipeline::finishAfter(const Error& error, const QString& failed) {
     debugLog("capture failed, closing the clip: " + error.message);
     finishing_ = true;
-    emit finishing();
     auto done = [this, error](Error, qint64 retained) { emit this->failed(error, retained); };
     if (failed == "src") drain({"asrc", "msrc", "src"}, done);
-    else drain({failed == "venc" ? "venc" : "eq", "aacp"}, done);
+    else drain({failed == "h264p" ? "h264p" : failed == "venc" ? "venc" : "eq", "aacp"}, done);
+    emit finishing();
 }
 void RecordingPipeline::drain(std::initializer_list<const char*> before, std::function<void(Error, qint64)> done) {
     stopping_ = true;
@@ -1228,18 +1228,6 @@ void RecordingPipeline::poll() {
         }
         GError* e = nullptr; gchar* debug = nullptr;
         gst_message_parse_error(message, &e, &debug);
-        if (streamSizeMismatch_.load()) {
-            if (e) g_error_free(e);
-            g_free(debug);
-            gst_message_unref(message);
-            const auto retained = retainedUs();
-            tearDown();
-            gst_object_unref(bus);
-            Error error{"recording_failed", putgd::strings::record::recording_pipeline::stream_frame_size_mismatch(), {{"reason", "stream_size_mismatch"}}};
-            if (stopCallback_) { auto callback = std::move(stopCallback_); stopCallback_ = {}; callback(error, retained); }
-            else emit failed(error, retained);
-            return;
-        }
         const QString srcName = GST_MESSAGE_SRC(message) ? QString::fromUtf8(GST_OBJECT_NAME(GST_MESSAGE_SRC(message))) : QString();
         // The clip is being closed after a failure: the elements before the muxer may complain about it, and it goes on.
         const bool writing = srcName == "mux" || srcName == "sink" || srcName == "vq" || srcName == "aq";
@@ -1249,6 +1237,19 @@ void RecordingPipeline::poll() {
             g_free(debug);
             gst_message_unref(message);
             continue;
+        }
+        if (streamSizeMismatch_.load()) {
+            if (e) g_error_free(e);
+            g_free(debug);
+            gst_message_unref(message);
+            const auto retained = retainedUs();
+            Error error{"recording_failed", putgd::strings::record::recording_pipeline::stream_frame_size_mismatch(), {{"reason", "stream_size_mismatch"}, {"element", srcName}}};
+            if (!stopping_ && retained > 0) { gst_object_unref(bus); finishAfter(error, srcName); return; }
+            tearDown();
+            gst_object_unref(bus);
+            if (stopCallback_) { auto callback = std::move(stopCallback_); stopCallback_ = {}; callback(error, retained); }
+            else emit failed(error, retained);
+            return;
         }
         // A compositor that refused the unthrottled request after PLAYING, or a
         // GPU converter that refused the negotiated format on the first buffer:
