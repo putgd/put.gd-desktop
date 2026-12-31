@@ -4,6 +4,7 @@
 #include "HelperFiles.h"
 #include "Log.h"
 #include "BuildInfo.h"
+#include "FastPng.h"
 #include "SanitizedPng.h"
 #include "TextJobProtocol.h"
 #include "Settings.h"
@@ -17,7 +18,6 @@
 #include <QHash>
 #include <QSet>
 #include <QScopeGuard>
-#include <QImageWriter>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -142,9 +142,9 @@ EditorResult EditorJob::run(QImage& image,const QString& destination,qint64 outp
   const bool excessive=!image.isNull();image=QImage();
   EditorResult result;result.error=failure(excessive?"input_excessive":"source_unsupported");session->setPhase("closed");return result;
  }
- // Fast zlib staging keeps the private source handoff short; it is never published.
+ // Fast lossless PNG staging keeps the private source handoff short; it is never published.
  return supervise([&image](QFile& input){
-  QImageWriter writer(&input,"png");writer.setQuality(80);const bool written=writer.write(image);image=QImage();return written;
+  const bool written=fastpng::write(input,image);image=QImage();return written;
  },destination,outputBytes,session);
 }
 
@@ -261,9 +261,8 @@ EditorResult EditorJob::supervise(const std::function<bool(QFile&)>& stage,const
   QFile file;
   auto discard=qScopeGuard([&]{::unlinkat(stagingFd,"paste.png",0);});
   if(!file.open(fd,QIODevice::ReadWrite,QFileDevice::AutoCloseHandle)){::close(fd);return {};}
-  QImageWriter writer(&file,"png");writer.setQuality(80);
   struct stat info{};
-  if(!writer.write(image)||!file.flush()||::fchmod(fd,0400)||::fstat(fd,&info)||!privateFile(info,0400)||info.st_size>maximumCopyBytes)return {};
+  if(!fastpng::write(file,image)||!file.flush()||::fchmod(fd,0400)||::fstat(fd,&info)||!privateFile(info,0400)||info.st_size>maximumCopyBytes)return {};
   const auto hash=digest(file,info.st_size);
   if(hash.isEmpty())return {};
   discard.dismiss();

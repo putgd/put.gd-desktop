@@ -7,14 +7,17 @@
 #include <QColorSpace>
 #include <QFontDatabase>
 #include <QFontInfo>
+#include <QImageReader>
 #include <QImageWriter>
 #include <QPainter>
 #include <QRandomGenerator>
 #include <QRawFont>
+#include <QRgba64>
 #include <QScopeGuard>
 #include <QTest>
 #include <QtEndian>
 #include <cmath>
+#include <cstring>
 #include <thread>
 using namespace putgd;using namespace putgd::editor;
 
@@ -422,6 +425,110 @@ private slots:
   const auto plainGraphic=textGraphic(plain);
   QVERIFY(!plainGraphic.outline.isEmpty());
   QVERIFY(plainGraphic.picture.isNull());
+ }
+ void exportPngMatchesRenderedPixelsLosslesslyAt1080pAnd4k(){
+  auto decodeStandardPng=[](const QByteArray& bytes){
+   QBuffer buf;buf.setData(bytes);if(!buf.open(QIODevice::ReadOnly))return QImage{};
+   QImageReader reader(&buf,"png");reader.setAutoDetectImageFormat(false);return reader.read();
+  };
+  auto assertLosslessSanitized=[&](const EditDocument& doc,const char* label){
+   const QImage rendered=doc.render();
+   QVERIFY2(!rendered.isNull(),label);
+   const QByteArray png=doc.exportPng();
+   QVERIFY2(!png.isEmpty(),label);
+   QSize inspected;
+   const Error err=inspectSanitizedPng(png,&inspected);
+   QVERIFY2(!err,qPrintable(QString("%1: %2").arg(label,err.code)));
+   QCOMPARE(inspected,rendered.size());
+   QVERIFY2(!png.contains("tEXt")&&!png.contains("iTXt")&&!png.contains("zTXt")&&!png.contains("iCCP")&&!png.contains("eXIf"),label);
+   const QImage decoded=decodeStandardPng(png).convertToFormat(rendered.format());
+   QCOMPARE(decoded.size(),rendered.size());
+   const size_t rowBytes=size_t(rendered.width())*sizeof(QRgb);
+   for(int y=0;y<rendered.height();++y){
+    QVERIFY2(std::memcmp(decoded.constScanLine(y),rendered.constScanLine(y),rowBytes)==0,
+             qPrintable(QString("%1: pixel mismatch at row %2").arg(label).arg(y)));
+   }
+   QCOMPARE(sanitizePngBytes(png,decoded),png);
+  };
+  auto makeUi=[](int w,int h){
+   QImage img(w,h,QImage::Format_RGB32);img.fill(qRgb(246,247,249));
+   for(int y=0;y<64;++y){auto* row=reinterpret_cast<QRgb*>(img.scanLine(y));for(int x=0;x<w;++x)row[x]=qRgb(32,36,44);}
+   for(int y=96;y<h-64;y+=28){auto* row=reinterpret_cast<QRgb*>(img.scanLine(y));for(int x=80;x<w-80;x+=7)row[x]=qRgb(38,44,54);}
+   return img;
+  };
+  auto makePhoto=[](int w,int h){
+   QImage img(w,h,QImage::Format_RGB32);
+   quint32 rng=0x9e3779b9U;
+   for(int y=0;y<h;++y){
+    auto* row=reinterpret_cast<QRgb*>(img.scanLine(y));
+    for(int x=0;x<w;++x){
+     rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;
+     row[x]=qRgb((x*3+y*5+int(rng&15U))&255,(x*5+y*2+int((rng>>4)&15U))&255,(x*2+y*7+int((rng>>8)&15U))&255);
+    }
+   }
+   return img;
+  };
+  for(const QSize& sz:{QSize(1920,1080),QSize(3840,2160)}){
+   const QByteArray tag=QByteArray::number(sz.width())+"x"+QByteArray::number(sz.height());
+   // 1. UI screenshot (flat regions + sharp edges).
+   assertLosslessSanitized(EditDocument(makeUi(sz.width(),sz.height())),("ui-"+tag).constData());
+   // 2. Continuous-tone photo.
+   const QImage photo=makePhoto(sz.width(),sz.height());
+   assertLosslessSanitized(EditDocument(photo),("photo-"+tag).constData());
+   // 3. Annotated, blurred, highlighted, redacted, and cropped photo.
+   EditDocument annotated(photo);
+   annotated.add(box(Shape::Kind::Redact,QRect(120,100,260,70)));
+   auto blur=box(Shape::Kind::Blur,QRect(440,120,200,120));blur.strength=16;annotated.add(blur);
+   auto pix=box(Shape::Kind::Blur,QRect(700,120,180,120));pix.pixelate=true;pix.strength=12;annotated.add(pix);
+   annotated.add(box(Shape::Kind::Highlight,QRect(120,240,320,40)));
+   annotated.add(box(Shape::Kind::Rectangle,QRect(90,80,320,120)));
+   Shape arrow;arrow.kind=Shape::Kind::Arrow;arrow.from={60,60};arrow.to={110,95};annotated.add(arrow);
+   Shape label;label.kind=Shape::Kind::Text;label.text=QStringLiteral("Export check");label.rect=QRect(140,320,260,44);annotated.add(label);
+   annotated.setCrop(QRect(40,40,sz.width()-80,sz.height()-80));
+   assertLosslessSanitized(annotated,("annotated-"+tag).constData());
+  }
+  // 4. Transparent ARGB32 image with hidden RGB behind alpha == 0 + Clear capture style.
+  QImage alpha(1920,1080,QImage::Format_ARGB32);
+  for(int y=0;y<1080;++y){
+   auto* row=reinterpret_cast<QRgb*>(alpha.scanLine(y));
+   for(int x=0;x<1920;++x){
+    if((x+y)%5==0)row[x]=qRgba(210,120,45,0); // hidden RGB behind alpha == 0 must be scrubbed
+    else if((x+y)%5==1)row[x]=qRgba((x*3)&255,(y*5)&255,180,128);
+    else row[x]=qRgba((x*7)&255,(y*3)&255,90,255);
+   }
+  }
+  EditDocument alphaDoc(alpha);
+  alphaDoc.add(box(Shape::Kind::Redact,QRect(40,40,120,60)));
+  assertLosslessSanitized(alphaDoc,"alpha-1080p");
+  QVERIFY(alphaDoc.setCaptureStyle(CaptureStyle::preset("clear")));
+  assertLosslessSanitized(alphaDoc,"alpha-1080p-clear-style");
+  // 5. Display P3 ICC profile and 16-bit RGBA64 sources convert cleanly to sanitized 8-bit sRGB PNG.
+  QImage p3=makePhoto(128,96);
+  p3.setColorSpace(QColorSpace(QColorSpace::DisplayP3));
+  p3.setText("Comment","CANARY-P3");
+  assertLosslessSanitized(EditDocument(p3),"display-p3");
+  QImage rgba64(96,64,QImage::Format_RGBA64);
+  for(int y=0;y<64;++y){
+   auto* row=reinterpret_cast<QRgba64*>(rgba64.scanLine(y));
+   for(int x=0;x<96;++x)row[x]=qRgba64(quint16(x*650),quint16(y*950),quint16((x+y)*400),x==0?0:0xffff);
+  }
+  assertLosslessSanitized(EditDocument(rgba64),"rgba64-source");
+ }
+ void exportPngBadConditionsAndInvalidInputs(){
+  // Empty/null base image returns null render and empty PNG without crashing.
+  EditDocument empty(QImage{});
+  QVERIFY(empty.base().isNull());
+  QVERIFY(empty.render().isNull());
+  QVERIFY(empty.exportPng().isEmpty());
+  // Tight style pixel limit clamps gracefully instead of failing or exceeding limits.
+  EditDocument tinyLimit(noise({64,48},91));
+  tinyLimit.setStyleLimit(64*48);
+  QVERIFY(tinyLimit.setCaptureStyle(CaptureStyle::preset("graphite")));
+  const QByteArray png=tinyLimit.exportPng();
+  QVERIFY(!png.isEmpty());
+  QSize size;
+  QVERIFY(!inspectSanitizedPng(png,&size));
+  QCOMPARE(size,tinyLimit.exportSize());
  }
 };
 QTEST_MAIN(EditorTest)

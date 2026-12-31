@@ -4,6 +4,7 @@
 #include "ui/SensitivePrompt.h"
 #include "ui/TooLargePrompt.h"
 #include "core/PaddleModel.h"
+#include "core/SanitizedPng.h"
 #include "ui/FileDialog.h"
 #include "ui/ScreenFit.h"
 #include "ui/Theme.h"
@@ -24,6 +25,8 @@
 #include <QFileDialog>
 #include <QImageReader>
 #include <QDialog>
+#include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QLabel>
@@ -52,6 +55,10 @@
 #include <QFontComboBox>
 #include <QSignalSpy>
 #include <cstdlib>
+#ifdef Q_OS_UNIX
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include <QTest>
 #include "fixtures/Waits.h"
 #include "fixtures/WheelProbe.h"
@@ -1176,6 +1183,50 @@ private slots:
   QCOMPARE(doc.find(textId)->fontPixels,64);
   window.canvas().select(0);
   QCOMPARE(window.canvas().style().fontPixels,64);
+ }
+ void writeCopyHandlesReadOnlyDestinationAndProducesLosslessPng(){
+  QImage photo(320,200,QImage::Format_RGB32);
+  for(int y=0;y<200;++y){
+   auto* row=reinterpret_cast<QRgb*>(photo.scanLine(y));
+   for(int x=0;x<320;++x)row[x]=qRgb((x*3+y)&255,(x+y*5)&255,((x^y)+40)&255);
+  }
+  EditDocument doc(photo);
+  Shape redact;redact.kind=Shape::Kind::Redact;redact.rect=QRect(20,20,80,40);doc.add(redact);
+  EditorWindow window(doc);
+  QTemporaryDir root;QVERIFY(root.isValid());
+  // 1. Valid destination saves exact lossless sanitized PNG matching EditDocument::exportPng().
+  const QString okPath=root.filePath("saved-photo.png");
+  QString reason;
+  const QByteArray saved=writeCopy(window,okPath,reason);
+  QVERIFY2(!saved.isEmpty(),qPrintable(reason));
+  QVERIFY(!inspectSanitizedPng(saved));
+  QCOMPARE(QImage::fromData(saved,"PNG").convertToFormat(QImage::Format_RGB32),doc.render());
+  QFile disk(okPath);QVERIFY(disk.open(QIODevice::ReadOnly));QCOMPARE(disk.readAll(),saved);
+  // 2. Missing parent directory fails cleanly and leaves window usable.
+  reason.clear();
+  QVERIFY(writeCopy(window,root.filePath("no-such-dir/copy.png"),reason).isEmpty());
+  QVERIFY(!reason.isEmpty());
+  QCOMPARE(window.viewState()["lastSave"].toObject()["status"].toString(),QString("failed"));
+  QVERIFY(!window.savingCopy());
+#ifdef Q_OS_UNIX
+  // 3. Read-only destination directory fails cleanly (when not running as root).
+  if(::geteuid()!=0){
+   const QString roDir=root.filePath("readonly");
+   QVERIFY(QDir().mkdir(roDir));
+   QCOMPARE(::chmod(QFile::encodeName(roDir).constData(),0500),0);
+   auto restore=qScopeGuard([&]{::chmod(QFile::encodeName(roDir).constData(),0700);});
+   reason.clear();
+   QVERIFY(writeCopy(window,roDir+"/blocked.png",reason).isEmpty());
+   QVERIFY(!reason.isEmpty());
+   QCOMPARE(window.viewState()["lastSave"].toObject()["status"].toString(),QString("failed"));
+   QVERIFY(!window.savingCopy());
+  }
+#endif
+  // 4. Subsequent valid save after failures still succeeds.
+  reason.clear();
+  const QByteArray recovered=writeCopy(window,root.filePath("after-error.png"),reason);
+  QVERIFY2(!recovered.isEmpty(),qPrintable(reason));
+  QCOMPARE(recovered,saved);
  }
 };
 QTEST_MAIN(EditorWindowTest)

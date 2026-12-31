@@ -1,16 +1,15 @@
 #include "EditDocument.h"
 #include "core/CaptureStyleRender.h"
 #include "core/ColorEmojiFont.h"
+#include "core/FastPng.h"
 #include "core/RoundedPath.h"
 #include "HighlightFilter.h"
-#include <QBuffer>
 #include <QColorSpace>
 #include <QFont>
 #include <QFontInfo>
 #include <QFontMetrics>
 #include <QGlyphRun>
 #include <QHash>
-#include <QImageWriter>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPainterPathStroker>
@@ -829,13 +828,8 @@ const QImage& EditDocument::stylePicture() const {
  return picture_;
 }
 QByteArray EditDocument::exportPng() const {
- QByteArray encoded;
- {
-  auto image=render();if(image.isNull())return {};
-  QBuffer buffer(&encoded);if(!buffer.open(QIODevice::WriteOnly))return {};
-  QImageWriter writer(&buffer,"png");if(!writer.write(image))return {};
- }
- return encoded;
+ auto image=render();if(image.isNull())return {};
+ return fastpng::encode(image,{.scrubTransparentRgb=true,.stripColorProfile=true,.stripTextMetadata=true});
 }
 
 int EditDocument::nextStepNumber() const {
