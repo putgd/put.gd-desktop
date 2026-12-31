@@ -3,14 +3,22 @@ import argparse
 import asyncio
 import base64
 import binascii
+import contextlib
+import errno
 import json
 import math
+import os
 import re
+import shutil
+import socket
+import stat
+import time
 import unicodedata
 from typing import Any
 from uuid import uuid4
 
-from jsonschema import ValidationError, validate
+from jsonschema.exceptions import best_match
+from jsonschema.validators import validator_for
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context, Image
 from mcp.types import CallToolResult, InputRequiredResult, TextContent, Tool, ToolAnnotations
@@ -22,10 +30,112 @@ from . import strings
 
 Json = dict[str, Any]
 
+MAX_REQUEST_BYTES = 1024 * 1024
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+MAX_UNIX_SOCKET_PATH_BYTES = 107
+CONNECT_TIMEOUT_SECONDS = 3.0
+SEND_TIMEOUT_SECONDS = 3.0
+CONNECT_RETRY_SECONDS = 0.02
+READ_CHUNK_BYTES = 65536
+CLI_LOCAL_ONLY_METHODS = frozenset({
+    'setup.storeCredentials',
+    'setup.storeSharePassword',
+    'setup.storeEncryptPassphrase',
+    'setup.revealCredentialSecret',
+    'errors.record',
+})
+RECORDING_COMMAND_METHODS = frozenset({
+    'recording.select',
+    'recording.start',
+    'recording.pause',
+    'recording.resume',
+    'recording.raise',
+    'recording.overlay',
+    'recording.audio',
+    'recording.preview',
+    'recording.review',
+})
+# Mirrors putgd::SessionProtocol::deadlineMs(method, Client::Cli).
+SESSION_REPLY_DEADLINES_SECONDS: dict[str, float] = {
+    'diagnostics.bundle': 600.0,
+    'diagnostics.uploadTarget': 300.0,
+    'history.preview': 45.0,
+    'desktop.setup.recheck': 90.0,
+    'upload.files': 120.0,
+    'page.share': 120.0,
+    'page.addToDraft': 120.0,
+    'page.draft': 120.0,
+    'settings.importUploader': 120.0,
+    'operation.reportFalseAlarm': 90.0,
+    'action.invoke': 70.0,
+    'scroll.prepare': 70.0,
+    'recording.capabilities': 55.0,
+    'recording.microphones': 55.0,
+    'recording.prepare': 55.0,
+    'scroll.capabilities': 45.0,
+    'recording.stop': 45.0,
+    'scroll.stop': 45.0,
+    'history.copyLink': 630.0,
+    'history.copyLinks': 630.0,
+    'history.qr': 630.0,
+    'history.unlockCredentials': 300.0,
+    'history.unlockLinkCredentials': 300.0,
+    'errors.act': 300.0,
+    'text.cancel': 35.0,
+    'editor.apply': 35.0,
+    'editor.saveCopy': 80.0,
+    'update.check': 55.0,
+    'text.status': 45.0,
+    'text.downloadModel': 45.0,
+    'text.cancelModelDownload': 45.0,
+    'text.deleteModel': 45.0,
+    'app.handover': 10.0,
+}
 
-def failure(code: str, message: str, request_id: str = '') -> Json:
+
+def _reply_deadline_seconds(method: str) -> float:
+    deadline = SESSION_REPLY_DEADLINES_SECONDS.get(method)
+    if deadline is not None:
+        return deadline
+    if method.startswith('scroll.'):
+        return 40.0
+    if method in RECORDING_COMMAND_METHODS:
+        return 30.0
+    return 15.0
+
+
+def _default_socket_path() -> str | None:
+    runtime = os.environ.get('XDG_RUNTIME_DIR', '')
+    if not runtime or not os.path.isabs(runtime):
+        return None
+    try:
+        info = os.stat(runtime)
+    except OSError:
+        return None
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or (info.st_mode & 0o777) != 0o700:
+        return None
+    base = runtime.rstrip('/') or '/'
+    return '/putgd/session.sock' if base == '/' else f'{base}/putgd/session.sock'
+
+
+def _parse_envelope(raw: bytes | bytearray, request_id: str) -> Json:
+    reply = json.loads(raw)
+    if not isinstance(reply, dict) or set(reply) != {'schemaVersion', 'requestId', 'ok', 'result', 'error'}:
+        raise ValueError()
+    error = reply['error']
+    if (type(reply['schemaVersion']) is not int or reply['schemaVersion'] != 1 or
+        reply['requestId'] != request_id or type(reply['ok']) is not bool or
+        not isinstance(reply['result'], dict) or not isinstance(error, dict) or
+        set(error) != {'code', 'message', 'details'} or
+        not isinstance(error['code'], str) or not isinstance(error['message'], str) or
+        not isinstance(error['details'], dict) or reply['ok'] != (error['code'] == '')):
+        raise ValueError()
+    return reply
+
+
+def failure(code: str, message: str, request_id: str = '', details: Json | None = None) -> Json:
     return {'schemaVersion': 1, 'requestId': request_id, 'ok': False,
-            'result': {}, 'error': {'code': code, 'message': message, 'details': {}}}
+            'result': {}, 'error': {'code': code, 'message': message, 'details': {} if details is None else details}}
 
 
 def invalid(field: str = '', reason: str = 'invalid_value') -> Json:
@@ -351,60 +461,253 @@ def safe_commands(commands: Any) -> bool:
 
 
 class StrictMCPServer(MCPServer):
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self._tools_cache: list[Tool] | None = None
+        self._validators: dict[str, tuple[Json, Any]] | None = None
+
+    def add_tool(self, *args: Any, **kwargs: Any):
+        self._tools_cache = None
+        self._validators = None
+        return super().add_tool(*args, **kwargs)
+
+    def remove_tool(self, *args: Any, **kwargs: Any):
+        self._tools_cache = None
+        self._validators = None
+        return super().remove_tool(*args, **kwargs)
+
+    async def _ensure_tool_cache(self) -> tuple[list[Tool], dict[str, tuple[Json, Any]]]:
+        if self._tools_cache is None or self._validators is None:
+            tools = await super().list_tools()
+            validators: dict[str, tuple[Json, Any]] = {}
+            for tool in tools:
+                tool.input_schema['additionalProperties'] = False
+                validator_cls = validator_for(tool.input_schema)
+                validator_cls.check_schema(tool.input_schema)
+                validators[tool.name] = (tool.input_schema, validator_cls(tool.input_schema))
+            self._tools_cache = tools
+            self._validators = validators
+        return self._tools_cache, self._validators
+
     async def list_tools(self) -> list[Tool]:
-        tools = await super().list_tools()
-        for tool in tools:
-            tool.input_schema['additionalProperties'] = False
-        return tools
+        tools, _ = await self._ensure_tool_cache()
+        return list(tools)
 
     async def call_tool(self, name: str, arguments: dict[str, Any],
                         context: Context | None = None) -> CallToolResult | InputRequiredResult:
         # MCPServer still coerces values and parses JSON strings into containers.
         # Validate the public tool schema before its function argument conversion.
-        for tool in await self.list_tools():
-            if tool.name == name:
-                try:
-                    validate(arguments, tool.input_schema)
-                except ValidationError as error:
-                    # Never echo the exception, property names from input, or nested values.
-                    schema = tool.input_schema
-                    field = next(iter(error.absolute_path), None)
-                    if field in schema.get('properties', {}):
-                        # Nullable and union arguments have one type error per alternative.
-                        wrong_type = error.validator == 'type' or (
-                            error.validator == 'anyOf' and error.context
-                            and all(branch.validator == 'type' for branch in error.context))
-                        reply = invalid(field, 'invalid_type' if wrong_type else 'invalid_value')
-                    elif error.validator == 'required':
-                        missing = next((key for key in schema['required'] if key not in arguments), '')
-                        reply = invalid(missing, 'missing')
-                    else:
-                        reply = invalid(reason='unexpected_field' if error.validator == 'additionalProperties' else 'invalid_value')
-                    return CallToolResult(content=[TextContent(type="text", text=json.dumps(reply))],
-                                          structured_content=reply)
-                break
+        _, validators = await self._ensure_tool_cache()
+        entry = validators.get(name)
+        if entry is not None:
+            schema, validator = entry
+            error = best_match(validator.iter_errors(arguments))
+            if error is not None:
+                # Never echo the exception, property names from input, or nested values.
+                field = next(iter(error.absolute_path), None)
+                if field in schema.get('properties', {}):
+                    # Nullable and union arguments have one type error per alternative.
+                    wrong_type = error.validator == 'type' or (
+                        error.validator == 'anyOf' and error.context
+                        and all(branch.validator == 'type' for branch in error.context))
+                    reply = invalid(field, 'invalid_type' if wrong_type else 'invalid_value')
+                elif error.validator == 'required':
+                    missing = next((key for key in schema['required'] if key not in arguments), '')
+                    reply = invalid(missing, 'missing')
+                else:
+                    reply = invalid(reason='unexpected_field' if error.validator == 'additionalProperties' else 'invalid_value')
+                return CallToolResult(content=[TextContent(type="text", text=json.dumps(reply))],
+                                      structured_content=reply)
         return await super().call_tool(name, arguments, context)
 
 
 class CliAdapter:
     def __init__(self, cli: str = 'putgd-cli', socket: str | None = None,
-                 timeout: float = CLI_TIMEOUT):
+                 timeout: float = CLI_TIMEOUT, direct_socket: bool = True):
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError('CLI timeout must be finite and positive')
         self.cli, self.socket, self.timeout = cli, socket, timeout
+        self.direct_socket = direct_socket
+        self._is_standard_cli = os.path.basename(cli) == 'putgd-cli'
 
-    async def call(self, method: str, params: Json, timeout: float | None = None) -> Json:
-        key_file = None
-        credentials_file = None
-        if method in {'setup.storeShortenerKey', 'setup.testShortener'}:
-            params = dict(params)
-            key_file = params.pop('keyFile', None)
-        elif method == 'setup.testDestination':
-            params = dict(params)
-            credentials_file = params.pop('credentialsFile', None)
-        # A longer deadline for methods whose resident reply waits on the network.
-        timeout = max(self.timeout, timeout or 0)
-        request_id = str(uuid4())
+    def _resolve_direct_socket(self, method: str, params: Json,
+                               key_file: Any, credentials_file: Any) -> str | None:
+        if not self.direct_socket or not self._is_standard_cli:
+            return None
+        if key_file or credentials_file:
+            return None
+        if method in CLI_LOCAL_ONLY_METHODS or method == 'setup.storeShortenerKey':
+            return None
+        if method == 'setup.testDestination' and 'credentials' in params:
+            return None
+        if method == 'setup.testShortener' and 'input' in params:
+            return None
+        if method == 'settings.importUploader':
+            path = params.get('path')
+            if isinstance(path, str) and path and (not os.path.isabs(path) or os.path.normpath(path) != path):
+                return None
+        if method == 'ui.show':
+            resolved = shutil.which(self.cli) if os.sep not in self.cli else self.cli
+            if resolved and os.path.dirname(os.path.realpath(resolved)) == '/usr/bin':
+                return None
+        if self.socket:
+            return self.socket if os.path.isabs(self.socket) else None
+        default_path = _default_socket_path()
+        if default_path and os.path.exists(default_path):
+            return default_path
+        return None
+
+    async def _call_unix_socket(self, socket_path: str, method: str, params: Json,
+                                request_id: str, timeout: float) -> Json:
+        try:
+            encoded_path = os.fsencode(socket_path)
+        except (TypeError, ValueError):
+            return failure('session_unavailable', strings.text('cli.session_request.put_gd_isnt_running_start'), request_id)
+        if not encoded_path or b'\x00' in encoded_path or len(encoded_path) > MAX_UNIX_SOCKET_PATH_BYTES:
+            return failure('session_unavailable', strings.text('cli.session_request.put_gd_isnt_running_start'), request_id)
+        try:
+            # A lone surrogate anywhere has no UTF-8 form: the request is refused, never a crash.
+            frame = json.dumps(
+                {'schemaVersion': 1, 'requestId': request_id, 'session': socket_path,
+                 'method': method, 'params': params},
+                ensure_ascii=False, allow_nan=False, separators=(',', ':'),
+            ).encode('utf-8') + b'\n'
+        except (ValueError, TypeError, UnicodeEncodeError):
+            return invalid(reason='invalid_encoding')
+        if len(frame) > MAX_REQUEST_BYTES:
+            return failure('request_too_large', strings.text('cli.main.request_exceeds_1_mb'), request_id)
+
+        outer_deadline = time.monotonic() + timeout
+        connect_deadline = min(outer_deadline, time.monotonic() + CONNECT_TIMEOUT_SECONDS)
+        raw_sock: socket.socket | None = None
+        reader: asyncio.StreamReader | None = None
+        writer: asyncio.StreamWriter | None = None
+        submitted = False
+        cancelled = False
+
+        def unknown_details() -> Json:
+            return {'outcomeUnknown': True} if submitted else {}
+
+        try:
+            # Connect a non-blocking AF_UNIX socket directly so EAGAIN (full listen backlog)
+            # retries cleanly instead of being misclassified as in-progress by asyncio.
+            while True:
+                remaining = connect_deadline - time.monotonic()
+                if remaining <= 0:
+                    if time.monotonic() >= outer_deadline:
+                        return failure('cli_timeout', strings.text('mcp.cli.timeout'), request_id, unknown_details())
+                    return failure('session_unavailable', strings.text('cli.session_request.put_gd_isnt_running_start'), request_id)
+                raw_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                raw_sock.setblocking(False)
+                try:
+                    raw_sock.connect(socket_path)
+                    break
+                except BlockingIOError as exc:
+                    raw_sock.close()
+                    raw_sock = None
+                    if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                        sleep_for = min(CONNECT_RETRY_SECONDS, connect_deadline - time.monotonic())
+                        if sleep_for > 0:
+                            await asyncio.sleep(sleep_for)
+                            continue
+                        if time.monotonic() >= outer_deadline:
+                            return failure('cli_timeout', strings.text('mcp.cli.timeout'), request_id, unknown_details())
+                    return failure('session_unavailable', strings.text('cli.session_request.put_gd_isnt_running_start'), request_id)
+                except OSError:
+                    raw_sock.close()
+                    raw_sock = None
+                    return failure('session_unavailable', strings.text('cli.session_request.put_gd_isnt_running_start'), request_id)
+
+            try:
+                remaining = connect_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError()
+                reader, writer = await asyncio.wait_for(
+                    asyncio.open_unix_connection(sock=raw_sock), remaining)
+                raw_sock = None
+            except TimeoutError:
+                if time.monotonic() >= outer_deadline:
+                    return failure('cli_timeout', strings.text('mcp.cli.timeout'), request_id, unknown_details())
+                return failure('session_unavailable', strings.text('cli.session_request.put_gd_isnt_running_start'), request_id)
+            except OSError:
+                return failure('session_unavailable', strings.text('cli.session_request.put_gd_isnt_running_start'), request_id)
+
+            send_deadline = min(outer_deadline, time.monotonic() + SEND_TIMEOUT_SECONDS)
+            try:
+                writer.write(frame)
+                if not writer.transport.is_closing() and writer.transport.get_write_buffer_size() < len(frame):
+                    submitted = True
+                remaining = send_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError()
+                await asyncio.wait_for(writer.drain(), remaining)
+                submitted = True
+            except TimeoutError:
+                if not writer.transport.is_closing() and writer.transport.get_write_buffer_size() < len(frame):
+                    submitted = True
+                if time.monotonic() >= outer_deadline:
+                    return failure('cli_timeout', strings.text('mcp.cli.timeout'), request_id, unknown_details())
+                return failure('transport_failed', strings.text('cli.session_request.couldnt_send_the_request_to'),
+                               request_id, unknown_details())
+            except OSError:
+                return failure('transport_failed', strings.text('cli.session_request.couldnt_send_the_request_to'),
+                               request_id, unknown_details())
+
+            reply_deadline = time.monotonic() + _reply_deadline_seconds(method)
+            read_deadline = min(outer_deadline, reply_deadline)
+            buf = bytearray()
+            while True:
+                remaining = read_deadline - time.monotonic()
+                if remaining <= 0:
+                    if outer_deadline <= reply_deadline and time.monotonic() >= outer_deadline:
+                        return failure('cli_timeout', strings.text('mcp.cli.timeout'), request_id, unknown_details())
+                    return failure('transport_failed', strings.text('cli.session_request.put_gd_didnt_a_complete'),
+                                   request_id, unknown_details())
+                to_read = min(READ_CHUNK_BYTES, MAX_RESPONSE_BYTES + 1 - len(buf))
+                try:
+                    chunk = await asyncio.wait_for(reader.read(to_read), remaining)
+                except TimeoutError:
+                    if outer_deadline <= reply_deadline and time.monotonic() >= outer_deadline:
+                        return failure('cli_timeout', strings.text('mcp.cli.timeout'), request_id, unknown_details())
+                    return failure('transport_failed', strings.text('cli.session_request.put_gd_didnt_a_complete'),
+                                   request_id, unknown_details())
+                except OSError:
+                    return failure('transport_failed', strings.text('cli.session_request.put_gd_didnt_a_complete'),
+                                   request_id, unknown_details())
+                if not chunk:
+                    return failure('transport_failed', strings.text('cli.session_request.put_gd_didnt_a_complete'),
+                                   request_id, unknown_details())
+                prev_len = len(buf)
+                buf.extend(chunk)
+                if len(buf) > MAX_RESPONSE_BYTES:
+                    return failure('response_too_large', strings.text('cli.session_request.response_from_put_gd_exceeds'),
+                                   request_id, unknown_details())
+                nl = buf.find(b'\n', prev_len)
+                if nl != -1:
+                    if nl != len(buf) - 1:
+                        return failure('invalid_response', strings.text('cli.session_request.response_from_put_gd_was'),
+                                       request_id, unknown_details())
+                    break
+
+            try:
+                return _parse_envelope(buf, request_id)
+            except (ValueError, KeyError, UnicodeDecodeError):
+                return failure('invalid_response', strings.text('cli.session_request.response_from_put_gd_was'),
+                               request_id, unknown_details())
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+        finally:
+            if raw_sock is not None:
+                raw_sock.close()
+            if writer is not None:
+                writer.close()
+                if not cancelled:
+                    with contextlib.suppress(OSError):
+                        await writer.wait_closed()
+
+    async def _call_cli(self, method: str, params: Json, request_id: str, timeout: float,
+                        key_file: Any = None, credentials_file: Any = None) -> Json:
         try:
             # A lone surrogate anywhere has no UTF-8 form: the request is refused, never a crash.
             encoded = json.dumps(params, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode()
@@ -436,21 +739,29 @@ class CliAdapter:
             await process.communicate()
             raise
         try:
-            reply = json.loads(stdout)
-            if not isinstance(reply, dict) or set(reply) != {'schemaVersion', 'requestId', 'ok', 'result', 'error'}:
-                raise ValueError()
-            error = reply['error']
-            if (type(reply['schemaVersion']) is not int or reply['schemaVersion'] != 1 or
-                reply['requestId'] != request_id or type(reply['ok']) is not bool or
-                not isinstance(reply['result'], dict) or not isinstance(error, dict) or
-                set(error) != {'code', 'message', 'details'} or
-                not isinstance(error['code'], str) or not isinstance(error['message'], str) or
-                not isinstance(error['details'], dict) or reply['ok'] != (error['code'] == '') or
-                process.returncode != (0 if reply['ok'] else 1)):
+            reply = _parse_envelope(stdout, request_id)
+            if process.returncode != (0 if reply['ok'] else 1):
                 raise ValueError()
         except (ValueError, KeyError, UnicodeDecodeError):
             return failure('invalid_response', strings.text('mcp.cli.invalid_response'), request_id)
         return reply
+
+    async def call(self, method: str, params: Json, timeout: float | None = None) -> Json:
+        key_file = None
+        credentials_file = None
+        if method in {'setup.storeShortenerKey', 'setup.testShortener'}:
+            params = dict(params)
+            key_file = params.pop('keyFile', None)
+        elif method == 'setup.testDestination':
+            params = dict(params)
+            credentials_file = params.pop('credentialsFile', None)
+        # A longer deadline for methods whose resident reply waits on the network.
+        timeout = max(self.timeout, timeout or 0)
+        request_id = str(uuid4())
+        socket_path = self._resolve_direct_socket(method, params, key_file, credentials_file)
+        if socket_path is not None:
+            return await self._call_unix_socket(socket_path, method, params, request_id, timeout)
+        return await self._call_cli(method, params, request_id, timeout, key_file, credentials_file)
 
 
 def create_server(adapter: CliAdapter) -> MCPServer:
@@ -536,14 +847,33 @@ def create_server(adapter: CliAdapter) -> MCPServer:
     @server.tool(annotations=read)
     async def inspect() -> Json:
         """Read capabilities, redacted diagnostics and active non-secret configuration metadata only."""
-        responses = {}
-        for name, method in [('capabilities', 'capabilities'), ('diagnostics', 'diagnostics'),
-                             ('configuration', 'settings.get')]:
-            reply = await adapter.call(method, {})
-            if not reply['ok']:
-                return reply
-            responses[name] = reply
-        return {'schemaVersion': 1, 'requestId': responses['configuration']['requestId'],
+        diagnostics_reply, configuration_reply = await asyncio.gather(
+            adapter.call('diagnostics', {}),
+            adapter.call('settings.get', {}),
+        )
+        if not diagnostics_reply['ok']:
+            return diagnostics_reply
+        if not configuration_reply['ok']:
+            return configuration_reply
+        embedded_capabilities = diagnostics_reply['result'].get('capabilities')
+        if isinstance(embedded_capabilities, dict):
+            capabilities_reply: Json = {
+                'schemaVersion': 1,
+                'requestId': diagnostics_reply['requestId'],
+                'ok': True,
+                'result': embedded_capabilities,
+                'error': {'code': '', 'message': '', 'details': {}},
+            }
+        else:
+            capabilities_reply = await adapter.call('capabilities', {})
+            if not capabilities_reply['ok']:
+                return capabilities_reply
+        responses = {
+            'capabilities': capabilities_reply,
+            'diagnostics': diagnostics_reply,
+            'configuration': configuration_reply,
+        }
+        return {'schemaVersion': 1, 'requestId': configuration_reply['requestId'],
                 'ok': True, 'result': responses, 'error': {'code': '', 'message': '', 'details': {}}}
 
     @server.tool(annotations=read)

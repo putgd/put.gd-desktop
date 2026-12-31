@@ -243,6 +243,7 @@ context = "Command help and feedback for people using putgd-cli commands."
 
 [cli.main.request_exceeds_1_mb]
 text = "Request exceeds 1 MB."
+used_by = ["cpp", "mcp"]
 context = "Command help and feedback for people using putgd-cli commands."
 
 [cli.main.session_socket_path]
@@ -463,22 +464,27 @@ context = "Command help and feedback for people using communication between putg
 
 [cli.session_request.couldnt_send_the_request_to]
 text = "Couldn't send the request to put.gd."
+used_by = ["cpp", "mcp"]
 context = "Command help and feedback for people using communication between putgd-cli and the running app."
 
 [cli.session_request.put_gd_didnt_a_complete]
 text = "put.gd didn't return a complete response."
+used_by = ["cpp", "mcp"]
 context = "Command help and feedback for people using communication between putgd-cli and the running app."
 
 [cli.session_request.put_gd_isnt_running_start]
 text = "put.gd isn't running. Start put.gd in this user session first."
+used_by = ["cpp", "mcp"]
 context = "Command help and feedback for people using communication between putgd-cli and the running app."
 
 [cli.session_request.response_from_put_gd_exceeds]
 text = "Response from put.gd exceeds 16 MB."
+used_by = ["cpp", "mcp"]
 context = "Command help and feedback for people using communication between putgd-cli and the running app."
 
 [cli.session_request.response_from_put_gd_was]
 text = "Response from put.gd was invalid or didn't match the request."
+used_by = ["cpp", "mcp"]
 context = "Command help and feedback for people using communication between putgd-cli and the running app."
 
 [cli.session_request.the_passphrase_file_isnt_utf]

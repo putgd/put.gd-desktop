@@ -4,6 +4,24 @@
 import re
 
 STRINGS = {
+    "cli.main.request_exceeds_1_mb": {
+        "text": "Request exceeds 1 MB."
+    },
+    "cli.session_request.couldnt_send_the_request_to": {
+        "text": "Couldn't send the request to put.gd."
+    },
+    "cli.session_request.put_gd_didnt_a_complete": {
+        "text": "put.gd didn't return a complete response."
+    },
+    "cli.session_request.put_gd_isnt_running_start": {
+        "text": "put.gd isn't running. Start put.gd in this user session first."
+    },
+    "cli.session_request.response_from_put_gd_exceeds": {
+        "text": "Response from put.gd exceeds 16 MB."
+    },
+    "cli.session_request.response_from_put_gd_was": {
+        "text": "Response from put.gd was invalid or didn't match the request."
+    },
     "core.byte_size.gb": {
         "params": {
             "amount": "string"
