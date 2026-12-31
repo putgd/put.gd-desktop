@@ -38,6 +38,8 @@ public:
     explicit RecordSession(QObject* parent = nullptr);
     ~RecordSession() override;
     void command(const QString& command, const QJsonObject& params, Reply);
+    // An edit as it crosses a pipe, checked against the clip it is for.
+    static bool parseEdit(const QJsonObject&, qint64 durationUs, const QSize& canvas, RecordingEdit&);
     bool exporting() const { return exportThread_ != nullptr; }
     // The resident is gone without a word: it crashed. The clip stays for its next start (#4568).
     void leaveClip() { residentKeepsWorkingClip_ = true; }
@@ -79,7 +81,6 @@ private:
     void releaseAcquisition();
     void preview(const QJsonObject& params, Reply);
     void exportClip(const QJsonObject& params, Reply);
-    bool parseEdit(const QJsonObject&, RecordingEdit&) const;
     void emitProgress();
     void showBar(const QString& state);
     void openReview();

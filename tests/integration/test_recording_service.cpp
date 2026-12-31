@@ -259,6 +259,56 @@ private slots:
   QVERIFY(!h.rec("stop",{{"id",id}}).error);QVERIFY(!h.source.screenNeedsClearing());QVERIFY(shell.hides>=1);
   QVERIFY(!h.rec("cancel",{{"id",id}}).error);
  }
+ // #4597: when GNOME's extension returns after a disable/reload or unlock, restore the recording frame
+ // and click watching across Ready, Recording, and Paused — never while cleared for a screenshot or in Review.
+ void shellRecoveryRestoresFrameAndClicks(){
+  struct Shell final:RecordingShell {
+   QStringList shownStates;
+   bool selectsRegions()const override{return true;}
+   void selectRegion(Reply reply)override{reply({},{{"rect",QJsonArray{100,100,1280,720}}});}
+   void cancelSelection()override{}
+   void showFrame(const QJsonObject& frame,Reply reply)override{shownStates.append(frame["state"].toString());reply({},{{"bar",QJsonObject{{"placed",true},{"outside",true},{"rect",QJsonArray{100,830,300,60}}}}});}
+   void hideFrame()override{}
+  } shell;
+  struct Clicks final:RecordingClicks {
+   int watches=0,unwatches=0;
+   QJsonObject clickCapability()const override{return {{"available",true},{"route","gnome-shell-extension"},{"drawnBy","recorder"},{"targets",QJsonArray{"region"}}};}
+   void watchClicks(const QJsonObject&,Sink,Reply reply)override{++watches;reply({},{});}
+   void unwatchClicks()override{++unwatches;}
+  } clicks;
+  Harness h;PUTGD_TRY_VERIFY(h.operations->ready());
+  h.operations->recording().setShell(&shell);
+  h.operations->recording().setClicks(&clicks);
+  h.backend->overlayPlacement="compositor";h.backend->pid=4242;
+  // Ready: restores frame, does not watch clicks yet.
+  const auto id=h.prepareReady({{"clickHighlights",true}});QVERIFY(!id.isEmpty());
+  QCOMPARE(shell.shownStates,(QStringList{"ready"}));QCOMPARE(clicks.watches,0);
+  h.operations->recording().restoreShell();
+  QCOMPARE(shell.shownStates,(QStringList{"ready","ready"}));QCOMPARE(clicks.watches,0);
+  // Recording: restores frame and re-watches clicks.
+  QVERIFY(!h.rec("start",{{"id",id}}).error);
+  QCOMPARE(shell.shownStates.last(),QString("recording"));QCOMPARE(clicks.watches,1);
+  h.operations->recording().restoreShell();
+  QCOMPARE(shell.shownStates.count("recording"),2);QCOMPARE(clicks.watches,2);
+  // While cleared for a screenshot (#4564), restoreShell does not redraw the frame over the capture.
+  auto held=h.operations->recording().holdScreen();
+  const int beforeCleared=shell.shownStates.size();
+  h.operations->recording().restoreShell();
+  QCOMPARE(shell.shownStates.size(),beforeCleared);
+  held();
+  // Paused: restores paused frame and re-watches clicks.
+  QVERIFY(!h.rec("pause",{{"id",id}}).error);
+  QCOMPARE(shell.shownStates.last(),QString("paused"));
+  const int watchesBeforePauseRecovery=clicks.watches;
+  h.operations->recording().restoreShell();
+  QCOMPARE(shell.shownStates.count("paused"),2);QCOMPARE(clicks.watches,watchesBeforePauseRecovery+1);
+  // Reviewing: restoreShell does nothing.
+  QVERIFY(!h.rec("stop",{{"id",id}}).error);
+  const int shownAtReview=shell.shownStates.size(),watchesAtReview=clicks.watches;
+  h.operations->recording().restoreShell();
+  QCOMPARE(shell.shownStates.size(),shownAtReview);QCOMPARE(clicks.watches,watchesAtReview);
+  QVERIFY(!h.rec("cancel",{{"id",id}}).error);
+ }
  void lifecycleAdmitsOnlyTheExplicitUploadExport(){
   Harness h;PUTGD_TRY_VERIFY(h.operations->ready());
   const auto prepared=h.rec("prepare",{{"target",region()},{"format","mp4"},{"audio",QJsonObject{{"system",true}}},{"fps",24}});
