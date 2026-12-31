@@ -910,7 +910,6 @@ void OperationService::uploadFiles(const QStringList& paths,const QString& profi
  // uploads through another install's resident, whatever it asks for.
  if(!installation.isEmpty())if(auto error=FileUploads::matchInstallation(installation,installation_)){logging::warning(logOperation(),"File upload refused",{{"action",fileManagerAction},{"error",logging::errorFields(error)}});reply(error,{});return;}
  if(!ready_) {reply(notReadyError(),{});return;}
- if(uploadGate_)if(auto error=uploadGate_()){reply(error,{});return;}
  const auto snapshot=settings_.snapshot();const auto revision=settings_.revision();
  if(active_.size()>=snapshot.limits.pendingOperations+snapshot.limits.concurrentUploads) {reply({"queue_full",putgd::strings::resident::failure::action_limit(),{}},{});return;}
  auto route=FileUploads::resolve(snapshot,profileId);
@@ -1049,7 +1048,8 @@ void OperationService::uploadFiles(const QStringList& paths,const QString& profi
   for(const auto& part:std::as_const(parts)){
    Operation op;op.id=uuid();op.action=fileManagerAction;op.settings=Settings::fromValidated(FileUploads::routedDocument(snapshot,part.route));op.settingsRevision=revision;
    op.created=QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);op.invocation=++invocation_;op.clipboardRevision=source_.clipboardRevision();op.destination=part.destination;
-   if(auto bindErr=acceptDestination(op.destination)){reply(bindErr,{});return;}
+   // Bound to the account of its credentials, which run() does once they are read.
+   if(!uploadGate_||!uploadGate_())if(auto bindErr=acceptDestination(op.destination)){reply(bindErr,{});return;}
    if(encrypt.contains("enabled"))op.encrypt={{"requested",encrypt["enabled"].toBool()}};
    // An operation on another destination than the request's own keeps the choice the request started with.
    else if(rerouted||part.route.profileId!=route.profileId)op.encrypt={{"requested",encryptChoice}};
@@ -1072,7 +1072,7 @@ void OperationService::uploadFiles(const QStringList& paths,const QString& profi
   // Every part joins the clipboard's copy now, so a list copy waits for all of them. The reply names the
   // first, and every one under operations.
   QList<std::shared_ptr<std::atomic_bool>> flags;
-  for(const auto& op:std::as_const(ops)){auto flag=std::make_shared<std::atomic_bool>(false);flags.append(flag);active_.insert(op.id,flag);sensitiveModes_.insert(op.id,sensitiveMode);beginUploadCopies(op,false);anticipate(op);}
+  for(const auto& op:std::as_const(ops)){auto flag=std::make_shared<std::atomic_bool>(false);flags.append(flag);active_.insert(op.id,flag);sensitiveModes_.insert(op.id,sensitiveMode);beginUploadCopies(op,false);if(!uploadGate_||!uploadGate_())anticipate(op);}
   // Every record is saved before any part starts, so a request either starts all its parts or none: a part
   // saved before a later one failed is ended as not started, and nothing of the request is uploaded.
   const auto database=databasePath();
@@ -1101,7 +1101,7 @@ void OperationService::uploadFiles(const QStringList& paths,const QString& profi
     ClipboardPayload payload;payload.kind="files";payload.files=part.files;payload.zipFolders=selected->zipFolders;
     emit changed(op.id);emit observationsChanged();
     logging::info(logOperation(),"Operation accepted",{{"operationId",op.id},{"action",op.action},{"output","upload"},{"provider",op.destination.providerId},{"profileId",op.destination.profileId},{"items",payload.files.size()},{"zipFolders",payload.zipFolders},{"encrypt",op.encrypt}});
-    op.advance(OperationState::Acquiring);op.phase="acquiring";Job job{op,std::move(payload),true,flags.at(index),{},part.origins};job.encryptPassphrase=encryptPassphrase;admitUpload(std::move(job));
+    op.advance(OperationState::Acquiring);op.phase="acquiring";Job job{op,std::move(payload),true,flags.at(index),{},part.origins};job.encryptPassphrase=encryptPassphrase;admitWhenGateOpens(std::move(job));
    }
   });
  });
@@ -1142,6 +1142,14 @@ bool OperationService::needsSensitiveCheck(const Job& job) const {
  if(job.payload.kind=="png")return !job.payload.bytes.isEmpty();
  // Which files are images is read on the check's worker.
  return job.payload.kind=="files"&&!job.payload.files.isEmpty();
+}
+// #4439: files chosen while put.gd still reads its saved credentials wait as a queued upload, which a cancel ends.
+void OperationService::admitWhenGateOpens(Job job) {
+ if(stopping_)return;
+ if(job.cancelled->load()){job.op.cancelled=true;job.op.advance(OperationState::Cancelled);finish(job.op);return;}
+ if(!uploadGate_||!uploadGate_()){admitUpload(std::move(job));return;}
+ if(job.op.phase!="queued"){job.op.phase="queued";observe(job.op.publicJson());emit changed(job.op.id);emit observationsChanged();}
+ QTimer::singleShot(100,this,[this,job=std::move(job)]()mutable{admitWhenGateOpens(std::move(job));});
 }
 void OperationService::admitUpload(Job job) {
  if(!needsSensitiveCheck(job)){enqueue(std::move(job));return;}
@@ -3209,6 +3217,11 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
  if(!job.sharingOnly&&op.settings.archive.keepUploads&&(!job.originalPath.isEmpty()||!job.originalFiles.isEmpty())){keepOriginals(job,op);if(!save())return op;}
  if(local) {for(auto& item:op.items) item.uploadStatus="local_only";bool saved=true;for(const auto& item:std::as_const(op.items)) if(item.local.status!="saved")saved=false;op.advance(saved?OperationState::Completed:OperationState::Failed);op.phase=op.stateName();return finalizeRun();}
  auto provider=providers_.find(op.destination.providerId);if(!provider) {op.error={"provider_unavailable",putgd::strings::resident::failure::destination_access(),{}};op.advance(OperationState::Failed);op.phase=op.stateName();return finalizeRun();}
+ // #4439: an upload accepted before the credentials were read is bound to their account now, or by a Retry.
+ if(const auto unbound=op.destination.binding;auto e=acceptDestination(op.destination)) {
+  for(auto& item:op.items)if(!terminalUpload(item.uploadStatus)&&item.uploadStatus!="unknown"){item.uploadStatus="failed";item.phase="failed";item.error=e;}
+  op.error=e;op.advance(OperationState::Failed);op.phase=op.stateName();return finalizeRun();
+ }else if(op.destination.binding!=unbound&&!save())return op;
  const auto capabilities=provider->capabilities(op.destination);
  auto publicationMode=routeOf(op).publicationMode;
  if(publicationMode=="default")publicationMode=provider->defaultPublicationMode(op.destination);
