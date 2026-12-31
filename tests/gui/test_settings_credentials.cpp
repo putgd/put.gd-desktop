@@ -381,15 +381,20 @@ private slots:
   const auto walk=[&](QWidget* list,QWidget* shown,const QString& page){
    auto* scroll=qobject_cast<QScrollArea*>(shown);auto* body=scroll?scroll->widget():shown;
    putgd::test::settle(20);
-   if(orders.contains(page)){auto back=press(Qt::Key_Backtab);std::reverse(back.begin(),back.end());if(back!=orders[page])wrong.append(page+": Shift+Tab goes another way back");return;}
-   const auto there=orders[page]=press(Qt::Key_Tab);
+   const bool again=orders.contains(page);auto there=press(again?Qt::Key_Backtab:Qt::Key_Tab);const QString key=again?"Shift+Tab":"Tab";
+   if(again){
+    std::reverse(there.begin(),there.end());
+    // A page can show more or fewer controls by then. Those it had both times keep their order.
+    auto first=orders[page],second=there;first.removeIf([&](QWidget* stop){return !there.contains(stop);});second.removeIf([&](QWidget* stop){return !orders[page].contains(stop);});
+    if(first.size()<8||first!=second)wrong.append(page+": Shift+Tab goes another way back");
+   }else orders[page]=there;
    // The parts in the order they come: the header, the list, the page, and the header's window buttons.
    QString parts;QRect before;QWidget* last=nullptr;for(auto* stop:there){const QChar part=header->isAncestorOf(stop)?'h':stop==list?'l':stop!=shown&&shown->isAncestorOf(stop)?'p':'-';if(part!='-'&&!parts.endsWith(part))parts.append(part);
     if(part!='p')continue;
     const QRect at(stop->mapTo(body,QPoint()),stop->size());
-    if(last&&at.bottom()<before.top())wrong.append(QString("%1: Tab goes up from %2 to %3").arg(page,name(last),name(stop)));
+    if(last&&at.bottom()<before.top())wrong.append(QString("%1: %2 has %3 before %4, which stands higher").arg(page,key,name(last),name(stop)));
     before=at;last=stop;}
-   if(!parts.startsWith("hlp")||parts.count('p')!=1)wrong.append(page+": the parts come as "+parts);};
+   if(!parts.startsWith("hlp")||parts.count('p')!=1)wrong.append(QString("%1: with %2 the parts come as %3").arg(page,key,parts));};
   for(int time=0;time<2;++time){
    window.navigate("settings");auto* tabs=window.findChild<QTabWidget*>("settingsTabs");
    for(const char* page:{"General","Capture","Output","Shorteners","Text","Shortcuts","Advanced","Errors"}){window.settings()->showPage(page);walk(window.findChild<QWidget*>("settingsNavigation"),tabs->currentWidget(),page);}
