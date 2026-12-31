@@ -307,8 +307,13 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   the one before it and has no hint, a match with `area`, `bandsKept` and `cellsKept` at the
   first rule's limits also drops a rival in mostly the same columns whose whole-overlap cell
   agreement is higher but rests on very little. In the tile rows both can compare, the match
-  must agree in at least eight times as many sampled cells as the rival (`kBetterTimes`),
-  and in at least 64 (`4 * minEvidenceRows`). `other` and the 5-point gap don't count here.
+  must agree in at least four times as many sampled cells as the rival (`kExactTimes`),
+  and in at least 64 (`4 * minEvidenceRows`). It must also agree in four times as many per
+  row of its whole overlap, because two steps in opposite directions share only a strip. Both
+  must move mostly the same tiles, so a page behind a header and side bars on their way into
+  place stays. `other` and the 5-point gap don't count here. Where the rival was the real step
+  in the measurements for this rule, the match agreed in at most twice as many cells. Beside a
+  changing chat it agreed in 10 to 15 times as many.
   This happens when a chat beside the article gets a message: the chat disagrees at the
   article's own step and lowers its whole-overlap agreement, while a step that lays the lines
   of text over the blank gaps between them compares almost nothing, because a gap that looks
