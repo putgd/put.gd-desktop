@@ -253,10 +253,10 @@ protected:
     }
     void mousePressEvent(QMouseEvent* e) override {
         if (e->button() == Qt::RightButton) { owner_.cancel(); return; }
-        if (e->button() == Qt::LeftButton) { owner_.press(e->globalPosition()); grabMouse(); }
+        if (e->button() == Qt::LeftButton) owner_.press(e->globalPosition());
     }
     void mouseMoveEvent(QMouseEvent* e) override { owner_.move(e->globalPosition()); }
-    void mouseReleaseEvent(QMouseEvent* e) override { if (e->button() == Qt::LeftButton) { releaseMouse(); owner_.release(e->globalPosition()); } }
+    void mouseReleaseEvent(QMouseEvent* e) override { if (e->button() == Qt::LeftButton) owner_.release(e->globalPosition()); }
     bool event(QEvent* e) override {
         if (e->type() == QEvent::KeyPress) { auto* key = static_cast<QKeyEvent*>(e); if (key->key() == Qt::Key_Tab || key->key() == Qt::Key_Backtab) { keyPressEvent(key); return true; } }
         return QWidget::event(e);
@@ -287,7 +287,7 @@ void SelectionOverlay::start() {
     for (QScreen* screen : QGuiApplication::screens()) { auto* surface = new Surface(*this, screen); surfaces_.append(surface); surface->show(); surface->raise(); }
     Surface* focus = surfaces_.isEmpty() ? nullptr : surfaces_.first();
     for (auto* s : surfaces_) if (s->geometry().contains(QCursor::pos())) focus = s;
-    if (focus) { keyboardScreen_ = hintScreen_ = QGuiApplication::screens().indexOf(focus->screen()); focus->grabKeyboard(); for (auto* surface : surfaces_) surface->refresh(); }
+    if (focus) { keyboardScreen_ = hintScreen_ = QGuiApplication::screens().indexOf(focus->screen()); focus->grabKeyboard(); focus->grabMouse(); for (auto* surface : surfaces_) surface->refresh(); }
     hint_.start();
     connect(qGuiApp, &QGuiApplication::screenAdded, this, [this] { cancel({"display_changed", putgd::strings::record::overlays::display_changed_during_region_selection(), {}}); });
     connect(qGuiApp, &QGuiApplication::screenRemoved, this, [this] { cancel({"display_changed", putgd::strings::record::overlays::display_changed_during_region_selection(), {}}); });

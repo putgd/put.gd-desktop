@@ -1240,8 +1240,8 @@ SettingsWindow::SettingsWindow(UiSession& settings,QWidget* parent):RetainedWind
  QList<SettingsStatusRow*> feedbackRows;QList<QHBoxLayout*> statusRows;
  for(int i=0;i<2;++i){auto* message=new QWidget;auto* text=new QVBoxLayout(message);text->setContentsMargins(0,0,0,0);text->setSpacing(space(Space::xs));auto* holder=new QWidget;auto* held=new QVBoxLayout(holder);held->setContentsMargins(0,0,0,0);held->addWidget(i?destinationStatus_:status_);text->addWidget(holder);text->addWidget(i?destinationFileError_:fileError_);auto* row=new SettingsStatusRow(message,i==1);row->setObjectName(i?"destinationStatusRow":"settingsStatusRow");feedbackRows.append(row);statusRows.append(row->actions());if(i){destinationPaneLayout_->addWidget(row);}else layout->addWidget(row);}
  // Council 22: a conflict is a warning, not a failure: a banner with Reload from file…, not red text.
- for(int i=0;i<2;++i){auto* banner=new Ui::Banner(Ui::Banner::Tone::Warning,conflictMessage());banner->setObjectName(i?"destinationConflictBanner":"settingsConflictBanner");banner->setAction(putgd::strings::settings::settings_window::reload_from_file());auto* reload=banner->actionButton();reload->setObjectName(i?"reloadDestinationConflict":"reloadConflict");reload->setAccessibleName(putgd::strings::settings::settings_window::reload_settings_from_file());reload->setToolTip(putgd::strings::settings::settings_window::reload_settings_from_file_asking());reload->hide();banner->hide();reloadConflict_.insert(i,reload);conflictBanners_.insert(i,banner);feedbackRows[i]->addBanner(banner);connect(reload,&QPushButton::clicked,this,&SettingsWindow::reloadFromFile);}
- for(int i=0;i<2;++i){auto* retry=new QPushButton(putgd::strings::settings::settings_window::retry_saving());retry->setObjectName(i?"retryDestinationAutosave":"retryAutosave");retry->hide();retryAutosave_.append(retry);statusRows[i]->addWidget(retry,0,Qt::AlignTop);connect(retry,&QPushButton::clicked,this,&SettingsWindow::retrySaving);}
+ for(int i=0;i<2;++i){auto* banner=new Ui::Banner(Ui::Banner::Tone::Warning,conflictMessage());banner->setObjectName(i?"destinationConflictBanner":"settingsConflictBanner");banner->setAction(putgd::strings::settings::settings_window::reload_from_file());auto* reload=banner->actionButton();reload->setObjectName(i?"reloadDestinationConflict":"reloadConflict");reload->setAccessibleName(putgd::strings::settings::settings_window::reload_settings_from_file());reload->setToolTip(putgd::strings::settings::settings_window::reload_settings_from_file_asking());reload->setProperty("belowPages",true);reload->hide();banner->hide();reloadConflict_.insert(i,reload);conflictBanners_.insert(i,banner);feedbackRows[i]->addBanner(banner);connect(reload,&QPushButton::clicked,this,&SettingsWindow::reloadFromFile);}
+ for(int i=0;i<2;++i){auto* retry=new QPushButton(putgd::strings::settings::settings_window::retry_saving());retry->setObjectName(i?"retryDestinationAutosave":"retryAutosave");retry->setProperty("belowPages",true);retry->hide();retryAutosave_.append(retry);statusRows[i]->addWidget(retry,0,Qt::AlignTop);connect(retry,&QPushButton::clicked,this,&SettingsWindow::retrySaving);}
  for(int i=0;i<2;++i)new VisibleWithParts(feedbackRows[i],{i?destinationStatus_:status_,conflictBanners_[i],retryAutosave_[i],i?destinationFileError_:fileError_});
  typingPause_=new QTimer(this);typingPause_->setSingleShot(true);typingPause_->setInterval(600);connect(typingPause_,&QTimer::timeout,this,&SettingsWindow::flushTyping);
  setupTimer_=new QTimer(this);setupTimer_->setInterval(500);connect(setupTimer_,&QTimer::timeout,this,&SettingsWindow::pollSetup);
@@ -1271,7 +1271,7 @@ namespace {
 // A control that turns itself off while it works loses the keyboard. Qt gives it to the next control and QScrollArea scrolls there,
 // away from the control and its result (#4460). This page holds the keyboard meanwhile and hands it back, unless the person has moved on.
 class SettingsPageScroll final:public QScrollArea {
- QPointer<QWidget> paused_;
+ QPointer<QWidget> paused_;bool framed_=false;
  void waitFor(QWidget* control){if(paused_)paused_->removeEventFilter(this);paused_=control;if(control)control->installEventFilter(this);}
  static bool takesTab(const QWidget* control){return (control->focusPolicy()&Qt::TabFocus)&&control->isEnabled()&&control->isVisible();}
  // Once the control has left the page: the closest one that is in view.
@@ -1283,13 +1283,13 @@ class SettingsPageScroll final:public QScrollArea {
  void handBack(){
   if(!paused_||!isVisible()||window()->focusWidget()!=this)return;
   auto* to=!paused_->isVisible()?closestTo(paused_):paused_->isEnabled()?paused_.data():nullptr;
-  if(to){waitFor(nullptr);to->setFocus(Qt::OtherFocusReason);}
+  if(to){waitFor(nullptr);to->setFocus(Qt::OtherFocusReason);if(framed_){window()->setAttribute(Qt::WA_KeyboardFocusChange);to->update();}}
  }
  void handBackSoon(){QMetaObject::invokeMethod(this,[this]{handBack();},Qt::QueuedConnection);}
 protected:
  bool focusNextPrevChild(bool next)override{
   auto* from=focusWidget();
-  if(isVisible()&&from&&from!=this&&(!from->isEnabled()||!from->isVisible())){waitFor(from);setFocus(Qt::OtherFocusReason);handBackSoon();return true;}
+  if(isVisible()&&from&&from!=this&&(!from->isEnabled()||!from->isVisible())){waitFor(from);framed_=window()->testAttribute(Qt::WA_KeyboardFocusChange);setFocus(Qt::OtherFocusReason);handBackSoon();return true;}
   // Tab meanwhile goes on from that control, not from the top of the page.
   if(from==this&&paused_)for(auto* at=paused_.data();(at=next?at->nextInFocusChain():at->previousInFocusChain())!=paused_;)
    if(at!=this&&takesTab(at)){at->setFocus(next?Qt::TabFocusReason:Qt::BacktabFocusReason);if(isAncestorOf(at))ensureWidgetVisible(at);return true;}
@@ -1384,6 +1384,17 @@ void SettingsWindow::wirePageInputs(QWidget* root){
  for(auto* field:root->findChildren<QLineEdit*>())if(field!=profileLabel_&&!qobject_cast<QComboBox*>(field->parentWidget())&&!qobject_cast<QAbstractSpinBox*>(field->parentWidget())&&field->maximumWidth()==QWIDGETSIZE_MAX&&!field->property("uiFullWidth").toBool())field->setMaximumWidth(Ui::scaled(480));
  for(auto* label:root->findChildren<QLabel*>())label->setTextFormat(Qt::PlainText);
 }
+// Tab goes through a page in the order of its layouts, whatever order its controls were made in.
+void SettingsWindow::tabFromTopToBottom(QWidget* page){
+ std::function<void(QLayout*,QList<QWidget*>&)> collect=[&](QLayout* layout,QList<QWidget*>& order){
+  QList<QLayoutItem*> items;if(auto* form=qobject_cast<QFormLayout*>(layout)){for(int row=0;row<form->rowCount();++row)for(auto role:{QFormLayout::LabelRole,QFormLayout::FieldRole})if(auto* item=form->itemAt(row,role))items.append(item);}else for(int i=0;layout&&i<layout->count();++i)items.append(layout->itemAt(i));
+  for(auto* item:std::as_const(items)){if(auto* nested=item->layout()){collect(nested,order);continue;}auto* widget=item->widget();if(!widget)continue;
+   if(widget->focusPolicy()&Qt::TabFocus)order.append(widget);
+   if(widget->layout())collect(widget->layout(),order);
+   else if(!qobject_cast<QAbstractSpinBox*>(widget)&&!qobject_cast<QComboBox*>(widget))for(auto* child:widget->findChildren<QWidget*>(Qt::FindDirectChildrenOnly))if(child->focusPolicy()&Qt::TabFocus)order.append(child);}};
+ QList<QWidget*> order;collect(page->layout(),order);for(int i=1;i<order.size();++i)QWidget::setTabOrder(order[i-1],order[i]);
+ emit controlsAdded();
+}
 void SettingsWindow::finishPreferencePage(const QString& key,QScrollArea* scroll,QVBoxLayout* box,const QList<QFormLayout*>& forms,bool isShortcuts){
  for(auto* form:forms)PreferenceRows::box(form);
  box->setSizeConstraint(QLayout::SetMinimumSize);
@@ -1401,15 +1412,7 @@ void SettingsWindow::finishPreferencePage(const QString& key,QScrollArea* scroll
  auto* splitter=isShortcuts?dynamic_cast<Ui::CardColumns*>(shortcuts_->findChild<QWidget*>("shortcutGroups")->layout()):flow;
  new PreferenceColumnSizer(column,scroll->viewport(),[splitter](int width){return splitter&&splitter->splitsAt(width);},isShortcuts?Ui::keyRows:Ui::ColumnRule{},isShortcuts?shortcuts_->findChild<QWidget*>("shortcutGroups"):sections);
  wirePageInputs(scroll);
- if(key=="Capture"||key=="Output"||key=="Text"){
-  std::function<void(QLayout*,QList<QWidget*>&)> collect=[&](QLayout* layout,QList<QWidget*>& order){
-   QList<QLayoutItem*> items;if(auto* form=qobject_cast<QFormLayout*>(layout)){for(int row=0;row<form->rowCount();++row)for(auto role:{QFormLayout::LabelRole,QFormLayout::FieldRole,QFormLayout::SpanningRole})if(auto* item=form->itemAt(row,role))items.append(item);}else for(int i=0;layout&&i<layout->count();++i)items.append(layout->itemAt(i));
-   for(auto* item:std::as_const(items)){if(auto* nested=item->layout()){collect(nested,order);continue;}auto* widget=item->widget();if(!widget)continue;
-    if(widget->focusPolicy()&Qt::TabFocus)order.append(widget);
-    if(widget->layout())collect(widget->layout(),order);
-    else if(!qobject_cast<QAbstractSpinBox*>(widget)&&!qobject_cast<QComboBox*>(widget))for(auto* child:widget->findChildren<QWidget*>(Qt::FindDirectChildrenOnly))if(child->focusPolicy()&Qt::TabFocus)order.append(child);}};
-  QList<QWidget*> order;collect(box,order);for(int i=1;i<order.size();++i)QWidget::setTabOrder(order[i-1],order[i]);
- }
+ tabFromTopToBottom(scroll->widget());
  Ui::styleWindow(*scroll);
  const auto pageForms=scroll->findChildren<QFormLayout*>();
  Ui::alignForms(scroll->widget(),tabs_->findChildren<QFormLayout*>());
@@ -1442,7 +1445,8 @@ void SettingsWindow::styleDestinationSubtree(QWidget* root){
  Ui::styleWindow(*root);
 }
 void SettingsWindow::refreshDestinationAlignment(){
- if(destinationBody_)PreferenceRows::alignChoices(destinationBody_,true);
+ if(!destinationBody_)return;
+ PreferenceRows::alignChoices(destinationBody_,true);tabFromTopToBottom(destinationBody_);
 }
 void SettingsWindow::ensureCurrentPage(){ensurePage(currentPage());}
 void SettingsWindow::ensurePage(const QString& key){
@@ -2284,6 +2288,7 @@ void SettingsWindow::buildErrorsPage(){
  });
  Ui::styleWindow(*errorLogPage_);
  if(const int open=settings_.errorLog()["unresolved"].toInt();open>0)emit errorLogPage_->unresolvedChanged(open);
+ emit controlsAdded();
 }
 void SettingsWindow::insertCredentialRow(QWidget* made,int& at){
  if(!credentialForm_||!made)return;
@@ -2614,7 +2619,8 @@ void SettingsWindow::ensureDestinations(){
   for(auto* field:{s3_["bucket"],s3_["objectPrefix"]})destinationDetails->setRowVisible(formRow(field),storage);PreferenceRows::sectionFor(destinationDetails)->setVisible(storage);destinationDetails->setRowVisible(formRow(providerType_),false);destinationDetails->setRowVisible(s3ServiceRow,s3);destinationDetails->setRowVisible(r2AccountRow,r2);destinationDetails->setRowVisible(r2JurisdictionRow,r2);destinationDetails->setRowVisible(moveToR2Row,s3&&r2::fromS3Settings(editedProfile()["settings"].toObject()).has_value());destinationDetails->setRowVisible(formRow(regionChoices_),s3);connection->setRowVisible(PreferenceRows::rowFor(endpointHint_),(s3&&!customEndpoint->isChecked())||r2);connection->setRowVisible(customEndpointRow,s3);connection->setRowVisible(formRow(s3_["endpoint"]),s3&&customEndpoint->isChecked());PreferenceRows::sectionFor(links)->setVisible(storage);links->setRowVisible(aclRow,s3&&!authorized);aclHint->setVisible(s3&&!authorized);links->setRowVisible(b2ModeRow,storage);links->setRowVisible(b2DaysRow,authorized);if(b2DaysHint){const auto hint=gcsDest?putgd::strings::settings::settings_window::links_last_1_7_days():s3||r2?putgd::strings::settings::settings_window::presigned_expiry_details():putgd::strings::settings::settings_window::link_expiry_hint();b2DaysHint->setText(hint);b2LinkDays_->setAccessibleDescription(hint);b2LinkDays_->setToolTip(hint);b2LinkDays_->setProperty("settingDescription",hint);}links->setRowVisible(formRow(s3_["publicUrlBase"]),storage&&!authorized);auto* exampleHost=(s3||r2||gcsDest)&&authorized?b2DaysRow:linkDomainRow;if(exampleLine->parentWidget()!=exampleHost){exampleHost->layout()->addWidget(exampleLine);exampleLine->show();}connectionPanel_->setVisible(storage&&expanded);for(auto it=connectionRows.begin();it!=connectionRows.end();++it)connection->setRowVisible(it.value(),s3||(r2&&it.key()!="storageClass")||it.key()=="connectTimeoutMs"||it.key()=="requestTimeoutMs");connection->setRowVisible(gcsStorageClassRow,gcsDest);connection->setRowVisible(addressRow,s3);PreferenceRows::sectionFor(credentialForm)->setVisible(storage||http||dav||sftpDest||gdriveDest||dropboxDest||catboxCredentials);if(sftpPanel_)for(auto* row:sftpPanel_->signInRows())credentialForm->setRowVisible(row,sftpDest);if(gcsPanel_)for(auto* row:gcsPanel_->credentialRows())credentialForm->setRowVisible(row,gcsDest);if(gdrivePanel_)for(auto* row:gdrivePanel_->credentialRows())credentialForm->setRowVisible(row,gdriveClientRow);if(dropboxPanel_)for(auto* row:dropboxPanel_->credentialRows())credentialForm->setRowVisible(row,dropboxClientRow);if(catboxPanel_)for(auto* row:catboxPanel_->credentialRows())credentialForm->setRowVisible(row,catboxCredentials);if(credentialHeading)credentialHeading->setText(sftpDest?putgd::strings::settings::settings_window::sign_in():putgd::strings::settings::settings_window::credentials_card());if(credentialCaption)credentialCaption->setText(sftpDest?putgd::strings::settings::settings_window::all_optional_leave_them_empty():putgd::strings::settings::settings_window::credentials_card_hint());relabel(credentialForm,storageRow,sftpDest?putgd::strings::settings::settings_window::keep_secrets_in():putgd::strings::settings::settings_window::credential_storage());credentialMode_->setAccessibleName(sftpDest?putgd::strings::settings::settings_window::keep_secrets_in():putgd::strings::settings::settings_window::credential_storage());credentialForm->setRowVisible(tokenRow,s3);credentialForm->setRowVisible(accessRow,(s3||b2||r2)||davCredentials);credentialForm->setRowVisible(secretRow,(s3||b2||r2)||davCredentials);currentKeyCaption->setText(http||sftpDest?putgd::strings::settings::settings_window::stored_values():gcsDest?putgd::strings::settings::settings_window::service_account():gdriveDest||dropboxDest?putgd::strings::settings::settings_window::oauth_credentials():catboxDest?putgd::strings::settings::settings_window::userhash():dav?putgd::strings::settings::settings_window::stored_login():putgd::strings::settings::settings_window::current_key());if(uploader_)uploader_->setVisible(http);if(sftpPanel_)sftpPanel_->setVisible(sftpDest);if(gdrivePanel_)gdrivePanel_->setVisible(gdriveDest);if(dropboxPanel_)dropboxPanel_->setVisible(dropboxDest);if(catboxPanel_)catboxPanel_->setVisible(catboxDest);if(uguuPanel_)uguuPanel_->setVisible(uguuDest);if(imgurPanel_)imgurPanel_->setVisible(imgurDest);
   refreshOtherUploads();
   // "Other uploads go to" sits under Imgur's Upload with card, or above Credentials for a custom uploader.
-  if(otherUploads_&&otherUploads_->property("inImgur").toBool()!=imgurDest){
+  bool moved=false;
+  if(otherUploads_&&otherUploads_->property("inImgur").toBool()!=imgurDest){moved=true;
    if(imgurDest&&imgurPanel_){if(destinationColumnBox_)destinationColumnBox_->removeWidget(otherUploads_);imgurPanel_->otherUploadsSlot()->addWidget(otherUploads_);otherUploads_->setProperty("inImgur",true);}
    else if(!imgurDest){if(imgurPanel_)imgurPanel_->otherUploadsSlot()->removeWidget(otherUploads_);if(destinationColumnBox_)destinationColumnBox_->insertWidget(destinationColumnBox_->indexOf(PreferenceRows::sectionFor(credentialForm)),otherUploads_);otherUploads_->setProperty("inImgur",false);}
   }
@@ -2626,7 +2632,7 @@ void SettingsWindow::ensureDestinations(){
    if(host&&footer->parentWidget()!=host->parentWidget()){
     QList<QFormLayout*> hosts{credentialForm};if(protonForm_)hosts.append(protonForm_);if(uguuPanel_)hosts.append(uguuPanel_->testHost());if(imgurPanel_)hosts.append(imgurPanel_->testHost());if(catboxPanel_)hosts.append(catboxPanel_->testHosts());
     for(auto* form:std::as_const(hosts)){int at=-1;QFormLayout::ItemRole role;form->getWidgetPosition(footer,&at,&role);if(at<0)continue;auto taken=form->takeRow(at);delete taken.fieldItem;delete taken.labelItem;break;}
-    host->addRow(footer);footer->show();
+    host->addRow(footer);footer->show();moved=true;
    }
   }
   if(auto* footer=findControl<QWidget*>("destinationTestSection"))footer->show();
@@ -2637,8 +2643,10 @@ void SettingsWindow::ensureDestinations(){
    QFormLayout* previous=advTarget==destinationDetails?protonPublicationForm_:destinationDetails;
    if(previous){auto taken=previous->takeRow(advancedRow);delete taken.fieldItem;delete taken.labelItem;}
    int row=-1;QFormLayout::ItemRole role;advTarget->getWidgetPosition(advTarget==destinationDetails?connectionPanel_:protonAdvancedPanel_,&row,&role);
-   advTarget->insertRow(row<0?advTarget->rowCount():row,advancedRow);
+   advTarget->insertRow(row<0?advTarget->rowCount():row,advancedRow);moved=true;
   }
+  // These rows stand elsewhere on the page now, so Tab reaches them there.
+  if(moved&&destinationBody_)tabFromTopToBottom(destinationBody_);
   advancedRow->show();advanced->setVisible(true);if(http||dav||gdriveDest||dropboxDest||catboxDest||uguuDest||imgurDest)advancedRow->hide();QStringList departures;if(s3&&s3_["storageClass"]->text()!="STANDARD")departures.append(storageClassLabel(s3_["storageClass"]->text()));if(gcsDest&&gcsStorageClass_->currentData()!="DEFAULT")departures.append(gcsStorageClass_->currentText());if(s3&&addressing_->currentData()!="auto")departures.append(addressing_->currentText());for(const auto& timeout:{QString("connectTimeoutMs"),QString("requestTimeoutMs")})if(inputText(s3_[timeout]).toDouble()!=(timeout=="connectTimeoutMs"?5:60))departures.append(timeout=="connectTimeoutMs"?putgd::strings::settings::settings_window::seconds_connect(inputText(s3_[timeout])):putgd::strings::settings::settings_window::seconds_request(inputText(s3_[timeout])));connectionSummary->setText(departures.join(" · "));connectionSummary->setVisible(storage&&!expanded&&!departures.isEmpty());if(protonAdvancedPanel_)protonAdvancedPanel_->setVisible(provider=="proton-drive"&&expanded);endpointHint_->setText(r2?r2::endpoint(r2AccountId_->text(),r2Jurisdiction_->currentData().toString()):s3_["endpoint"]->text());updateBucketHint();{const QSignalBlocker block(s3Service);const auto endpoint=s3_["endpoint"]->text();s3Service->setCurrentIndex(s3AmazonEndpoint(endpoint)?0:1);}if(b2){const auto settings=editedProfile()["settings"].toObject();static_cast<Ui::ElidedLabel*>(linkExample_)->setText(b2::fileUrl(settings,"https://f000.backblazeb2.com",b2::fileName(settings,"Screenshot.png"))+(authorized?QStringLiteral("?Authorization=…"):QString()));}else if(gcsDest){auto settings=editedProfile()["settings"].toObject();if(authorized)settings["publicUrlBase"]=QJsonValue::Null;static_cast<Ui::ElidedLabel*>(linkExample_)->setText(gcs::publicUrl(settings,gcs::objectName(settings,"Screenshot.png"))+(authorized?QStringLiteral("?X-Goog-Algorithm=GOOG4-RSA-SHA256&…"):QString()));}else{auto settings=editedProfile()["settings"].toObject();if(r2)settings=r2::s3Settings(settings);if((s3||r2)&&authorized)settings["publicUrlBase"]=QJsonValue::Null;static_cast<Ui::ElidedLabel*>(linkExample_)->setText(publicObjectUrl(settings,s3_["objectPrefix"]->text()+"Screenshot.png")+((s3||r2)&&authorized?QStringLiteral("?X-Amz-Signature=…"):QString()));}};
  // Keep advanced controls and the connection test inside the provider's cards.
  pageLayout->removeWidget(advanced);pageLayout->removeWidget(connectionPanel_);destinationDetails->addRow(connectionPanel_);

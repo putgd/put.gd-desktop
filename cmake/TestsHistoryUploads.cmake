@@ -4,9 +4,11 @@
     add_executable(test_gui_${view} tests/gui/test_${view}.cpp)
     target_include_directories(test_gui_${view} PRIVATE tests)
     target_link_libraries(test_gui_${view} PRIVATE putgd_ui putgd_app Qt6::Test)
-    if(view MATCHES "^settings_(destination_drafts|general)$")
-      # Checking that nothing more happens and building one Settings window after another take
-      # over a minute on CI's shared cores, so their parts run side by side (#4136).
+    # Checking that nothing more happens, building one Settings window after another and pressing Tab
+    # through every page (#4469) take over a minute on CI's shared cores, so their parts run side by side (#4136).
+    if(view STREQUAL "settings_credentials")
+      putgd_add_test_parts(gui_${view} test_gui_${view} 3 TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    elseif(view MATCHES "^settings_(destination_drafts|general)$")
       putgd_add_test_parts(gui_${view} test_gui_${view} 2 TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     else()
       add_test(NAME gui_${view} COMMAND test_gui_${view})
