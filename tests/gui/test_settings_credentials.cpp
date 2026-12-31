@@ -376,19 +376,20 @@ private slots:
   const auto press=[&](Qt::Key key){QList<QWidget*> stops;menu->setFocus(Qt::TabFocusReason);
    do{QTest::keyClick(window.focusWidget(),key,key==Qt::Key_Backtab?Qt::ShiftModifier:Qt::NoModifier);stops.append(window.focusWidget());}while(stops.last()&&stops.last()!=menu&&stops.size()<200);
    stops.removeLast();return stops;};
-  const auto walk=[&](QWidget* list,QScrollArea* scroll,const QString& page){
+  const auto walk=[&](QWidget* list,QWidget* shown,const QString& page){
+   auto* scroll=qobject_cast<QScrollArea*>(shown);auto* body=scroll?scroll->widget():shown;
    putgd::test::settle(20);const auto there=press(Qt::Key_Tab);auto back=press(Qt::Key_Backtab);std::reverse(back.begin(),back.end());++walked;
    if(there!=back)wrong.append(page+": Shift+Tab goes another way back");
    // The parts in the order they come: the header, the list, the page, and the header's window buttons.
-   QString parts;QRect before;QWidget* last=nullptr;for(auto* stop:there){const QChar part=header->isAncestorOf(stop)?'h':stop==list?'l':scroll->isAncestorOf(stop)?'p':'-';if(part!='-'&&!parts.endsWith(part))parts.append(part);
+   QString parts;QRect before;QWidget* last=nullptr;for(auto* stop:there){const QChar part=header->isAncestorOf(stop)?'h':stop==list?'l':shown->isAncestorOf(stop)?'p':'-';if(part!='-'&&!parts.endsWith(part))parts.append(part);
     if(part!='p')continue;
-    const QRect at(stop->mapTo(scroll->widget(),QPoint()),stop->size());
+    const QRect at(stop->mapTo(body,QPoint()),stop->size());
     if(last&&at.bottom()<before.top())wrong.append(QString("%1: Tab goes up from %2 to %3").arg(page,name(last),name(stop)));
     before=at;last=stop;}
    if(!parts.startsWith("hlp")||parts.count('p')!=1)wrong.append(page+": the parts come as "+parts);};
   for(const char* time:{"first","second"}){
    window.navigate("settings");auto* tabs=window.findChild<QTabWidget*>("settingsTabs");
-   for(const char* page:{"General","Capture","Output","Shorteners","Text","Shortcuts","Advanced"}){window.settings()->showPage(page);walk(window.findChild<QWidget*>("settingsNavigation"),qobject_cast<QScrollArea*>(tabs->currentWidget()),QString("%1, %2 time").arg(page,time));}
+   for(const char* page:{"General","Capture","Output","Shorteners","Text","Shortcuts","Advanced","Errors"}){window.settings()->showPage(page);walk(window.findChild<QWidget*>("settingsNavigation"),tabs->currentWidget(),QString("%1, %2 time").arg(page,time));}
    window.navigate("destinations");auto* scroll=window.findChild<QScrollArea*>("destinationScroll");auto* advanced=window.findChild<QToolButton*>("advancedSettings");
    for(const auto& [kind,settings]:kinds){QVERIFY(window.settings()->selectDestination("demo-"+kind));
     for(const bool open:{false,true}){if(open&&!advanced->isVisible())break;advanced->setChecked(open);walk(window.findChild<QWidget*>("destinationList"),scroll,QString("%1%2, %3 time").arg(kind,open?" with advanced settings":"",time));}}
