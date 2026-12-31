@@ -11647,23 +11647,29 @@ void testLostWheelStepsToTop() {
     check("and no row is lost after it", late.top && LostWheelHarness::ended(late) && late.whole);
     check("nor does it pass for a shorter notch", late.perNotch > 60);
   }
-  // It is drawn again as soon as the pointer comes, before the wheel turns, or in two parts.
-  for (int held : {40, 87, 347}) for (bool parts : {false, true}) {
+  // It is drawn again as soon as the pointer comes, before the wheel turns: whole, or the second half 30 ms later or
+  // only with the wheel. The page answers the wheel at once, or so late that the picture has rested before.
+  for (int held : {40, 87, 347}) for (int parts : {0, 1, 2}) for (int answer : {0, 200}) {
     int64_t drawnAt = -1;
+    bool answered = false;
     const Outcome early = LostWheelHarness::run("the pointer draws the top", [&](Page& p, SessionOptions& opts) {
       toTop(p, opts);
       p.page = makePage(320, 2600);
       p.rail = 0;
-      p.tick = [&, held, parts] {
+      p.tick = [&, held, parts, answer] {
         if (drawnAt < 0 && p.begun && p.here && p.steps == p.ups) drawnAt = p.time;
-        p.held = drawnAt < 0 ? held : parts && p.time < drawnAt + 30 ? held / 2 : 0;
+        const bool half = parts == 1 ? p.time < drawnAt + 30 : parts == 2 && p.steps == p.ups;
+        p.held = drawnAt < 0 ? held : half ? held / 2 : 0;
+        if (!answered && p.steps > p.ups) { answered = true; p.wheeled += answer; }
       };
     });
-    if (drawnAt < 0 || early.by != HandBack::None || !early.whole || early.perNotch <= 60)
-      std::printf("the pointer draws the top, held %d parts %d: drawn at %lld ms, top after %lld ms, %s by '%s' reached %d top %d whole %d gapless %d, %.1f px per notch, %d steps, %d up\n", held, parts,
+    // Drawn before the wheel turned, it is no answer to it: two notches would pass for one.
+    const bool notch = early.perNotch > 60 && (parts == 2 || early.perNotch < 120);
+    if (drawnAt < 0 || early.by != HandBack::None || !early.whole || !notch)
+      std::printf("the pointer draws the top, held %d parts %d answer %d: drawn at %lld ms, top after %lld ms, %s by '%s' reached %d top %d whole %d gapless %d, %.1f px per notch, %d steps, %d up\n", held, parts, answer,
                   static_cast<long long>(drawnAt), static_cast<long long>(early.topMs), toString(early.end), toString(early.by), early.reached, early.top, early.whole, early.gapless, early.perNotch, early.steps, early.ups);
     check("a top drawn when the pointer comes is not the person's scrolling", drawnAt >= 0 && early.by == HandBack::None);
-    check("nor loses a row or a part of the notch", early.top && LostWheelHarness::ended(early) && early.whole && early.perNotch > 60);
+    check("nor loses a row or a part of the notch", early.top && LostWheelHarness::ended(early) && early.whole && notch);
   }
   // No frame shows the jump: the first one after the step is already below the place the screen stood at. What the
   // screen never showed above it is not in the image, but nothing is left out from there on.

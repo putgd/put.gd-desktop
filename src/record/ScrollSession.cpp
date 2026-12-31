@@ -696,7 +696,12 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                 if (auto_) ++stats_.movedByPutgd;
                 else ++stats_.movedByUser;
                 if (auto_ && phase_ != Phase::Off) {
-                    stepMoved_ += d;
+                    // A screen that still showed the page further down when its top was proved (#4473: Firefox on Budgie
+                    // X11) jumps up, above the row the image began with, where a person who scrolls down and up again
+                    // does not get. If that comes with the pointer, before the wheel turns, it is no answer to the step.
+                    const long long lateUp = topUndrawn_ && d < 0 ? std::min<long long>(-d, r.addedTop) : 0;
+                    const bool beforeWheel = lateUp > 0 && stats_.steps == stats_.toTopSteps;
+                    if (!beforeWheel) stepMoved_ += d;
                     lastStepMove_ = std::abs(d);
                     if (r.joinedVideo) {
                         // This distance can span several notches. Measure the next one.
@@ -705,7 +710,7 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                         recoverTries_ = 0;
                     }
                     lastMoveAt_ = t;
-                    if (stepFirstMoveAt_ < 0 && stepSentAt_ >= 0) stepFirstMoveAt_ = t;
+                    if (stepFirstMoveAt_ < 0 && stepSentAt_ >= 0 && !beforeWheel) stepFirstMoveAt_ = t;
                     if (d > 0) {
                         missedStep_ = missedStep_ || stillSince_;
                         stillSince_ = false;
@@ -718,11 +723,8 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                     // after skipped ones went wherever the user had taken it.
                     // Nor is the proof's own step up (#3229), where the page did not come back down.
                     const bool ownStepUp = afterProof_ && (stats_.pxPerNotch <= 0 || -stepMoved_ <= (proofNotches_ + 1) * stats_.pxPerNotch);
-                    // Nor is a screen that still showed the page further down when its top was proved (#4473: Firefox on
-                    // Budgie X11). The pointer or the first step makes it jump up, above the row the image began with,
-                    // where a person who scrolls down and up again does not get.
-                    const bool lateTop = topUndrawn_ && r.addedTop > 0;
-                    if (d < 0 && phase_ != Phase::Recover && !r.recovered && !ownStepUp && !lateTop) upSinceStep_ -= d;
+                    // Nor is a late screen's jump to the page's top.
+                    if (d < 0 && phase_ != Phase::Recover && !r.recovered && !ownStepUp) upSinceStep_ += double(-d - lateUp);
                     if (d < 0 && upSinceStep_ >= std::max(height_ / 4.0, 2 * stats_.pxPerNotch) && phase_ != Phase::Recover) upPending_ = true;
                 }
                 lastStill_ = false;
