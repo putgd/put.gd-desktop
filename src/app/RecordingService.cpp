@@ -139,26 +139,29 @@ void RecordingService::discardStaging(const QString& root) {
 }
 bool RecordingService::drawsOnScreen() const {
     if (!session_ || !backend_ || stopping_) return false;
-    // GNOME on Wayland: the Shell extension draws the frame, not the helper.
-    if (shell_) return false;
     const auto state = session_->state;
     return state == RecordingState::Ready || state == RecordingState::Starting || state == RecordingState::Recording || state == RecordingState::Paused;
 }
 void RecordingService::clearScreen(std::function<void()> read) {
     if (!drawsOnScreen()) { read(); return; }
     auto waiting = std::make_shared<std::function<void()>>(std::move(read));
+    const bool clearShell = shell_ && session_->shellFrame;
+    auto pending = std::make_shared<int>(clearShell ? 2 : 1);
     const auto proceed = [waiting] { if (auto run = std::exchange(*waiting, {})) run(); };
+    const auto done = [pending, proceed](Error, QJsonObject) { if (--*pending <= 0) proceed(); };
     QTimer::singleShot(screenClearMs, this, proceed);
-    backend_->control(session_->op.id, "overlay", {{"clear", true}}, marshal(session_->generation, [proceed](Error, QJsonObject) { proceed(); }));
+    backend_->control(session_->op.id, "overlay", {{"clear", true}}, marshal(session_->generation, done));
+    if (clearShell) shell_->clearFrame(true, marshal(session_->generation, done));
 }
 std::function<void()> RecordingService::holdScreen() {
     if (!session_) return [] {};
     ++session_->screenClears;
-    // The last screenshot under way brings everything back. The helper also does by itself after a few seconds.
+    // The last screenshot under way brings everything back. The helper and shell extension also do by themselves after a few seconds.
     // A recording that ended meanwhile has nothing to bring back, and the next one is not this screenshot's.
     return [guard = QPointer<RecordingService>(this), generation = session_->generation] {
         if (!guard || guard->stopping_ || !guard->backend_ || !guard->session_ || guard->session_->generation != generation || --guard->session_->screenClears > 0) return;
         guard->backend_->control(guard->session_->op.id, "overlay", {{"clear", false}}, [](Error, QJsonObject) {});
+        if (guard->shell_ && guard->session_->shellFrame) guard->shell_->clearFrame(false, [](Error, QJsonObject) {});
     };
 }
 void RecordingService::shutdown() {

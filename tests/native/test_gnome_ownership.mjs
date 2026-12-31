@@ -1274,3 +1274,163 @@ print('PASS helper PID rejection and unauthorized caller refusal');
     Gio.MemoryOutputStream = savedMemStream;
     print('PASS Color Picker on-demand crop tiles coalesce sweeps, clamp edges, freeze click coords, propagate commit errors, and cancel cleanly');
 }
+
+// 11. Screen clearing during a recording (#4564): Hello capability, SetRecordingFrameClear hides/restores
+//     dimming and ring (including across moveBar and safety timeout), and Acquire coordinates ScreenWanted/ScreenClear/ScreenRead.
+{
+    const savedStage = context.global.stage;
+    const savedEmit = Gio.DBus.session.emit_signal;
+    const savedScreenshot = Shell.Screenshot;
+    const savedMemStream = Gio.MemoryOutputStream;
+    const savedWindowActors = context.global.get_window_actors;
+    const savedLayoutManager = context.Main.layoutManager;
+
+    const emitted = [];
+    Gio.DBus.session.emit_signal = (dest, path, iface, name, variant) => {
+        emitted.push({dest, path, iface, name, arg: variant?.value?.[0]});
+    };
+
+    // 11a. Hello advertises screenClearVersion: 1.
+    globalThis.Config = {PACKAGE_VERSION: '50.0'};
+    const {extension} = fixture();
+    extension.metadata = {version: 36};
+    Object.assign(extension, {_frameEpoch: 0, _frameCleared: false, _frameClearTimer: 0, _recordingFrame: null, _parentPid: () => residentPid});
+    const hello = await bridge(extension, 'HelloAsync', []);
+    assert.equal(hello.screenClearVersion, 1);
+
+    // 11b. SetRecordingFrameClear hides dim/ring actors, waits for after-paint, persists across moveBar, and restores.
+    const stageListeners = new Map();
+    let stageSerial = 0, redraws = 0;
+    context.global.stage = {
+        width: 1920, height: 1080,
+        connect(sig, fn) {const sid = ++stageSerial; stageListeners.set(sid, [sig, fn]); return sid;},
+        disconnect(sid) {stageListeners.delete(sid);},
+        queue_redraw() {redraws++;},
+    };
+    const emitPaint = () => {
+        for (const [sid, [sig, fn]] of [...stageListeners])
+            if (sig === 'after-paint') fn();
+    };
+    context.global.get_window_actors = () => [];
+    context.Main.layoutManager = {monitors: [{index: 0, x: 0, y: 0, width: 1920, height: 1080}], getWorkAreaForMonitor: () => ({x: 0, y: 0, width: 1920, height: 1080})};
+
+    const showReq = bridge(extension, 'ShowRecordingFrameAsync', [JSON.stringify({rect: [200, 150, 600, 400], kind: 'region', state: 'recording', pid: 0})]);
+    for (let i = 0; i < 42; i++) {await flush(); tick(50);}
+    await showReq;
+    assert.equal(extension._recordingFrame._actors.length > 0, true);
+    assert.equal(extension._recordingFrame._actors.every(a => a.visible), true);
+
+    let clearedReply = null;
+    bridge(extension, 'SetRecordingFrameClearAsync', [true]).then(r => {clearedReply = r;});
+    await flush();
+    // Actors hidden right away; reply waits for after-paint.
+    assert.equal(extension._recordingFrame._actors.every(a => !a.visible), true);
+    assert.equal(redraws > 0, true);
+    assert.equal(clearedReply, null);
+    emitPaint();
+    await flush();
+    assert.deepEqual(clearedReply, {clear: true});
+
+    // moveBar recreates dim strips while cleared; recreated actors stay hidden.
+    extension._recordingFrame.moveBar([200, 560, 200, 50]);
+    assert.equal(extension._recordingFrame._actors.every(a => !a.visible), true);
+
+    // Restoring brings all actors back and clears safety timer.
+    assert.deepEqual(await bridge(extension, 'SetRecordingFrameClearAsync', [false]), {clear: false});
+    assert.equal(extension._recordingFrame._actors.every(a => a.visible), true);
+    assert.equal(extension._frameClearTimer, 0);
+
+    // Safety timer restores automatically after 3000 ms if resident never calls clear=false.
+    const autoClear = bridge(extension, 'SetRecordingFrameClearAsync', [true]);
+    await flush();
+    emitPaint();
+    await autoClear;
+    assert.equal(extension._recordingFrame._actors.every(a => !a.visible), true);
+    tick(3000);
+    assert.equal(extension._recordingFrame._actors.every(a => a.visible), true);
+    assert.equal(extension._frameCleared, false);
+    extension._hideRecordingFrame();
+
+    // 11c. Acquire with clearScreen: true emits ScreenWanted, waits for ScreenClear (or 250 ms), and emits ScreenRead on success and failure.
+    const pngHeader = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+        0, 0, 0, 16, 0, 0, 0, 16, 8, 6, 0, 0, 0, 0, 0, 0]);
+    Gio.MemoryOutputStream = {
+        new_resizable: () => ({close() {}, steal_as_bytes: () => ({toArray: () => pngHeader})}),
+    };
+    let failShot = false;
+    let shotCalls = 0;
+    Shell.Screenshot = class {
+        screenshot_area() {
+            shotCalls++;
+            return failShot ? Promise.reject(new Error('synthetic shot failure')) : Promise.resolve();
+        }
+    };
+    const layout = [{identity: 'HEAD-1', logical: [0, 0, 1920, 1080], density: 1, rotation: 0, transform: 0, physical: [[1920, 1080]], serial: 1}];
+    extension._layout = async () => layout;
+    const baseLimits = {textBytes: 1024, imageBytes: 10 * 1024 * 1024, imagePixels: 4000000, maxFiles: 10, imageMimes: ['image/png']};
+
+    // Without clearScreen: neither ScreenWanted nor ScreenRead is emitted.
+    emitted.length = 0;
+    shotCalls = 0;
+    const idPlain = id();
+    await bridge(extension, 'PrepareAsync', [idPlain, 'desktop']);
+    const plainRes = await bridge(extension, 'AcquireAsync', [idPlain, JSON.stringify(baseLimits)]);
+    assert.equal(plainRes.error, undefined);
+    assert.equal(shotCalls, 1);
+    assert.equal(emitted.length, 0);
+
+    // With clearScreen: true -> waits for ScreenClear, captures, then emits ScreenRead.
+    emitted.length = 0;
+    shotCalls = 0;
+    const idCleared = id();
+    await bridge(extension, 'PrepareAsync', [idCleared, 'desktop']);
+    let acquireRes = null;
+    bridge(extension, 'AcquireAsync', [idCleared, JSON.stringify({...baseLimits, clearScreen: true})]).then(r => {acquireRes = r;});
+    await flush();
+    assert.deepEqual(emitted.map(e => [e.name, e.arg]), [['ScreenWanted', idCleared]]);
+    assert.equal(shotCalls, 0);
+    assert.deepEqual(await bridge(extension, 'ScreenClearAsync', [idCleared]), {});
+    await flush();
+    assert.equal(shotCalls, 1);
+    assert.equal(acquireRes.error, undefined);
+    assert.deepEqual(emitted.map(e => [e.name, e.arg]), [['ScreenWanted', idCleared], ['ScreenRead', idCleared]]);
+
+    // Stuck resident (no ScreenClear): proceeds after 250 ms without failing, still emits ScreenRead, and late ScreenClear is a no-op.
+    emitted.length = 0;
+    shotCalls = 0;
+    const idStuck = id();
+    await bridge(extension, 'PrepareAsync', [idStuck, 'desktop']);
+    acquireRes = null;
+    bridge(extension, 'AcquireAsync', [idStuck, JSON.stringify({...baseLimits, clearScreen: true})]).then(r => {acquireRes = r;});
+    await flush();
+    assert.deepEqual(emitted.map(e => [e.name, e.arg]), [['ScreenWanted', idStuck]]);
+    assert.equal(shotCalls, 0);
+    tick(250);
+    await flush();
+    assert.equal(shotCalls, 1);
+    assert.equal(acquireRes.error, undefined);
+    assert.deepEqual(emitted.map(e => [e.name, e.arg]), [['ScreenWanted', idStuck], ['ScreenRead', idStuck]]);
+    assert.deepEqual(await bridge(extension, 'ScreenClearAsync', [idStuck]), {});
+
+    // Failed screenshot still emits ScreenRead so everything comes back.
+    emitted.length = 0;
+    shotCalls = 0;
+    failShot = true;
+    const idFail = id();
+    await bridge(extension, 'PrepareAsync', [idFail, 'desktop']);
+    acquireRes = null;
+    bridge(extension, 'AcquireAsync', [idFail, JSON.stringify({...baseLimits, clearScreen: true})]).then(r => {acquireRes = r;});
+    await flush();
+    await bridge(extension, 'ScreenClearAsync', [idFail]);
+    await flush();
+    assert.equal(acquireRes.error !== undefined, true);
+    assert.deepEqual(emitted.map(e => [e.name, e.arg]), [['ScreenWanted', idFail], ['ScreenRead', idFail]]);
+
+    context.global.stage = savedStage;
+    Gio.DBus.session.emit_signal = savedEmit;
+    Shell.Screenshot = savedScreenshot;
+    Gio.MemoryOutputStream = savedMemStream;
+    context.global.get_window_actors = savedWindowActors;
+    context.Main.layoutManager = savedLayoutManager;
+    print('PASS GNOME screen clearing hides/restores recording frame and coordinates ScreenWanted/ScreenClear/ScreenRead');
+}
