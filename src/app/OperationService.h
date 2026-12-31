@@ -437,7 +437,7 @@ public:
  // Shared services run SQL, encoding, and file/network work on workers. Each
  // finished worker arms the idle heap reclamation once the resident is ready.
  // Shutdown suppresses replies and discards new work once the final drain begins.
- void background(std::function<QJsonObject(Error&)>,JsonReply);
+ void background(std::function<QJsonObject(Error&)>,JsonReply,QThread::Priority priority=QThread::InheritPriority);
  // A timed mutex, so a deletion can stop waiting for it when put.gd quits (#1602).
  std::shared_ptr<std::timed_mutex> objectLock(const Destination&,const QJsonObject&,const QString& candidate);
  // A provider that takes one request at a time for a destination (its credential
@@ -836,6 +836,7 @@ private:
  // reports a stale lock it failed to remove the same way as a live owner) is retried with a growing pause until it succeeds, so a fault that
  // passes does not leave the resident dead until the next start.
  void recoverJournal();
+ void scheduleQueryIndexes(int attempt=0);
  int recoveryRetryMs_=2000,recoveryAttempts_=0;
 };
 template<class T,class Start> T OperationService::storageRequest(Start start) {
