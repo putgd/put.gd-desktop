@@ -4432,6 +4432,9 @@ void SettingsWindow::showS3SettingsProblems(){
  if(field->property("shownFor")!=profileId_->text()){
   field->setProperty("shownFor",profileId_->text());field->setProperty("revealedFor",{});
   for(const auto* name:{"customEndpoint","advancedSettings"})if(auto* toggle=findControl<QAbstractButton*>(name);toggle&&toggle->property("openedForProblem").toBool()){toggle->setProperty("openedForProblem",false);toggle->setChecked(false);}
+  // #4507: ticked for a destination on a server of its own, whose address is in the field below. For the one shown, the box
+  // stays as the person set it.
+  if(auto* custom=findControl<QAbstractButton*>("customEndpoint"))custom->setChecked(providerType_->currentData()=="s3"&&!field->text().isEmpty()&&!s3AmazonEndpoint(field->text()));
  }
  updateRegionFeedback();
  const auto endpoint=providerType_->currentData()=="s3"?s3EndpointProblem(s3_["endpoint"]->text()):QString();
@@ -5445,6 +5448,12 @@ void SettingsWindow::saveRefused(SaveOperation op,const Error& error,const QJson
    for(auto* line:{status_,destinationStatus_}){plain(line);line->setProperty("errorCode",error.code);Ui::feedback(line,putgd::strings::settings::settings_window::not_saved_reason(label,error.message),true);}
    return;
   }
+  // #4500: a new destination without a bucket is unfinished, not wrong. The page says so at the top and under Bucket, and the
+  // login's row says what is missing. What the footer said about an earlier value goes; Region and Endpoint are the form's.
+  if(QStringList{"s3","backblaze-b2",gcs::providerId}.contains(submitted["provider"].toString())&&settingsInvalid(error.code)&&!acceptedHas(id)&&submitted["settings"].toObject()["bucket"].toString().isEmpty()){
+   for(auto* line:{status_,destinationStatus_})if(settingsInvalid(line->property("errorCode").toString())&&!QStringList{"region","endpoint"}.contains(line->property("errorField").toString()))Ui::feedback(plain(line),{});
+   placeConflictBanners();return;
+  }
   // The shown destination: the footer says why, about the values that were sent. A field's own
   // message stays the form's, so a refusal never lands under a value being typed.
   if(error.code=="s3_settings_invalid"&&!QStringList{"region","endpoint"}.contains(field)){
@@ -5752,7 +5761,7 @@ void SettingsWindow::refreshCredentialHint(){
    QStringList stored;for(const auto& value:hint["storedValues"].toArray())stored.append(value.toString());
    const bool keychain=hint["mode"]=="keychain";const bool loaded=hint["available"].toBool();
    const bool locked=hint.contains("locked")?hint["locked"].toBool():(keychain&&!loaded);
-   g->sftpPanel_->setStored(stored,!locked);
+   g->sftpPanel_->setStored(stored,!locked);QTimer::singleShot(0,g.data(),[g]{if(g)g->inspectSftp();});
    g->findControl<QPushButton*>("unlockCredentials")->setVisible(locked);
    g->credentialStates_[id]=QStringLiteral("available");g->refreshDestinationList();
    // #1892: the fields say what is stored (•••• stored, Clear); this row only says the keychain is locked.
@@ -6425,8 +6434,9 @@ void SettingsWindow::uploaderCommand(const QJsonObject& params,std::function<voi
  }
  reply({"invalid_request",putgd::strings::settings::settings_window::unknown_custom_uploader_action(),{}},{});
 }
-// #1871: reads what ssh resolves the shown SFTP destination to, once per saved address.
-QString SettingsWindow::sftpInspectKey()const{const auto settings=editedProfile()["settings"].toObject();return profileId_->text()+"|"+settings["server"].toString()+"|"+settings["user"].toString()+"|"+settings.value("keyFile").toString();}
+// #1871: reads what ssh resolves the shown SFTP destination to, once per saved address, and again when a password is stored
+// or cleared, which can change how it signs in (#4498).
+QString SettingsWindow::sftpInspectKey()const{const auto settings=editedProfile()["settings"].toObject();return profileId_->text()+"|"+settings["server"].toString()+"|"+settings["user"].toString()+"|"+settings.value("keyFile").toString()+"|"+(sftpPanel_&&sftpPanel_->passwordStored()?"password":"");}
 void SettingsWindow::inspectSftp(){
  if(!sftpPanel_||providerType_->currentData()!=SftpPanel::provider()||profileIndex_<0||initialProfile_||conflict_||saveUnderWay()||selectedDestinationChanged())return;
  const auto settings=editedProfile()["settings"].toObject();
@@ -6821,7 +6831,9 @@ void SettingsWindow::pollSetup(){
    if(job["kind"]=="testDestination")settings_.refreshSnapshot();
    if(pendingProtonSetup_==id){pendingProtonUrl_.clear();pendingProtonSetup_.clear();protonBrowserOpening_=false;if(protonBrowserRetry_)protonBrowserRetry_->hide();sizeProtonAccountButtons();}
    const bool sftpClearDone=job["sftpClear"].toString()=="true";
-   setupJobs_.removeAt(index);updateSetupButton();if(setupJobs_.isEmpty())setupTimer_->stop();
+   setupJobs_.removeAt(index);updateSetupButton();
+   // An SFTP address check that had to wait for this runs now.
+   if(setupJobs_.isEmpty()){setupTimer_->stop();QTimer::singleShot(0,this,[this]{if(destinationsBuilt_)inspectSftp();});}
    if(e)e.message=putgd::strings::settings::settings_window::setup_result_gone();
    else{const auto error=data["error"].toObject();e={error["code"].toString(),error["message"].toString(),error["details"].toObject()};}
    // Before the services' own handlers below: one of them can take the answer when its service is shown by now.

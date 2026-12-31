@@ -50,6 +50,9 @@ Resolved resolve(const QString& ssh, const QProcessEnvironment&, const QJsonObje
 // "Connects to files.example.com:2222 as alice with key id_ed25519 (agent)"; a key file chosen
 // in Settings (#1892) is the one named.
 QString resolvedLine(const Resolved&, bool password);
+// Whether the agent ssh would ask answers that it holds no key. A desktop often starts one that nobody ever used (#4498).
+bool agentIsEmpty(const Resolved&, const QProcessEnvironment&);
+bool agentIsEmpty(const QString& socket);
 QJsonObject toJson(const Resolved&);
 // The known_hosts lines that hold a key for `token` in `files`, by ssh-keygen -F (hashed names,
 // patterns and @cert-authority lines included), and the first file that had one. `error` is set

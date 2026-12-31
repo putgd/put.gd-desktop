@@ -348,6 +348,7 @@ void SftpPanel::clearTypedSecrets() {
     passphrase_->clear();
     loading_ = false;
 }
+bool SftpPanel::passwordStored() const { return stored_.contains(sftp::passwordKey()); }
 void SftpPanel::setStored(const QStringList& stored, bool known) {
     stored_ = stored;
     storedKnown_ = known;
