@@ -1,5 +1,6 @@
 #include "ExportProcess.h"
 #include "DebugLog.h"
+#include "core/ParentDeath.h"
 #include "RecordSession.h"
 #include <QDataStream>
 #include <QElapsedTimer>
@@ -65,8 +66,9 @@ bool unpack(const QByteArray& bytes, ExportRequest& request) {
         && RecordSession::parseEdit(fields["edit"].toObject(), request.durationUs, request.canvas, request.edit)
         && !recording::parseConfig(fields["config"].toObject(), request.config);
 }
+// Starts on a new line: a driver can have written half a one before.
 void say(const QJsonObject& line) {
-    std::printf("%s\n", QJsonDocument(line).toJson(QJsonDocument::Compact).constData());
+    std::printf("\n%s\n", QJsonDocument(line).toJson(QJsonDocument::Compact).constData());
     std::fflush(stdout);
 }
 // One process for one export. `answered` is false when it ended without saying how it went.
@@ -77,8 +79,7 @@ Error runProcess(const ExportRequest& request, ExportResult& result, const std::
     process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
     // The export never outlives the helper, however that ends.
     process.setChildProcessModifier([helper = ::getpid()] {
-        ::prctl(PR_SET_PDEATHSIG, SIGKILL);
-        if (::getppid() != helper) ::_exit(1);
+        if (!dieWithParent(helper, SIGKILL)) ::_exit(1);
     });
     process.start(program, {"--export", "-"});
     process.write(packed(request));
@@ -130,16 +131,18 @@ Error exportInProcess(const ExportRequest& request, ExportResult& result, const 
         progress(fraction);
     };
     bool answered = false;
-    auto error = runProcess(request, result, cancelled, forward, program, answered);
+    const auto error = runProcess(request, result, cancelled, forward, program, answered);
     if (answered || cancelled.load() || request.softwareOnly) return error;
     auto software = request;
     software.softwareOnly = true;
-    return runProcess(software, result, cancelled, forward, program, answered);
+    const auto second = runProcess(software, result, cancelled, forward, program, answered);
+    // Without a software encoder for the format, "Encoding failed" is what happened.
+    return second.code == "recording_unsupported" ? error : second;
 }
 
 int serveExport() {
     // The kernel names a process after the path it was started by, here "exe".
-    ::prctl(PR_SET_NAME, "putgd-record");
+    ::prctl(PR_SET_NAME, "putgd-record", 0L, 0L, 0L);
     installCrashLog();
     QFile input;
     ExportRequest request;
