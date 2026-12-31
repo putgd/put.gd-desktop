@@ -347,8 +347,11 @@ endif()
 # plugin (#189), which Debian, Ubuntu and Fedora ship apart from Qt GUI (GIF and
 # JPEG come with it). The AppImage carries it already.
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "libqt6sql6-sqlite, qt6-qpa-plugins, qt6-wayland, qt6-image-formats-plugins, libglib2.0-bin, hicolor-icon-theme, gtk-update-icon-cache")
-# After an update, a put.gd that is still running is told about it (#4571).
-install(FILES package-updated.sh DESTINATION "${CMAKE_INSTALL_DATADIR}/putgd")
+# After an update, a put.gd that is still running is told about it (#4571). An AppImage and Nix
+# have no package script to run it.
+if(NOT PUTGD_PACKAGE_TARGET MATCHES "^(appimage|nix)$")
+  install(FILES package-updated.sh DESTINATION "${CMAKE_INSTALL_DATADIR}/putgd")
+endif()
 if(PUTGD_PACKAGE_TARGET STREQUAL "archlinux")
   install(FILES "${PROJECT_SOURCE_DIR}/packaging/arch/putgd-updated.hook" DESTINATION "${CMAKE_INSTALL_DATADIR}/libalpm/hooks")
 endif()

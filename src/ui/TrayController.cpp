@@ -46,6 +46,7 @@
 #include <utility>
 #include <optional>
 #include <algorithm>
+#include "putgd/strings/resident.h"
 #include "putgd/strings/tray.h"
 #include "putgd/strings/core.h"
 
@@ -805,7 +806,14 @@ QString TrayController::completionMessage(const QJsonObject& operation,bool hasL
  
  const QString originalNote=operation["sensitive"].toObject()["original"].toObject()["status"]=="failed"?strings::tray::completion::original_not_saved():QString();
  if(!QStringList{"failed","partial","interrupted"}.contains(state)) {
-  if(localOnly)return copy=="copied"?strings::tray::completion::saved_locally_copied():copy=="failed"?strings::tray::completion::saved_locally_copy_failed():copy=="suppressed"?strings::tray::completion::saved_locally_copy_suppressed():strings::tray::completion::saved_locally();
+  if(localOnly) {
+   auto text=copy=="copied"?strings::tray::completion::saved_locally_copied():copy=="failed"?strings::tray::completion::saved_locally_copy_failed():copy=="suppressed"?strings::tray::completion::saved_locally_copy_suppressed():strings::tray::completion::saved_locally();
+   // #4571: meant to be uploaded, but the check for sensitive text couldn't run. Never leave that out.
+   const auto note=operation["note"].toString();
+   for(const auto& why:{strings::resident::operation_service::sensitive_check_updated(),strings::resident::operation_service::sensitive_check_failed()})
+    if(note.contains(why))text+=' '+why;
+   return text;
+  }
   // Whole sentences, said in order.
   QStringList parts{page?strings::tray::completion::album_uploaded():items.size()>1?strings::tray::completion::files_uploaded(items.size()):strings::tray::completion::uploaded()};
   // Image-only council 2026-12-08: an upload its own destination sent to the linked one says where and why.
