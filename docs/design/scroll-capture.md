@@ -234,6 +234,19 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   looks at the one found this way too. Highlighted lines keep their say in which offset fits best, and
   count for another pair that would fit as well. A list whose lines repeat exactly every few lines can
   still be placed a whole repeat away, as it can when nothing in it is highlighted.
+- Dolphin's file list puts the icon, name, size and date of a file on whole pixels each on its own.
+  In one step they can move by different numbers of rows on the same line, and no pair of offsets
+  fits whole rows ([#2708](https://github.com/putgd/put.gd-desktop/issues/2708)). `unevenLines()`
+  then looks at each column alone. Two columns are told apart by the gap between them, where at most
+  2% (`kGap`) of the rows show something that moves. In 98% of the rows they show (`kColumnsExact`)
+  the columns must match to the last cell at the same two neighbouring offsets, and no other place may
+  come as close. There may be at most eight (`kColumns`), because in running text every word would be one.
+- A side bar that scrolls by itself, a row further than the page, looks the same in a single step.
+  The columns are therefore used only once the capture has shown that they round (`ColumnRounding`):
+  the lines within one column took turns between the two offsets, or two columns that show the same
+  lines were a row apart in two places that don't overlap. A side bar moves as one piece, from one
+  place on, and its lines aren't the page's. Until then the frame is placed by whole rows, or refused,
+  as before. A line saved before that can have a row of pixels too many or too few.
 - Okular at 150% rounds the page's left edge again at every place, so the whole page can be a pixel
   further left or right than in the last frame, and no step up or down fits
   ([#4091](https://github.com/putgd/put.gd-desktop/issues/4091)). Only when none explains more than a tenth of
