@@ -13,6 +13,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -13358,10 +13359,12 @@ void testPageUnderBar() {
 // #4526: a box with its own scroll bar lies in the middle of the area when the
 // page ends, and the wheel that proves the end there turns the box.
 void testBoxAtPageEnd() {
-  constexpr int left = 60, right = 260, within = 60, inside = 2000;
+  constexpr int left = 60, right = 260, inside = 2000;
   const Buf rows = makePage(320, 9000);
   // loses: the first wheel step in the box is lost, after one on the way there.
-  for (const auto& [tall, loses] : {std::pair(180, false), std::pair(240, false), std::pair(240, true)}) {
+  // within: how far below the area's top the box begins, or how much of it lies above (#4583).
+  for (const auto& [tall, loses, within] : {std::tuple(180, false, 60), std::tuple(240, false, 60), std::tuple(240, true, 60),
+                                            std::tuple(240, false, -30), std::tuple(210, false, -10)}) {
     Page page;
     const int top = page.page.h - height + within;
     int turned = 0;
@@ -13373,7 +13376,7 @@ void testBoxAtPageEnd() {
     for (int y = 0; y < tall; ++y) draw(page.page, top + y, y);
     page.drawOver = [&] {
       for (int y = 0; y < tall; ++y)
-        if (const int at = top + y - page.at; at < height) draw(page.shot, at, turned + y);
+        if (const int at = top + y - page.at; at >= 0 && at < height) draw(page.shot, at, turned + y);
     };
     page.hears = [&](int n) {
       const int y = page.at + page.pointer.y - top;
