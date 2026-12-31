@@ -643,7 +643,6 @@ private slots:
   wait([&](JsonReply reply){operations_->cancel(cancelled,std::move(reply));});
   QCOMPARE(finished(cancelled)["state"].toString(),QString("cancelled"));QCOMPARE(returned["title"].toString(),QString("Cancelled album"));
   const auto retry=[&](const QString& id){Error refused;wait([&](JsonReply reply){operations_->retry(id,std::move(reply));},&refused);return refused;};
-  QCOMPARE(retry(cancelled).code,QString("page_not_checked"));
   QCOMPARE(phase(shared),QString("queued"));
   reading=false;
   const auto done=finished(shared);
@@ -656,6 +655,8 @@ private slots:
   readable=true;const auto refusal=retry(unread);QVERIFY2(!refusal,qPrintable(refusal.message));
   QCOMPARE(finished(unread)["state"].toString(),QString("completed"));
   PUTGD_TRY_COMPARE(operations_->diagnostics()["activeOperations"].toInt(),0);
+  // The cancelled album was never checked, so it is shared again only from its window.
+  QCOMPARE(retry(cancelled).code,QString("page_not_checked"));
  }
  void cgroupLeaf() {
   QVERIFY(UploadClient::leafUnitIsService("0::/user.slice/user-1000.slice/user@1000.service/app.slice/dbus-:1.2-org.gnome.Nautilus@0.service\n"));
