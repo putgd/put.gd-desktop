@@ -876,7 +876,7 @@ the [MCP helper](../automation/mcp.md#albums); this is the summary.
 
 | Session method | What it does |
 | --- | --- |
-| `page.share` | Shares `items` (1–50 `{historyId, caption?}`) or the saved draft (`fromDraft: true` with `expectRevision` and `destinationFingerprint`), with optional `title`, `profileId`, `encrypt` `{enabled, passphrase?}` and `sensitiveText`. Answers `{operationId}` or refuses before anything is built |
+| `page.share` | Shares `items` (1–50 `{historyId, caption?}`) or the saved draft (`fromDraft: true` with `expectRevision` and `destinationFingerprint`), with optional `title`, `profileId`, `encrypt` `{enabled, passphrase?}` and `sensitiveText`. Answers `{operationId}` or refuses before anything is built. Right after put.gd starts, the operation waits as `queued` until the saved credentials are read |
 | `page.inspect` | A page's title, items, `encrypted`, `encryptRequested`, `contentBytes` and `pageBytes`, from put.gd's own record |
 | `page.draft` | `get`, `set` (with the `revision` it read) or `discard` (optionally with the revision it confirmed) |
 | `page.addToDraft` | Exactly one of `historyIds` (History items, appended oldest first) and `paths` (images on this computer, copied as [above](#images-from-this-computer)); answers the draft plus `added`, `leftOut` and `overLimit` |

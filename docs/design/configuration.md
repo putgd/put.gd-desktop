@@ -290,7 +290,7 @@ load the file.
 | `preferences.editorRecentColors` | Optional, written by put.gd: up to 6 lowercase `#rrggbb` custom editor colors, most recent first |
 | `preferences.unhingedMode` | Optional boolean, default `false` ([#1937](https://github.com/putgd/put.gd-desktop/issues/1937)): text recognition, live recording's software encode, History's video posters and History's thumbnails may use more CPU threads, each within its own limits; the poster child also drops its extra nice +10. Settings → Advanced → Performance → Unhinged mode. The limits are in [Unhinged mode](text-recognition.md#unhinged-mode) |
 | `preferences.diagnostics.debugLogging` | Optional, default `false`: keep debug records in the persistent log. put.gd sets it back to `false` 24 hours after it was turned on ([diagnostics.md](diagnostics.md#debug-logging)) |
-| `preferences.diagnostics.packageFolder` | Optional absolute folder, or `null`: where **Create diagnostics package** and **Save diagnostics for this upload** save packages. Settings writes it when you choose a folder; omitted or `null` means `<archive root>/diagnostics/` ([diagnostics.md](diagnostics.md#diagnostics-package)) |
+| `preferences.diagnostics.packageFolder` | Optional absolute folder, or `null`: where **Create diagnostics package** and **Save diagnostics for this upload** save packages. Settings writes it when you choose a folder; omitted or `null` means `<archive root>/diagnostics/`, or put.gd's data folder when that can't be used ([diagnostics.md](diagnostics.md#diagnostics-package)) |
 
 Local saving and uploading are independent outputs. An upload route with a configured
 profile uploads; `archive.keepUploads: true` also saves a local copy before publication.
