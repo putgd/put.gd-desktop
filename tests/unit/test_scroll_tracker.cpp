@@ -11767,6 +11767,7 @@ struct LostWheelHarness {
     int64_t time = 0, wheeled = -1000, grewAt = 0, firstUpAt = -1;
     int height = 480, from = 0, to = 0, steps = 0, ups = 0, more = 0, film = 0;
     int rail = 0, over = 0;            // the page's left part that takes no wheel, and where the pointer is
+    int box = 1 << 20;                 // from here on a box that scrolls by itself takes the wheel
     bool plays = false;                // a video that stays in place
     bool glows = false;                // a part lights up under the pointer, and goes out 100 ms after it left
     int64_t litUntil = -1;
@@ -11802,7 +11803,7 @@ struct LostWheelHarness {
     bool scroll(int n) override {
       ++steps;
       if (n < 0 && ups++ == 0) firstUpAt = time;
-      if (const int ms = readAfter ? readAfter(steps) : 0; ms >= 0 && over >= rail) due.push_back({time + ms, n});
+      if (const int ms = readAfter ? readAfter(steps) : 0; ms >= 0 && over >= rail && over < box) due.push_back({time + ms, n});
       return true;
     }
     int offset() const { return from + int(std::lround((to - from) * std::clamp((time - wheeled) / glide, 0.0, 1.0))); }
@@ -11914,6 +11915,16 @@ void testLostWheelStepsBusy() {
   check("a page at its end from the start is handed back as before", LostWheelHarness::handedBack(atEnd) && atEnd.ups == 0 && atEnd.steps == 8);
   const Outcome small = LostWheelHarness::run("a page that fits", [](Page& p, SessionOptions&) { p.page = makePage(320, 480); });
   check("so is one that fits the region", LostWheelHarness::handedBack(small) && small.ups == 0 && small.steps == 8);
+
+  // #4583: a box that scrolls by itself fills the page but for its margins. The wheel is turned in the margin,
+  // as near to where the pointer rests as before.
+  const Outcome boxed = LostWheelHarness::run("a box beside the margin", [](Page& p, SessionOptions&) { p.box = 10; });
+  check("a box that begins 10 px from the page's side does not take the wheel", boxed.whole);
+  const auto entry = [](int x, int y) { const RunPoint e = ScrollSession::entryPoint({x, y}, edgeInsetPx, 48, 1000, 700); return std::pair(e.x, e.y); };
+  check("from the left, and from under the bar's left end, the wheel is turned in the left margin",
+        entry(-16, 233) == std::pair(5, 233) && entry(16, 734) == std::pair(5, 651));
+  check("from the right in the right margin", entry(1016, 233) == std::pair(994, 233));
+  check("from above or below the middle the way in stays short", entry(500, -16) == std::pair(500, 48) && entry(500, 716) == std::pair(500, 651));
 
   // The page reads a step only after it was busy, and has lost it if the pointer is gone by then.
   for (int busy : {60, 250, 700}) {

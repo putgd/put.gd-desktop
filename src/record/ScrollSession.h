@@ -299,9 +299,9 @@ public:
     SessionEnd run(const std::atomic<bool>& stop, const std::atomic<bool>& discard);
     const SessionStats& stats() const { return stats_; }
     const scroll::ScrollTracker& tracker() const { return *tracker_; }
-    // Where the wheel is turned: in the page's margin at the side edge the
-    // pointer rests nearest to, else the centre a third down, near the right
-    // edge, two thirds down.
+    // Where the wheel is turned: just inside the edge the pointer rests
+    // beyond, at a side edge in the page's margin, else the centre a third
+    // down, near the right edge, two thirds down.
     static RunPoint parkPoint(int position, int width, int height);
     static RunPoint entryPoint(RunPoint away, int edgeInset, int entryInset, int width, int height);
     // Where a visit first puts the pointer: this many pixels beside the wheel

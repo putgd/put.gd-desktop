@@ -1075,8 +1075,8 @@ void ScrollCapture::raiseAutoSurfaces() {
     }
     if (surfaceMode() == SurfaceMode::LayerShell && job_->rest) {
         // The wheel points as the session finds them (ScrollSession::wheelPoints),
-        // in desktop logical pixels: the entry at the side edge the pointer rests
-        // nearest to, and the three park points.
+        // in desktop logical pixels: the entry just inside the edge the pointer
+        // rests beyond, and the three park points.
         const int above = insideBar_.top() - rect_.top() - insideBarMargin();
         const int rows = barInside_ && above > rect_.height() / 4 ? above : rect_.height();
         const QPoint at = *job_->rest - rect_.topLeft();
