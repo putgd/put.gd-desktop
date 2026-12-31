@@ -94,6 +94,31 @@ private slots:
         escape(other);
         PUTGD_TRY_COMPARE(cancelled.size(), 1);
     }
+    // GNOME keeps its top bar and its dock above the selection, as this other window is.
+    void aRegionCanStartOverADesktopPanel() {
+        X11DesktopFixture panel;
+        auto* c = panel.connection;
+        const auto root = xcb_setup_roots_iterator(xcb_get_setup(c)).data->root;
+        const auto send = [&](uint8_t type, uint8_t detail, int16_t x, int16_t y) {
+            xcb_test_fake_input(c, type, detail, 0, root, x, y, 0);
+            xcb_flush(c);
+            putgd::test::settle(50);
+        };
+        QRect chosen;
+        SelectionOverlay selection;
+        connect(&selection, &SelectionOverlay::selected, this, [&](const QRect& area) { chosen = area; });
+        selection.start();
+        putgd::test::settle(100);
+        const uint32_t above = XCB_STACK_MODE_ABOVE;
+        xcb_configure_window(c, panel.window, XCB_CONFIG_WINDOW_STACK_MODE, &above);
+        send(XCB_MOTION_NOTIFY, 0, 40, 40);
+        send(XCB_BUTTON_PRESS, 1, 0, 0);
+        send(XCB_MOTION_NOTIFY, 0, 100, 80);
+        send(XCB_MOTION_NOTIFY, 0, 140, 120);
+        send(XCB_BUTTON_RELEASE, 1, 0, 0);
+        PUTGD_TRY_COMPARE(chosen, QRect(40, 40, 100, 80));
+        PUTGD_TRY_VERIFY(X11GrabbingClient(true).grabbed);
+    }
 };
 QTEST_MAIN(RecordingControlsX11Test)
 #include "test_recording_controls_x11.moc"

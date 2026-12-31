@@ -183,6 +183,34 @@ private slots:
   QCOMPARE(result->rectangle.size().toSize(),QSize(100,80));
  }
 
+ void selectionStartsOverADesktopPanel_data() {
+  QTest::addColumn<bool>("drag");
+  QTest::newRow("a drag selects")<<true;QTest::newRow("Esc cancels")<<false;
+ }
+ void selectionStartsOverADesktopPanel() {
+  // GNOME keeps its top bar and its dock above the selector: a window of another
+  // program lies over the place where the drag starts.
+  QFETCH(bool,drag);
+  X11DesktopFixture panel;auto* c=panel.connection;
+  const auto root=xcb_setup_roots_iterator(xcb_get_setup(c)).data->root;
+  const auto shown=[]{return std::ranges::any_of(QApplication::topLevelWidgets(),[](const QWidget* widget){return widget->objectName()=="putgd-region-overlay"&&widget->isVisible();});};
+  const auto send=[&](uint8_t type,uint8_t detail,int16_t x,int16_t y){xcb_test_fake_input(c,type,detail,0,root,x,y,0);xcb_flush(c);putgd::test::settle(50);};
+  X11Capture capture;Error error;const auto target=capture.freeze("region",error);QVERIFY2(!error,qPrintable(error.message));
+  X11SourceAdapter source;std::optional<RegionSelectionResult> result;
+  source.selectRegionFrozen(target,{},[&](RegionSelectionResult value){result=std::move(value);});
+  PUTGD_TRY_VERIFY(shown());
+  const uint32_t above=XCB_STACK_MODE_ABOVE;xcb_configure_window(c,panel.window,XCB_CONFIG_WINDOW_STACK_MODE,&above);
+  send(XCB_MOTION_NOTIFY,0,40,40);
+  auto pointer=x11::reply(xcb_query_pointer_reply(c,xcb_query_pointer(c,root),nullptr));QVERIFY(pointer);QCOMPARE(pointer->child,panel.window);
+  if(drag){send(XCB_BUTTON_PRESS,1,0,0);send(XCB_MOTION_NOTIFY,0,100,80);send(XCB_MOTION_NOTIFY,0,140,120);send(XCB_BUTTON_RELEASE,1,0,0);}
+  else {panel.key(XK_Escape,true);panel.key(XK_Escape,false);}
+  PUTGD_TRY_VERIFY(result);
+  if(drag){QVERIFY2(!result->error,qPrintable(result->error.message));QCOMPARE(result->rectangle.size().toSize(),QSize(100,80));}
+  else QCOMPARE(result->error.code,QString("cancelled"));
+  // Other programs can have the mouse and the keyboard again.
+  PUTGD_TRY_VERIFY(X11GrabbingClient(true).grabbed);
+ }
+
  void rawShortcutIsIgnoredWhileTheSessionIsLocked() {
   // A screen locker holds the keyboard too; the raw path must not capture
   // from a locked session (#341).
