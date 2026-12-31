@@ -183,7 +183,8 @@ FrameView ScrollTracker::onSameRows(const FrameView& given, LineSplit& split) {
       std::vector<uint8_t> hidden = excl_;
       for (size_t i = 0; i < hidden.size(); ++i) hidden[i] |= exclRef_[i];
       shift_ = unevenLines({{cur.cell.data(), cur.cellTex.data(), height_, cells_},
-                            {last_->cell.data(), last_->cellTex.data(), height_, cells_}, lastGiven_.data(), given_.data()},
+                            {last_->cell.data(), last_->cellTex.data(), height_, cells_}, lastGiven_.data(), given_.data(), given.data,
+                            given.stride, width_, opts_.cellPx, &rounding_},
                            cellLo_, cellHi_, hidden, closed_, opts_.blockRows, totals_.mismatched ? nullptr : &split);
       shiftOfLast_ = true;
       if (shift_ && shift_->gone >= 0) {
@@ -194,12 +195,14 @@ FrameView ScrollTracker::onSameRows(const FrameView& given, LineSplit& split) {
           goneRow_.assign(&taken_[size_t(row) * bytes], &taken_[size_t(row) * bytes] + bytes);
           const size_t block = size_t(row / opts_.blockRows) * cells_;
           for (int c = 0; c < cells_; ++c)
-            shift_->stays[size_t(shift_->gone) * cells_ + c] |= shift_->stays[size_t(row) * cells_ + c] | hidden[block + c] | closed_[block + c];
+            if (shift_->lacks[shift_->columnAt(c * opts_.cellPx)])
+              shift_->stays[size_t(shift_->gone) * cells_ + c] |= shift_->stays[size_t(row) * cells_ + c] | hidden[block + c] | closed_[block + c];
         }
       }
     }
   }
   given_ = cur.cell;
+  noteOverlays(given);
   if (!shift_) return given;
   taken_.resize(bytes * size_t(height_));
   const FrameView frame = straighten(given);
@@ -207,28 +210,73 @@ FrameView ScrollTracker::onSameRows(const FrameView& given, LineSplit& split) {
   return frame;
 }
 
+// Dolphin's status bar floats over the names of its list (#2708). Between two lines its
+// upright edge looks the same a step further down, as if it were the page. A line of
+// the page moves with it, both ends of an overlay's edge stay on their rows. What is
+// longer divides the columns of a table, and what repeats further down is in its rows.
+void ScrollTracker::noteOverlays(const FrameView& given) {
+  uprights_.clear();
+  overlay_.clear();
+  if (!rounding_.proved) return;
+  const auto at = [&](int x, int y) {
+    uint32_t v;
+    std::memcpy(&v, given.row(y) + size_t(x) * 4, 4);
+    return v & 0xFFFFFFu;
+  };
+  const auto edge = [&](int x, int y, uint32_t v) { return at(x, y) == v && at(x - 1, y) != v && at(x + 1, y) != v; };
+  constexpr int kLeast = 12;
+  std::vector<int> seenTo(size_t(width_), 0);
+  std::vector<Upright> found;
+  for (int y = 0; y + kLeast / 2 < height_; y += kLeast / 2)
+    for (int x = 1; x + 1 < width_; ++x) {
+      if (y < seenTo[size_t(x)]) continue;
+      const uint32_t v = at(x, y);
+      if (!edge(x, y, v) || !edge(x, y + kLeast / 2, v)) continue;
+      int from = y, to = y + 1;
+      while (from > 0 && edge(x, from - 1, v)) --from;
+      while (to < height_ && edge(x, to, v)) ++to;
+      seenTo[size_t(x)] = to;
+      if (to - from >= kLeast && 2 * (to - from) < height_) found.push_back({x, v, to - from, from});
+    }
+  std::sort(found.begin(), found.end());
+  const auto alike = [&](size_t a, size_t b) {
+    return b < found.size() && found[a].x == found[b].x && found[a].colour == found[b].colour && found[a].rows == found[b].rows;
+  };
+  for (size_t i = 0; i < found.size(); ++i)
+    if (!alike(i, i + 1) && (!i || !alike(i, i - 1))) uprights_.push_back(found[i]);
+  for (const Upright& u : uprights_) {
+    if (!std::binary_search(lastUprights_.begin(), lastUprights_.end(), u)) continue;
+    overlay_.resize(size_t(blockRowCount_) * cells_);
+    for (int y = u.from; y < u.from + u.rows; ++y)
+      overlay_[size_t(std::min(y / opts_.blockRows, blockRowCount_ - 1)) * cells_ + size_t(std::min(u.x / opts_.cellPx, cells_ - 1))] = 1;
+  }
+}
+
 FrameView ScrollTracker::straighten(const FrameView& given) {
   const size_t bytes = size_t(width_) * 4;
   straight_.resize(bytes * size_t(height_));
   for (int y = 0; y < height_; ++y) {
     uint8_t* out = &straight_[size_t(y) * bytes];
-    const bool gone = y == shift_->gone;
-    const int from = gone ? y : std::clamp(y + shift_->from[size_t(y)], 0, height_ - 1);
-    std::memcpy(out, gone ? goneRow_.data() : given.row(from), bytes);
-    if (from == y && !gone) continue;
-    // What stays on the screen didn't move with the lines. For a cell shared
-    // with a dynamic edge mark (#3257), leave its page-side sub-pixels
-    // straightened with the page.
-    const uint8_t *here = &shift_->stays[size_t(y) * cells_], *there = &shift_->stays[size_t(from) * cells_];
-    for (int c = 0; c < cells_; ++c) {
-      if (!here[c] && !there[c]) continue;
-      const int x0 = c * opts_.cellPx, x1 = std::min(width_, x0 + opts_.cellPx);
-      int keepLo = x0, keepHi = x1;
-      for (const PaneEdge& e : paneEdges_)
-        if (e.dynamic && e.sharedCell == c && e.xFrom < e.xTo && e.dir > 0)
-          keepHi = std::min(keepHi, e.xFrom);
-      if (keepLo < keepHi)
-        std::memcpy(out + size_t(keepLo) * 4, given.row(y) + size_t(keepLo) * 4, size_t(keepHi - keepLo) * 4);
+    for (size_t column = 0; column < shift_->columns.size(); ++column) {
+      const int left = shift_->columns[column], right = column + 1 < shift_->columns.size() ? shift_->columns[column + 1] : width_;
+      const bool gone = shift_->goneAt(y, column);
+      const int from = gone ? y : shift_->fromAt(y, column);
+      std::memcpy(out + size_t(left) * 4, (gone ? goneRow_.data() : given.row(from)) + size_t(left) * 4, size_t(right - left) * 4);
+      if (from == y && !gone) continue;
+      // What stays on the screen didn't move with the lines. For a cell shared
+      // with a dynamic edge mark (#3257), leave its page-side sub-pixels
+      // straightened with the page.
+      const uint8_t *here = &shift_->stays[size_t(y) * cells_], *there = &shift_->stays[size_t(from) * cells_];
+      for (int c = left / opts_.cellPx; c < cells_ && c * opts_.cellPx < right; ++c) {
+        if (!here[c] && !there[c]) continue;
+        const int keepLo = std::max(left, c * opts_.cellPx);
+        int keepHi = std::min(right, (c + 1) * opts_.cellPx);
+        for (const PaneEdge& e : paneEdges_)
+          if (e.dynamic && e.sharedCell == c && e.xFrom < e.xTo && e.dir > 0)
+            keepHi = std::min(keepHi, e.xFrom);
+        if (keepLo < keepHi)
+          std::memcpy(out + size_t(keepLo) * 4, given.row(y) + size_t(keepLo) * 4, size_t(keepHi - keepLo) * 4);
+      }
     }
   }
   return {straight_.data(), width_, height_, std::ptrdiff_t(bytes)};
