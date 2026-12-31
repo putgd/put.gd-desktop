@@ -60,8 +60,9 @@ private:
 // diagnostics.json, config.redacted.json, operations.json and logs/putgd.jsonl,
 // at most 20 MiB (the oldest log records go first). Packages are saved locally
 // only; the default folder <archive root>/diagnostics belongs to put.gd, which
-// keeps its newest 10 packages and none older than 30 days. A package saved
-// anywhere else is never deleted. See docs/design/diagnostics.md.
+// keeps its newest 10 packages and none older than 30 days. When that folder
+// can't be used, the same goes for diagnostics in put.gd's data folder (#4449).
+// A package saved anywhere else is never deleted. See docs/design/diagnostics.md.
 class DiagnosticsBundles final:public QObject {
  Q_OBJECT
 public:
@@ -70,6 +71,7 @@ public:
  static constexpr qint64 maximumSinceMs=365LL*24*60*60*1000;
  struct Context {
   QString databasePath,logsDirectory,defaultFolder,home;
+  QString fallbackFolder; // #4449: used when defaultFolder can't be; empty: none
   bool includeHistory=true;
   QString falseAlarmsDirectory; // #2134; empty: none
   QHash<QString,QString> roots; // path -> placeholder

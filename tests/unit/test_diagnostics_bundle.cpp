@@ -16,6 +16,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QScopeGuard>
+#include <unistd.h>
 #include "fixtures/Waits.h"
 using namespace putgd;
 namespace {
@@ -269,6 +270,26 @@ private slots:
   const auto logs=unzip(result["path"].toString())["logs/putgd.jsonl"].toString().split('\n',Qt::SkipEmptyParts);
   QCOMPARE(QJsonDocument::fromJson(logs.last().toUtf8()).object()["fields"].toObject()["index"].toInt(),19999);
   QVERIFY(QJsonDocument::fromJson(logs.first().toUtf8()).object()["fields"].toObject()["index"].toInt()>0);
+ }
+ // #4449: with the folder for saved files broken, the package goes to put.gd's data folder instead.
+ void brokenDefaultFolderFallsBack() {
+  QFile file(dir_.filePath("not-a-folder"));QVERIFY(file.open(QIODevice::WriteOnly));file.close();
+  auto context=this->context();context.defaultFolder=dir_.filePath("not-a-folder/diagnostics");context.fallbackFolder=dir_.filePath("data/diagnostics");
+  Error error;BundleRequest request;request.preview=true;
+  QCOMPARE(build(context,request,error)["folder"].toString(),context.fallbackFolder);QVERIFY(!error);QVERIFY(!QFileInfo::exists(context.fallbackFolder));
+  request.preview=false;const auto result=build(context,request,error);
+  QVERIFY2(!error,qPrintable(error.message));QCOMPARE(QFileInfo(result["path"].toString()).path(),context.fallbackFolder);
+  QVERIFY(QFileInfo::exists(result["path"].toString()));QVERIFY(!result["defaultFolder"].toBool());
+  // A folder where nothing can be saved. Root can write anywhere.
+  if(::geteuid()!=0){
+   const auto locked=dir_.filePath("locked");QVERIFY(QDir().mkpath(locked));QVERIFY(QFile::setPermissions(locked,QFile::ReadOwner|QFile::ExeOwner));
+   const auto unlock=qScopeGuard([&]{QFile::setPermissions(locked,QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner);});
+   context.defaultFolder=locked+"/other";
+   const auto saved=build(context,request,error);QVERIFY2(!error,qPrintable(error.message));QCOMPARE(QFileInfo(saved["path"].toString()).path(),context.fallbackFolder);
+  }
+  // Neither works: the error names the folder for saved files.
+  context.defaultFolder=dir_.filePath("not-a-folder/diagnostics");context.fallbackFolder=dir_.filePath("not-a-folder/data");
+  build(context,request,error);QCOMPARE(error.code,QString("diagnostics_output_unavailable"));QCOMPARE(error.details["path"].toString(),context.defaultFolder);
  }
  void defaultFolderKeepsTenRecentPackages() {
   QTemporaryDir folder;const auto now=QDateTime::currentDateTimeUtc();
