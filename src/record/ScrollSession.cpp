@@ -718,7 +718,13 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                     // after skipped ones went wherever the user had taken it.
                     // Nor is the proof's own step up (#3229), where the page did not come back down.
                     const bool ownStepUp = afterProof_ && (stats_.pxPerNotch <= 0 || -stepMoved_ <= (proofNotches_ + 1) * stats_.pxPerNotch);
-                    if (d < 0 && phase_ != Phase::Recover && !r.recovered && !ownStepUp) upSinceStep_ -= d;
+                    // Nor is a screen that still showed the page further down when its top was proved (#4473: Firefox on
+                    // Budgie X11). The first step down makes it jump up, above the row the image began with, where a
+                    // person who scrolls down and up again does not get. The step measures no notch either: 114 px less
+                    // 87 passed for 26, the next steps went past a whole screen and rows were lost. The next one does.
+                    const bool lateTop = r.addedTop > 0 && stats_.topReached && stats_.toTopSteps > 0 && stats_.steps - stats_.toTopSteps == 1;
+                    if (lateTop) stepFromRest_ = false;
+                    else if (d < 0 && phase_ != Phase::Recover && !r.recovered && !ownStepUp) upSinceStep_ -= d;
                     if (d < 0 && upSinceStep_ >= std::max(height_ / 4.0, 2 * stats_.pxPerNotch) && phase_ != Phase::Recover) upPending_ = true;
                 }
                 lastStill_ = false;

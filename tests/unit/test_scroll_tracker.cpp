@@ -11344,6 +11344,7 @@ struct LostWheelHarness {
     int64_t answerAt = 0;              // when the desktop says whether the pointer is still there
     std::shared_ptr<std::atomic<putgd::record::PointerCheck>> reply;
     int slack = 0;                     // how far past its end it can be pulled (GTK 4 on Plasma)
+    int held = 0;                      // the screen shows no place above this one until it is drawn again
     bool here = true, header = false, up = false;
     std::function<int(int)> readAfter;  // when the page reads this step, in ms; never if less than 0
     std::function<void()> tick;
@@ -11392,7 +11393,7 @@ struct LostWheelHarness {
         page = makePage(320, page.h + more);
         more = 0;
       }
-      shot = cropFrame(page, std::min(offset(), end()), height);
+      shot = cropFrame(page, std::min(std::max(offset(), held), end()), height);
       if (header && up) fillRect(shot, 0, 0, shot.w, 40, 30, 60, 90);
       if (film && offset() >= end() - 100 && offset() <= end()) fillFilm(shot, 80, film + end() - offset(), 240, film + 80 + end() - offset(), int(time / 40));
       if (plays) fillFilm(shot, 80, 200, 240, 280, int(time / 40));
@@ -11623,6 +11624,37 @@ void testLostWheelStepsToTop() {
     p.readAfter = [](int step) { return step > 3 ? -1 : 0; };
   });
   check("a page that stops answering on the way is not called done", LostWheelHarness::handedBack(gone));
+  // #4473, Firefox on Budgie X11: the page is at its top and the screen still shows it further down. The first step down
+  // draws it again, so the picture jumps up first, by less than a notch or by most of a screen, and may rest there.
+  for (int held : {40, 70, 87, 200, 347}) for (int rest : {0, 90}) {
+    const Outcome late = LostWheelHarness::run("the screen is late at the top", [&](Page& p, SessionOptions& opts) {
+      toTop(p, opts);
+      p.page = makePage(320, 7000);
+      p.rail = 0;
+      p.tick = [&p, held, rest] {
+        const bool down = p.steps > p.ups;
+        if (!down) p.held = held;
+        else if (p.held) { p.held = 0; p.wheeled = p.time + rest; }
+      };
+    });
+    check("a screen that is late at the top is not the person's scrolling", late.by == HandBack::None);
+    check("and no row is lost after it", late.top && LostWheelHarness::ended(late) && late.whole);
+  }
+  // A person who scrolls down and up again there is still the person, before the first step or during it.
+  for (bool before : {true, false}) for (int back : {200, 400}) {
+    int64_t downAt = -1;
+    bool up = false;
+    const Outcome person = LostWheelHarness::run("the person scrolls at the top", [&](Page& p, SessionOptions& opts) {
+      toTop(p, opts);
+      p.page = makePage(320, 7000);
+      p.rail = 0;
+      p.tick = [&, before, back] {
+        if (downAt < 0 && (before ? p.canvas.bottom() > 0 : p.steps > p.ups)) { downAt = p.time; p.turn(400); }
+        if (downAt >= 0 && !up && p.steps > p.ups && p.time - downAt >= 200) { up = true; p.turn(-back); }
+      };
+    });
+    check("scrolling up at the top pauses as before", up && person.by == HandBack::Scrolled && !person.reached);
+  }
 }
 
 // #3674: a playing video that fills the first screen. Going back doesn't find
