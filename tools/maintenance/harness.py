@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 
-PIN = '5c124b04498bad27adbc6a51cbefedf86a8c4e8c'
+PIN = '544ca1a12e79af778a7c9b1dd336f862b925326d'
 REMOTE = 'https://github.com/putgd/test-harness.git'
 
 

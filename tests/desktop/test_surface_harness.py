@@ -616,6 +616,9 @@ def test_pinned_registry_moves_the_update_checks_without_losing_claims(pin, monk
         'shortener_flows.destination_shorten': {'destinations.shorten-links'},
         'shortener_flows.history_shortened': {'history.shortened-details'},
         'shortener_flows.history_remove': {'history.shortened-remove'},
+        'starting.share_album': {'page.share'},
+        'starting.upload_files': {'shell.upload-menu-files'},
+        'tray.click_opens_putgd': {'notification.click-opens-putgd'},
     }.items():
         assert check not in offline
         offline[check] = actions
