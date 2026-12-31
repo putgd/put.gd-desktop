@@ -73,7 +73,6 @@ private:
  void accessibilityActiveChanged(bool active) override;
  void initializeSurfaces();
  void grabInput();
- xcb_window_t activeWindow(xcb_get_property_cookie_t)const;
  void observeCursor();
  // False once a button has ended the selection.
  bool button(bool press,int button,QPoint native);
@@ -132,8 +131,6 @@ private:
  QList<Surface> surfaces_;
  xcb_connection_t* connection_=nullptr;
  xcb_window_t root_=XCB_WINDOW_NONE;
- xcb_atom_t activeAtom_=XCB_ATOM_NONE;
- xcb_window_t initialActive_=XCB_WINDOW_NONE;
  xcb_cursor_t residentCursor_=XCB_CURSOR_NONE,handoffCursor_=XCB_CURSOR_NONE;
  std::function<void()> releasePointer_;
  std::function<void(int,int,int,int,const uint32_t*)> cursorObserver_;
