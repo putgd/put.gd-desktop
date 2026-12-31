@@ -47,6 +47,20 @@ external application input focus and take a temporary keyboard grab for Escape;
 dispatch releases the hotkey connection's passive grab before selection starts,
 including when trigger keys remain held.
 
+The other X11 desktops (GNOME, Plasma and Budgie on X11) use a different selector,
+`RegionOverlay`. The ruler and the color picker use it on every X11 desktop, Cinnamon
+included. A recording or a scrolling capture has its own, `SelectionOverlay`. Since
+#4468 both hold the mouse and the keyboard from opening to end, so a drag can start on
+a panel that the desktop keeps above every window, such as GNOME's top bar and dock
+(#4467). A right click there cancels. The X server frees both when put.gd or the
+helper is killed.
+
+GNOME Shell on X11 can crash here through a fault of its own, seen with mutter 46.2:
+another program teleports the pointer with `XWarpPointer` during or right after a
+selection, on a shell that has not yet seen the mouse on its top bar. Mouse moves and
+XTEST motion did not cause it, and put.gd moves the pointer only through XTEST. #4468
+has the runs.
+
 Pixels are acquired after the selection surfaces are removed. On an identified
 Cinnamon/Muffin session, the native compositor screenshot service captures its
 scene into private files. Its D-Bus reply can precede the PNG write
