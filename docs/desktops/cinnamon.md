@@ -53,8 +53,9 @@ included. A recording or a scrolling capture has its own, `SelectionOverlay`. Si
 #4468 each of the two holds the mouse and the keyboard from opening to end, so a drag
 can start on a panel that the desktop keeps above every window, such as GNOME's top bar
 and dock (#4467). A right click there cancels. The X server frees the mouse and the
-keyboard when put.gd or the helper is killed. `RegionOverlay` waits until another
-program's open menu lets go of the mouse. `SelectionOverlay` asks for the mouse once, so
+keyboard when put.gd or the helper is killed. While another program's
+menu holds the mouse, `RegionOverlay` waits a limited time for it and then ends with an
+error. `SelectionOverlay` asks for the mouse once, so
 after such a menu a drag from a panel does nothing.
 
 GNOME Shell on X11 can crash here through a fault of its own, seen with mutter 46.2:
