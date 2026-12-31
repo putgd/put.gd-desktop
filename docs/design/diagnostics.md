@@ -1007,20 +1007,23 @@ destination settings** when they were for one session only).
   error, or Test connection failed (with the destination's own message).
 
 A failed, partial or interrupted operation's notification has a **Save diagnostics
-for this upload** button, and so do failed History rows (in the inspector and the row
-menu). Each builds a package for that one operation, in the remembered folder or the
-default one. The resident then posts **Diagnostics saved** with the file name,
+for this upload** button, and so do failed History rows (in the inspector and the
+row menu). Each builds a package for that one operation, in the remembered folder or
+the default one. The resident then posts **Diagnostics saved** with the file name,
 size and folder, and a **Show in folder** button; after an upload from the dialog it
 also says where the package went, or why it wasn't uploaded. Notification buttons
-need the desktop's notification server to support actions (GNOME, Plasma and
-Cinnamon do). Plain notifications ask for 10 seconds. On GNOME Shell and Plasma a
+need the desktop's notification server to support actions (GNOME, Plasma, Cinnamon
+and Budgie do). Plain notifications ask for 10 seconds. On GNOME Shell and Plasma a
 notification with buttons does too: both keep it, buttons and all, in their
-notification lists after the popup. Elsewhere, including Cinnamon, it is sent with
-the `resident` hint and `expire_timeout` 0 (#151): Cinnamon otherwise removes an
-app's notifications as soon as one of its windows takes focus, and with them the
-buttons. put.gd closes a resident notification itself once a button or its body is
-clicked. The server is identified by `GetServerInformation`. The History row offers
-the same action.
+notification lists after the popup. Plasma does that only for a notification that
+names put.gd's desktop entry (#4510). Budgie shows every notification for 6 to 12
+seconds, whatever is asked, and its list has no buttons, so there a notification
+with buttons asks for 12. Elsewhere, including Cinnamon, it is sent with the
+`resident` hint and `expire_timeout` 0 (#151): Cinnamon otherwise removes an app's
+notifications as soon as one of its windows takes focus, and with them the buttons.
+put.gd closes a resident notification itself once a button or its body is clicked.
+The server is identified by `GetServerInformation`. The History row offers the same
+action.
 
 **Show in folder** is the session method `diagnostics.reveal` with an absolute `path`
 (MCP `show_diagnostics_package`). It asks the file manager to select the package
