@@ -293,7 +293,7 @@ TrayController::TrayController(OperationService& operations,
   // A prompt announced during the capture, if it still waits (#1829).
   for(const auto& id:std::exchange(heldSensitivePrompts_,{}))if(operations_.sensitivePromptWaiting(id))announceSensitivePrompt(id);
   for(const auto& view:std::exchange(heldRefusalViews_,{}))showView(view);
-  for(const auto& n:std::exchange(heldNotices_,{}))notifyMessage(n.code,n.title,n.message,n.warning,n.link,n.diagnosticsOperation,n.revealPath,n.diagnosticsLabel,n.chooseProfile);
+  for(const auto& n:std::exchange(heldNotices_,{}))notifyMessage(n.code,n.title,n.message,n.warning,n.link,n.diagnosticsOperation,n.revealPath,n.diagnosticsLabel,n.chooseProfile,n.historyItem);
  },Qt::QueuedConnection);
  // A recording that ended itself on its byte budget says why (#225).
  connect(&operations_.recording(),&RecordingService::budgetStopped,this,[this](const QString&,const QJsonObject& stop) {
@@ -323,7 +323,7 @@ TrayController::TrayController(OperationService& operations,
    else if(key==chooseOtherUploadsKey||key==NativeTray::openWindowKey){
     const auto previousToken=std::exchange(activationToken_,token);const auto previousUser=std::exchange(userInitiated_,true);
     const auto restore=qScopeGuard([this,previousToken,previousUser]{activationToken_=previousToken;userInitiated_=previousUser;});
-    if(key==chooseOtherUploadsKey)chooseOtherUploads(value);else showHistory();
+    if(key==chooseOtherUploadsKey)chooseOtherUploads(value);else showHistoryItem(value);
    }
   });
   connect(native_.get(), &NativeTray::menuAboutToShow,this,&TrayController::refreshMenu);
@@ -475,7 +475,7 @@ TrayController::TrayController(OperationService& operations,
    // A failed upload offers a diagnostics package for just that operation (#122).
    const auto diagnostics=state!="completed"&&guard->saveDiagnostics_?operation["id"].toString():QString{};
    if (QStringList{"completed", "partial", "failed", "interrupted"}.contains(state))
-    guard->notifyMessage("operation_" + state,completionTitle(operation),completionMessage(operation,!link.isEmpty()),failed,link,diagnostics,{},diagnosticsActionText(operation));
+    guard->notifyMessage("operation_" + state,completionTitle(operation),completionMessage(operation,!link.isEmpty()),failed,link,diagnostics,{},diagnosticsActionText(operation),{},firstHistoryItem({operation}));
   });
  });
 }
@@ -525,6 +525,11 @@ FailureText failureReason(const QJsonObject& error) {
  if(const auto known=knownReason(error))return {known->clause(),{}};
  return {{},error["message"].toString()};
 }
+}
+QString TrayController::firstHistoryItem(const QList<QJsonObject>& operations) {
+ for(const auto& operation:operations)for(const auto& value:operation["items"].toArray())
+  if(const auto id=value.toObject()["artifact"].toObject()["id"].toString();!id.isEmpty())return id;
+ return {};
 }
 QString TrayController::diagnosticsActionText(const QJsonObject& operation) {
  // A failed acquisition has no items and never reached a destination. Local-only
@@ -648,7 +653,7 @@ void TrayController::collectSplitPart(const QJsonObject& operation) {
  const auto notice=requestNotice(ordered,[&snapshot](const QString& profileId){const auto label=snapshot.profiles.value(profileId).value("label").toString().trimmed();return label.isEmpty()?profileId:label;});
  if(notice.refusal){notifyRefusal(notice.refusal);return;}
  if(notice.message.isEmpty())return;
- notifyMessage("operation_request",notice.title,notice.message,notice.warning,{},saveDiagnostics_?notice.diagnosticsOperation:QString(),{},notice.diagnosticsOperation.isEmpty()?QString():strings::tray::tray_controller::save_diagnostics_upload());
+ notifyMessage("operation_request",notice.title,notice.message,notice.warning,{},saveDiagnostics_?notice.diagnosticsOperation:QString(),{},notice.diagnosticsOperation.isEmpty()?QString():strings::tray::tray_controller::save_diagnostics_upload(),{},firstHistoryItem(ordered));
 }
 // Image-only council 2026-12-08, build note 1 (Sol A3, A5, A15, A16, A20-A22): one notice for a split request, from
 // every part's finished record. Each part is first reduced to what happened to it, then the request is said from those:
@@ -897,6 +902,7 @@ TrayController::~TrayController() {
 #ifdef Q_OS_LINUX
  // Plasma keeps a notice's buttons in its list after put.gd quits, where they would do nothing (#3960).
  if(trayServer_=="Plasma"&&QDBusConnection::sessionBus().isConnected())for(const uint id:trayActions_.keys()){
+  if(!NativeTray::hasButton(trayActions_.value(id)))continue;
   auto close=QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","CloseNotification");
   close<<id;QDBusConnection::sessionBus().asyncCall(close);
  }
@@ -1161,6 +1167,7 @@ void TrayController::showStage(Activity stage) {
 void TrayController::activate() { showSettings(); }
 void TrayController::showSettings() { showView("settings"); }
 void TrayController::showHistory() { showView("history"); }
+void TrayController::showHistoryItem(const QString& historyId) { showView(historyId.isEmpty() ? QStringLiteral("history") : "history:" + historyId); }
 void TrayController::runMenuCommand(const QString& action,const QString& token) {
  // #2081: work that reads the screen waits until the menu it was chosen from is gone.
  // Only the two menus call this; hotkeys, the main window and session methods never wait.
@@ -1442,10 +1449,10 @@ int TrayController::closeOwnNotifications(std::function<void()> gone,int plasmaP
  return 0;
 #endif
 }
-void TrayController::notifyMessage(const QString& code, const QString& title, const QString& message, bool warning,const QUrl& link,const QString& diagnosticsOperation,const QString& revealPath,const QString& diagnosticsLabel,const QString& chooseProfile) {
- Q_UNUSED(link);Q_UNUSED(diagnosticsOperation);Q_UNUSED(revealPath);Q_UNUSED(diagnosticsLabel);
+void TrayController::notifyMessage(const QString& code, const QString& title, const QString& message, bool warning,const QUrl& link,const QString& diagnosticsOperation,const QString& revealPath,const QString& diagnosticsLabel,const QString& chooseProfile,const QString& historyItem) {
+ Q_UNUSED(link);Q_UNUSED(diagnosticsOperation);Q_UNUSED(revealPath);Q_UNUSED(diagnosticsLabel);Q_UNUSED(historyItem);
  if(holdNotices_&&operations_.scroll().active()){
-  if(heldNotices_.size()<32)heldNotices_.append({code,title,message,warning,link,diagnosticsOperation,revealPath,diagnosticsLabel,chooseProfile});
+  if(heldNotices_.size()<32)heldNotices_.append({code,title,message,warning,link,diagnosticsOperation,revealPath,diagnosticsLabel,chooseProfile,historyItem});
   return;
  }
  // Each toast, so "a toast appeared" can be matched to its cause (#250). The
@@ -1459,6 +1466,8 @@ void TrayController::notifyMessage(const QString& code, const QString& title, co
  if(!revealPath.isEmpty())actions.append({showInFolderKey,putgd::strings::tray::tray_controller::show_in_folder(),revealPath});
  // A rule refusal Other uploads can fix: the button and a click on the notice open the setting.
  if(!chooseProfile.isEmpty())actions.append({chooseOtherUploadsKey,chooseOtherUploadsLabel(),chooseProfile,true});
+ // History has what a failure's notice offers too, so a click there loses nothing.
+ if(!historyItem.isEmpty()||!diagnosticsOperation.isEmpty())actions.append({NativeTray::openWindowKey,putgd::strings::tray::menu::open_putgd(),historyItem});
  if (native_) {
   // No notification server answered: a refusal opens the non-error dialog instead of being dropped.
   std::function<void()> undelivered;
@@ -1518,24 +1527,25 @@ void TrayController::showTrayMessage(const QString& title, const QString& messag
 }
 void TrayController::askCapabilities(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions) {
  auto bus=QDBusConnection::sessionBus();
- if(!bus.isConnected()||(actions.isEmpty()&&!trayServer_.isEmpty())){sendTrayMessage(title,message,warning,actions);return;}
+ const bool button=std::any_of(actions.cbegin(),actions.cend(),[](const NotificationAction& action){return action.key!=NativeTray::openWindowKey;});
+ if(!bus.isConnected()||(!button&&!trayServer_.isEmpty())){sendTrayMessage(title,message,warning,actions);return;}
  if(!trayServerWatcher_){
   // A server that is gone took its notices along: their numbers mean other apps' notices to the next one.
   trayServerWatcher_=new QDBusServiceWatcher("org.freedesktop.Notifications",bus,QDBusServiceWatcher::WatchForOwnerChange,this);
   connect(trayServerWatcher_,&QDBusServiceWatcher::serviceOwnerChanged,this,[this](const QString&,const QString& before,const QString&){if(!before.isEmpty()){trayServer_.clear();trayActions_.clear();trayOpen_.clear();trayListed_.clear();}});
  }
- // The server's name says how long it needs to show a notice with buttons, and what a click on one without does.
+ // The server's name says how long it needs to show a notice with buttons, and whether a click on it can open put.gd.
  auto* named=new QDBusPendingCallWatcher(bus.asyncCall(QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","GetServerInformation")),this);
  connect(named,&QDBusPendingCallWatcher::finished,this,[this,title,message,warning,actions](QDBusPendingCallWatcher* p) {
   p->deleteLater();
   const QDBusPendingReply<QString,QString,QString,QString> server=*p;trayServer_=server.isValid()?server.argumentAt<0>():QString();
-  if(actions.isEmpty()){sendTrayMessage(title,message,warning,actions);return;}
   // A server with no buttons, like UKUI's, would keep the notice up with nothing to press.
   auto* asked=new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","GetCapabilities")),this);
   connect(asked,&QDBusPendingCallWatcher::finished,this,[this,title,message,warning,actions](QDBusPendingCallWatcher* p) {
    p->deleteLater();
    const QDBusPendingReply<QStringList> capabilities=*p;
-   sendTrayMessage(title,message,warning,capabilities.isValid()&&!capabilities.value().contains("actions")?QList<NotificationAction>{}:actions);
+   trayTakesActions_=!capabilities.isValid()||capabilities.value().contains("actions");
+   sendTrayMessage(title,message,warning,trayTakesActions_?actions:QList<NotificationAction>{});
   });
  });
 }
@@ -1547,7 +1557,7 @@ void TrayController::sendTrayMessage(const QString& title, const QString& messag
   trayBalloon_=true;disconnect(trayRestartClick_);
   const auto icon=warning?QSystemTrayIcon::Warning:QSystemTrayIcon::Information;
   // The balloon already says what failed or where the package is, and a click on it does nothing more.
-  if(actions.isEmpty()||actions.first().key==QLatin1String(saveDiagnosticsKey)||actions.first().key==QLatin1String(showInFolderKey)){tray->showMessage(title,message,icon);return;}
+  if(actions.isEmpty()||actions.first().key==QLatin1String(saveDiagnosticsKey)||actions.first().key==QLatin1String(showInFolderKey)||actions.first().key==QLatin1String(NativeTray::openWindowKey)){tray->showMessage(title,message,icon);return;}
   // A waiting sensitive text prompt (#1829): a click on the balloon brings it forward.
   // A rule refusal Other uploads can fix: a click on the balloon opens the setting, as the notice's button does (CodeRabbit).
   if(actions.first().key==QLatin1String(chooseOtherUploadsKey)){
@@ -1571,7 +1581,7 @@ void TrayController::sendTrayMessage(const QString& title, const QString& messag
  auto bus=QDBusConnection::sessionBus();
  if(!bus.isConnected()){fallback();return;}
  if(trayMessagesInFlight_>=8)return;
- const auto notice=NativeTray::notice(trayServer_,title,message,warning,{},actions);const auto values=notice.values;
+ const auto notice=NativeTray::notice(trayServer_,title,message,warning,{},actions,trayTakesActions_);const auto values=notice.values;
  if(!values.isEmpty()&&!trayActionsConnected_)trayActionsConnected_=bus.connect("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","ActionInvoked",this,SLOT(trayNotificationAction(uint,QString)));
  const auto generation=trayNoticeGeneration_;
  ++trayMessagesInFlight_;
@@ -1584,7 +1594,12 @@ void TrayController::sendTrayMessage(const QString& title, const QString& messag
    return;
   }
   if(reply.isValid()&&trayKnownClosed_.contains(reply.value()))return;
-  if(reply.isValid()&&!values.isEmpty())trayActions_.insert(reply.value(),values);
+  if(reply.isValid()&&!values.isEmpty()){
+   trayActions_.insert(reply.value(),values);
+   // A server may never say that it dropped a notice: only those with a button are all kept.
+   QList<uint> plain;for(auto it=trayActions_.cbegin();it!=trayActions_.cend();++it)if(!NativeTray::hasButton(it.value()))plain.append(it.key());
+   if(plain.size()>64)trayActions_.remove(*std::min_element(plain.cbegin(),plain.cend()));
+  }
   if(reply.isValid()){trayOpen_.append(reply.value());if(listed)trayListed_[reply.value()].start();else trayListed_.remove(reply.value());if(trayOpen_.size()>16)trayListed_.remove(trayOpen_.takeFirst());}
   const auto error=p->error().type();
   if(error==QDBusError::ServiceUnknown||error==QDBusError::UnknownObject||error==QDBusError::UnknownInterface||error==QDBusError::UnknownMethod)fallback();
@@ -1600,7 +1615,7 @@ void TrayController::trayNotificationAction(uint id,const QString& key) {
   const auto chosen=value.section('\n',0,0),argument=value.section('\n',1);
   if(chosen==chooseOtherUploadsKey)chooseOtherUploads(argument);
   else if(chosen=="show-sensitive")operations_.raiseSensitivePrompt(argument,{});
-  else if(chosen==NativeTray::openWindowKey)showHistory();
+  else if(chosen==NativeTray::openWindowKey)showHistoryItem(argument);
   return;
  }
  if(key==saveDiagnosticsKey)saveDiagnostics(value);

@@ -1207,7 +1207,7 @@ int main(int argc,char* argv[]) {
  // that failed already reports through ui.failure below, and one that is stopping is put.gd quitting: neither repeats.
  putgd::TrayController tray(operations,[&](const QString& requested,const QString& activationToken){if(handingOver)return;startupRecovery.stop();
   if(putgd::nativeUpgrade::replaced(QCoreApplication::applicationPid())&&
-     putgd::host::startDetached("/usr/bin/putgd-launcher",requested=="history"?QStringList{"--history"}:QStringList{}))return;
+     putgd::host::startDetached("/usr/bin/putgd-launcher",requested=="history"||requested.startsWith("history:")?QStringList{"--history"}:QStringList{}))return;
   ui.activate(requested,[&](putgd::Error error){const auto state=ui.status().value("state").toString();if(error&&state!="failed"&&state!="stopping")tray.notifyFailure(error);},activationToken);},quitApplication);
  // Native shortcuts use the tray feedback with selection-safe re-entry handling.
  const auto requested=[&tray,&recordingShortcut,&handingOver](const QString& action){if(!recordingShortcut&&!handingOver)tray.invokeShortcut(action);};
