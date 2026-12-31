@@ -1407,7 +1407,7 @@ private slots:
         const auto save = [&](const QJsonArray& all) {
             auto doc = settings.document();
             doc["shorteners"] = all;
-            return !settings.save(doc, settings.revision());
+            return bool(settings.save(doc, settings.revision()));
         };
         const auto state = [&](const char* id = "test") { return setup.shortenerStatus()[id].toString(); };
         QJsonObject def{{"service", "shlink"}, {"baseUrl", f.base}, {"id", "test"}, {"label", "Test"}};
