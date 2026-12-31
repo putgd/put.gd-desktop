@@ -186,6 +186,9 @@ private slots:
                 const auto n = ::recv(client, request, sizeof request, MSG_WAITALL);
                 if (asked) *asked = n == 5 && request[3] == 1 && request[4] == 11;
                 if (!reply.isEmpty() && ::send(client, reply.constData(), size_t(reply.size()), MSG_NOSIGNAL) < 0) qWarning("no reply sent");
+                // An agent keeps the connection open; whoever asked closes it.
+                char more;
+                if (!reply.isEmpty() && ::recv(client, &more, 1, 0) > 0) qWarning("more than one request");
                 ::close(client);
             });
             const bool empty = sftp::agentIsEmpty(socket);

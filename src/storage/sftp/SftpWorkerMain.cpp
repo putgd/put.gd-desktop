@@ -443,7 +443,7 @@ private:
         auto resolved = resolve(program, env, settings_, error);
         if (error) return {{"sshInstalled", true}};
         // The agent is only asked when its answer decides what the line says.
-        if (request_["passwordSet"].toBool() && resolved.agent && resolved.identityFiles.isEmpty() && agentIsEmpty(resolved, env)) resolved.agent = false;
+        if (request_["passwordSet"].toBool() && resolved.agent && resolved.chosenKey.isEmpty() && resolved.identityFiles.isEmpty() && agentIsEmpty(resolved, env)) resolved.agent = false;
         // Inspect learns only whether a password is set, never the password.
         return {{"sshInstalled", true}, {"resolved", toJson(resolved)}, {"line", resolvedLine(resolved, request_["passwordSet"].toBool())}};
     }

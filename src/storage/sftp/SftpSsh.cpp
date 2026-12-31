@@ -189,6 +189,7 @@ bool agentIsEmpty(const QString& socket) {
             if (n < 0 && errno == EINTR) continue;
             if (n <= 0) break;
             got += size_t(n);
+            if (std::memcmp(answer, none, got) != 0) break;   // a refusal is shorter, and the agent keeps the connection open
         }
     ::close(fd);
     return got == sizeof answer && std::memcmp(answer, none, sizeof none) == 0;
