@@ -61,6 +61,7 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QWindow>
 #include "putgd/strings/core.h"
 #include "putgd/strings/editor.h"
 
@@ -1521,7 +1522,12 @@ void EditorWindow::closeEvent(QCloseEvent* event){
  event->ignore();requestCancel();
 }
 void EditorWindow::showEvent(QShowEvent* event){
- QWidget::showEvent(event);if(!shown_){shown_=true;placeProperties();canvas_->fit();canvas_->setFocus();}
+ QWidget::showEvent(event);
+ if(auto* handle=windowHandle();handle&&handle!=screenHandle_){
+  screenHandle_=handle;
+  connect(handle,&QWindow::screenChanged,this,[this]{if(canvas_)canvas_->handleDevicePixelRatioChange();});
+ }
+ if(!shown_){shown_=true;placeProperties();canvas_->fit();canvas_->setFocus();}
 }
 EditorWindow::~EditorWindow(){if(insertThread_)insertThread_->wait();if(copyThread_)copyThread_->wait();}
 namespace {

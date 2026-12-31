@@ -17,7 +17,7 @@
 #include <QPointer>
 #include <QWidget>
 #include <functional>
-class QFile;class QTimer;class QCheckBox;class QThread;class QSplitter;class QVBoxLayout;class QScrollArea;class QLabel;class QPushButton;class QToolButton;class QComboBox;class QSlider;class QButtonGroup;class QFontComboBox;class QSpinBox;class QHBoxLayout;class QGridLayout;class QBoxLayout;class QDialog;
+class QFile;class QTimer;class QCheckBox;class QThread;class QSplitter;class QVBoxLayout;class QScrollArea;class QLabel;class QPushButton;class QToolButton;class QComboBox;class QSlider;class QButtonGroup;class QFontComboBox;class QSpinBox;class QHBoxLayout;class QGridLayout;class QBoxLayout;class QDialog;class QWindow;
 
 namespace putgd {
 class FileDialog;
@@ -391,6 +391,7 @@ private:
  QPointer<QThread> insertThread_;
  bool inserting_=false;
  bool closing_=false,busy_=false,shown_=false,savingCopy_=false,copying_=false,localOnly_=false,outputEnabled_=true;
+ QPointer<QWindow> screenHandle_;
  // Copy text: state, Copy selection and Copy all text, the note, codes, the cut line.
  EditorTextRecognition* text_=nullptr;TextCopier textCopier_;
  QWidget *copyTextRow_=nullptr,*codeList_=nullptr;QVBoxLayout* codeLayout_=nullptr;quint64 codesShown_=~quint64(0);

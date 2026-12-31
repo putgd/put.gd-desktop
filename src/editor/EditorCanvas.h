@@ -31,6 +31,8 @@ public:
  void fit();
  void actualSize();
  void zoomBy(double factor,QPointF anchor={-1,-1});
+ void handleDevicePixelRatioChange();
+ static void setDisplayScaleOverrideForTesting(double scale=0.0);
  bool applyCrop();
  void cancelCrop();
  bool cropPending() const {return tool_==Tool::Crop;}
@@ -92,6 +94,7 @@ signals:
  void selectionChanged();
  void toolRequested(putgd::editor::Tool);
 protected:
+ bool event(QEvent*) override;
  void paintEvent(QPaintEvent*) override;
  void resizeEvent(QResizeEvent*) override;
  void mousePressEvent(QMouseEvent*) override;
@@ -111,6 +114,8 @@ private:
  // #1893: the capture style's padding around the shown image, in image pixels; 0 while
  // cropping (the crop edges stay exact) or with no style.
  int styleMargin() const;
+ double displayScale() const;
+ double logicalScale() const {return scale_/displayScale();}
  QPointF toImage(const QPointF&) const;
  QPointF toWidget(const QPointF&) const;
  QRectF toWidget(const QRect&) const;
@@ -168,7 +173,8 @@ private:
  Tool tool_=Tool::Redact;
  // The inspector can show another mark while the drawing tool stays armed.
  ToolStyle style_,drawingStyle_;
- double scale_=1;QPointF offset_;
+ double scale_=1,observedDpr_=0;QPointF offset_;
+ inline static double displayScaleOverride_=0.0;
  bool fitted_=true,space_=false;
  Drag drag_=Drag::None;int handle_=-1;bool moved_=false;quint64 editOnClick_=0;
  QPointF press_,last_;Shape original_;

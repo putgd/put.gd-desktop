@@ -17,6 +17,7 @@
 #include <QRawFont>
 #include <QSet>
 #include <QStyleHints>
+#include <QTimer>
 #include <QWheelEvent>
 #include <QtMath>
 #include <algorithm>
@@ -139,6 +140,7 @@ EditorCanvas::EditorCanvas(EditDocument& doc,QWidget* parent):QWidget(parent),do
  warning->textLabel()->setObjectName("annotationTextWarningText");Ui::setLocked(warning->textLabel(),true);warning->setAction(putgd::strings::editor::editor_canvas::select_affected_text());
  warning->actionButton()->setObjectName("selectAffectedText");
  connect(warning->actionButton(),&QPushButton::clicked,this,[this]{selectAffectedText();});textWarning_->hide();
+ observedDpr_=displayScale();
  announce();
 }
 
@@ -186,10 +188,16 @@ void EditorCanvas::applyStyleToSelection(){
  update();
 }
 
+void EditorCanvas::setDisplayScaleOverrideForTesting(double scale){displayScaleOverride_=scale;}
+double EditorCanvas::displayScale() const {
+ if(displayScaleOverride_>0.0)return displayScaleOverride_;
+ const qreal dpr=devicePixelRatioF();
+ return (std::isfinite(dpr)&&dpr>0.0)?double(dpr):1.0;
+}
 QRect EditorCanvas::visibleBounds() const {return tool_==Tool::Crop?doc_.imageRect():doc_.crop();}
-QPointF EditorCanvas::toImage(const QPointF& p) const {return (p-offset_)/scale_+QPointF(visibleBounds().topLeft());}
-QPointF EditorCanvas::toWidget(const QPointF& p) const {return (p-QPointF(visibleBounds().topLeft()))*scale_+offset_;}
-QRectF EditorCanvas::toWidget(const QRect& r) const {return QRectF(toWidget(QPointF(r.topLeft())),QSizeF(r.size())*scale_);}
+QPointF EditorCanvas::toImage(const QPointF& p) const {return (p-offset_)/logicalScale()+QPointF(visibleBounds().topLeft());}
+QPointF EditorCanvas::toWidget(const QPointF& p) const {return (p-QPointF(visibleBounds().topLeft()))*logicalScale()+offset_;}
+QRectF EditorCanvas::toWidget(const QRect& r) const {return QRectF(toWidget(QPointF(r.topLeft())),QSizeF(r.size())*logicalScale());}
 
 int EditorCanvas::styleMargin() const {
  if(tool_==Tool::Crop)return 0;
@@ -197,31 +205,64 @@ int EditorCanvas::styleMargin() const {
 }
 void EditorCanvas::fit(){
  // The styled frame fits too: what is shown is what exports.
+ // scale_ is physical screen pixels per image pixel (1.0 = 1:1 device pixels).
  const auto bounds=visibleBounds();const int margin=styleMargin();const QSizeF framed(bounds.width()+2*margin,bounds.height()+2*margin);const QSizeF room=QSizeF(size())-QSizeF(32,32);
- scale_=std::clamp(std::min({1.0,room.width()/framed.width(),room.height()/framed.height()}),minimumZoom,maximumZoom);
- offset_=QPointF((width()-bounds.width()*scale_)/2,(height()-bounds.height()*scale_)/2);
+ const double dpr=displayScale();
+ scale_=std::clamp(std::min({1.0,(room.width()*dpr)/framed.width(),(room.height()*dpr)/framed.height()}),minimumZoom,maximumZoom);
+ const double ls=scale_/dpr;
+ offset_=QPointF((width()-bounds.width()*ls)/2.0,(height()-bounds.height()*ls)/2.0);
+ if(dpr>1.0&&std::abs(scale_-1.0)<1e-6)offset_=QPointF(std::round(offset_.x()*dpr)/dpr,std::round(offset_.y()*dpr)/dpr);
+ observedDpr_=dpr;
  fitted_=true;placeTextEditor();update();emit viewChanged();
 }
 void EditorCanvas::actualSize(){zoomBy(1.0/scale_,QPointF(width()/2.0,height()/2.0));}
 void EditorCanvas::zoomBy(double factor,QPointF anchor){
  if(anchor.x()<0)anchor=QPointF(width()/2.0,height()/2.0);
  const auto image=toImage(anchor);
+ const double dpr=displayScale();
  scale_=std::clamp(scale_*factor,minimumZoom,maximumZoom);
- offset_=anchor-(image-QPointF(visibleBounds().topLeft()))*scale_;
- fitted_=false;clampOffset();placeTextEditor();update();emit viewChanged();
+ const double ls=scale_/dpr;
+ offset_=anchor-(image-QPointF(visibleBounds().topLeft()))*ls;
+ observedDpr_=dpr;
+ fitted_=false;clampOffset();
+ if(dpr>1.0&&std::abs(scale_-1.0)<1e-6)offset_=QPointF(std::round(offset_.x()*dpr)/dpr,std::round(offset_.y()*dpr)/dpr);
+ placeTextEditor();update();emit viewChanged();
 }
 void EditorCanvas::setZoom(double scale){zoomBy(scale/scale_);}
 void EditorCanvas::panBy(const QPointF& delta){offset_+=delta;fitted_=false;clampOffset();placeTextEditor();update();emit viewChanged();}
 QRect EditorCanvas::visibleImageRect() const {return boxFrom(toImage(QPointF(0,0)),toImage(QPointF(width(),height()))).intersected(visibleBounds());}
 void EditorCanvas::clampOffset(){
  // The frame (the image and its style padding) is what is kept in view.
- const auto bounds=visibleBounds();const double margin=styleMargin()*scale_;const double w=bounds.width()*scale_+2*margin,h=bounds.height()*scale_+2*margin;
+ const auto bounds=visibleBounds();const double ls=logicalScale();const double margin=styleMargin()*ls;const double w=bounds.width()*ls+2*margin,h=bounds.height()*ls+2*margin;
  auto axis=[](double offset,double content,double room){return content<=room?(room-content)/2:std::clamp(offset,room-content-48,48.0);};
  offset_=QPointF(axis(offset_.x()-margin,w,width())+margin,axis(offset_.y()-margin,h,height())+margin);
+}
+void EditorCanvas::handleDevicePixelRatioChange(){
+ const double nextDpr=displayScale();
+ const double prevDpr=observedDpr_>0.0?observedDpr_:nextDpr;
+ observedDpr_=nextDpr;
+ if(drag_!=Drag::None){update();return;}
+ if(fitted_){fit();return;}
+ if(std::abs(nextDpr-prevDpr)>=1e-6){
+  const QPointF center(width()/2.0,height()/2.0);
+  const QPointF imgCenter=(center-offset_)/(scale_/prevDpr)+QPointF(visibleBounds().topLeft());
+  offset_=center-(imgCenter-QPointF(visibleBounds().topLeft()))*(scale_/nextDpr);
+  clampOffset();
+  if(nextDpr>1.0&&std::abs(scale_-1.0)<1e-6)offset_=QPointF(std::round(offset_.x()*nextDpr)/nextDpr,std::round(offset_.y()*nextDpr)/nextDpr);
+  placeTextEditor();
+ }
+ update();emit viewChanged();
+}
+bool EditorCanvas::event(QEvent* e){
+#if QT_VERSION >= QT_VERSION_CHECK(6,6,0)
+ if(e->type()==QEvent::DevicePixelRatioChange)handleDevicePixelRatioChange();
+#endif
+ return QWidget::event(e);
 }
 void EditorCanvas::resizeEvent(QResizeEvent*){
  // Never move the image while a gesture maps pointer positions through it.
  if(drag_!=Drag::None){update();return;}
+ observedDpr_=displayScale();
  if(fitted_)fit();else{clampOffset();placeTextEditor();update();}
 }
 
@@ -259,7 +300,7 @@ int EditorCanvas::arrowHandleAt(const Shape& shape,const QPointF& p) const {
 // outline (its interior stays drawable), an arrow by its line, and filled
 // shapes and text by their area. Topmost shapes win.
 quint64 EditorCanvas::grabAt(const QPointF& p) const {
- const auto& shapes=doc_.shapes();const double tolerance=6/scale_;
+ const auto& shapes=doc_.shapes();const double tolerance=6/logicalScale();
  quint64 picture=0;
  for(auto it=shapes.crbegin();it!=shapes.crend();++it){
   // Apply an effect directly to a picture. Select still moves the layer.
@@ -301,7 +342,7 @@ void EditorCanvas::updateHoverCursor(const QPointF& position,Qt::KeyboardModifie
  setCursor(hit?Qt::SizeAllCursor:fallback);
 }
 quint64 EditorCanvas::shapeAt(const QPointF& p) const {
- const auto& shapes=doc_.shapes();const double tolerance=6/scale_;
+ const auto& shapes=doc_.shapes();const double tolerance=6/logicalScale();
  quint64 picture=0;
  for(auto it=shapes.crbegin();it!=shapes.crend();++it){
   if(it->kind==Shape::Kind::Bubble&&it->bounds().contains(pixelAt(p))&&it->bubblePath().contains(p))return it->id;
@@ -756,9 +797,29 @@ const QImage* EditorCanvas::ensureScaledBase(const QPainter& painter,const QRect
 }
 
 void EditorCanvas::paintEvent(QPaintEvent*){
+ if(const double dpr=displayScale();std::abs(dpr-observedDpr_)>=1e-6){
+  const double prevDpr=observedDpr_>0.0?observedDpr_:dpr;
+  observedDpr_=dpr;
+  if(drag_==Drag::None){
+   if(fitted_){
+    const auto bounds=visibleBounds();const int margin=styleMargin();const QSizeF framed(bounds.width()+2*margin,bounds.height()+2*margin);const QSizeF room=QSizeF(size())-QSizeF(32,32);
+    scale_=std::clamp(std::min({1.0,(room.width()*dpr)/framed.width(),(room.height()*dpr)/framed.height()}),minimumZoom,maximumZoom);
+    const double ls=scale_/dpr;
+    offset_=QPointF((width()-bounds.width()*ls)/2.0,(height()-bounds.height()*ls)/2.0);
+    if(dpr>1.0&&std::abs(scale_-1.0)<1e-6)offset_=QPointF(std::round(offset_.x()*dpr)/dpr,std::round(offset_.y()*dpr)/dpr);
+   }else{
+    const QPointF center(width()/2.0,height()/2.0);
+    const QPointF imgCenter=(center-offset_)/(scale_/prevDpr)+QPointF(visibleBounds().topLeft());
+    offset_=center-(imgCenter-QPointF(visibleBounds().topLeft()))*(scale_/dpr);
+    clampOffset();
+    if(dpr>1.0&&std::abs(scale_-1.0)<1e-6)offset_=QPointF(std::round(offset_.x()*dpr)/dpr,std::round(offset_.y()*dpr)/dpr);
+   }
+   QTimer::singleShot(0,this,[this]{placeTextEditor();emit viewChanged();});
+  }
+ }
  placeTextWarning();
  QPainter painter(this);painter.fillRect(rect(),canvasBackground());
- const auto bounds=visibleBounds();const auto target=toWidget(bounds);
+ const auto bounds=visibleBounds();const double ls=logicalScale();const auto target=toWidget(bounds);
  const QTransform paintDt=painter.deviceTransform();
  const int dprMilli=int(std::lround(paintDt.m11()*1000.0));
  const bool hadView=lastPaintedView_.valid;
@@ -771,7 +832,7 @@ void EditorCanvas::paintEvent(QPaintEvent*){
  // #1893: the capture style's backdrop and shadow, behind the image, exactly as export draws them.
  const auto styleGeometry=styleMargin()>0?doc_.styleGeometry():CaptureStyle::Geometry{};
  const auto paintFrame=[&](QPainter& p){
-  p.save();p.translate(target.topLeft()-QPointF(styleGeometry.padding,styleGeometry.padding)*scale_);p.scale(scale_,scale_);
+  p.save();p.translate(target.topLeft()-QPointF(styleGeometry.padding,styleGeometry.padding)*ls);p.scale(ls,ls);
   style::paintBackdrop(p,doc_.captureStyle(),styleGeometry,bounds.size(),doc_.stylePicture(),doc_.base().hasAlphaChannel());p.restore();
  };
  const auto restoreBackdrop=[&](QPainter& p,const QRectF& patch){
@@ -781,7 +842,7 @@ void EditorCanvas::paintEvent(QPaintEvent*){
  };
  if(styleGeometry.valid())paintFrame(painter);else Ui::paintImageShadow(painter,target);
  // Rounded corners: the image and its marks are clipped to the capture's outline, as export cuts them.
- QPainterPath outline;if(styleGeometry.valid()&&styleGeometry.radius>0)outline.addRoundedRect(target,styleGeometry.radius*scale_,styleGeometry.radius*scale_); // rounded-box: previews the exported picture's corners (CaptureStyleRender)
+ QPainterPath outline;if(styleGeometry.valid()&&styleGeometry.radius>0)outline.addRoundedRect(target,styleGeometry.radius*ls,styleGeometry.radius*ls); // rounded-box: previews the exported picture's corners (CaptureStyleRender)
  // Paint only the visible source rectangle; never allocate a scaled full frame.
  const QRectF visible=target.intersected(QRectF(rect()));
  if(!visible.isEmpty()){
@@ -791,7 +852,7 @@ void EditorCanvas::paintEvent(QPaintEvent*){
   doc_.paintPreviewSource(painter,target,QRectF(bounds),restoreBackdrop,bounds,scaledBase);painter.restore();
  }
  painter.save();painter.setClipRect(target);if(!outline.isEmpty())painter.setClipPath(outline,Qt::IntersectClip);
- painter.translate(offset_);painter.scale(scale_,scale_);painter.translate(-QPointF(bounds.topLeft()));
+ painter.translate(offset_);painter.scale(ls,ls);painter.translate(-QPointF(bounds.topLeft()));
  // Draw pictures directly at display scale. Only a filter's own window
  // needs a native-size composite while a large layer is being dragged.
  for(const auto& layer:doc_.shapes())if(layer.kind==Shape::Kind::Image)doc_.paintMark(painter,layer);
@@ -1005,7 +1066,8 @@ void EditorCanvas::mouseReleaseEvent(QMouseEvent* event){
  if(kind==Drag::Create){
   const auto* shape=doc_.find(original_.id); // the shape the drag made, not whatever is selected now
   // A pen click leaves a dot and a step is placed by its click; neither is too small.
-  const bool tiny=!shape||(shape->twoPoint()?QLineF(toWidget(QPointF(shape->from)),toWidget(QPointF(shape->to))).length()<6:shape->kind==Shape::Kind::Pen||shape->kind==Shape::Kind::Step?false:(shape->rect.width()*scale_<4||shape->rect.height()*scale_<4));
+  const double ls=logicalScale();
+  const bool tiny=!shape||(shape->twoPoint()?QLineF(toWidget(QPointF(shape->from)),toWidget(QPointF(shape->to))).length()<6:shape->kind==Shape::Kind::Pen||shape->kind==Shape::Kind::Step?false:(shape->rect.width()*ls<4||shape->rect.height()*ls<4));
   // preview() rewrites the shape list, so look the stroke up again: the old pointer is freed (#2067).
   if(shape&&shape->kind==Shape::Kind::Pen){auto next=*shape;next.points=smoothStroke(next.points);doc_.preview(next);shape=doc_.find(original_.id);}
   if(shape&&shape->kind==Shape::Kind::Step)nextStep_=std::min(shape->number+1,maximumStepNumber);
@@ -1328,7 +1390,7 @@ void EditorCanvas::beginText(const QPointF& image,const Shape* existing){
  const int pixels=existing?existing->fontPixels:drawingStyle_.fontPixels;const auto family=existing?existing->fontFamily:drawingStyle_.fontFamily;
  auto* editor=new QLineEdit(this);editor->setObjectName("annotationText");editor->setMaxLength(EditDocument::maximumTextCharacters);
  editor->setPlaceholderText(putgd::strings::editor::editor_canvas::type_then_press_enter());editor->setAccessibleName(putgd::strings::editor::editor_canvas::annotation_text());
- textEditorFont_=textFont(family,std::clamp(int(std::lround(pixels*scale_)),12,96));editor->setFont(textEditorFont_);
+ textEditorFont_=textFont(family,std::clamp(int(std::lround(pixels*logicalScale())),12,96));editor->setFont(textEditorFont_);
  if(existing)editor->setText(existing->text);
  connect(editor,&QLineEdit::returnPressed,this,[this]{finishText(true);});
  connect(editor,&QLineEdit::textChanged,this,[this]{placeTextEditor();});
