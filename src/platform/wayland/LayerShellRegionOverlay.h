@@ -66,7 +66,7 @@ private:
  // Enter without a selection. A press or a key that came first already chose one.
  void pointerEntered(int screen);
  int keyboardScreen_=-1;bool screenChosen_=false;
- QList<CaptureFrame> frames_;ScreenTool tool_{frames_};QString outcome_;QList<Surface*> surfaces_;QRectF selection_;QPointF anchor_;bool dragging_=false,finished_=false,clearing_=false,dismissing_=false;QSet<QWindow*> awaitingFrames_;
+ QList<CaptureFrame> frames_;QList<bool> explicitScale_;ScreenTool tool_{frames_};QString outcome_;QList<Surface*> surfaces_;QRectF selection_;QPointF anchor_;bool dragging_=false,finished_=false,clearing_=false,dismissing_=false;QSet<QWindow*> awaitingFrames_;
  bool recording_=false,frozen_=false;
  int hintScreen_=0;
  RegionPaintStats stats_;bool logged_=false;

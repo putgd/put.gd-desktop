@@ -134,6 +134,27 @@ bool KdeScreencast::available(QJsonObject& facts, QString* reason) {
     return true;
 }
 
+QList<CaptureFrame> KdeScreencast::outputFrames() {
+    QList<CaptureFrame> frames;
+    if (!d_->connect()) return frames;
+    if (d_->display && !d_->stream && !d_->done) wl_display_roundtrip(d_->display);
+    for (const auto* o : std::as_const(d_->outputs)) {
+        if (o->name.isEmpty() || o->logical.isEmpty()) continue;
+        const QSize phys = kdeOutputPhysicalSize(o->mode, Impl::isTurned(*o));
+        const double density = phys.isValid() ? Impl::outputScale(*o) : 0.0;
+        CaptureFrame frame;
+        frame.identity = o->name;
+        frame.logicalRect = o->logical;
+        frame.rotation = (o->transform % 4) * 90;
+        if (phys.isValid() && std::isfinite(density) && density > 0.0) {
+            frame.density = density;
+            frame.nativeRect = QRect(QPoint(qRound(o->logical.x() * density), qRound(o->logical.y() * density)), phys);
+        }
+        frames.append(std::move(frame));
+    }
+    return frames;
+}
+
 void KdeScreencast::streamOutput(const QString& name, Done done, bool pointerHidden) {
     QJsonObject facts;
     QString reason;

@@ -160,6 +160,30 @@ private slots:
   enter(screens[1]);
   PUTGD_TRY_VERIFY(paints.count>0);
  }
+ void scaledFramesReportOutputPixelsInSizeLabelAndDescription(){
+  const auto screens=QGuiApplication::screens();
+  QList<CaptureFrame> frames;
+  for(auto* screen:screens){
+   CaptureFrame frame;
+   frame.identity=screen->name();
+   frame.logicalRect=screen->geometry();
+   frame.density=1.5;
+   frame.nativeRect=QRect(QPoint(qRound(frame.logicalRect.x()*1.5),qRound(frame.logicalRect.y()*1.5)),
+                          QSize(qRound(frame.logicalRect.width()*1.5),qRound(frame.logicalRect.height()*1.5)));
+   frames.append(frame);
+  }
+  const QPointF origin=frames.first().logicalRect.topLeft();
+  const QRectF selection(origin+QPointF(100,100),QSizeF(599,299));
+  QCOMPARE(regionSizeLabel(selection,frames),QStringLiteral("899 × 449"));
+  LayerShellRegionOverlay overlay(frames);
+  overlay.start();
+  auto* first=surfaceOn(screens[0]);
+  QVERIFY(first);
+  overlay.press(selection.topLeft());
+  overlay.move(selection.bottomRight());
+  QVERIFY2(first->accessibleDescription().contains(QStringLiteral("899 × 449")),
+           qPrintable(first->accessibleDescription()));
+ }
  void focusBeforeFontsAreReadyStillPaintsTheHint(){
   auto* screen=QGuiApplication::primaryScreen();
   const auto frames=layout();

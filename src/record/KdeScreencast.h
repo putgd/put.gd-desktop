@@ -1,6 +1,8 @@
 #pragma once
 #include "core/Error.h"
+#include "platform/Geometry.h"
 #include <QJsonObject>
+#include <QList>
 #include <QObject>
 #include <QRect>
 #include <QSize>
@@ -24,6 +26,8 @@ public:
     ~KdeScreencast() override;
     // Connects and lists outputs; fills {version, outputs:[{name, logical}]}. False without the global.
     bool available(QJsonObject& facts, QString* reason = nullptr);
+    // Current Wayland outputs with exact native pixel rectangles and inferred fractional density.
+    QList<CaptureFrame> outputFrames();
     // Empty name: the first output. The logical rectangle must lie on the outputs.
     // Recordings embed the pointer in the frames; pointerHidden leaves it out.
     void streamOutput(const QString& name, Done, bool pointerHidden = false);

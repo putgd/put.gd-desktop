@@ -555,12 +555,23 @@ void RecordSession::select(Reply reply) {
     if (mode == SurfaceMode::LayerShell) {
         // The KDE screenshot selector: crosshair and outline on overlay layer
         // surfaces, emitted only after KWin has rendered and unmapped them.
+        QList<CaptureFrame> waylandFrames;
+#ifdef PUTGD_RECORD_KDE_SCREENCAST
+        waylandFrames = kde_.outputFrames();
+#endif
         QList<CaptureFrame> frames;
         for (QScreen* screen : QGuiApplication::screens()) {
             CaptureFrame frame;
             frame.identity = screen->name();
             frame.logicalRect = screen->geometry();
             frame.rotation = screen->angleBetween(screen->nativeOrientation(), screen->orientation());
+            for (const auto& wf : std::as_const(waylandFrames)) {
+                if (wf.identity == frame.identity && wf.logicalRect == frame.logicalRect && !wf.nativeRect.isEmpty() && std::isfinite(wf.density) && wf.density > 0) {
+                    frame.density = wf.density;
+                    frame.nativeRect = wf.nativeRect;
+                    break;
+                }
+            }
             frames.append(frame);
         }
         kdeSelection_ = new LayerShellRegionOverlay(frames, this, true);
