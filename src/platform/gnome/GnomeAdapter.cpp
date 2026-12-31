@@ -130,6 +130,7 @@ void GnomeAdapter::discover(){
  const auto owner=bus_.interface()->serviceOwner(service);followOwner(owner.isValid()?owner.value():QString());
  if(owner_.isEmpty()){helperUnavailable({"helper_unavailable",putgd::strings::platform::gnome_adapter::gnome_shell_is_unavailable_on(),{}});return;}
  call("Hello",{},[this](Error error,QJsonObject hello){
+  const bool recovered=!error&&!ready_&&helperSeen_;
   if(!error)helperSeen_=true;
   if(!error&&(hello["version"].toInt()!=gnome::protocolVersion||!gnome::supportedShellMajor(hello["shellMajor"].toInt())))error={"helper_incompatible",putgd::strings::platform::gnome_adapter::protocol_requirement(),{}};
   if(error){helperUnavailable(error);evaluateSetup();return;}
@@ -138,6 +139,7 @@ void GnomeAdapter::discover(){
   // if the bus owner stayed the same, so an AppImage update gets staged.
   if(!ready_)setupCheckedForOwner_=false;
   ready_=true;helperError_={};helper_=hello;setUiProcess(uiProcess_);helperRevision_=quint64(hello["clipboardRevision"].toDouble());++revision_;bindShortcuts(requested_);emit capabilitiesChanged();
+  if(recovered)emit shellRecovered();
   evaluateSetup();
  });
 }
@@ -487,8 +489,9 @@ QJsonObject GnomeAdapter::clickCapability()const{
 void GnomeAdapter::watchClicks(const QJsonObject&,RecordingClicks::Sink sink,RecordingClicks::Reply reply){
  const auto capability=clickCapability();
  if(!capability["available"].toBool()){reply({capability["reason"].toString("helper_unavailable"),capability["message"].toString(putgd::strings::platform::gnome_adapter::the_gnome_extension_cannot_report()),{}},{});return;}
+ const bool connected=static_cast<bool>(clickSink_);
  clickSink_=std::move(sink);
- bus_.connect(owner_,path,interface,"Click",this,SLOT(helperClick(QString)));
+ if(!connected)bus_.connect(owner_,path,interface,"Click",this,SLOT(helperClick(QString)));
  call("WatchClicks",{},[this,reply](Error error,QJsonObject result){if(error)unwatchClicks();reply(error,result);});
 }
 void GnomeAdapter::unwatchClicks(){

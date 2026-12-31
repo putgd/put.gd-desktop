@@ -89,6 +89,8 @@ public:
  bool hasActiveClipboardWork() const {return shorteningClipboard_||!copies_.isEmpty()||bool(currentCopy_);}
  // Relays one recording.* command to the shared recording service.
  void recordingCommand(const QString& command,const QJsonObject& params,JsonReply);
+ // Unfinished cross-FS Save a copy recordings recovered on startup; drained once by TrayController.
+ QJsonArray takeRecoveredRecordingCopies() {return std::exchange(recoveredRecordingCopies_,{});}
  // Tests inject a fake backend; production installs the helper supervisor.
  void setRecordingBackend(std::unique_ptr<RecordingBackend> backend) {recording_->setBackend(std::move(backend));}
  // The interface's resolved scheme ("dark" or "light"), passed to each editor
@@ -437,7 +439,7 @@ public:
  // Shared services run SQL, encoding, and file/network work on workers. Each
  // finished worker arms the idle heap reclamation once the resident is ready.
  // Shutdown suppresses replies and discards new work once the final drain begins.
- void background(std::function<QJsonObject(Error&)>,JsonReply);
+ void background(std::function<QJsonObject(Error&)>,JsonReply,QThread::Priority priority=QThread::InheritPriority);
  // A timed mutex, so a deletion can stop waiting for it when put.gd quits (#1602).
  std::shared_ptr<std::timed_mutex> objectLock(const Destination&,const QJsonObject&,const QString& candidate);
  // A provider that takes one request at a time for a destination (its credential
@@ -503,6 +505,8 @@ signals:
  void incompleteUploadsKept(const QJsonObject& notice);
  // History could not save an operation's result (#1579); sent once per resident session.
  void historyResultsUnsaved();
+ // Unfinished cross-FS Save a copy recordings recovered on startup into recovered-recordings/.
+ void recordingCopiesRecovered(const QJsonArray& copies);
  void shortenedLinkSaved();
  // A text recognition ended (#1428). record is its terminal record, which holds
  // nothing recognized; notification is the Copy text message for an operation
@@ -752,6 +756,7 @@ private:
  std::unique_ptr<ScrollCaptureService> scroll_;
  Error acceptRecording(Operation&);
  std::unique_ptr<RecordingService> recording_;
+ QJsonArray recoveredRecordingCopies_;
  Error acceptText(Operation&,const TextService::Acceptance&);
  // The text operation's own completion branch: no items, uploads or copies of a link.
  void finishText(Operation);
@@ -839,6 +844,7 @@ private:
  // reports a stale lock it failed to remove the same way as a live owner) is retried with a growing pause until it succeeds, so a fault that
  // passes does not leave the resident dead until the next start.
  void recoverJournal();
+ void scheduleQueryIndexes(int attempt=0);
  int recoveryRetryMs_=2000,recoveryAttempts_=0;
 };
 template<class T,class Start> T OperationService::storageRequest(Start start) {

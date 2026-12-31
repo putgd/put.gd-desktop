@@ -39,16 +39,29 @@ QJsonObject forClients(QJsonObject record){
 class OperationCache {
 public:
  explicit OperationCache(const HistoryStore& store):store_(store){}
+ void prefetch(const QStringList& ids) {
+  QStringList missing;missing.reserve(ids.size());
+  QSet<QString> seen;
+  for(const auto& id:ids)if(!id.isEmpty()&&!seen.contains(id)&&operations_.find(id)==operations_.end()){seen.insert(id);missing.append(id);}
+  if(missing.isEmpty())return;
+  Error e;auto fetched=store_.operations(missing,&e,false);
+  if(e)return;
+  for(const auto& id:missing){
+   auto found=fetched.find(id);
+   operations_.emplace(id,found==fetched.end()?std::nullopt:std::optional<Operation>(std::move(found.value())));
+  }
+ }
  const Operation* find(const QString& id) {
   if(id.isEmpty())return nullptr;
   auto it=operations_.find(id);
-  if(it==operations_.end()){Error e;auto op=store_.operation(id,&e);it=operations_.emplace(id,e?std::nullopt:std::optional<Operation>(std::move(op))).first;}
+  if(it==operations_.end()){Error e;auto op=store_.operation(id,&e,false);it=operations_.emplace(id,e?std::nullopt:std::optional<Operation>(std::move(op))).first;}
   return it->second?&*it->second:nullptr;
  }
  const HistoryStore& store() const {return store_;}
 private:
  const HistoryStore& store_;std::map<QString,std::optional<Operation>> operations_;
 };
+QJsonArray livePagesHolding(const HistoryStore&,const QStringList&,OperationCache&,const ProviderRegistry&,const QJsonArray&,Error&);
 // #2287: History shows each stored file as its own row. A file of a batch says, in brief and bounded whatever the
 // batch's size, what its operation's Retry upload, Finish share link and Copy result would act on (OperationService
 // retry and performCopy): how many files a Retry sends and the first ten of them, how many links a Finish makes, how
@@ -177,6 +190,9 @@ void HistoryService::list(const HistoryQuery& query,JsonReply reply) {
  // #2179: the running operations, read here on the session thread, for pageAddable.
  const auto keys=operations_.activeOperationIds();const QSet<QString> active(keys.begin(),keys.end());
  operations_.background([path,query,profiles,active](Error& e) {HistoryStore store(path);auto page=store.list(query);e=page.error;auto result=page.toJson();auto records=result["records"].toArray();OperationCache operations(store);
+  QStringList opIds;opIds.reserve(records.size());
+  for(const auto& value:records)if(const auto opId=value.toObject().value("operationId").toString();!opId.isEmpty())opIds.append(opId);
+  operations.prefetch(opIds);
   for(qsizetype i=0;i<records.size();++i){auto record=records[i].toObject();if(record.contains("shareProgress"))record["shareProgress"]=publicProgress(record["shareProgress"].toObject());markRemovedDestinations(record,profiles);
    const auto* op=operations.find(record.value("operationId").toString());
    record["pageAddable"]=pageAddable(record,op,active);if(const auto batch=batchOf(op);!batch.isEmpty())record["batch"]=batch;records[i]=forClients(record);}
@@ -195,7 +211,7 @@ void HistoryService::detail(const QString& id,JsonReply reply) {
   else if(operation)if(auto planned=operations_.providers().find(operation->destination.providerId))data["capabilities"]=planned->capabilities(operation->destination).toJson();
   // #2179: whether it can go on a page, the live pages that hold it, and for a page what it holds.
   data["pageAddable"]=pageAddable(data,operation,active);
-  const auto pages=livePages(store,operations_.providers(),profiles,e);if(e)return QJsonObject{};
+  const auto pages=livePagesHolding(store,{id},operations,operations_.providers(),profiles,e);if(e)return QJsonObject{};
   data["onPages"]=onPages(pages,id);
   if(data.contains("page"))data["page"]=pageDetail(data,operation,operations,active);
   return forClients(data);},reply);
@@ -409,6 +425,58 @@ bool sftpCleanupUnconfirmed(const QJsonObject& record,const Operation* op) {
  return !error.value("details").toObject().value("path").toString().isEmpty()
   &&error.value("message").toString().contains(QStringLiteral("confirm whether the partial file"),Qt::CaseInsensitive);
 }
+// The live pages in History holding any of `historyIds`, newest first: a page whose bytes may still be
+// at its destination (uploaded, unknown, or an SFTP failure whose cleanup the server didn't confirm, and
+// not removed or already missing).
+QJsonArray livePagesHolding(const HistoryStore& store,const QStringList& historyIds,OperationCache& operations,const ProviderRegistry& providers,const QJsonArray& profiles,Error& e) {
+ QJsonArray pages;
+ const auto records=store.pagesHolding(historyIds,&e);
+ if(e)return {};
+ for(const auto& value:records) {
+  const auto record=value.toObject();const auto status=record.value("uploadStatus").toString();
+  if(!record.contains("page"))continue;
+  const auto page=record.value("page").toObject();const auto manifest=page.value("manifest").toObject();
+  // What may still be at the destination besides the copy put.gd knows: a custom uploader's first copy after a
+  // Retry, or an SFTP partial file whose cleanup wasn't confirmed by any later attempt. Deleting the known copy
+  // doesn't take these away, so the page stays named, but not as something put.gd can delete.
+  const bool secondCopy=page.value("secondCopy").toBool(),partials=!page.value("partials").toArray().isEmpty();
+  const bool gone=QStringList{"removed","already_missing"}.contains(record.value("remoteStatus").toString());
+  if(gone&&!secondCopy&&!partials)continue;
+  QString state;
+  // Partial files left by earlier attempts stay "partial" whatever a later attempt did: deleting the known copy
+  // doesn't remove them (deletable still says whether that known copy can go).
+  if(gone)state=partials||!secondCopy?QStringLiteral("partial"):QStringLiteral("unknown");
+  else if(partials)state=QStringLiteral("partial");
+  else if(status=="uploaded"||status=="unknown")state=status;
+  else if(partials||sftpCleanupUnconfirmed(record,operations.find(record.value("operationId").toString())))state=QStringLiteral("partial");
+  // A Retry still uploading after a first copy that may be online (secondCopy): that copy stays named, not deletable.
+  else if(secondCopy)state=QStringLiteral("unknown");
+  else continue;
+  bool deletable=false;
+  // A page whose deletion is already running, didn't finish, or saved its progress for Retry deletion isn't offered
+  // for another: prepare() refuses it. The same rule as HistoryModel::remoteDeletable.
+  const auto remote=record.value("remoteStatus").toString();
+  if(!gone&&status=="uploaded"&&!destinationGone(record,profiles)&&!QStringList{"pending","deleting","unknown","changed","hidden_version_retained"}.contains(remote)
+     &&!record.value("deleteProgress").toObject().contains("phase")) {
+   const auto receipt=StorageReceipt::fromJson(record.value("receipt").toObject());
+   if(const auto provider=providers.find(receipt.destination.providerId);provider&&!receipt.validate())deletable=provider->receiptCapabilities(receipt).safeRemoval();
+  }
+  QJsonArray holds;for(const auto& item:page.value("items").toArray())if(const auto id=item.toObject().value("historyId").toString();!id.isEmpty())holds.append(id);
+  // Where the page is, in the words the user knows: the current destination's label, else the recorded ID.
+  const auto receiptObj=record.value("receipt").toObject();
+  const auto recorded=receiptObj.value("destination").toObject();
+  auto profileId=recorded.value("profileId").toString();if(profileId.isEmpty())profileId=record.value("profileId").toString();
+  auto current=recorded.isEmpty()?QJsonObject{}:servingProfileForReceipt(StorageReceipt::fromJson(receiptObj),profiles);
+  if(current.isEmpty())for(const auto& entry:profiles)if(entry.toObject().value("id").toString()==profileId){current=entry.toObject();break;}
+  if(!current.value("id").toString().isEmpty())profileId=current.value("id").toString();
+  const auto label=current.value("label").toString();
+  QJsonObject live{{"historyId",record.value("id")},{"title",manifest.value("title").toString()},{"itemCount",int(manifest.value("items").toArray().size())},{"deletable",deletable},{"state",state},
+                   {"profileId",profileId},{"destinationLabel",label.isEmpty()?profileId:label},{"holds",holds}};
+  if(page.value("secondCopy").toBool())live["note"]=QStringLiteral("secondCopy");
+  pages.append(live);
+ }
+ return pages;
+}
 }
 QJsonObject HistoryService::pageAddable(const QJsonObject& record,const Operation* op,const QSet<QString>& active) {
  const auto no=[](const QString& reason){return QJsonObject{{"ok",false},{"reason",reason}};};
@@ -425,60 +493,6 @@ QJsonObject HistoryService::pageAddable(const QJsonObject& record,const Operatio
  if(presentAt(retained,bytes))return {{"ok",true}};
  if(local.status=="saved"){if(presentAt(local.path,bytes))return {{"ok",true}};return no(putgd::strings::resident::history_service::the_local_copy_moved_changed());}
  return no(putgd::strings::resident::history_service::put_gds_copy_was_cleaned());
-}
-QJsonArray HistoryService::livePages(const HistoryStore& store,const ProviderRegistry& providers,const QJsonArray& profiles,Error& e) {
- QJsonArray pages;OperationCache operations(store);
- HistoryQuery query;query.mime=QString::fromLatin1(OperationService::pageMime);query.limit=200;
- for(;;) {
-  const auto found=store.list(query);if(found.error){e=found.error;return {};}
-  for(const auto& value:found.records) {
-   const auto record=value.toObject();const auto status=record.value("uploadStatus").toString();
-   if(!record.contains("page"))continue;
-   const auto page=record.value("page").toObject();const auto manifest=page.value("manifest").toObject();
-   // What may still be at the destination besides the copy put.gd knows: a custom uploader's first copy after a
-   // Retry, or an SFTP partial file whose cleanup wasn't confirmed by any later attempt. Deleting the known copy
-   // doesn't take these away, so the page stays named, but not as something put.gd can delete.
-   const bool secondCopy=page.value("secondCopy").toBool(),partials=!page.value("partials").toArray().isEmpty();
-   const bool gone=QStringList{"removed","already_missing"}.contains(record.value("remoteStatus").toString());
-   if(gone&&!secondCopy&&!partials)continue;
-   QString state;
-   // Partial files left by earlier attempts stay "partial" whatever a later attempt did: deleting the known copy
-   // doesn't remove them (deletable still says whether that known copy can go).
-   if(gone)state=partials||!secondCopy?QStringLiteral("partial"):QStringLiteral("unknown");
-   else if(partials)state=QStringLiteral("partial");
-   else if(status=="uploaded"||status=="unknown")state=status;
-   else if(partials||sftpCleanupUnconfirmed(record,operations.find(record.value("operationId").toString())))state=QStringLiteral("partial");
-   // A Retry still uploading after a first copy that may be online (secondCopy): that copy stays named, not deletable.
-   else if(secondCopy)state=QStringLiteral("unknown");
-   else continue;
-   bool deletable=false;
-   // A page whose deletion is already running, didn't finish, or saved its progress for Retry deletion isn't offered
-   // for another: prepare() refuses it. The same rule as HistoryModel::remoteDeletable.
-   const auto remote=record.value("remoteStatus").toString();
-   if(!gone&&status=="uploaded"&&!destinationGone(record,profiles)&&!QStringList{"pending","deleting","unknown","changed","hidden_version_retained"}.contains(remote)
-      &&!record.value("deleteProgress").toObject().contains("phase")) {
-    const auto receipt=StorageReceipt::fromJson(record.value("receipt").toObject());
-    if(const auto provider=providers.find(receipt.destination.providerId);provider&&!receipt.validate())deletable=provider->receiptCapabilities(receipt).safeRemoval();
-   }
-   QJsonArray holds;for(const auto& item:page.value("items").toArray())if(const auto id=item.toObject().value("historyId").toString();!id.isEmpty())holds.append(id);
-   // Where the page is, in the words the user knows: the current destination's label, else the recorded ID.
-   const auto receiptObj=record.value("receipt").toObject();
-   const auto recorded=receiptObj.value("destination").toObject();
-   auto profileId=recorded.value("profileId").toString();if(profileId.isEmpty())profileId=record.value("profileId").toString();
-   auto current=recorded.isEmpty()?QJsonObject{}:servingProfileForReceipt(StorageReceipt::fromJson(receiptObj),profiles);
-   if(current.isEmpty())for(const auto& entry:profiles)if(entry.toObject().value("id").toString()==profileId){current=entry.toObject();break;}
-   if(!current.value("id").toString().isEmpty())profileId=current.value("id").toString();
-   const auto label=current.value("label").toString();
-   QJsonObject live{{"historyId",record.value("id")},{"title",manifest.value("title").toString()},{"itemCount",int(manifest.value("items").toArray().size())},{"deletable",deletable},{"state",state},
-                    {"profileId",profileId},{"destinationLabel",label.isEmpty()?profileId:label},{"holds",holds}};
-   if(page.value("secondCopy").toBool())live["note"]=QStringLiteral("secondCopy");
-   pages.append(live);
-  }
-  // Paged by keyset, not OFFSET: a record another request removes meanwhile never shifts a later page out of the scan.
-  if(found.records.size()<query.limit)break;
-  const auto last=found.records.last().toObject();query.afterCreated=last.value("created").toString();query.afterId=last.value("id").toString();
- }
- return pages;
 }
 QJsonArray HistoryService::onPages(const QJsonArray& livePages,const QString& historyId) {
  QJsonArray holding;
@@ -497,7 +511,8 @@ QJsonObject HistoryService::prepare(const QStringList& ids,const QJsonArray& pro
  if(ids.isEmpty()||ids.size()>1000) {e={"invalid_selection",putgd::strings::resident::history_service::select_between_1_1000_confirmed(),{}};return {};}
  HistoryStore store(operations_.databasePath());QJsonArray targets;QSet<QString> seen;
  // #2179: each target names the live pages that hold it; they are part of what the user confirms (the digest).
- const auto pages=livePages(store,operations_.providers(),profiles,e);if(e)return {};
+ OperationCache operations(store);
+ const auto pages=livePagesHolding(store,ids,operations,operations_.providers(),profiles,e);if(e)return {};
  for(const auto& id:ids) {
   if(seen.contains(id)) {e={"invalid_selection",putgd::strings::resident::history_service::duplicate_history_id(),{}};return {};}seen.insert(id);
   auto data=store.detail(id,&e);if(e)return {};

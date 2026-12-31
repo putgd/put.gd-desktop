@@ -1,21 +1,32 @@
 #include "RecordingService.h"
 #include "core/KeptSpans.h"
 #include "core/Log.h"
+#include "core/SaveFile.h"
 #include "core/SourceAdapter.h"
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QMetaObject>
+#include <QSaveFile>
+#include <QScopeGuard>
+#include <QSet>
+#include <QThread>
 #include <QTimer>
 #include <QUuid>
-#include <memory>
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <fcntl.h>
+#include <memory>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <utility>
+#include <vector>
 #include "putgd/strings/resident.h"
 
 namespace putgd {
@@ -23,13 +34,221 @@ namespace {
 Error invalid(const QString& message) { return {"invalid_request", message, {}}; }
 // What an export's output depends on: format, codec, size and the two sound sources.
 QJsonArray outputChoice(const QJsonObject& c) { return QJsonArray{c["format"], c["codec"], c["maxEdge"], c["audio"].toObject()["system"], c["audio"].toObject()["microphone"]}; }
-// Replaces a file only once the whole copy is beside it: a full disk or a lost drive leaves the old file.
-bool placeCopy(const QString& from, const QString& to, bool replace) {
-    if (!replace || !QFileInfo::exists(to)) return QFile::copy(from, to);
-    const auto part = QFileInfo(to).absolutePath() + "/.putgd-" + QUuid::createUuid().toString(QUuid::WithoutBraces) + ".part";
-    if (QFile::copy(from, part) && std::rename(QFile::encodeName(part).constData(), QFile::encodeName(to).constData()) == 0) return true;
-    QFile::remove(part);
-    return false;
+enum class CopyResult {
+    Copied,
+    Failed,
+    Cancelled
+};
+qint64 steadyNowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+constexpr const char* pendingCopiesFolderName = "pending-copies";
+void unlinkPendingCopy(const QString& pendingJson, const QString& pendingFile) {
+    if (!pendingJson.isEmpty()) ::unlink(QFile::encodeName(pendingJson).constData());
+    if (!pendingFile.isEmpty()) ::unlink(QFile::encodeName(pendingFile).constData());
+}
+bool ensurePrivateDir(const QString& path);
+bool stashPendingCopy(const QString& stagingRoot, const QString& sourcePath, const QString& destination,
+                      qint64 bytes, const QString& extension,
+                      QString& outPendingFile, QString& outPendingJson) {
+    const QString pendingDir = QDir(stagingRoot).filePath(QLatin1String(pendingCopiesFolderName));
+    if (!ensurePrivateDir(pendingDir)) return false;
+    const QString copyId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QString ext = extension.toLower();
+    const QString pendingFileName = copyId + QLatin1Char('.') + ext;
+    const QString pendingFile = QDir(pendingDir).filePath(pendingFileName);
+    const QString pendingJson = QDir(pendingDir).filePath(copyId + QStringLiteral(".json"));
+    if (::rename(QFile::encodeName(sourcePath).constData(), QFile::encodeName(pendingFile).constData()) != 0)
+        return false;
+    const QJsonObject pendingMeta{
+        {"id", copyId},
+        {"file", pendingFileName},
+        {"destination", destination},
+        {"fileName", QFileInfo(destination).fileName()},
+        {"bytes", double(bytes)},
+        {"created", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
+    };
+    QSaveFile metaFile(pendingJson);
+    metaFile.setDirectWriteFallback(false);
+    const QByteArray metaBytes = QJsonDocument(pendingMeta).toJson(QJsonDocument::Compact);
+    if (!metaFile.open(QIODevice::WriteOnly) ||
+        !metaFile.setPermissions(QFile::ReadOwner | QFile::WriteOwner) ||
+        metaFile.write(metaBytes) != metaBytes.size() ||
+        !putgd::commitSaved(metaFile)) {
+        unlinkPendingCopy(pendingJson, pendingFile);
+        return false;
+    }
+    outPendingFile = pendingFile;
+    outPendingJson = pendingJson;
+    return true;
+}
+bool ensurePrivateDir(const QString& path) {
+    const QByteArray raw = QFile::encodeName(path);
+    struct stat st{};
+    if (::lstat(raw.constData(), &st) == 0) {
+        if (!S_ISDIR(st.st_mode)) return false;
+        return ::chmod(raw.constData(), 0700) == 0;
+    }
+    if (errno != ENOENT) return false;
+    if (!QDir().mkpath(path)) return false;
+    if (::lstat(raw.constData(), &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+    return ::chmod(raw.constData(), 0700) == 0;
+}
+bool isPlainSafeName(const QString& name) {
+    if (name.isEmpty() || name == QLatin1String(".") || name == QLatin1String("..")) return false;
+    for (const QChar c : name) {
+        if (c == QLatin1Char('/') || c == QLatin1Char('\\') || c.unicode() < 0x20 || c.unicode() == 0x7f) return false;
+    }
+    return QFileInfo(name).fileName() == name;
+}
+QString sanitizeRecoveredFileName(const QString& rawName, const QString& pendingFile) {
+    QString fallbackExt = QFileInfo(pendingFile).suffix().toLower();
+    if (fallbackExt.isEmpty() || !std::all_of(fallbackExt.cbegin(), fallbackExt.cend(), [](QChar c) { return c.isLetterOrNumber(); })) {
+        fallbackExt = QStringLiteral("mp4");
+    }
+    const QString fallback = QStringLiteral("recording.") + fallbackExt;
+    QString name = rawName.trimmed();
+    if (!isPlainSafeName(name) || name.startsWith(QLatin1Char('.'))) return fallback;
+    if (name.size() > 200) {
+        const QString suffix = QFileInfo(name).suffix();
+        const QString useExt = (!suffix.isEmpty() && suffix.size() <= 16 &&
+                                std::all_of(suffix.cbegin(), suffix.cend(), [](QChar c) { return c.isLetterOrNumber(); }))
+            ? suffix
+            : fallbackExt;
+        name = name.left(200 - useExt.size() - 1) + QLatin1Char('.') + useExt;
+    }
+    return name;
+}
+bool readSmallRegularFile(const QString& path, qint64 maxBytes, QByteArray& out) {
+    const QByteArray raw = QFile::encodeName(path);
+    const int fd = ::open(raw.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return false;
+    const auto closeFd = qScopeGuard([fd] { ::close(fd); });
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > maxBytes) return false;
+    out.resize(qsizetype(st.st_size));
+    qsizetype offset = 0;
+    while (offset < out.size()) {
+        ssize_t n = 0;
+        do {
+            n = ::read(fd, out.data() + offset, size_t(out.size() - offset));
+        } while (n < 0 && errno == EINTR);
+        if (n <= 0) return false;
+        offset += qsizetype(n);
+    }
+    return true;
+}
+// Moves `from` to `to` atomically on the same filesystem without copying bytes.
+// Never deletes `from` on failure and never clobbers an existing `to` when `replace` is false.
+RecordingService::CopyPlacement tryRenameSameFs(
+    const QString& from, const QString& to, bool replace,
+    RecordingService::NoReplaceFallbackMode mode = RecordingService::NoReplaceFallbackMode::Normal) {
+    const QByteArray src = QFile::encodeName(from);
+    const QByteArray dst = QFile::encodeName(to);
+    if (replace) {
+        if (::rename(src.constData(), dst.constData()) == 0) return RecordingService::CopyPlacement::Moved;
+        return errno == EXDEV ? RecordingService::CopyPlacement::CrossDevice : RecordingService::CopyPlacement::Failed;
+    }
+#if defined(Q_OS_LINUX) && defined(RENAME_NOREPLACE)
+    if (mode == RecordingService::NoReplaceFallbackMode::Normal) {
+        if (::renameat2(AT_FDCWD, src.constData(), AT_FDCWD, dst.constData(), RENAME_NOREPLACE) == 0)
+            return RecordingService::CopyPlacement::Moved;
+        if (errno == EXDEV) return RecordingService::CopyPlacement::CrossDevice;
+        if (errno != EINVAL && errno != ENOSYS && errno != EOPNOTSUPP) return RecordingService::CopyPlacement::Failed;
+    }
+#endif
+    if (mode != RecordingService::NoReplaceFallbackMode::NoRenameat2OrLink) {
+        if (::link(src.constData(), dst.constData()) == 0) {
+            ::unlink(src.constData());
+            return RecordingService::CopyPlacement::Moved;
+        }
+        if (errno == EXDEV) return RecordingService::CopyPlacement::CrossDevice;
+        if (errno != EPERM && errno != EOPNOTSUPP && errno != ENOSYS && errno != EMLINK)
+            return RecordingService::CopyPlacement::Failed;
+    }
+    struct stat existing{};
+    if (::lstat(dst.constData(), &existing) == 0 || errno != ENOENT) return RecordingService::CopyPlacement::Failed;
+    if (::rename(src.constData(), dst.constData()) == 0) return RecordingService::CopyPlacement::Moved;
+    return errno == EXDEV ? RecordingService::CopyPlacement::CrossDevice : RecordingService::CopyPlacement::Failed;
+}
+struct CopyOptions {
+    RecordingService::NoReplaceFallbackMode noReplaceMode = RecordingService::NoReplaceFallbackMode::Normal;
+    RecordingService::SaveCopyChunkHook chunkHook;
+    RecordingService::SaveCopyCloseHook closeHook;
+    std::atomic_int64_t* bytesWrittenOut = nullptr;
+    std::atomic_int64_t* lastProgressMsOut = nullptr;
+    // Invoked right after ::open(part, O_CREAT | O_EXCL) succeeds; returning false cancels immediately.
+    std::function<bool(const QString& partPath)> onPartCreated;
+    // Invoked right after all bytes are written (got == 0), before fchmod/close/rename;
+    // returning false cancels without committing or renaming.
+    std::function<bool()> onAllBytesWritten;
+    // Invoked once the part file has been committed or cleaned up before returning.
+    std::function<void()> onPartReleased;
+};
+// Cross-filesystem fallback: copies `srcFd` into a private sibling temp file beside `to`
+// and moves it into place only once the whole copy finishes, so a full disk, cancellation
+// or lost drive leaves any existing destination untouched.
+CopyResult copyFdToDestination(
+    int srcFd, mode_t mode, const QString& to, bool replace, const std::atomic_bool* cancel,
+    const CopyOptions& opts = {}) {
+    if (cancel && cancel->load()) return CopyResult::Cancelled;
+    const QByteArray dstBytes = QFile::encodeName(to);
+    if (!replace) {
+        struct stat existing{};
+        if (::lstat(dstBytes.constData(), &existing) == 0 || errno != ENOENT) return CopyResult::Failed;
+    }
+    const QString part = QDir(QFileInfo(to).absolutePath()).filePath(
+        QStringLiteral(".putgd-") + QUuid::createUuid().toString(QUuid::WithoutBraces) + QStringLiteral(".part"));
+    const QByteArray partBytes = QFile::encodeName(part);
+    int dstFd = ::open(partBytes.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (dstFd < 0) return CopyResult::Failed;
+    bool committed = false;
+    const auto cleanup = qScopeGuard([&] {
+        if (dstFd >= 0) ::close(dstFd);
+        if (!committed) ::unlink(partBytes.constData());
+        if (opts.onPartReleased) opts.onPartReleased();
+    });
+    if (opts.onPartCreated && !opts.onPartCreated(part)) return CopyResult::Cancelled;
+    // 128 KiB chunks align with Linux FUSE max_write and keep progress timestamps
+    // advancing well within the 10 s shutdown stall bound even on very slow (~20-50 KB/s) folders.
+    std::vector<char> buffer(128 * 1024);
+    qint64 totalWritten = 0;
+    for (;;) {
+        if (cancel && cancel->load()) return CopyResult::Cancelled;
+        ssize_t got = 0;
+        do {
+            got = ::read(srcFd, buffer.data(), buffer.size());
+        } while (got < 0 && errno == EINTR);
+        if (got < 0) return CopyResult::Failed;
+        if (got == 0) break;
+        ssize_t written = 0;
+        while (written < got) {
+            if (cancel && cancel->load()) return CopyResult::Cancelled;
+            ssize_t n = 0;
+            do {
+                n = ::write(dstFd, buffer.data() + written, static_cast<size_t>(got - written));
+            } while (n < 0 && errno == EINTR);
+            if (n <= 0) return CopyResult::Failed;
+            written += n;
+            totalWritten += n;
+            if (opts.bytesWrittenOut) opts.bytesWrittenOut->store(totalWritten, std::memory_order_relaxed);
+            if (opts.lastProgressMsOut) opts.lastProgressMsOut->store(steadyNowMs(), std::memory_order_relaxed);
+        }
+        if (opts.chunkHook) opts.chunkHook(part, totalWritten);
+    }
+    if (cancel && cancel->load()) return CopyResult::Cancelled;
+    if (opts.onAllBytesWritten && !opts.onAllBytesWritten()) return CopyResult::Cancelled;
+    if (mode != 0 && ::fchmod(dstFd, mode & mode_t(0777)) != 0) {}
+    if (opts.closeHook) opts.closeHook(part, totalWritten);
+    const int closeRc = ::close(dstFd);
+    dstFd = -1;
+    if (closeRc != 0) return CopyResult::Failed;
+    if (cancel && cancel->load()) return CopyResult::Cancelled;
+    if (tryRenameSameFs(part, to, replace, opts.noReplaceMode) != RecordingService::CopyPlacement::Moved)
+        return CopyResult::Failed;
+    committed = true;
+    return CopyResult::Copied;
 }
 bool integer(const QJsonValue& value, qint64 min, qint64 max, qint64* out) {
     if (!value.isDouble()) return false;
@@ -84,7 +303,8 @@ void RecordingBackend::microphones(const QString& device, Reply reply) {
 Error UnavailableRecordingBackend::unavailable() const { return {"recording_unavailable", putgd::strings::resident::failure::recording_unavailable(), {{"reason", reason_}}}; }
 
 RecordingService::RecordingService(QString stagingRoot, Host host, QObject* parent)
-    : QObject(parent), silence_(this), stagingRoot_(std::move(stagingRoot)), host_(std::move(host)), backend_(std::make_unique<UnavailableRecordingBackend>()) {
+    : QObject(parent), silence_(this), saveCopyGate_(std::make_shared<ServiceGate>()), stagingRoot_(std::move(stagingRoot)), host_(std::move(host)), backend_(std::make_unique<UnavailableRecordingBackend>()) {
+    saveCopyGate_->service = this;
     diagnosticCopies_.setMaxThreadCount(1);
     silence_.setSingleShot(true);
     connect(&silence_, &QTimer::timeout, this, [this] {
@@ -116,7 +336,13 @@ void RecordingService::heard(const Session& s) {
     if (limit > 0 && watched(s.state)) silence_.start(s.state == RecordingState::Stopping ? 2 * limit : limit);
     else silence_.stop();
 }
-RecordingService::~RecordingService() { shutdown(); }
+RecordingService::~RecordingService() {
+    shutdown();
+    if (saveCopyGate_) {
+        std::lock_guard<std::mutex> lock(saveCopyGate_->mutex);
+        saveCopyGate_->service = nullptr;
+    }
+}
 void RecordingService::setBackend(std::unique_ptr<RecordingBackend> backend) {
     backend_ = backend ? std::move(backend) : std::make_unique<UnavailableRecordingBackend>();
     QPointer<RecordingService> guard(this);
@@ -135,7 +361,137 @@ RecordingLimits RecordingService::limits(const Settings& settings) {
 void RecordingService::discardStaging(const QString& root) {
     QDir dir(root);
     if (!dir.exists()) return;
-    for (const auto& name : dir.entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot)) QDir(dir.filePath(name)).removeRecursively();
+    for (const auto& name : dir.entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot)) {
+        if (name == QLatin1String(pendingCopiesFolderName)) continue;
+        QDir(dir.filePath(name)).removeRecursively();
+    }
+}
+QJsonArray RecordingService::recoverPendingCopies(const QString& stagingRoot, const QString& recoveredRoot) {
+    QJsonArray recovered;
+    const QString pendingDir = QDir(stagingRoot).filePath(QLatin1String(pendingCopiesFolderName));
+    const QByteArray pendingDirBytes = QFile::encodeName(pendingDir);
+    struct stat pendingDirSt{};
+    if (::lstat(pendingDirBytes.constData(), &pendingDirSt) != 0 || !S_ISDIR(pendingDirSt.st_mode)) return recovered;
+
+    QDir dir(pendingDir);
+    const QStringList entries = dir.entryList(QDir::Files | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDir::Name);
+    QSet<QString> keptFiles;
+    for (const QString& entry : entries) {
+        if (!entry.endsWith(QLatin1String(".json"))) continue;
+        const QString jsonPath = dir.filePath(entry);
+        const QByteArray jsonPathBytes = QFile::encodeName(jsonPath);
+        QByteArray rawMeta;
+        if (!readSmallRegularFile(jsonPath, 64 * 1024, rawMeta)) {
+            ::unlink(jsonPathBytes.constData());
+            continue;
+        }
+        QJsonParseError parseError;
+        const QJsonDocument doc = QJsonDocument::fromJson(rawMeta, &parseError);
+        if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+            ::unlink(jsonPathBytes.constData());
+            continue;
+        }
+        const QJsonObject meta = doc.object();
+        const QString id = meta.value("id").toString();
+        const QString file = meta.value("file").toString();
+        if (id.isEmpty() || !isPlainSafeName(file) || file == entry) {
+            ::unlink(jsonPathBytes.constData());
+            continue;
+        }
+        const QString dataPath = dir.filePath(file);
+        const QByteArray dataPathBytes = QFile::encodeName(dataPath);
+        struct stat dataSt{};
+        if (::lstat(dataPathBytes.constData(), &dataSt) != 0 || !S_ISREG(dataSt.st_mode) || dataSt.st_size <= 0) {
+            ::unlink(jsonPathBytes.constData());
+            if (::lstat(dataPathBytes.constData(), &dataSt) == 0 && S_ISREG(dataSt.st_mode) && dataSt.st_size == 0) {
+                ::unlink(dataPathBytes.constData());
+            }
+            continue;
+        }
+        if (!ensurePrivateDir(recoveredRoot)) {
+            logging::warning(logRecording(), "Could not prepare recovered recordings folder");
+            keptFiles.insert(file);
+            continue;
+        }
+        if (::chmod(dataPathBytes.constData(), 0600) != 0) {}
+        const QString safeName = sanitizeRecoveredFileName(meta.value("fileName").toString(), file);
+        const int dot = safeName.lastIndexOf(QLatin1Char('.'));
+        const QString stem = (dot > 0 && dot + 1 < safeName.size()) ? safeName.left(dot) : safeName;
+        const QString dotExt = (dot > 0 && dot + 1 < safeName.size()) ? safeName.mid(dot) : QString();
+        QString movedPath;
+        QString movedName;
+        for (int attempt = 1; attempt <= 10000; ++attempt) {
+            const QString candidateName = attempt == 1 ? safeName : (stem + QStringLiteral("-%1").arg(attempt) + dotExt);
+            const QString candidatePath = QDir(recoveredRoot).filePath(candidateName);
+            const auto placed = tryRenameSameFs(dataPath, candidatePath, false);
+            if (placed == CopyPlacement::Moved) {
+                movedPath = candidatePath;
+                movedName = candidateName;
+                break;
+            }
+            if (placed == CopyPlacement::CrossDevice) {
+                const int srcFd = ::open(dataPathBytes.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+                if (srcFd >= 0) {
+                    const CopyResult copied = copyFdToDestination(srcFd, S_IRUSR | S_IWUSR, candidatePath, false, nullptr);
+                    ::close(srcFd);
+                    if (copied == CopyResult::Copied) {
+                        ::unlink(dataPathBytes.constData());
+                        movedPath = candidatePath;
+                        movedName = candidateName;
+                        break;
+                    }
+                }
+            }
+            struct stat existing{};
+            if (::lstat(QFile::encodeName(candidatePath).constData(), &existing) == 0) continue;
+            break;
+        }
+        if (movedPath.isEmpty()) {
+            logging::warning(logRecording(), "Could not move pending recording copy to recovered folder", {{"copyId", id}});
+            keptFiles.insert(file);
+            continue;
+        }
+        ::unlink(jsonPathBytes.constData());
+        recovered.append(QJsonObject{
+            {"id", id},
+            {"path", movedPath},
+            {"fileName", movedName},
+            {"destination", meta.value("destination").toString()},
+            {"bytes", double(dataSt.st_size)},
+            {"created", meta.value("created").toString()},
+        });
+    }
+
+    // Clean up orphaned data files or interrupted sidecar temp files left without a valid .json.
+    for (const QString& entry : dir.entryList(QDir::Files | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)) {
+        if (entry.endsWith(QLatin1String(".json")) || keptFiles.contains(entry)) continue;
+        ::unlink(QFile::encodeName(dir.filePath(entry)).constData());
+    }
+    return recovered;
+}
+void RecordingService::clearRetainedPendingCopy(Session& s) {
+    unlinkPendingCopy(s.retainedPendingJson, s.retainedPendingFile);
+    s.retainedPendingJson.clear();
+    s.retainedPendingFile.clear();
+}
+void RecordingService::reapFinishedSaveCopyWorkers() {
+    for (auto it = saveCopyWorkers_.begin(); it != saveCopyWorkers_.end();) {
+        bool done = false;
+        {
+            std::lock_guard<std::mutex> lock(it->task->mutex);
+            done = it->task->finished;
+        }
+        if (done) {
+            if (it->thread.joinable()) it->thread.join();
+            it = saveCopyWorkers_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+RecordingService::CopyPlacement RecordingService::tryPlaceSameFsForTesting(
+    const QString& from, const QString& to, bool replace, NoReplaceFallbackMode mode) {
+    return tryRenameSameFs(from, to, replace, mode);
 }
 bool RecordingService::drawsOnScreen() const {
     if (!session_ || !backend_ || stopping_) return false;
@@ -169,6 +525,97 @@ void RecordingService::shutdown() {
     stopping_ = true;
     silence_.stop();
     unwatchClicks();
+    if (saveCopyGate_) {
+        std::lock_guard<std::mutex> lock(saveCopyGate_->mutex);
+        saveCopyGate_->service = nullptr;
+    }
+    // Wait for any in-flight cross-FS Save a copy worker as long as bytes keep advancing,
+    // and without a time limit once all bytes are written (so a slow remote close() + rename()
+    // finishes cleanly). A stalled write (no progress for saveCopyStallTimeoutMs_) is detached
+    // with its pending-copies/ handoff intact and its .part file unlinked on a bounded helper
+    // thread so next startup recovers the full recording without hanging Quit.
+    const qint64 shutdownStartMs = steadyNowMs();
+    for (auto& worker : saveCopyWorkers_) {
+        if (!worker.thread.joinable()) continue;
+        const auto& task = worker.task;
+        const bool discarded = task->discardPending.load();
+        const qint64 stallLimit = discarded ? 100 : std::max(0, saveCopyStallTimeoutMs_);
+        bool finished = false;
+        QString partToRemove;
+        {
+            std::unique_lock<std::mutex> lock(task->mutex);
+            for (;;) {
+                if (task->finished) {
+                    finished = true;
+                    break;
+                }
+                if (!discarded && task->allBytesWritten.load(std::memory_order_acquire)) {
+                    task->cv.wait(lock, [&] { return task->finished; });
+                    finished = true;
+                    break;
+                }
+                const qint64 nowMs = steadyNowMs();
+                const qint64 stallElapsed = std::max<qint64>(
+                    0,
+                    discarded
+                        ? (nowMs - shutdownStartMs)
+                        : (nowMs - task->lastProgressMs.load(std::memory_order_relaxed)));
+                if (stallElapsed >= stallLimit) {
+                    task->cancel.store(true);
+                    partToRemove = task->partPath;
+                    break;
+                }
+                const qint64 remainingStall = stallLimit - stallElapsed;
+                const qint64 sliceMs = std::min<qint64>(200, remainingStall);
+                if (sliceMs <= 0) {
+                    task->cancel.store(true);
+                    partToRemove = task->partPath;
+                    break;
+                }
+                task->cv.wait_for(lock, std::chrono::milliseconds(sliceMs), [&] {
+                    return task->finished || (!discarded && task->allBytesWritten.load(std::memory_order_acquire));
+                });
+            }
+        }
+        if (finished) {
+            worker.thread.join();
+        } else {
+            worker.thread.detach();
+            if (!partToRemove.isEmpty()) {
+                struct UnlinkState {
+                    std::mutex mutex;
+                    std::condition_variable cv;
+                    bool done = false;
+                };
+                auto unlinkState = std::make_shared<UnlinkState>();
+                const auto unlinkHook = saveCopyUnlinkHookForTesting_;
+                const QByteArray partBytes = QFile::encodeName(partToRemove);
+                std::thread unlinkThread([unlinkState, unlinkHook, partToRemove, partBytes]() {
+                    const auto doUnlink = [partBytes]() { ::unlink(partBytes.constData()); };
+                    if (unlinkHook) unlinkHook(partToRemove, doUnlink);
+                    else doUnlink();
+                    {
+                        std::lock_guard<std::mutex> lock(unlinkState->mutex);
+                        unlinkState->done = true;
+                    }
+                    unlinkState->cv.notify_all();
+                });
+                bool unlinkDone = false;
+                {
+                    std::unique_lock<std::mutex> lock(unlinkState->mutex);
+                    unlinkDone = unlinkState->cv.wait_for(
+                        lock, std::chrono::milliseconds(500),
+                        [&] { return unlinkState->done; });
+                }
+                if (unlinkDone) {
+                    unlinkThread.join();
+                } else {
+                    unlinkThread.detach();
+                }
+            }
+        }
+    }
+    saveCopyWorkers_.clear();
     if (session_ && backend_) {
         closeShell(*session_);
         backend_->control(session_->op.id, "cancel", {}, [](Error, QJsonObject) {});
@@ -411,6 +858,19 @@ void RecordingService::closeShell(Session& s) {
     if (s.selector == "shell") { ++s.selection; s.selector.clear(); shell_->cancelSelection(); }
     if (s.shellFrame) { s.shellFrame = false; shell_->hideFrame(); }
 }
+void RecordingService::restoreShell() {
+    if (stopping_ || !session_) return;
+    auto& s = *session_;
+    if (s.shellFrame && shell_ && s.screenClears == 0
+        && (s.state == RecordingState::Ready || s.state == RecordingState::Recording || s.state == RecordingState::Paused))
+        shell_->showFrame(shellFrame(s, s.state), [](Error, QJsonObject) {});
+    if (clicks_ && s.config.clickHighlights
+        && (s.state == RecordingState::Recording || s.state == RecordingState::Paused)) {
+        clicksWatched_ = false;
+        s.clickWatchTried = false;
+        watchClicks(s);
+    }
+}
 void RecordingService::fail(Error error) {
     if (!session_) return;
     // A user cancellation reported by the helper (Escape during selection,
@@ -421,6 +881,15 @@ void RecordingService::fail(Error error) {
     closeShell(*session_);
     auto s = std::move(*session_);
     session_.reset();
+    if (s.saveCopy) {
+        {
+            std::lock_guard<std::mutex> lock(s.saveCopy->mutex);
+            s.saveCopy->cancel.store(true);
+            if (cancelled) s.saveCopy->discardPending.store(true);
+        }
+        if (cancelled) unlinkPendingCopy(s.saveCopy->pendingJson, s.saveCopy->pendingFile);
+    }
+    if (cancelled) clearRetainedPendingCopy(s);
     backend_->discard(s.op.id);
     QDir(s.staging).removeRecursively();
     // Which step ended it and how long in (#250): a timeout names its step,
@@ -441,6 +910,15 @@ void RecordingService::cancelActive(JsonReply reply) {
     closeShell(*session_);
     auto s = std::move(*session_);
     session_.reset();
+    if (s.saveCopy) {
+        {
+            std::lock_guard<std::mutex> lock(s.saveCopy->mutex);
+            s.saveCopy->cancel.store(true);
+            s.saveCopy->discardPending.store(true);
+        }
+        unlinkPendingCopy(s.saveCopy->pendingJson, s.saveCopy->pendingFile);
+    }
+    clearRetainedPendingCopy(s);
     backend_->control(s.op.id, "cancel", {}, [](Error, QJsonObject) {});
     backend_->discard(s.op.id);
     QDir(s.staging).removeRecursively();
@@ -1201,6 +1679,20 @@ void RecordingService::commandSession(const QString& command, const QJsonObject&
         const bool inspect = reviewAction == "inspect";
         const bool cancelExport = reviewAction == "cancelExport";
         if (s.state == RecordingState::Exporting && !inspect && !cancelExport) { reply({"recording_state", putgd::strings::resident::recording_service::the_review_controls_are_disabled(), {{"state", recording::stateName(s.state)}}}, {}); return; }
+        if (cancelExport && s.saveCopy) {
+            bool discard = false;
+            {
+                std::lock_guard<std::mutex> lock(s.saveCopy->mutex);
+                s.saveCopy->cancel.store(true);
+                if (!s.saveCopy->preserveOnCancel) {
+                    s.saveCopy->discardPending.store(true);
+                    discard = true;
+                }
+            }
+            if (discard) unlinkPendingCopy(s.saveCopy->pendingJson, s.saveCopy->pendingFile);
+            reply({}, {{"action", reviewAction}, {"state", recording::stateName(s.state)}, {"edit", s.edit.toJson()}});
+            return;
+        }
         const auto generation = s.generation;
         auto answer = [this, reply](Error error, QJsonObject result) {
             if (error) { reply(error, {}); return; }
@@ -1268,7 +1760,8 @@ void RecordingService::exportTo(const QString& command, const QJsonObject& param
         destination = params["path"].toString();
         overwrite = params["overwrite"].toBool();
         if (!QDir::isAbsolutePath(destination) || !destination.endsWith("." + s.config.extension(), Qt::CaseInsensitive)) { reply(invalid(putgd::strings::resident::recording_service::save_copy_path(s.config.extension())), {}); return; }
-        if (QFileInfo::exists(destination) && !overwrite) { reply({"file_exists", putgd::strings::resident::recording_service::the_file_already_exists_pass(), {}}, {}); return; }
+        const QFileInfo existing(destination);
+        if ((existing.exists() || existing.isSymLink()) && !overwrite) { reply({"file_exists", putgd::strings::resident::recording_service::the_file_already_exists_pass(), {}}, {}); return; }
     } else {
         qint64 revision = 0;
         if (!integer(params["revision"], 1, 1LL << 52, &revision)) { reply(invalid(putgd::strings::resident::recording_service::upload_takes_the_edit_revision()), {}); return; }
@@ -1322,7 +1815,7 @@ void RecordingService::exportTo(const QString& command, const QJsonObject& param
     // poll inspect: `lastExport` and the operation carry the outcome.
     reply({}, publicJson(s));
     if (!session_ || session_->generation != generation) return;
-    auto exported = [this, command, destination, overwrite, output, edit, config, done, requestedEncrypt, profileId](Error error, QJsonObject result) {
+    auto exported = [this, generation, command, destination, overwrite, output, edit, config, done, requestedEncrypt, profileId](Error error, QJsonObject result) {
         auto& s = *session_;
         // Past its deadline the helper may still be exporting; its late result says when it stops.
         if (error.code != "recording_helper_timeout") s.helperExporting = false;
@@ -1347,17 +1840,165 @@ void RecordingService::exportTo(const QString& command, const QJsonObject& param
         if (!error && file.size() > maximum) error = {"input_excessive", putgd::strings::resident::recording_service::the_exported_clip_exceeds_the(), {{"bytes", double(file.size())}, {"limit", double(maximum)}}};
         if (error) { failed(error); return; }
         if (command == "saveCopy") {
-            if (!placeCopy(output, destination, overwrite)) { failed({"local_save_failed", putgd::strings::resident::recording_service::cannot_write_the_copy(), {{"path", destination}}}); return; }
-            QFile::setPermissions(destination, QFile::ReadOwner | QFile::WriteOwner);
-            QFile::remove(output);
-            s.lastExport["status"] = "saved";
-            s.lastExport["bytes"] = double(file.size());
-            s.lastExport["durationUs"] = result.value("durationUs");
-            // Only the completed local copy is a saved result; output is disposable staging.
-            s.savedCopyPath = destination;
-            backend_->control(s.op.id, "savedCopy", {{"path", destination}, {"revision", double(edit.revision)}, {"config", config.toJson()}}, [](Error, QJsonObject) {});
-            transition(s, RecordingState::Reviewing);
-            if (done) done({}, publicJson(s));
+            const qint64 bytes = file.size();
+            const QJsonValue durationUs = result.value("durationUs");
+            // Tighten permissions inside private staging before moving so the copy is
+            // never transiently readable by other users at the destination.
+            QFile::setPermissions(output, QFile::ReadOwner | QFile::WriteOwner);
+            const auto noReplaceMode = saveCopyNoReplaceModeForTesting_;
+            const auto placed = saveCopyRenameHookForTesting_
+                ? saveCopyRenameHookForTesting_(output, destination, overwrite)
+                : tryRenameSameFs(output, destination, overwrite, noReplaceMode);
+            if (placed == CopyPlacement::Moved) {
+                clearRetainedPendingCopy(s);
+                s.lastExport["status"] = "saved";
+                s.lastExport["bytes"] = double(bytes);
+                s.lastExport["durationUs"] = durationUs;
+                // Only the completed local copy is a saved result; output is disposable staging.
+                s.savedCopyPath = destination;
+                backend_->control(s.op.id, "savedCopy", {{"path", destination}, {"revision", double(edit.revision)}, {"config", config.toJson()}}, [](Error, QJsonObject) {});
+                transition(s, RecordingState::Reviewing);
+                if (done) done({}, publicJson(s));
+                return;
+            }
+            if (placed == CopyPlacement::Failed) {
+                QString pendingFile, pendingJson;
+                if (stashPendingCopy(stagingRoot_, output, destination, bytes, config.extension(), pendingFile, pendingJson)) {
+                    clearRetainedPendingCopy(s);
+                    s.retainedPendingFile = pendingFile;
+                    s.retainedPendingJson = pendingJson;
+                }
+                failed({"local_save_failed", putgd::strings::resident::recording_service::cannot_write_the_copy(), {{"path", destination}}});
+                return;
+            }
+            // Cross-filesystem (EXDEV): move the already-validated 0600 staged export into
+            // durable pending-copies/ with an atomic sidecar before starting the background copy.
+            reapFinishedSaveCopyWorkers();
+            QString pendingFile, pendingJson;
+            if (!stashPendingCopy(stagingRoot_, output, destination, bytes, config.extension(), pendingFile, pendingJson)) {
+                failed({"local_save_failed", putgd::strings::resident::recording_service::cannot_write_the_copy(), {{"path", destination}}});
+                return;
+            }
+            const int srcFd = ::open(QFile::encodeName(pendingFile).constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+            if (srcFd < 0) {
+                unlinkPendingCopy(pendingJson, pendingFile);
+                failed({"local_save_failed", putgd::strings::resident::recording_service::cannot_write_the_copy(), {{"path", destination}}});
+                return;
+            }
+            const bool hadRetainedPending = !s.retainedPendingFile.isEmpty() || !s.retainedPendingJson.isEmpty();
+            clearRetainedPendingCopy(s);
+            auto fdGuard = std::shared_ptr<int>(new int(srcFd), [](int* fd) {
+                if (*fd >= 0) ::close(*fd);
+                delete fd;
+            });
+            auto task = std::make_shared<SaveCopyTask>();
+            task->pendingFile = pendingFile;
+            task->pendingJson = pendingJson;
+            task->preserveOnCancel = hadRetainedPending;
+            task->lastProgressMs.store(steadyNowMs(), std::memory_order_relaxed);
+            s.saveCopy = task;
+            auto gate = saveCopyGate_;
+            auto workerHook = saveCopyWorkerHookForTesting_;
+            auto chunkHook = saveCopyChunkHookForTesting_;
+            auto closeHook = saveCopyCloseHookForTesting_;
+            auto exitHook = saveCopyWorkerExitHookForTesting_;
+            std::thread worker([gate, generation, fdGuard, destination, overwrite, bytes, durationUs, edit, config, done, task, workerHook, chunkHook, closeHook, noReplaceMode, exitHook]() {
+                const auto onExit = qScopeGuard([exitHook] {
+                    if (exitHook) exitHook();
+                });
+                if (workerHook) workerHook(QThread::currentThread(), task->cancel);
+                CopyOptions copyOpts;
+                copyOpts.noReplaceMode = noReplaceMode;
+                copyOpts.chunkHook = chunkHook;
+                copyOpts.closeHook = closeHook;
+                copyOpts.bytesWrittenOut = &task->bytesWritten;
+                copyOpts.lastProgressMsOut = &task->lastProgressMs;
+                copyOpts.onPartCreated = [task](const QString& partPath) {
+                    std::lock_guard<std::mutex> lock(task->mutex);
+                    if (task->cancel.load()) return false;
+                    task->partPath = partPath;
+                    return true;
+                };
+                copyOpts.onAllBytesWritten = [task]() {
+                    {
+                        std::lock_guard<std::mutex> lock(task->mutex);
+                        if (task->cancel.load()) return false;
+                        task->allBytesWritten.store(true, std::memory_order_release);
+                    }
+                    task->cv.notify_all();
+                    return true;
+                };
+                copyOpts.onPartReleased = [task]() {
+                    std::lock_guard<std::mutex> lock(task->mutex);
+                    task->partPath.clear();
+                };
+                const CopyResult outcome = copyFdToDestination(
+                    *fdGuard, S_IRUSR | S_IWUSR, destination, overwrite, &task->cancel, copyOpts);
+                if (*fdGuard >= 0) {
+                    ::close(*fdGuard);
+                    *fdGuard = -1;
+                }
+                if (outcome == CopyResult::Copied || task->discardPending.load()) {
+                    unlinkPendingCopy(task->pendingJson, task->pendingFile);
+                }
+                if (outcome != CopyResult::Copied) {
+                    task->failed.store(true);
+                }
+                {
+                    std::lock_guard<std::mutex> lock(task->mutex);
+                    task->finished = true;
+                }
+                task->cv.notify_all();
+                {
+                    std::lock_guard<std::mutex> lock(gate->mutex);
+                    if (gate->service) {
+                        RecordingService* service = gate->service;
+                        QMetaObject::invokeMethod(service, [service, generation, outcome, destination, bytes, durationUs, edit, config, done, task]() {
+                            service->reapFinishedSaveCopyWorkers();
+                            if (service->stopping_ || !service->session_ || service->session_->generation != generation) return;
+                            auto& s = *service->session_;
+                            if (s.saveCopy == task) s.saveCopy.reset();
+                            if (s.state != RecordingState::Exporting) return;
+                            if (outcome == CopyResult::Cancelled) {
+                                if (task->discardPending.load()) {
+                                    unlinkPendingCopy(task->pendingJson, task->pendingFile);
+                                } else {
+                                    RecordingService::clearRetainedPendingCopy(s);
+                                    s.retainedPendingFile = task->pendingFile;
+                                    s.retainedPendingJson = task->pendingJson;
+                                }
+                                s.lastExport["status"] = "cancelled";
+                                s.lastExport.remove("error");
+                                service->transition(s, RecordingState::Reviewing);
+                                if (done) done({}, service->publicJson(s));
+                                return;
+                            }
+                            if (outcome != CopyResult::Copied) {
+                                // Keep the pending-copies/ handoff until this recording is saved,
+                                // uploaded, or explicitly discarded so a later Quit recovers it.
+                                RecordingService::clearRetainedPendingCopy(s);
+                                s.retainedPendingFile = task->pendingFile;
+                                s.retainedPendingJson = task->pendingJson;
+                                const Error cause{"local_save_failed", putgd::strings::resident::recording_service::cannot_write_the_copy(), {{"path", destination}}};
+                                s.lastExport["status"] = "failed";
+                                s.lastExport["error"] = cause.toJson();
+                                service->transition(s, RecordingState::Reviewing);
+                                if (done) done(cause, {});
+                                return;
+                            }
+                            RecordingService::clearRetainedPendingCopy(s);
+                            s.lastExport["status"] = "saved";
+                            s.lastExport["bytes"] = double(bytes);
+                            s.lastExport["durationUs"] = durationUs;
+                            s.savedCopyPath = destination;
+                            service->backend_->control(s.op.id, "savedCopy", {{"path", destination}, {"revision", double(edit.revision)}, {"config", config.toJson()}}, [](Error, QJsonObject) {});
+                            service->transition(s, RecordingState::Reviewing);
+                            if (done) done({}, service->publicJson(s));
+                        }, Qt::QueuedConnection);
+                    }
+                }
+            });
+            saveCopyWorkers_.push_back({std::move(task), std::move(worker)});
             return;
         }
         // The destination's own rules, now with the exact file and before anything is admitted: a refusal sends
@@ -1407,7 +2048,12 @@ void RecordingService::exportTo(const QString& command, const QJsonObject& param
         op.advance(OperationState::Acquiring);
         op.phase = "queued";
         const auto staging = finished.staging;
-        host_.admit(op, std::move(payload), [staging] { QDir(staging).removeRecursively(); });
+        const auto retainedPendingJson = finished.retainedPendingJson;
+        const auto retainedPendingFile = finished.retainedPendingFile;
+        host_.admit(op, std::move(payload), [staging, retainedPendingJson, retainedPendingFile] {
+            QDir(staging).removeRecursively();
+            unlinkPendingCopy(retainedPendingJson, retainedPendingFile);
+        });
         emit changed(op.id);
         if (done) done({}, {{"recordingId", op.id}, {"operationId", op.id}, {"state", "submitted"}, {"bytes", double(file.size())}, {"durationUs", result["durationUs"]}, {"mime", config.mime()}, {"revision", double(edit.revision)}, {"profileId", op.destination.profileId}});
     };
