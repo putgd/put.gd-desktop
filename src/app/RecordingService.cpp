@@ -1075,11 +1075,7 @@ void RecordingService::commandSession(const QString& command, const QJsonObject&
                 return;
             }
             for (auto it = result.begin(); it != result.end(); ++it) s.progress[it.key()] = it.value();
-            if (command == "start") {
-                noteCaptured(s, result, true);
-                transition(s, RecordingState::Recording);
-            }
-            else if (command == "pause") transition(s, RecordingState::Paused);
+            if (command == "pause") transition(s, RecordingState::Paused);
             else if (command == "resume") transition(s, RecordingState::Recording);
             else {
                 qint64 duration = 0;

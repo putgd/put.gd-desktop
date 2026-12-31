@@ -4,7 +4,10 @@
 #include <QSocketNotifier>
 #include <xcb/damage.h>
 namespace putgd {
-X11CompositorSettle::X11CompositorSettle(QList<QRect> nativeAreas,QObject* parent,Timing timing):QObject(parent),areas_(std::move(nativeAreas)),timing_(timing),quiet_(this),limit_(this){
+namespace {
+constexpr int quietMs=100,limitMs=1000;
+}
+X11CompositorSettle::X11CompositorSettle(QList<QRect> nativeAreas,QObject* parent):QObject(parent),areas_(std::move(nativeAreas)),quiet_(this),limit_(this){
  quiet_.setSingleShot(true);limit_.setSingleShot(true);
  connect(&quiet_,&QTimer::timeout,this,[this]{
   // A delayed event loop can deliver this timer before the socket notifier.
@@ -31,9 +34,8 @@ void X11CompositorSettle::start(){
  const auto root=roots.data->root;
  const auto selection=x11::internAtom(connection_,("_NET_WM_CM_S"+QByteArray::number(screen)).constData());
  auto owner=x11::reply(xcb_get_selection_owner_reply(connection_,xcb_get_selection_owner(connection_,selection),nullptr));
- composited_=owner&&owner->owner!=XCB_WINDOW_NONE;
- if(!composited_){finish();return;}
- limit_.start(timing_.limitMs);
+ if(!owner||owner->owner==XCB_WINDOW_NONE){finish();return;}
+ limit_.start(limitMs);
  const auto* extension=xcb_get_extension_data(connection_,&xcb_damage_id);
  if(extension&&extension->present&&x11::reply(xcb_damage_query_version_reply(connection_,xcb_damage_query_version(connection_,XCB_DAMAGE_MAJOR_VERSION,XCB_DAMAGE_MINOR_VERSION),nullptr))){
   damage_=xcb_generate_id(connection_);
@@ -45,7 +47,7 @@ void X11CompositorSettle::start(){
   }
  }
  // Without Damage, the quiet period is a single bounded frame delay.
- quiet_.start(timing_.quietMs);
+ quiet_.start(quietMs);
  // Replies above may already have buffered damage.
  events();
 }
@@ -55,7 +57,7 @@ void X11CompositorSettle::events(){
   if(damage_&&(raw->response_type&0x7f)==damageEvent_){
    const auto* event=reinterpret_cast<const xcb_damage_notify_event_t*>(raw);
    const QRect area(event->area.x,event->area.y,event->area.width,event->area.height);
-   for(const auto& selected:areas_)if(selected.intersects(area)){++repaints_;quiet_.start(timing_.quietMs);break;}
+   for(const auto& selected:areas_)if(selected.intersects(area)){quiet_.start(quietMs);break;}
   }
   std::free(raw);
  }

@@ -18,8 +18,6 @@ public:
  ~CinnamonRegionCapture() override;
  void start();
  void cancel();
- // Makes the next start() see this errno from inotify_init1 (0 restores it).
- static void setWatchErrorForTesting(int error);
 signals:
  void acquired(QList<CaptureFrame>,const Error&);
 private:

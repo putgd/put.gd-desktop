@@ -16,14 +16,11 @@ namespace putgd {
 class X11CompositorSettle final:public QObject {
  Q_OBJECT
 public:
- struct Timing {int quietMs;int limitMs;};
- explicit X11CompositorSettle(QList<QRect> nativeAreas,QObject* parent=nullptr,Timing timing={100,1000});
+ explicit X11CompositorSettle(QList<QRect> nativeAreas,QObject* parent=nullptr);
  ~X11CompositorSettle() override;
  void start();
  // Ends the wait now. settled() is still emitted once, as the sole completion.
  void cancel(){finish();}
- bool composited()const{return composited_;}
- int repaints()const{return repaints_;}
 signals:
  void settled();
 private:
@@ -31,13 +28,11 @@ private:
  void finish();
  void release();
  QList<QRect> areas_;
- Timing timing_;
  xcb_connection_t* connection_=nullptr;
  uint32_t damage_=0;
  uint8_t damageEvent_=0;
  QPointer<QSocketNotifier> notifier_;
  QTimer quiet_,limit_;
- int repaints_=0;
- bool started_=false,finished_=false,composited_=false;
+ bool started_=false,finished_=false;
 };
 }

@@ -16,7 +16,6 @@
 #include "putgd/strings/platform.h"
 namespace putgd {
 namespace {
-int watchErrorForTesting=0;
 const QByteArray pngTrailer=QByteArray::fromHex("0000000049454e44ae426082");
 QJsonArray rectangle(const QRect& r){return {r.x(),r.y(),r.width(),r.height()};}
 QString errnoName(int error){
@@ -26,7 +25,6 @@ QString errnoName(int error){
  }
 }
 }
-void CinnamonRegionCapture::setWatchErrorForTesting(int error){watchErrorForTesting=error;}
 CinnamonRegionCapture::CinnamonRegionCapture(QList<CaptureFrame> frames,ResourceLimits limits,QObject* parent)
  :QObject(parent),frames_(std::move(frames)),limits_(std::move(limits)),deadline_(this),poll_(this),remaining_(frames_.size()) {
  deadline_.setSingleShot(true);
@@ -78,8 +76,8 @@ void CinnamonRegionCapture::start(){
   QFile file(directory_.filePath(QString::number(index)+".png"));
   if(!file.open(QIODevice::WriteOnly)||!file.setPermissions(QFile::ReadOwner|QFile::WriteOwner)){finish(failure("capture_failed",putgd::strings::platform::cinnamon_region_capture::private_capture_file_failed(),"private_file",{{"frame",index}}));return;}
  }
- int watchError=watchErrorForTesting;
- if(!watchError){fd_=inotify_init1(IN_NONBLOCK|IN_CLOEXEC);if(fd_<0)watchError=errno;}
+ int watchError=0;
+ fd_=inotify_init1(IN_NONBLOCK|IN_CLOEXEC);if(fd_<0)watchError=errno;
  if(fd_>=0&&inotify_add_watch(fd_,QFile::encodeName(directory_.path()).constData(),IN_CLOSE_WRITE)<0){watchError=errno;::close(fd_);fd_=-1;}
  if(fd_>=0){
   watch_="inotify";

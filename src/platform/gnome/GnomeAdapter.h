@@ -48,7 +48,6 @@ public:
  void recheckDesktopSetup(std::function<void(QJsonObject)>) override;
  // Discovery retry: the first wait and the slow safety probe it doubles up to.
  static constexpr int firstRetryMs=3000,safetyProbeMs=15*60*1000;
- void setDiscoveryRetryForTesting(int firstMs,int capMs);
  void selectRegion(RecordingShell::Reply) override;
  void cancelSelection() override;
  void showFrame(const QJsonObject&,RecordingShell::Reply) override;
@@ -140,7 +139,7 @@ private:
  QDBusConnection bus_;
  QDBusServiceWatcher watcher_;
  QTimer discoveryRetry_,uiProcessRetry_;
- int retryFirstMs_=firstRetryMs,retryCapMs_=safetyProbeMs,retryMs_=firstRetryMs;
+ int retryMs_=firstRetryMs;
  QString owner_;
  Error helperError_,uiProcessError_;
  qint64 uiProcess_=0;
