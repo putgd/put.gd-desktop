@@ -675,8 +675,7 @@ private:
  // Copy path in the recording review, as the same kind of copy.
  void copyWindowText(const QString& id,QString text,std::function<void(Error)> done);
  std::function<void(Error)> ownWindowCopy(const QString& id,std::function<void(Error)> done);
- struct WindowCopy {quint64 invocation=0,revision=0;};
- QHash<QString,WindowCopy> windowCopies_;   // by operation: the last copy its own window made (#4464)
+ void joinUploadList(const std::shared_ptr<UploadCopy>&);
  void abandonUploadCopies(const QString&);
  void queueLinkCopy(const std::shared_ptr<UploadCopy>&,const QString& item,int index);
  bool detachCompletedUploadCopies(const QString&,JsonReply&);

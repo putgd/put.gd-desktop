@@ -191,14 +191,7 @@ void OperationService::beginUploadCopies(const Operation& op,bool importing) {
  state->operation=op;state->epoch=uploadCopyEpoch_;state->revision=op.clipboardRevision;
  state->cancellation=active_.value(op.id);
  uploadCopies_.insert(op.id,state);
- if(op.settings.uploadClipboardBehavior=="list") {
-  if(!collectingUploadGroup_||collectingUploadGroup_->pending==0||collectingUploadGroup_->epoch!=state->epoch||collectingUploadGroup_->revision!=state->revision) {
-   collectingUploadGroup_=std::make_shared<UploadCopyGroup>();
-   collectingUploadGroup_->epoch=state->epoch;collectingUploadGroup_->revision=state->revision;
-  }
-  state->group=collectingUploadGroup_;state->waitingForGroup=true;
-  ++state->group->pending;state->group->members.insert(op.invocation,state);
- }
+ if(op.settings.uploadClipboardBehavior=="list")joinUploadList(state);
  if(importing) {
   clipboardImports_.insert(op.id);
   // An unsent native result may already be awaiting acknowledgement. Pause it
@@ -208,24 +201,27 @@ void OperationService::beginUploadCopies(const Operation& op,bool importing) {
  if(currentCopy_&&!currentCopy_->upload){if(currentCopy_->preparationState)currentCopy_->preparationState->cancelled->store(true);source_.invalidateCopyEligibility();}
 }
 // #4464: a copy made in the window that also uploads (the image editor, the recording review) belongs to that upload: its link still
-// follows it. Call right after invalidateCopyEligibility(). Any other copy put.gd makes meanwhile, or one from another app, still wins.
+// follows it. Call right after invalidateCopyEligibility(). Any later copy put.gd makes, or one from another app, still wins.
 std::function<void(Error)> OperationService::ownWindowCopy(const QString& id,std::function<void(Error)> done) {
- return [this,id,ticket=invocation_,epoch=uploadCopyEpoch_,done=std::move(done)](Error error){
-  const auto revision=error?std::nullopt:source_.lastCopyRevision();
-  if(revision&&active_.contains(id)){
-   windowCopies_.insert(id,{ticket,*revision});
-   if(const auto state=uploadCopies_.value(id);state&&!state->finished){
-    state->epoch=epoch;state->revision=*revision;
-    // One list with other uploads: those keep to the copy they expected, this one starts a list of its own.
-    if(const auto group=state->group){
-     auto own=std::make_shared<UploadCopyGroup>();own->epoch=epoch;own->revision=*revision;own->pending=1;own->members.insert(state->operation.invocation,state);
-     state->group=own;collectingUploadGroup_=own;
-     group->members.remove(state->operation.invocation);--group->pending;settleUploadGroup(group);
-    }
-   }
-  }
+ const auto state=uploadCopies_.value(id);
+ if(!state||state->finished)return done;
+ const auto earlier=state->revision,now=source_.clipboardRevision();
+ state->epoch=uploadCopyEpoch_;state->revision=now;
+ // One list with other uploads: those keep to the copy they expected, this one goes on without them.
+ if(const auto group=state->group){group->members.remove(state->operation.invocation);--group->pending;settleUploadGroup(group);joinUploadList(state);}
+ return [state,earlier,now,done=std::move(done)](Error error){
+  // Nothing was copied, so what the clipboard held before still counts as someone else's.
+  if(error&&state->revision==now){state->revision=earlier;if(state->group&&state->group->members.size()==1)state->group->revision=earlier;}
   done(error);
  };
+}
+void OperationService::joinUploadList(const std::shared_ptr<UploadCopy>& state) {
+ if(!collectingUploadGroup_||collectingUploadGroup_->pending==0||collectingUploadGroup_->epoch!=state->epoch||collectingUploadGroup_->revision!=state->revision) {
+  collectingUploadGroup_=std::make_shared<UploadCopyGroup>();
+  collectingUploadGroup_->epoch=state->epoch;collectingUploadGroup_->revision=state->revision;
+ }
+ state->group=collectingUploadGroup_;state->waitingForGroup=true;
+ ++state->group->pending;state->group->members.insert(state->operation.invocation,state);
 }
 void OperationService::joinUploadCopies(const Operation& op,const QString& with) {
  // Build note 4 (Sol A4): a split's second part joins the first part's copy as it is, whatever moved since.

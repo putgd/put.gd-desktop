@@ -1,6 +1,7 @@
 #include "RecordingService.h"
 #include "core/KeptSpans.h"
 #include "core/Log.h"
+#include "core/SourceAdapter.h"
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -531,8 +532,8 @@ void RecordingService::handleEvent(const QJsonObject& event) {
     // so what the resident holds is what the window shows; an export already admitted keeps its choice.
     else if (kind == "encrypt" && event["on"].isBool() && (s.state == RecordingState::Reviewing || s.state == RecordingState::Exporting)) { if (host_.encrypt) host_.encrypt(s.op.id, event["on"].toBool()); }
     else if (kind == "copyPathRequested" && !s.savedCopyPath.isEmpty() && (s.state == RecordingState::Reviewing || s.state == RecordingState::Exporting)) {
-        // Where put.gd can't write the clipboard itself, the window does.
-        const auto inWindow = [this, id = s.op.id](Error error) { if (error && error.code != "copy_suppressed") backend_->control(id, "copyPath", {}, [](Error, QJsonObject) {}); };
+        // Only where put.gd can't write the clipboard at all does the window: another app may have just copied something.
+        const auto inWindow = [guard = QPointer<RecordingService>(this), id = s.op.id](Error error) { if (guard && !guard->stopping_ && cannotCopy(error)) guard->backend_->control(id, "copyPath", {}, [](Error, QJsonObject) {}); };
         if (host_.copyPath) host_.copyPath(s.op.id, s.savedCopyPath, inWindow);
     }
     else if (kind == "configChanged" && s.state == RecordingState::Exporting) s.heldConfig = event;

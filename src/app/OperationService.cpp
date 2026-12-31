@@ -3814,7 +3814,6 @@ void OperationService::releaseActive(const QString& id) {
  {std::lock_guard lock(encryptHooksMutex_);encryptChoices_.remove(id);encryptOpen_.remove(id);}
  activeInterrupted_.remove(id);
  destinationChoices_.remove(id);
- windowCopies_.remove(id);
  checkPassphrases_.remove(id);
  anticipated_.remove(id);
  releasePagePins(id);
@@ -4139,7 +4138,6 @@ void OperationService::copyResult(const QString& id,JsonReply reply) {
 }
 void OperationService::performCopy(Operation op,bool explicitCopy,JsonReply reply,quint64 ticket) {
  if(explicitCopy&&ticket==0)ticket=invalidateCopyEligibility();
- if(const auto own=windowCopies_.constFind(op.id);!explicitCopy&&own!=windowCopies_.cend()){op.invocation=own->invocation;op.clipboardRevision=own->revision;}
  const bool eligible=(explicitCopy&&ticket==invocation_)||(!explicitCopy&&(op.invocation==invocation_&&op.clipboardRevision==source_.clipboardRevision()));
  const auto path=databasePath();
  QPointer<OperationService> guarded(this);

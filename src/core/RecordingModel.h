@@ -142,8 +142,8 @@ Error checkTransition(RecordingState, const QString& command);
 QString phaseName(HelperPhase);
 // Which commands the helper accepts in each phase: for every command the
 // resident's table also names, exactly the phases whose resident state it
-// allows. savedCopy, copyPath, notice and click, which the resident sends on its own
-// account, are accepted from Ready on. A refusal is recording_state.
+// allows. savedCopy, notice and click, which the resident sends on its own
+// account, are accepted from Ready on, and copyPath while the review is open. A refusal is recording_state.
 Error checkHelperCommand(HelperPhase, const QString& command);
 Error parseTarget(const QJsonValue&, RecordingTarget&);
 // Accepts {format, codec?, fps?, adaptiveFps?, audio?: {system?, microphone?, microphoneDevice?}, clickHighlights?, maxEdge?}.

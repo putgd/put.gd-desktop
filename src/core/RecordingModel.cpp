@@ -213,7 +213,7 @@ Error checkHelperCommand(HelperPhase phase, const QString& command) {
         {"setEdit", {P::Recorded}},
         {"export", {P::Recorded}},
         {"savedCopy", prepared},
-        {"copyPath", prepared},
+        {"copyPath", {P::Recorded, P::Exporting}},
         {"notice", prepared},
         {"click", prepared}};
     if (!accepted.contains(command)) return {"unknown_method", putgd::strings::core::recording_model::unknown_recording_helper_command(), {}};
