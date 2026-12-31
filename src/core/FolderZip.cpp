@@ -23,11 +23,15 @@ namespace {
 // then the ZIP64 end record, its locator and the classic end record.
 // deflatePendingBound (20 KiB) exceeds stock zlib's unemitted internal buffering at
 // memLevel=8 (~16,383 pending symbols + 262-byte lookahead ~= 16.6 KiB): when Z_NO_FLUSH
-// output stays <= read - deflatePendingBound (~44 KiB for a 64 KiB probe), the file
-// compresses by > ~8% and can continue streaming without Z_SYNC_FLUSH (random data emits
-// ~49.2 KiB, above the threshold). If another zlib implementation buffers differently, the
-// only effect is taking Z_SYNC_FLUSH or choosing STORE/DEFLATE conservatively — never stream validity.
-constexpr qint64 probeBytes=64*1024,ioBytes=256*1024,deflatePendingBound=20*1024,localFixed=30+20,centralFixed=46+28,endRecords=56+20+22,sinkBytes=256*1024;
+// output stays <= read - deflatePendingBound (~44 KiB at the 64 KiB fast check), the bytes
+// read so far already compress cleanly and can continue streaming without Z_SYNC_FLUSH
+// (random data emits ~49.2 KiB at 64 KiB, above the threshold). If the first 64 KiB do not
+// shrink enough, probing continues in 64 KiB steps on the same z_stream up to 1 MiB
+// (matching the original 1 MiB cap) before choosing STORE, so a file with an incompressible
+// prefix followed by compressible data still deflates. If another zlib implementation
+// buffers differently, the only effect is taking Z_SYNC_FLUSH or choosing STORE/DEFLATE
+// conservatively — never stream validity.
+constexpr qint64 fastProbeBytes=64*1024,maxProbeBytes=1024*1024,ioBytes=256*1024,deflatePendingBound=20*1024,localFixed=30+20,centralFixed=46+28,endRecords=56+20+22,sinkBytes=256*1024;
 bool isCompressedHeader(const char* data,qint64 size) {
  if(!data||size<2)return false;
  const auto* p=reinterpret_cast<const unsigned char*>(data);
@@ -188,10 +192,11 @@ Error FolderZip::write(const Plan& plan,const QString& output,const std::functio
  if(spill.fd<0)return {"artifact_io",putgd::strings::core::folder_zip::cannot_create_the_archive_folder(folderName),{}};
  z_stream z;if(!deflateStart(z))return {"artifact_io",putgd::strings::core::folder_zip::cannot_start_compression(),{}};
  const std::unique_ptr<z_stream,int(*)(z_stream*)> stream(&z,deflateEnd);
- // Fixed buffers: the first 64 KiB of each file is probed unless its bytes identify an
- // already-compressed format; compressible files continue the same z_stream without
- // re-deflating the probe, and subsequent reads use 256 KiB chunks.
- std::vector<char> input(ioBytes),probe(deflateBound(&z,probeBytes)+1024),deflated(sinkBytes);
+ // Fixed buffers: up to 1 MiB of each file can be probed (stopping early at 64 KiB when
+ // the header identifies an already-compressed format or the first 64 KiB already compress
+ // cleanly); compressible files continue the same z_stream without re-deflating the probe,
+ // and subsequent reads use 256 KiB chunks.
+ std::vector<char> input(maxProbeBytes),probe(deflateBound(&z,maxProbeBytes)+1024),deflated(sinkBytes);
  const Error writeFailed{"artifact_io",putgd::strings::core::folder_zip::cannot_write_the_archive_folder(folderName),{}};
  const qint64 directoryBudget=plan.peakBytes-plan.finalBound;qint64 entries=0;
  // Whatever the walk finds now, the archive stays within the bound the checks and the
@@ -214,28 +219,42 @@ Error FolderZip::write(const Plan& plan,const QString& output,const std::functio
   }
   qint64 read=0,written=0;quint32 crc=0;bool store=true,ended=true;qint64 probed=0;
   if(!entry.directory) {
-   read=readFull(source.fd,input.data(),probeBytes);if(read<0)return unreadable(shown(entry.name),errno);
-   crc=crc32(0,reinterpret_cast<const Bytef*>(input.data()),uInt(read));ended=read<probeBytes;
+   read=readFull(source.fd,input.data(),fastProbeBytes);if(read<0)return unreadable(shown(entry.name),errno);
+   crc=crc32(0,reinterpret_cast<const Bytef*>(input.data()),uInt(read));ended=read<fastProbeBytes;
    // Raw deflate cannot beat STORE on <=4 bytes; already-compressed formats skip the probe
    // based on their own header bytes rather than filename extension.
    if(read>4&&!isCompressedHeader(input.data(),read)) {
-    deflateReset(&z);z.next_in=reinterpret_cast<Bytef*>(input.data());z.avail_in=uInt(read);
+    deflateReset(&z);
     z.next_out=reinterpret_cast<Bytef*>(probe.data());z.avail_out=uInt(probe.size());
-    if(ended) {
-     if(deflate(&z,Z_FINISH)!=Z_STREAM_END)return {"artifact_io",putgd::strings::core::folder_zip::compression_failed(),{}};
-     probed=qint64(z.total_out);store=probed>=read;
-    } else {
+    qint64 fed=0;
+    for(;;) {
+     z.next_in=reinterpret_cast<Bytef*>(input.data()+fed);z.avail_in=uInt(read-fed);
+     fed=read;
+     if(ended) {
+      if(deflate(&z,Z_FINISH)!=Z_STREAM_END)return {"artifact_io",putgd::strings::core::folder_zip::compression_failed(),{}};
+      probed=qint64(z.total_out);store=probed>=read;
+      break;
+     }
      // Probe with Z_NO_FLUSH first so clearly compressible files keep the exact unaltered
-     // deflate stream (zero sync-flush overhead); flush only in the borderline band.
+     // deflate stream (zero sync-flush overhead); keep probing up to 1 MiB when the first
+     // 64 KiB do not shrink yet, and flush only in the borderline band at the 1 MiB cap.
      if(deflate(&z,Z_NO_FLUSH)!=Z_OK)return {"artifact_io",putgd::strings::core::folder_zip::compression_failed(),{}};
-     if(z.avail_in==0&&z.avail_out>0) {
-      const qint64 emitted=qint64(z.total_out);
-      if(emitted<=read-deflatePendingBound) {probed=emitted;store=false;}
-      else if(emitted<read) {
+     if(z.avail_in!=0||z.avail_out==0)break;
+     const qint64 emitted=qint64(z.total_out);
+     if(emitted<=read-deflatePendingBound) {probed=emitted;store=false;break;}
+     if(read>=maxProbeBytes) {
+      if(emitted<read) {
        if(deflate(&z,Z_SYNC_FLUSH)!=Z_OK)return {"artifact_io",putgd::strings::core::folder_zip::compression_failed(),{}};
        if(z.avail_out>0) {probed=qint64(z.total_out);store=probed>=read;}
       }
+      break;
      }
+     if(stopped())return {"cancelled",putgd::strings::core::folder_zip::cancelled(),{}};
+     const qint64 step=qMin<qint64>(fastProbeBytes,maxProbeBytes-read);
+     const qint64 n=readFull(source.fd,input.data()+read,step);
+     if(n<0)return unreadable(shown(entry.name),errno);
+     if(n>0)crc=crc32(crc,reinterpret_cast<const Bytef*>(input.data()+read),uInt(n));
+     read+=n;ended=n<step;
     }
    }
   }

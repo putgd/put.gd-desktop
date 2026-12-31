@@ -78,6 +78,20 @@ QString runTool(const QString& program,const QStringList& arguments,int timeout=
 }
 bool make(const QString& path,const QByteArray& data) {QDir().mkpath(QFileInfo(path).path());QFile f(path);return f.open(QIODevice::WriteOnly)&&f.write(data)==data.size();}
 QByteArray randomBytes(qint64 n) {QByteArray b(n,0);QRandomGenerator::global()->fillRange(reinterpret_cast<quint32*>(b.data()),n/4);return b;}
+QByteArray deterministicRandom(qint64 n,quint32 seed,const char* prefix8="TAR0DATA") {
+ QByteArray b(n,0);QRandomGenerator rng(seed);rng.fillRange(reinterpret_cast<quint32*>(b.data()),n/4);
+ const qint64 copy=qMin<qint64>(n,8);for(qint64 i=0;i<copy;++i)b[int(i)]=prefix8[i];
+ return b;
+}
+QByteArray logLines(qint64 targetBytes) {
+ QByteArray out;out.reserve(targetBytes+256);
+ for(int i=0;out.size()<targetBytes;++i) {
+  out.append("2026-04-01T12:00:");out.append(QByteArray::number(i%60).rightJustified(2,'0'));
+  out.append("Z INFO archive-worker: synced bucket=synthetic-");out.append(QByteArray::number(i%15).rightJustified(2,'0'));
+  out.append(" shard=");out.append(QByteArray::number(i%20).rightJustified(2,'0'));out.append(" status=ok\n");
+ }
+ out.truncate(targetBytes);return out;
+}
 QByteArray structuredJson(qint64 targetBytes) {
  QByteArray out;out.reserve(targetBytes+128);out.append("{\"items\":[");
  for(int i=0;out.size()<targetBytes;++i) {
@@ -282,6 +296,60 @@ private slots:
   check("random_small.bin",0,randomSmall);check("random_exact.bin",0,randomExact);check("random_large.bin",0,randomLarge);
   const auto* edge=find(zip,"Stream/borderline.bin");QVERIFY(edge);
   QCOMPARE(edge->method,quint16(8));QCOMPARE(edge->content,borderline);
+  externalChecks(out);
+ }
+ void probesUpToOneMiBForUnknownFormats() {
+  QTemporaryDir d;
+  // Unknown-format file with ~200 KiB incompressible prefix followed by 4 MiB of logs:
+  // must keep probing past 64 KiB (up to 1 MiB), choose DEFLATE, and stay within a few
+  // hundred bytes of a pure-deflate baseline on the same input.
+  const QByteArray tarMixed=deterministicRandom(200*1024,0x1a2b3c4du,"TAR0DATA")+logLines(4*mib);
+  const quint64 tarRef=referenceDeflateSize(tarMixed);QVERIFY(tarRef>0);
+  {
+   const auto singleRoot=d.filePath("MixedTar");
+   QVERIFY(make(singleRoot+"/archive.tar",tarMixed));
+   const auto plan=FolderZip::plan(singleRoot);QVERIFY2(!plan.error,qPrintable(plan.error.message));
+   const auto singleOut=d.filePath("mixed_tar.zip");
+   const auto error=FolderZip::write(plan,singleOut);QVERIFY2(!error,qPrintable(error.message));
+   const qint64 zipBytes=QFileInfo(singleOut).size();
+   QVERIFY(zipBytes<=plan.finalBound);
+   QVERIFY2(zipBytes<=qint64(tarRef)+512,qPrintable(QString("archive %1 > ref %2 + 512").arg(zipBytes).arg(tarRef)));
+   const auto zip=readZip(singleOut);QVERIFY2(zip.error.isEmpty(),qPrintable(zip.error));
+   const auto* e=find(zip,"MixedTar/archive.tar");QVERIFY(e);
+   QCOMPARE(e->method,quint16(8));QCOMPARE(e->size,quint64(tarMixed.size()));
+   QVERIFY2(e->compressed<=tarRef+256,qPrintable(QString("compressed %1 > ref %2 + 256").arg(e->compressed).arg(tarRef)));
+   QVERIFY2(e->compressed<quint64(350*1024),qPrintable(QString("compressed %1 >= 350 KiB").arg(e->compressed)));
+   QCOMPARE(e->content,tarMixed);
+   externalChecks(singleOut);
+  }
+  // Multi-file check: late compressible text (800 KiB random prefix), borderline 1 MiB
+  // Z_SYNC_FLUSH path, and >1 MiB unknown-format random file choosing STORE.
+  const auto root=d.filePath("ProbeCap");
+  const QByteArray lateText=deterministicRandom(800*1024,0x55aa1234u,"TAR0DATA")+logLines(4*mib);
+  const QByteArray unknownRandom=deterministicRandom(2*mib,0x99887766u,"UNK0RAND");
+  QByteArray borderline1m=deterministicRandom(mib-3*1024,0x2468ace0u,"UNK0RAND");
+  borderline1m+=QByteArray(3*1024,'z');
+  borderline1m+=deterministicRandom(256*1024,0x13579bdfu,"UNK0TAIL");
+  QVERIFY(make(root+"/late_text_noext",lateText));
+  QVERIFY(make(root+"/unknown_random.bin",unknownRandom));
+  QVERIFY(make(root+"/borderline_1m.dat",borderline1m));
+  const auto plan=FolderZip::plan(root);QVERIFY2(!plan.error,qPrintable(plan.error.message));
+  const auto out=d.filePath("probe_cap.zip");
+  const auto error=FolderZip::write(plan,out);QVERIFY2(!error,qPrintable(error.message));
+  QVERIFY(QFileInfo(out).size()<=plan.finalBound);
+  const auto zip=readZip(out);QVERIFY2(zip.error.isEmpty(),qPrintable(zip.error));
+  const auto* late=find(zip,"ProbeCap/late_text_noext");QVERIFY(late);
+  const quint64 lateRef=referenceDeflateSize(lateText);QVERIFY(lateRef>0);
+  QCOMPARE(late->method,quint16(8));QCOMPARE(late->size,quint64(lateText.size()));
+  QVERIFY2(late->compressed<=lateRef+256,qPrintable(QString("compressed %1 > ref %2 + 256").arg(late->compressed).arg(lateRef)));
+  QVERIFY2(late->compressed<quint64(950*1024),qPrintable(QString("compressed %1 >= 950 KiB").arg(late->compressed)));
+  QCOMPARE(late->content,lateText);
+  const auto* rnd=find(zip,"ProbeCap/unknown_random.bin");QVERIFY(rnd);
+  QCOMPARE(rnd->method,quint16(0));QCOMPARE(rnd->size,quint64(unknownRandom.size()));
+  QCOMPARE(rnd->compressed,rnd->size);QCOMPARE(rnd->content,unknownRandom);
+  const auto* edge1m=find(zip,"ProbeCap/borderline_1m.dat");QVERIFY(edge1m);
+  QCOMPARE(edge1m->method,quint16(8));QCOMPARE(edge1m->size,quint64(borderline1m.size()));
+  QCOMPARE(edge1m->content,borderline1m);
   externalChecks(out);
  }
  void localHeadersCarryTheFinalValues() {
