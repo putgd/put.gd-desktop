@@ -381,6 +381,13 @@ private slots:
             });
 
             KdeScreencast sc;
+            const auto outFrames = sc.outputFrames();
+            const auto dp2 = std::find_if(outFrames.cbegin(), outFrames.cend(), [](const CaptureFrame& f) { return f.identity == QStringLiteral("DP-2"); });
+            QVERIFY(dp2 != outFrames.cend());
+            QCOMPARE(dp2->logicalRect, QRectF(logical));
+            if (expectedStream.isValid()) QCOMPARE(dp2->nativeRect.size(), expectedStream);
+            else QVERIFY(dp2->nativeRect.isEmpty());
+            QVERIFY(dp2->density > 0.0);
             bool gotStream = false;
             Error scErr;
             KdeScreencast::Stream stream;

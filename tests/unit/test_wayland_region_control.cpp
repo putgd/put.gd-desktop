@@ -5,8 +5,10 @@
 #include <QScopeGuard>
 #include <QCoreApplication>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <cmath>
 #include <QPointer>
 #include <QProcess>
 #include <QTemporaryDir>
@@ -125,6 +127,62 @@ private slots:
    process.start(frames(),[&](QRectF,Error error){failure=error;done=true;},{},{},{{"scheme","light"}});
    PUTGD_TRY_VERIFY(done);
    QVERIFY2(!failure,qPrintable(failure.code));
+  }
+ }
+ void layoutPreservesOutputScaleForSizeLabel() {
+  struct Case { QRectF logical; QRect native; qreal density; };
+  for(const auto& c : {Case{{0,0,1536,864},{0,0,1920,1080},1.25},
+                       Case{{0,0,1280,720},{0,0,1920,1080},1.5},
+                       Case{{0,0,1097,617},{0,0,1920,1080},1920.0/1097.0}}) {
+   CaptureFrame frame;
+   frame.identity="Virtual-0";
+   frame.logicalRect=c.logical;
+   frame.nativeRect=c.native;
+   frame.density=c.density;
+   Error e;
+   const auto encoded=waylandRegionLayout({frame},e);
+   QVERIFY2(!e,qPrintable(e.message));
+   const auto decoded=waylandRegionLayout(encoded,e);
+   QVERIFY2(!e,qPrintable(e.message));
+   QCOMPARE(decoded.size(),1);
+   QCOMPARE(decoded[0].nativeRect,c.native);
+   QVERIFY(std::abs(decoded[0].density-c.density)<1e-9);
+   // A layout from Qt screens (logical geometry only) still matches the scaled frozen layout.
+   CaptureFrame screenOnly;
+   screenOnly.identity=frame.identity;
+   screenOnly.logicalRect=frame.logicalRect;
+   QVERIFY(waylandRegionLayoutsMatch(decoded,{screenOnly}));
+  }
+  // Invalid scale fields are rejected on both encode and decode.
+  {
+   auto f=frames();
+   f[0].nativeRect=QRect(0,0,960,720);
+   f[0].density=0;
+   Error e;
+   QVERIFY(waylandRegionLayout(f,e).isEmpty());
+   QCOMPARE(e.code,QString("capture_geometry"));
+  }
+  {
+   CaptureFrame scaled;
+   scaled.identity="DP-1";
+   scaled.logicalRect=QRectF(0,0,1280,720);
+   scaled.nativeRect=QRect(0,0,1920,1080);
+   scaled.density=1.5;
+   Error e;
+   const auto valid=waylandRegionLayout({scaled},e);
+   QVERIFY(!e);
+   for(int kind=0;kind<5;++kind) {
+    auto bad=valid;
+    auto row=bad[0].toObject();
+    if(kind==0) row.remove("nativeRect");
+    if(kind==1) row.remove("density");
+    if(kind==2) row["density"]=-1.5;
+    if(kind==3) row["nativeRect"]=QJsonArray{0,0,1920.5,1080};
+    if(kind==4) row["nativeRect"]=QJsonArray{0,0,0,1080};
+    bad[0]=row;
+    QVERIFY(waylandRegionLayout(bad,e).isEmpty());
+    QVERIFY(e);
+   }
   }
  }
  void invalidLayoutIsRejected() {

@@ -45,7 +45,7 @@ public:
   // top-level whose geometry centre lies on another screen to that screen, and
   // the layer surface binds the QWindow's output: a surface left at (0,0) lands
   // on the head at the origin and the other heads get no selector (#1048).
-  setGeometry(frame.logicalRect.toAlignedRect());setCursor(Qt::CrossCursor);setMouseTracking(true);setFocusPolicy(Qt::StrongFocus);
+  setGeometry(frame.logicalRect.toAlignedRect());syncOutputScale();setCursor(Qt::CrossCursor);setMouseTracking(true);setFocusPolicy(Qt::StrongFocus);
 #ifdef PUTGD_NATIVE_REGION
   // An individual layer role is applied before show; ordinary app windows keep
   // their normal xdg-shell integration. Never mutate QT_WAYLAND_SHELL_INTEGRATION.
@@ -70,8 +70,24 @@ public:
  QRegion chromeArea()const{
   if(owner_.tool_.active())return owner_.tool_.draw(ownScreen(),rect(),QFontMetrics(font()));
   if(!pillsReady())return selectionOutlineArea(owner_.selection_.translated(-logicalRect_.topLeft())).intersected(rect());const int own=ownScreen();QList<QRectF> displays;for(const auto& frame:std::as_const(owner_.frames_))displays.append(frame.logicalRect);return regionChromeArea(rect(),QFontMetrics(font()),owner_.selection_.translated(-logicalRect_.topLeft()),regionSizeLabel(owner_.selection_,owner_.frames_),own==owner_.hintScreen_&&owner_.hint_.visible(),regionLabelDisplay(displays,owner_.selection_)==own);}
+ // When the caller supplied logical geometry only, fill the frame's output scale
+ // from the surface's live devicePixelRatioF() so the size label still shows pixels.
+ bool syncOutputScale(){
+  const int own=ownScreen();
+  if(own<0||own>=owner_.explicitScale_.size()||owner_.explicitScale_[own])return false;
+  const qreal dpr=devicePixelRatioF();
+  if(!std::isfinite(dpr)||dpr<=0)return false;
+  auto& frame=owner_.frames_[own];
+  const QRect native(QPoint(qRound(frame.logicalRect.x()*dpr),qRound(frame.logicalRect.y()*dpr)),
+                     QSize(qRound(frame.logicalRect.width()*dpr),qRound(frame.logicalRect.height()*dpr)));
+  if(native.isEmpty()||(std::abs(frame.density-dpr)<1e-6&&frame.nativeRect==native))return false;
+  frame.density=dpr;
+  frame.nativeRect=native;
+  return true;
+ }
 protected:
  void paintEvent(QPaintEvent* e) override{
+  if(syncOutputScale())QTimer::singleShot(0,this,[this]{if(!owner_.finished_)updateSelection();});
   QElapsedTimer work;work.start();
   QPainter p(this);p.setClipRegion(e->region());
   // The first frame goes to a new shared-memory buffer, which is already
@@ -110,7 +126,13 @@ protected:
  void mousePressEvent(QMouseEvent* e) override{if(e->button()==Qt::RightButton)owner_.cancel();else if(e->button()==Qt::LeftButton)owner_.press(logicalRect_.topLeft()+e->position());}
  void mouseMoveEvent(QMouseEvent* e) override{owner_.move(logicalRect_.topLeft()+e->position());}
  void mouseReleaseEvent(QMouseEvent* e) override{if(e->button()==Qt::LeftButton)owner_.release(logicalRect_.topLeft()+e->position());}
- bool event(QEvent* e) override {if(e->type()==QEvent::KeyPress){auto* key=static_cast<QKeyEvent*>(e);if(key->key()==Qt::Key_Tab||key->key()==Qt::Key_Backtab){keyPressEvent(key);return true;}}return QWidget::event(e);}
+ bool event(QEvent* e) override {
+#if QT_VERSION >= QT_VERSION_CHECK(6,6,0)
+  if(e->type()==QEvent::DevicePixelRatioChange&&syncOutputScale()&&!owner_.finished_)updateSelection();
+#endif
+  if(e->type()==QEvent::KeyPress){auto* key=static_cast<QKeyEvent*>(e);if(key->key()==Qt::Key_Tab||key->key()==Qt::Key_Backtab){keyPressEvent(key);return true;}}
+  return QWidget::event(e);
+ }
  int activeScreen() const {if(owner_.keyboardScreen_>=0)return owner_.keyboardScreen_;for(int i=0;i<owner_.frames_.size();++i)if(owner_.frames_[i].identity==identity_)return i;return 0;}
  void keyPressEvent(QKeyEvent* e) override {
   if(owner_.finished_)return;
@@ -138,7 +160,10 @@ protected:
  void closeEvent(QCloseEvent* e) override{owner_.cancel({"display_changed",putgd::strings::platform::layer_shell_region_overlay::the_compositor_dismissed_a_selection(),{}});e->accept();}
 private:LayerShellRegionOverlay& owner_;QRectF logicalRect_;QString identity_;QRegion painted_;bool fresh_=true;
 };
-LayerShellRegionOverlay::LayerShellRegionOverlay(QList<CaptureFrame> frames,QObject* parent,bool recording,QString outcome,bool frozen):QObject(parent),frames_(std::move(frames)),outcome_(std::move(outcome)),recording_(recording),frozen_(frozen){}
+LayerShellRegionOverlay::LayerShellRegionOverlay(QList<CaptureFrame> frames,QObject* parent,bool recording,QString outcome,bool frozen):QObject(parent),frames_(std::move(frames)),outcome_(std::move(outcome)),recording_(recording),frozen_(frozen){
+ explicitScale_.reserve(frames_.size());
+ for(const auto& frame:std::as_const(frames_))explicitScale_.append(!frame.nativeRect.isEmpty()&&std::isfinite(frame.density)&&frame.density>0);
+}
 // The hint fade and the clearing commit before dismissal: clearing repaints everything.
 void LayerShellRegionOverlay::repaint(){for(auto* surface:surfaces_){if(clearing_)surface->update();else surface->updateSelection();}}
 std::thread LayerShellRegionOverlay::preloadFonts(std::thread fontconfig){
