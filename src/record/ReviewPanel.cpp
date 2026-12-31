@@ -586,12 +586,24 @@ void ReviewPanel::updateInPlace() {
                 if (!state_.stylePending && value != size->value()) size->setValue(value);
             }
         }
-        if (auto* strength = top_->findChild<QSpinBox*>(QStringLiteral("reviewPanelStrength")); strength && !strengthPending_) {
-            const QSignalBlocker block(strength);
-            strength->setValue(std::clamp(mask->strength, 2, 64));
-        }
-        if (auto* compactRadius = top_->findChild<QToolButton*>(QStringLiteral("reviewPanelStrengthCompact")); compactRadius && !strengthPending_) {
-            compactRadius->setText(putgd::strings::record::review_panel::radius_compact(std::clamp(mask->strength, 2, 64)));
+        if (!strengthPending_) {
+            const int value = std::clamp(mask->strength, 2, 64);
+            if (auto* row = top_->findChild<QWidget*>(QStringLiteral("reviewPanelStrengthRow"))) {
+                if (auto* strength = row->findChild<QSpinBox*>(QStringLiteral("reviewPanelStrength"))) {
+                    const QSignalBlocker block(strength);
+                    strength->setValue(value);
+                }
+                if (auto* slider = row->findChild<QSlider*>()) {
+                    const QSignalBlocker block(slider);
+                    slider->setValue(value);
+                }
+            } else if (auto* strength = top_->findChild<QSpinBox*>(QStringLiteral("reviewPanelStrength"))) {
+                const QSignalBlocker block(strength);
+                strength->setValue(value);
+            }
+            if (auto* compactRadius = top_->findChild<QToolButton*>(QStringLiteral("reviewPanelStrengthCompact"))) {
+                compactRadius->setText(putgd::strings::record::review_panel::radius_compact(value));
+            }
         }
     } else if (state_.selectedKind == "trim" && top_) {
         for (const bool start : {true, false}) {
