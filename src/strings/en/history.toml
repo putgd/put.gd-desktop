@@ -1153,6 +1153,10 @@ context = "Status or error for users in History item actions."
 text = "Couldn't open the original or selected destination file."
 context = "Status or error for users in saving a copy from History."
 
+[history.window.couldnt_open_recovered_recordings]
+text = "Couldn't open the recovered recordings folder."
+context = "Status in History after Open recovered recordings when no file manager opened."
+
 [history.window.couldnt_open_the_saved_copys]
 text = "Couldn't open the saved copy's folder. Select Copy path to open it manually."
 context = "Status or error for users in saving a copy from History."
@@ -1592,6 +1596,10 @@ context = "Short label in History."
 [history.window.open_in_browser]
 text = "Open in browser"
 context = "Short label in History."
+
+[history.window.open_recovered_recordings]
+text = "Open recovered recordings"
+context = "Item in the History toolbar's Manage menu: opens the folder with the recordings and unfinished copies put.gd kept; shown only while the folder has files."
 
 [history.window.open_settings_save_share_to]
 text = "Open Settings → Save & share to turn on Keep a local copy"

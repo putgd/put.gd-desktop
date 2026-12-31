@@ -1281,7 +1281,8 @@ void RecordingService::command(const QString& command, const QJsonObject& params
     if (command == "recovered") {
         QJsonArray originals;
         for (const auto& item : recovered_) if (item.toObject()["original"].toBool()) originals.append(item);
-        reply({}, {{"folder", recoveredFolder(stagingRoot_)}, {"recordings", recovered_}, {"message", originals.isEmpty() ? QString() : keptMessage(originals)}});
+        const auto folder = recoveredFolder(stagingRoot_);
+        reply({}, {{"folder", folder}, {"files", int(QDir(folder).entryList(QDir::Files).size())}, {"recordings", recovered_}, {"message", originals.isEmpty() ? QString() : keptMessage(originals)}});
         return;
     }
     if (command == "windows") {

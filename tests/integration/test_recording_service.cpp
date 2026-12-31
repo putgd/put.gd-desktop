@@ -2679,7 +2679,7 @@ for line in sys.stdin:
    PUTGD_TRY_VERIFY(!QDir(own).exists());
    // An agent hears the same as the notice says, and the failed recording names the file too.
    const auto answer=h.rec("recovered").result;
-   QCOMPARE(answer["folder"].toString(),folder);QCOMPARE(answer["recordings"].toArray(),QJsonArray{entry});QCOMPARE(answer["message"].toString(),RecordingService::keptMessage({entry}));
+   QCOMPARE(answer["folder"].toString(),folder);QCOMPARE(answer["files"].toInt(),1);QCOMPARE(answer["recordings"].toArray(),QJsonArray{entry});QCOMPARE(answer["message"].toString(),RecordingService::keptMessage({entry}));
    QVERIFY(answer["message"].toString().contains("aren't in it"));QVERIFY(answer["message"].toString().contains(entry["fileName"].toString()));
    if(ending.contains("helper")){HistoryStore journal(h.operations->databasePath());PUTGD_TRY_COMPARE(journal.operation(id).stateName(),QString("failed"));QCOMPARE(journal.operation(id).error.details["recovered"].toObject()["path"],entry["path"]);}
   } else if(!ending.contains("then")&&kept.isEmpty())PUTGD_TRY_VERIFY(!QDir(own).exists());

@@ -1556,7 +1556,18 @@ bar->addWidget(selectionNote_,1);
  status_->setWordWrap(true);
  Ui::role(status_,"body");
  status_->hide();
- auto* management=new QMenu(this);management->setObjectName("historyManagementMenu");managementToggle->setMenu(management);managementToggle->setPopupMode(QToolButton::DelayedPopup);auto* clear=management->addAction(strings::history::window::clear_history_records());auto* cache=management->addAction(strings::history::window::clear_temporary_files());connect(managementToggle,&QToolButton::toggled,this,[management,managementToggle](bool on){if(on)management->popup(managementToggle->mapToGlobal(QPoint(0,managementToggle->height())));else management->hide();});connect(management,&QMenu::aboutToHide,this,[managementToggle]{managementToggle->setChecked(false);});layout->addWidget(footerBar);
+ auto* management=new QMenu(this);management->setObjectName("historyManagementMenu");managementToggle->setMenu(management);managementToggle->setPopupMode(QToolButton::DelayedPopup);auto* clear=management->addAction(strings::history::window::clear_history_records());auto* cache=management->addAction(strings::history::window::clear_temporary_files());
+ // Recordings nobody saved (#4568) can still be found when their notice is gone, as long as there are any.
+ auto* recovered=management->addAction(strings::history::window::open_recovered_recordings());recovered->setObjectName("historyOpenRecovered");recovered->setVisible(false);
+ connect(recovered,&QAction::triggered,this,[this,recovered]{host::openFile(recovered->data().toString(),[g=QPointer<HistoryWindow>(this)](const QJsonObject& result){if(g&&!result["opened"].toBool())Ui::feedback(g->status_,strings::history::window::couldnt_open_recovered_recordings(),true);});});
+ connect(managementToggle,&QToolButton::toggled,this,[this,management,managementToggle,recovered](bool on){
+  if(!on){management->hide();return;}
+  session_.request("recording.recovered",{},this,[management,managementToggle,recovered](Error error,QJsonObject result){
+   recovered->setData(result["folder"].toString());recovered->setVisible(!error&&result["files"].toInt()>0);
+   if(managementToggle->isChecked())management->popup(managementToggle->mapToGlobal(QPoint(0,managementToggle->height())));
+  });
+ });
+ connect(management,&QMenu::aboutToHide,this,[managementToggle]{managementToggle->setChecked(false);});layout->addWidget(footerBar);
  sharingTimer_=new QTimer(this);sharingTimer_->setInterval(500);connect(sharingTimer_,&QTimer::timeout,this,&HistoryWindow::pollSharing);deletionTimer_=new QTimer(this);deletionTimer_->setInterval(500);connect(deletionTimer_,&QTimer::timeout,this,&HistoryWindow::pollDeletion);
 
  connect(clear,&QAction::triggered,this,[this]{if(!Ui::confirm(this,strings::history::window::clear_history_records_topic(),strings::history::window::clear_local_history_records_uploaded(),strings::history::window::clear_records_title(),true))return;session_.request("history.clear",{},this,[g=QPointer<HistoryWindow>(this)](Error e,QJsonObject){if(g){g->notify(e,strings::history::window::history_cleared());g->refresh();}});});connect(cache,&QAction::triggered,this,[this]{if(!Ui::confirm(this,strings::history::window::clear_temporary_files_topic(),strings::history::window::deletes_cached_previews_temporary_upload(),strings::history::window::clear_temporary_title(),true))return;session_.request("cache.clear",{},this,[g=QPointer<HistoryWindow>(this)](Error e,QJsonObject result){if(g){g->releasePreview();
