@@ -46,6 +46,8 @@ int deadlineMs(const QString& method, Client client) {
     if (method == "scroll.capabilities") return scrollProbeReplyMs + transportMarginMs;
     if (method == "recording.stop" || method == "scroll.stop") return recordingStopReplyMs + transportMarginMs;
     if (method == "history.copyLink" || method == "history.copyLinks" || method == "history.qr") return linkRefreshReplyMs + margin;
+    // They read every saved file whole, a long recording's too (#4550).
+    if (method == "history.prepareDelete" || method == "history.confirmDelete") return linkRefreshReplyMs + margin;
     if (method == "history.unlockCredentials" || method == "history.unlockLinkCredentials" || method == "errors.act") return keyringUnlockReplyMs + margin;
     if (method == "text.cancel" || method == "editor.apply") return textJobReplyMs + margin;
     if (method == "editor.saveCopy") return editorCopyReplyMs + margin;

@@ -62,6 +62,9 @@ public:HistoryWindow(UiSession&,QWidget* parent=nullptr);void refresh();QJsonObj
  // and history.detail give them): empty when none is. items counts the targets, alsoDeleting the pages in the same
  // deletion; itemNames, parallel to onPages, lets a batch name its one item on a page.
  static QStringList pagesLine(const QList<QJsonArray>& onPages,int items,const QSet<QString>& alsoDeleting={},const QStringList& itemNames={});
+ // Delete…'s confirmation (#4550) for a history.prepareDelete reply: what goes to the trash, what stays and why, and
+ // whether an online copy stays. Delete (historyDeleteLocalConfirm) is its Yes, Cancel the default.
+ static QMessageBox* localDeleteConfirmation(QWidget* parent,const QJsonObject& preparation);
  // Forget key…'s confirmation (#2079): Forget key (historyForgetKeyConfirm) is its Yes, Cancel the default.
  static QMessageBox* forgetKeyConfirmation(QWidget* parent);
 // The active operations History last read (operation.recent); activityChanged follows them.
@@ -138,7 +141,7 @@ private:
  // one when pressed is -1) first, and the drag itself.
  QList<QJsonObject> dragRows(int pressed=-1)const;void dragOut(const QModelIndex& pressed);QString dragNotice_;
  // The stored files of the selected rows, and those delete.prepare can take.
- QList<QJsonObject> selectedFiles()const;QStringList deletableIds()const;QStringList selectedLinkIds()const;bool selectionHasLinks()const;void copySelectedLinks(const QString& format=QStringLiteral("link"));
+ QList<QJsonObject> selectedFiles()const;QStringList deletableIds()const;void deleteLocal();QStringList selectedLinkIds()const;bool selectionHasLinks()const;void copySelectedLinks(const QString& format=QStringLiteral("link"));
  // Filters · N, its description and Clear filters follow the applied query.
  void updateFilterSummary();QStringList activeFilters()const;void clearFilters(bool all);
  void updateMultiSummary();void prepareCancelAll();void confirmCancelAll();void cancelUploads(const QStringList& ids);

@@ -78,6 +78,8 @@ SESSION_REPLY_DEADLINES_SECONDS: dict[str, float] = {
     'history.copyLink': 630.0,
     'history.copyLinks': 630.0,
     'history.qr': 630.0,
+    'history.prepareDelete': 630.0,
+    'history.confirmDelete': 630.0,
     'history.unlockCredentials': 300.0,
     'history.unlockLinkCredentials': 300.0,
     'errors.act': 300.0,
@@ -2145,6 +2147,17 @@ def create_server(adapter: CliAdapter) -> MCPServer:
         if not isinstance(ids, list) or not 1 <= len(ids) <= 1000 or any(not identifier(value, 138) for value in ids):
             return invalid('ids')
         return await adapter.call('history.forget', {'ids': ids})
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
+    async def delete_history_files(ids: list[str], acknowledgement: str | None = None) -> Json:
+        """Delete these History items (1-1000 history IDs) from this computer, as History's Delete… does: for items that were only saved, whose upload failed, or whose host can't delete files. Without acknowledgement nothing is deleted: the reply lists every file with its state (trash: it moves to the desktop's trash; changed, unchecked or in_use: it stays, and may still show what the user wants gone; missing), onlineCopyStays, permanent and an acknowledgement. Show the user that list, then call again with that acknowledgement. Returns {removed, items}. An item delete_history_uploads can still delete online is refused with delete_target_invalid; history_in_album and history_busy say what to finish first."""
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 1000 or any(not identifier(value, 128) for value in ids):
+            return invalid('ids')
+        if acknowledgement is None:
+            return await adapter.call('history.prepareDelete', {'ids': ids}, timeout=645)
+        if not identifier(acknowledgement, 64):
+            return invalid('acknowledgement')
+        return await adapter.call('history.confirmDelete', {'ids': ids, 'acknowledgement': acknowledgement}, timeout=645)
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
     async def clear_logs() -> Json:

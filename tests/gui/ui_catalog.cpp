@@ -1653,7 +1653,18 @@ int main(int argc,char** argv){
   if(auto* help=window.findChild<QAction*>("captureActionsHelp"))help->trigger();else return 2;
   if(!captureOpen("dialog-setting-help",window.findChild<QMessageBox*>("settingHelpDialog"))||
      !captureOpen("dialog-error-notice",UiApplicationController::errorNotice(&window,{"ui_state_invalid","Couldn't restore your saved History state.",{}})))return 2;
-  std::unique_ptr<QMessageBox> forget(HistoryWindow::forgetKeyConfirmation(&window));if(!captureOpen("confirm-forget-key",forget.get()))return 2;}
+  std::unique_ptr<QMessageBox> forget(HistoryWindow::forgetKeyConfirmation(&window));if(!captureOpen("confirm-forget-key",forget.get()))return 2;
+  // Delete… (#4550): what goes, what stays and why, for each kind of item.
+  const auto kept=[](const QString& name,const QString& state,bool original=false){return QJsonObject{{"path","/home/sample/Pictures/putgd/images/"+name},{"state",state},{"original",original}};};
+  const auto item=[](const QString& name,const QJsonArray& files,bool permanent=false){return QJsonObject{{"historyId",name},{"name",name},{"files",files},{"onPages",QJsonArray{}},{"permanent",permanent}};};
+  auto online=item("recipe.png",{kept("recipe.png","trash")});online["onlineCopyStays"]=true;online["destinationLabel"]="Uguu";
+  const QList<std::pair<QString,QJsonArray>> deletions{
+   {"confirm-delete-local",{item("garden.png",{kept("garden.png","trash")})}},
+   {"confirm-delete-local-original",{item("garden.png",{kept("garden.png","trash"),kept("garden-original.png","trash",true)})}},
+   {"confirm-delete-local-stays",{item("garden.png",{kept("garden.png","changed"),kept("garden-original.png","unchecked",true)})}},
+   {"confirm-delete-local-online",{online}},
+   {"confirm-delete-local-several",{item("garden.png",{kept("garden.png","trash"),kept("garden-original.png","unchecked",true)}),online,item("walk.mp4",{kept("walk.mp4","missing")},true)}}};
+  for(const auto& [name,targets]:deletions){std::unique_ptr<QMessageBox> box(HistoryWindow::localDeleteConfirmation(&window,{{"targets",targets}}));if(!captureOpen(name,box.get()))return 2;}}
  const auto previousUpdate=catalogUpdate;
  catalogUpdate={{"supported",true},{"build",QJsonObject{{"version","26.1029.1"},{"channel","nightly"}}},
                 {"install",QJsonObject{{"available",true},{"image","/tmp/synthetic-putgd.AppImage"},

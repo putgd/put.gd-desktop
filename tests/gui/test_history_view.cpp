@@ -18,6 +18,7 @@
 #include <QLineEdit>
 #include <QListView>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScopeGuard>
@@ -64,6 +65,44 @@ private slots:
   times->setInterval(50);
   PUTGD_TRY_COMPARE_WITH_TIMEOUT(drawn.last,strings::history::model::minutes_ago(5),15000);
   view.hide();QVERIFY(!times->isActive());view.show();QVERIFY(times->isActive());
+ }
+ // #4550: an item offers Delete… or Delete from destination…, never both, and the Delete key asks before anything goes.
+ void deleteIsOfferedOnlyWhereNothingCanBeDeletedOnline(){
+  QTemporaryDir d;const auto home=qgetenv("HOME"),share=qgetenv("XDG_DATA_HOME");const auto restore=qScopeGuard([&]{qputenv("HOME",home);if(share.isNull())qunsetenv("XDG_DATA_HOME");else qputenv("XDG_DATA_HOME",share);});
+  qputenv("HOME",QFile::encodeName(d.path()));qputenv("XDG_DATA_HOME",QFile::encodeName(d.filePath("share")));QVERIFY(QDir(d.path()).mkpath("share"));
+  ProviderRegistry registry;registry.add("opaque",std::make_shared<OpaqueProvider>());const auto keeps=std::make_shared<OpaqueProvider>();keeps->allowDelete=false;registry.add("keeps",keeps);
+  auto doc=configuration(d.path(),true);auto profiles=configuration(d.path())["profiles"].toArray();auto other=profiles.first().toObject();other["id"]="kept";other["label"]="Uguu";other["provider"]="keeps";profiles.append(other);doc["profiles"]=profiles;
+  SettingsService settings(d.filePath("config.json"),[&](auto id,auto value){return registry.validate(id,value);});QVERIFY(settings.save(doc,{}));
+  Source source;OperationService operations(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(operations.ready());
+  const auto store=[&](const QString& name,int age,const QString& provider,const QString& profile){
+   Operation op;op.id=name;op.action="region";op.settings=settings.snapshot();op.created=QDateTime::currentDateTimeUtc().addSecs(-age).toString(Qt::ISODateWithMs);op.restore(OperationState::Completed);
+   OperationItem item;auto& file=item.artifact;file.id=name+"-file";file.name=name+".png";file.mime="image/png";file.category="images";const auto path=fixture(d.path(),file.name,name.toUtf8());
+   file.bytes=name.size();file.sha256=QString::fromLatin1(QCryptographicHash::hash(name.toUtf8(),QCryptographicHash::Sha256).toHex());item.uploadStatus="local_only";item.local.status="saved";item.local.path=path;
+   if(!provider.isEmpty()){item.uploadStatus="uploaded";auto& receipt=item.receipt;receipt.destination={provider,profile,"revision",QJsonObject{{"workspace","fixture-workspace"}},QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}}};receipt.objectReference={{"format",1},{"fileId",name}};receipt.publicationId=name;receipt.concurrencyToken=name;receipt.directUrl="https://example.invalid/"+name;}
+   op.items.append(item);return !HistoryStore(operations.databasePath()).saveOperation(op);
+  };
+  QVERIFY(store("saved",1,{},{})&&store("kept",2,"keeps","kept")&&store("uploaded",3,"opaque","test"));
+  HistoryService history(operations);UiSessionFixture fixture(settings,operations,history);HistoryWindow view(fixture.session);view.resize(1280,800);view.show();
+  auto* list=view.findChild<QListView*>("historyList");QVERIFY(list);PUTGD_TRY_COMPARE(list->model()->rowCount(),3);auto* model=qobject_cast<HistoryModel*>(list->model());PUTGD_TRY_VERIFY(!model->busy());
+  const auto menu=[&](const QList<int>& rows){
+   QStringList deletes;list->clearSelection();for(const int row:rows)list->selectionModel()->select(list->model()->index(row,0),QItemSelectionModel::Select|QItemSelectionModel::Rows);
+   QTimer::singleShot(0,&view,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(const auto* action:menu->actions())if(action->text().startsWith("Delete"))deletes<<action->text();menu->close();});
+   emit list->customContextMenuRequested(list->visualRect(list->model()->index(rows.first(),0)).center());return deletes;
+  };
+  QCOMPARE(menu({0}),QStringList{"Delete…"});QCOMPARE(menu({1}),QStringList{"Delete…"});QCOMPARE(menu({2}),QStringList{strings::history::window::delete_from_destination()});
+  QCOMPARE(menu({0,1}),QStringList{"Delete…"});QCOMPARE(menu({0,2}),QStringList{strings::history::window::delete_count_from_destination(1)});
+  // The question names every file, says what stays online, and Cancel is what Enter and Esc choose.
+  QString asked;bool agree=false;QTimer answer;answer.setInterval(20);connect(&answer,&QTimer::timeout,&view,[&]{
+   auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());if(!box||!box->findChild<QPushButton*>("historyDeleteLocalConfirm"))return;
+   answer.stop();asked=box->property("confirmationText").toString().remove(QChar(0x200b));QCOMPARE(box->defaultButton(),box->button(QMessageBox::Cancel));box->button(agree?QMessageBox::Yes:QMessageBox::Cancel)->click();});
+  const auto pressDelete=[&](const QList<int>& rows){asked.clear();list->clearSelection();for(const int row:rows)list->selectionModel()->select(list->model()->index(row,0),QItemSelectionModel::Select|QItemSelectionModel::Rows);list->setFocus();answer.start();QTest::keyClick(list,Qt::Key_Delete);};
+  view.activateWindow();QVERIFY(waitForWindowActive(&view));
+  pressDelete({0,1});PUTGD_TRY_VERIFY(!asked.isEmpty());for(const auto* part:{"Delete 2 items from this computer?","saved.png","kept.png","Uguu"})QVERIFY2(asked.contains(part)||asked.contains(d.filePath(part)),part);
+  QCOMPARE(list->model()->rowCount(),3);QVERIFY(QFile::exists(d.filePath("saved.png"))&&QFile::exists(d.filePath("kept.png")));
+  // On an upload that can be deleted online the key does nothing, as before.
+  pressDelete({2});settle(300);QVERIFY(asked.isEmpty());answer.stop();
+  agree=true;pressDelete({0});PUTGD_TRY_COMPARE(list->model()->rowCount(),2);QVERIFY(asked.contains(d.filePath("saved.png")));QVERIFY(!QFile::exists(d.filePath("saved.png"))&&QFile::exists(d.filePath("kept.png")));
+  QCOMPARE(QDir(d.filePath("share/Trash/files")).entryList(QDir::Files),QStringList{"saved.png"});
  }
  // A file that moves after selection is refused by page.addToDraft. Keep its
  // machine-readable reason in the reply, but explain it in the History notice.

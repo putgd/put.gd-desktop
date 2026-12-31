@@ -3830,3 +3830,115 @@ context = "Link shorteners. shorteners forgotten."
 [history.shorteners.removing]
 text = "Removing link…"
 context = "Link shorteners. shorteners removing."
+
+# Delete… (HistoryWindow::deleteLocal, localDeleteConfirmation): items whose files are only on this computer, or whose
+# online copy put.gd can't delete. Delete from destination… is a different command: history.deletion.*.
+
+[history.window.delete_local]
+text = "Delete…"
+context = "Command in a History item's menu for an item put.gd can't delete online. Opens history.local_delete.*."
+
+[history.local_delete.topic]
+text = "Delete from this computer"
+context = "Window title of Delete…'s confirmation. The window's topic: core.window.title puts it in the window title."
+
+[history.local_delete.heading_one]
+text = "Delete “%{name}” from this computer?"
+params = {name = "string"}
+context = "Heading of Delete…'s confirmation for one item; name is its file name."
+
+[history.local_delete.heading_many]
+text = "Delete %{count} items from this computer?"
+params = {count = "int"}
+context = "Heading of Delete…'s confirmation for several items; count is 2 or more."
+
+[history.local_delete.trash]
+one = "Moves this file to the trash:"
+other = "Moves these files to the trash:"
+count = "count"
+params = {count = "int"}
+context = "Delete…'s confirmation, above the paths of the saved files that go to the desktop's trash."
+
+[history.local_delete.changed]
+one = "This file stays because it changed after put.gd saved it. It may still show what you want gone:"
+other = "These files stay because they changed after put.gd saved them. They may still show what you want gone:"
+count = "count"
+params = {count = "int"}
+context = "Delete…'s confirmation, above the paths of saved files that no longer hold what put.gd saved."
+
+[history.local_delete.in_use]
+one = "This file stays because another item in History uses it:"
+other = "These files stay because other items in History use them:"
+count = "count"
+params = {count = "int"}
+context = "Delete…'s confirmation, above the paths of saved files another History item also names."
+
+[history.local_delete.unchecked]
+one = "This original stays, and it may show what you want gone. An older put.gd saved it, so put.gd can't tell whether it changed since. To remove it, delete it yourself:"
+other = "These originals stay, and they may show what you want gone. An older put.gd saved them, so put.gd can't tell whether they changed since. To remove them, delete them yourself:"
+count = "count"
+params = {count = "int"}
+context = "Delete…'s confirmation, above the paths of originals saved beside a styled or covered capture."
+
+[history.local_delete.missing]
+one = "This file was moved, renamed or deleted, so put.gd leaves it alone:"
+other = "These files were moved, renamed or deleted, so put.gd leaves them alone:"
+count = "count"
+params = {count = "int"}
+context = "Delete…'s confirmation, above the paths where saved files used to be."
+
+[history.local_delete.more_files]
+text = "and %{count} more"
+params = {count = "int"}
+context = "Last line of a list of paths in Delete…'s confirmation; count is 2 or more."
+
+[history.local_delete.own_copies]
+one = "Deletes put.gd's working copy, the thumbnail and the item in History."
+other = "Deletes put.gd's working copies, the thumbnails and the items in History."
+count = "count"
+params = {count = "int"}
+context = "Delete…'s confirmation: what is deleted without the trash. count is the number of items."
+
+[history.local_delete.online_copy]
+one = "The online copy at %{where} stays because put.gd can't delete it. Anyone with the link can still open it."
+other = "%{count} online copies at %{where} stay because put.gd can't delete them. Anyone with a link can still open them."
+count = "count"
+params = {count = "int", where = "string"}
+context = "Delete…'s confirmation for uploaded items whose host can't delete files; where is the destination's name, or several."
+
+[history.local_delete.permanent]
+one = "put.gd knows of no other copy, so this can't be undone."
+other = "put.gd knows of no other copies, so this can't be undone."
+count = "count"
+params = {count = "int"}
+context = "Delete…'s confirmation when no item has a file that goes to the trash or stays."
+
+[history.local_delete.permanent_some]
+one = "put.gd knows of no other copy of 1 item, so deleting it can't be undone."
+other = "put.gd knows of no other copy of %{count} items, so deleting them can't be undone."
+count = "count"
+params = {count = "int"}
+context = "Delete…'s confirmation when some of the items have no file that goes to the trash or stays."
+
+[history.local_delete.action]
+text = "Delete"
+context = "Button of Delete…'s confirmation for one item."
+
+[history.local_delete.active]
+one = "This item is still uploading, recording or open in the editor. Finish or cancel that, then delete it."
+other = "An item in this selection is still uploading, recording or open in the editor. Finish or cancel that, then delete them."
+count = "count"
+params = {count = "int"}
+context = "Notice after pressing Delete on running items in History."
+
+[history.local_delete.deleted]
+one = "Item deleted from this computer"
+other = "%{count} items deleted from this computer"
+count = "count"
+params = {count = "int"}
+context = "Notice after Delete… finished."
+
+[history.local_delete.deleted_some]
+text = "Deleted %{count} of %{total} items. %{reason}"
+params = {count = "int", total = "int", reason = "string"}
+context = "Error after Delete… left some items; reason is the first one's message, whole sentences."

@@ -71,7 +71,10 @@ QJsonObject keptOriginal(const Fixture& f,const QJsonObject& sensitive){
  const auto path=sensitive["original"].toObject()["paths"].toArray().first().toString();
  const QFileInfo file(path);
  if(QDir::cleanPath(path)!=path||!file.isFile()||file.canonicalPath()!=QDir(f.dir.filePath("archive/images")).canonicalPath()||!file.fileName().endsWith("-original.png"))return {};
- return {{"paths",QJsonArray{path}},{"status","saved"}};
+ // #4550: whose original it is and its bytes, so Delete… can tell it from another file.
+ QFile kept(path);if(!kept.open(QIODevice::ReadOnly))return {};const auto bytes=kept.readAll();
+ const auto item=sensitive["original"].toObject()["files"].toArray().first().toObject()["itemId"].toString();if(QUuid(item).isNull())return {};
+ return {{"paths",QJsonArray{path}},{"status","saved"},{"files",QJsonArray{QJsonObject{{"itemId",item},{"path",path},{"bytes",bytes.size()},{"sha256",QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex())}}}}};
 }
 // The operation's JSON with each value put.gd or the fixture generated for it put aside, at its own place and only
 // when it equals what was learned elsewhere: the id from the start call; the artifact and publication ids from the

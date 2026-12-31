@@ -688,7 +688,7 @@ int main(int argc,char* argv[]) {
  putgd::HistoryService history(operations);
  putgd::LocalServer server(settings,operations,history,std::move(endpoint));
  // Share as one page (#2179): the page draft and page.* methods.
- putgd::PageService pages(operations);server.setPageService(&pages);
+ putgd::PageService pages(operations);server.setPageService(&pages);history.setDraftHold([&pages]{return pages.draftHold();});
  // The error log (#1753): what failed, kept for Settings → Error log. Fed by operation
  // results, deletions, sharing changes, setup jobs, session methods and the tray.
  putgd::ErrorLog errorLog(operations);server.setErrorLog(&errorLog);

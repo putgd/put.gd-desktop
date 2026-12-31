@@ -89,6 +89,8 @@ public:
  // (a deletion running or one that may have reached the server), or empty when it would remove it.
  // A finished deletion that ended unsupported_safe_removal or version_retained lets the record go (#1763).
  QString forgetBlocker(const QString& historyId,const QSet<QString>& running) const;
+ // Of these saved files (path to SHA-256), the ones a record outside `except` also names with the same contents (#4550).
+ QSet<QString> savedForOthers(const QHash<QString,QString>& files,const QStringList& except,Error* = nullptr) const;
  // requireRecords: a new deletion, recorded only while each of its records is still in History (#1759).
  // It takes over each record from an earlier deletion that sent nothing for it, and is refused while one
  // may still hold it (#1773). Every other write updates only the records this deletion still holds: an
