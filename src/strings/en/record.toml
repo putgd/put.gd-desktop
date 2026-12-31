@@ -2892,24 +2892,9 @@ context = "Recording bar note beside the audio choices when GIF is the format."
 text = "WebP has no audio"
 context = "Recording bar note beside the audio choices when animated WebP is the format."
 
-[record.overlays.audio_summary]
-text = "Audio: %{audio}"
-params = {audio = "string"}
-context = "Accessible name of the recording bar's audio fact while recording. audio is the fact shown, such as With microphone."
-
 [record.overlays.click_highlights]
 text = "Click highlights"
 context = "Recording bar fact while recording: clicks are highlighted in the video."
-
-[record.overlays.recording_format_named]
-text = "Recording format: %{format}"
-params = {format = "string"}
-context = "Accessible name of the recording bar's format fact. format is the format's purpose, such as Compatible video."
-
-[record.overlays.format_change_in_review]
-text = "%{format}\nChange the export format in review"
-params = {format = "string"}
-context = "Tooltip of the recording bar's format fact. format is the format's full label."
 
 [record.review_panel.time_span]
 text = "%{start}–%{end}"

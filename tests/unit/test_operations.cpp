@@ -4,12 +4,10 @@
 #include "app/DiagnosticsBundle.h"
 #include "core/LinkFormat.h"
 #include "core/ScreenReading.h"
-#include "core/Log.h"
 #include "core/SanitizedPng.h"
 #include <QScopeGuard>
 #include <utility>
 #include <QSignalSpy>
-#include <QRegularExpression>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <optional>
@@ -17,20 +15,13 @@
 #include <QUuid>
 #include <QBuffer>
 #include <QElapsedTimer>
-#include <QProcess>
-#include <QProcessEnvironment>
 #include <QSemaphore>
 #include <QImage>
 #include <atomic>
 #include <condition_variable>
 #include <future>
 #include <mutex>
-#ifdef Q_OS_UNIX
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
 #include "fixtures/Waits.h"
-#endif
 using namespace putgd;using namespace putgd::test;
 class DeferredClipboardSource final:public SourceAdapter {
 public:
@@ -55,32 +46,6 @@ public:
  }
  void invalidateCopyEligibility()override {
   if(pending)std::exchange(pending,{})({"copy_suppressed","Synthetic unsent native commit cancelled",{}});
- }
-};
-// A destination whose link comes from a separate sharing step after the
-// transfer, as Proton Drive's does (#478): uploads of `shareLater` names (or
-// all of them) return no link, and share() waits until the test releases it.
-class LateLinkProvider final:public StorageProvider {
-public:
- OpaqueProvider storage;bool shareAll=false;QSet<QString> shareLater;QObject* dispatcher=nullptr;QList<std::function<void()>> shares;
- ProviderCapabilities capabilities(const Destination& d) const override {auto c=storage.capabilities(d);c.sharing=true;return c;}
- int maximumConcurrentRequests(const Destination& d) const override {return storage.maximumConcurrentRequests(d);}
- QString serializationKey(const Destination& d,const QJsonObject& o,const QString& n) const override {return storage.serializationKey(d,o,n);}
- Error validateSettings(const QJsonObject& s) const override {return storage.validateSettings(s);}
- void checkName(const Destination& d,const QString& n,std::function<void(NameCheck)> cb, std::shared_ptr<std::atomic_bool> cancellation = {}) override {storage.checkName(d,n,cb,cancellation);}
- void upload(const UploadRequest& r,std::function<void(UploadResult)> cb) override {
-  const bool late=shareAll||shareLater.contains(r.candidate);
-  storage.upload(r,[late,cb](UploadResult result){if(late)result.receipt.directUrl.clear();cb(result);});
- }
- void stat(const StorageReceipt& r,std::function<void(StatResult)> cb) override {storage.stat(r,cb);}
- void reconcile(const UploadRequest& r,std::function<void(StatResult)> cb) override {storage.reconcile(r,cb);}
- void remove(const DeleteRequest& r,DurableCheckpoint d,std::function<void(DeleteResult)> cb) override {storage.remove(r,d,cb);}
- void share(const ShareRequest& r,DurableCheckpoint durable,std::function<void(ShareResult)> cb) override {
-  durable({{"schemaVersion",1},{"phase","intent"}},[this,r,cb](Error e){
-   if(e){cb({"failed",r.receipt,{},e});return;}
-   auto complete=[r,cb]{auto receipt=r.receipt;receipt.directUrl="https://example.invalid/shared#"+r.receipt.publicationId;cb({"shared",receipt,{},{}});};
-   QMetaObject::invokeMethod(dispatcher,[this,complete]{shares.append(complete);},Qt::QueuedConnection);
-  });
  }
 };
 class OperationsTest:public QObject {
@@ -200,22 +165,21 @@ private slots:
  }
 
  void destinationAndLocalCopiesAreIndependent_data() {
-  QTest::addColumn<bool>("destination");QTest::addColumn<bool>("localCopy");QTest::addColumn<bool>("inherit");QTest::addColumn<bool>("unconfiguredUpload");
+  QTest::addColumn<bool>("inherit");QTest::addColumn<bool>("unconfiguredUpload");
   // A local-only action never uploads, whether set on the action or inherited, and an
   // unconfigured upload keeps its local copy without sending anything.
-  QTest::newRow("local-only")<<false<<true<<false<<false;
-  QTest::newRow("local-only-inherited")<<false<<true<<true<<false;
-  QTest::newRow("unconfigured-with-local")<<false<<true<<false<<true;
+  QTest::newRow("local-only")<<false<<false;
+  QTest::newRow("local-only-inherited")<<true<<false;
+  QTest::newRow("unconfigured-with-local")<<false<<true;
  }
  void destinationAndLocalCopiesAreIndependent() {
-  QFETCH(bool,destination);QFETCH(bool,localCopy);QFETCH(bool,inherit);QFETCH(bool,unconfiguredUpload);
+  QFETCH(bool,inherit);QFETCH(bool,unconfiguredUpload);
   QTemporaryDir d;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();registry.add("opaque",provider);SettingsService settings(d.filePath("config.json"),[&](auto id,auto value){return registry.validate(id,value);});
-  auto doc=configuration(d.path());auto archive=doc["archive"].toObject();archive["keepUploads"]=localCopy;doc["archive"]=archive;
-  QJsonObject output{{"destination",destination||unconfiguredUpload?"upload":"local"},{"profileId",destination?QJsonValue("test"):QJsonValue(QJsonValue::Null)},{"publicationMode","default"}};
-  auto actions=doc["actions"].toObject();for(const auto& name:Settings::actionNames()){auto action=actions[name].toObject();action["destination"]=inherit?QJsonValue("default"):output["destination"];action["profileId"]=inherit?QJsonValue(QJsonValue::Null):output["profileId"];actions[name]=action;}doc["actions"]=actions;if(inherit)doc["captureDefaults"]=output;QVERIFY(settings.save(doc,{}));
+  auto doc=configuration(d.path());auto archive=doc["archive"].toObject();archive["keepUploads"]=true;doc["archive"]=archive;
+  QJsonObject output{{"destination",unconfiguredUpload?"upload":"local"},{"profileId",QJsonValue(QJsonValue::Null)},{"publicationMode","default"}};
+  auto actions=doc["actions"].toObject();for(const auto& name:Settings::actionNames()){auto action=actions[name].toObject();action["destination"]=inherit?QJsonValue("default"):output["destination"];action["profileId"]=QJsonValue(QJsonValue::Null);actions[name]=action;}doc["actions"]=actions;if(inherit)doc["captureDefaults"]=output;QVERIFY(settings.save(doc,{}));
   Source source;source.payload=textPayload();OperationService operations(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(operations.ready());QString id;Error error;bool replied=false;operations.invoke("clipboard",[&](Error e,QJsonObject result){error=e;id=result["operationId"].toString();replied=true;});PUTGD_TRY_VERIFY(replied);
-  if(!destination&&!localCopy){QCOMPARE(error.code,QString("output_required"));QVERIFY(id.isEmpty());QCOMPARE(source.reads,0);QCOMPARE(provider->uploads.load(),0);QCOMPARE(operations.diagnostics()["activeOperations"].toInt(),0);return;}
-  QVERIFY2(!error,qPrintable(error.message));QVERIFY(!id.isEmpty());HistoryStore journal(operations.databasePath());PUTGD_TRY_COMPARE(journal.operation(id).stateName(),QString("completed"));PUTGD_TRY_COMPARE(operations.diagnostics()["activeOperations"].toInt(),0);const auto op=journal.operation(id);QCOMPARE(op.items.size(),1);const auto item=op.items.first();QCOMPARE(provider->uploads.load(),destination?1:0);QCOMPARE(item.uploadStatus,destination?QString("uploaded"):QString("local_only"));QCOMPARE(item.local.status=="saved",localCopy);if(localCopy){QFile file(item.local.path);QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),source.payload.bytes);}
+  QVERIFY2(!error,qPrintable(error.message));QVERIFY(!id.isEmpty());HistoryStore journal(operations.databasePath());PUTGD_TRY_COMPARE(journal.operation(id).stateName(),QString("completed"));PUTGD_TRY_COMPARE(operations.diagnostics()["activeOperations"].toInt(),0);const auto op=journal.operation(id);QCOMPARE(op.items.size(),1);const auto item=op.items.first();QCOMPARE(provider->uploads.load(),0);QCOMPARE(item.uploadStatus,QString("local_only"));QCOMPARE(item.local.status,QString("saved"));QFile file(item.local.path);QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),source.payload.bytes);
  }
  // Copy image from region (#2178) needs no output: with no destination and no
  // local copy, Capture region is refused, while Copy image puts the region's
