@@ -1070,11 +1070,11 @@ round of [removed tests](https://github.com/putgd/test-harness/blob/trunk/docs/t
 | `progress {durationUs, bytes, paused, encoder, converter, audioEncoder, audioSources, recordingMicrophone, microphoneLost?, frameRate, frameRateReduced?, framesDelivered, framesCaptured}` / `{exportFraction}` | retained time and file size while recording (once a second); export progress (at most ten a second, so a fast GPU export stays inside the control channel's frame rate) |
 | `selecting {selector: x11\|kde-layer-shell}` | the helper's region selector is open; `recording.select` can complete it |
 | `started`, `paused`, `resumed` | the bar's Record / Pause / Resume |
-| `stopped {durationUs, canvas, reason: user\|budget}` | the clip is finalized and under review; after `budget` the resident sends the helper `notice {text}`, which the review window shows as its banner |
+| `stopped {durationUs, canvas, reason: user\|budget\|target_closed\|source_lost\|error, stopDetails?}` | the clip is under review, with its index unless the file itself failed or closing it took too long; after `budget` and `error` the resident sends the helper `notice {text}`, which the review window shows as its banner |
 | `cancelled` | Cancel on the bar, Discard in the review, the window closed |
 | `reviewBehind {behind}` | the review window was asked for with the record action (tray, dashboard, shortcut, CLI or MCP) and has no focus after a second (`true`), or has it since (`false`) |
 | `configChanged {config, microphoneRequested?, seq?}` | format/codec/audio changed on the bar (ready) or in review (where `seq` numbers the change; the resident echoes the last one it applied and the window ignores older config); `microphoneRequested` is the Microphone toggle as the user left it, which the resident remembers |
 | `edit {revision, commands, proposal}` | a review-window proposal at the revision it displayed, numbered by `proposal` |
 | `uploadRequested {revision, config}`, `saveCopyRequested {path, revision}`, `retryExportRequested` | the review's Upload (with the output it shows) / Save copy / Try again |
 | `copyPathRequested` | Copy path in the review |
-| `failed {error}` | the pipeline or helper failed; the operation ends `failed` without an upload |
+| `failed {error}` | the pipeline or helper failed and left no clip that can be played; the operation ends `failed` without an upload |

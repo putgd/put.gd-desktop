@@ -134,6 +134,16 @@ A disk stop gives the free space and the reserve and asks to free up space befor
 next recording. Either way the clip recorded so far stays in review, ready to trim,
 save or upload. The resident logs `Recording stopped on its budget` with the figures.
 
+A capture that fails midway keeps what was recorded too (#4589), whatever failed: the
+video encoder, the source, a converter or the file. The helper sends EOS behind the
+element that failed, so the muxer still writes the clip's length and index, and opens
+review. When the muxer or the file itself failed, the clip stays as written, without
+an index. `stopReason` is `error`, and `stopDetails` holds a `reason` (`encoder_failed`,
+`source_failed`, `disk_space` or `capture_failed`), the `message` that the review
+banner, the notification and the error log show, `durationUs`, and the original error
+as `cause`. The resident logs `Recording ended by an error, clip kept`. The session
+fails only when nothing in the clip can be decoded.
+
 Each export runs in a new `putgd-record` process, on every graphics card
 (`src/record/ExportProcess.cpp`). On an AMD card the second VA-API encode inside
 one process can hang the card's video encoder and break every recording on it
