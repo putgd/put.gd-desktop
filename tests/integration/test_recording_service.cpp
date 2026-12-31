@@ -409,6 +409,21 @@ private slots:
   Operation op;QVERIFY(settled(h,id,op));QCOMPARE(op.stateName(),QString("completed"));
   const auto item=op.items.value(0);QCOMPARE(item.uploadStatus,QString("uploaded"));QCOMPARE(item.encrypted(),request);QCOMPARE(h.provider->uploads.load(),1);
  }
+ // #4464: Copy path in the review, then Upload: the link follows. Copied elsewhere in between, it doesn't.
+ void linkFollowsTheReviewsCopyPath_data(){QTest::addColumn<bool>("elsewhere");QTest::newRow("copy path")<<false;QTest::newRow("copy path, then copied elsewhere")<<true;}
+ void linkFollowsTheReviewsCopyPath(){
+  QFETCH(bool,elsewhere);
+  Harness h(false);uploadRecordings(h,{});PUTGD_TRY_VERIFY(h.operations->ready());
+  const auto id=reviewing(h);QVERIFY(!id.isEmpty());
+  // Nothing saved yet: nothing to copy.
+  h.backend->sink({{"id",id},{"event","copyPathRequested"}});QCOMPARE(h.source.copies,0);
+  const auto path=h.dir.filePath("copy.mp4");QVERIFY(!h.rec("saveCopy",{{"id",id},{"path",path}}).error);PUTGD_TRY_COMPARE(h.state(id),QString("reviewing"));
+  h.backend->sink({{"id",id},{"event","copyPathRequested"}});PUTGD_TRY_COMPARE(h.source.copied.text,path);putgd::test::settle(50);
+  if(elsewhere)++h.source.revision;
+  windowUpload(h,id);
+  Operation op;QVERIFY(settled(h,id,op));QCOMPARE(op.stateName(),QString("completed"));QCOMPARE(op.copyStatus,QString(elsewhere?"suppressed":"copied"));
+  QCOMPARE(h.source.copied.text,elsewhere?path:op.items.first().link());
+ }
  // Asked for where it can't happen, or at a stale revision, it is refused before anything is
  // exported or sent, and it leaves the toggle as it was: a later upload from the window follows it.
  void refusedEncryptRequestsChangeNothing_data(){

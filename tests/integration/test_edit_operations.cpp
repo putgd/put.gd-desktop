@@ -110,6 +110,33 @@ private slots:
   QVERIFY(journal.operation(id).items.isEmpty());QCOMPARE(f.provider->uploads.load(),0);
   QCOMPARE(QDir(f.dir.filePath("data/editing")).entryList(QDir::NoDotAndDotDot|QDir::AllEntries).size(),0);
  }
+ // #4464: the editor's own copies don't keep the link of its upload off the clipboard. What the user copied elsewhere does.
+ void linkFollowsTheEditorsOwnCopy_data(){
+  QTest::addColumn<QString>("copy");QTest::addColumn<bool>("elsewhere");QTest::addColumn<QString>("behavior");
+  QTest::newRow("no copy")<<""<<false<<"each_link";QTest::newRow("no copy, copied elsewhere")<<""<<true<<"each_link";
+  for(const QString copy:{"image","path"})for(const bool elsewhere:{false,true})for(const QString behavior:{"each_link","list"})
+   QTest::addRow("%s%s, %s",qPrintable(copy),elsewhere?", then copied elsewhere":"",qPrintable(behavior))<<copy<<elsewhere<<behavior;
+ }
+ void linkFollowsTheEditorsOwnCopy(){
+  QFETCH(QString,copy);QFETCH(bool,elsewhere);QFETCH(QString,behavior);
+  Fixture f;auto doc=f.settings->document();auto preferences=doc["preferences"].toObject();preferences["uploadClipboardBehavior"]=behavior;doc["preferences"]=preferences;QVERIFY(f.settings->save(doc,f.settings->revision()));
+  PUTGD_TRY_VERIFY(f.operations->ready());
+  const auto id=call([&](JsonReply r){f.operations->invoke("edit",r);}).result["operationId"].toString();QVERIFY(!id.isEmpty());
+  QVERIFY(!command(*f.operations,id,"inspect").error);
+  const auto before=f.source.copies;
+  if(copy=="image")QVERIFY(!command(*f.operations,id,"copy").error);
+  else if(copy=="path"){
+   const auto path=f.dir.filePath("saved.png");QVERIFY(!command(*f.operations,id,"saveCopy",{{"path",path}}).error);
+   QVERIFY(!command(*f.operations,id,"view",{{"action","copySavedPath"}}).error);PUTGD_TRY_COMPARE(f.source.copied.text,path);
+  }
+  QCOMPARE(f.source.copies,before+(copy.isEmpty()?0:1));
+  if(elsewhere)++f.source.revision;
+  QVERIFY(!command(*f.operations,id,"submit").error);
+  HistoryStore journal(f.operations->databasePath());PUTGD_TRY_COMPARE_WITH_TIMEOUT(journal.operation(id).stateName(),QString("completed"),20000);
+  PUTGD_TRY_COMPARE_WITH_TIMEOUT(journal.operation(id).copyStatus,QString(elsewhere?"suppressed":"copied"),10000);
+  QCOMPARE(f.source.copies,before+(copy.isEmpty()?0:1)+(elsewhere?0:1));
+  if(!elsewhere)QCOMPARE(f.source.copied.text,journal.operation(id).items.first().link());
+ }
  void failedUploadRetriesTheEditedBytesOnly(){
   // Retry binds to the finalized digest: it never reacquires or reopens the source.
   Fixture f;PUTGD_TRY_VERIFY(f.operations->ready());f.provider->failUpload=true;
