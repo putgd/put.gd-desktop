@@ -33,7 +33,7 @@ void ClickOverlay::add(QPointF canvasPoint, int button, std::int64_t runningNs) 
     clicks_.erase(std::remove_if(clicks_.begin(), clicks_.end(), [runningNs](const Click& c) { return runningNs - c.time > 2 * lifeNs; }), clicks_.end());
     if (clicks_.size() >= 32) clicks_.erase(clicks_.begin());
     clicks_.push_back({canvasPoint, button, runningNs});
-    latest_.store(runningNs);
+    if (runningNs > latest_.load()) latest_.store(runningNs);
 }
 void ClickOverlay::clear() {
     std::lock_guard lock(mutex_);
@@ -43,8 +43,13 @@ void ClickOverlay::clear() {
     latest_.store(-lifeNs * 4);
 }
 bool ClickOverlay::active(std::int64_t runningNs) const {
-    const std::int64_t age = runningNs - latest_.load();
-    return age >= 0 && age < lifeNs;
+    if (runningNs >= latest_.load() + lifeNs) return false;
+    std::lock_guard lock(mutex_);
+    for (const auto& click : clicks_) {
+        const std::int64_t age = runningNs - click.time;
+        if (age >= 0 && age < lifeNs) return true;
+    }
+    return false;
 }
 void ClickOverlay::draw(const Plane& luma, const Plane& u, const Plane& v, std::int64_t runningNs) const {
     std::vector<Click> clicks;
