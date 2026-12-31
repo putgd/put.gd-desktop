@@ -207,6 +207,26 @@ void OperationService::beginUploadCopies(const Operation& op,bool importing) {
  }
  if(currentCopy_&&!currentCopy_->upload){if(currentCopy_->preparationState)currentCopy_->preparationState->cancelled->store(true);source_.invalidateCopyEligibility();}
 }
+// #4464: a copy made in the window that also uploads (the image editor, the recording review) belongs to that upload: its link still
+// follows it. Call right after invalidateCopyEligibility(). Any other copy put.gd makes meanwhile, or one from another app, still wins.
+std::function<void(Error)> OperationService::ownWindowCopy(const QString& id,std::function<void(Error)> done) {
+ return [this,id,ticket=invocation_,epoch=uploadCopyEpoch_,done=std::move(done)](Error error){
+  const auto revision=error?std::nullopt:source_.lastCopyRevision();
+  if(revision&&active_.contains(id)){
+   windowCopies_.insert(id,{ticket,*revision});
+   if(const auto state=uploadCopies_.value(id);state&&!state->finished){
+    state->epoch=epoch;state->revision=*revision;
+    // One list with other uploads: those keep to the copy they expected, this one starts a list of its own.
+    if(const auto group=state->group){
+     auto own=std::make_shared<UploadCopyGroup>();own->epoch=epoch;own->revision=*revision;own->pending=1;own->members.insert(state->operation.invocation,state);
+     state->group=own;collectingUploadGroup_=own;
+     group->members.remove(state->operation.invocation);--group->pending;settleUploadGroup(group);
+    }
+   }
+  }
+  done(error);
+ };
+}
 void OperationService::joinUploadCopies(const Operation& op,const QString& with) {
  // Build note 4 (Sol A4): a split's second part joins the first part's copy as it is, whatever moved since.
  const auto first=uploadCopies_.value(with);

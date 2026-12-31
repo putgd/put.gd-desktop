@@ -290,6 +290,7 @@ public:
     void setExporting(bool exporting, const QString& label);
     void setExportProgress(double fraction);
     void setSavedCopy(const QString& path, quint64 revision, const RecordingConfig& config);
+    void copySavedPath() const;
     QSize minimumSizeHint() const override;
     // An operational error above the viewer, kept until dismissed or a new edit.
     // code and namesStep as reopen takes them.
@@ -347,6 +348,8 @@ signals:
     void retryExportRequested();
     void cancelExportRequested();
     void saveCopyRequested(const QString& path, quint64 revision);
+    // The resident copies the path, so the link of this recording's upload can still follow it (#4464).
+    void copyPathRequested();
     void cancelRequested();
 protected:
     void closeEvent(QCloseEvent*) override;

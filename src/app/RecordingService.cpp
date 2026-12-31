@@ -530,6 +530,11 @@ void RecordingService::handleEvent(const QJsonObject& event) {
     // #2079: the toggle's change is kept whenever the window sends it, an export running included,
     // so what the resident holds is what the window shows; an export already admitted keeps its choice.
     else if (kind == "encrypt" && event["on"].isBool() && (s.state == RecordingState::Reviewing || s.state == RecordingState::Exporting)) { if (host_.encrypt) host_.encrypt(s.op.id, event["on"].toBool()); }
+    else if (kind == "copyPathRequested" && !s.savedCopyPath.isEmpty() && (s.state == RecordingState::Reviewing || s.state == RecordingState::Exporting)) {
+        // Where put.gd can't write the clipboard itself, the window does.
+        const auto inWindow = [this, id = s.op.id](Error error) { if (error && error.code != "copy_suppressed") backend_->control(id, "copyPath", {}, [](Error, QJsonObject) {}); };
+        if (host_.copyPath) host_.copyPath(s.op.id, s.savedCopyPath, inWindow);
+    }
     else if (kind == "configChanged" && s.state == RecordingState::Exporting) s.heldConfig = event;
     else if (kind == "configChanged" && (s.state == RecordingState::Ready || s.state == RecordingState::Reviewing)) {
         auto json = event["config"].toObject();
@@ -1304,6 +1309,7 @@ void RecordingService::exportTo(const QString& command, const QJsonObject& param
             s.lastExport["bytes"] = double(file.size());
             s.lastExport["durationUs"] = result.value("durationUs");
             // Only the completed local copy is a saved result; output is disposable staging.
+            s.savedCopyPath = destination;
             backend_->control(s.op.id, "savedCopy", {{"path", destination}, {"revision", double(edit.revision)}, {"config", config.toJson()}}, [](Error, QJsonObject) {});
             transition(s, RecordingState::Reviewing);
             if (done) done({}, publicJson(s));

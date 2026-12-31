@@ -1138,7 +1138,10 @@ void EditorWindow::showSaveFailed(const QString& path,const QString& reason){
 }
 bool EditorWindow::copySavedPath(){
  if(lastSave_.value("status")!="saved")return false;
- lastCopiedPath_=lastSave_["path"].toString();QGuiApplication::clipboard()->setText(lastCopiedPath_);
+ lastCopiedPath_=lastSave_["path"].toString();
+ // Through the resident, as Copy text, so the upload's link can still follow it (#4464); here when the resident can't.
+ const auto here=[path=lastCopiedPath_](Error error){if(error&&error.code!="copy_suppressed")QGuiApplication::clipboard()->setText(path);};
+ if(textCopier_)textCopier_(lastCopiedPath_,here);else here({"clipboard_unavailable",putgd::strings::editor::editor_window::the_clipboard_is_not_available(),{}});
  // Brief confirmation on the button itself; its width holds still.
  const int before=copyPath_->sizeHint().width();copyPath_->setText(putgd::strings::editor::editor_window::path_copied());copyPath_->setMinimumWidth(std::max(before,copyPath_->sizeHint().width()));
  QTimer::singleShot(1600,copyPath_,[button=copyPath_]{button->setText(putgd::strings::editor::editor_window::copy_path());});

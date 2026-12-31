@@ -269,6 +269,7 @@ OperationService::OperationService(QString root,SettingsService& settings,Provid
   return options;
  };
  host.encrypt=[this](const QString& id,bool on){recordEncrypt(id,on);};
+ host.copyPath=[this](const QString& id,const QString& path,std::function<void(Error)> done){copyWindowText(id,path,std::move(done));};
  host.encryptRefusal=[this](const Operation& op)->Error{
   const auto options=encryptOptions(op);
   // #2118: only the encrypted-page check missing is encrypt_check_required, as on every other path.
@@ -1831,12 +1832,15 @@ bool OperationService::applyEditorDestination(Operation& op) {
 }
 void OperationService::copyEditedText(const QString& id,QString text,std::function<void(Error)> done) {
  if(editingId_!=id&&!checkSessions_.contains(id)){done({"editor_closed",putgd::strings::resident::operation_service::editor_closed_before_copy(),{}});return;}
+ copyWindowText(id,std::move(text),std::move(done));
+}
+void OperationService::copyWindowText(const QString& id,QString text,std::function<void(Error)> done) {
  // An explicit copy from the moment it is asked for: a later explicit copy, or
  // the user changing the clipboard before it lands, suppresses it.
  const auto ticket=invalidateCopyEligibility();const auto revision=source_.clipboardRevision();
  CopyPayload payload;payload.kind="text";payload.text=std::move(text);
  // Never the text itself in a log: only that one was copied.
- deliverCopy(payload,[id,done=std::move(done)](Error error){if(!error)logging::info(logOperation(),"Recognized text copied",{{"operationId",id}});done(error);},[this,ticket,revision]{return ticket==invocation_&&revision==source_.clipboardRevision();});
+ deliverCopy(payload,[id,done=ownWindowCopy(id,std::move(done))](Error error){if(!error)logging::info(logOperation(),"Text copied",{{"operationId",id}});done(error);},[this,ticket,revision]{return ticket==invocation_&&revision==source_.clipboardRevision();});
 }
 void OperationService::copyEditedImage(const QString& id,QByteArray png,std::function<void(Error)> done) {
  if(editingId_!=id&&!checkSessions_.contains(id)){done({"editor_closed",putgd::strings::resident::operation_service::the_editor_closed_before_the(),{}});return;}
@@ -1846,7 +1850,7 @@ void OperationService::copyEditedImage(const QString& id,QByteArray png,std::fun
  heapReclamationPending_=true;
 #endif
  CopyPayload payload;payload.kind="image";payload.encodedImage=std::move(png);
- deliverCopy(payload,[id,bytes,done=std::move(done)](Error error){
+ deliverCopy(payload,[id,bytes,done=ownWindowCopy(id,std::move(done))](Error error){
   if(!error)logging::info(logOperation(),"Edited image copied",{{"operationId",id},{"bytes",double(bytes)}});
   done(error);
  },[this,ticket]{return ticket==invocation_;});
@@ -3810,6 +3814,7 @@ void OperationService::releaseActive(const QString& id) {
  {std::lock_guard lock(encryptHooksMutex_);encryptChoices_.remove(id);encryptOpen_.remove(id);}
  activeInterrupted_.remove(id);
  destinationChoices_.remove(id);
+ windowCopies_.remove(id);
  checkPassphrases_.remove(id);
  anticipated_.remove(id);
  releasePagePins(id);
@@ -4134,6 +4139,7 @@ void OperationService::copyResult(const QString& id,JsonReply reply) {
 }
 void OperationService::performCopy(Operation op,bool explicitCopy,JsonReply reply,quint64 ticket) {
  if(explicitCopy&&ticket==0)ticket=invalidateCopyEligibility();
+ if(const auto own=windowCopies_.constFind(op.id);!explicitCopy&&own!=windowCopies_.cend()){op.invocation=own->invocation;op.clipboardRevision=own->revision;}
  const bool eligible=(explicitCopy&&ticket==invocation_)||(!explicitCopy&&(op.invocation==invocation_&&op.clipboardRevision==source_.clipboardRevision()));
  const auto path=databasePath();
  QPointer<OperationService> guarded(this);
