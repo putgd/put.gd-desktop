@@ -105,6 +105,17 @@ private slots:
   if(kind=="replaced")QCOMPARE(desk.read(path),QByteArray("someone's other picture"));
   if(kind=="folder")QVERIFY(QFileInfo(path+"/inside").isDir());
  }
+ // What put.gd may not look at isn't "missing", and nobody is told that no other copy is left.
+ void whatCannotBeReadStays_data() {QTest::addColumn<bool>("folder");QTest::newRow("folder")<<true;QTest::newRow("file")<<false;}
+ void whatCannotBeReadStays() {
+  if(::geteuid()==0)QSKIP("root may read anywhere");
+  QFETCH(bool,folder);Desk desk;QVERIFY(desk.ready());const auto closed=desk.d.filePath("archive/closed");QVERIFY(QDir().mkpath(closed));
+  const auto path=desk.write(closed+"/shot.png","picture");const auto op=desk.capture({Desk::item(path,"picture")});const auto id=op.items[0].artifact.id;
+  const auto locked=QFile::encodeName(folder?closed:path);const auto unlock=qScopeGuard([&]{::chmod(locked.constData(),0700);});QCOMPARE(::chmod(locked.constData(),0),0);
+  const auto prepared=desk.prepare({id});QCOMPARE(state(prepared),QString("unchecked"));QVERIFY(!prepared["targets"].toArray()[0].toObject()["permanent"].toBool(true));
+  desk.confirm({id},prepared);QVERIFY2(!desk.error,qPrintable(desk.error.message));QVERIFY(!desk.listed(id));QVERIFY(desk.trash().isEmpty());
+  ::chmod(locked.constData(),0700);QCOMPARE(desk.read(path),QByteArray("picture"));
+ }
  // Between the question and the answer the file changed: nothing happens, whatever was agreed to.
  void aChangeAfterTheQuestionStopsIt() {
   Desk desk;QVERIFY(desk.ready());const auto path=desk.write(desk.archive("shot.png"),"picture");const auto op=desk.capture({Desk::item(path,"picture")});const auto id=op.items[0].artifact.id;

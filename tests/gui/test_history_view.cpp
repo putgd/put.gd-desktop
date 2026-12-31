@@ -102,9 +102,13 @@ private slots:
   QCOMPARE(list->model()->rowCount(),3);QVERIFY(QFile::exists(d.filePath("saved.png"))&&QFile::exists(d.filePath("kept.png")));
   // On an upload that can be deleted online the key does nothing, as before.
   pressDelete({2});PUTGD_VERIFY_STEADY(asked.isEmpty(),300);answer.stop();
-  agree=true;pressDelete({0});PUTGD_TRY_VERIFY(!asked.isEmpty());QVERIFY(asked.contains(d.filePath("saved.png")));
-  const auto refused=[&]{return QJsonDocument(view.historyState()["errorNotice"].toObject()).toJson(QJsonDocument::Compact);};
-  PUTGD_TRY_VERIFY(list->model()->rowCount()==2||refused()!="{}");QVERIFY2(list->model()->rowCount()==2,refused().constData());
+  // Without a trash the person is told, and the file and its item stay.
+  const auto refused=[&]{return QJsonDocument(view.historyState()["errorNotice"].toObject()).toJson(QJsonDocument::Compact);};const auto trash=d.filePath("share/Trash");
+  QVERIFY(!QFile::exists(trash));QFile blocked(trash);QVERIFY(blocked.open(QIODevice::WriteOnly));blocked.close();
+  agree=true;pressDelete({0});PUTGD_TRY_VERIFY(!asked.isEmpty());PUTGD_TRY_VERIFY(refused().contains("to the trash"));QVERIFY2(refused().contains("saved.png"),refused().constData());
+  QCOMPARE(list->model()->rowCount(),3);QVERIFY(QFile::exists(d.filePath("saved.png")));QVERIFY(QFile::remove(trash));
+  pressDelete({0});PUTGD_TRY_VERIFY(!asked.isEmpty());QVERIFY(asked.contains(d.filePath("saved.png")));
+  PUTGD_TRY_VERIFY(list->model()->rowCount()==2);QVERIFY2(list->model()->rowCount()==2,refused().constData());
   QVERIFY(!QFile::exists(d.filePath("saved.png"))&&QFile::exists(d.filePath("kept.png")));
   QCOMPARE(QDir(d.filePath("share/Trash/files")).entryList(QDir::Files),QStringList{"saved.png"});
  }

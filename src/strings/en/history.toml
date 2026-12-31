@@ -3860,8 +3860,8 @@ params = {count = "int"}
 context = "Delete…'s confirmation, above the paths of the saved files that go to the desktop's trash."
 
 [history.local_delete.changed]
-one = "This file stays because it changed after put.gd saved it. It may still show what you want gone:"
-other = "These files stay because they changed after put.gd saved them. They may still show what you want gone:"
+one = "This file stays because it was changed after put.gd saved it:"
+other = "These files stay because they were changed after put.gd saved them:"
 count = "count"
 params = {count = "int"}
 context = "Delete…'s confirmation, above the paths of saved files that no longer hold what put.gd saved."
@@ -3874,15 +3874,15 @@ params = {count = "int"}
 context = "Delete…'s confirmation, above the paths of saved files another History item also names."
 
 [history.local_delete.unchecked]
-one = "This original stays, and it may show what you want gone. An older put.gd saved it, so put.gd can't tell whether it changed since. To remove it, delete it yourself:"
-other = "These originals stay, and they may show what you want gone. An older put.gd saved them, so put.gd can't tell whether they changed since. To remove them, delete them yourself:"
+one = "This file stays because put.gd can't tell whether it was changed. Delete it yourself if you don't want it:"
+other = "These files stay because put.gd can't tell whether they were changed. Delete them yourself if you don't want them:"
 count = "count"
 params = {count = "int"}
-context = "Delete…'s confirmation, above the paths of originals saved beside a styled or covered capture."
+context = "Delete…'s confirmation, above the paths of files put.gd can't check: an original that an older put.gd saved, or a file it may not read."
 
 [history.local_delete.missing]
-one = "This file was moved, renamed or deleted, so put.gd leaves it alone:"
-other = "These files were moved, renamed or deleted, so put.gd leaves them alone:"
+one = "This file is no longer where put.gd saved it, so it isn't deleted:"
+other = "These files are no longer where put.gd saved them, so they aren't deleted:"
 count = "count"
 params = {count = "int"}
 context = "Delete…'s confirmation, above the paths where saved files used to be."
@@ -3892,33 +3892,40 @@ text = "and %{count} more"
 params = {count = "int"}
 context = "Last line of a list of paths in Delete…'s confirmation; count is 2 or more."
 
-[history.local_delete.own_copies]
-one = "Deletes put.gd's working copy, the thumbnail and the item in History."
-other = "Deletes put.gd's working copies, the thumbnails and the items in History."
+[history.local_delete.also_from_history]
+one = "Also removes it from History."
+other = "Also removes them from History."
 count = "count"
 params = {count = "int"}
-context = "Delete…'s confirmation: what is deleted without the trash. count is the number of items."
+context = "Delete…'s confirmation, below the files that go to the trash. count is the number of items."
+
+[history.local_delete.from_history]
+one = "Removes it from History."
+other = "Removes them from History."
+count = "count"
+params = {count = "int"}
+context = "Delete…'s confirmation, below the heading, when no file goes to the trash. count is the number of items."
 
 [history.local_delete.online_copy]
-one = "The online copy at %{where} stays because put.gd can't delete it. Anyone with the link can still open it."
-other = "%{count} online copies at %{where} stay because put.gd can't delete them. Anyone with a link can still open them."
+one = "The copy on %{where} stays online. put.gd can't delete it there, and anyone with the link can still open it."
+other = "The %{count} copies on %{where} stay online. put.gd can't delete them there, and anyone with a link can still open them."
 count = "count"
 params = {count = "int", where = "string"}
 context = "Delete…'s confirmation for uploaded items whose host can't delete files; where is the destination's name, or several."
 
 [history.local_delete.permanent]
-one = "put.gd knows of no other copy, so this can't be undone."
-other = "put.gd knows of no other copies, so this can't be undone."
-count = "count"
-params = {count = "int"}
-context = "Delete…'s confirmation when no item has a file that goes to the trash or stays."
+text = "There is no other copy that put.gd knows of. Deleting it can't be undone."
+context = "First line of Delete…'s confirmation for one item without a file that goes to the trash or stays."
 
-[history.local_delete.permanent_some]
-one = "put.gd knows of no other copy of 1 item, so deleting it can't be undone."
-other = "put.gd knows of no other copy of %{count} items, so deleting them can't be undone."
-count = "count"
+[history.local_delete.permanent_one]
+text = "There is no other copy of “%{name}” that put.gd knows of. Deleting it can't be undone."
+params = {name = "string"}
+context = "First line of Delete…'s confirmation for several items when one has no file that goes to the trash or stays; name is its file name."
+
+[history.local_delete.permanent_many]
+text = "There are no other copies of %{count} items that put.gd knows of. Deleting them can't be undone."
 params = {count = "int"}
-context = "Delete…'s confirmation when some of the items have no file that goes to the trash or stays."
+context = "First line of Delete…'s confirmation when 2 or more items have no file that goes to the trash or stays."
 
 [history.local_delete.action]
 text = "Delete"

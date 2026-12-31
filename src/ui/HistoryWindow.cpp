@@ -2904,12 +2904,12 @@ void HistoryWindow::deleteLocal(){
 }
 QMessageBox* HistoryWindow::localDeleteConfirmation(QWidget* parent,const QJsonObject& preparation){
  namespace words=strings::history::local_delete;
- const auto targets=preparation["targets"].toArray();QHash<QString,QStringList> paths;QStringList online,names;QList<QJsonArray> onPages;int stays=0,permanent=0;
+ const auto targets=preparation["targets"].toArray();QHash<QString,QStringList> paths;QStringList online,names,permanent;QList<QJsonArray> onPages;int stays=0;
  for(const auto& value:targets){
   const auto target=value.toObject();names<<target["name"].toString();onPages<<target["onPages"].toArray();
   for(const auto& file:target["files"].toArray()){QStringList& same=paths[file.toObject()["state"].toString()];if(const auto path=file.toObject()["path"].toString();!same.contains(path))same<<path;}
   if(target["onlineCopyStays"].toBool()){++stays;if(const auto where=target["destinationLabel"].toString();!online.contains(where))online<<where;}
-  if(target["permanent"].toBool())++permanent;
+  if(target["permanent"].toBool())permanent<<target["name"].toString().simplified();
  }
  // Each path on its own line, a long list cut: the rest is counted. A path can wrap after each slash.
  const auto listed=[](const QString& heading,const QStringList& paths){
@@ -2918,15 +2918,16 @@ QMessageBox* HistoryWindow::localDeleteConfirmation(QWidget* parent,const QJsonO
   return heading+'\n'+lines.join('\n');
  };
  QStringList text;const int one=int(targets.size());
- if(const auto go=paths["trash"];!go.isEmpty())text<<listed(words::trash(go.size()),go);
+ // What can't be undone comes first. "It" in the line about History is the item, so that line comes before the files that stay.
+ if(!permanent.isEmpty())text<<(one==1?words::permanent():permanent.size()==1?words::permanent_one(permanent.first()):words::permanent_many(permanent.size()));
+ if(const auto go=paths["trash"];!go.isEmpty())text<<listed(words::trash(go.size()),go)<<words::also_from_history(one);
+ else text<<words::from_history(one);
  if(const auto kept=paths["changed"];!kept.isEmpty())text<<listed(words::changed(kept.size()),kept);
  if(const auto kept=paths["in_use"];!kept.isEmpty())text<<listed(words::in_use(kept.size()),kept);
  if(const auto kept=paths["unchecked"];!kept.isEmpty())text<<listed(words::unchecked(kept.size()),kept);
  if(const auto kept=paths["missing"];!kept.isEmpty())text<<listed(words::missing(kept.size()),kept);
- text<<words::own_copies(one);
  if(stays)text<<words::online_copy(stays,strings::list(online,strings::Conjunction::And));
  text<<pagesLine(onPages,one,{},names);
- if(permanent)text<<(permanent==one?words::permanent(one):words::permanent_some(permanent));
  auto* box=Ui::confirm(parent,strings::history::local_delete::delete_from_this_computer(),(one==1?words::heading_one(names.first().simplified()):words::heading_many(one))+'\n'+text.join("\n\n"),one==1?words::action():strings::history::deletion::delete_items(one),strings::history::deletion::cancel(),true);
  box->button(QMessageBox::Yes)->setObjectName("historyDeleteLocalConfirm");return box;
 }

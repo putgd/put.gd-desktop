@@ -1663,6 +1663,7 @@ int main(int argc,char** argv){
    {"confirm-delete-local-original",{item("garden.png",{kept("garden.png","trash"),kept("garden-original.png","trash",true)})}},
    {"confirm-delete-local-stays",{item("garden.png",{kept("garden.png","changed"),kept("garden-original.png","unchecked",true)})}},
    {"confirm-delete-local-online",{online}},
+   {"confirm-delete-local-permanent",{item("walk.mp4",{kept("walk.mp4","missing")},true)}},
    {"confirm-delete-local-several",{item("garden.png",{kept("garden.png","trash"),kept("garden-original.png","unchecked",true)}),online,item("walk.mp4",{kept("walk.mp4","missing")},true)}}};
   for(const auto& [name,targets]:deletions){std::unique_ptr<QMessageBox> box(HistoryWindow::localDeleteConfirmation(&window,{{"targets",targets}}));if(!captureOpen(name,box.get()))return 2;}}
  const auto previousUpdate=catalogUpdate;

@@ -449,13 +449,13 @@ bool localDeletable(const QJsonObject& record,const Operation* op,const Provider
 }
 // A file put.gd saved, as it is now. Only "trash" may be moved; in every other state the file stays where it is.
 QString savedFileState(const ArtifactStore& artifacts,const QJsonObject& file) {
- const QFileInfo info(file.value("path").toString());
+ const auto path=file.value("path").toString();const auto name=QFile::encodeName(path);struct stat info{};
+ // "missing" only when it isn't there. A folder put.gd may not look into, or a file it may not read, it can't check.
+ if(::lstat(name.constData(),&info))return errno==ENOENT||errno==ENOTDIR?QStringLiteral("missing"):QStringLiteral("unchecked");
  // A link put there since is someone else's, wherever it leads.
- if(info.isSymLink())return QStringLiteral("changed");
- if(!info.exists())return QStringLiteral("missing");
- if(!info.isFile())return QStringLiteral("changed");
- if(file.value("sha256").toString().isEmpty())return QStringLiteral("unchecked");
- Artifact saved;saved.path=info.filePath();saved.sha256=file.value("sha256").toString();saved.bytes=file.value("bytes").toInteger();
+ if(!S_ISREG(info.st_mode))return QStringLiteral("changed");
+ if(file.value("sha256").toString().isEmpty()||::access(name.constData(),R_OK))return QStringLiteral("unchecked");
+ Artifact saved;saved.path=path;saved.sha256=file.value("sha256").toString();saved.bytes=file.value("bytes").toInteger();
  return artifacts.verify(saved)?QStringLiteral("changed"):QStringLiteral("trash");
 }
 // Size and modification time to the nanosecond, which a move to the trash keeps and another file won't share.
