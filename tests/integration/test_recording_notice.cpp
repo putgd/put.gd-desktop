@@ -1,16 +1,20 @@
 #include "fixtures/U2Fixtures.h"
 #include "fixtures/FakeRecordingBackend.h"
 #include "fixtures/Waits.h"
+#include "platform/HostOpen.h"
 #include "ui/NativeTray.h"
 #include "ui/TrayController.h"
 #include <QDBusArgument>
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDBusVirtualObject>
+#include <QDir>
+#include <QFile>
 #include <QJsonDocument>
 #include <QScopeGuard>
 #include <QTest>
 #include <memory>
+#include <unistd.h>
 using namespace putgd;using namespace putgd::test;
 
 // The desktop's notification server: what it shows now, in order.
@@ -206,6 +210,98 @@ private slots:
   PUTGD_COMPARE_STEADY(received.size(),3,150);
   QCOMPARE(generatedTokens,2);
   operations.shutdown();
+ }
+ void recoveredRecordingCopiesAreAnnouncedOnceWithShowInFolder(){
+  auto bus=QDBusConnection::connectToBus(QDBusConnection::SessionBus,"desktop-recovered");
+  Notifications desktop;
+  QList<QUrl> openedFolders;
+  host::setTestOpener([&](const QUrl& url){openedFolders.append(url);});
+  const auto leave=qScopeGuard([&]{
+   host::setTestOpener({});
+   bus.unregisterService("org.freedesktop.Notifications");
+   bus.unregisterObject("/org/freedesktop/Notifications");
+   QDBusConnection::disconnectFromBus("desktop-recovered");
+  });
+  QVERIFY(bus.registerVirtualObject("/org/freedesktop/Notifications",&desktop)&&bus.registerService("org.freedesktop.Notifications"));
+  auto writePending=[](const QString& pendingDir,const QString& id,const QString& fileName,const QByteArray& bytes){
+   if(!QDir().mkpath(pendingDir))return false;
+   const QString dataName=id+QStringLiteral(".mp4");
+   QFile data(QDir(pendingDir).filePath(dataName));
+   if(!data.open(QIODevice::WriteOnly|QIODevice::Truncate)||data.write(bytes)!=bytes.size())return false;
+   data.close();
+   QFile meta(QDir(pendingDir).filePath(id+QStringLiteral(".json")));
+   const QByteArray json=QJsonDocument(QJsonObject{
+    {"id",id},{"file",dataName},{"destination","/mnt/nas/"+fileName},{"fileName",fileName},{"bytes",double(bytes.size())},{"created","2026-12-31T00:00:00.000Z"}
+   }).toJson(QJsonDocument::Compact);
+   return meta.open(QIODevice::WriteOnly|QIODevice::Truncate)&&meta.write(json)==json.size();
+  };
+
+  // 1. Single recovered recording: announced via signal when TrayController starts alongside OperationService.
+  {
+   QTemporaryDir dir;QVERIFY(dir.isValid());
+   const QString dataRoot=dir.filePath("data");
+   const QString pendingDir=dataRoot+QStringLiteral("/recording/pending-copies");
+   const QString recoveredDir=dataRoot+QStringLiteral("/recovered-recordings");
+   QVERIFY(writePending(pendingDir,"copy-1","clip.mp4","recovered-video-1"));
+   ProviderRegistry registry;
+   SettingsService settings(dir.filePath("config.json"),[&registry](auto id,auto value){return registry.validate(id,value);});
+   Source source;
+   QVERIFY(settings.save(configuration(dir.path(),true),{}));
+   OperationService operations(dataRoot,settings,registry,source);
+   TrayController tray(operations,[](const QString&,const QString&){},[]{});
+   PUTGD_TRY_VERIFY(operations.ready());
+   PUTGD_TRY_COMPARE(desktop.shown.size(),1);
+   QCOMPARE(desktop.shown.first().title,QString("Recording recovered"));
+   QVERIFY(desktop.shown.first().message.contains(QString("clip.mp4")));
+   QVERIFY(desktop.shown.first().message.contains(QDir::toNativeSeparators(recoveredDir)));
+   QCOMPARE(desktop.shown.first().actions,(QStringList{QString::fromLatin1(TrayController::showRecoveredRecordingKey),QString("Show in folder")}));
+   const uint noticeId=desktop.shown.first().id;
+   PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(noticeId));
+   auto action=QDBusMessage::createSignal("/org/freedesktop/Notifications","org.freedesktop.Notifications","ActionInvoked");
+   action<<noticeId<<QString::fromLatin1(TrayController::showRecoveredRecordingKey);
+   QVERIFY(bus.send(action));
+   PUTGD_TRY_COMPARE(openedFolders.size(),1);
+   QCOMPARE(openedFolders.first(),QUrl::fromLocalFile(recoveredDir));
+   operations.shutdown();
+  }
+
+  // 2. Multiple recovered recordings + race-free drain when OperationService finishes recovery
+  //    before TrayController is constructed; symlink replacement blocks Show in folder.
+  {
+   desktop.shown.clear();
+   openedFolders.clear();
+   QTemporaryDir dir;QVERIFY(dir.isValid());
+   const QString dataRoot=dir.filePath("data");
+   const QString pendingDir=dataRoot+QStringLiteral("/recording/pending-copies");
+   const QString recoveredDir=dataRoot+QStringLiteral("/recovered-recordings");
+   QVERIFY(writePending(pendingDir,"copy-a","a.mp4","video-a"));
+   QVERIFY(writePending(pendingDir,"copy-b","b.mp4","video-b"));
+   ProviderRegistry registry;
+   SettingsService settings(dir.filePath("config.json"),[&registry](auto id,auto value){return registry.validate(id,value);});
+   Source source;
+   QVERIFY(settings.save(configuration(dir.path(),true),{}));
+   OperationService operations(dataRoot,settings,registry,source);
+   PUTGD_TRY_VERIFY(operations.ready());
+   TrayController tray(operations,[](const QString&,const QString&){},[]{});
+   PUTGD_TRY_COMPARE(desktop.shown.size(),1);
+   QCOMPARE(desktop.shown.first().title,QString("Recordings recovered"));
+   QVERIFY(desktop.shown.first().message.contains(QString("2 unfinished recording copies")));
+   QVERIFY(desktop.shown.first().message.contains(QDir::toNativeSeparators(recoveredDir)));
+   QCOMPARE(desktop.shown.first().actions,(QStringList{QString::fromLatin1(TrayController::showRecoveredRecordingKey),QString("Show in folder")}));
+   // Replace the first recovered file with a symlink before clicking Show in folder -> refused.
+   const QString firstRecovered=QDir(recoveredDir).filePath("a.mp4");
+   const QString outside=dir.filePath("outside.mp4");
+   {QFile f(outside);QVERIFY(f.open(QIODevice::WriteOnly));f.write("outside");}
+   QVERIFY(QFile::remove(firstRecovered));
+   QCOMPARE(::symlink(QFile::encodeName(outside).constData(),QFile::encodeName(firstRecovered).constData()),0);
+   const uint noticeId=desktop.shown.first().id;
+   PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(noticeId));
+   auto action=QDBusMessage::createSignal("/org/freedesktop/Notifications","org.freedesktop.Notifications","ActionInvoked");
+   action<<noticeId<<QString::fromLatin1(TrayController::showRecoveredRecordingKey);
+   QVERIFY(bus.send(action));
+   PUTGD_COMPARE_STEADY(openedFolders.size(),0,150);
+   operations.shutdown();
+  }
  }
 };
 QTEST_GUILESS_MAIN(RecordingNoticeTest)

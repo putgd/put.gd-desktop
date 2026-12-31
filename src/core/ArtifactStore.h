@@ -64,6 +64,16 @@ public:
  static std::shared_ptr<void> reserveDisk(const QString& path,qint64 bytes,DiskBudget* seen=nullptr);
  // Tests may substitute the filesystem's free and total bytes (negative: real).
  static void setDiskForTesting(qint64 freeBytes,qint64 totalBytes);
+ // Tests may force the SHA-256 backend or failure fallback paths.
+ enum class FastHashMode { Auto, ForceQt, ForceRuntimeLibcrypto, ForceFailInit, ForceFailUpdate };
+ static void setFastHashForTesting(FastHashMode mode);
+ static bool lastHashUsedLibcryptoForTesting();
+ // Tests may override the periodic writeback threshold in bytes (negative: default 16 MiB).
+ static void setWritebackThresholdForTesting(qint64 bytes);
+ // Tests may inspect or perturb each chunk right after it is read during file staging.
+ // Returning false simulates a mid-stream source read failure.
+ static void setStageReadHookForTesting(std::function<bool(int chunkIndex,qint64 totalReadBytes)> hook);
+ static int lastStageWritebackKicksForTesting();
  Error verify(const Artifact&) const;
  Acquisition recover(const QString& operationId) const;
  void discardIncomplete();

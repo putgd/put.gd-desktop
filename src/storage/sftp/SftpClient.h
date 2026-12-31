@@ -16,13 +16,14 @@ class SshProcess;
 class Client {
 public:
     Client(SshProcess& ssh, const std::atomic_bool* cancelled) : ssh_(ssh), cancelled_(cancelled) {}
-    // INIT and VERSION (exactly 3), then limits@openssh.com when offered. `noise` is set
-    // when the stream began with something that is not SFTP: text a shell printed at startup.
-    Error handshake(bool& noise);
+    struct Status { quint32 code = 0; QString message; };
+    // INIT and VERSION (exactly 3), then limits@openssh.com when offered (pipelined with
+    // REALPATH(".") when `home` and `homeStatus` are supplied). `noise` is set when the
+    // stream began with something that is not SFTP: text a shell printed at startup.
+    Error handshake(bool& noise, QByteArray* home = nullptr, Status* homeStatus = nullptr);
     // An extension the server offered, at the version put.gd implements.
     bool has(const char* extension, const char* version) const;
     void setCancellation(const std::atomic_bool* cancelled) { cancelled_ = cancelled; }
-    struct Status { quint32 code = 0; QString message; };
     // An SFTP request that got a status other than OK: the code in `status`, no Error.
     Error realpath(const QByteArray& path, QByteArray& absolute, Status& status);
     Error lstat(const QByteArray& path, wire::Attributes& attributes, Status& status, bool follow = false);
@@ -42,6 +43,8 @@ public:
     std::optional<wire::FileSystem> statvfs(const QByteArray& path);
     // The connection is gone, or the server broke the protocol: nothing more can be asked.
     bool broken() const { return broken_; }
+    // Non-blocking check that the underlying ssh stream has not reached EOF or broken while idle.
+    bool probeAlive();
 private:
     quint32 nextId() { return ++id_; }
     // Sends one request and records its id as outstanding.
