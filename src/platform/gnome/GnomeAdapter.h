@@ -66,6 +66,8 @@ public:
 signals:
  void actionRequested(const QString&);
  void capabilitiesChanged();
+ // #4597: the Shell extension returned after a disable/reload or screen unlock.
+ void shellRecovered();
  // A timed discovery retry ran while the helper was unavailable.
  void discoveryRetried();
  // Setup needs the user: once per state, for the notification.
