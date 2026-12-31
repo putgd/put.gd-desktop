@@ -39,6 +39,8 @@ public:
  Error regionError()const override;
  // Extension bannerDismissVersion >= 1 hides put.gd's own on-screen banners in Main.messageTray (#3763).
  bool hidesOwnBanners()const override {return ready_&&helper_["bannerDismissVersion"].toInt()>=1;}
+ // Extension screenClearVersion == 1 coordinates clearing the recording frame and controls while reading the screen (#4564).
+ bool supportsScreenClear()const{return ready_&&helper_["screenClearVersion"].toInt()==1;}
  void setOwnNotificationIdsProvider(std::function<QList<uint>()> provider) {ownNotificationIds_=std::move(provider);}
  // The loaded extension is older than the packaged one: a log-out loads it.
  RecordingShell* scrollShell() {return &scrollShell_;}
@@ -52,6 +54,7 @@ public:
  void cancelSelection() override;
  void showFrame(const QJsonObject&,RecordingShell::Reply) override;
  void hideFrame() override;
+ void clearFrame(bool clear,RecordingShell::Reply reply) override;
  // Recording protocol 2: the extension's RecordingWindows, without put.gd's own.
  Error windowListError()const override;
  void listWindows(RecordingWindows::Reply) override;
@@ -71,6 +74,8 @@ private slots:
  void helperAction(const QString& action,const QString& ticket);
  void helperClick(const QString& json);
  void helperPointer(const QString& json);
+ void helperScreenWanted(const QString& id);
+ void helperScreenRead(const QString& id);
  void helperClipboardChanged(qulonglong revision);
  void helperChanged();
  void dconfNotified(const QString& prefix,const QStringList& changes,const QString& tag);
@@ -119,7 +124,7 @@ private:
  struct RegionMemory {QJsonArray area;QString layoutKey;};
  std::optional<RegionMemory> lastRegion_;
  QString countdownId_;
- struct Transfer {QString id,outcome,action,tool;int delaySeconds=0;QJsonArray area;QString layoutKey;bool screenshotFirst=false,remember=true;ResourceLimits limits;QJsonObject metadata;QByteArray bytes;std::function<void(PayloadResult)> reply;quint64 generation=0;};
+ struct Transfer {QString id,outcome,action,tool;int delaySeconds=0;QJsonArray area;QString layoutKey;bool screenshotFirst=false,remember=true;ResourceLimits limits;QJsonObject metadata;QByteArray bytes;std::function<void(PayloadResult)> reply;quint64 generation=0;ClearScreen screenHeld;quint64 screenAsk=0;};
  void discover();
  void followOwner(const QString&);
  void helperUnavailable(const Error&);

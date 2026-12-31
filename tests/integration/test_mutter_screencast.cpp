@@ -91,12 +91,13 @@ private slots:
         qDBusRegisterMetaType<Monitor>(); qDBusRegisterMetaType<QList<Monitor>>(); qDBusRegisterMetaType<Logical>(); qDBusRegisterMetaType<QList<Logical>>();
         qDBusRegisterMetaType<QList<double>>();
         mutter_ = new Mutter;
+        auto bus = QDBusConnection::connectToBus(QDBusConnection::SessionBus, "mutter");
+        QVERIFY2(bus.isConnected(), "This test needs its own session bus.");
+        // Before the object moves to its thread: Qt gives it a child here, which it would only leak from another thread.
+        QVERIFY(bus.registerVirtualObject("/org/gnome/Mutter", mutter_, QDBusConnection::SubPath));
         mutter_->moveToThread(&thread_);
         connect(&thread_, &QThread::finished, mutter_, &QObject::deleteLater);
         thread_.start();
-        auto bus = QDBusConnection::connectToBus(QDBusConnection::SessionBus, "mutter");
-        QVERIFY2(bus.isConnected(), "This test needs its own session bus.");
-        QVERIFY(bus.registerVirtualObject("/org/gnome/Mutter", mutter_, QDBusConnection::SubPath));
         QVERIFY(bus.registerService("org.gnome.Mutter.ScreenCast"));
         QVERIFY(bus.registerService("org.gnome.Mutter.DisplayConfig"));
     }

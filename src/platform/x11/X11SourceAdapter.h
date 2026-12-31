@@ -6,6 +6,7 @@
 #include "NativeRegionOverlay.h"
 #include "ui/RegionSelector.h"
 #include <QDeadlineTimer>
+#include <QElapsedTimer>
 #include <QPointer>
 #include <QSet>
 namespace putgd {
@@ -61,7 +62,7 @@ private:
  // deadline. The only error is a cancelled capture.
  void afterCinnamonDraws(int drawings,QDeadlineTimer,const X11Target&,const ResourceLimits&,quint64 generation,std::function<void(Error)>);
  void captureSelected(const X11Target&,QRectF,const ResourceLimits&,std::function<void(PayloadResult)>,quint64);
- void readSelected(const X11Target&,QRectF,const ResourceLimits&,std::function<void(PayloadResult)>,quint64,ClearScreen);
+ void readSelected(const X11Target&,QRectF,const ResourceLimits&,std::function<void(PayloadResult)>,quint64,ClearScreen,QElapsedTimer sinceSelector={});
  void compose(QList<CaptureFrame>,QRectF,const ResourceLimits&,std::function<void(PayloadResult)>);
  // Reads every monitor of the target now: Cinnamon's scene, else the root.
  void captureLayout(const X11Target&,const ResourceLimits&,quint64 generation,std::function<void(QList<CaptureFrame>,Error)>);

@@ -32,6 +32,7 @@
 #include "core/HelperFiles.h"
 #include "encrypt/PageBundle.h"
 #include "core/HostEnvironment.h"
+#include "core/NativeUpgrade.h"
 #include "FileUploads.h"
 #include "core/DestinationRules.h"
 #include "core/ImageTypes.h"
@@ -1438,11 +1439,15 @@ void OperationService::checkFinished(const QString& id,std::shared_ptr<Job> shar
   next();return;
  }
  if(outcome->error){
+  // #4571: after a package update the helper refuses this version, whatever it says itself.
+  const bool updated=nativeUpgrade::replaced(QCoreApplication::applicationPid());
+  const auto reason=updated?putgd::strings::core::native_upgrade::restart():outcome->error.message;
+  if(updated)nativeUpgrade::askToRestart(); // The confined text helper can't ask itself.
   // #2179 Sol P12: a page whose check failed after covering some items keeps those covers on its row and draft.
   if(op.action==pageAction&&(!job.replacedFiles.isEmpty()||!job.coverLost.isEmpty())){
    job.payload={};
    // A changed item, or a covered copy that couldn't be saved (image_job_io: free disk space), says so itself.
-   const auto failure=QStringList{"page_item_changed","image_job_io"}.contains(outcome->error.code)?outcome->error:Error{"sensitive_check_failed",putgd::strings::resident::operation_service::couldnt_check_sensitive_text_so(outcome->error.message),{{"cause",outcome->error.code}}};
+   const auto failure=QStringList{"page_item_changed","image_job_io"}.contains(outcome->error.code)?outcome->error:Error{"sensitive_check_failed",putgd::strings::resident::operation_service::couldnt_check_sensitive_text_so(reason),{{"cause",outcome->error.code}}};
    adoptPageCovers(std::move(job),false,failure);next();return;
   }
   dropCovered();
@@ -1451,12 +1456,12 @@ void OperationService::checkFinished(const QString& id,std::shared_ptr<Job> shar
   if(op.settings.archive.keepUploads&&op.state()!=OperationState::Editing&&(!job.payload.image.isNull()||!job.payload.bytes.isEmpty()||!job.payload.files.isEmpty())){
    logging::warning(logOperation(),"Sensitive text check failed; saving the capture locally only",{{"operationId",id},{"error",logging::errorFields(outcome->error)}});
    // Added to a note the capture already has (a scrolling capture's), never in place of it.
-   const auto why=putgd::strings::resident::operation_service::sensitive_check_failed();op.note=op.note.isEmpty()?why:op.note+" "+why;
+   const auto why=updated?putgd::strings::resident::operation_service::sensitive_check_updated():putgd::strings::resident::operation_service::sensitive_check_failed();op.note=op.note.isEmpty()?why:op.note+" "+why;
    job.localOnly=true;op.destination={};enqueue(std::move(job));next();return;
   }
   job.payload={};
   // #2179: a page item that isn't the bytes the page recorded is named as changed, as the build would name it.
-  op.error=outcome->error.code=="page_item_changed"?outcome->error:Error{"sensitive_check_failed",putgd::strings::resident::operation_service::couldnt_check_sensitive_text_so(outcome->error.message),{{"cause",outcome->error.code}}};
+  op.error=outcome->error.code=="page_item_changed"?outcome->error:Error{"sensitive_check_failed",putgd::strings::resident::operation_service::couldnt_check_sensitive_text_so(reason),{{"cause",outcome->error.code}}};
   returnPageDraft(op);op.advance(OperationState::Failed);finish(op);next();return;
  }
  if(outcome->check=="clean"||outcome->check=="upload"){

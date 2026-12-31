@@ -5,6 +5,7 @@
 #include "CaptureCursorPolicy.h"
 #include "X11NativeSnapshot.h"
 #include "core/BuildInfo.h"
+#include "core/NativeUpgrade.h"
 #include <QCoreApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -21,6 +22,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "putgd/strings/core.h"
 #include "putgd/strings/platform.h"
 namespace putgd {
 namespace {
@@ -300,6 +302,8 @@ void CaptureProcessController::exited(int code,QProcess::ExitStatus status){
  // A helper that exits by itself must exit normally. A slow exit that the
  // resident ended after accepting the result does not discard the result (#398).
  if(!failure_&&(!accepted_||(!residentStop&&(code!=0||status!=QProcess::NormalExit)))){failure_=unavailable("capture_crashed","helper_exit",{{"exitCode",code},{"status",status==QProcess::NormalExit?"normal":"crash"},{"accepted",accepted_}});logFailure(failure_);}
+ // #4571: the package was updated under this resident, so its new helper refused it and asks to restart.
+ if(failure_&&!ready_&&!cancelling_&&nativeUpgrade::replaced(QCoreApplication::applicationPid()))failure_={"package_updated",putgd::strings::core::native_upgrade::restart(),{}};
  complete();
 }
 void CaptureProcessController::observedCursor(const QJsonObject& image){

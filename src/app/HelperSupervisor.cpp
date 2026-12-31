@@ -1,11 +1,13 @@
 #include "HelperSupervisor.h"
 #include "core/BuildInfo.h"
+#include "core/NativeUpgrade.h"
 #include <QDateTime>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QPointer>
 #include <QUuid>
 #include <cmath>
+#include "putgd/strings/core.h"
 #include "putgd/strings/resident.h"
 
 namespace putgd {
@@ -68,7 +70,8 @@ QString HelperSupervisor::text(HelperText message, const QString& command) const
     case HelperText::CannotSendCommand: return scroll ? strings::resident::helper_supervisor::scroll_cannot_send_command() : strings::resident::helper_supervisor::recording_cannot_send_command();
     case HelperText::CommandNoAnswer: return scroll ? strings::resident::helper_supervisor::scroll_command_no_answer(command) : strings::resident::helper_supervisor::recording_command_no_answer(command);
     case HelperText::ForeignEnvelope: return scroll ? strings::resident::helper_supervisor::scroll_foreign_envelope() : strings::resident::helper_supervisor::recording_foreign_envelope();
-    case HelperText::BuildMismatch: return scroll ? strings::resident::helper_supervisor::scroll_build_mismatch() : strings::resident::helper_supervisor::recording_build_mismatch();
+    // #4571: the package was updated under this resident. Reinstalling is no help then; the helper asks to restart.
+    case HelperText::BuildMismatch: if (nativeUpgrade::replaced(QCoreApplication::applicationPid())) return strings::core::native_upgrade::restart(); return scroll ? strings::resident::helper_supervisor::scroll_build_mismatch() : strings::resident::helper_supervisor::recording_build_mismatch();
     case HelperText::SpokeBeforeReady: return scroll ? strings::resident::helper_supervisor::scroll_spoke_before_ready() : strings::resident::helper_supervisor::recording_spoke_before_ready();
     case HelperText::UnknownRequest: return scroll ? strings::resident::helper_supervisor::scroll_unknown_request() : strings::resident::helper_supervisor::recording_unknown_request();
     case HelperText::UnexpectedFrame: return scroll ? strings::resident::helper_supervisor::scroll_unexpected_frame() : strings::resident::helper_supervisor::recording_unexpected_frame();

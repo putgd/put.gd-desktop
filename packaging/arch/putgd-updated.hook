@@ -1,0 +1,9 @@
+[Trigger]
+Operation = Upgrade
+Type = Path
+Target = usr/bin/putgd
+
+[Action]
+Description = Telling a running put.gd about its update...
+When = PostTransaction
+Exec = /bin/sh -c '/usr/bin/timeout -k 1 1 /bin/sh /usr/share/putgd/package-updated.sh >/dev/null 2>&1 </dev/null || :'

@@ -465,6 +465,36 @@ because FUSE mounts don't work inside `bwrap`. AppImageLauncher's updater uses t
 (zsync2) and is expected to behave the same; it wasn't tested on Fedora. Recorded on Fedora 44:
 [AppImage updates on Fedora](https://github.com/putgd/put.gd-evidence/blob/874703b35562c732268c6fe0bc9b42614ffda928/records/2026-10-21-appimage-login-306-307/README.md#fedora-297).
 
+## After a package update
+
+A DEB, RPM or pacman update replaces put.gd's files while the old version keeps running.
+KWin knows a caller by its executable and then refuses the old version's screenshots, and
+the new helpers refuse to work for another build ([#4571](https://github.com/putgd/put.gd-desktop/issues/4571)).
+put.gd never restarts by itself. It asks once, whoever notices first:
+
+- **The package's script.** `packaging/linux/package-updated.sh` runs after the files are in
+  place: from `postinst` on Debian and Ubuntu, `%posttrans` on Fedora and a pacman hook on Arch.
+  For each signed-in person with a process named putgd it starts
+  `putgd-launcher --package-updated` with `systemd-run --user --machine=UID@.host`. That is the
+  new version, running as that person: it checks that put.gd really was replaced, and then shows
+  the notice. Only the numeric user ID goes into the command. The script stops nothing,
+  touches no home folder, stays quiet without systemd or a session, and gets two seconds in
+  all; the package manager never sees a failure. This is the only way to reach a version that
+  doesn't know about updates and takes its KDE screenshots without a helper. The AppImage and the
+  Nix flake don't carry the script.
+- **A helper that the old version starts** for a window, a recording, the editor or a
+  screenshot. It finds another build in its first message and asks with a dialog. The text
+  helper is confined and can't ask, so put.gd does that for it.
+- **put.gd itself.** It watches its executable, starts the same notice when the file is
+  replaced, and says that a restart is needed instead of the usual message when a screenshot or
+  recording fails for this reason.
+
+Two files beside the session socket, named after the running process, keep it to one question:
+one says the notice was shown, the other that it was dismissed or answered with **Not now**.
+Going back to an older version shows no notice. put.gd doesn't restart while there is a
+recording, an edit, an upload or an unsaved change. It says which, and the person chooses
+the restart again afterwards.
+
 ## CLI and MCP
 
 | Interface | What it does |

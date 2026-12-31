@@ -5,6 +5,7 @@
 #include "platform/x11/X11Reply.h"
 #include "record/RaiseWatch.h"
 #include "ui/FileDialog.h"
+#include "ui/SelectionOutline.h"
 #include "ui/WindowActivation.h"
 #include "fixtures/Waits.h"
 #include "fixtures/CinnamonFixture.h"
@@ -14,6 +15,7 @@
 #include <QDBusContext>
 #include <QDBusMessage>
 #include <QDBusObjectPath>
+#include <QPainter>
 #include <QScopeGuard>
 #include <QShortcut>
 #include <QTimer>
@@ -213,6 +215,61 @@ private slots:
   else QCOMPARE(result->error.code,QString("cancelled"));
   // Other programs can have the mouse and the keyboard again.
   PUTGD_TRY_VERIFY(X11GrabbingClient(true).grabbed);
+ }
+
+ void regionPictureLeavesTheSelectionOutlineOut_data() {
+  QTest::addColumn<bool>("clears");
+  QTest::newRow("the compositor draws late")<<true;
+  QTest::newRow("the screen really shows such an outline")<<false;
+ }
+ // #54: a busy Plasma draws nothing for a while after the selection ends, so the
+ // screen still shows the outline. A window that looks like it stands in for that.
+ void regionPictureLeavesTheSelectionOutlineOut() {
+  QFETCH(bool,clears);
+  struct Screen final:QWidget {
+   Screen():QWidget(nullptr,Qt::Tool|Qt::FramelessWindowHint|Qt::X11BypassWindowManagerHint|Qt::WindowDoesNotAcceptFocus){}
+   void paintEvent(QPaintEvent*) override {QPainter painter(this);painter.fillRect(rect(),QColor(40,90,160));if(outline)paintSelectionOutline(painter,rect());}
+   bool outline=true;
+  } screen;
+  X11DesktopFixture desktop;auto* c=desktop.connection;
+  const auto root=xcb_setup_roots_iterator(xcb_get_setup(c)).data->root;
+  const auto compositor=x11::internAtom(c,"_NET_WM_CM_S0");
+  xcb_set_selection_owner(c,desktop.window,compositor,XCB_CURRENT_TIME);desktop.inputFocus();
+  const auto shown=[]{return std::ranges::any_of(QApplication::topLevelWidgets(),[](const QWidget* widget){return widget->objectName()=="putgd-region-overlay"&&widget->isVisible();});};
+  const auto send=[&](uint8_t type,uint8_t detail,int16_t x,int16_t y){xcb_test_fake_input(c,type,detail,0,root,x,y,0);xcb_flush(c);putgd::test::settle(50);};
+  X11Capture capture;Error error;const auto target=capture.freeze("region",error);QVERIFY2(!error,qPrintable(error.message));
+  X11SourceAdapter source;std::optional<RegionSelectionResult> selection;std::optional<PayloadResult> captured;
+  source.selectRegionFrozen(target,{},[&](RegionSelectionResult value){selection=std::move(value);});
+  PUTGD_TRY_VERIFY(shown());putgd::test::settle(100);
+  send(XCB_MOTION_NOTIFY,0,60,50);send(XCB_BUTTON_PRESS,1,0,0);send(XCB_MOTION_NOTIFY,0,100,80);send(XCB_MOTION_NOTIFY,0,160,130);send(XCB_BUTTON_RELEASE,1,0,0);
+  PUTGD_TRY_VERIFY(selection);QVERIFY2(!selection->error,qPrintable(selection->error.message));
+  screen.setGeometry(selection->rectangle.toRect());screen.show();QVERIFY(putgd::test::waitForWindowExposed(&screen));
+  const auto edge=[&]{return capture.frames(target,error).first().pixels.pixelColor(selection->rectangle.topLeft().toPoint()+QPoint(1,40));};
+  PUTGD_TRY_VERIFY(edge()==QColor(Qt::white));
+  source.acquireSelectedRegionFrozen(target,*selection,{},[&](PayloadResult result){captured=std::move(result);});
+  // Longer than the pause that counts as the end of the compositor's repaints.
+  if(clears){PUTGD_VERIFY_STEADY(!captured,250);screen.outline=false;screen.update();}
+  PUTGD_TRY_VERIFY(captured);
+  QVERIFY2(!captured->error,qPrintable(captured->error.message));
+  QCOMPARE(captured->payload.image.size(),QSize(100,80));
+  QCOMPARE(captured->payload.image.pixelColor(1,40),clears?QColor(40,90,160):QColor(Qt::white));
+  xcb_set_selection_owner(c,XCB_WINDOW_NONE,compositor,XCB_CURRENT_TIME);desktop.inputFocus();
+ }
+ void selectionOutlineIsRecognizedAtEveryScale_data() {
+  QTest::addColumn<qreal>("density");
+  for(const qreal density:{1.0,1.25,1.5,1.75,2.0,3.0})QTest::newRow(qPrintable(QString::number(density)))<<density;
+ }
+ void selectionOutlineIsRecognizedAtEveryScale() {
+  QFETCH(qreal,density);
+  QImage screen((QSizeF(300,200)*density).toSize(),QImage::Format_RGB32);screen.setDevicePixelRatio(density);screen.fill(Qt::white);
+  const QRectF selection(31,23,150,90),bounds(selection.topLeft()*density,selection.size()*density);
+  const auto shown=[&]{auto picture=screen;picture.setDevicePixelRatio(1);return selectionOutlineShown(picture,bounds,density);};
+  {QPainter painter(&screen);for(int y=0;y<200;y+=9)painter.drawText(QPointF(5,y),"Black text on a white page, black text on a white page");}
+  QVERIFY(!shown());
+  {QPainter painter(&screen);paintSelectionOutline(painter,selection.adjusted(0,0,-12,-9));}
+  QVERIFY2(shown(),"the outline from just before the end of the drag");
+  {QPainter painter(&screen);painter.fillRect(QRectF(0,0,300,200),Qt::white);paintSelectionOutline(painter,selection);painter.fillRect(QRectF(0,0,300,30),QColor(60,60,60));}
+  QVERIFY2(shown(),"a panel covers the top edge");
  }
 
  void rawShortcutIsIgnoredWhileTheSessionIsLocked() {

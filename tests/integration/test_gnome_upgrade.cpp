@@ -2,13 +2,16 @@
 #include "platform/gnome/GnomeProtocol.h"
 #include "platform/gnome/GnomeExtensionSetup.h"
 #include "putgd/strings/platform.h"
+#include <QDBusContext>
 #include <QDBusMessage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QScopeGuard>
+#include <QSemaphore>
 #include <QSignalSpy>
 #include <QTest>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QFile>
 #include "fixtures/Waits.h"
 
@@ -16,18 +19,30 @@ using namespace putgd;
 
 // Runs on an isolated bus without activation. A successful acquisition reaches
 // the selector, which returns Escape instead of reading the screen.
-class Shell final : public QObject {
+class Shell final : public QObject, protected QDBusContext {
     Q_OBJECT
     Q_CLASSINFO("D-Bus Interface", "org.putgd.Gnome50")
 public:
     QJsonObject hello, preview, acquisition, bindings;
-    QString prepared;
+    QString prepared, preparedId;
+    QList<bool> frameClears;
+    QStringList screenClears;
+    bool deferAcquire = false;
+    QDBusMessage pendingAcquire;
     static QString json(const QJsonObject& value) {
         return QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact));
     }
 public slots:
     QString Hello() { return json(hello); }
     QString SetUiProcess(uint) { return "{}"; }
+    QString SetRecordingFrameClear(bool clear) {
+        frameClears.append(clear);
+        return json({{"clear", clear}});
+    }
+    QString ScreenClear(const QString& id) {
+        screenClears.append(id);
+        return "{}";
+    }
     QString Bind(const QString& request) {
         bindings = QJsonDocument::fromJson(request.toUtf8()).object();
         QJsonObject result;
@@ -40,6 +55,7 @@ public slots:
     }
     QString Prepare(const QString& id, const QString& action) {
         prepared = action;
+        preparedId = id;
         return json({{"requestId", id}, {"version", 1}});
     }
     QString Preview(const QString&, const QString& options) {
@@ -48,6 +64,11 @@ public slots:
     }
     QString Acquire(const QString&, const QString& options) {
         acquisition = QJsonDocument::fromJson(options.toUtf8()).object();
+        if (deferAcquire) {
+            setDelayedReply(true);
+            pendingAcquire = message();
+            return {};
+        }
         return json({{"error", QJsonObject{{"code", "cancelled"}}}});
     }
     QString Release(const QString&) { return "{}"; }
@@ -365,6 +386,197 @@ private slots:
             adapter.acquire("window", {}, [&](PayloadResult r) { err = r.error; });
             PUTGD_TRY_COMPARE(err.code, QString("cancelled"));
             QVERIFY(!shell.acquisition.contains("ownNotificationIds"));
+        }
+    }
+    void screenClearProtocolAndOlderExtensionCompatibility() {
+        // Run a dedicated mock Shell on its own thread + D-Bus connection so blocking sync("Prepare")
+        // calls, delayed async Acquire replies, and ScreenWanted/ScreenRead signals all go through dbus-daemon.
+        const QString path = "/org/gnome/Shell/Extensions/Putgd";
+        auto mainBus = QDBusConnection::sessionBus();
+        QVERIFY(mainBus.unregisterService("org.gnome.Shell"));
+        mainBus.unregisterObject(path);
+        mainBus.unregisterObject("/org/gnome/Shell");
+
+        struct RemoteShell final {
+            QThread thread;
+            Shell* shell = nullptr;
+            Extensions* extensions = nullptr;
+            QDBusConnection bus{QStringLiteral("screen-clear-shell")};
+        } remote;
+        const auto restoreMainShell = qScopeGuard([&] {
+            if (remote.thread.isRunning()) {
+                QMetaObject::invokeMethod(remote.shell, [&] {
+                    remote.bus.unregisterService("org.gnome.Shell");
+                    remote.bus.unregisterObject(path);
+                    remote.bus.unregisterObject("/org/gnome/Shell");
+                    QDBusConnection::disconnectFromBus("screen-clear-shell");
+                    delete remote.shell;
+                    delete remote.extensions;
+                    remote.shell = nullptr;
+                    remote.extensions = nullptr;
+                    remote.thread.quit();
+                }, Qt::BlockingQueuedConnection);
+                remote.thread.wait();
+            }
+            QVERIFY(mainBus.registerObject("/org/gnome/Shell", &extensions,
+                                           QDBusConnection::ExportAllSlots | QDBusConnection::ExportAllProperties));
+            QVERIFY(mainBus.registerObject(path, &shell, QDBusConnection::ExportAllSlots));
+            QVERIFY(mainBus.registerService("org.gnome.Shell"));
+        });
+        QSemaphore ready;
+        bool started = false;
+        QObject::connect(&remote.thread, &QThread::started, &remote.thread, [&] {
+            remote.shell = new Shell();
+            remote.extensions = new Extensions();
+            remote.bus = QDBusConnection::connectToBus(QDBusConnection::SessionBus, "screen-clear-shell");
+            started = remote.bus.isConnected()
+                && remote.bus.registerObject("/org/gnome/Shell", remote.extensions,
+                                             QDBusConnection::ExportAllSlots | QDBusConnection::ExportAllProperties)
+                && remote.bus.registerObject(path, remote.shell, QDBusConnection::ExportAllSlots)
+                && remote.bus.registerService("org.gnome.Shell");
+            ready.release();
+        }, Qt::DirectConnection);
+        remote.thread.start();
+        QVERIFY(ready.tryAcquire(1, 5000));
+        QVERIFY(started);
+        auto onRemote = [&](auto fn) {
+            QMetaObject::invokeMethod(remote.shell, std::move(fn), Qt::BlockingQueuedConnection);
+        };
+        auto emitSignal = [&](const QString& name, const QString& id) {
+            bool ok = false;
+            onRemote([&] {
+                auto msg = QDBusMessage::createSignal(path, "org.putgd.Gnome50", name);
+                msg.setArguments({id});
+                ok = remote.bus.send(msg);
+            });
+            return ok;
+        };
+
+        // 1. Older loaded extension (no screenClearVersion): never sends clearScreen or calls SetRecordingFrameClear.
+        onRemote([&] {
+            remote.shell->hello = {{"version", 1}, {"shellMajor", 50}, {"extensionVersion", 35},
+                                   {"captureVersion", 2}, {"previewVersion", 1}, {"recordingVersion", 3}, {"uiProcessVersion", 1}};
+            remote.shell->frameClears.clear();
+            remote.shell->screenClears.clear();
+        });
+        {
+            GnomeAdapter adapter;
+            adapter.setScreenClearing({[] { return true; }, [](std::function<void()> read) { read(); }, [] { return std::function<void()>([] {}); }});
+            PUTGD_TRY_VERIFY(adapter.capabilities()["helper"].toObject()["available"].toBool());
+            PUTGD_TRY_COMPARE(adapter.desktopSetup()["state"].toString(), QString("login_required"));
+            QVERIFY(!adapter.supportsScreenClear());
+            QCOMPARE(adapter.capabilities()["helper"].toObject()["screenClearVersion"].toInt(), 0);
+            bool clearReplied = false;
+            adapter.clearFrame(true, [&](Error e, QJsonObject) { QVERIFY(!e); clearReplied = true; });
+            QVERIFY(clearReplied);
+            QList<bool> clears;
+            onRemote([&] { clears = remote.shell->frameClears; remote.shell->acquisition = {}; });
+            QVERIFY(clears.isEmpty());
+            Error err;
+            adapter.acquire("desktop", {}, [&](PayloadResult r) { err = r.error; });
+            PUTGD_TRY_COMPARE(err.code, QString("cancelled"));
+            QJsonObject acq;
+            onRemote([&] { acq = remote.shell->acquisition; });
+            QVERIFY(!acq.contains("clearScreen"));
+        }
+
+        // 2. Current extension (screenClearVersion: 1): coordinates ScreenWanted/ScreenClear/ScreenRead and restores on cancel/error.
+        onRemote([&] {
+            remote.shell->hello["extensionVersion"] = gnome::extensionVersion;
+            remote.shell->hello["screenClearVersion"] = 1;
+            remote.shell->frameClears.clear();
+            remote.shell->screenClears.clear();
+        });
+        {
+            GnomeAdapter adapter;
+            bool recordingDraws = false;
+            int holds = 0, restores = 0;
+            adapter.setScreenClearing({
+                [&] { return recordingDraws; },
+                [&](std::function<void()> read) {
+                    adapter.clearFrame(true, [read = std::move(read)](Error, QJsonObject) { read(); });
+                },
+                [&] {
+                    ++holds;
+                    return [&adapter, &restores] {
+                        ++restores;
+                        adapter.clearFrame(false, [](Error, QJsonObject) {});
+                    };
+                },
+            });
+            PUTGD_TRY_VERIFY(adapter.capabilities()["helper"].toObject()["available"].toBool());
+            PUTGD_TRY_COMPARE(adapter.desktopSetup()["state"].toString(), QString("ready"));
+            QVERIFY(adapter.supportsScreenClear());
+            QCOMPARE(adapter.capabilities()["helper"].toObject()["screenClearVersion"].toInt(), 1);
+
+            // Without a recording active, clearScreen is not sent.
+            onRemote([&] { remote.shell->acquisition = {}; });
+            Error err;
+            adapter.acquire("desktop", {}, [&](PayloadResult r) { err = r.error; });
+            PUTGD_TRY_COMPARE(err.code, QString("cancelled"));
+            QJsonObject acq;
+            onRemote([&] { acq = remote.shell->acquisition; });
+            QVERIFY(!acq.contains("clearScreen"));
+
+            // With a recording active, window capture still omits clearScreen; desktop sets it.
+            recordingDraws = true;
+            onRemote([&] { remote.shell->acquisition = {}; });
+            err = {};
+            adapter.acquire("window", {}, [&](PayloadResult r) { err = r.error; });
+            PUTGD_TRY_COMPARE(err.code, QString("cancelled"));
+            onRemote([&] { acq = remote.shell->acquisition; });
+            QVERIFY(!acq.contains("clearScreen"));
+
+            // Full ScreenWanted -> SetRecordingFrameClear(true) -> ScreenClear -> ScreenRead -> SetRecordingFrameClear(false) flow.
+            onRemote([&] {
+                remote.shell->deferAcquire = true;
+                remote.shell->acquisition = {};
+                remote.shell->preparedId.clear();
+            });
+            err = {};
+            adapter.acquire("desktop", {}, [&](PayloadResult r) { err = r.error; });
+            PUTGD_TRY_VERIFY(([&] { QJsonObject a; onRemote([&] { a = remote.shell->acquisition; }); return !a.isEmpty(); }()));
+            QString id;
+            onRemote([&] { acq = remote.shell->acquisition; id = remote.shell->preparedId; });
+            QCOMPARE(acq["clearScreen"].toBool(), true);
+            QVERIFY(emitSignal("ScreenWanted", id));
+            PUTGD_TRY_COMPARE(([&] { QStringList s; onRemote([&] { s = remote.shell->screenClears; }); return s; }()), QStringList{id});
+            QCOMPARE(holds, 1);
+            QCOMPARE(restores, 0);
+            QList<bool> fclears;
+            onRemote([&] { fclears = remote.shell->frameClears; });
+            QCOMPARE(fclears, QList<bool>{true});
+            QVERIFY(emitSignal("ScreenRead", id));
+            PUTGD_TRY_COMPARE(restores, 1);
+            PUTGD_TRY_COMPARE(([&] { QList<bool> f; onRemote([&] { f = remote.shell->frameClears; }); return f; }()), (QList<bool>{true, false}));
+            onRemote([&] { remote.bus.send(remote.shell->pendingAcquire.createReply(Shell::json({{"error", QJsonObject{{"code", "cancelled"}}}}))); });
+            PUTGD_TRY_COMPARE(err.code, QString("cancelled"));
+
+            // Cancelled screenshot while held still restores even without ScreenRead.
+            onRemote([&] {
+                remote.shell->frameClears.clear();
+                remote.shell->screenClears.clear();
+                remote.shell->acquisition = {};
+                remote.shell->preparedId.clear();
+            });
+            err = {};
+            adapter.acquire("monitor", {}, [&](PayloadResult r) { err = r.error; });
+            PUTGD_TRY_VERIFY(([&] { QJsonObject a; onRemote([&] { a = remote.shell->acquisition; }); return !a.isEmpty(); }()));
+            QString id2;
+            onRemote([&] { acq = remote.shell->acquisition; id2 = remote.shell->preparedId; });
+            QCOMPARE(acq["clearScreen"].toBool(), true);
+            QVERIFY(emitSignal("ScreenWanted", id2));
+            PUTGD_TRY_COMPARE(([&] { QStringList s; onRemote([&] { s = remote.shell->screenClears; }); return s; }()), QStringList{id2});
+            QCOMPARE(holds, 2);
+            QCOMPARE(restores, 1);
+            adapter.cancelAcquisition();
+            PUTGD_TRY_COMPARE(restores, 2);
+            PUTGD_TRY_COMPARE(([&] { QList<bool> f; onRemote([&] { f = remote.shell->frameClears; }); return f; }()), (QList<bool>{true, false}));
+            QCOMPARE(err.code, QString("cancelled"));
+            onRemote([&] {
+                remote.bus.send(remote.shell->pendingAcquire.createReply(Shell::json({{"error", QJsonObject{{"code", "cancelled"}}}})));
+                remote.shell->deferAcquire = false;
+            });
         }
     }
     // The Shell unloads the extension first and saves its two lists after that, one by one (#4252).
