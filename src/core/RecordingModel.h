@@ -114,7 +114,7 @@ struct RecordingLimits {
 enum class RecordingState { Preparing, Ready, Starting, Recording, Paused, Stopping, Reviewing, Exporting, Submitted, Cancelled, Failed };
 // The helper's phase of its one session (putgd-record's RecordSession): Idle
 // before prepare, Recorded once the clip is in review, Exporting while an export
-// runs. Each phase stands for one resident state (recording::residentState).
+// runs. Each phase stands for one resident state.
 enum class HelperPhase { Idle, Preparing, Ready, Starting, Recording, Paused, Stopping, Recorded, Exporting, Cancelled, Failed };
 namespace recording {
 // The recording bar's window title (the helper's recording and scroll capture bars) is the catalog's
@@ -140,8 +140,6 @@ bool allowedStep(RecordingState from, RecordingState to);
 // Which session states accept which command; an invalid pair is recording_state.
 Error checkTransition(RecordingState, const QString& command);
 QString phaseName(HelperPhase);
-// The resident state a helper phase stands for; Idle has none.
-std::optional<RecordingState> residentState(HelperPhase);
 // Which commands the helper accepts in each phase: for every command the
 // resident's table also names, exactly the phases whose resident state it
 // allows. savedCopy, notice and click, which the resident sends on its own

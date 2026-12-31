@@ -207,11 +207,11 @@ struct Settings {
     // order every surface uses, in four groups (council 2026-12-02): Capture (region,
     // repeat, window, monitor, desktop, scroll), Edit/Record (edit, scrolledit,
     // record), Copy (text, copyimage, shorten, pickcolor, ruler, pin) and Upload/Make (clipboard, upload-files,
-    // album, album-images). The last three start no action and have no hotkey
-    // (hotkey false): they are tray rows and bar entries only, never in
+    // album, album-images). The last three start no action and have no hotkey:
+    // they are tray rows and bar entries only, never in
     // shortcutOrder(), invocableActionNames() or action.invoke. Each surface
     // filters and places from this table; none keeps its own list.
-    struct Command { QString action, label, barLabel; int group = 0; bool routed = true; bool hotkey = true; };
+    struct Command { QString action, label, barLabel; int group = 0; bool routed = true; };
     static const QList<Command>& actionTable();
     // The full name of an action ID ("Capture region"), empty for an unknown one.
     static QString actionLabel(const QString& action);

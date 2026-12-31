@@ -192,22 +192,6 @@ QString phaseName(HelperPhase phase) {
     }
     return {};
 }
-std::optional<RecordingState> residentState(HelperPhase phase) {
-    switch (phase) {
-    case HelperPhase::Idle: return std::nullopt;
-    case HelperPhase::Preparing: return RecordingState::Preparing;
-    case HelperPhase::Ready: return RecordingState::Ready;
-    case HelperPhase::Starting: return RecordingState::Starting;
-    case HelperPhase::Recording: return RecordingState::Recording;
-    case HelperPhase::Paused: return RecordingState::Paused;
-    case HelperPhase::Stopping: return RecordingState::Stopping;
-    case HelperPhase::Recorded: return RecordingState::Reviewing;
-    case HelperPhase::Exporting: return RecordingState::Exporting;
-    case HelperPhase::Cancelled: return RecordingState::Cancelled;
-    case HelperPhase::Failed: return RecordingState::Failed;
-    }
-    return std::nullopt;
-}
 Error checkHelperCommand(HelperPhase phase, const QString& command) {
     using P = HelperPhase;
     static const QList<P> prepared{P::Ready, P::Starting, P::Recording, P::Paused, P::Stopping, P::Recorded, P::Exporting, P::Cancelled, P::Failed};

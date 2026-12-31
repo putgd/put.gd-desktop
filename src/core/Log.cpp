@@ -129,7 +129,6 @@ public:
  void setRetention(Retention retention) {{std::lock_guard lock(mutex_);retention_=retention;}push({Command::Cleanup,{},{}});}
  QStringList files() {std::lock_guard lock(mutex_);return names_;}
  QString current() {std::lock_guard lock(mutex_);return current_.isEmpty()?QString():directory_+"/"+current_;}
- QString directory() const {return directory_;}
 private:
  static qint64 rotationLimitFor(qint64 retentionBytes) {return qBound(qint64(64*1024),retentionBytes/4,rotationBytes);}
  // retention_ is replaced by setRetention on another thread: read it under the lock.
@@ -392,7 +391,7 @@ bool encoderBanner(const QByteArray& text,bool quiet) {
 }
 HelperOutput::HelperOutput(QString process,const QLoggingCategory& category,bool quiet):process_(std::move(process)),category_(category),quiet_(quiet) {}
 void HelperOutput::started(qint64 pid,const QJsonObject& fields) {
- pid_=pid;logged_=suppressed_=banners_=0;partial_.clear();crash_.clear();killReason_.clear();++generation_;
+ pid_=pid;logged_=suppressed_=banners_=0;partial_.clear();crash_.clear();killReason_.clear();
  auto values=fields;values["helper"]=process_;values["pid"]=pid;
  logging::write(category_,quiet_?QtDebugMsg:QtInfoMsg,"Helper started",values);
 }

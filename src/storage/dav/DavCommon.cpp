@@ -232,8 +232,4 @@ bool plainHttpAddress(const QString& typed) {
     const QUrl url(typed.trimmed());
     return url.scheme() == "http" && !http::loopbackHost(url.host());
 }
-QString signedInText(const QJsonObject& settings) {
-    const auto name = settings["accountName"].toString();
-    return name.isEmpty() ? putgd::strings::storage::dav_common::signed_out() : putgd::strings::storage::dav_common::signed_in_as(name);
-}
 }

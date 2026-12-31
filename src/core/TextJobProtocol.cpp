@@ -132,7 +132,6 @@ QJsonValue detectionJson(const TextResult& result){
  if(result.detectionOutcome.isEmpty())return QJsonValue::Null;
  return QJsonObject{{"script",result.detectedScript},{"language",result.detectedLanguage},{"outcome",result.detectionOutcome}};
 }
-QStringList redactCategories(){return {"email","phone","ip","card","key","name","list"};}
 // #1618: Quick redact terms and patterns. A message never repeats the value,
 // since a configuration error may be logged and these are the user's own words.
 // The rules, in order, are the same in the editor and the MCP server (the
@@ -170,7 +169,6 @@ QString redactPatternError(const QString& pattern){
  return {};
 }
 QStringList childErrorCodes(){return {"input_excessive","text_job_io","language_unavailable","engine_unavailable","helper_sandbox_unavailable"};}
-QStringList parentErrorCodes(){return {"text_job_timeout","text_job_failed","text_incompatible","text_busy","text_helper_missing"};}
 Error failure(const QString& code,const QString& language){
  if(code=="cancelled")return {code,putgd::strings::core::text_job_protocol::text_recognition_cancelled(),{}};
  if(code=="input_excessive")return {code,putgd::strings::core::text_job_protocol::the_image_is_too_large(),{}};

@@ -10,9 +10,6 @@
 #include <string>
 #include <string_view>
 #include <memory>
-#include <condition_variable>
-#include <exception>
-#include <thread>
 #include <stdexcept>
 #if defined(PUTGD_SDK_CURL_TRANSPORT)
 #include <aws/core/http/HttpClientFactory.h>
@@ -210,13 +207,6 @@ public:
 struct SdkRuntime::State {
     Aws::SDKOptions options;
     bool initialized = false;
-    const bool deferred;
-    std::thread owner;
-    std::mutex ownerMutex;
-    std::condition_variable ownerChanged;
-    bool ready = false;
-    bool stopping = false;
-    std::exception_ptr initializationError;
     struct Registry {
         std::mutex mutex;
         State* current = nullptr;
@@ -225,7 +215,7 @@ struct SdkRuntime::State {
         static Registry value;
         return value;
     }
-    explicit State(bool defer) : deferred(defer) {
+    State() {
         const auto level = sdkLevel(SdkRuntime::logLevel(std::getenv("PUTGD_AWS_LOG_LEVEL")));
         options.loggingOptions.logLevel = level;
         options.loggingOptions.logger_create_fn = [level] {
@@ -242,60 +232,25 @@ struct SdkRuntime::State {
         options.ioOptions.tlsConnectionOptions_create_fn = [] { return std::shared_ptr<Aws::Crt::Io::TlsConnectionOptions>(); };
 #endif
     }
-    // Production module owners initialize immediately on their permanent network
-    // worker. Standalone deferred owners accept arbitrary caller threads, so their
-    // lazy SDK init/shutdown pair needs its own permanent owner thread.
-    void ensureInitialized() {
-        if (initialized) return;
-        if (!deferred) {
-            Aws::InitAPI(options);
-            initialized = true;
-            return;
-        }
-        std::unique_lock lock(ownerMutex);
-        if (!owner.joinable()) owner = std::thread([this] {
-            {
-                std::lock_guard ownerLock(ownerMutex);
-                try {
-                    Aws::InitAPI(options);
-                    initialized = true;
-                } catch (...) {
-                    initializationError = std::current_exception();
-                }
-                ready = true;
-                ownerChanged.notify_all();
-            }
-            std::unique_lock ownerLock(ownerMutex);
-            ownerChanged.wait(ownerLock, [this] { return stopping; });
-            ownerLock.unlock();
-            if (initialized) Aws::ShutdownAPI(options);
-        });
-        ownerChanged.wait(lock, [this] { return ready; });
-        if (initializationError) std::rethrow_exception(initializationError);
+    void init() {
+        Aws::InitAPI(options);
+        initialized = true;
     }
     ~State() {
-        if (owner.joinable()) {
-            {
-                std::lock_guard lock(ownerMutex);
-                stopping = true;
-                ownerChanged.notify_one();
-            }
-            owner.join();
-        } else if (initialized) Aws::ShutdownAPI(options);
+        if (initialized) Aws::ShutdownAPI(options);
     }
 };
-SdkRuntime::SdkRuntime(Initialization initialization) : state_(std::make_unique<State>(initialization == Initialization::Deferred)) {
+SdkRuntime::SdkRuntime() : state_(std::make_unique<State>()) {
     auto& registry = State::registry();
     std::lock_guard lock(registry.mutex);
     if (registry.current) throw std::logic_error("Only one owning SdkRuntime may exist at a time");
-    if (initialization == Initialization::Immediate) state_->ensureInitialized();
+    state_->init();
     registry.current = state_.get();
 }
 void SdkRuntime::ensureInitialized() {
     auto& registry = State::registry();
     std::lock_guard lock(registry.mutex);
     if (!registry.current) throw std::logic_error("S3 work requires an owning SdkRuntime");
-    registry.current->ensureInitialized();
 }
 SdkRuntime::LogLevel SdkRuntime::logLevel(const char* value) {
     if (value && std::strcmp(value, "error") == 0) return LogLevel::Error;

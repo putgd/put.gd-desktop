@@ -48,7 +48,6 @@ public:
     // The next whole packet, or nothing yet. A length beyond maximumPacket or under one
     // byte is a protocol error: `error` is set and nothing more is read.
     std::optional<QByteArray> next(QString* error);
-    qsizetype buffered() const { return buffer_.size(); }
 private:
     QByteArray buffer_;
     qsizetype offset_ = 0;
@@ -63,7 +62,6 @@ QByteArray read(quint32 id, const QByteArray& handle, quint64 offset, quint32 le
 QByteArray write(quint32 id, const QByteArray& handle, quint64 offset, const char* data, quint32 length);
 QByteArray path(quint8 type, quint32 id, const QByteArray& path);  // Lstat, Stat, Remove, Realpath, Opendir
 QByteArray mkdir(quint32 id, const QByteArray& path);
-QByteArray readdir(quint32 id, const QByteArray& handle);
 QByteArray extended(quint32 id, const QByteArray& name, const QByteArray& payload);
 QByteArray string(const QByteArray&);
 // statvfs@openssh.com and limits@openssh.com replies (an ExtendedReply's data).

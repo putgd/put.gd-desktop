@@ -110,16 +110,15 @@ private slots:
         using Runtime = putgd::SdkRuntime;
         QVERIFY_EXCEPTION_THROWN(Runtime::ensureInitialized(), std::logic_error);
         {
-            Runtime unused(Runtime::Initialization::Deferred);
+            Runtime first;
             QVERIFY_EXCEPTION_THROWN(([] {
-                Runtime duplicate(Runtime::Initialization::Deferred);
+                Runtime duplicate;
             }()), std::logic_error);
             // Destroying a rejected second owner must not unregister this one.
-            // Leave this generation unused to exercise shutdown without InitAPI.
         }
         QVERIFY_EXCEPTION_THROWN(Runtime::ensureInitialized(), std::logic_error);
         {
-            Runtime next(Runtime::Initialization::Deferred);
+            Runtime next;
             Runtime::ensureInitialized();
             QVERIFY_EXCEPTION_THROWN(([] { Runtime duplicate; }()), std::logic_error);
             Runtime::ensureInitialized();
@@ -132,7 +131,7 @@ private slots:
         constexpr int threadCount = 8;
         constexpr int callsPerThread = 16;
         for (int generation = 0; generation < generations; ++generation) {
-            Runtime sdk(Runtime::Initialization::Deferred);
+            Runtime sdk;
             std::atomic_int failures{0};
             std::barrier start(threadCount);
             std::vector<std::thread> workers;

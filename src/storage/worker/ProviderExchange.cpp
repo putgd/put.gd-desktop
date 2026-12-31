@@ -556,7 +556,7 @@ QJsonObject SessionPool::exchange(const QString& program, const QString& method,
 
     // Attempt 0 may use a reused worker; if a reused worker died before acknowledging activation,
     // nothing reached the remote service, so attempt 1 runs once more on a fresh worker.
-    for (int attempt = 0; attempt < 2; ++attempt) {
+    for (int attempt = 0; ; ++attempt) {
         const bool reused = worker != nullptr;
         error = {};
         if (uncertain) *uncertain = false;
@@ -816,10 +816,5 @@ QJsonObject SessionPool::exchange(const QString& program, const QString& method,
         if (overflow) retireWorker(std::move(overflow), limits);
         return final;
     }
-
-    params = {};
-    if (!error) error = recoveryError(policy.unknownCode, policy.missingMessage, policy.nextStep, {});
-    if (policy.reclassifyOnError && uncertain) *uncertain = policy.mutation;
-    return {};
 }
 }

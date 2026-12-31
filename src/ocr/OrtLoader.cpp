@@ -51,39 +51,24 @@ QString loadedPathForSymbol(const void* symbol, const QString& fallback) {
 
 } // namespace
 
-OrtRuntime::~OrtRuntime() {
- if (handle_ && !keepLoaded_) {
-  ::dlclose(handle_);
- }
-}
-
 OrtRuntime::OrtRuntime(OrtRuntime&& other) noexcept
-    : handle_(std::exchange(other.handle_, nullptr)),
-      api_(std::exchange(other.api_, nullptr)),
+    : api_(std::exchange(other.api_, nullptr)),
       version_(std::move(other.version_)),
       libraryPath_(std::move(other.libraryPath_)),
-      error_(std::move(other.error_)),
-      keepLoaded_(std::exchange(other.keepLoaded_, false)) {}
+      error_(std::move(other.error_)) {}
 
 OrtRuntime& OrtRuntime::operator=(OrtRuntime&& other) noexcept {
  if (this != &other) {
-  if (handle_ && !keepLoaded_) ::dlclose(handle_);
-  handle_ = std::exchange(other.handle_, nullptr);
   api_ = std::exchange(other.api_, nullptr);
   version_ = std::move(other.version_);
   libraryPath_ = std::move(other.libraryPath_);
   error_ = std::move(other.error_);
-  keepLoaded_ = std::exchange(other.keepLoaded_, false);
  }
  return *this;
 }
 
 const OrtRuntime& OrtRuntime::shared() {
- static const OrtRuntime instance = [] {
-  OrtRuntime rt = OrtRuntime::load();
-  rt.keepLoaded_ = true;
-  return rt;
- }();
+ static const OrtRuntime instance = OrtRuntime::load();
  return instance;
 }
 
@@ -243,15 +228,13 @@ OrtRuntime OrtRuntime::load(const QStringList& explicitCandidates) {
    continue;
   }
 
-  result.handle_ = handle;
+  // Keep a valid ONNX Runtime library mapped for process lifetime so reloading
+  // never triggers duplicate protobuf descriptor registration.
   result.api_ = api;
   result.version_ = (base->GetVersionString && base->GetVersionString())
                         ? QString::fromUtf8(base->GetVersionString())
                         : QString();
   result.libraryPath_ = loadedPathForSymbol(sym, candidate);
-  // Keep a valid ONNX Runtime library mapped for process lifetime so reloading
-  // never triggers duplicate protobuf descriptor registration.
-  result.keepLoaded_ = true;
   return result;
  }
 

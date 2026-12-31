@@ -110,9 +110,9 @@ const QList<Settings::Command>& Settings::actionTable() {
         {"pin", strings::core::pins::action(), {}, 2, false},
         {"clipboard", putgd::strings::core::settings::upload_clipboard(), putgd::strings::core::settings::upload_clipboard(), 3, true},
         // Council 2026-12-02: tray rows and bar entries whose hotkey IDs are hyphen-free in hotkeyGroups().
-        {"upload-files", putgd::strings::core::settings::upload_files(), {}, 3, false, false},
-        {"album", putgd::strings::core::settings::make_an_album(), putgd::strings::core::settings::make_an_album(), 3, false, false},
-        {"album-images", putgd::strings::core::settings::make_an_album_from_images(), {}, 3, false, false},
+        {"upload-files", putgd::strings::core::settings::upload_files(), {}, 3, false},
+        {"album", putgd::strings::core::settings::make_an_album(), putgd::strings::core::settings::make_an_album(), 3, false},
+        {"album-images", putgd::strings::core::settings::make_an_album_from_images(), {}, 3, false},
     };
     return table;
 }
