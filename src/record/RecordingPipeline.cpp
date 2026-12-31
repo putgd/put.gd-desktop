@@ -568,6 +568,27 @@ QString RecordingPipeline::gpuConverterFor(const QString& encoder) {
     return {};
 }
 
+// The card states in the encoder's own description which sizes it encodes. In
+// front of a size it doesn't, vapostproc scales the picture to the nearest one
+// without an error: on an AMD card a recording 60 lines high came out stretched
+// to 128 (#4587).
+bool RecordingPipeline::encoderTakes(const QString& encoder, const QSize& size) {
+    // The legacy element claims any size, so it goes by what the newer ones say of the same card.
+    if (encoder == "vaapih264enc")
+        return std::all_of(cardEncoders.begin(), cardEncoders.end(), [&](const char* name) { return encoderTakes(QString::fromLatin1(name), size); });
+    GstElementFactory* factory = gst_element_factory_find(encoder.toUtf8().constData());
+    if (!factory) return true;
+    GstCaps* wanted = gst_caps_new_simple("video/x-raw", "width", G_TYPE_INT, size.width(), "height", G_TYPE_INT, size.height(), nullptr);
+    gst_caps_set_features_simple(wanted, gst_caps_features_new_any());
+    const bool takes = gst_element_factory_can_sink_any_caps(factory, wanted);
+    gst_caps_unref(wanted);
+    gst_object_unref(factory);
+    return takes;
+}
+QSize RecordingPipeline::encodedSize(const Options& options) {
+    return options.canvas.isValid() ? options.canvas : options.crop.isValid() ? options.crop.size() : options.rect.size();
+}
+
 QString RecordingPipeline::resolveGpuConverter(const QString& encoder) const {
     if (!gpuConverterOverride_.isEmpty()) return gpuConverterOverride_;
     if (qEnvironmentVariable("PUTGD_RECORD_GPU_CONVERT") == "off") return {};
@@ -707,7 +728,7 @@ GstPadProbeReturn RecordingPipeline::notePictureSize(GstPad*, GstPadProbeInfo* i
 }
 
 bool RecordingPipeline::launch(const Options& options, const QString& encoder, const QString& audioEncoder, bool unthrottled, const QString& gpuConverter, QString& failure, QString* failedElement) {
-    const QSize encoded = options.canvas.isValid() ? options.canvas : options.crop.isValid() ? options.crop.size() : options.rect.size();
+    const QSize encoded = encodedSize(options);
     const int kbps = bitrateKbps(encoded, options.fps);
     QString description;
     // Lab A/B runs: PUTGD_RECORD_PIPEWIRE_TIMESTAMPS=legacy restores the
@@ -1026,7 +1047,8 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
     return true;
 }
 
-Error RecordingPipeline::start(const Options& options) {
+Error RecordingPipeline::start(const Options& requested) {
+    Options options = requested;
     if (pipeline_) return {"recording_state", putgd::strings::record::recording_pipeline::the_pipeline_is_already_running(), {}};
     if (options.fps < 1 || options.output.isEmpty() || (!options.window && (options.rect.width() < 2 || options.rect.height() < 2))) return {"invalid_request", putgd::strings::record::recording_pipeline::invalid_pipeline_options(), {}};
     frameDurationNs_ = GST_SECOND / options.fps;
@@ -1049,6 +1071,14 @@ Error RecordingPipeline::start(const Options& options) {
     gpuConvert_ = false;
     droppedUnthrottledOnGpu_ = false;
     converter_.clear();
+    // Exact pixels come before the card: what it can't encode at this size, software does.
+    const QSize encoded = encodedSize(options);
+    if (!encoded.isEmpty()) options.encoders.removeIf([&](const QString& encoder) {
+        if (encoderTakes(encoder, encoded)) return false;
+        debugLog(QStringLiteral("%1 doesn't encode %2x%3").arg(encoder).arg(encoded.width()).arg(encoded.height()));
+        failures.append(putgd::strings::record::recording_pipeline::encoder_refused_to_start(encoder));
+        return true;
+    });
     if (launchAny(options, audioEncoder, failures, &microphoneFailed)) return {};
     if (pipewireUnreachable_) return pipewireUnreachable(failures);
     if (streamSizeMismatch_.load()) return {"recording_failed", putgd::strings::record::recording_pipeline::stream_frame_size_mismatch(), {{"reason", "stream_size_mismatch"}}};

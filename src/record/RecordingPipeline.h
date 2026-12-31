@@ -13,6 +13,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTimer>
+#include <array>
 #include <atomic>
 #include <deque>
 #include <functional>
@@ -203,6 +204,9 @@ private:
     static QByteArray drmVendor(const QString& nodePath, const QString& sysDrmDir = QStringLiteral("/sys/class/drm"));
     // The node a VA element works on, or empty.
     static QString vaDevicePath(GstElement*);
+    static constexpr std::array<const char*, 2> cardEncoders{"vah264lpenc", "vah264enc"};
+    static bool encoderTakes(const QString& encoder, const QSize& size);
+    static QSize encodedSize(const Options&);
     static bool isAmdDrmNode(const QString& nodePath, const QString& sysDrmDir = QStringLiteral("/sys/class/drm"));
     static VaBoundedVbrProbe probeVaBoundedVbr(const QString& name);
     static QString videoEncoderDescription(const QString& name, int kbps, int fps, const QSize& size, bool allCores, bool amdDevice, bool supportsBoundedVbr);

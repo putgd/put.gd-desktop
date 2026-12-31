@@ -136,6 +136,25 @@ QString noSyncPipeWireSource() {
     return gst_element_register(nullptr, "putgdteststream", GST_RANK_NONE, type) ? name : QString();
 }
 
+// Stands in for a graphics card: a software encoder that states, as AMD's does, that it takes nothing below 128.
+static QString cardEncoder(const QString& software) {
+    static const QString name = QStringLiteral("putgdtestcard");
+    if (GstElementFactory* known = gst_element_factory_find("putgdtestcard")) { gst_object_unref(known); return name; }
+    GstElementFactory* factory = gst_element_factory_find(software.toUtf8().constData());
+    gst_object_unref(gst_element_factory_create(factory, nullptr));
+    const GType parent = gst_element_factory_get_element_type(factory);
+    gst_object_unref(factory);
+    GTypeQuery query{};
+    g_type_query(parent, &query);
+    const GTypeInfo info{guint16(query.class_size), nullptr, nullptr, [](gpointer klass, gpointer) {
+        GstCaps* caps = gst_caps_from_string("video/x-raw,format=I420,width=[128,4096],height=[128,4096],framerate=[0/1,240/1]");
+        gst_element_class_add_pad_template(GST_ELEMENT_CLASS(klass), gst_pad_template_new("sink", GST_PAD_SINK, GST_PAD_ALWAYS, caps));
+        gst_caps_unref(caps);
+    }, nullptr, nullptr, guint16(query.instance_size), 0, nullptr, nullptr};
+    const GType type = g_type_register_static(parent, "PutgdTestCard", &info, GTypeFlags(0));
+    return gst_element_register(nullptr, "putgdtestcard", GST_RANK_NONE, type) ? name : QString();
+}
+
 class RecordingImageCopyStart : public QObject {
     Q_OBJECT
     QTemporaryDir dir_;
@@ -591,6 +610,41 @@ private slots:
         pipeline.stop([&](Error e, qint64) { stopped = !e; });
         PUTGD_TRY_VERIFY(stopped);
         QVERIFY(framesIn(clip()) > 0);
+    }
+    // #4587: the card's converter scales as well. A picture smaller than the card's encoder takes was
+    // stretched to the nearest size it does, and saved like that.
+    void aSizeTheCardCantEncodeIsRecordedAsItIs_data() {
+        QTest::addColumn<QRect>("part"); QTest::addColumn<bool>("onCard");
+        QTest::newRow("too low") << QRect(20, 20, 300, 60) << false;
+        QTest::newRow("too narrow") << QRect(20, 20, 60, 200) << false;
+        QTest::newRow("just too low") << QRect(20, 20, 300, 126) << false;
+        QTest::newRow("the smallest it takes") << QRect(20, 20, 128, 128) << true;
+        QTest::newRow("an ordinary size") << QRect(0, 0, 320, 240) << true;
+    }
+    void aSizeTheCardCantEncodeIsRecordedAsItIs() {
+        if (encoder_.startsWith("va")) QSKIP("software encoder required to stand in for the card's");
+        QFETCH(QRect, part);
+        QFETCH(bool, onCard);
+        const QString card = cardEncoder(encoder_);
+        QVERIFY(!card.isEmpty());
+        QCOMPARE(RecordingPipeline::encoderTakes(card, part.size()), onCard);
+        ImageCopySource source;
+        RecordingPipeline pipeline;
+        pipeline.gpuConverterOverride_ = QStringLiteral("videoconvert name=vconv ! videoscale");
+        auto small = options(source, {card, encoder_});
+        small.crop = part;
+        const auto error = pipeline.start(small);
+        QVERIFY2(!error, qPrintable(error.message));
+        PUTGD_TRY_VERIFY(pipeline.video_.passed > 5);
+        QCOMPARE(pipeline.pictureSize(), part.size());
+        QCOMPARE(pipeline.encoder(), onCard ? card : encoder_);
+        bool stopped = false;
+        pipeline.stop([&](Error e, qint64) { stopped = !e; });
+        PUTGD_TRY_VERIFY(stopped);
+        qint64 length = 0;
+        QSize inClip;
+        QVERIFY(!probeClip(clip(), length, inClip));
+        QCOMPARE(inClip, part.size());
     }
     // #3519: on a host with VA-API + vapostproc, the pipeline uses vapostproc, keeps click highlights
     // working alongside the VA surface pool, preserves colorimetry, and honors PUTGD_RECORD_GPU_CONVERT=off.
