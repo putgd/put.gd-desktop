@@ -5,15 +5,20 @@
 #include "core/RecordingClicks.h"
 #include "core/Operation.h"
 #include <QElapsedTimer>
+#include <QJsonArray>
 #include <QMap>
 #include <QObject>
 #include <QPointer>
 #include <QThreadPool>
 #include <QTimer>
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <thread>
+#include <vector>
 
 class QThread;
 
@@ -94,8 +99,13 @@ public:
     // activationToken: the desktop's permission to bring that window forward, when the click or key brought one.
     void invoke(const QString& mode, JsonReply, const QString& activationToken = {});
     void shutdown();
-    // Abandoned exports never survive their resident.
+    // Abandoned exports never survive their resident. Pending cross-FS Save a copy
+    // handoffs under pending-copies/ are preserved for startup recovery.
     static void discardStaging(const QString& root);
+    // Moves unfinished cross-FS Save a copy files from <stagingRoot>/pending-copies/
+    // into <recoveredRoot>/ (0700) via atomic same-FS rename (0600 preserved) and
+    // unlinks each sidecar once moved so subsequent restarts never re-offer it.
+    static QJsonArray recoverPendingCopies(const QString& stagingRoot, const QString& recoveredRoot);
     static RecordingLimits limits(const Settings&);
     // The smallest budget a recording starts with; prepare refuses below it (#213).
     static constexpr qint64 minimumBudgetBytes = 64LL * 1024 * 1024;
@@ -117,6 +127,13 @@ public:
         saveCopyWorkerHookForTesting_ = std::move(workerHook);
         saveCopyChunkHookForTesting_ = std::move(chunkHook);
     }
+    void setSaveCopyShutdownTimeoutsForTesting(int stallMs, int maxMs) {
+        saveCopyStallTimeoutMs_ = stallMs;
+        saveCopyMaxTimeoutMs_ = maxMs;
+    }
+    void setSaveCopyWorkerExitHookForTesting(std::function<void()> hook) {
+        saveCopyWorkerExitHookForTesting_ = std::move(hook);
+    }
     void setNoReplaceFallbackForTesting(NoReplaceFallbackMode mode) { saveCopyNoReplaceModeForTesting_ = mode; }
     static CopyPlacement tryPlaceSameFsForTesting(const QString& from, const QString& to, bool replace,
                                                   NoReplaceFallbackMode mode = NoReplaceFallbackMode::Normal);
@@ -131,9 +148,25 @@ private:
         bool finished = false;
         QList<std::function<void()>> replies;
     };
-    struct InFlightSaveCopy {
+    struct ServiceGate {
+        std::mutex mutex;
+        RecordingService* service = nullptr;
+    };
+    struct SaveCopyTask {
         std::atomic_bool cancel{false};
+        std::atomic_bool discardPending{false};
+        std::atomic_int64_t bytesWritten{0};
+        std::atomic_int64_t lastProgressMs{0};
         std::atomic_bool failed{false};
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool finished = false;
+        QString pendingFile;
+        QString pendingJson;
+    };
+    struct SaveCopyWorker {
+        std::shared_ptr<SaveCopyTask> task;
+        std::thread thread;
     };
     struct Session {
         Operation op;
@@ -184,7 +217,7 @@ private:
         // Finalization survives later review/edit/export state transitions.
         bool captureStopped = false;
         std::shared_ptr<DiagnosticCopy> diagnosticCopy;
-        std::shared_ptr<InFlightSaveCopy> saveCopy;
+        std::shared_ptr<SaveCopyTask> saveCopy;
         // Capture capability survives silent export formats during review.
         bool capturedSystemAudio = false;
         // #1364: the track also (or only) holds the microphone.
@@ -264,12 +297,17 @@ private:
     // A start the helper stalled in after its PipeWire source failed: pipewire_stopped when
     // the daemon hung up, source_failed otherwise; `error` when nothing failed first.
     static Error stalledStart(const Session&, Error error);
+    void reapFinishedSaveCopyWorkers();
     QTimer silence_;
     QThreadPool diagnosticCopies_{this};
-    QThreadPool saveCopies_;
+    std::shared_ptr<ServiceGate> saveCopyGate_;
+    std::vector<SaveCopyWorker> saveCopyWorkers_;
+    int saveCopyStallTimeoutMs_ = 3000;
+    int saveCopyMaxTimeoutMs_ = 15000;
     SaveCopyRenameHook saveCopyRenameHookForTesting_;
     SaveCopyWorkerHook saveCopyWorkerHookForTesting_;
     SaveCopyChunkHook saveCopyChunkHookForTesting_;
+    std::function<void()> saveCopyWorkerExitHookForTesting_;
     NoReplaceFallbackMode saveCopyNoReplaceModeForTesting_ = NoReplaceFallbackMode::Normal;
     QString stagingRoot_;
     Host host_;

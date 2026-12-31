@@ -1481,8 +1481,9 @@ for line in sys.stdin:
   }
  }
  // Real SIGKILL mid-copy: when put.gd is killed after writing partial bytes into .part,
- // any pre-existing destination file stays untouched AND the staged export + raw clip
- // remain intact on disk (never lost from both places).
+ // any pre-existing destination file stays untouched AND the durable pending-copies/
+ // handoff survives on disk so the next OperationService startup recovers the full
+ // recording into recovered-recordings/ (0600) and announces it once (never again).
  void crossFsSaveCopyKilledBySigkillPreservesRecording(){
   const QByteArray payload(2<<20,'X');
   const QByteArray rawWorking("raw-working-clip-bytes");
@@ -1492,6 +1493,7 @@ for line in sys.stdin:
    if(!putgd::test::waitFor([&]{return h.operations->ready();}))return;
    const auto id=reviewing(h);
    if(id.isEmpty())return;
+   const QString dataRoot=h.dir.filePath("data");
    const QString staging=h.backend->staging;
    const QString workingPath=staging+QStringLiteral("/working.mkv");
    {
@@ -1501,13 +1503,12 @@ for line in sys.stdin:
    h.backend->exportBytes=payload;
    const QString metaPath=workDir+QStringLiteral("/meta.json");
    const QString metaTmp=workDir+QStringLiteral("/meta.json.tmp");
-   const QString stagedExport=staging+QStringLiteral("/export-1.mp4");
    h.operations->recording().setSaveCopyHooksForTesting(
     [](const QString&,const QString&,bool){return RecordingService::CopyPlacement::CrossDevice;},
     {},
-    [metaPath,metaTmp,staging,stagedExport,workingPath](const QString& partPath,qint64 bytesWritten){
+    [metaPath,metaTmp,dataRoot,staging,workingPath](const QString& partPath,qint64 bytesWritten){
      if(bytesWritten<1024*1024)return;
-     QJsonObject meta{{"part",partPath},{"staging",staging},{"stagedExport",stagedExport},{"working",workingPath},{"bytesWritten",double(bytesWritten)}};
+     QJsonObject meta{{"part",partPath},{"dataRoot",dataRoot},{"staging",staging},{"working",workingPath},{"bytesWritten",double(bytesWritten)}};
      QFile f(metaTmp);
      if(f.open(QIODevice::WriteOnly|QIODevice::Truncate)){
       f.write(QJsonDocument(meta).toJson(QJsonDocument::Compact));
@@ -1552,10 +1553,14 @@ for line in sys.stdin:
    meta=QJsonDocument::fromJson(f.readAll()).object();
   }
   const QString partPath=meta["part"].toString();
-  const QString stagedExport=meta["stagedExport"].toString();
+  const QString dataRoot=meta["dataRoot"].toString();
+  const QString staging=meta["staging"].toString();
   const QString workingPath=meta["working"].toString();
   QVERIFY(!partPath.isEmpty()&&QFileInfo::exists(partPath));
   QCOMPARE(QFileInfo(partPath).size(),qint64(1024*1024));
+  const QString pendingDir=dataRoot+QStringLiteral("/recording/pending-copies");
+  QCOMPARE(QDir(pendingDir).entryList(QStringList{"*.json"},QDir::Files).size(),1);
+  QCOMPARE(QDir(pendingDir).entryList(QStringList{"*.mp4"},QDir::Files).size(),1);
 
   const qint64 pid=child.processId();
   QVERIFY(pid>0);
@@ -1563,10 +1568,51 @@ for line in sys.stdin:
   PUTGD_TRY_VERIFY_WITH_TIMEOUT(child.state()==QProcess::NotRunning,10000);
   QCOMPARE(child.exitStatus(),QProcess::CrashExit);
 
-  // Pre-existing destination is untouched and the staged recording stays intact on disk.
+  // Pre-existing destination is untouched and pending-copies/ + raw clip stay intact on disk.
   {QFile f(target);QVERIFY(f.open(QIODevice::ReadOnly));QCOMPARE(f.readAll(),originalTarget);}
-  {QFile f(stagedExport);QVERIFY(f.open(QIODevice::ReadOnly));QCOMPARE(f.readAll(),payload);}
   {QFile f(workingPath);QVERIFY(f.open(QIODevice::ReadOnly));QCOMPARE(f.readAll(),rawWorking);}
+  const QStringList pendingMp4=QDir(pendingDir).entryList(QStringList{"*.mp4"},QDir::Files);
+  QCOMPARE(pendingMp4.size(),1);
+  {QFile f(QDir(pendingDir).filePath(pendingMp4.first()));QVERIFY(f.open(QIODevice::ReadOnly));QCOMPARE(f.readAll(),payload);}
+
+  // Next startup on the surviving dataRoot recovers the full recording once and clears pending-copies/.
+  const QString cfgPath=workDir.filePath("restart-config.json");
+  ProviderRegistry registry;
+  SettingsService settings(cfgPath,[&registry](auto id,auto value){return registry.validate(id,value);});
+  QVERIFY(settings.save(configuration(workDir.path(),true),{}));
+  Source source;
+  {
+   OperationService restarted(dataRoot,settings,registry,source);
+   QSignalSpy recoveredSpy(&restarted,&OperationService::recordingCopiesRecovered);
+   PUTGD_TRY_VERIFY(restarted.ready());
+   QCOMPARE(recoveredSpy.count(),1);
+   const QJsonArray copies=recoveredSpy.at(0).at(0).toJsonArray();
+   QCOMPARE(copies.size(),1);
+   QCOMPARE(restarted.takeRecoveredRecordingCopies(),copies);
+   QVERIFY(restarted.takeRecoveredRecordingCopies().isEmpty());
+   const QJsonObject item=copies.first().toObject();
+   const QString recoveredPath=item["path"].toString();
+   QCOMPARE(item["fileName"].toString(),QString("existing.mp4"));
+   QCOMPARE(item["bytes"].toDouble(),double(payload.size()));
+   QCOMPARE(recoveredPath,dataRoot+QStringLiteral("/recovered-recordings/existing.mp4"));
+   struct stat recSt{};
+   QCOMPARE(::lstat(QFile::encodeName(recoveredPath).constData(),&recSt),0);
+   QVERIFY(S_ISREG(recSt.st_mode));
+   QCOMPARE(recSt.st_mode&mode_t(0777),mode_t(0600));
+   {QFile f(recoveredPath);QVERIFY(f.open(QIODevice::ReadOnly));QCOMPARE(f.readAll(),payload);}
+   QVERIFY(QDir(pendingDir).entryList(QDir::Files|QDir::Hidden|QDir::System|QDir::NoDotAndDotDot).isEmpty());
+   QVERIFY(!QDir(staging).exists());
+   restarted.shutdown();
+  }
+  // A second restart must NOT re-offer the already recovered recording.
+  {
+   OperationService restarted2(dataRoot,settings,registry,source);
+   QSignalSpy recoveredSpy2(&restarted2,&OperationService::recordingCopiesRecovered);
+   PUTGD_TRY_VERIFY(restarted2.ready());
+   QCOMPARE(recoveredSpy2.count(),0);
+   QVERIFY(restarted2.takeRecoveredRecordingCopies().isEmpty());
+   restarted2.shutdown();
+  }
  }
  // Cross-filesystem (EXDEV) saveCopy executes off the main thread, keeps the main
  // thread responsive and staging intact until done, preserves overwrite/0600/failure
@@ -1616,10 +1662,20 @@ for line in sys.stdin:
     h.backend->log.clear();
     QVERIFY2(!h.rec("saveCopy",{{"id",id},{"path",dst}}).error,"cross-fs saveCopy starts");
     PUTGD_TRY_VERIFY(gate->entered.load());
-    // Main thread remains responsive while the background copy is blocked, and staging stays intact.
+    // Main thread remains responsive while the background copy is blocked, and the
+    // staged export has been atomically handed off into pending-copies/ with the same inode.
     QCOMPARE(h.state(id),QString("exporting"));
     QVERIFY(gate->workerThread.load()!=nullptr && gate->workerThread.load()!=mainThread);
-    QVERIFY(QFileInfo::exists(stagedPath));
+    QVERIFY(!QFileInfo::exists(stagedPath));
+    const QString pendingDir=h.dir.filePath("data/recording/pending-copies");
+    const QStringList pendingData=QDir(pendingDir).entryList(QStringList{"*.mp4"},QDir::Files);
+    QCOMPARE(pendingData.size(),1);
+    QCOMPARE(QDir(pendingDir).entryList(QStringList{"*.json"},QDir::Files).size(),1);
+    {
+     struct stat pendingSt{};
+     QCOMPARE(::stat(QFile::encodeName(QDir(pendingDir).filePath(pendingData.first())).constData(),&pendingSt),0);
+     QCOMPARE(pendingSt.st_ino,exportIno);
+    }
     released=true;
     gate->allowCopy.release();
     PUTGD_TRY_COMPARE(h.state(id),QString("reviewing"));
@@ -1633,6 +1689,7 @@ for line in sys.stdin:
     QCOMPARE(dstSt.st_mode&mode_t(0777),mode_t(0600));
     QCOMPARE(readFile(dst),h.backend->exportBytes);
     QVERIFY(!QFileInfo::exists(stagedPath));
+    QVERIFY(QDir(pendingDir).entryList(QDir::Files|QDir::Hidden|QDir::System|QDir::NoDotAndDotDot).isEmpty());
     QVERIFY(noPartFiles(outDir));
    }
 
@@ -1659,6 +1716,7 @@ for line in sys.stdin:
     QCOMPARE(last["error"].toObject()["code"].toString(),QString("local_save_failed"));
     QCOMPARE(readFile(dstRace),keeper);
     QVERIFY(!QFileInfo::exists(stagedPath));
+    QVERIFY(QDir(h.dir.filePath("data/recording/pending-copies")).entryList(QDir::Files|QDir::Hidden|QDir::System|QDir::NoDotAndDotDot).isEmpty());
     QVERIFY(noPartFiles(outDir));
     h.backend->onExported={};
     const QString freeAfterRace=outDir+"/cross-free-after-race.mp4";
@@ -1709,10 +1767,11 @@ for line in sys.stdin:
     QVERIFY(!last.contains("error"));
     QVERIFY(!QFileInfo::exists(dstCancel));
     QVERIFY(QDir(h.backend->staging).entryList(QStringList{"export-*.mp4"},QDir::Files).isEmpty());
+    QVERIFY(QDir(h.dir.filePath("data/recording/pending-copies")).entryList(QDir::Files|QDir::Hidden|QDir::System|QDir::NoDotAndDotDot).isEmpty());
     QVERIFY(noPartFiles(outDir));
    }
 
-   // 5. recording.cancel during an in-flight cross-FS copy removes staging and aborts without writing destination.
+   // 5. recording.cancel during an in-flight cross-FS copy removes staging and pending-copies/ without writing destination.
    {
     auto gate=std::make_shared<Gate>();
     bool released=false;
@@ -1729,16 +1788,28 @@ for line in sys.stdin:
     QVERIFY2(!cancelled.error,qPrintable(cancelled.error.message));
     QCOMPARE(cancelled.result["state"].toString(),QString("cancelled"));
     QVERIFY(!QDir(staging).exists());
+    QVERIFY(QDir(h.dir.filePath("data/recording/pending-copies")).entryList(QDir::Files|QDir::Hidden|QDir::System|QDir::NoDotAndDotDot).isEmpty());
     released=true;
     gate->allowCopy.release();
-    h.operations->recording().shutdown();
+    h.operations->shutdown();
     QVERIFY(!QFileInfo::exists(dstCancel));
     QVERIFY(noPartFiles(outDir));
+
+    // Normal completion + live failure + cancelExport + recording.cancel must NEVER be offered on next start.
+    const QString dataRoot=h.dir.filePath("data");
+    h.server.reset();h.history.reset();h.operations.reset();
+    OperationService restarted(dataRoot,h.settings,h.registry,h.source);
+    QSignalSpy recoveredSpy(&restarted,&OperationService::recordingCopiesRecovered);
+    PUTGD_TRY_VERIFY(restarted.ready());
+    QCOMPARE(recoveredSpy.count(),0);
+    QVERIFY(restarted.takeRecoveredRecordingCopies().isEmpty());
+    QVERIFY(!QDir(dataRoot+QStringLiteral("/recovered-recordings")).exists());
+    restarted.shutdown();
    }
   }
 
-  // 6. RecordingService::shutdown() during an in-flight cross-FS copy drains it to completion
-  //    so the destination receives the full recording with 0600 permissions (never lost from both places).
+  // 6. RecordingService::shutdown() during an in-flight cross-FS copy drains it within the grace window
+  //    so the destination receives the full 0600 file, pending-copies/ is cleared, and next start offers nothing.
   {
    auto gate=std::make_shared<Gate>();
    Harness h2(true);PUTGD_TRY_VERIFY(h2.operations->ready());
@@ -1766,7 +1837,7 @@ for line in sys.stdin:
     gate->allowCopy.release();
    });
    const auto joinReleaser=qScopeGuard([&]{if(releaser.joinable())releaser.join();});
-   h2.operations->recording().shutdown();
+   h2.operations->shutdown();
    releaser.join();
    QVERIFY(QFileInfo::exists(dstShutdown));
    struct stat dstSt{};
@@ -1774,11 +1845,21 @@ for line in sys.stdin:
    QCOMPARE(dstSt.st_mode&mode_t(0777),mode_t(0600));
    QCOMPARE(readFile(dstShutdown),h2.backend->exportBytes);
    QVERIFY(!QFileInfo::exists(stagedPath));
+   const QString dataRoot2=h2.dir.filePath("data");
+   QVERIFY(QDir(dataRoot2+QStringLiteral("/recording/pending-copies")).entryList(QDir::Files|QDir::Hidden|QDir::System|QDir::NoDotAndDotDot).isEmpty());
    QVERIFY(noPartFiles(outDir2));
+   h2.server.reset();h2.history.reset();h2.operations.reset();
+   OperationService restarted2(dataRoot2,h2.settings,h2.registry,h2.source);
+   QSignalSpy recoveredSpy2(&restarted2,&OperationService::recordingCopiesRecovered);
+   PUTGD_TRY_VERIFY(restarted2.ready());
+   QCOMPARE(recoveredSpy2.count(),0);
+   QVERIFY(restarted2.takeRecoveredRecordingCopies().isEmpty());
+   restarted2.shutdown();
   }
 
-  // 7. RecordingService::shutdown() during a FAILING cross-FS copy preserves the staged export
-  //    on disk (even if PUTGD_RECORD_KEEP_WORKING is set) so the recording is never lost from both places.
+  // 7. Quit + folder gone: RecordingService::shutdown() during a FAILING cross-FS copy preserves
+  //    pending-copies/<id>.{mp4,json} (even with PUTGD_RECORD_KEEP_WORKING set) so next startup
+  //    recovers the byte-identical 0600 file to recovered-recordings/ once and clears pending-copies/.
   {
    const auto prevKeep=qgetenv("PUTGD_RECORD_KEEP_WORKING");
    const auto restoreKeep=qScopeGuard([&]{
@@ -1790,14 +1871,11 @@ for line in sys.stdin:
    auto gate=std::make_shared<Gate>();
    Harness h3(true);PUTGD_TRY_VERIFY(h3.operations->ready());
    const auto id3=reviewing(h3);QVERIFY(!id3.isEmpty());
+   const QByteArray expectedBytes=h3.backend->exportBytes;
    const QString blocker=h3.dir.filePath("shutdown-blocker");
    {QFile f(blocker);QVERIFY(f.open(QIODevice::WriteOnly));f.write("not-a-dir");}
    bool released=false;
    const auto unblock=qScopeGuard([&]{if(!released)gate->allowCopy.release();});
-   QString stagedPath;
-   h3.backend->onExported=[&]{
-    stagedPath=h3.backend->staging+QStringLiteral("/export-%1.mp4").arg(h3.backend->exports);
-   };
    h3.operations->recording().setSaveCopyHooksForTesting(
     [](const QString&,const QString&,bool){return RecordingService::CopyPlacement::CrossDevice;},
     [gate](QThread*,const std::atomic_bool&){
@@ -1812,10 +1890,254 @@ for line in sys.stdin:
     gate->allowCopy.release();
    });
    const auto joinReleaser=qScopeGuard([&]{if(releaser.joinable())releaser.join();});
-   h3.operations->recording().shutdown();
+   h3.operations->shutdown();
    releaser.join();
-   QVERIFY(QFileInfo::exists(stagedPath));
-   QCOMPARE(readFile(stagedPath),h3.backend->exportBytes);
+   const QString dataRoot3=h3.dir.filePath("data");
+   const QString pendingDir3=dataRoot3+QStringLiteral("/recording/pending-copies");
+   QCOMPARE(QDir(pendingDir3).entryList(QStringList{"*.json"},QDir::Files).size(),1);
+   const QStringList pendingData3=QDir(pendingDir3).entryList(QStringList{"*.mp4"},QDir::Files);
+   QCOMPARE(pendingData3.size(),1);
+   QCOMPARE(readFile(QDir(pendingDir3).filePath(pendingData3.first())),expectedBytes);
+
+   h3.server.reset();h3.history.reset();h3.operations.reset();
+   {
+    OperationService restarted3(dataRoot3,h3.settings,h3.registry,h3.source);
+    QSignalSpy recoveredSpy3(&restarted3,&OperationService::recordingCopiesRecovered);
+    PUTGD_TRY_VERIFY(restarted3.ready());
+    QCOMPARE(recoveredSpy3.count(),1);
+    const QJsonArray copies=recoveredSpy3.at(0).at(0).toJsonArray();
+    QCOMPARE(copies.size(),1);
+    QCOMPARE(restarted3.takeRecoveredRecordingCopies(),copies);
+    QVERIFY(restarted3.takeRecoveredRecordingCopies().isEmpty());
+    const QJsonObject item=copies.first().toObject();
+    const QString recoveredPath=item["path"].toString();
+    QCOMPARE(item["fileName"].toString(),QString("cannot-write.mp4"));
+    QCOMPARE(recoveredPath,dataRoot3+QStringLiteral("/recovered-recordings/cannot-write.mp4"));
+    struct stat recSt{};
+    QCOMPARE(::lstat(QFile::encodeName(recoveredPath).constData(),&recSt),0);
+    QVERIFY(S_ISREG(recSt.st_mode));
+    QCOMPARE(recSt.st_mode&mode_t(0777),mode_t(0600));
+    QCOMPARE(readFile(recoveredPath),expectedBytes);
+    QVERIFY(QDir(pendingDir3).entryList(QDir::Files|QDir::Hidden|QDir::System|QDir::NoDotAndDotDot).isEmpty());
+    restarted3.shutdown();
+   }
+   {
+    OperationService restartedAgain(dataRoot3,h3.settings,h3.registry,h3.source);
+    QSignalSpy recoveredSpyAgain(&restartedAgain,&OperationService::recordingCopiesRecovered);
+    PUTGD_TRY_VERIFY(restartedAgain.ready());
+    QCOMPARE(recoveredSpyAgain.count(),0);
+    QVERIFY(restartedAgain.takeRecoveredRecordingCopies().isEmpty());
+    restartedAgain.shutdown();
+   }
+  }
+ }
+ // Hanging network/FUSE folder: shutdown() AND ~RecordingService() return promptly within the
+ // stall timeout without hanging, preserve pending-copies/ with destination untouched, unwind
+ // the detached worker cleanly (ASan/LSan safe), and recover the full recording on next start.
+ void crossFsSaveCopyHangingFolderShutdownBoundsAndRecovers(){
+  auto readFile=[](const QString& path){
+   QFile f(path);
+   return f.open(QIODevice::ReadOnly)?f.readAll():QByteArray();
+  };
+  struct Gate {
+   std::atomic_bool entered{false};
+   std::atomic_bool exited{false};
+   QSemaphore allowCopy;
+  };
+  auto gate=std::make_shared<Gate>();
+  bool released=false;
+  const auto unblock=qScopeGuard([&]{if(!released)gate->allowCopy.release();});
+  Harness h(true);PUTGD_TRY_VERIFY(h.operations->ready());
+  const auto id=reviewing(h);QVERIFY(!id.isEmpty());
+  const QByteArray expectedBytes=h.backend->exportBytes;
+  const QString dataRoot=h.dir.filePath("data");
+  const QString outDir=h.dir.filePath("hung-folder");QVERIFY(QDir().mkpath(outDir));
+  const QString dstHung=outDir+"/hung-clip.mp4";
+  h.operations->recording().setSaveCopyShutdownTimeoutsForTesting(50,200);
+  h.operations->recording().setSaveCopyWorkerExitHookForTesting([gate]{gate->exited.store(true);});
+  h.operations->recording().setSaveCopyHooksForTesting(
+   [](const QString&,const QString&,bool){return RecordingService::CopyPlacement::CrossDevice;},
+   [gate](QThread*,const std::atomic_bool&){
+    gate->entered.store(true);
+    gate->allowCopy.acquire();
+   });
+  QVERIFY(!h.rec("saveCopy",{{"id",id},{"path",dstHung}}).error);
+  PUTGD_TRY_VERIFY(gate->entered.load());
+
+  QElapsedTimer elapsed;
+  elapsed.start();
+  h.operations->shutdown();
+  h.server.reset();
+  h.history.reset();
+  h.operations.reset();
+  const qint64 shutdownMs=elapsed.elapsed();
+  QVERIFY2(shutdownMs<500,qPrintable(QStringLiteral("shutdown + ~RecordingService took %1 ms").arg(shutdownMs)));
+  QVERIFY(!QFileInfo::exists(dstHung));
+  const QString pendingDir=dataRoot+QStringLiteral("/recording/pending-copies");
+  QCOMPARE(QDir(pendingDir).entryList(QStringList{"*.json"},QDir::Files).size(),1);
+  QCOMPARE(QDir(pendingDir).entryList(QStringList{"*.mp4"},QDir::Files).size(),1);
+
+  // Release the hung worker and wait for it to unwind cleanly for ASan/LSan hygiene.
+  released=true;
+  gate->allowCopy.release();
+  PUTGD_TRY_VERIFY(gate->exited.load());
+  QVERIFY(!QFileInfo::exists(dstHung));
+
+  // Next startup recovers the full recording once.
+  {
+   OperationService restarted(dataRoot,h.settings,h.registry,h.source);
+   QSignalSpy recoveredSpy(&restarted,&OperationService::recordingCopiesRecovered);
+   PUTGD_TRY_VERIFY(restarted.ready());
+   QCOMPARE(recoveredSpy.count(),1);
+   const QJsonArray copies=recoveredSpy.at(0).at(0).toJsonArray();
+   QCOMPARE(copies.size(),1);
+   const QString recoveredPath=copies.first().toObject()["path"].toString();
+   QCOMPARE(recoveredPath,dataRoot+QStringLiteral("/recovered-recordings/hung-clip.mp4"));
+   struct stat recSt{};
+   QCOMPARE(::lstat(QFile::encodeName(recoveredPath).constData(),&recSt),0);
+   QVERIFY(S_ISREG(recSt.st_mode));
+   QCOMPARE(recSt.st_mode&mode_t(0777),mode_t(0600));
+   QCOMPARE(readFile(recoveredPath),expectedBytes);
+   QVERIFY(QDir(pendingDir).entryList(QDir::Files|QDir::Hidden|QDir::System|QDir::NoDotAndDotDot).isEmpty());
+   restarted.shutdown();
+  }
+  {
+   OperationService restarted2(dataRoot,h.settings,h.registry,h.source);
+   QSignalSpy recoveredSpy2(&restarted2,&OperationService::recordingCopiesRecovered);
+   PUTGD_TRY_VERIFY(restarted2.ready());
+   QCOMPARE(recoveredSpy2.count(),0);
+   restarted2.shutdown();
+  }
+ }
+ // Logout signals (SIGTERM / SIGHUP) during an in-flight cross-FS copy preserve pending-copies/
+ // on disk and recover on next startup; deduplication, name sanitization, and corrupt/orphan
+ // cleanup in recoverPendingCopies() work safely without clobbering existing files.
+ void crossFsSaveCopyLogoutSignalAndRecoveryEdgeCases(){
+  const QByteArray payload(1<<20,'L');
+  if(!qEnvironmentVariableIsEmpty("PUTGD_TEST_LOGOUT_CHILD_DIR")){
+   ::signal(SIGTERM,SIG_DFL);
+   ::signal(SIGHUP,SIG_DFL);
+   const QString workDir=qEnvironmentVariable("PUTGD_TEST_LOGOUT_CHILD_DIR");
+   Harness h(true);
+   if(!putgd::test::waitFor([&]{return h.operations->ready();}))return;
+   const auto id=reviewing(h);
+   if(id.isEmpty())return;
+   h.backend->exportBytes=payload;
+   const QString dataRoot=h.dir.filePath("data");
+   const QString metaPath=workDir+QStringLiteral("/meta.json");
+   const QString metaTmp=workDir+QStringLiteral("/meta.json.tmp");
+   h.operations->recording().setSaveCopyHooksForTesting(
+    [](const QString&,const QString&,bool){return RecordingService::CopyPlacement::CrossDevice;},
+    [metaPath,metaTmp,dataRoot](QThread*,const std::atomic_bool&){
+     QJsonObject meta{{"dataRoot",dataRoot}};
+     QFile f(metaTmp);
+     if(f.open(QIODevice::WriteOnly|QIODevice::Truncate)){
+      f.write(QJsonDocument(meta).toJson(QJsonDocument::Compact));
+      f.flush();
+      f.close();
+      if(::rename(QFile::encodeName(metaTmp).constData(),QFile::encodeName(metaPath).constData())!=0)return;
+     }
+     for(;;)std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    });
+   (void)h.rec("saveCopy",{{"id",id},{"path",workDir+QStringLiteral("/logout-clip.mp4")}});
+   for(;;){
+    QCoreApplication::processEvents(QEventLoop::AllEvents,50);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+   }
+  }
+
+  // 1. Abrupt logout signals (SIGTERM, SIGHUP): pending-copies/ survives and recovers once on next start.
+  for(const int sig:{SIGTERM,SIGHUP}){
+   QTemporaryDir workDir;QVERIFY(workDir.isValid());
+   const QString childTmp=workDir.filePath("t");QVERIFY(QDir().mkpath(childTmp));
+   const QString metaPath=workDir.filePath("meta.json");
+   QProcess child;
+   QProcessEnvironment env=QProcessEnvironment::systemEnvironment();
+   env.insert(QStringLiteral("PUTGD_TEST_LOGOUT_CHILD_DIR"),workDir.path());
+   env.insert(QStringLiteral("TMPDIR"),childTmp);
+   child.setProcessEnvironment(env);
+   const auto ensureDead=qScopeGuard([&]{
+    if(child.state()!=QProcess::NotRunning){
+     if(child.processId()>0)::kill(static_cast<pid_t>(child.processId()),SIGKILL);
+     child.waitForFinished(5000);
+    }
+   });
+   child.start(QCoreApplication::applicationFilePath(),{QStringLiteral("crossFsSaveCopyLogoutSignalAndRecoveryEdgeCases")});
+   PUTGD_TRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(metaPath),15000);
+   QJsonObject meta;
+   {QFile f(metaPath);QVERIFY(f.open(QIODevice::ReadOnly));meta=QJsonDocument::fromJson(f.readAll()).object();}
+   const QString dataRoot=meta["dataRoot"].toString();
+   QVERIFY(!dataRoot.isEmpty());
+   const qint64 pid=child.processId();QVERIFY(pid>0);
+   QCOMPARE(::kill(static_cast<pid_t>(pid),sig),0);
+   PUTGD_TRY_VERIFY_WITH_TIMEOUT(child.state()==QProcess::NotRunning,10000);
+
+   ProviderRegistry registry;
+   SettingsService settings(workDir.filePath("cfg.json"),[&registry](auto id,auto value){return registry.validate(id,value);});
+   QVERIFY(settings.save(configuration(workDir.path(),true),{}));
+   Source source;
+   OperationService restarted(dataRoot,settings,registry,source);
+   QSignalSpy recoveredSpy(&restarted,&OperationService::recordingCopiesRecovered);
+   PUTGD_TRY_VERIFY(restarted.ready());
+   QCOMPARE(recoveredSpy.count(),1);
+   const QJsonArray copies=recoveredSpy.at(0).at(0).toJsonArray();
+   QCOMPARE(copies.size(),1);
+   const QString recoveredPath=copies.first().toObject()["path"].toString();
+   QCOMPARE(recoveredPath,dataRoot+QStringLiteral("/recovered-recordings/logout-clip.mp4"));
+   {QFile f(recoveredPath);QVERIFY(f.open(QIODevice::ReadOnly));QCOMPARE(f.readAll(),payload);}
+   restarted.shutdown();
+  }
+
+  // 2. recoverPendingCopies() deduplicates existing names (-2, -3), sanitizes traversal names,
+  //    enforces 0700/0600 permissions, and cleans corrupt/missing/empty/symlink/orphan entries.
+  {
+   QTemporaryDir dir;QVERIFY(dir.isValid());
+   const QString stagingRoot=dir.filePath("recording");
+   const QString pendingDir=stagingRoot+QStringLiteral("/pending-copies");
+   const QString recoveredRoot=dir.filePath("recovered-recordings");
+   QVERIFY(QDir().mkpath(pendingDir));
+   auto writeRaw=[](const QString& path,const QByteArray& bytes){
+    QFile f(path);
+    return f.open(QIODevice::WriteOnly|QIODevice::Truncate)&&f.write(bytes)==bytes.size();
+   };
+   // Two valid copies with the same fileName -> demo.mp4 and demo-2.mp4.
+   QVERIFY(writeRaw(pendingDir+"/01.mp4","first-video-bytes"));
+   QVERIFY(writeRaw(pendingDir+"/01.json",QJsonDocument(QJsonObject{{"id","01"},{"file","01.mp4"},{"destination","/mnt/a/demo.mp4"},{"fileName","demo.mp4"},{"bytes",17},{"created","2026-12-31T00:00:00.000Z"}}).toJson(QJsonDocument::Compact)));
+   QVERIFY(writeRaw(pendingDir+"/02.mp4","second-video-bytes"));
+   QVERIFY(writeRaw(pendingDir+"/02.json",QJsonDocument(QJsonObject{{"id","02"},{"file","02.mp4"},{"destination","/mnt/a/demo.mp4"},{"fileName","demo.mp4"},{"bytes",18},{"created","2026-12-31T00:00:01.000Z"}}).toJson(QJsonDocument::Compact)));
+   // Path traversal in fileName -> sanitized to recording.webm inside recoveredRoot.
+   QVERIFY(writeRaw(pendingDir+"/03.webm","third-video-bytes"));
+   QVERIFY(writeRaw(pendingDir+"/03.json",QJsonDocument(QJsonObject{{"id","03"},{"file","03.webm"},{"destination","/mnt/a/x.webm"},{"fileName","../../evil.webm"},{"bytes",17},{"created","2026-12-31T00:00:02.000Z"}}).toJson(QJsonDocument::Compact)));
+   // Corrupt JSON, missing data file, empty data file, symlink data file, and orphan data file.
+   QVERIFY(writeRaw(pendingDir+"/04.json","{not-valid-json"));
+   QVERIFY(writeRaw(pendingDir+"/05.json",QJsonDocument(QJsonObject{{"id","05"},{"file","missing.mp4"},{"fileName","missing.mp4"}}).toJson(QJsonDocument::Compact)));
+   QVERIFY(writeRaw(pendingDir+"/06.mp4",""));
+   QVERIFY(writeRaw(pendingDir+"/06.json",QJsonDocument(QJsonObject{{"id","06"},{"file","06.mp4"},{"fileName","empty.mp4"}}).toJson(QJsonDocument::Compact)));
+   const QString outsideTarget=dir.filePath("outside.mp4");
+   QVERIFY(writeRaw(outsideTarget,"must-stay-untouched"));
+   QCOMPARE(::symlink(QFile::encodeName(outsideTarget).constData(),QFile::encodeName(pendingDir+"/07.mp4").constData()),0);
+   QVERIFY(writeRaw(pendingDir+"/07.json",QJsonDocument(QJsonObject{{"id","07"},{"file","07.mp4"},{"fileName","sym.mp4"}}).toJson(QJsonDocument::Compact)));
+   QVERIFY(writeRaw(pendingDir+"/08-orphan.mp4","orphan-bytes"));
+
+   const QJsonArray recovered=RecordingService::recoverPendingCopies(stagingRoot,recoveredRoot);
+   QCOMPARE(recovered.size(),3);
+   QCOMPARE(recovered[0].toObject()["fileName"].toString(),QString("demo.mp4"));
+   QCOMPARE(recovered[1].toObject()["fileName"].toString(),QString("demo-2.mp4"));
+   QCOMPARE(recovered[2].toObject()["fileName"].toString(),QString("recording.webm"));
+   struct stat dirSt{};
+   QCOMPARE(::lstat(QFile::encodeName(recoveredRoot).constData(),&dirSt),0);
+   QCOMPARE(dirSt.st_mode&mode_t(0777),mode_t(0700));
+   for(const auto& v:recovered){
+    struct stat st{};
+    const QString p=v.toObject()["path"].toString();
+    QVERIFY(p.startsWith(recoveredRoot+QLatin1Char('/')));
+    QCOMPARE(::lstat(QFile::encodeName(p).constData(),&st),0);
+    QVERIFY(S_ISREG(st.st_mode));
+    QCOMPARE(st.st_mode&mode_t(0777),mode_t(0600));
+   }
+   QVERIFY(QDir(pendingDir).entryList(QDir::Files|QDir::Hidden|QDir::System|QDir::NoDotAndDotDot).isEmpty());
+   {QFile f(outsideTarget);QVERIFY(f.open(QIODevice::ReadOnly));QCOMPARE(f.readAll(),QByteArray("must-stay-untouched"));}
+   QVERIFY(RecordingService::recoverPendingCopies(stagingRoot,recoveredRoot).isEmpty());
   }
  }
 };

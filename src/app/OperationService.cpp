@@ -377,6 +377,15 @@ void OperationService::recoverJournal() {
   // #1820: covered copies of a selection's files wait here only until their upload acquires them.
   EditorJob::discardStaging(root_+"/covered");
   EditorJob::discardStaging(root_+"/styled");
+  const auto recoveredCopies=RecordingService::recoverPendingCopies(root_+"/recording",root_+"/recovered-recordings");
+  if(!recoveredCopies.isEmpty()) {
+   logging::info(logRecording(),"Recovered unfinished recording copies",{{"count",int(recoveredCopies.size())}});
+   QMetaObject::invokeMethod(this,[this,recoveredCopies]{
+    if(stopping_)return;
+    for(const auto& item:recoveredCopies)recoveredRecordingCopies_.append(item);
+    emit recordingCopiesRecovered(recoveredCopies);
+   },Qt::QueuedConnection);
+  }
   RecordingService::discardStaging(root_+"/recording");
   const auto scroll=root_+"/scroll";
   if(!QFileInfo(scroll).isSymLink()&&QDir().mkpath(scroll)){
