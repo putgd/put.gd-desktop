@@ -53,6 +53,7 @@
 #include <QResizeEvent>
 #include <QScopedValueRollback>
 #include <QScreen>
+#include <QWindow>
 #include <QScrollArea>
 #include <QSet>
 #include <QShortcut>
@@ -393,6 +394,7 @@ FrameView::FrameView(QWidget* parent, std::shared_ptr<MaskNames> names) : QWidge
     nudge_.setInterval(350);
     connect(&nudge_, &QTimer::timeout, this, &FrameView::commitNudge);
     connect(&Theme::Notifier::instance(), &Theme::Notifier::changed, this, qOverload<>(&QWidget::update));
+    observedDpr_ = devicePixelRatioF();
 }
 void FrameView::setFrame(const QImage& image, qint64 timeUs) { frame_ = image; timeUs_ = timeUs; setPreviewError({}); announce(); update(); }
 void FrameView::setSkim(const QImage& image, qint64 timeUs) { skim_ = image; skimUs_ = timeUs; update(); }
@@ -451,7 +453,13 @@ QString FrameView::previewErrorText() const {
     // A frame still on screen is from another time, before or after (#3103): say which, as well as dimming it.
     return frame_.isNull() ? error_ : putgd::strings::record::review_window::error_showing_an_earlier_frame(error_, durationText(timeUs_));
 }
-void FrameView::resizeEvent(QResizeEvent* e) { QWidget::resizeEvent(e); clampPan(); emit zoomChanged(); }
+void FrameView::resizeEvent(QResizeEvent* e) { QWidget::resizeEvent(e); observedDpr_ = devicePixelRatioF(); clampPan(); emit zoomChanged(); }
+void FrameView::handleDevicePixelRatioChange() {
+    observedDpr_ = devicePixelRatioF();
+    clampPan();
+    update();
+    emit zoomChanged();
+}
 void FrameView::setMasks(const QList<RecordingMask>& masks, const QString& selected) {
     // An annotation nudge submits the entire mark. Keep it only over an
     // unrelated answer, just like a pointer move or resize.
@@ -586,6 +594,9 @@ bool FrameView::event(QEvent* e) {
     }
     // A lost window (W5): a gesture in progress goes back to where it started.
     if (e->type() == QEvent::WindowDeactivate && drag_ != Drag::None) cancelGesture();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+    if (e->type() == QEvent::DevicePixelRatioChange) handleDevicePixelRatioChange();
+#endif
     return QWidget::event(e);
 }
 namespace {
@@ -784,6 +795,11 @@ const QImage& FrameView::livePicture() {
     return composite_;
 }
 void FrameView::paintEvent(QPaintEvent*) {
+    if (const qreal dpr = devicePixelRatioF(); std::abs(dpr - observedDpr_) >= 1e-6) {
+        observedDpr_ = dpr;
+        clampPan();
+        QTimer::singleShot(0, this, [this] { emit zoomChanged(); });
+    }
     QPainter painter(this);
     painter.fillRect(rect(), Theme::current().well);
     painter.setClipRect(area());
@@ -3984,6 +4000,12 @@ void ReviewWindow::resizeEvent(QResizeEvent* event) {
 }
 void ReviewWindow::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
+    if (auto* handle = windowHandle(); handle && handle != screenHandle_) {
+        screenHandle_ = handle;
+        connect(handle, &QWindow::screenChanged, this, [this] {
+            if (view_) view_->handleDevicePixelRatioChange();
+        });
+    }
     if (!initialFitDone_) {
         // Opens at 1440×900 within the work area.
         initialFitDone_ = true;
