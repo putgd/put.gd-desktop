@@ -216,6 +216,9 @@ private slots:
    {"doc.pdf",withMagic("%PDF-1.7\n",9,largeBody)},
    {"all_ff.bin",QByteArray(128*1024,'\xff')},
    {"id3_text.txt",QByteArray("ID3 tags explained in plain text.\n").repeated(3000)},
+   {"utf16le_bom.txt",withMagic("\xff\xfe",2,QByteArray("H\0e\0l\0l\0o\0 \0U\0T\0F\0-\0""1\0""6\0\n\0",26).repeated(2000))},
+   {"utf16le_json.json",withMagic("\xff\xfe",2,QByteArray("{\0\"\0k\0\"\0:\0\"\0v\0\"\0}\0\n\0",20).repeated(3000))},
+   {"utf32le_bom.txt",withMagic("\xff\xfe\x00\x00",4,QByteArray("A\0\0\0B\0\0\0C\0\0\0\n\0\0\0",16).repeated(3000))},
   };
   for(const auto& c:stored)QVERIFY(make(root+"/"+c.name,c.data));
   for(const auto& c:deflated)QVERIFY(make(root+"/"+c.name,c.data));

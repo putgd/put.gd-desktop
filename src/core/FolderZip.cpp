@@ -21,6 +21,12 @@ namespace putgd {
 namespace {
 // Local header + ZIP64 extra (sizes), central record + ZIP64 extra (sizes, offset),
 // then the ZIP64 end record, its locator and the classic end record.
+// deflatePendingBound (20 KiB) exceeds stock zlib's unemitted internal buffering at
+// memLevel=8 (~16,383 pending symbols + 262-byte lookahead ~= 16.6 KiB): when Z_NO_FLUSH
+// output stays <= read - deflatePendingBound (~44 KiB for a 64 KiB probe), the file
+// compresses by > ~8% and can continue streaming without Z_SYNC_FLUSH (random data emits
+// ~49.2 KiB, above the threshold). If another zlib implementation buffers differently, the
+// only effect is taking Z_SYNC_FLUSH or choosing STORE/DEFLATE conservatively — never stream validity.
 constexpr qint64 probeBytes=64*1024,ioBytes=256*1024,deflatePendingBound=20*1024,localFixed=30+20,centralFixed=46+28,endRecords=56+20+22,sinkBytes=256*1024;
 bool isCompressedHeader(const char* data,qint64 size) {
  if(!data||size<2)return false;
@@ -49,7 +55,7 @@ bool isCompressedHeader(const char* data,qint64 size) {
  if(size>=4&&p[0]==0x1a&&p[1]==0x45&&p[2]==0xdf&&p[3]==0xa3)return true;
  if(has(0,"OggS\0",5)||has(0,"fLaC",4))return true;
  if(size>=10&&has(0,"ID3",3)&&p[3]>=2&&p[3]<=4&&p[4]==0&&((p[6]|p[7]|p[8]|p[9])&0x80)==0)return true;
- if(size>=3&&p[0]==0xff&&(p[1]&0xe0)==0xe0&&(p[1]&0x18)!=0x08&&(p[1]&0x06)!=0x00&&(p[2]&0xf0)!=0xf0&&(p[2]&0x0c)!=0x0c)return true;
+ if(size>=3&&p[0]==0xff&&(p[1]==0xfb||p[1]==0xfa||p[1]==0xf3||p[1]==0xf2||p[1]==0xe3||p[1]==0xe2)&&(p[2]&0xf0)!=0xf0&&(p[2]&0x0c)!=0x0c)return true;
  // Archives & compressed streams: ZIP, GZIP, ZSTD, XZ, BZ2, 7z, RAR.
  if(has(0,"PK\x03\x04",4)||has(0,"PK\x05\x06",4))return true;
  if(size>=4&&p[0]==0x1f&&p[1]==0x8b&&p[2]==0x08&&(p[3]&0xe0)==0)return true;
