@@ -808,14 +808,17 @@ uses it to offer the upload (see below).
 
 `<archive root>/diagnostics/` belongs to put.gd. After saving a package there, put.gd
 deletes the packages beyond the newest 10 and any older than 30 days, matching only
-its own `putgd-diagnostics-*.zip` names. A package saved anywhere else is never
-deleted, and other files in the folder are left alone.
+its own `putgd-diagnostics-*.zip` names.
 
 The archive root itself can be what is broken: a missing disk, or a folder put.gd may
-not write to. Then the package goes to `~/.local/share/putgd/diagnostics/` (#4449), with
-the same limits, and the reply has `defaultFolder: false`. The preview, the reply and the
-notice name the folder that is used. This is only for the default folder: an `output` that
-can't be written is still refused with `diagnostics_output_unavailable`.
+not write to. Then the package goes to `$XDG_DATA_HOME/putgd/diagnostics/` (normally
+`~/.local/share/putgd/diagnostics/`, #4449), with the same limits, and the reply has
+`defaultFolder: false`. The preview, the reply and the notice name the folder that is
+used. This is only for the default folder: an `output` that can't be written is still
+refused with `diagnostics_output_unavailable`.
+
+A package saved anywhere else is never deleted, and other files in these two folders are
+left alone.
 
 ## Error log
 
