@@ -50,16 +50,18 @@ including when trigger keys remain held.
 The other X11 desktops (GNOME, Plasma and Budgie on X11) use a different selector,
 `RegionOverlay`. The ruler and the color picker use it on every X11 desktop, Cinnamon
 included. A recording or a scrolling capture has its own, `SelectionOverlay`. Since
-#4468 both hold the mouse and the keyboard from opening to end, so a drag can start on
-a panel that the desktop keeps above every window, such as GNOME's top bar and dock
-(#4467). A right click there cancels. The X server frees both when put.gd or the
-helper is killed.
+#4468 each of the two holds the mouse and the keyboard from opening to end, so a drag
+can start on a panel that the desktop keeps above every window, such as GNOME's top bar
+and dock (#4467). A right click there cancels. The X server frees the mouse and the
+keyboard when put.gd or the helper is killed. `RegionOverlay` waits until another
+program's open menu lets go of the mouse. `SelectionOverlay` asks for the mouse once, so
+after such a menu a drag from a panel does nothing.
 
 GNOME Shell on X11 can crash here through a fault of its own, seen with mutter 46.2:
 another program teleports the pointer with `XWarpPointer` during or right after a
-selection, on a shell that has not yet seen the mouse on its top bar. Mouse moves and
-XTEST motion did not cause it, and put.gd moves the pointer only through XTEST. #4468
-has the runs.
+selection, on a shell that has not yet seen the pointer on its top bar. Pointer moves
+sent through XTEST, in small steps and in jumps, did not cause it in the lab. put.gd
+moves the pointer only that way. A physical mouse was not tested. #4468 has the runs.
 
 Pixels are acquired after the selection surfaces are removed. On an identified
 Cinnamon/Muffin session, the native compositor screenshot service captures its
