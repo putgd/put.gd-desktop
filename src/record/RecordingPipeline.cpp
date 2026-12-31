@@ -391,12 +391,13 @@ GstPadProbeReturn RecordingPipeline::applyCropMeta(GstPad* pad, GstPadProbeInfo*
         window = drawnWindow(static_cast<const uchar*>(GST_VIDEO_FRAME_PLANE_DATA(&mapped, 0)), GST_VIDEO_FRAME_PLANE_STRIDE(&mapped, 0), frame, region);
         gst_video_frame_unmap(&mapped);
     }
-    // A shadow's edge can come and go by a pixel, which is no reason to scale the picture anew.
-    if (region == follow->said && std::abs(window.width() - follow->applied.width()) <= 4 && std::abs(window.height() - follow->applied.height()) <= 4) return GST_PAD_PROBE_OK;
+    // The edge of a shadow can differ by a pixel, which is no reason to scale the picture anew.
+    if (frame == follow->frame && region == follow->said && std::abs(window.width() - follow->applied.width()) <= 4 && std::abs(window.height() - follow->applied.height()) <= 4) return GST_PAD_PROBE_OK;
     // videocrop takes new margins on its next buffer (this one) and renegotiates;
     // the scaler behind it keeps the encoder's canvas.
     const auto margins = cropMargins(frame, window);
     g_object_set(follow->crop, "left", margins.left, "top", margins.top, "right", margins.right, "bottom", margins.bottom, nullptr);
+    follow->frame = frame;
     follow->said = region;
     follow->applied = window;
     ++follow->changes;

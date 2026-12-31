@@ -129,9 +129,16 @@ private slots:
         };
         const auto found = [&](const QRect& said) { return drawnWindow(reinterpret_cast<const uchar*>(pixels.data()), frame.width() * 4, frame, said); };
         const QRect whole(0, 0, 1456, 898);
+        const auto isWhole = [&](const QRect& at) { return at.topLeft() == QPoint(0, 0) && std::abs(at.width() - 1456) <= 1 && std::abs(at.height() - 898) <= 1; };
+        // The faint end of the shadow isn't there in the frame: a little of it, and more while the window has no focus.
+        for (const int faint : {0, 2, 14, 30}) {
+            std::fill(pixels.begin(), pixels.end(), 0);
+            draw(whole.adjusted(faint, faint, -faint, -faint / 2));
+            for (const QSize& said : {QSize(728, 449), QSize(910, 561), QSize(970, 598), QSize(1092, 674), QSize(1213, 748), QSize(1274, 785), QSize(1456, 898)})
+                QVERIFY2(isWhole(found({QPoint(0, 0), said})), qPrintable(QStringLiteral("said %1, faint %2").arg(said.width()).arg(faint)));
+        }
+        std::fill(pixels.begin(), pixels.end(), 0);
         draw(whole);
-        for (const QSize& said : {QSize(728, 449), QSize(910, 561), QSize(970, 598), QSize(1092, 674), QSize(1213, 748), QSize(1274, 785), QSize(1456, 898)})
-            QCOMPARE(found({QPoint(0, 0), said}), whole);
         // The mouse pointer over the edge of a window that is as large as GNOME says adds nothing.
         draw({1440, 300, 64, 96});
         QCOMPARE(found(whole), whole);

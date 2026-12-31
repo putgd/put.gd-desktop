@@ -36,10 +36,23 @@ inline QRect drawnWindow(const uchar* pixels, qsizetype stride, const QSize& fra
     const int rows = (inside.height() + step - 1) / step, columns = (inside.width() + step - 1) / step;
     const auto columnDrawn = [&](int x) { int n = 0; for (int y = inside.top(); y <= inside.bottom(); y += step) n += drawn(x, y); return n * 2 > rows; };
     const auto rowDrawn = [&](int y) { int n = 0; for (int x = inside.left(); x <= inside.right(); x += step) n += drawn(x, y); return n * 2 > columns; };
-    int right = inside.right(), bottom = inside.bottom();
-    while (right + 1 < frame.width() && columnDrawn(right + 1)) ++right;
-    while (bottom + 1 < frame.height() && rowDrawn(bottom + 1)) ++bottom;
-    return {inside.topLeft(), QPoint(right, bottom)};
+    // The last drawn line after FROM. A window has no gaps, so a few looks are enough for each frame.
+    const auto last = [](int from, int to, const auto& lineDrawn) {
+        while (from < to) {
+            const int middle = to - (to - from) / 2;
+            if (lineDrawn(middle)) from = middle; else to = middle - 1;
+        }
+        return from;
+    };
+    const QPoint edge(last(inside.right(), frame.width() - 1, columnDrawn), last(inside.bottom(), frame.height() - 1, rowDrawn));
+    if (edge == inside.bottomRight()) return said;
+    // A shadow's faint end is zero too, more of it while the window has no focus, and the same on both sides. With
+    // it the size stays the same, or the picture would zoom at each change of focus.
+    int faint = 0;
+    while (faint < inside.width() / 4 && !columnDrawn(inside.left() + faint)) ++faint;
+    const double larger = double(edge.x() + 1 - inside.left() + faint) / inside.width();
+    const QSize size(int(std::lround(inside.width() * larger)), int(std::lround(inside.height() * larger)));
+    return QRect(inside.topLeft(), size).united(QRect(inside.topLeft(), edge)).intersected(QRect(QPoint(0, 0), frame));
 }
 
 } // namespace putgd::record

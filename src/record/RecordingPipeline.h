@@ -219,7 +219,7 @@ private:
     static GstPadProbeReturn tagRgbColorimetry(GstPad*, GstPadProbeInfo*, gpointer);
     // followCrop: sets the window crop from the frame's crop meta, on videocrop's sink pad.
     static GstPadProbeReturn applyCropMeta(GstPad*, GstPadProbeInfo*, gpointer);
-    struct CropFollow { GstElement* crop = nullptr; bool findDrawn = false; QRect said, applied; gint64 changes = 0; };
+    struct CropFollow { GstElement* crop = nullptr; bool findDrawn = false; QSize frame; QRect said, applied; gint64 changes = 0; };
     CropFollow cropFollow_;
     // Probes on a (new) source pad: frame stamping or the rate gate, and the EOS guard.
     void attachSourceProbes(GstElement* source, bool stamped, bool guardEos);
