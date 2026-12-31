@@ -9,10 +9,12 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPointer>
 #include <QScreen>
 #include <QTimer>
 #include <QToolButton>
 #include <QWindow>
+#include <cmath>
 #include <memory>
 #include <vector>
 #include <utility>
@@ -29,7 +31,9 @@ struct Picture {
  QImage image;
  PinGeometry geometry;
  bool layer=false,gnome=false,focusOnPress=false,placing=false,ack=false;
- bool mapped=false,correcting=false;
+ bool mapped=false,correcting=false,autoSized=false;
+ qreal autoScale=1.0;
+ QPointer<QScreen> autoScreen;
  QJsonObject queuedUpdate;
  std::vector<std::unique_ptr<Surface>> views;
  QByteArray output;
@@ -59,8 +63,18 @@ struct Picture {
 class Surface final:public QWidget {
  Picture& pin_;
  PinGeometry& g_;
+ QPointer<QScreen> screen_;
  QRect output_,area_;
- bool dragging_=false;
+ bool dragging_=false,pendingAutoScale_=false;
+ void syncAutoScale(){
+  if(!pin_.autoSized||!screen_||screen_!=pin_.autoScreen)return;
+  const qreal dpr=devicePixelRatioF();
+  if(!std::isfinite(dpr)||dpr<=0.0||qAbs(dpr-pin_.autoScale)<=1e-3)return;
+  pin_.autoScale=dpr;
+  g_.rect=PinGeometry::initialRect(pin_.image.size(),screen_->availableGeometry(),dpr);
+  g_.original=g_.rect.size();
+  pin_.display();
+ }
 #ifdef PUTGD_PIN_LAYER_SHELL
  bool awaitingFrame_=false;
  bool acceptsKeyboard_=false;
@@ -95,7 +109,7 @@ class Surface final:public QWidget {
 public:
  Surface(Picture& pin,QScreen* screen)
   :QWidget(nullptr,Qt::Tool|Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint),
-   pin_(pin),g_(pin.geometry),output_(screen->geometry()){
+   pin_(pin),g_(pin.geometry),screen_(screen),output_(screen->geometry()){
   setAttribute(Qt::WA_TranslucentBackground);
   setAttribute(Qt::WA_ShowWithoutActivating);
   setFocusPolicy(Qt::StrongFocus);
@@ -161,6 +175,12 @@ public:
   show();update(QRegion(old+edge)|(area_+edge));
  }
 protected:
+ bool event(QEvent* e)override{
+#if QT_VERSION>=QT_VERSION_CHECK(6,6,0)
+  if(e->type()==QEvent::DevicePixelRatioChange)syncAutoScale();
+#endif
+  return QWidget::event(e);
+ }
 #ifdef PUTGD_PIN_LAYER_SHELL
  bool eventFilter(QObject* object,QEvent* event)override{
   if(object==windowHandle()&&event->type()==QEvent::UpdateRequest&&awaitingFrame_)enableKeyboard();
@@ -176,11 +196,26 @@ protected:
  }
 #endif
  void paintEvent(QPaintEvent*)override{
+  const qreal dpr=devicePixelRatioF();
+  if(pin_.autoSized&&screen_&&screen_==pin_.autoScreen&&!pendingAutoScale_&&std::isfinite(dpr)&&dpr>0.0&&qAbs(dpr-pin_.autoScale)>1e-3){
+   pendingAutoScale_=true;
+   QMetaObject::invokeMethod(this,[this]{pendingAutoScale_=false;syncAutoScale();},Qt::QueuedConnection);
+  }
   QPainter p(this);
   p.setCompositionMode(QPainter::CompositionMode_Source);p.fillRect(rect(),Qt::transparent);
   p.setCompositionMode(QPainter::CompositionMode_SourceOver);
-  p.setRenderHint(QPainter::SmoothPixmapTransform);
-  p.setOpacity(g_.opacity/100.);p.drawImage(area_,pin_.image);
+  p.setOpacity(g_.opacity/100.);
+  if(PinGeometry::isOneToOne(area_.size(),pin_.image.size(),dpr,g_.zoom)){
+   p.save();
+   p.setClipRect(area_);
+   p.setRenderHint(QPainter::SmoothPixmapTransform,false);
+   p.scale(1.0/dpr,1.0/dpr);
+   p.drawImage(QPoint(qRound(area_.left()*dpr),qRound(area_.top()*dpr)),pin_.image);
+   p.restore();
+  }else{
+   p.setRenderHint(QPainter::SmoothPixmapTransform,true);
+   p.drawImage(area_,pin_.image);
+  }
   p.setPen(QPen(palette().color(QPalette::Mid),0));p.drawRect(area_.adjusted(0,0,-1,-1));
 #ifdef PUTGD_PIN_LAYER_SHELL
   // Like the region selector, wait for Qt Wayland's frame callback.
@@ -200,6 +235,7 @@ protected:
   if(pin_.focusOnPress)enableKeyboard();
 #endif
   setFocus();
+  pin_.autoSized=false;
   if(pin_.gnome){
    if(!pin_.placing){
     pin_.placing=true;
@@ -222,7 +258,7 @@ protected:
   const int delta=e->angleDelta().y();
   if(!delta||pin_.placing||dragging_)return;
   if(e->modifiers().testFlag(Qt::ControlModifier))g_.opacity=qBound(10,g_.opacity+(delta>0?5:-5),100);
-  else g_.scale(g_.zoom+(delta>0?10:-10),g_.rect.topLeft()+e->position().toPoint()-area_.topLeft());
+  else{pin_.autoSized=false;g_.scale(g_.zoom+(delta>0?10:-10),g_.rect.topLeft()+e->position().toPoint()-area_.topLeft());}
   pin_.display();
  }
  void keyPressEvent(QKeyEvent* e)override{
@@ -265,8 +301,8 @@ void Picture::display(bool applied,bool placed){
 void Picture::apply(const QJsonObject& msg){
  if(placing){queuedUpdate=msg;return;}
  auto& g=geometry;
- if(msg.contains("zoom"))g.scale(msg["zoom"].toInt(),g.rect.center());
- if(msg.contains("x"))g.rect.moveTopLeft({msg["x"].toInt(),msg["y"].toInt()});
+ if(msg.contains("zoom")){autoSized=false;g.scale(msg["zoom"].toInt(),g.rect.center());}
+ if(msg.contains("x")){autoSized=false;g.rect.moveTopLeft({msg["x"].toInt(),msg["y"].toInt()});}
  if(msg.contains("opacity"))g.opacity=msg["opacity"].toInt();
  display(true);
 }
@@ -309,10 +345,10 @@ int runPin(QApplication& app,QIODevice& pipe){
    auto* primary=app.primaryScreen();
    if(!primary){app.exit(2);return;}
    if(g.rect.isEmpty()){
-    auto size=pin.image.size();const auto available=primary->availableGeometry();
-    if(size.width()>available.width()/2||size.height()>available.height()/2)
-     size.scale(available.size()/2,Qt::KeepAspectRatio);
-    g.rect=QRect(QPoint(),size.expandedTo(QSize(1,1)));g.rect.moveCenter(available.center());
+    pin.autoSized=true;
+    pin.autoScreen=primary;
+    pin.autoScale=primary->devicePixelRatio();
+    g.rect=PinGeometry::initialRect(pin.image.size(),primary->availableGeometry(),pin.autoScale);
    }
    g.original=g.rect.size();
    if(pin.layer){
