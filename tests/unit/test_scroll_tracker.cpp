@@ -13194,8 +13194,8 @@ struct Result {
   bool exact = false;
   long long rows = 0;
 };
-// away: where the pointer rests. From below the middle the wheel is turned low in the middle, and the end is proved at the centre.
-constexpr RunPoint fromLeft{16, -34}, fromAbove{160, -34}, fromBelow{160, height + 16};
+// away: where the pointer rests.
+constexpr RunPoint fromLeft{16, -34}, fromAbove{160, -34};
 Result run(Page& page, bool autoScroll, bool mayLose = false, RunPoint away = fromLeft) {
   std::atomic<bool> discard{false};
   SessionOptions opts;
@@ -13360,9 +13360,10 @@ void testPageUnderBar() {
 }
 
 // #4526: a box with its own scroll bar lies in the middle of the area when the
-// page ends, and the wheel that proves the end there turns the box.
+// page ends, and the wheel that proves the end there turns the box. It reaches
+// to the right edge, so the page's other margin does not prove the end first (#4583).
 void testBoxAtPageEnd() {
-  constexpr int left = 60, right = 260, inside = 2000;
+  constexpr int left = 60, right = 320, inside = 2000;
   const Buf rows = makePage(320, 9000);
   // loses: the first wheel step in the box is lost, after one on the way there.
   // within: how far below the area's top the box begins, or how much of it lies above (#4583).
@@ -13389,7 +13390,7 @@ void testBoxAtPageEnd() {
       turned = std::clamp(turned + 100 * n, 0, inside - tall);
       return false;
     };
-    const Result r = run(page, true, false, fromBelow);
+    const Result r = run(page, true);
     std::printf("  a box of %d rows, lost steps %d, turned by %d\n", tall, int(loses), turned);
     check("the wheel turned the box", turned > 0);
     check("a box that scrolls at the page's end is not taken for the page", r.rows == page.page.h && r.exact);
@@ -13448,11 +13449,13 @@ void testBoxAtPageEnd() {
 // #4583: as a forum topic with two logs ends. The upper box reaches past the
 // area's top, and only the page's text and the lower box stand still. From the
 // page's margin the end is proved in the other margin, and no box is turned.
+// Where the boxes reach to that edge, the wheel turns one there and in the middle.
 void testCutBoxAtPageEnd() {
-  constexpr int left = 8, right = 312, pitch = 13, inside = 1300;
+  constexpr int left = 8, pitch = 13, inside = 1300;
   for (const auto& [pace, seed, margin] : {std::tuple(20, 1, false), std::tuple(20, 2, false), std::tuple(40, 1, false), std::tuple(40, 2, false),
                                            std::tuple(5000, 1, false), std::tuple(5000, 2, false), std::tuple(20, 1, true), std::tuple(5000, 2, true)}) {
     Page page;
+    const int right = margin ? 312 : 320;
     page.pace = pace;
     const auto line = [&](Buf& to, int y, int from, int text) {  // one row of pixels of a box's text
       const uint32_t n = uint32_t(text * 1000 + from / pitch) * 2654435761u;
@@ -13482,9 +13485,9 @@ void testCutBoxAtPageEnd() {
       owes += 100 * n;
       return false;
     };
-    const Result r = run(page, true, true, margin ? fromLeft : fromBelow);
-    std::printf("  a cut box, pace %d, text %d, from the margin %d: turned by %d, %lld rows\n", pace, seed, int(margin), turned, r.rows);
-    check("only the wheel in the middle turns the cut box", (turned > 0) == !margin);
+    const Result r = run(page, true, true);
+    std::printf("  a cut box, pace %d, text %d, a margin beside it %d: turned by %d, %lld rows\n", pace, seed, int(margin), turned, r.rows);
+    check("only a wheel over the cut box turns it", (turned > 0) == !margin);
     if (margin) check("the end is proved in the other margin", r.end == SessionEnd::PageEnd);
     check("a box that reaches past the area is not taken for the page", r.rows == page.page.h && r.exact);
   }
