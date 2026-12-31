@@ -56,6 +56,10 @@
   target_link_libraries(test_fast_png PRIVATE putgd_core Qt6::Test)
   add_test(NAME fast_png_contract COMMAND test_fast_png)
   set_tests_properties(fast_png_contract PROPERTIES TIMEOUT 30)
+  add_executable(test_geometry tests/unit/test_geometry.cpp)
+  target_link_libraries(test_geometry PRIVATE putgd_core Qt6::Test)
+  add_test(NAME geometry_contract COMMAND test_geometry)
+  set_tests_properties(geometry_contract PROPERTIES TIMEOUT 30)
   # PaddleOCR model pack manifest, path safety, downloader and resident manager (#2364).
   add_executable(test_paddle_model tests/unit/test_paddle_model.cpp)
   target_link_libraries(test_paddle_model PRIVATE putgd_core Qt6::Test)
