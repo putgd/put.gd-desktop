@@ -15,13 +15,14 @@
 namespace putgd::Ui {
 namespace {
 QSize& roomOverride() { static QSize room; return room; }
+QPoint& roomOverridePosition() { static QPoint position; return position; }
 // Space beside and under the window: a desktop's title bar, or a panel Qt can't see on Wayland.
 constexpr QSize spare{24, 48};
 QScreen* screenOf(const QWidget* window) { return window->screen() ? window->screen() : QGuiApplication::primaryScreen(); }
 // The free area of the window's screen; null without a screen.
 QRect freeArea(const QWidget* window)
 {
-    if (!roomOverride().isEmpty()) return {{}, roomOverride() + spare};
+    if (!roomOverride().isEmpty()) return {roomOverridePosition(), roomOverride() + spare};
     const auto* display = screenOf(window);
     return display ? display->availableGeometry() : QRect();
 }
@@ -50,7 +51,7 @@ public:
         if (event->type() != QEvent::Show || event->spontaneous()) return false;
         if (auto* handle = window_->windowHandle(); handle != handle_) {
             handle_ = handle;
-            if (handle) connect(handle, &QWindow::screenChanged, this, [this] { fit(opened_.elapsed() < opening); });
+            if (handle) connect(handle, &QWindow::screenChanged, this, [this] { const bool opens = opened_.elapsed() < opening; fit(opens, opens); });
         }
         opened_.start();
         fit(true);
@@ -62,7 +63,8 @@ private:
     static constexpr int opening = 1000;
     // CUT is what the last fit left; anything else is a size the window or the person chose since.
     static void remember(QSize now, QSize cut, QSize& wanted) { if (now != cut) wanted = now; }
-    void fit(bool resize) {
+    // PLACED: the desktop has just put the window on this screen.
+    void fit(bool resize, bool placed = false) {
         if (roomOverride().isEmpty() && !onX11() && !onWayland()) return;
         watch(screenOf(window_));
         const auto area = freeArea(window_);
@@ -79,12 +81,18 @@ private:
         fitted_ = area;
         remember(now, cutSize_, size_);
         cutSize_ = size_.boundedTo(room);
-        window_->resize(cutSize_);
-        // A restored position can be past the edges of this screen (Wayland places windows itself).
-        if (!onX11() || !window_->testAttribute(Qt::WA_Moved)) return;
+        // A restored position can be past the edges of this screen. So can one the desktop chose for the size before
+        // the cut: it starts on the screen beside this one (#4512). Wayland places windows itself.
+        const bool places = onX11() || !roomOverride().isEmpty();
         const int titleBar = WindowHeader::customFrame() ? 0 : spare.height();
-        window_->move(std::clamp(window_->x(), area.left(), std::max(area.left(), area.right() + 1 - window_->width())),
-                      std::clamp(window_->y(), area.top(), std::max(area.top(), area.bottom() + 1 - titleBar - window_->height())));
+        const QPoint place(std::clamp(window_->x(), area.left(), std::max(area.left(), area.right() + 1 - cutSize_.width())),
+                           std::clamp(window_->y(), area.top(), std::max(area.top(), area.bottom() + 1 - titleBar - cutSize_.height())));
+        if (!places || place == window_->pos() || (!window_->testAttribute(Qt::WA_Moved) && !(placed && cutSize_ != now))) {
+            window_->resize(cutSize_);
+            return;
+        }
+        // Size and place in one request: cut first, the window's middle can be on the other screen for a moment.
+        window_->setGeometry(QRect(place + window_->geometry().topLeft() - window_->pos(), cutSize_));
     }
     // The screen itself can get smaller or larger under an open window: another scaling or resolution (#3444).
     // A panel that comes or goes, or a screen that only changes its place, doesn't resize the window.
@@ -142,5 +150,5 @@ QSize screenRoom(QSize screenSize, QSize availableSize, bool ubuntuWayland)
     return (availableSize - QSize(horizontal, spare.height())).expandedTo(QSize(1, 1));
 }
 void fitToScreen(QWidget* window) { new ScreenFit(window); }
-void setScreenRoomOverride(QSize room) { roomOverride() = room; }
+void setScreenRoomOverride(QSize room, QPoint position) { roomOverride() = room; roomOverridePosition() = position; }
 }
