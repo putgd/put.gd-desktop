@@ -650,7 +650,7 @@ public:
  QAccessibleInterface* parent()const override{return view_?QAccessible::queryAccessibleInterface(view_):nullptr;}
  QAccessibleInterface* child(int)const override{return nullptr;}int childCount()const override{return 0;}int indexOfChild(const QAccessibleInterface*)const override{return -1;}
  QAccessibleInterface* childAt(int,int)const override{return nullptr;}
- QString text(QAccessible::Text type)const override{if(!isValid())return {};const bool failed=index_.data(HistoryModel::FailedRole).toBool();return type==QAccessible::Name?(failed?failureDescription(index_):index_.data(Qt::AccessibleTextRole).toString()):type==QAccessible::Description?(failed?strings::history::window::description_press_enter(failureDescription(index_)):strings::history::window::keyboard_hint()):QString{};}
+ QString text(QAccessible::Text type)const override{if(!isValid())return {};const bool failed=index_.data(HistoryModel::FailedRole).toBool();return type==QAccessible::Name?(failed?failureDescription(index_):index_.data(Qt::AccessibleTextRole).toString()):type==QAccessible::Description?strings::history::window::keyboard_hint():QString{};}
  void setText(QAccessible::Text,const QString&)override{}
  QRect rect()const override{return isValid()?QRect(view_->viewport()->mapToGlobal(view_->visualRect(index_).topLeft()),view_->visualRect(index_).size()).intersected(QRect(view_->viewport()->mapToGlobal(QPoint()),view_->viewport()->size())):QRect{};}
  QAccessible::Role role()const override{return QAccessible::ListItem;}
@@ -3257,24 +3257,19 @@ void HistoryWindow::sharePage(std::function<void(Error,QJsonObject)> done){
  // Capture order, oldest first; a row's files in their own order. A row without a file is named, not sent.
  auto rows=table_->selectionModel()->selectedRows();std::sort(rows.begin(),rows.end(),[this](const QModelIndex& a,const QModelIndex& b){const auto first=model_->record(a.row()).value("created").toString(),second=model_->record(b.row()).value("created").toString();return first!=second?first<second:a.row()>b.row();});
  QStringList ids;QJsonArray unsent;
- for(const auto& index:std::as_const(rows)){const auto row=model_->record(index.row());const auto files=row.value("records").toArray();if(files.isEmpty()){unsent.append(QJsonObject{{"historyId",QString()},{"name",index.data().toString()},{"reason",strings::history::window::entry_has_no_file()}});continue;}for(const auto& file:files)ids.append(file.toObject().value("id").toString());}
+ for(const auto& index:std::as_const(rows)){const auto row=model_->record(index.row());const auto files=row.value("records").toArray();if(files.isEmpty()){unsent.append(QJsonObject{{"historyId",QString()},{"name",index.data().toString()},{"reason","no_file"}});continue;}for(const auto& file:files)ids.append(file.toObject().value("id").toString());}
  ids=ids.mid(0,500);pageAdding_=true;updatePageActions();emit viewStateChanged();
  session_.request("page.addToDraft",{{"historyIds",QJsonArray::fromStringList(ids)}},this,[g=QPointer<HistoryWindow>(this),unsent,done](Error e,QJsonObject answer){
   if(!g)return;g->pageAdding_=false;g->updatePageActions();emit g->viewStateChanged();
   if(e){g->notify(e);if(done)done(e,{});return;}
-  auto left=answer.value("leftOut").toArray();const auto coded=left.size();for(const auto& item:unsent)left.append(item);answer["leftOut"]=left;
+  auto left=answer.value("leftOut").toArray();for(const auto& item:unsent)left.append(item);answer["leftOut"]=left;
   g->pageLeftOut_.clear();for(const auto& item:std::as_const(left))g->pageLeftOut_.insert(item.toObject().value("historyId").toString());g->pageLeftOut_.remove(QString());g->updatePageActions();
   if(answer.value("added").toInt()>0)emit g->pageDraftAdded(answer);
   else{
    // Nothing went in, so the composer doesn't open: History says why, naming what was left out.
-   // The composer understands the resident's reason codes. Locally added
-   // rows already carry a complete sentence. Keep the reply intact for agents.
+   // Every reason is one of the resident's codes, which the composer puts into words. The reply keeps the codes for agents.
    QStringList parts;
-   for(int i=0;i<qMin<qsizetype>(3,left.size());++i){
-    const auto item=left[i].toObject();
-    if(i<coded)parts.append(strings::history::window::left_out_reason(PageComposer::leftOutItem(item)));
-    else parts.append(strings::history::window::left_out_item(item.value("name").toString(),item.value("reason").toString()));
-   }
+   for(int i=0;i<qMin<qsizetype>(3,left.size());++i)parts.append(strings::history::window::left_out_reason(PageComposer::leftOutItem(left[i].toObject())));
    if(left.size()>3)parts.append(strings::history::window::more_left_out(left.size()-3));
    if(const auto over=answer.value("overLimit").toArray();!over.isEmpty())parts.prepend(strings::history::window::over_limit(over.size()));
    g->notice((QStringList{strings::history::window::nothing_to_add()}+parts).join(' '));

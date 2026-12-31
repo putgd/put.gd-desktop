@@ -1465,8 +1465,8 @@ params = {method = "code", reason = "string"}
 context = "A shortcut's error in status() (Settings, putgd-cli, agents) when a GlobalShortcuts portal call fails: method is the D-Bus method (CreateSession, BindShortcuts), reason the D-Bus error's own message."
 
 [platform.portal_global_shortcuts.the_desktop_portal_offers_no]
-text = "The desktop portal offers no GlobalShortcuts interface."
-context = "User feedback and command results for global shortcuts through the desktop portal."
+text = "The desktop portal offers no GlobalShortcuts interface"
+context = "Why hotkeys are unavailable: goes into platform.budgie_shortcuts.hotkeys_unavailable_portal, which ends the sentence."
 
 [platform.portal_global_shortcuts.the_portal_did_not_bind]
 text = "The portal did not bind the hotkeys."
@@ -1876,14 +1876,14 @@ params = {object_path = "code"}
 context = "Error message from src/platform/budgie/BudgieShortcuts.cpp: the D-Bus object labwc binds call."
 
 [platform.budgie_shortcuts.service_taken]
-text = "%{service} is already owned on the session bus: %{error}"
+text = "%{service} is already owned on the session bus: %{error}."
 params = {service = "code", error = "string"}
 context = "Error message from src/platform/budgie/BudgieShortcuts.cpp: another program holds put.gd's Budgie bus name; error is D-Bus's own message."
 
 [platform.budgie_shortcuts.hotkeys_unavailable]
-text = "Hotkeys are unavailable. %{reason}."
+text = "Hotkeys are unavailable. %{reason}"
 params = {reason = "string"}
-context = "Error message from src/platform/budgie/BudgieShortcuts.cpp: reason is a sentence without its final period."
+context = "Error message from src/platform/budgie/BudgieShortcuts.cpp: reason is a whole sentence."
 
 [platform.budgie_shortcuts.hotkeys_unavailable_portal]
 text = "Hotkeys are unavailable. %{reason}. %{portal_reason}."

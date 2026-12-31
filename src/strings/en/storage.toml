@@ -663,7 +663,7 @@ text = "The server reported no ETag for this upload, so put.gd can't delete it w
 context = "Deletion feedback for users and agents from WebDAV and Nextcloud destination actions."
 
 [storage.dav_provider.the_webdav_request_failed]
-text = "The WebDAV request failed"
+text = "The WebDAV request failed."
 context = "User feedback and command results for WebDAV and Nextcloud destination actions."
 
 [storage.dav_provider.these_credentials_were_saved_a]

@@ -2032,11 +2032,6 @@ text = "%{label}: %{value}"
 params = {label = "string", value = "string"}
 context = "A labelled value, for screen readers and copied details (\"Destination: Imgur\")."
 
-[history.window.description_press_enter]
-text = "%{description}. Press Enter for details or Menu for actions."
-params = {description = "string"}
-context = "Screen reader description of a failed row: its description, then how to act on it."
-
 [history.window.action_for]
 text = "%{action} for %{name}"
 params = {action = "string", name = "string"}
@@ -2402,9 +2397,9 @@ params = {count = "int", total = "int"}
 context = "Tooltip of Delete from destination when only some selected files can be."
 
 [history.window.couldnt_read_history]
-text = "Couldn't read History: %{message} (%{code}). Retrying automatically."
+text = "Couldn't read History (%{code}). %{message} Retrying automatically."
 params = {message = "string", code = "code"}
-context = "Status while History can't be read yet; message and code are the reason."
+context = "Status while History can't be read yet. message is the reason, whole sentences; code is its error code."
 
 [history.window.links_copied_markdown]
 one = "Link copied as Markdown."
@@ -3321,10 +3316,6 @@ context = "Text shown to users in deletion in History."
 text = "Deletion updated. Requests already sent can't be undone."
 context = "Text shown to users in deletion in History."
 
-[history.window.entry_has_no_file]
-text = "This entry has no file."
-context = "Text shown to users in album sharing from History."
-
 [history.window.filters]
 text = "Filters"
 context = "Short label in History commands."
@@ -3622,11 +3613,6 @@ context = "Notice after History saved a diagnostics package."
 [history.window.forget_key_button]
 text = "Forget key"
 context = "Button of the Forget key confirmation."
-
-[history.window.left_out_item]
-text = "%{name}: %{reason}"
-params = {name = "string", reason = "string"}
-context = "Why an item didn't go in the album: its name and the reason, a sentence."
 
 [history.window.left_out_reason]
 text = "%{item}."

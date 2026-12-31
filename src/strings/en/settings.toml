@@ -5182,9 +5182,9 @@ params = {account = "string"}
 context = "Nextcloud setup result when public sharing is off. account is the Nextcloud account name."
 
 [settings.settings_dav.revoke_failed]
-text = "Signed out here, but put.gd couldn't revoke its app password on the server (%{reason}). Revoke it in Nextcloud under Personal settings → Security."
+text = "Signed out here, but put.gd couldn't revoke its app password on the server. %{reason} Revoke the app password in Nextcloud under Personal settings → Security."
 params = {reason = "string"}
-context = "Nextcloud sign-out result when revoking failed. reason is the server's error message."
+context = "Nextcloud sign-out result when revoking failed. reason is an error message, whole sentences."
 
 [settings.settings_dropbox.signed_in_switched]
 text = "Signed in as %{account}. Switched Dropbox account, so the upload folder was reset to App folder (/Apps/put.gd)."
@@ -5197,9 +5197,9 @@ params = {name = "string"}
 context = "Confirmation in Destinations and the command reply. name is the folder created and selected on the server."
 
 [settings.settings_dropbox.revoke_failed]
-text = "Signed out locally, but couldn't revoke access on Dropbox's servers (%{reason}). You can disconnect put.gd in Dropbox under Settings → Connected apps."
+text = "Signed out locally, but couldn't revoke access on Dropbox's servers. %{reason} You can disconnect put.gd in Dropbox under Settings → Connected apps."
 params = {reason = "string"}
-context = "Dropbox sign-out result when revoking failed. reason is Dropbox's error message."
+context = "Dropbox sign-out result when revoking failed. reason is an error message, whole sentences."
 
 [settings.settings_gdrive.signed_in_switched]
 text = "Signed in as %{account}. Switched Google account, so the upload folder was cleared — choose or create a folder."
@@ -5207,9 +5207,9 @@ params = {account = "string"}
 context = "Google Drive sign-in result after switching accounts. account is the new account name."
 
 [settings.settings_gdrive.revoke_failed]
-text = "Signed out locally, but couldn't revoke access on Google's servers (%{reason}). You can remove put.gd in your Google Account under Security → Third-party apps & services."
+text = "Signed out locally, but couldn't revoke access on Google's servers. %{reason} You can remove put.gd in your Google Account under Security → Third-party apps & services."
 params = {reason = "string"}
-context = "Google Drive sign-out result when revoking failed. reason is Google's error message."
+context = "Google Drive sign-out result when revoking failed. reason is an error message, whole sentences."
 
 [settings.settings_imgur.check_asked]
 text = "Imgur's upload page opened, and Imgur is asking to check that a person is uploading. Your next upload opens a window for it. Nothing was uploaded."
