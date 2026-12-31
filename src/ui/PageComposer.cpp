@@ -1,4 +1,5 @@
 #include "PageComposer.h"
+#include "core/CpuShare.h"
 #include "core/StringsList.h"
 #include "HistoryModel.h"
 #include "core/ByteSize.h"
@@ -23,6 +24,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMutex>
 #include <QMimeData>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -33,6 +35,8 @@
 #include <QAbstractItemView>
 #include <array>
 #include <QRegularExpression>
+#include <QRunnable>
+#include <QScopeGuard>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QShortcut>
@@ -41,8 +45,10 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QWaitCondition>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 #include "putgd/strings/core.h"
 #include "putgd/strings/ui.h"
@@ -421,7 +427,24 @@ void RowWidget::startDrag(){
 }
 }
 using page::RowWidget;
-PageComposer::PageComposer(UiSession& session,QWidget* parent):QWidget(parent,Qt::Window),session_(session){
+struct PageComposer::ThumbGate {
+ QMutex mutex;QWaitCondition cv;
+ std::uint64_t budgetBytes=64ULL*1024*1024,inFlightBytes=0;
+ int inFlightDecodes=0,oversizedWaiting=0;
+ std::function<QSize(const QString&)> sizeHook;
+ std::function<QImage(const QString&,int,const std::atomic<bool>&)> decodeHook;
+};
+int PageComposer::thumbnailWorkerCount(bool allCores,int cores){return std::min(4,cpu::share(cores,1,4,allCores));}
+std::uint64_t PageComposer::thumbnailMemoryBudget(qint64 available){
+ constexpr std::uint64_t kMin=32ULL*1024*1024,kMax=128ULL*1024*1024,kFallback=64ULL*1024*1024;
+ return available<=0?kFallback:std::clamp<std::uint64_t>(std::uint64_t(available)/8,kMin,kMax);
+}
+std::uint64_t PageComposer::thumbnailEstimateBytes(const QSize& s){
+ if(!s.isValid()||s.width()<=0||s.height()<=0)return 0;
+ const auto pixels=std::uint64_t(s.width())*std::uint64_t(s.height());
+ return pixels>std::numeric_limits<std::uint64_t>::max()/4?std::numeric_limits<std::uint64_t>::max():pixels*4;
+}
+PageComposer::PageComposer(UiSession& session,QWidget* parent):QWidget(parent,Qt::Window),session_(session),thumbGate_(std::make_shared<ThumbGate>()),thumbCancel_(std::make_shared<std::atomic<bool>>(false)){
  setObjectName("pageComposer");setWindowTitle(putgd::strings::core::window::title(putgd::strings::ui::page_composer::album_topic()));setAttribute(Qt::WA_DeleteOnClose,false);
  Ui::styleWindow(*this);
  auto* root=new QVBoxLayout(this);root->setContentsMargins(0,0,0,0);root->setSpacing(0);
@@ -495,13 +518,15 @@ PageComposer::PageComposer(UiSession& session,QWidget* parent):QWidget(parent,Qt
  });
  // The destination's check and the passphrase follow live: a passed Test or an unlock enables Share without reopening.
  for(auto signal:{&UiSession::destinationStatusChanged,&UiSession::credentialsChanged})connect(&session_,signal,this,[this]{if(isVisible())load();});
- connect(&session_,&UiSession::accepted,this,[this]{if(isVisible())load();});
+ connect(&session_,&UiSession::accepted,this,[this]{updateThumbnailLimits();if(isVisible())load();});
+ connect(&session_,&UiSession::statusChanged,this,[this]{updateThumbnailLimits();});
+ thumbPool_.setExpiryTimeout(1000);updateThumbnailLimits();
  // A live theme switch: rows, previews, glyphs and the Encrypt padlock follow without reopening the window.
  connect(&Theme::Notifier::instance(),&Theme::Notifier::changed,this,[this]{for(auto* row:rowWidgets_)row->retheme();linesShown_.clear();toShown_.clear();updateLines();updateBand();});
  resize(Ui::scaled(760),Ui::scaled(640));setMinimumWidth(Ui::scaled(460));stack_->setMinimumHeight(Ui::scaled(120));
  placeBand();updateLines();updateBand();
 }
-PageComposer::~PageComposer()=default;
+PageComposer::~PageComposer(){cancelThumbnails();thumbPool_.waitForDone();}
 void PageComposer::load(){
  if(!live_)return;
  // Until the fresh draft arrives, Share waits: rows may have lost their copies while the window was closed.
@@ -663,28 +688,111 @@ void PageComposer::syncRows(){
  int focusRow=-1;QString focusName;if(auto* f=QApplication::focusWidget())for(int i=0;i<rowWidgets_.size();++i)if(rowWidgets_[i]->isAncestorOf(f)){focusRow=i;focusName=f->objectName();}
  while(rowWidgets_.size()>rows.size()){auto* row=rowWidgets_.takeLast();rowsLayout_->removeWidget(row);row->deleteLater();}
  while(rowWidgets_.size()<rows.size()){auto* row=new RowWidget(this,list_);rowsLayout_->insertWidget(int(rowWidgets_.size()),row);rowWidgets_.append(row);}
+ stack_->setCurrentWidget(rows.isEmpty()?empty_:static_cast<QWidget*>(scroll_));keeps_->setVisible(!rows.isEmpty());
  renumber();
  if(focusRow>=0&&focusRow<rowWidgets_.size())if(auto* w=rowWidgets_[focusRow]->findChild<QWidget*>(focusName);w&&w->isEnabled()&&w->isVisible())w->setFocus();
- stack_->setCurrentWidget(rows.isEmpty()?empty_:static_cast<QWidget*>(scroll_));keeps_->setVisible(!rows.isEmpty());
  if(auto* hint=empty_->findChild<QLabel*>("pageEmptyText"))hint->setText(emptyHint());
  updateUnfinished();
  // An empty draft opens with focus on its one way forward.
  if(focusOnOpen_&&loaded_){focusOnOpen_=false;if(rows.isEmpty()&&title_->text().isEmpty())if(auto* add=empty_->findChild<QPushButton*>("pageEmptyAddImages"))add->setFocus(Qt::OtherFocusReason);}
 }
+void PageComposer::updateThumbnailLimits(){
+ if(thumbLimitsPinned_)return;
+ const bool allCores=session_.document().value("preferences").toObject().value("unhingedMode").toBool(false);
+ if(thumbAllCores_&&*thumbAllCores_==allCores)return;
+ thumbAllCores_=allCores;
+ thumbPool_.setMaxThreadCount(thumbnailWorkerCount(allCores,cpu::logicalCpus()));
+ QMutexLocker lock(&thumbGate_->mutex);thumbGate_->budgetBytes=thumbnailMemoryBudget(cpu::memoryAvailable());thumbGate_->cv.wakeAll();
+}
+void PageComposer::setThumbnailLimitsForTesting(int maxWorkers,std::uint64_t budgetBytes){
+ thumbLimitsPinned_=true;thumbPool_.setMaxThreadCount(std::max(1,maxWorkers));
+ QMutexLocker lock(&thumbGate_->mutex);thumbGate_->budgetBytes=std::max<std::uint64_t>(1,budgetBytes);thumbGate_->cv.wakeAll();
+}
+void PageComposer::setThumbnailHooksForTesting(std::function<QSize(const QString&)> size,std::function<QImage(const QString&,int,const std::atomic<bool>&)> decode){
+ thumbGate_->sizeHook=std::move(size);thumbGate_->decodeHook=std::move(decode);
+}
+void PageComposer::cancelThumbnails(){
+ ++thumbGen_;
+ {QMutexLocker lock(&thumbGate_->mutex);thumbCancel_->store(true,std::memory_order_release);thumbGate_->cv.wakeAll();}
+ thumbCancel_=std::make_shared<std::atomic<bool>>(false);
+ thumbPool_.clear();thumbLoading_.clear();
+}
+void PageComposer::scheduleThumbnails(){
+ if(!isVisible()||rowWidgets_.isEmpty()||rows_.isEmpty())return;
+ if(list_->layout())list_->layout()->activate();
+ const int baseSide=Ui::scaled(Ui::textScale()>=1.25?32:64);
+ const int side=std::max(baseSide*2,int(std::ceil(baseSide*std::max<qreal>(1.0,devicePixelRatioF()))));
+ const int viewTop=scroll_->verticalScrollBar()?scroll_->verticalScrollBar()->value():0;
+ const int viewHeight=scroll_->viewport()?scroll_->viewport()->height():0,viewBottom=viewTop+viewHeight;
+ const int count=std::min<int>(int(rowWidgets_.size()),int(rows_.size()));
+ QList<int> visible,rest;
+ for(int i=0;i<count;++i){
+  const QRect g=rowWidgets_[i]->geometry();
+  if(viewHeight>0&&g.height()>0&&g.bottom()>=viewTop&&g.top()<=viewBottom)visible.append(i);
+  else rest.append(i);
+ }
+ const auto enqueue=[&](const QList<int>& indices,int priority){
+  for(int i:indices){
+   const auto path=rows_.at(i).toObject().value("previewPath").toString();
+   if(path.isEmpty()||thumbs_.contains(path)||thumbLoading_.contains(path))continue;
+   thumbLoading_.insert(path);
+   const auto gen=thumbGen_;auto gate=thumbGate_;auto cancel=thumbCancel_;
+   auto sizeHook=gate->sizeHook;auto decodeHook=gate->decodeHook;QPointer<PageComposer> self(this);
+   thumbPool_.start(QRunnable::create([this,self,path,side,gen,gate,cancel,sizeHook,decodeHook]{
+    if(cancel->load(std::memory_order_acquire))return;
+    QImageReader reader;QSize s;
+    if(sizeHook){s=sizeHook(path);}
+    else{const QFileInfo file(path);if(file.isFile()&&file.size()<=8*1024*1024){reader.setFileName(path);preparePreviewReader(reader,path);reader.setAutoTransform(true);s=reader.size();}}
+    QImage image;
+    if(s.isValid()&&s.width()>0&&s.height()>0&&(sizeHook||qint64(s.width())*s.height()<=16000000)&&!cancel->load(std::memory_order_acquire)){
+     const std::uint64_t need=std::max<std::uint64_t>(1,thumbnailEstimateBytes(s));
+     bool acquired=false;
+     {QMutexLocker lock(&gate->mutex);
+      const bool oversized=need>gate->budgetBytes;
+      if(oversized)++gate->oversizedWaiting;
+      while(!cancel->load(std::memory_order_acquire)&&gate->inFlightDecodes>0&&
+            ((gate->oversizedWaiting>0&&!oversized)||gate->inFlightBytes>gate->budgetBytes||need>gate->budgetBytes-gate->inFlightBytes))
+       gate->cv.wait(&gate->mutex);
+      if(oversized)--gate->oversizedWaiting;
+      if(!cancel->load(std::memory_order_acquire)){++gate->inFlightDecodes;gate->inFlightBytes+=need;acquired=true;}
+      else if(oversized)gate->cv.wakeAll();
+     }
+     if(acquired){
+      const auto release=qScopeGuard([&]{QMutexLocker lock(&gate->mutex);gate->inFlightBytes-=need;--gate->inFlightDecodes;gate->cv.wakeAll();});
+      if(!cancel->load(std::memory_order_acquire)){
+       if(decodeHook){image=decodeHook(path,side,*cancel);}
+       else{reader.setScaledSize(s.scaled(side,side,Qt::KeepAspectRatio).expandedTo(QSize(1,1)));image=reader.read();if(image.depth()>32)image=image.convertToFormat(QImage::Format_ARGB32);}
+      }
+     }
+    }
+    if(cancel->load(std::memory_order_acquire))return;
+    QMetaObject::invokeMethod(this,[self,path,gen,image=std::move(image)]{
+     if(!self||gen!=self->thumbGen_)return;
+     self->thumbLoading_.remove(path);self->thumbs_.insert(path,image);
+     for(int r=0;r<self->rowWidgets_.size()&&r<self->rows_.size();++r)
+      if(self->rows_.at(r).toObject().value("previewPath").toString()==path)self->rowWidgets_[r]->setThumbnail(image);
+    },Qt::QueuedConnection);
+   }),priority);
+  }
+ };
+ enqueue(visible,1);enqueue(rest,0);
+}
 void PageComposer::renumber(){
  const auto rows=draft_.value("rows").toArray();
+ QSet<QString> present;
  for(int i=0;i<rowWidgets_.size();++i){
   const auto resolved=rows_.at(i).toObject();rowWidgets_[i]->set(i,int(rowWidgets_.size()),rows.at(i).toObject(),resolved);rowWidgets_[i]->setMarked(marked_.contains(i));rowWidgets_[i]->setSuggested(overRows_.contains(i));
   const auto path=resolved.value("previewPath").toString();
+  if(!path.isEmpty())present.insert(path);
   if(path.isEmpty())rowWidgets_[i]->setThumbnail({});
   else if(const auto it=thumbs_.constFind(path);it!=thumbs_.constEnd())rowWidgets_[i]->setThumbnail(*it);
   // A row widget reused for another item drops the old preview at once and shows the type glyph until its own arrives.
-  else if(rowWidgets_[i]->setThumbnail({}),!thumbLoading_.contains(path)){
-   thumbLoading_.insert(path);auto image=std::make_shared<QImage>();const int side=Ui::scaled(64)*2;
-   session_.background([path,image,side](Error&){QFileInfo file(path);if(!file.isFile()||file.size()>8*1024*1024)return QJsonObject{};QImageReader reader(path);preparePreviewReader(reader,path);const auto s=reader.size();if(!s.isValid()||qint64(s.width())*s.height()>16000000)return QJsonObject{};reader.setScaledSize(s.scaled(side,side,Qt::KeepAspectRatio).expandedTo(QSize(1,1)));*image=reader.read();return QJsonObject{};},
-    this,[this,path,image](Error,QJsonObject){thumbLoading_.remove(path);thumbs_.insert(path,*image);const auto list=rows_;for(int r=0;r<rowWidgets_.size()&&r<list.size();++r)if(list.at(r).toObject().value("previewPath").toString()==path)rowWidgets_[r]->setThumbnail(*image);});
-  }
+  else rowWidgets_[i]->setThumbnail({});
  }
+ if(rowWidgets_.isEmpty()||!present.isEmpty())for(auto it=thumbs_.begin();it!=thumbs_.end();){if(present.contains(it.key()))++it;else it=thumbs_.erase(it);}
+ const bool stale=std::any_of(thumbLoading_.cbegin(),thumbLoading_.cend(),[&](const QString& p){return !present.contains(p);});
+ if(present.isEmpty()||stale)cancelThumbnails();
+ if(isVisible()&&!present.isEmpty())scheduleThumbnails();
  // Rows that went count as gone for the next fit: items added after a removal widen and grow it again (Sol S3).
  fittedRows_=std::min(fittedRows_,int(rowWidgets_.size()));
  rebuildTabOrder();
@@ -1068,6 +1176,7 @@ void PageComposer::showEvent(QShowEvent* e){
  // sized when its first read arrives. Restored from minimized (a spontaneous show) it keeps its size.
  if(!e->spontaneous()){if(loaded_)fitToContent(true);fitOnRead_=!loaded_;}
  QWidget::showEvent(e);
+ scheduleThumbnails();
  // Opened or shown again: read the draft fresh. What it showed before it closed may be out of date (an item
  // forgotten, its copy cleaned up, another writer's change).
  load();QTimer::singleShot(0,this,[this]{placeBand();fitNotes();ensureFits();});}
@@ -1123,7 +1232,7 @@ void PageComposer::fitToContent(bool shrink){
   if(frame.bottom()>area.bottom())move(x(),std::max(area.top(),y()-(frame.bottom()-area.bottom())));}
 }
 void PageComposer::changeEvent(QEvent* e){if(e->type()==QEvent::ActivationChange&&!isActiveWindow()&&saveDelay_->isActive()){saveDelay_->stop();save();}if(e->type()==QEvent::PaletteChange&&share_)updateBand();QWidget::changeEvent(e);}
-void PageComposer::hideEvent(QHideEvent* e){if(saveDelay_->isActive()){saveDelay_->stop();save();}focusOnOpen_=true;
+void PageComposer::hideEvent(QHideEvent* e){cancelThumbnails();if(saveDelay_->isActive()){saveDelay_->stop();save();}focusOnOpen_=true;
  // A size the person gave it stays for the next time it opens.
  if(personSized())sizeChosen_=true;QWidget::hideEvent(e);}
 namespace {

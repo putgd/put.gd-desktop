@@ -6,10 +6,14 @@
 #include <QList>
 #include <QPointer>
 #include <QSet>
+#include <QThreadPool>
 #include <QWidget>
 #include <QHash>
 #include <QImage>
+#include <atomic>
+#include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 class QLabel;class QLineEdit;class QDragEnterEvent;class QDragMoveEvent;class QDropEvent;class QPushButton;class QScrollArea;class QStackedWidget;class QVBoxLayout;class QHBoxLayout;class QBoxLayout;class QTimer;class QComboBox;
 namespace putgd {
@@ -56,6 +60,11 @@ public:
  // 1080p screen's, since the offscreen screen is 800×600).
  void setScreenRoom(const QSize& room){room_=room;}
  bool previewsLoading() const {return !thumbLoading_.isEmpty();}
+ static int thumbnailWorkerCount(bool allCores,int cores);
+ static std::uint64_t thumbnailMemoryBudget(qint64 memoryAvailable);
+ static std::uint64_t thumbnailEstimateBytes(const QSize& size);
+ void setThumbnailLimitsForTesting(int maxWorkers,std::uint64_t budgetBytes);
+ void setThumbnailHooksForTesting(std::function<QSize(const QString&)> size,std::function<QImage(const QString&,int,const std::atomic<bool>&)> decode);
  // Unsaved title, caption, ordering, removal or destination edits not yet acknowledged by the resident (#2976).
  bool hasUnsavedEdits() const {return pendingEdits();}
  // The status lines as the window shows them, for the catalog and tests.
@@ -202,8 +211,15 @@ private:
  bool readRetrying_=false;int readRetryMs_=500;
  // Why the last page.draft set failed; it blocks Share until a save succeeds.
  QString saveError_;
- // Previews by path, loaded off the UI thread once.
+ // Previews by path, decoded visible-first on a bounded dedicated pool.
+ struct ThumbGate;
+ void updateThumbnailLimits();
+ void scheduleThumbnails();
+ void cancelThumbnails();
  QHash<QString,QImage> thumbs_;QSet<QString> thumbLoading_;
+ std::shared_ptr<ThumbGate> thumbGate_;std::shared_ptr<std::atomic<bool>> thumbCancel_;
+ QThreadPool thumbPool_;
+ quint64 thumbGen_=0;std::optional<bool> thumbAllCores_;bool thumbLimitsPinned_=false;
  QList<Line> blocking_,notes_;
  bool sharing_=false,live_=true,focusOnOpen_=true;
  // A page.draft get is on its way (the window opened, or an agent asked): Share waits for it.

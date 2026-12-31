@@ -5,6 +5,7 @@
 #include <QFocusEvent>
 #include <QFontInfo>
 #include <QJsonArray>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QMimeData>
@@ -15,9 +16,18 @@
 #include <QScopeGuard>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QTextEdit>
 #include <QTimer>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include "ui/Fonts.h"
 #include "ui/PageComposer.h"
 #include "ui/Ui.h"
@@ -494,6 +504,309 @@ private slots:
   QApplication::setFont(changed);QCoreApplication::processEvents();
   QCOMPARE(standalone.font().pixelSize(),changed.pixelSize());
   QVERIFY2(standalone.font().families().first()==QStringLiteral("DejaVu Serif")&&standalone.font().families().contains(emojiFamily),qPrintable(standalone.font().families().join(",")));
+ }
+ // 10WH: album thumbnail worker cap (#1937) and overflow-safe memory budget helpers.
+ void thumbnailLimitsRespectCpuShareAndMemoryBudget(){
+  constexpr std::uint64_t MiB=1024ULL*1024;
+  QCOMPARE(PageComposer::thumbnailWorkerCount(false,1),1);
+  QCOMPARE(PageComposer::thumbnailWorkerCount(true,1),1);
+  QCOMPARE(PageComposer::thumbnailWorkerCount(false,2),1);
+  QCOMPARE(PageComposer::thumbnailWorkerCount(true,2),2);
+  QCOMPARE(PageComposer::thumbnailWorkerCount(false,4),2);
+  QCOMPARE(PageComposer::thumbnailWorkerCount(true,4),4);
+  QCOMPARE(PageComposer::thumbnailWorkerCount(false,6),4);
+  QCOMPARE(PageComposer::thumbnailWorkerCount(true,6),4);
+  QCOMPARE(PageComposer::thumbnailWorkerCount(false,16),4);
+  QCOMPARE(PageComposer::thumbnailWorkerCount(true,16),4);
+  QCOMPARE(PageComposer::thumbnailMemoryBudget(-1),std::uint64_t(64)*MiB);
+  QCOMPARE(PageComposer::thumbnailMemoryBudget(0),std::uint64_t(64)*MiB);
+  QCOMPARE(PageComposer::thumbnailMemoryBudget(64LL*1024*1024),std::uint64_t(32)*MiB);
+  QCOMPARE(PageComposer::thumbnailMemoryBudget(512LL*1024*1024),std::uint64_t(64)*MiB);
+  QCOMPARE(PageComposer::thumbnailMemoryBudget(16LL*1024*1024*1024),std::uint64_t(128)*MiB);
+  QCOMPARE(PageComposer::thumbnailEstimateBytes(QSize()),std::uint64_t(0));
+  QCOMPARE(PageComposer::thumbnailEstimateBytes(QSize(0,100)),std::uint64_t(0));
+  QCOMPARE(PageComposer::thumbnailEstimateBytes(QSize(-4,10)),std::uint64_t(0));
+  QCOMPARE(PageComposer::thumbnailEstimateBytes(QSize(3840,2160)),std::uint64_t(3840)*2160*4);
+  QCOMPARE(PageComposer::thumbnailEstimateBytes(QSize(std::numeric_limits<int>::max(),std::numeric_limits<int>::max())),std::numeric_limits<std::uint64_t>::max());
+ }
+ // 10WH: visible rows enqueue ahead of off-screen rows (whether at the top or scrolled to the bottom),
+ // and real PNG files decode end-to-end onto row thumbnails.
+ void visibleThumbnailsQueueBeforeOffscreenRows(){
+  QStringList names;for(int i=0;i<30;++i)names<<QStringLiteral("p%1.png").arg(i);
+  // Part A: visible top rows decode before far off-screen bottom rows.
+  {
+   std::mutex logMutex;QStringList decoded;
+   Harness h(names);
+   for(const auto& n:names)h.resident.items[n]["previewPath"]=QStringLiteral("/synthetic/%1").arg(n);
+   h.composer.resize(Ui::scaled(760),Ui::scaled(420));
+   h.composer.setThumbnailLimitsForTesting(1,128ULL*1024*1024);
+   h.composer.setThumbnailHooksForTesting(
+    [](const QString&){return QSize(64,64);},
+    [&](const QString& path,int,const std::atomic<bool>&){
+     {std::lock_guard<std::mutex> lock(logMutex);decoded.append(path);}
+     QImage img(4,4,QImage::Format_RGB32);img.fill(Qt::blue);return img;
+    });
+   QVERIFY(h.open());
+   PUTGD_TRY_VERIFY(!h.composer.previewsLoading());
+   std::lock_guard<std::mutex> lock(logMutex);
+   QCOMPARE(decoded.size(),30);
+   QVERIFY(decoded.indexOf("/synthetic/p0.png")<decoded.indexOf("/synthetic/p29.png"));
+   QVERIFY(decoded.indexOf("/synthetic/p1.png")<decoded.indexOf("/synthetic/p29.png"));
+   QVERIFY(decoded.indexOf("/synthetic/p2.png")<decoded.indexOf("/synthetic/p28.png"));
+  }
+  // Part B: when scrolled to the bottom, visible bottom rows enqueue ahead of off-screen top rows,
+  // and remaining off-screen rows decode in order.
+  {
+   std::mutex logMutex;QStringList decoded;
+   Harness h(names);
+   h.composer.resize(Ui::scaled(760),Ui::scaled(420));
+   h.composer.setThumbnailLimitsForTesting(1,128ULL*1024*1024);
+   h.composer.setThumbnailHooksForTesting(
+    [](const QString&){return QSize(64,64);},
+    [&](const QString& path,int,const std::atomic<bool>&){
+     {std::lock_guard<std::mutex> lock(logMutex);decoded.append(path);}
+     QImage img(4,4,QImage::Format_RGB32);img.fill(Qt::green);return img;
+    });
+   QVERIFY(h.open());
+   auto* area=h.composer.findChild<QScrollArea*>("pageItemsScroll");QVERIFY(area);
+   auto* bar=area->verticalScrollBar();PUTGD_TRY_VERIFY(bar->maximum()>0);
+   bar->setValue(bar->maximum());QCoreApplication::processEvents();
+   for(int i=0;i<names.size();++i)h.resident.items[names[i]]["previewPath"]=QStringLiteral("/synthetic/q%1.png").arg(i);
+   ++h.resident.revision;
+   h.composer.apply(h.resident.answer());
+   PUTGD_TRY_VERIFY(!h.composer.previewsLoading());
+   std::lock_guard<std::mutex> lock(logMutex);
+   QCOMPARE(decoded.size(),30);
+   QVERIFY(decoded.indexOf("/synthetic/q29.png")<decoded.indexOf("/synthetic/q0.png"));
+   QVERIFY(decoded.indexOf("/synthetic/q28.png")<decoded.indexOf("/synthetic/q0.png"));
+   QVERIFY(decoded.indexOf("/synthetic/q0.png")<decoded.indexOf("/synthetic/q5.png"));
+   QVERIFY(decoded.indexOf("/synthetic/q5.png")<decoded.indexOf("/synthetic/q10.png"));
+  }
+  // Part C: real PNG files decode through QImageReader + preparePreviewReader without hooks.
+  {
+   QTemporaryDir dir;QVERIFY(dir.isValid());
+   QStringList files;
+   for(int i=0;i<4;++i){
+    const auto name=QStringLiteral("real%1.png").arg(i);files<<name;
+    QImage src(32,32,QImage::Format_ARGB32);src.fill(QColor(220,40,40));
+    QVERIFY(src.save(dir.filePath(name),"PNG"));
+   }
+   Harness h(files);
+   for(const auto& n:files)h.resident.items[n]["previewPath"]=dir.filePath(n);
+   QVERIFY(h.open());
+   PUTGD_TRY_VERIFY(!h.composer.previewsLoading());
+   const auto thumbs=h.composer.findChildren<QLabel*>("pageRowThumbnail");
+   QCOMPARE(thumbs.size(),4);
+   for(auto* label:thumbs){
+    const QImage img=label->pixmap().toImage();
+    QVERIFY(!img.isNull());
+    const QRgb center=img.pixel(img.width()/2,img.height()/2);
+    QVERIFY2(qRed(center)>180&&qGreen(center)<90&&qBlue(center)<90,qPrintable(QStringLiteral("rgb=%1,%2,%3").arg(qRed(center)).arg(qGreen(center)).arg(qBlue(center))));
+   }
+  }
+ }
+ // 10WH: concurrent 4K decodes stay within the byte budget, run >1 worker when budget allows,
+ // and allow a single oversized image through when inFlight == 0 so it never deadlocks.
+ void albumThumbnailsBoundMemoryAndNeverDeadlockOversized(){
+  // Part A: 32 MiB budget allows only 1 concurrent 4K (31.6 MiB) decode across 4 workers.
+  {
+   QStringList names{"k0.png","k1.png","k2.png","k3.png"};
+   std::mutex m;int active=0,peak=0,done=0;
+   Harness h(names);
+   for(const auto& n:names)h.resident.items[n]["previewPath"]=QStringLiteral("/synthetic/%1").arg(n);
+   h.composer.setThumbnailLimitsForTesting(4,32ULL*1024*1024);
+   h.composer.setThumbnailHooksForTesting(
+    [](const QString&){return QSize(3840,2160);},
+    [&](const QString&,int,const std::atomic<bool>&){
+     {std::lock_guard<std::mutex> lock(m);++active;peak=std::max(peak,active);}
+     std::this_thread::sleep_for(std::chrono::milliseconds(15));
+     {std::lock_guard<std::mutex> lock(m);--active;++done;}
+     QImage img(4,4,QImage::Format_RGB32);img.fill(Qt::red);return img;
+    });
+   QVERIFY(h.open());
+   PUTGD_TRY_VERIFY(!h.composer.previewsLoading());
+   QCOMPARE(done,4);QCOMPARE(peak,1);
+  }
+  // Part B: 64 MiB budget runs 2 concurrent 4K decodes (never 3 or 4) across 4 workers.
+  {
+   QStringList names{"m0.png","m1.png","m2.png","m3.png","m4.png","m5.png"};
+   std::mutex m;std::condition_variable cv;int active=0,peak=0,done=0;bool reachedTwo=false;
+   Harness h(names);
+   for(const auto& n:names)h.resident.items[n]["previewPath"]=QStringLiteral("/synthetic/%1").arg(n);
+   h.composer.setThumbnailLimitsForTesting(4,64ULL*1024*1024);
+   h.composer.setThumbnailHooksForTesting(
+    [](const QString&){return QSize(3840,2160);},
+    [&](const QString&,int,const std::atomic<bool>&){
+     {std::unique_lock<std::mutex> lock(m);++active;peak=std::max(peak,active);
+      if(active==2){reachedTwo=true;cv.notify_all();}
+      else if(!reachedTwo){cv.wait_for(lock,std::chrono::seconds(3),[&]{return reachedTwo;});}}
+     std::this_thread::sleep_for(std::chrono::milliseconds(15));
+     {std::lock_guard<std::mutex> lock(m);--active;++done;}
+     QImage img(4,4,QImage::Format_RGB32);img.fill(Qt::blue);return img;
+    });
+   QVERIFY(h.open());
+   PUTGD_TRY_VERIFY(!h.composer.previewsLoading());
+   QVERIFY(reachedTwo);QCOMPARE(done,6);QCOMPARE(peak,2);
+  }
+  // Part C: an oversized 64 MB image (> 32 MiB budget) runs solo when inFlight == 0 and never deadlocks.
+  {
+   QStringList names{"s0.png","huge.png","s1.png"};
+   std::mutex m;int active=0,hugePeak=0,done=0;
+   Harness h(names);
+   for(const auto& n:names)h.resident.items[n]["previewPath"]=QStringLiteral("/synthetic/%1").arg(n);
+   h.composer.setThumbnailLimitsForTesting(2,32ULL*1024*1024);
+   h.composer.setThumbnailHooksForTesting(
+    [](const QString& path){return path.endsWith("huge.png")?QSize(4000,4000):QSize(1000,1000);},
+    [&](const QString& path,int,const std::atomic<bool>&){
+     const bool huge=path.endsWith("huge.png");
+     {std::lock_guard<std::mutex> lock(m);++active;if(huge)hugePeak=std::max(hugePeak,active);}
+     std::this_thread::sleep_for(std::chrono::milliseconds(15));
+     {std::lock_guard<std::mutex> lock(m);if(huge)hugePeak=std::max(hugePeak,active);--active;++done;}
+     QImage img(4,4,QImage::Format_RGB32);img.fill(Qt::magenta);return img;
+    });
+   QVERIFY(h.open());
+   PUTGD_TRY_VERIFY(!h.composer.previewsLoading());
+   QCOMPARE(done,3);QCOMPARE(hugePeak,1);
+  }
+ }
+ // 10WH: a 50-picture album load saturating all album thumbnail workers never blocks or starves UiSession::background
+ // (the pool used by HistoryWindow, HistoryModel and ErrorLogPage).
+ void albumThumbnailsNeverStarveHistoryOrEditorPreviews(){
+  QStringList names;for(int i=0;i<50;++i)names<<QStringLiteral("img%1.png").arg(i);
+  std::mutex gateMutex;std::condition_variable gateCv;int blocked=0;bool release=false;
+  Harness h(names);
+  const auto unblock=qScopeGuard([&]{{std::lock_guard<std::mutex> lock(gateMutex);release=true;}gateCv.notify_all();});
+  for(const auto& n:names)h.resident.items[n]["previewPath"]=QStringLiteral("/synthetic/%1").arg(n);
+  h.composer.setThumbnailLimitsForTesting(3,128ULL*1024*1024);
+  h.composer.setThumbnailHooksForTesting(
+   [](const QString&){return QSize(3840,2160);},
+   [&](const QString&,int,const std::atomic<bool>&){
+    {std::unique_lock<std::mutex> lock(gateMutex);++blocked;gateCv.notify_all();
+     gateCv.wait_for(lock,std::chrono::seconds(5),[&]{return release;});--blocked;}
+    QImage img(4,4,QImage::Format_RGB32);img.fill(Qt::cyan);return img;
+   });
+  QVERIFY(h.open());
+  PUTGD_TRY_VERIFY([&]{std::lock_guard<std::mutex> lock(gateMutex);return blocked==3;}());
+  QVERIFY(h.composer.previewsLoading());
+  int interactiveDone=0;
+  for(int i=0;i<5;++i){
+   h.session.background([](Error&){return QJsonObject{{"ok",true}};},&h.composer,[&](Error e,QJsonObject r){if(!e&&r.value("ok").toBool())++interactiveDone;});
+  }
+  PUTGD_TRY_COMPARE(interactiveDone,5);
+  {std::lock_guard<std::mutex> lock(gateMutex);QCOMPARE(blocked,3);release=true;}
+  gateCv.notify_all();
+  PUTGD_TRY_VERIFY(!h.composer.previewsLoading());
+ }
+ // 10WH: closing, clearing, replacing, or destroying the album stops remaining thumbnail work immediately.
+ void closingClearingReplacingAndDestroyingCancelsPendingThumbnails(){
+  QStringList names;for(int i=0;i<20;++i)names<<QStringLiteral("c%1.png").arg(i);
+  // Part A: closing (hideEvent) cancels queued items immediately and drops stale completions.
+  {
+   std::mutex gateMutex;std::condition_variable gateCv;int decodedCount=0;bool release=false;
+   Harness h(names);
+   const auto unblock=qScopeGuard([&]{{std::lock_guard<std::mutex> lock(gateMutex);release=true;}gateCv.notify_all();});
+   for(const auto& n:names)h.resident.items[n]["previewPath"]=QStringLiteral("/synthetic/%1").arg(n);
+   h.composer.setThumbnailLimitsForTesting(1,128ULL*1024*1024);
+   h.composer.setThumbnailHooksForTesting(
+    [](const QString&){return QSize(64,64);},
+    [&](const QString&,int,const std::atomic<bool>&){
+     std::unique_lock<std::mutex> lock(gateMutex);++decodedCount;gateCv.notify_all();
+     gateCv.wait_for(lock,std::chrono::seconds(5),[&]{return release;});
+     QImage img(4,4,QImage::Format_RGB32);img.fill(Qt::red);return img;
+    });
+   QVERIFY(h.open());
+   PUTGD_TRY_VERIFY([&]{std::lock_guard<std::mutex> lock(gateMutex);return decodedCount>=1;}());
+   h.composer.close();
+   QVERIFY(!h.composer.previewsLoading());
+   {std::lock_guard<std::mutex> lock(gateMutex);release=true;}
+   gateCv.notify_all();
+   PUTGD_VERIFY_STEADY([&]{std::lock_guard<std::mutex> lock(gateMutex);return decodedCount<=1;}(),80);
+  }
+  // Part B: clearing the album (empty draft) cancels remaining queued work immediately.
+  {
+   std::mutex gateMutex;std::condition_variable gateCv;int decodedCount=0;bool release=false;
+   Harness h(names);
+   const auto unblock=qScopeGuard([&]{{std::lock_guard<std::mutex> lock(gateMutex);release=true;}gateCv.notify_all();});
+   for(const auto& n:names)h.resident.items[n]["previewPath"]=QStringLiteral("/synthetic/%1").arg(n);
+   h.composer.setThumbnailLimitsForTesting(1,128ULL*1024*1024);
+   h.composer.setThumbnailHooksForTesting(
+    [](const QString&){return QSize(64,64);},
+    [&](const QString&,int,const std::atomic<bool>&){
+     std::unique_lock<std::mutex> lock(gateMutex);++decodedCount;gateCv.notify_all();
+     gateCv.wait_for(lock,std::chrono::seconds(5),[&]{return release;});
+     QImage img(4,4,QImage::Format_RGB32);img.fill(Qt::darkRed);return img;
+    });
+   QVERIFY(h.open());
+   PUTGD_TRY_VERIFY([&]{std::lock_guard<std::mutex> lock(gateMutex);return decodedCount>=1;}());
+   h.resident.draft["rows"]=QJsonArray{};++h.resident.revision;
+   h.composer.apply(h.resident.answer());
+   QVERIFY(!h.composer.previewsLoading());
+   {std::lock_guard<std::mutex> lock(gateMutex);release=true;}
+   gateCv.notify_all();
+   PUTGD_VERIFY_STEADY([&]{std::lock_guard<std::mutex> lock(gateMutex);return decodedCount<=1;}(),80);
+  }
+  // Part C: replacing the page cancels the old page's queued work and decodes only the new page.
+  {
+   std::mutex gateMutex;std::condition_variable gateCv;bool enteredOld=false,release=false;QStringList decoded;
+   Harness h(names);
+   const auto unblock=qScopeGuard([&]{{std::lock_guard<std::mutex> lock(gateMutex);release=true;}gateCv.notify_all();});
+   for(const auto& n:names)h.resident.items[n]["previewPath"]=QStringLiteral("/synthetic/old/%1").arg(n);
+   h.composer.setThumbnailLimitsForTesting(1,128ULL*1024*1024);
+   h.composer.setThumbnailHooksForTesting(
+    [](const QString&){return QSize(64,64);},
+    [&](const QString& path,int,const std::atomic<bool>&){
+     {std::unique_lock<std::mutex> lock(gateMutex);decoded.append(path);
+      if(path.contains("/old/")&&!enteredOld){enteredOld=true;gateCv.notify_all();
+       gateCv.wait_for(lock,std::chrono::seconds(5),[&]{return release;});}}
+     QImage img(4,4,QImage::Format_RGB32);img.fill(Qt::darkGreen);return img;
+    });
+   QVERIFY(h.open());
+   PUTGD_TRY_VERIFY([&]{std::lock_guard<std::mutex> lock(gateMutex);return enteredOld;}());
+   QJsonArray replacement;
+   for(int i=0;i<3;++i){
+    const auto n=QStringLiteral("n%1.png").arg(i);
+    auto it=item(n);it["previewPath"]=QStringLiteral("/synthetic/new/%1").arg(n);h.resident.items.insert(n,it);
+    replacement.append(QJsonObject{{"historyId",n},{"caption",""},{"name",n},{"type","image/png"},{"bytes",1000},{"sha256",QString(64,'1')}});
+   }
+   h.resident.draft["rows"]=replacement;++h.resident.revision;
+   h.composer.apply(h.resident.answer());
+   {std::lock_guard<std::mutex> lock(gateMutex);release=true;}
+   gateCv.notify_all();
+   PUTGD_TRY_VERIFY(!h.composer.previewsLoading());
+   std::lock_guard<std::mutex> lock(gateMutex);
+   int oldCount=0,newCount=0;
+   for(const auto& p:std::as_const(decoded)){if(p.contains("/old/"))++oldCount;if(p.contains("/new/"))++newCount;}
+   QCOMPARE(oldCount,1);QCOMPARE(newCount,3);
+  }
+  // Part D: destroying PageComposer while one worker is mid-decode and another waits on the memory budget
+  // wakes waiters, cancels cleanly, and joins without hang or UAF.
+  {
+   std::atomic<int> entered{0};
+   DraftResident resident;UiSession session{resident};
+   resident.destinations={destination("team","passed")};resident.defaultProfile="team";
+   QJsonArray rows;
+   for(int i=0;i<10;++i){
+    const auto n=QStringLiteral("u%1.png").arg(i);
+    auto it=item(n);it["previewPath"]=QStringLiteral("/synthetic/%1").arg(n);resident.items.insert(n,it);
+    rows.append(QJsonObject{{"historyId",n},{"caption",""},{"name",n},{"type","image/png"},{"bytes",1000},{"sha256",QString(64,'0')}});
+   }
+   resident.draft["rows"]=rows;
+   auto composer=std::make_unique<PageComposer>(session);
+   composer->setThumbnailLimitsForTesting(2,32ULL*1024*1024);
+   composer->setThumbnailHooksForTesting(
+    [](const QString&){return QSize(3840,2160);},
+    [&](const QString&,int,const std::atomic<bool>& cancelled){
+     ++entered;
+     for(int i=0;i<200&&!cancelled.load(std::memory_order_acquire);++i)std::this_thread::sleep_for(std::chrono::milliseconds(5));
+     QImage img(4,4,QImage::Format_RGB32);img.fill(Qt::yellow);return img;
+    });
+   composer->show();
+   PUTGD_TRY_VERIFY(composer->state().value("loaded").toBool());
+   PUTGD_TRY_VERIFY(entered.load()>=1);
+   putgd::test::settle(20);
+   composer.reset();
+   QCoreApplication::processEvents();
+  }
  }
 };
 QTEST_MAIN(PageComposerGui)
