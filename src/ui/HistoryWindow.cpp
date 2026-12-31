@@ -89,6 +89,7 @@
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
+#include <QWindow>
 #include <algorithm>
 #include <utility>
 namespace putgd {
@@ -278,6 +279,9 @@ void paintVideoBadge(QPainter& p,const QRect& picture,const QString& length){
  }
  p.restore();
 }
+#ifdef PUTGD_TESTING_HOOKS
+qreal previewScaleOverride=0.0;
+#endif
 // Keep source pixels so resizing an inspector or its dialog refits the image.
 class HistoryPreview final:public QLabel {
 public:
@@ -289,18 +293,77 @@ public:
  // The main window orders Tab once over the controls focusable then, which leaves this preview (unfocusable
  // until an image arrives) after the window's own controls. Each image puts it back after tabAfter (#2240).
  QWidget* tabAfter=nullptr;
- void setImage(const QImage& source,bool isVideo){image=source;recording=isVideo;setFocusPolicy(expandable()?Qt::StrongFocus:Qt::NoFocus);if(expandable()&&tabAfter)QWidget::setTabOrder(tabAfter,this);if(expandable()){QPixmap cursor(28,28);cursor.fill(Qt::transparent);QPainter p(&cursor);p.setRenderHint(QPainter::Antialiasing);QPainterPath zoom;zoom.addEllipse(QRectF(3,3,15,15));zoom.moveTo(16,16);zoom.lineTo(24,24);zoom.moveTo(7,10.5);zoom.lineTo(14,10.5);zoom.moveTo(10.5,7);zoom.lineTo(10.5,14);p.setPen(QPen(Qt::white,4,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));p.drawPath(zoom);p.setPen(QPen(Qt::black,1.8,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));p.drawPath(zoom);p.end();setCursor(QCursor(cursor,10,10));}else unsetCursor();refit();updateExpand();}
- void clearImage(){image={};pressed_=false;setFocusPolicy(Qt::NoFocus);unsetCursor();clear();updateExpand();}
+ void setImage(const QImage& source,bool isVideo){image=source;recording=isVideo;setFocusPolicy(expandable()?Qt::StrongFocus:Qt::NoFocus);if(expandable()&&tabAfter)QWidget::setTabOrder(tabAfter,this);if(expandable()){QPixmap cursor(28,28);cursor.fill(Qt::transparent);QPainter p(&cursor);p.setRenderHint(QPainter::Antialiasing);QPainterPath zoom;zoom.addEllipse(QRectF(3,3,15,15));zoom.moveTo(16,16);zoom.lineTo(24,24);zoom.moveTo(7,10.5);zoom.lineTo(14,10.5);zoom.moveTo(10.5,7);zoom.lineTo(10.5,14);p.setPen(QPen(Qt::white,4,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));p.drawPath(zoom);p.setPen(QPen(Qt::black,1.8,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));p.drawPath(zoom);p.end();setCursor(QCursor(cursor,10,10));}else unsetCursor();watchScreen();refit();updateExpand();}
+ void clearImage(){image={};pressed_=false;resetFitCache();setFocusPolicy(Qt::NoFocus);unsetCursor();clear();updateExpand();}
 protected:
- bool event(QEvent* event)override{const bool result=QLabel::event(event);if(event->type()==QEvent::Enter||event->type()==QEvent::Leave||event->type()==QEvent::FocusIn||event->type()==QEvent::FocusOut)updateExpand();return result;}
+ bool event(QEvent* event)override{
+  const bool result=QLabel::event(event);
+  const auto type=event->type();
+  if(type==QEvent::Enter||type==QEvent::Leave||type==QEvent::FocusIn||type==QEvent::FocusOut)updateExpand();
+#if QT_VERSION >= QT_VERSION_CHECK(6,6,0)
+  if(type==QEvent::DevicePixelRatioChange)refit();
+#endif
+  return result;
+ }
+ void showEvent(QShowEvent* event)override{QLabel::showEvent(event);watchScreen();refit();}
  void resizeEvent(QResizeEvent* event)override{QLabel::resizeEvent(event);refit();updateExpand();}
  void mousePressEvent(QMouseEvent* event)override{pressed_=expandable()&&event->button()==Qt::LeftButton;if(pressed_){pressPosition_=event->position().toPoint();setFocus(Qt::MouseFocusReason);event->accept();}else QLabel::mousePressEvent(event);}
  void mouseReleaseEvent(QMouseEvent* event)override{const bool pressed=std::exchange(pressed_,false);if(pressed&&expandable()&&event->button()==Qt::LeftButton&&rect().contains(event->position().toPoint())&&(event->position().toPoint()-pressPosition_).manhattanLength()<=QApplication::startDragDistance()){activate();event->accept();}else QLabel::mouseReleaseEvent(event);}
  void keyPressEvent(QKeyEvent* event)override{if(expandable()&&(event->key()==Qt::Key_Space||event->key()==Qt::Key_Return||event->key()==Qt::Key_Enter)){if(!event->isAutoRepeat())activate();event->accept();}else QLabel::keyPressEvent(event);}
- void paintEvent(QPaintEvent* event)override{QLabel::paintEvent(event);if(hasFocus()&&expandable()){QPainter painter(this);Ui::paintRoundedBox(&painter,QRectF(rect()).adjusted(1,1,-1,-1),{},Theme::current().accent,7);}}
+ void paintEvent(QPaintEvent* event)override{
+  if(!image.isNull()&&fittedDpr_>0.0&&std::abs(displayScale()-fittedDpr_)>=1e-6&&!refitPending_){
+   refitPending_=true;
+   QTimer::singleShot(0,this,[this]{refitPending_=false;refit();});
+  }
+  QLabel::paintEvent(event);
+  if(hasFocus()&&expandable()){QPainter painter(this);Ui::paintRoundedBox(&painter,QRectF(rect()).adjusted(1,1,-1,-1),{},Theme::current().accent,7);}
+ }
 private:
+ qreal displayScale()const{
+#ifdef PUTGD_TESTING_HOOKS
+  if(previewScaleOverride>0.0)return previewScaleOverride;
+#endif
+  const qreal dpr=devicePixelRatioF();
+  return (std::isfinite(dpr)&&dpr>=1.0)?dpr:1.0;
+ }
+ void watchScreen(){
+  auto* top=window();
+  auto* handle=top?top->windowHandle():nullptr;
+  if(!handle||handle==screenHandle_)return;
+  if(screenConnection_)disconnect(screenConnection_);
+  screenHandle_=handle;
+  screenConnection_=connect(handle,&QWindow::screenChanged,this,[this]{refit();});
+ }
+ void resetFitCache(){fittedImageKey_=0;fittedTarget_={};fittedDpr_=0.0;fittedRecording_=false;fittedDuration_.clear();}
  bool pressed_=false;QPoint pressPosition_;
- void refit(){if(image.isNull())return;const auto available=contentsRect().size()-QSize(2*margin(),2*margin());auto picture=QPixmap::fromImage(image).scaled(thumbnail?QSize(available.height(),available.height()):available,Qt::KeepAspectRatio,Qt::SmoothTransformation);if(recording){QPainter painter(&picture);paintVideoBadge(painter,QRect(QPoint(),picture.size()),HistoryModel::duration(image.text(HistoryModel::durationKey).toLongLong()));}setPixmap(picture);}
+ QPointer<QWindow> screenHandle_;QMetaObject::Connection screenConnection_;
+ qint64 fittedImageKey_=0;QSize fittedTarget_;qreal fittedDpr_=0.0;bool fittedRecording_=false;QString fittedDuration_;
+ bool refitPending_=false;
+ void refit(){
+  if(image.isNull())return;
+  const auto available=contentsRect().size()-QSize(2*margin(),2*margin());
+  const auto logicalTarget=thumbnail?QSize(available.height(),available.height()):available;
+  if(logicalTarget.width()<=0||logicalTarget.height()<=0){resetFitCache();if(!pixmap().isNull())setPixmap({});return;}
+  const qreal dpr=displayScale();
+  const QSize physicalTarget(qMax(1,int(std::lround(logicalTarget.width()*dpr))),
+                             qMax(1,int(std::lround(logicalTarget.height()*dpr))));
+  const qint64 imageKey=image.cacheKey();
+  const QString duration=recording?HistoryModel::duration(image.text(HistoryModel::durationKey).toLongLong()):QString{};
+  if(!pixmap().isNull()&&fittedImageKey_==imageKey&&fittedTarget_==physicalTarget
+     &&std::abs(fittedDpr_-dpr)<1e-6&&fittedRecording_==recording&&fittedDuration_==duration)
+   return;
+  auto picture=QPixmap::fromImage(image.scaled(physicalTarget,Qt::KeepAspectRatio,Qt::SmoothTransformation));
+  picture.setDevicePixelRatio(dpr);
+  if(recording&&!picture.isNull()){
+   QPainter painter(&picture);
+   const QSize logical(qMax(1,int(std::floor(picture.width()/dpr))),
+                       qMax(1,int(std::floor(picture.height()/dpr))));
+   paintVideoBadge(painter,QRect(QPoint(),logical),duration);
+  }
+  fittedImageKey_=imageKey;fittedTarget_=physicalTarget;fittedDpr_=dpr;
+  fittedRecording_=recording;fittedDuration_=duration;
+  setPixmap(picture);
+ }
 };
 // The inspector title is the file name, which can be one run with no break
 // opportunity (a hash, or a UUID after "name-", since a hyphen never breaks
@@ -3405,4 +3468,7 @@ QStringList HistoryWindow::pagesLine(const QList<QJsonArray>& onPages,int items,
  }
  return lines;
 }
+#ifdef PUTGD_TESTING_HOOKS
+void HistoryWindow::setPreviewScaleOverrideForTesting(qreal scale){previewScaleOverride=scale;}
+#endif
 }

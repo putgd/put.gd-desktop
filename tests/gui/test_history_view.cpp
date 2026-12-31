@@ -27,6 +27,7 @@
 #include <QTest>
 #include <QTimer>
 #include <QToolButton>
+#include <QWindow>
 #include <QStandardItemModel>
 #include "Announcements.h"
 #include "ui/HistoryFilmstrip.h"
@@ -1466,6 +1467,247 @@ private slots:
    QVERIFY2(gapInk==0,qPrintable(QString("row %1 status overlapped timestamp gap (%2 ink px)").arg(row).arg(gapInk)));
    QVERIFY2(timeInk>0,qPrintable(QString("row %1 missing timestamp ink").arg(row)));
   }
+ }
+ void previewRendersPhysicalPixelsAtHiDpiScales(){
+  const auto resetScale=qScopeGuard([]{HistoryWindow::setPreviewScaleOverrideForTesting(0.0);});
+  QTemporaryDir d;
+  SettingsService settings(d.filePath("config.json"));
+  QVERIFY(settings.save(configuration(d.path(),true),{}));
+  ProviderRegistry registry;Source source;
+  OperationService operations(d.filePath("data"),settings,registry,source);
+  PUTGD_TRY_VERIFY(operations.ready());
+
+  auto makeStripes=[](QSize size){
+   QImage img(size,QImage::Format_RGB32);
+   for(int y=0;y<size.height();++y){
+    auto* line=reinterpret_cast<QRgb*>(img.scanLine(y));
+    for(int x=0;x<size.width();++x)line[x]=(x%2==0)?qRgb(250,250,250):qRgb(10,10,10);
+   }
+   return img;
+  };
+  auto saveImage=[&](const QString& id,const QString& name,const QImage& img,int secsAgo){
+   const auto path=d.filePath(name);
+   QVERIFY(img.save(path,"PNG"));
+   QFile original(path);QVERIFY(original.open(QIODevice::ReadOnly));
+   const auto bytes=original.readAll();
+   HistoryStore ledger(operations.databasePath());
+   Operation op;op.id="op-"+id;op.action="region";op.settings=settings.snapshot();
+   op.created=QDateTime::currentDateTimeUtc().addSecs(-secsAgo).toString(Qt::ISODateWithMs);
+   op.restore(OperationState::Completed);
+   OperationItem item;auto& file=item.artifact;
+   file.id=id;file.name=name;file.mime="image/png";file.category="images";
+   file.bytes=bytes.size();
+   file.sha256=QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());
+   file.previewPath=path;
+   item.uploadStatus="local_only";item.local.status="saved";item.local.path=path;
+   op.items.append(item);QVERIFY(!ledger.saveOperation(op));
+  };
+
+  QImage photo(1920,1080,QImage::Format_RGB32);photo.fill(QColor(0x28,0x48,0x78));
+  saveImage("photo-hd","photo-hd.png",photo,400);
+  saveImage("stripes-100","stripes-100.png",makeStripes({354,200}),300);
+  saveImage("stripes-150","stripes-150.png",makeStripes({531,300}),200);
+  saveImage("stripes-200","stripes-200.png",makeStripes({708,400}),100);
+
+  auto previewAvailable=[](const QLabel* label){
+   return label->contentsRect().size()-QSize(2*label->margin(),2*label->margin());
+  };
+  auto physicalTarget=[](const QSize& logical,qreal dpr){
+   return QSize(qMax(1,int(std::lround(logical.width()*dpr))),qMax(1,int(std::lround(logical.height()*dpr))));
+  };
+
+  HistoryService history(operations);UiSessionFixture fixture(settings,operations,history);
+  // 1. At 100%, 150%, and 200%, the inspector preview scales into physical pixels with matching DPR.
+  for(const qreal dpr:{1.0,1.5,2.0}){
+   HistoryWindow::setPreviewScaleOverrideForTesting(dpr);
+   HistoryWindow view(fixture.session);view.resize(1280,800);view.show();
+   auto* list=view.findChild<QListView*>("historyList");
+   auto* preview=view.findChild<QLabel*>("historyPreview");
+   QVERIFY(list&&preview);
+   PUTGD_TRY_COMPARE(list->model()->rowCount(),4);
+   view.command({{"action","select"},{"ids",QJsonArray{"photo-hd"}}},[](Error e,QJsonObject){QVERIFY(!e);});
+   PUTGD_TRY_VERIFY(!preview->pixmap().isNull()&&view.historyState()["previewSource"].toString()=="local");
+   const QSize available=previewAvailable(preview);
+   QVERIFY2(available.width()>50&&available.height()>50,qPrintable(QString("%1x%2").arg(available.width()).arg(available.height())));
+   const auto pm=preview->pixmap();
+   const QSize expected=QSize(1920,1080).scaled(physicalTarget(available,dpr),Qt::KeepAspectRatio);
+   QCOMPARE(pm.devicePixelRatio(),dpr);
+   QCOMPARE(pm.size(),expected);
+   if(dpr>1.0){
+    QVERIFY2(pm.width()>available.width()&&pm.height()>available.height(),
+     qPrintable(QString("dpr=%1 pixmap=%2x%3 logical=%4x%5").arg(dpr).arg(pm.width()).arg(pm.height()).arg(available.width()).arg(available.height())));
+   }
+  }
+
+  // 2. Rendered 1px alternating-column detail survives at 100%, 150%, and 200% with no 2x block doubling.
+  struct Case { qreal dpr; const char* id; QSize px; };
+  HistoryWindow view(fixture.session);view.resize(1280,800);view.show();
+  auto* list=view.findChild<QListView*>("historyList");
+  auto* preview=view.findChild<QLabel*>("historyPreview");
+  QVERIFY(list&&preview);
+  PUTGD_TRY_COMPARE(list->model()->rowCount(),4);
+  for(const Case& tc:{Case{1.0,"stripes-100",{354,200}},Case{1.5,"stripes-150",{531,300}},Case{2.0,"stripes-200",{708,400}}}){
+   HistoryWindow::setPreviewScaleOverrideForTesting(tc.dpr);
+   view.command({{"action","select"},{"ids",QJsonArray{QString::fromLatin1(tc.id)}}},[](Error e,QJsonObject){QVERIFY(!e);});
+   PUTGD_TRY_VERIFY(!preview->pixmap().isNull()&&view.historyState()["previewSource"].toString()=="local");
+   const int inset=2*preview->margin();
+   preview->setFixedSize(354+inset,200+inset);
+   PUTGD_TRY_COMPARE(previewAvailable(preview),QSize(354,200));
+   PUTGD_TRY_COMPARE(preview->pixmap().devicePixelRatio(),tc.dpr);
+   QCOMPARE(preview->pixmap().size(),tc.px);
+
+   const QSize surfacePx(int(std::lround(preview->width()*tc.dpr)),int(std::lround(preview->height()*tc.dpr)));
+   QImage surface(surfacePx,QImage::Format_ARGB32_Premultiplied);
+   surface.setDevicePixelRatio(tc.dpr);
+   surface.fill(Qt::gray);
+   preview->render(&surface);
+
+   const int originX=int(std::lround((preview->contentsRect().left()+preview->margin())*tc.dpr));
+   const int y=surfacePx.height()/2;
+   const int x0=originX+8,x1=originX+tc.px.width()-8;
+   QVERIFY(x1-x0>100);
+   double evenDiffSum=0.0,oddDiffSum=0.0;int evenCount=0,oddCount=0;
+   for(int x=x0;x<x1-1;++x){
+    const int dL=std::abs(qGray(surface.pixel(x,y))-qGray(surface.pixel(x+1,y)));
+    QVERIFY2(dL>=200,qPrintable(QString("dpr=%1 x=%2 dL=%3 (expected crisp 1px stripe, not doubled block)").arg(tc.dpr).arg(x).arg(dL)));
+    if(((x-originX)&1)==0){evenDiffSum+=dL;++evenCount;}
+    else{oddDiffSum+=dL;++oddCount;}
+   }
+   const double evenMean=evenDiffSum/evenCount,oddMean=oddDiffSum/oddCount;
+   const double parityRatio=std::min(evenMean,oddMean)/std::max(evenMean,oddMean);
+   QVERIFY2(parityRatio>=0.95,qPrintable(QString("dpr=%1 parityRatio=%2").arg(tc.dpr).arg(parityRatio)));
+  }
+ }
+ void previewRefitsOnDevicePixelRatioChangeResizeAndVideoBadge(){
+  const auto resetScale=qScopeGuard([]{HistoryWindow::setPreviewScaleOverrideForTesting(0.0);});
+  QTemporaryDir d;
+  SettingsService settings(d.filePath("config.json"));
+  QVERIFY(settings.save(configuration(d.path(),true),{}));
+  ProviderRegistry registry;Source source;
+  OperationService operations(d.filePath("data"),settings,registry,source);
+  PUTGD_TRY_VERIFY(operations.ready());
+
+  const auto photoPath=d.filePath("photo.png");
+  QImage photo(1920,1080,QImage::Format_RGB32);photo.fill(QColor(0x30,0x60,0x90));
+  QVERIFY(photo.save(photoPath,"PNG"));
+  QFile photoFile(photoPath);QVERIFY(photoFile.open(QIODevice::ReadOnly));
+  const auto photoBytes=photoFile.readAll();
+
+  const auto videoPosterPath=d.filePath("clip-poster.png");
+  QImage poster(640,360,QImage::Format_RGB32);poster.fill(QColor(0,255,0));
+  poster.setText(HistoryModel::durationKey,QStringLiteral("12000"));
+  QVERIFY(poster.save(videoPosterPath,"PNG"));
+
+  {
+   HistoryStore ledger(operations.databasePath());
+   Operation op1;op1.id="op-photo";op1.action="region";op1.settings=settings.snapshot();
+   op1.created=QDateTime::currentDateTimeUtc().addSecs(-200).toString(Qt::ISODateWithMs);
+   op1.restore(OperationState::Completed);
+   OperationItem item1;item1.artifact.id="item-photo";item1.artifact.name="photo.png";
+   item1.artifact.mime="image/png";item1.artifact.category="images";item1.artifact.bytes=photoBytes.size();
+   item1.artifact.sha256=QString::fromLatin1(QCryptographicHash::hash(photoBytes,QCryptographicHash::Sha256).toHex());
+   item1.artifact.previewPath=photoPath;
+   item1.uploadStatus="local_only";item1.local.status="saved";item1.local.path=photoPath;
+   op1.items.append(item1);QVERIFY(!ledger.saveOperation(op1));
+
+   Operation op2;op2.id="op-video";op2.action="record";op2.settings=settings.snapshot();
+   op2.created=QDateTime::currentDateTimeUtc().addSecs(-100).toString(Qt::ISODateWithMs);
+   op2.restore(OperationState::Completed);
+   OperationItem item2;item2.artifact.id="item-video";item2.artifact.name="clip.mp4";
+   item2.artifact.mime="video/mp4";item2.artifact.category="videos";item2.artifact.bytes=1024;
+   item2.artifact.previewPath=videoPosterPath;item2.uploadStatus="local_only";
+   op2.items.append(item2);QVERIFY(!ledger.saveOperation(op2));
+  }
+
+  auto previewAvailable=[](const QLabel* label){
+   return label->contentsRect().size()-QSize(2*label->margin(),2*label->margin());
+  };
+  auto physicalTarget=[](const QSize& logical,qreal dpr){
+   return QSize(qMax(1,int(std::lround(logical.width()*dpr))),qMax(1,int(std::lround(logical.height()*dpr))));
+  };
+
+  HistoryWindow::setPreviewScaleOverrideForTesting(1.0);
+  HistoryService history(operations);UiSessionFixture fixture(settings,operations,history);
+  HistoryWindow view(fixture.session);view.resize(1280,800);view.show();
+  auto* list=view.findChild<QListView*>("historyList");
+  auto* preview=view.findChild<QLabel*>("historyPreview");
+  QVERIFY(list&&preview);
+  PUTGD_TRY_VERIFY(view.windowHandle()!=nullptr);
+  PUTGD_TRY_COMPARE(list->model()->rowCount(),2);
+  view.command({{"action","select"},{"ids",QJsonArray{"item-photo"}}},[](Error e,QJsonObject){QVERIFY(!e);});
+  PUTGD_TRY_VERIFY(!preview->pixmap().isNull()&&view.historyState()["previewSource"].toString()=="local");
+
+  const QSize baseAvail=previewAvailable(preview);
+  QCOMPARE(preview->pixmap().devicePixelRatio(),1.0);
+  QCOMPARE(preview->pixmap().size(),QSize(1920,1080).scaled(baseAvail,Qt::KeepAspectRatio));
+
+  // 1. DevicePixelRatioChange refits synchronously on Qt >= 6.6.
+#if QT_VERSION >= QT_VERSION_CHECK(6,6,0)
+  HistoryWindow::setPreviewScaleOverrideForTesting(2.0);
+  QEvent dprEvent(QEvent::DevicePixelRatioChange);
+  QCoreApplication::sendEvent(preview,&dprEvent);
+  QCOMPARE(preview->pixmap().devicePixelRatio(),2.0);
+  QCOMPARE(preview->pixmap().size(),QSize(1920,1080).scaled(physicalTarget(baseAvail,2.0),Qt::KeepAspectRatio));
+#endif
+
+  // 2. QWindow::screenChanged refits synchronously on Qt 6.4.2 and newer.
+  HistoryWindow::setPreviewScaleOverrideForTesting(1.5);
+  emit view.windowHandle()->screenChanged(view.screen());
+  QCOMPARE(preview->pixmap().devicePixelRatio(),1.5);
+  QCOMPARE(preview->pixmap().size(),QSize(1920,1080).scaled(physicalTarget(baseAvail,1.5),Qt::KeepAspectRatio));
+
+  // 3. Even without a DPR/screen event, painting detects the stale scale and refits.
+  HistoryWindow::setPreviewScaleOverrideForTesting(2.0);
+  {
+   QImage paintBuf(preview->size(),QImage::Format_ARGB32_Premultiplied);
+   preview->render(&paintBuf);
+  }
+  PUTGD_TRY_COMPARE(preview->pixmap().devicePixelRatio(),2.0);
+  QCOMPARE(preview->pixmap().size(),QSize(1920,1080).scaled(physicalTarget(baseAvail,2.0),Qt::KeepAspectRatio));
+
+  // 4. Resizing at 200% refits to physical pixels and never reverts to a stale 1x pixmap.
+  for(const QSize& next:{QSize(260,160),QSize(420,250)}){
+   preview->setFixedSize(next);
+   PUTGD_TRY_COMPARE(preview->size(),next);
+   const QSize avail=previewAvailable(preview);
+   QCOMPARE(preview->pixmap().devicePixelRatio(),2.0);
+   QCOMPARE(preview->pixmap().size(),QSize(1920,1080).scaled(physicalTarget(avail,2.0),Qt::KeepAspectRatio));
+  }
+
+  // 5. Expanded preview dialog also renders at physical pixels and refits on screen change.
+  view.command({{"action","expandPreview"}},[](Error e,QJsonObject){QVERIFY(!e);});
+  QPointer<QDialog> dialog;
+  QPointer<QLabel> expanded;
+  PUTGD_TRY_VERIFY((dialog=view.findChild<QDialog*>("historyExpandedPreview"))&&dialog->isVisible()&&dialog->windowHandle()
+                   &&(expanded=dialog->findChild<QLabel*>("historyExpandedImage"))&&!expanded->pixmap().isNull()
+                   &&previewAvailable(expanded).width()>=100);
+  const QSize expandedAvail=previewAvailable(expanded);
+  QCOMPARE(expanded->pixmap().devicePixelRatio(),2.0);
+  QCOMPARE(expanded->pixmap().size(),QSize(1920,1080).scaled(physicalTarget(expandedAvail,2.0),Qt::KeepAspectRatio));
+  HistoryWindow::setPreviewScaleOverrideForTesting(1.5);
+  emit dialog->windowHandle()->screenChanged(dialog->screen());
+  QCOMPARE(expanded->pixmap().devicePixelRatio(),1.5);
+  QCOMPARE(expanded->pixmap().size(),QSize(1920,1080).scaled(physicalTarget(expandedAvail,1.5),Qt::KeepAspectRatio));
+  dialog->close();
+  PUTGD_TRY_VERIFY(!dialog);
+
+  // 6. Video badge paints in logical coordinates on a HiDPI pixmap (centered play icon & corner duration pill).
+  HistoryWindow::setPreviewScaleOverrideForTesting(2.0);
+  view.command({{"action","select"},{"ids",QJsonArray{"item-video"}}},[](Error e,QJsonObject){QVERIFY(!e);});
+  PUTGD_TRY_VERIFY(!preview->pixmap().isNull()&&preview->pixmap().devicePixelRatio()==2.0
+                   &&preview->pixmap().width()>=64&&preview->pixmap().height()>=64
+                   &&preview->pixmap().toImage().pixelColor(4,4)==QColor(0,255,0));
+  const QImage videoImg=preview->pixmap().toImage();
+  QCOMPARE(videoImg.pixelColor(4,4),QColor(0,255,0));
+  QVERIFY2(videoImg.pixelColor(videoImg.width()/2,videoImg.height()/2)!=QColor(0,255,0),
+   "Video play badge was not drawn at the center of the HiDPI pixmap");
+  QVERIFY2(videoImg.pixelColor(videoImg.width()-16,videoImg.height()-14)!=QColor(0,255,0),
+   "Video duration pill was not drawn inside the bottom-right corner of the HiDPI pixmap");
+
+  // 7. Moving back to a 100% display refits cleanly to 1x.
+  HistoryWindow::setPreviewScaleOverrideForTesting(1.0);
+  emit view.windowHandle()->screenChanged(view.screen());
+  QCOMPARE(preview->pixmap().devicePixelRatio(),1.0);
  }
 };QTEST_MAIN(HistoryGui)
 #include "test_history_view.moc"
