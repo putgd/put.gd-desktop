@@ -23,11 +23,16 @@ int main(int argc,char** argv) {
     const auto recordPath=qEnvironmentVariable("PUTGD_TEST_IMAGE_JOB_RECORD");
     QJsonObject request,envelope;bool accepted=false;
     auto record=[&]{
+        QJsonObject env;
+        for(const char* name:{"QT_QPA_PLATFORM","QT_QPA_PLATFORMTHEME","XDG_CURRENT_DESKTOP","XDG_SESSION_DESKTOP","DESKTOP_SESSION","KDE_FULL_SESSION","GNOME_DESKTOP_SESSION_ID"}){
+            env.insert(QString::fromLatin1(name),qEnvironmentVariableIsSet(name)?QJsonValue(qEnvironmentVariable(name)):QJsonValue(QJsonValue::Null));
+        }
         QFile file(recordPath);if(!file.open(QIODevice::WriteOnly|QIODevice::Truncate))return;
         file.setPermissions(QFile::ReadOwner|QFile::WriteOwner);
         file.write(QJsonDocument(QJsonObject{{"pid",qint64(::getpid())},
             {"jobDirectory",QFileInfo(request["output"].toObject()["path"].toString()).absolutePath()},
-            {"accepted",accepted}}).toJson(QJsonDocument::Compact));
+            {"accepted",accepted},
+            {"env",env}}).toJson(QJsonDocument::Compact));
     };
     record();
     QObject::connect(&pipes,&QIODevice::readChannelFinished,&app,[&]{app.exit(5);});

@@ -337,6 +337,14 @@ public:
  void announceEncryptCheckRequired(const QString& profileId) {if(!profileId.isEmpty())emit encryptCheckRequired(profileId);}
  // Tests may point encrypting at another putgd-cli.
  void setEncryptHelperForTesting(const QString& path) {encryptHelper_=path;}
+ // Tests may point history image decoding at another putgd-ui helper.
+ void setImageHelperForTesting(const QString& path) {imageHelper_=path;}
+ // Fast-path check for a SHA-256-verified history image: returns true when
+ // `bytes` is a sanitized put.gd PNG (`!originalFile && mime == "image/png"`)
+ // ready to pass straight through, or fails closed with `input_excessive`
+ // when its dimensions or byte size exceed `limits`. Returns false so the
+ // caller falls back to ImageJob::decodePng.
+ static bool tryFastPathHistoryPng(const QByteArray& bytes,const QString& mime,bool originalFile,const ResourceLimits& limits,Error& error);
  // Tests may lower the encrypting size limits (64 MiB for one page, 2 GiB in all).
  void setEncryptLimitsForTesting(qint64 inlineBytes,qint64 totalBytes) {encryptInlineLimit_=inlineBytes;encryptTotalLimit_=totalBytes;}
  // This resident's installation class ("system" or "appimage"); tests may set it.
@@ -772,6 +780,7 @@ private:
  std::function<QJsonObject(const QString&,const QJsonObject&)> encryptCheck_;
  std::function<QString(const QString&,const QJsonObject&)> encryptPassphrase_;
  QString encryptHelper_;
+ QString imageHelper_;
  qint64 encryptInlineLimit_=67108864LL,encryptTotalLimit_=2147483648LL;
  QHash<QString,bool> encryptChoices_; // guarded by encryptHooksMutex_
  // The editor's destination choice by operation (recordDestination); session thread only.

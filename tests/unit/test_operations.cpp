@@ -5,6 +5,12 @@
 #include "core/LinkFormat.h"
 #include "core/ScreenReading.h"
 #include "core/SanitizedPng.h"
+#include "core/FastPng.h"
+#include "putgd/strings/core.h"
+#include <QColorSpace>
+#include <QRgba64>
+#include <QtEndian>
+#include <cstring>
 #include <QScopeGuard>
 #include <utility>
 #include <QSignalSpy>
@@ -2253,6 +2259,253 @@ private slots:
   QCOMPARE(provider->inner.objects.value(OpaqueProvider::fileId("shot.txt")).publicationId, two.publicationId);
   QCOMPARE(provider->inner.objects.size(), 2);
   ops.shutdown();
+ }
+
+ void historyCopyImageFastPathAndFallbacks() {
+  QTemporaryDir d;
+  QVERIFY(d.isValid());
+  ProviderRegistry registry;
+  registry.add("opaque", std::make_shared<OpaqueProvider>());
+  SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
+  const auto config = configuration(d.path(), true);
+  QVERIFY(settings.save(config, {}));
+  Source source;
+  OperationService operations(d.filePath("data"), settings, registry, source);
+  PUTGD_TRY_VERIFY(operations.ready());
+  HistoryStore journal(operations.databasePath());
+
+  const auto saveHistoryEntry = [&](const QString& fileName, const QByteArray& bytes, const QString& mime, bool originalFile, QString& idOut, QString* pathOut = nullptr) {
+   const QString localPath = fixture(d.path(), fileName, bytes);
+   QVERIFY(!localPath.isEmpty());
+   Operation op;
+   op.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+   op.created = "2026-01-01T00:00:00.000Z";
+   op.restore(OperationState::Completed);
+   op.settings = settings.snapshot();
+   OperationItem item;
+   auto& a = item.artifact;
+   a.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+   a.category = "images";
+   a.name = fileName;
+   a.mime = mime;
+   a.bytes = bytes.size();
+   a.sha256 = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+   a.originalFile = originalFile;
+   item.uploadStatus = "local_only";
+   item.local.status = "saved";
+   item.local.path = localPath;
+   op.items = {item};
+   QVERIFY(!journal.saveOperation(op));
+   idOut = a.id;
+   if (pathOut) *pathOut = localPath;
+  };
+
+  const auto copyHistory = [&](const QString& id, Error& error, QJsonObject& result) {
+   bool done = false;
+   operations.copyHistoryImage(id, [&](Error e, QJsonObject r) { error = e; result = r; done = true; });
+   QVERIFY(waitFor([&] { return done; }));
+  };
+
+  const auto pinHistory = [&](const QString& id, Error& error) {
+   bool done = false;
+   operations.pinHistoryImage(id, [&](Error e, QJsonObject) { error = e; done = true; });
+   QVERIFY(waitFor([&] { return done; }));
+  };
+
+  const QString bogusHelper = d.filePath("missing-putgd-ui-must-not-run");
+
+  // 1. Put.gd-created sanitized PNG (originalFile == false, mime == "image/png"):
+  //    fast-path returns exact PNG bytes without invoking ImageJob.
+  QImage shot(24, 16, QImage::Format_ARGB32);
+  shot.fill(qRgba(20, 80, 160, 255));
+  shot.setPixel(5, 7, qRgba(220, 40, 30, 255));
+  const QByteArray cleanPng = fastpng::encode(shot);
+  QVERIFY(!inspectSanitizedPng(cleanPng));
+  QString cleanId, cleanPath;
+  saveHistoryEntry("capture.png", cleanPng, "image/png", false, cleanId, &cleanPath);
+
+  operations.setImageHelperForTesting(bogusHelper);
+  {
+   Error e; QJsonObject r;
+   copyHistory(cleanId, e, r);
+   QVERIFY2(!e, qPrintable(e.code + ": " + e.message));
+   QVERIFY(r["copied"].toBool());
+   QCOMPARE(source.copied.kind, QString("image"));
+   QCOMPARE(source.copied.encodedImage, cleanPng);
+  }
+  {
+   // pinHistoryImage shares readHistoryImage: fast-path passes through to showPin
+   // (which reports pin_unsupported on the synthetic SourceAdapter, never image_job_start).
+   Error e;
+   pinHistory(cleanId, e);
+   QCOMPARE(e.code, QString("pin_unsupported"));
+  }
+
+  // 2. Tampered file on disk (SHA-256 mismatch) STILL fails closed with artifact_changed.
+  {
+   QByteArray tampered = cleanPng;
+   tampered[tampered.size() - 1] = char(tampered.back() ^ 0x01);
+   QCOMPARE(fixture(d.path(), "capture.png", tampered), cleanPath);
+   const int copiesBefore = source.copies;
+   Error e; QJsonObject r;
+   copyHistory(cleanId, e, r);
+   QCOMPARE(e.code, QString("artifact_changed"));
+   QVERIFY(!r["copied"].toBool());
+   QCOMPARE(source.copies, copiesBefore);
+   Error pinErr;
+   pinHistory(cleanId, pinErr);
+   QCOMPARE(pinErr.code, QString("artifact_changed"));
+  }
+
+  // 3. Put.gd-created PNG exceeding 16,000,000 pixels fails closed with input_excessive.
+  {
+   const auto ieeeCrc32 = [](const char* data, qsizetype len) -> quint32 {
+    quint32 c = 0xffffffffU;
+    for (qsizetype i = 0; i < len; ++i) {
+     c ^= quint8(data[i]);
+     for (int bit = 0; bit < 8; ++bit) c = (c & 1U) ? ((c >> 1) ^ 0xedb88320U) : (c >> 1);
+    }
+    return c ^ 0xffffffffU;
+   };
+   QImage dot(1, 1, QImage::Format_RGB32);
+   dot.fill(Qt::black);
+   QByteArray oversizedPng = fastpng::encode(dot);
+   QVERIFY(oversizedPng.size() >= 33);
+   qToBigEndian<quint32>(4001U, oversizedPng.data() + 16);
+   qToBigEndian<quint32>(4000U, oversizedPng.data() + 20);
+   qToBigEndian<quint32>(ieeeCrc32(oversizedPng.constData() + 12, 17), oversizedPng.data() + 29);
+   QSize inspected;
+   QVERIFY(!inspectSanitizedPng(oversizedPng, &inspected));
+   QCOMPARE(inspected, QSize(4001, 4000));
+
+   QString oversizedId;
+   saveHistoryEntry("oversized.png", oversizedPng, "image/png", false, oversizedId);
+   Error e; QJsonObject r;
+   copyHistory(oversizedId, e, r);
+   QCOMPARE(e.code, QString("input_excessive"));
+   QCOMPARE(e.message, putgd::strings::core::image_job::the_image_exceeds_the_image());
+   QVERIFY(!r["copied"].toBool());
+   Error pinErr;
+   pinHistory(oversizedId, pinErr);
+   QCOMPARE(pinErr.code, QString("input_excessive"));
+
+   // Direct pure-helper limit enforcement checks (imagePixels, imageBytes/8, maxFileBytes).
+   ResourceLimits tight;
+   tight.imagePixels = 16000000;
+   tight.imageBytes = 24 * 16 * 8 - 1;
+   tight.maxFileBytes = 129 * 1024 * 1024;
+   Error limitErr;
+   QVERIFY(OperationService::tryFastPathHistoryPng(cleanPng, "image/png", false, tight, limitErr));
+   QCOMPARE(limitErr.code, QString("input_excessive"));
+
+   tight.imageBytes = 128 * 1024 * 1024;
+   tight.maxFileBytes = cleanPng.size() - 1;
+   QVERIFY(OperationService::tryFastPathHistoryPng(cleanPng, "image/png", false, tight, limitErr));
+   QCOMPARE(limitErr.code, QString("input_excessive"));
+  }
+
+  // 4. User-uploaded PNG (originalFile == true), non-PNG (image/jpeg), and iCCP wide-gamut PNG
+  //    (originalFile == false with iCCP chunk) all fall back cleanly to ImageJob::decodePng.
+  QByteArray jpegBytes;
+  {
+   QBuffer buf(&jpegBytes);
+   QVERIFY(buf.open(QIODevice::WriteOnly));
+   QVERIFY(shot.save(&buf, "JPEG", 90));
+  }
+  QImage wideGamut(20, 14, QImage::Format_RGB32);
+  wideGamut.fill(QColor(30, 140, 210));
+  wideGamut.setColorSpace(QColorSpace(QColorSpace::DisplayP3));
+  const QByteArray iccpPng = fastpng::encode(wideGamut);
+  QVERIFY(iccpPng.contains("iCCP"));
+  QCOMPARE(inspectSanitizedPng(iccpPng).code, QString("edit_output_invalid"));
+
+  QString uploadedId, jpegId, iccpId;
+  saveHistoryEntry("uploaded.png", cleanPng, "image/png", true, uploadedId);
+  saveHistoryEntry("photo.jpg", jpegBytes, "image/jpeg", false, jpegId);
+  saveHistoryEntry("display-p3.png", iccpPng, "image/png", false, iccpId);
+
+  {
+   ResourceLimits limits;
+   limits.imagePixels = 16000000;
+   limits.imageBytes = 128 * 1024 * 1024;
+   limits.maxFileBytes = 129 * 1024 * 1024;
+   Error err;
+   QVERIFY(!OperationService::tryFastPathHistoryPng(cleanPng, "image/png", true, limits, err));
+   QVERIFY(!err);
+   QVERIFY(!OperationService::tryFastPathHistoryPng(jpegBytes, "image/jpeg", false, limits, err));
+   QVERIFY(!err);
+   QVERIFY(!OperationService::tryFastPathHistoryPng(iccpPng, "image/png", false, limits, err));
+   QVERIFY(!err);
+  }
+
+  // With a missing helper, all three attempt ImageJob::decodePng instead of taking the fast-path.
+  for (const auto& id : {uploadedId, jpegId, iccpId}) {
+   Error e; QJsonObject r;
+   copyHistory(id, e, r);
+   QCOMPARE(e.code, QString("image_job_start"));
+   QVERIFY(!r["copied"].toBool());
+  }
+
+  // With the real built putgd-ui helper, all three decode cleanly via ImageJob::decodePng.
+  operations.setImageHelperForTesting({});
+  {
+   Error e; QJsonObject r;
+   copyHistory(uploadedId, e, r);
+   QVERIFY2(!e, qPrintable(e.code + ": " + e.message));
+   QVERIFY(r["copied"].toBool());
+   QCOMPARE(QImage::fromData(source.copied.encodedImage, "PNG").size(), shot.size());
+  }
+  {
+   Error e; QJsonObject r;
+   copyHistory(jpegId, e, r);
+   QVERIFY2(!e, qPrintable(e.code + ": " + e.message));
+   QVERIFY(r["copied"].toBool());
+   QCOMPARE(QImage::fromData(source.copied.encodedImage, "PNG").size(), shot.size());
+  }
+  {
+   Error e; QJsonObject r;
+   copyHistory(iccpId, e, r);
+   QVERIFY2(!e, qPrintable(e.code + ": " + e.message));
+   QVERIFY(r["copied"].toBool());
+   const QImage decodedP3 = QImage::fromData(source.copied.encodedImage, "PNG");
+   QCOMPARE(decodedP3.size(), wideGamut.size());
+   QCOMPARE(decodedP3.colorSpace().primaries(), QColorSpace::Primaries::DciP3D65);
+  }
+
+  // 5. 16-bit RGBA64 sanitized PNG (<= 16 Mpx) is accepted cleanly on the fast-path
+  //    without spawning ImageJob and preserved bit-for-bit.
+  QImage rgba64(16, 12, QImage::Format_RGBA64);
+  for (int y = 0; y < rgba64.height(); ++y) {
+   auto* row = reinterpret_cast<QRgba64*>(rgba64.scanLine(y));
+   for (int x = 0; x < rgba64.width(); ++x) {
+    row[x] = qRgba64(quint16(0x1234 + x * 131), quint16(0x5678 + y * 257),
+                     quint16(0x9abc - x * 73), quint16(x == 0 && y == 0 ? 0xdef0 : 0xffff));
+   }
+  }
+  const QByteArray png64 = fastpng::encode(rgba64);
+  QSize size64;
+  QVERIFY(!inspectSanitizedPng(png64, &size64));
+  QCOMPARE(size64, rgba64.size());
+  QString id64;
+  saveHistoryEntry("hdr-16bit.png", png64, "image/png", false, id64);
+
+  operations.setImageHelperForTesting(bogusHelper);
+  {
+   Error e; QJsonObject r;
+   copyHistory(id64, e, r);
+   QVERIFY2(!e, qPrintable(e.code + ": " + e.message));
+   QVERIFY(r["copied"].toBool());
+   QCOMPARE(source.copied.kind, QString("image"));
+   QCOMPARE(source.copied.encodedImage, png64);
+   const QImage decoded64 = QImage::fromData(source.copied.encodedImage, "PNG");
+   QCOMPARE(decoded64.format(), QImage::Format_RGBA64);
+   QCOMPARE(decoded64.size(), rgba64.size());
+   for (int y = 0; y < rgba64.height(); ++y) {
+    QCOMPARE(std::memcmp(decoded64.constScanLine(y), rgba64.constScanLine(y), size_t(rgba64.width()) * sizeof(QRgba64)), 0);
+   }
+  }
+
+  operations.shutdown();
  }
 };
 QTEST_GUILESS_MAIN(OperationsTest)
