@@ -454,12 +454,93 @@ private slots:
         QVERIFY(RecordingPipeline::isAmdDrmNode(QStringLiteral("/dev/dri/renderD129"), sysfs.path()));
         QVERIFY(!RecordingPipeline::isAmdDrmNode(QStringLiteral("/dev/dri/renderD130"), sysfs.path()));
         QVERIFY(RecordingPipeline::isAmdDrmNode(QStringLiteral("/dev/dri/renderD131"), sysfs.path()));
+        QCOMPARE(RecordingPipeline::drmVendor(QStringLiteral("/dev/dri/renderD128"), sysfs.path()), QByteArray("0x8086"));
+        QVERIFY(RecordingPipeline::drmVendor(QStringLiteral("/dev/dri/renderD132"), sysfs.path()).isEmpty());
         // Missing vendor file / unknown / malformed paths fail closed.
         QVERIFY(!RecordingPipeline::isAmdDrmNode(QStringLiteral("/dev/dri/renderD132"), sysfs.path()));
         QVERIFY(!RecordingPipeline::isAmdDrmNode(QStringLiteral("/dev/dri/"), sysfs.path()));
         QVERIFY(!RecordingPipeline::isAmdDrmNode(QString(), sysfs.path()));
         QVERIFY(!RecordingPipeline::isAmdDrmNode(QStringLiteral("."), sysfs.path()));
         QVERIFY(!RecordingPipeline::isAmdDrmNode(QStringLiteral(".."), sysfs.path()));
+    }
+    // #4569: Intel's converter garbles BGRx at about half of all widths, and takes the same bytes as BGRA. It refuses a
+    // frame whose own description names another format than the caps, and prefers the format it is asked for buffers in.
+    void intelIsGivenBgrxAsBgra() {
+        struct Seen { int frames = 0, readable = 0, cropped = 0; QStringList formats; };
+        const auto seen = [](const char* format, const char* through) {
+            Seen result;
+            GError* error = nullptr;
+            GstElement* pipeline = gst_parse_launch(QStringLiteral("videotestsrc num-buffers=3 ! video/x-raw,format=%1,width=933,height=425 ! %2 ! fakesink name=vconv signal-handoffs=true")
+                                                        .arg(QLatin1String(format), QLatin1String(through)).toUtf8().constData(), &error);
+            if (error) { QTest::qFail(error->message, __FILE__, __LINE__); g_error_free(error); return result; }
+            GstElement* sink = gst_bin_get_by_name(GST_BIN(pipeline), "vconv");
+            GstPad* pad = gst_element_get_static_pad(sink, "sink");
+            gst_pad_add_probe(pad, RecordingPipeline::bgrxProbes, &RecordingPipeline::nameBgrxAsBgra, nullptr, nullptr);
+            g_signal_connect(sink, "handoff", G_CALLBACK(+[](GstElement*, GstBuffer* buffer, GstPad* at, gpointer data) {
+                auto* out = static_cast<Seen*>(data);
+                ++out->frames;
+                GstCaps* caps = gst_pad_get_current_caps(at);
+                GstVideoInfo video;
+                GstVideoFrame frame;
+                if (caps && gst_video_info_from_caps(&video, caps)) {
+                    out->formats << QString::fromUtf8(gst_video_format_to_string(GST_VIDEO_INFO_FORMAT(&video)));
+                    if (gst_video_frame_map(&frame, &video, buffer, GST_MAP_READ)) { ++out->readable; gst_video_frame_unmap(&frame); }
+                }
+                if (caps) gst_caps_unref(caps);
+                out->cropped += gst_buffer_get_video_crop_meta(buffer) != nullptr;
+            }), &result);
+            gst_element_set_state(pipeline, GST_STATE_PLAYING);
+            GstBus* bus = gst_element_get_bus(pipeline);
+            if (GstMessage* ended = gst_bus_timed_pop_filtered(bus, 10 * GST_SECOND, GstMessageType(GST_MESSAGE_EOS | GST_MESSAGE_ERROR))) gst_message_unref(ended);
+            gst_object_unref(bus);
+            gst_element_set_state(pipeline, GST_STATE_NULL);
+            gst_object_unref(pad);
+            gst_object_unref(sink);
+            gst_object_unref(pipeline);
+            result.formats.removeDuplicates();
+            return result;
+        };
+        // A window of an odd size: videocrop leaves the frame as it is and describes the part that counts.
+        const auto window = seen("BGRx", "videocrop right=1 bottom=1");
+        QCOMPARE(window.formats, QStringList{"BGRA"});
+        QCOMPARE(window.frames, 3);
+        QCOMPARE(window.readable, 3);
+        QCOMPARE(window.cropped, 3);
+        // A picture that is scaled on its way.
+        const auto scaled = seen("BGRx", "videoscale ! video/x-raw,width=780,height=420");
+        QCOMPARE(scaled.formats, QStringList{"BGRA"});
+        QCOMPARE(scaled.readable, 3);
+        for (const char* other : {"BGRA", "RGBx"}) {
+            const auto same = seen(other, "queue");
+            QCOMPARE(same.formats, QStringList{other});
+            QCOMPARE(same.readable, 3);
+        }
+    }
+    // vapostproc offers buffers in the format it is asked for, so it must never be asked for BGRx.
+    void intelOffersNoBuffersForBgrx() {
+        GstElement* sink = gst_element_factory_make("fakesink", nullptr);
+        gst_object_ref_sink(sink);
+        GstPad* pad = gst_element_get_static_pad(sink, "sink");
+        static int asked;
+        asked = 0;
+        gst_pad_set_query_function(pad, [](GstPad*, GstObject*, GstQuery*) -> gboolean { ++asked; return TRUE; });
+        gst_pad_add_probe(pad, RecordingPipeline::bgrxProbes, &RecordingPipeline::nameBgrxAsBgra, nullptr, nullptr);
+        const auto ask = [&](const char* format) {
+            GstCaps* caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, format, "width", G_TYPE_INT, 780, "height", G_TYPE_INT, 420,
+                                                "framerate", GST_TYPE_FRACTION, 0, 1, nullptr);
+            GstQuery* query = gst_query_new_allocation(caps, TRUE);
+            const bool answered = gst_pad_query(pad, query);
+            const bool takesCrop = gst_query_find_allocation_meta(query, GST_VIDEO_CROP_META_API_TYPE, nullptr);
+            gst_query_unref(query);
+            gst_caps_unref(caps);
+            return answered && takesCrop;
+        };
+        QVERIFY(ask("BGRx"));
+        QCOMPARE(asked, 0);
+        ask("BGRA");
+        QCOMPARE(asked, 1);
+        gst_object_unref(pad);
+        gst_object_unref(sink);
     }
     // #3519: when the GPU converter refuses the stream's format (not-negotiated), the pipeline
     // falls back to CPU videoconvert on the same encoder rather than failing or skipping it.

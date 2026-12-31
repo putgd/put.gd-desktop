@@ -366,6 +366,46 @@ GstPadProbeReturn RecordingPipeline::tagRgbColorimetry(GstPad*, GstPadProbeInfo*
     return GST_PAD_PROBE_OK;
 }
 
+// The converter behind the pad gets BGRx frames under the name BGRA. The bytes are the same, and the fourth one doesn't
+// count in a conversion to NV12. The caps, each frame's own description and the query for a buffer pool all name the
+// format: where they differ, vapostproc refuses the frame, and the recording moves to the processor.
+GstPadProbeReturn RecordingPipeline::nameBgrxAsBgra(GstPad*, GstPadProbeInfo* info, gpointer) {
+    const auto isBgrx = [](GstCaps* caps) {
+        const GstStructure* s = caps && gst_caps_is_fixed(caps) ? gst_caps_get_structure(caps, 0) : nullptr;
+        return s && gst_structure_has_name(s, "video/x-raw") && g_strcmp0(gst_structure_get_string(s, "format"), "BGRx") == 0;
+    };
+    GstCaps* caps = nullptr;
+    if (info->type & GST_PAD_PROBE_TYPE_BUFFER) {
+        const GstVideoMeta* named = gst_buffer_get_video_meta(GST_PAD_PROBE_INFO_BUFFER(info));
+        if (!named || named->format != GST_VIDEO_FORMAT_BGRx) return GST_PAD_PROBE_OK;
+        GstBuffer* buffer = gst_buffer_make_writable(GST_PAD_PROBE_INFO_BUFFER(info));
+        GST_PAD_PROBE_INFO_DATA(info) = buffer;
+        if (!buffer) return GST_PAD_PROBE_DROP;
+        if (GstVideoMeta* meta = gst_buffer_get_video_meta(buffer)) meta->format = GST_VIDEO_FORMAT_BGRA;
+    } else if (info->type & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM) {
+        if (GST_EVENT_TYPE(GST_PAD_PROBE_INFO_EVENT(info)) != GST_EVENT_CAPS) return GST_PAD_PROBE_OK;
+        gst_event_parse_caps(GST_PAD_PROBE_INFO_EVENT(info), &caps);
+        if (!isBgrx(caps)) return GST_PAD_PROBE_OK;
+        caps = gst_caps_copy(caps);
+        gst_caps_set_simple(caps, "format", G_TYPE_STRING, "BGRA", nullptr);
+        GstEvent* renamed = gst_event_new_caps(caps);
+        gst_event_set_seqnum(renamed, gst_event_get_seqnum(GST_PAD_PROBE_INFO_EVENT(info)));
+        gst_caps_unref(caps);
+        gst_event_unref(GST_PAD_PROBE_INFO_EVENT(info));
+        GST_PAD_PROBE_INFO_DATA(info) = renamed;
+    } else if (info->type & GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM) {
+        GstQuery* query = GST_PAD_PROBE_INFO_QUERY(info);
+        if (GST_QUERY_TYPE(query) != GST_QUERY_ALLOCATION || !(info->type & GST_PAD_PROBE_TYPE_PUSH)) return GST_PAD_PROBE_OK;
+        gst_query_parse_allocation(query, &caps, nullptr);
+        if (!isBgrx(caps)) return GST_PAD_PROBE_OK;
+        // vapostproc would offer its own BGRx buffers, which it reads wrong. What else it can take stays on offer.
+        gst_query_add_allocation_meta(query, GST_VIDEO_META_API_TYPE, nullptr);
+        gst_query_add_allocation_meta(query, GST_VIDEO_CROP_META_API_TYPE, nullptr);
+        return GST_PAD_PROBE_HANDLED;
+    }
+    return GST_PAD_PROBE_OK;
+}
+
 GstPadProbeReturn RecordingPipeline::applyCropMeta(GstPad* pad, GstPadProbeInfo* info, gpointer user) {
     auto* follow = static_cast<CropFollow*>(user);
     GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
@@ -535,12 +575,22 @@ QString RecordingPipeline::resolveGpuConverter(const QString& encoder) const {
     return hasGstElement(name) ? name : QString{};
 }
 
-bool RecordingPipeline::isAmdDrmNode(const QString& nodePath, const QString& sysDrmDir) {
+QByteArray RecordingPipeline::drmVendor(const QString& nodePath, const QString& sysDrmDir) {
     const QString name = QFileInfo(nodePath).fileName();
-    if (name.isEmpty() || name == QLatin1String(".") || name == QLatin1String("..")) return false;
+    if (name.isEmpty() || name == QLatin1String(".") || name == QLatin1String("..")) return {};
     QFile vendorFile(QStringLiteral("%1/%2/device/vendor").arg(sysDrmDir, name));
-    if (!vendorFile.open(QIODevice::ReadOnly)) return false;
-    return vendorFile.read(64).trimmed().toLower() == "0x1002";
+    if (!vendorFile.open(QIODevice::ReadOnly)) return {};
+    return vendorFile.read(64).trimmed().toLower();
+}
+bool RecordingPipeline::isAmdDrmNode(const QString& nodePath, const QString& sysDrmDir) { return drmVendor(nodePath, sysDrmDir) == "0x1002"; }
+QString RecordingPipeline::vaDevicePath(GstElement* element) {
+    GParamSpec* spec = g_object_class_find_property(G_OBJECT_GET_CLASS(element), "device-path");
+    if (!spec || !(spec->flags & G_PARAM_READABLE) || spec->value_type != G_TYPE_STRING) return {};
+    gchar* path = nullptr;
+    g_object_get(element, "device-path", &path, nullptr);
+    const QString out = QString::fromUtf8(path);
+    g_free(path);
+    return out;
 }
 
 RecordingPipeline::VaBoundedVbrProbe RecordingPipeline::probeVaBoundedVbr(const QString& name) {
@@ -548,15 +598,7 @@ RecordingPipeline::VaBoundedVbrProbe RecordingPipeline::probeVaBoundedVbr(const 
     GstElement* element = gst_element_factory_make(name.toUtf8().constData(), nullptr);
     if (!element) return result;
     GObjectClass* klass = G_OBJECT_GET_CLASS(element);
-    if (GParamSpec* devSpec = g_object_class_find_property(klass, "device-path");
-        devSpec && (devSpec->flags & G_PARAM_READABLE) && devSpec->value_type == G_TYPE_STRING) {
-        gchar* devicePath = nullptr;
-        g_object_get(element, "device-path", &devicePath, nullptr);
-        if (devicePath) {
-            result.amdDevice = isAmdDrmNode(QString::fromUtf8(devicePath));
-            g_free(devicePath);
-        }
-    }
+    result.amdDevice = isAmdDrmNode(vaDevicePath(element));
     if (result.amdDevice) {
         GParamSpec* spec = g_object_class_find_property(klass, "rate-control");
         if (spec && G_IS_PARAM_SPEC_ENUM(spec)) {
@@ -826,6 +868,9 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
         if (GstElement* conv = gst_bin_get_by_name(GST_BIN(pipeline), "vconv")) {
             if (GstPad* pad = gst_element_get_static_pad(conv, "sink")) {
                 gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, &RecordingPipeline::tagRgbColorimetry, nullptr, nullptr);
+                // On Intel, vapostproc reads BGRx with a wrong row length at about half of all widths, and the picture
+                // turns into slanted lines (#4569). It reads BGRA right.
+                if (drmVendor(vaDevicePath(conv)) == "0x8086") gst_pad_add_probe(pad, bgrxProbes, &RecordingPipeline::nameBgrxAsBgra, nullptr, nullptr);
                 gst_object_unref(pad);
             }
             gst_object_unref(conv);

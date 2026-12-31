@@ -199,6 +199,10 @@ private:
     void loseMicrophone(const QString& reason);
     static GstPadProbeReturn restoreEncodedTime(GstPad*, GstPadProbeInfo*, gpointer);
     struct VaBoundedVbrProbe { bool amdDevice = false; bool supportsBoundedVbr = false; };
+    // The PCI vendor of a graphics device's node, such as "0x8086", or empty.
+    static QByteArray drmVendor(const QString& nodePath, const QString& sysDrmDir = QStringLiteral("/sys/class/drm"));
+    // The node a VA element works on, or empty.
+    static QString vaDevicePath(GstElement*);
     static bool isAmdDrmNode(const QString& nodePath, const QString& sysDrmDir = QStringLiteral("/sys/class/drm"));
     static VaBoundedVbrProbe probeVaBoundedVbr(const QString& name);
     static QString videoEncoderDescription(const QString& name, int kbps, int fps, const QSize& size, bool allCores, bool amdDevice, bool supportsBoundedVbr);
@@ -217,6 +221,9 @@ private:
     // as sRGB on the postprocessor's sink pad so VA-API does not apply a bogus
     // transfer-curve or primaries shift while converting RGB -> NV12.
     static GstPadProbeReturn tagRgbColorimetry(GstPad*, GstPadProbeInfo*, gpointer);
+    // The same pad on an Intel chip, which reads BGRx wrong at about half of all widths (#4569).
+    static GstPadProbeReturn nameBgrxAsBgra(GstPad*, GstPadProbeInfo*, gpointer);
+    static constexpr auto bgrxProbes = GstPadProbeType(GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM);
     // followCrop: sets the window crop from the frame's crop meta, on videocrop's sink pad.
     static GstPadProbeReturn applyCropMeta(GstPad*, GstPadProbeInfo*, gpointer);
     struct CropFollow { GstElement* crop = nullptr; bool findDrawn = false; QSize frame; QRect said, applied; gint64 changes = 0; };
