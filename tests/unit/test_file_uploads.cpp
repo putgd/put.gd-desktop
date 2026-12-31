@@ -612,6 +612,52 @@ private slots:
   QCOMPARE(finished(kept)["state"].toString(),QString("completed"));QCOMPARE(bound(kept),QString("made-up"));
   PUTGD_TRY_COMPARE(operations_->diagnostics()["activeOperations"].toInt(),0);
  }
+ void albumWaitsForTheGate() {
+  const QByteArray bytes("made-up album item");const auto path=write(files("album.txt"),bytes);std::atomic_bool reading{false},readable{true};
+  provider_->pageable=true;QJsonObject returned;operations_->setEncryptHelperForTesting(QCoreApplication::applicationDirPath()+"/putgd-cli");
+  const auto leave=qScopeGuard([this]{operations_->setUploadGate({});operations_->setEncryptHooks({},{});operations_->setPageDraftReturn({},{});provider_->pageable=false;provider_->bind={};});
+  operations_->setUploadGate([&reading]{return reading?Error{"initializing","put.gd is reading its saved credentials",{}}:Error{};});
+  operations_->setEncryptHooks([](const QString&,const QJsonObject&){return QJsonObject{{"state","passed"}};},{});
+  operations_->setPageDraftReturn([&returned](const QJsonObject& draft){returned=draft;return true;},[]{return true;});
+  // As with Dropbox: the album can be bound to its account only once the credentials are read.
+  provider_->bind=[&](Destination& destination){
+   if(reading||!readable)return Error{"credential_setup_required","Unlock the saved credentials",{}};
+   destination.binding={{"accountId","made-up"}};return Error{};};
+  const auto phase=[this](const QString& id){return wait([&](JsonReply reply){operations_->inspect(id,std::move(reply));})["phase"].toString();};
+  // An album holds History items: one is uploaded before the wait.
+  const auto item=wait([&](JsonReply reply){operations_->uploadFiles({path},{},"system",std::move(reply));})["operationId"].toString();
+  QCOMPARE(finished(item)["state"].toString(),QString("completed"));
+  Error error;const auto kept=HistoryStore(operations_->databasePath()).operation(item,&error).items.value(0).artifact;QVERIFY(!kept.id.isEmpty());
+  reading=true;
+  const auto share=[&](const QString& title){
+   OperationService::PageAdmission admission;OperationService::PageSource source;
+   source.path=kept.path;source.historyId=kept.id;source.operationId=item;source.name="album.txt";source.type="text/plain";source.bytes=bytes.size();source.sha256=QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());
+   admission.sources={source};admission.title=title;admission.profileId=operations_->defaultProfileId();admission.composer=true;
+   admission.manifest={{"v",1},{"title",title},{"items",QJsonArray{QJsonObject{{"name",source.name},{"type",source.type},{"size",double(source.bytes)},{"caption",""}}}}};
+   admission.contentBytes=OperationService::pageBundleBytes(admission.manifest);admission.encrypt={{"enabled",false}};admission.draft={{"title",title},{"rows",QJsonArray{}}};
+   Error refused;const auto accepted=wait([&](JsonReply reply){operations_->sharePage(std::move(admission),std::move(reply));},&refused);
+   if(refused)qWarning("%s",qPrintable(refused.message));return accepted["operationId"].toString();};
+  const auto cancelled=share("Cancelled album"),shared=share("Shared album");QVERIFY(!cancelled.isEmpty()&&!shared.isEmpty());
+  PUTGD_COMPARE_STEADY(phase(shared),QString("queued"),300);
+  // Cancel gives the album back to its window.
+  wait([&](JsonReply reply){operations_->cancel(cancelled,std::move(reply));});
+  QCOMPARE(finished(cancelled)["state"].toString(),QString("cancelled"));QCOMPARE(returned["title"].toString(),QString("Cancelled album"));
+  const auto retry=[&](const QString& id){Error refused;wait([&](JsonReply reply){operations_->retry(id,std::move(reply));},&refused);return refused;};
+  QCOMPARE(phase(shared),QString("queued"));
+  reading=false;
+  const auto done=finished(shared);
+  QVERIFY2(done["state"].toString()=="completed",qPrintable(done["error"].toObject()["message"].toString()));
+  QCOMPARE(HistoryStore(operations_->databasePath()).operation(shared,&error).destination.binding["accountId"].toString(),QString("made-up"));
+  // The credentials couldn't be read: the album is kept for a Retry.
+  reading=true;readable=false;const auto unread=share("Kept album");QVERIFY(!unread.isEmpty());reading=false;
+  QCOMPARE(finished(unread)["error"].toObject()["code"].toString(),QString("credential_setup_required"));
+  PUTGD_TRY_COMPARE(operations_->diagnostics()["activeOperations"].toInt(),0);
+  readable=true;const auto refusal=retry(unread);QVERIFY2(!refusal,qPrintable(refusal.message));
+  QCOMPARE(finished(unread)["state"].toString(),QString("completed"));
+  PUTGD_TRY_COMPARE(operations_->diagnostics()["activeOperations"].toInt(),0);
+  // The cancelled album was never checked, so it is shared again only from its window.
+  QCOMPARE(retry(cancelled).code,QString("page_not_checked"));
+ }
  void cgroupLeaf() {
   QVERIFY(UploadClient::leafUnitIsService("0::/user.slice/user-1000.slice/user@1000.service/app.slice/dbus-:1.2-org.gnome.Nautilus@0.service\n"));
   QVERIFY(!UploadClient::leafUnitIsService("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-org.gnome.Terminal-1234.scope\n"));
