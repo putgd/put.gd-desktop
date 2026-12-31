@@ -13523,6 +13523,29 @@ void testEndOfCutStep() {
       check("the end is seen from the page's margin alone", r.end == SessionEnd::PageEnd && r.rows == page.page.h && r.exact);
       check("no box is turned at the page's end", turned == 0);
     }
+  // The page answers its last step late, some of the times just after that step counted as still.
+  for (int late = 200; late <= 1400; late += 20) {
+    Page page;
+    page.page = makePage(320, 1730);
+    const int end = page.page.h - height, top = end + 40;
+    int turned = 0;
+    bool answersLate = false;
+    page.hears = [&](int n) {
+      const int y = page.at + page.pointer.y;
+      if (page.pointer.x >= 20 && y >= top && y < top + tall) {
+        turned += n;
+        return false;
+      }
+      if (!answersLate && page.at < end && page.at + 100 * n >= end) {
+        answersLate = true;
+        page.due = page.time + late;
+      }
+      return true;
+    };
+    const Result r = run(page, true);
+    std::printf("  the last step answered after %d ms: the box got %d notches\n", late, turned);
+    check("a last step answered late is no change on the screen", answersLate && r.end == SessionEnd::PageEnd && r.rows == page.page.h && r.exact && turned == 0);
+  }
 }
 
 // #4555: two boxes with their own scroll bars lie in the first screen. The
