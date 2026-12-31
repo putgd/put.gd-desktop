@@ -13450,6 +13450,7 @@ void testTwoBoxesAtStart() {
       const Result r = run(page, true, true);
       std::printf("  two boxes, pace %d, text %d: turned by %d and %d, page at %d, %lld rows\n", pace, from, boxes[0].at, boxes[1].at, page.at, r.rows);
       check("the wheel turned a box", boxes[0].at > 0);
+      check("a page that stands is not at its end", page.at > start || r.end != SessionEnd::PageEnd);
       check("no row of a box is added while the page stands", r.rows == height + page.at - start);
     }
 }

@@ -367,7 +367,7 @@ bool ScrollTracker::boxAfterChange(const Candidate& c, const Signature& cur, con
     resting += rests(i);
   }
   if (2 * resting > moving) return false;  // the page moved before PREV, or nothing did
-  // A line of the page that stands: as REF has it there, and not as REF has it a step further down.
+  // A line of the page that stands: as REF has it there, and not only because lines repeat at the step.
   const Signature& ref = *last_;
   const auto stands = [&](int y) {
     const uint16_t* pin = &closed16_[size_t(std::min(y / opts_.blockRows, blockRowCount_ - 1)) * cells_];
@@ -379,7 +379,7 @@ bool ScrollTracker::boxAfterChange(const Candidate& c, const Signature& cur, con
         if (pin[x] || !(cur.cellTexRow(y)[x] | ref.cellTexRow(y)[x])) continue;
         ++n;
         same += cur.cellRow(y)[x] == ref.cellRow(y)[x];
-        shifted += from >= 0 && from < height_ && cur.cellRow(y)[x] == ref.cellRow(from)[x];
+        shifted += (from < height_ && cur.cellRow(y)[x] == ref.cellRow(from)[x]) || (y >= c.d && cur.cellRow(y - c.d)[x] == ref.cellRow(y)[x]);
       }
     }
     return n >= 2 && 10 * same >= 9 * n && 2 * shifted <= n;
@@ -392,7 +392,7 @@ bool ScrollTracker::boxAfterChange(const Candidate& c, const Signature& cur, con
       const size_t i = r * B + k;
       if (moves[k] < 2) continue;
       if (stillTile(i) && c.moving[i] != 1) ++still;
-      else if (rests(i)) ++changed;
+      else if (!stillTile(i) && rests(i)) ++changed;
       else m += c.moving[i] == 1;
     }
     const bool nowMoved = m > still + changed;

@@ -3025,7 +3025,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   // other. Not later, when it may as well be a banner that opened. The frame is left
   // out: as the reference it would show a box on its way, and the page's own
   // next movement would be measured by that box.
-  if (pick >= 0 && !wholeMove && cands[size_t(pick)].d > 0 && lastPos_ == 0 && height() == height_ && prevStood_ && !viewMoved_ &&
+  if (pick >= 0 && !wholeMove && cands[size_t(pick)].d > 0 && !lastMove_ && prevStood_ && !viewMoved_ &&
       boxAfterChange(cands[size_t(pick)], cur, *prev_) && !wholeAgrees(cands[size_t(pick)].d)) {
     prevHasPos_ = false;
     return skip(SkipReason::Ambiguous);
