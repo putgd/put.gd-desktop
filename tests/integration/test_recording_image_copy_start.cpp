@@ -95,9 +95,14 @@ void ImageCopySource::stop() { d_->stopping = true; if (d_->thread.joinable()) d
 static std::atomic<QSize> streamed;
 static GTypeClass* testPictures = nullptr;
 static GstCaps* fixateStreamed(GstBaseSrc* source, GstCaps* caps) {
+    const QSize size = streamed;
+    // A desktop takes whichever of the offered formats has its size, not only the first one.
+    GstCaps* own = gst_caps_new_simple("video/x-raw", "width", G_TYPE_INT, size.width(), "height", G_TYPE_INT, size.height(), nullptr);
+    if (GstCaps* fits = gst_caps_intersect_full(own, caps, GST_CAPS_INTERSECT_FIRST); !gst_caps_is_empty(fits)) { gst_caps_unref(caps); caps = fits; }
+    else gst_caps_unref(fits);
+    gst_caps_unref(own);
     caps = gst_caps_make_writable(caps);
     GstStructure* format = gst_caps_get_structure(caps, 0);
-    const QSize size = streamed;
     gst_structure_fixate_field_nearest_int(format, "width", size.width());
     gst_structure_fixate_field_nearest_int(format, "height", size.height());
     return GST_BASE_SRC_CLASS(testPictures)->fixate(source, caps);
@@ -645,6 +650,71 @@ private slots:
         QSize inClip;
         QVERIFY(!probeClip(clip(), length, inClip));
         QCOMPARE(inClip, part.size());
+    }
+    // A scaled display's stream has another size than was asked for, and only its first frame says which.
+    void aStreamsRealSizeChoosesTheEncoder_data() {
+        QTest::addColumn<QSize>("stated"); QTest::addColumn<QRect>("part"); QTest::addColumn<QSize>("arrives"); QTest::addColumn<QSize>("recorded"); QTest::addColumn<bool>("onCard");
+        QTest::newRow("smaller than stated") << QSize(640, 480) << QRect(0, 0, 200, 200) << QSize(320, 240) << QSize(100, 100) << false;
+        QTest::newRow("larger than stated") << QSize(640, 480) << QRect(0, 0, 200, 100) << QSize(1280, 960) << QSize(400, 200) << true;
+        QTest::newRow("larger than the card takes") << QSize(2200, 200) << QRect() << QSize(4400, 400) << QSize(4400, 400) << false;
+    }
+    void aStreamsRealSizeChoosesTheEncoder() {
+        if (encoder_.startsWith("va")) QSKIP("software encoder required to stand in for the card's");
+        QFETCH(QSize, stated); QFETCH(QRect, part); QFETCH(QSize, arrives); QFETCH(QSize, recorded); QFETCH(bool, onCard);
+        const QString card = cardEncoder(encoder_);
+        QVERIFY(!card.isEmpty());
+        streamed = arrives;
+        RecordingPipeline::Options options;
+        options.pipewireNode = 42;
+        QFile connection("/dev/null");   // only passed on, to the stand-in
+        QVERIFY(connection.open(QIODevice::ReadOnly));
+        options.pipewireFd = connection.handle();
+        options.rect = QRect(QPoint(0, 0), stated);
+        options.crop = part;
+        options.followSize = true;
+        options.output = clip();
+        options.encoders = QStringList{card, encoder_};
+        RecordingPipeline pipeline;
+        pipeline.gpuConverterOverride_ = QStringLiteral("videoconvert name=vconv ! videoscale");
+        const auto error = pipeline.start(options);
+        QVERIFY2(!error, qPrintable(error.message));
+        PUTGD_TRY_VERIFY(pipeline.video_.passed > 5);
+        QCOMPARE(pipeline.pictureSize(), recorded);
+        QCOMPARE(pipeline.encoder(), onCard ? card : encoder_);
+        bool stopped = false;
+        pipeline.stop([&](Error e, qint64) { stopped = !e; });
+        PUTGD_TRY_VERIFY(stopped);
+        qint64 length = 0;
+        QSize inClip;
+        QVERIFY(!probeClip(clip(), length, inClip));
+        QCOMPARE(inClip, recorded);
+    }
+    // An X11 window may have been made smaller since it was chosen, and its first frame can come after the start.
+    void aWindowThatBecameTooSmallIsRecordedAsItIs() {
+        if (encoder_.startsWith("va")) QSKIP("software encoder required to stand in for the card's");
+        const QString card = cardEncoder(encoder_);
+        QVERIFY(!card.isEmpty());
+        ImageCopySource source;
+        RecordingPipeline pipeline;
+        pipeline.gpuConverterOverride_ = QStringLiteral("valve name=hold drop=true ! videoconvert name=vconv ! videoscale");
+        auto window = options(source, {card, encoder_});
+        window.window = 1;
+        window.crop = QRect(20, 20, 300, 60);
+        const auto error = pipeline.start(window);
+        QVERIFY2(!error, qPrintable(error.message));
+        QCOMPARE(pipeline.encoder(), card);
+        GstElement* hold = gst_bin_get_by_name(GST_BIN(pipeline.pipeline_), "hold");
+        g_object_set(hold, "drop", FALSE, nullptr);
+        gst_object_unref(hold);
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(pipeline.encoder() == encoder_ && pipeline.video_.passed > 5, 10000);
+        QCOMPARE(pipeline.pictureSize(), window.crop.size());
+        bool stopped = false;
+        pipeline.stop([&](Error e, qint64) { stopped = !e; });
+        PUTGD_TRY_VERIFY(stopped);
+        qint64 length = 0;
+        QSize inClip;
+        QVERIFY(!probeClip(clip(), length, inClip));
+        QCOMPARE(inClip, window.crop.size());
     }
     // #3519: on a host with VA-API + vapostproc, the pipeline uses vapostproc, keeps click highlights
     // working alongside the VA surface pool, preserves colorimetry, and honors PUTGD_RECORD_GPU_CONVERT=off.

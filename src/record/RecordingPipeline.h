@@ -215,6 +215,8 @@ private:
     static GstPadProbeReturn followSize(GstPad*, GstPadProbeInfo*, gpointer);
     struct SizeFollow { GstElement *crop = nullptr, *size = nullptr; QSize stated; QRect wanted; std::atomic<bool>* mismatch = nullptr; bool fixed = false; };
     SizeFollow sizeFollow_;
+    struct SizeCheck { QString encoder; std::atomic<QSize>* size; };
+    static GstPadProbeReturn checkEncodedSize(GstPad*, GstPadProbeInfo*, gpointer);
     static GstPadProbeReturn notePictureSize(GstPad*, GstPadProbeInfo*, gpointer);
     static GstPadProbeReturn stampFrame(GstPad*, GstPadProbeInfo*, gpointer);
     static GstPadProbeReturn gateFrame(GstPad*, GstPadProbeInfo*, gpointer);
@@ -243,6 +245,8 @@ private:
     // fail once with a clear error instead of retrying encoders.
     std::atomic<bool> streamSizeMismatch_{false};
     std::atomic<QSize> pictureSize_{};
+    // The size the encoder is to take, empty until it is known.
+    std::atomic<QSize> encodedSize_{};
     static Error pipewireUnreachable(const QStringList& attempts);
     // What each throttled relaunch attempt failed on.
     QStringList relaunchFailures_;
