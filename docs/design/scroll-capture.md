@@ -234,6 +234,30 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   looks at the one found this way too. Highlighted lines keep their say in which offset fits best, and
   count for another pair that would fit as well. A list whose lines repeat exactly every few lines can
   still be placed a whole repeat away, as it can when nothing in it is highlighted.
+- Dolphin's file list puts the icon, name, size and date of a file on whole pixels each on its own.
+  In one step they can move by different numbers of rows on the same line, and no pair of offsets
+  fits whole rows ([#2708](https://github.com/putgd/put.gd-desktop/issues/2708)). `unevenLines()`
+  then looks at each column alone, for steps of up to three quarters of the frame's height. Two columns
+  are told apart by the gap between them, where at most 2% (`kGap`) of the rows show something that
+  moves. In 98% of the rows they show (`kColumnsExact`), and in half of each column's own, the columns
+  must match to the last cell at the same two neighbouring offsets. No other place may come within
+  5 percentage points (`kEach`) or leave fewer than 8 rows unexplained (`kEachRows`). There may be at most
+  eight columns (`kColumns`), because in running text every word would be one.
+- A side bar that scrolls by itself, a row further than the page, looks the same in a single step.
+  The columns are therefore used only once the capture has shown that they round (`ColumnRounding`):
+  the lines within one column took turns between the two offsets, or two columns that show the same
+  lines were a row apart in two places that don't overlap. A side bar moves as one piece, from one
+  place on, and its lines aren't the page's. Until then the frame is placed by whole rows, or refused,
+  as before, and a line saved then can have a row of pixels too many or too few. From then on the columns
+  are looked at before whole rows, which would hide an icon that moved unlike the long name beside it.
+  Where all columns moved alike, whole rows still place the frame.
+- Dolphin's small status bar floats over the last rows of the list, and its right edge can lie inside the
+  cells of a file name. Between two lines this upright edge looks the same a step further down, as if it were
+  the page. Once the columns are known to round, `noteOverlays()` looks for upright lines one pixel wide and at
+  least 12 rows long whose ends are on the same rows as in the last placed frame. A cell they are in doesn't count
+  as proof of the page, though it can still be saved as seen. A line of half the frame's height or more divides
+  the columns of a table, and one that is there again further down belongs to its rows, so neither counts as an
+  overlay's. In what was saved before that, short grey pieces of the edge can stay in a name.
 - Okular at 150% rounds the page's left edge again at every place, so the whole page can be a pixel
   further left or right than in the last frame, and no step up or down fits
   ([#4091](https://github.com/putgd/put.gd-desktop/issues/4091)). Only when none explains more than a tenth of
