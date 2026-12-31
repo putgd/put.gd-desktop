@@ -424,8 +424,10 @@ void appendInputColorArgs(QStringList& args, const AVCodecContext& video, AVColo
 }
 // Native YUV420p privacy covers avoid a full-frame YUV -> RGB24 -> YUV round-trip.
 // Safe when the input is limited-range planar YUV420P with even dimensions, no
-// BGRA drawing pass is needed, and every active blur cover expands to at least
-// 8x8 even pixels (so its 4:2:0 chroma plane is >= 4x4 for avgblur).
+// BGRA drawing pass is needed, every active blur cover expands to at least 8x8
+// even pixels (quality guard for 4:2:0 chroma), and its blur radius fits within
+// FFmpeg avgblur's per-plane cap of half the 4:2:0 chroma plane (w/4, h/4) so
+// thin boxes (e.g. a single text line) keep the exact same blur strength as RGB preview.
 bool canApplyCoversInYuv(const ExportRequest& request, const FrameGrid& grid, qint64 presentUnitUs,
                          const AVCodecContext& video, bool drawing) {
     if (drawing) return false;
@@ -441,7 +443,11 @@ bool canApplyCoversInYuv(const ExportRequest& request, const FrameGrid& grid, qi
         const int y0 = r.y() & ~1;
         const int x1 = std::min(video.width, (r.x() + r.width() + 1) & ~1);
         const int y1 = std::min(video.height, (r.y() + r.height() + 1) & ~1);
-        if (x1 - x0 < 8 || y1 - y0 < 8) return false;
+        const int w = x1 - x0;
+        const int h = y1 - y0;
+        if (w < 8 || h < 8) return false;
+        const int radius = std::clamp(mask.strength, 2, std::max(2, std::min(w, h) / 2 - 1));
+        if (radius > (w / 2) / 2 || radius > (h / 2) / 2) return false;
     }
     return true;
 }

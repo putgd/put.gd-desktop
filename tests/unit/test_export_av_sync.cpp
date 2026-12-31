@@ -1963,7 +1963,8 @@ private slots:
             QVERIFY(g.main.endsWith(",format=yuv420p[out]"));
         }
 
-        // 8. Fallback RGB cover paths (tiny <8x8 blur, NV12, BGRA drawings, full-range):
+        // 8. Fallback RGB cover paths (tiny <8x8 blur, thin blur where FFmpeg's 4:2:0
+        //    chroma cap w/4 or h/4 would weaken luma blur, NV12, BGRA drawings, full-range):
         //    fps & trim MUST still precede format=rgb24, and avgblur MUST still carry enable=.
         {
             auto req = baseReq(bt709Clip, "gif", "", 320);
@@ -1977,6 +1978,21 @@ private slots:
             const qsizetype cropPos = g.palette.indexOf("crop=w=4:h=4:x=100:y=100,");
             QVERIFY(fpsPos >= 0 && trimPos > fpsPos && rgbPos > trimPos && cropPos > rgbPos);
             QVERIFY(g.palette.contains("avgblur=sizeX=2:enable='"));
+        }
+        {
+            // Single text line (200x24 at strength 16 -> radius 11 > h/4 = 6): must use RGB
+            // fallback so vertical blur keeps full 11 px strength instead of FFmpeg's 6 px cap.
+            auto req = baseReq(bt709Clip, "mp4", "h264", 0);
+            addBlur(req, QRect(100, 100, 200, 24), 16);
+            ExportVideoGraphsForTesting g;
+            const auto err = inspectExportVideoGraphsForTesting(req, g);
+            QVERIFY2(!err, qPrintable(err.message));
+            QVERIFY(g.usesTaggedScalers);
+            const qsizetype trimPos = g.main.indexOf("trim=end_frame=");
+            const qsizetype rgbPos = g.main.indexOf(",format=rgb24");
+            const qsizetype cropPos = g.main.indexOf("crop=w=200:h=24:x=100:y=100,");
+            QVERIFY(trimPos > g.main.indexOf("fps=60:start_time=0") && rgbPos > trimPos && cropPos > rgbPos);
+            QVERIFY(g.main.contains("avgblur=sizeX=11:enable='"));
         }
         if (haveRaw) {
             auto req = baseReq(nv12Clip, "mp4", "h264", 0);
