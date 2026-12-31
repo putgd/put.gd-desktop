@@ -6161,7 +6161,7 @@ context = "Settings: shown after a save replaced a configuration file put.gd cou
 
 [settings.settings_window.enter_bucket_name]
 text = "Enter a bucket name to finish setting up this destination."
-context = "S3 destination: error under Bucket when it's empty."
+context = "S3 destination: error under Bucket when it's empty. S3, Backblaze B2 and Google Cloud Storage: why the credentials can't be saved yet."
 
 [settings.settings_window.bucket_name_only]
 text = "Enter only the bucket name, without a URL, folder path or spaces."
