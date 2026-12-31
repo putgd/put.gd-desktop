@@ -83,7 +83,7 @@ private slots:
   QCOMPARE(captured->payload.image.pixelColor(40,40),QColor(0,255,0));
  }
 
- void activationDuringRegionSelection() {
+ void selectionSurvivesAWindowThatOpens() {
   X11DesktopFixture other,desktop;
   auto* c=desktop.connection;
   const auto root=xcb_setup_roots_iterator(xcb_get_setup(c)).data->root;
@@ -126,11 +126,15 @@ private slots:
   xcb_set_input_focus(c,XCB_INPUT_FOCUS_POINTER_ROOT,other.window,XCB_CURRENT_TIME);
   announce(other.window);
   QCOMPARE(desktop.inputFocus(),other.window);
-  PUTGD_TRY_COMPARE(cancellations,QStringList{"cancelled"});
+  // The drag goes on and ends where the pointer is, whatever became active.
+  xcb_test_fake_input(c,XCB_MOTION_NOTIFY,0,0,root,160,130,0);
   xcb_test_fake_input(c,XCB_BUTTON_RELEASE,1,0,root,0,0,0);
+  xcb_flush(c);
+  PUTGD_TRY_COMPARE(selected.size(),1);
+  QCOMPARE(selected.first().first().toRectF(),QRectF(40,40,120,90));
+  QVERIFY2(cancellations.isEmpty(),qPrintable(cancellations.join(' ')));
   xcb_delete_property(c,root,active);
   QCOMPARE(desktop.inputFocus(),other.window);
-  QCOMPARE(selected.size(),0);
   // A separate window request still crops to its original target.
   const auto frames=capture.frames(frozen,error);
   QCOMPARE(frames.size(),1);
