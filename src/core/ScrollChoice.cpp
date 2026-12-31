@@ -353,8 +353,8 @@ int ScrollTracker::choose(std::vector<Candidate>& cands, int expected, int uncer
       }
       if (2 * both < std::min(ex.movingTiles, c.movingTiles)) return false;
       const Explained n = explainedAlone(ex, c);
-      return n.cellsA >= 4 * opts_.minEvidenceRows && n.cellsA >= kBetterTimes * n.cellsB &&
-             all * (height_ - std::abs(c.d)) >= kBetterTimes * little * (height_ - std::abs(ex.d));
+      return n.cellsA >= 4 * opts_.minEvidenceRows && n.cellsA >= kExactTimes * n.cellsB &&
+             all * (height_ - std::abs(c.d)) >= kExactTimes * little * (height_ - std::abs(ex.d));
     };
     std::vector<uint8_t> drop(cands.size(), 0);
     for (int i : ok) {
