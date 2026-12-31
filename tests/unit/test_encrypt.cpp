@@ -1,5 +1,6 @@
 #include "encrypt/EncryptCrypto.h"
 #include "core/EncryptJob.h"
+#include "core/HelperFiles.h"
 #include "encrypt/EncryptPage.h"
 #include "encrypt/PageBundle.h"
 #include <QBuffer>
@@ -453,6 +454,77 @@ private slots:
    QCOMPARE(refused["ok"],QJsonValue(false));QCOMPARE(refused["error"].toObject()["code"].toString(),QString("encrypt_failed"));
    QFile kept(request["page"].toString());QVERIFY(kept.open(QIODevice::ReadOnly));QCOMPARE(kept.readAll(),bytes);
   }
+ }
+ // helperfiles::digest: empty file, small and multi-MiB files, negative size, truncated read, and cancellation.
+ void helperFilesDigest() {
+  QTemporaryDir dir;QVERIFY(dir.isValid());
+  for(const qsizetype size:{0,13,1048576+17}) {
+   QByteArray data(size,Qt::Uninitialized);
+   for(qsizetype i=0;i<size;++i)data[i]=char((i*41+3)&0xFF);
+   QFile f(dir.filePath(QStringLiteral("f_%1").arg(size)));QVERIFY(f.open(QIODevice::ReadWrite));
+   QCOMPARE(f.write(data),qint64(size));QVERIFY(f.flush());
+   QCOMPARE(helperfiles::digest(f,size),QString::fromLatin1(QCryptographicHash::hash(data,QCryptographicHash::Sha256).toHex()));
+   QVERIFY(helperfiles::digest(f,-1).isEmpty());
+   if(size>0){QVERIFY(helperfiles::digest(f,size+1).isEmpty());QVERIFY(helperfiles::digest(f,size,[]{return true;}).isEmpty());}
+  }
+ }
+ // parsePage, parsePageView, and decodeBase64 accept valid standard base64 (including >256 KiB chunked)
+ // and reject invalid bytes, whitespace, bad length, or misplaced padding identically to prior Qt rules.
+ void base64ValidationAndDecodeStrictness() {
+  const auto prefix=encrypt::pagePrefix(false)+encrypt::dataOpen(false);
+  const auto suffix=encrypt::dataClose()+encrypt::pageSuffix();
+  for(const qsizetype size:{0,1,2,3,4,5,6,7,15,16,17,63,64,65,1024,300001}) {
+   QByteArray raw(size,Qt::Uninitialized);
+   for(qsizetype i=0;i<size;++i)raw[i]=char((i*97+13)&0xFF);
+   const QByteArray b64=raw.toBase64();
+   const QByteArray page=prefix+b64+suffix;
+   encrypt::ParsedPage parsed;encrypt::ParsedPageView view;
+   QVERIFY2(!encrypt::parsePage(page,parsed),qPrintable(QString::number(size)));
+   QVERIFY2(!encrypt::parsePageView(page,view),qPrintable(QString::number(size)));
+   QCOMPARE(parsed.base64,b64);QCOMPARE(view.base64,QByteArrayView(b64));
+   QVERIFY(view.base64.data()>=page.constData()&&view.base64.data()<=page.constData()+page.size());
+   QByteArray decoded;QVERIFY(encrypt::decodeBase64(view.base64,decoded));QCOMPARE(decoded,raw);
+   QByteArray streamed;QVERIFY(encrypt::decodeBase64(view.base64,[&streamed](const char* d,qint64 n){streamed.append(d,qsizetype(n));return true;}));
+   QCOMPARE(streamed,raw);
+  }
+  const QList<QByteArray> invalid={
+   "A","AA","AAA","AAAAA","AA=",
+   "QU JD","QU\nJD","QU\rJD","QU\tJD"," QUJD","QUJD ",
+   "QU-D","QU_D",
+   QByteArray("QU\0D",4),QByteArray("QU\x80""D",4),QByteArray("QU\xff""D",4),
+   "=AAA","A=AA","AA=A","A===","====","QUJ=D===","QU==QU==","QUJ=QUJD",
+   "QUJD</script><script>x"
+  };
+  for(const auto& bad:invalid) {
+   encrypt::ParsedPage parsed;encrypt::ParsedPageView view;
+   QCOMPARE(encrypt::parsePage(prefix+bad+suffix,parsed).code,QString("encrypt_page_changed"));
+   QCOMPARE(encrypt::parsePageView(prefix+bad+suffix,view).code,QString("encrypt_page_changed"));
+   QByteArray out("untouched");QVERIFY2(!encrypt::decodeBase64(bad,out),bad.toHex().constData());QVERIFY(out.isEmpty());
+   QVERIFY2(!encrypt::decodeBase64(bad,[](const char*,qint64){return true;}),bad.toHex().constData());
+  }
+  // Sink write failure propagates cleanly (e.g. disk full while opening).
+  const QByteArray sample=QByteArray(300000,'z').toBase64();
+  int calls=0;
+  QVERIFY(!encrypt::decodeBase64(sample,[&calls](const char*,qint64){return ++calls<2;}));
+ }
+ // Bad condition: truncated output or size/hash mismatch from helper is refused cleanly and leaves no files.
+ void encryptJobRefusesTruncatedAndMismatchedOutput() {
+  QTemporaryDir dir;QVERIFY(dir.isValid());
+  const auto inPath=dir.filePath("in.bin");
+  {QFile f(inPath);QVERIFY(f.open(QIODevice::WriteOnly));f.write("synthetic payload");}
+  Artifact file;file.path=inPath;file.bytes=17;file.name="in.bin";file.mime="application/octet-stream";
+  const auto helperPath=dir.filePath("trunc_helper.sh");
+  {QFile s(helperPath);QVERIFY(s.open(QIODevice::WriteOnly));
+   s.write("#!/bin/sh\nreq=$(cat)\npage=$(printf '%s' \"$req\" | sed -n 's/.*\"page\":\"\\([^\"]*\\)\".*/\\1/p')\n"
+           "printf 'short' > \"$page\"\n"
+           "echo '{\"ok\":true,\"page\":{\"bytes\":999,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"},\"key\":\"v1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}'\n");
+   s.close();QVERIFY(QFile::setPermissions(helperPath,QFileDevice::ReadOwner|QFileDevice::WriteOwner|QFileDevice::ExeOwner));}
+  const auto outDir=dir.filePath("out");QVERIFY(QDir().mkpath(outDir));
+  EncryptJob job(helperPath);
+  const auto res=job.run(file,outDir,"inline","a.html",{},{});
+  QCOMPARE(res.error.code,QString("encrypt_failed"));
+  QVERIFY(res.page.path.isEmpty());
+  QVERIFY(QDir(outDir).entryList(QDir::Files).isEmpty());
  }
 };
 QTEST_GUILESS_MAIN(EncryptTest)
