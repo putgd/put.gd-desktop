@@ -95,21 +95,23 @@ void ImageCopySource::stop() { d_->stopping = true; if (d_->thread.joinable()) d
 static std::atomic<QSize> streamed;
 static GTypeClass* testPictures = nullptr;
 static GstCaps* fixateStreamed(GstBaseSrc* source, GstCaps* caps) {
+    caps = gst_caps_make_writable(caps);
+    GstStructure* format = gst_caps_get_structure(caps, 0);
     const QSize size = streamed;
-    // The scaler asks for the size it had first; a desktop sends what it has.
-    for (guint i = 0; i < gst_caps_get_size(caps); ++i) {
-        GstCaps* offer = gst_caps_copy_nth(caps, i);
-        GstStructure* format = gst_caps_get_structure(offer, 0);
-        gst_structure_fixate_field_nearest_int(format, "width", size.width());
-        gst_structure_fixate_field_nearest_int(format, "height", size.height());
-        int width = 0;
-        if (gst_structure_get_int(format, "width", &width) && width == size.width()) {
-            gst_caps_unref(caps);
-            return GST_BASE_SRC_CLASS(testPictures)->fixate(source, offer);
-        }
-        gst_caps_unref(offer);
-    }
+    gst_structure_fixate_field_nearest_int(format, "width", size.width());
+    gst_structure_fixate_field_nearest_int(format, "height", size.height());
     return GST_BASE_SRC_CLASS(testPictures)->fixate(source, caps);
+}
+// Once it runs, a desktop doesn't ask which size is wanted: it sends another one.
+static gboolean negotiateStreamed(GstBaseSrc* source) {
+    GstCaps* now = gst_pad_get_current_caps(GST_BASE_SRC_PAD(source));
+    if (!now) return GST_BASE_SRC_CLASS(testPictures)->negotiate(source);
+    const QSize size = streamed;
+    now = gst_caps_make_writable(now);
+    gst_caps_set_simple(now, "width", G_TYPE_INT, size.width(), "height", G_TYPE_INT, size.height(), nullptr);
+    const gboolean sent = gst_base_src_set_caps(source, now);
+    gst_caps_unref(now);
+    return sent;
 }
 QString noSyncPipeWireSource() {
     static const QString name = QStringLiteral("putgdteststream");
@@ -128,6 +130,7 @@ QString noSyncPipeWireSource() {
         for (const char* number : {"fd", "path", "min-buffers", "keepalive-time"}) g_object_class_install_property(G_OBJECT_CLASS(klass), ++id, g_param_spec_int(number, number, number, 0, G_MAXINT, 0, G_PARAM_WRITABLE));
         for (const char* yesNo : {"always-copy", "resend-last"}) g_object_class_install_property(G_OBJECT_CLASS(klass), ++id, g_param_spec_boolean(yesNo, yesNo, yesNo, false, G_PARAM_WRITABLE));
         GST_BASE_SRC_CLASS(klass)->fixate = fixateStreamed;
+        GST_BASE_SRC_CLASS(klass)->negotiate = negotiateStreamed;
     }, nullptr, nullptr, guint16(query.instance_size), 0, [](GTypeInstance* instance, gpointer) { gst_base_src_set_live(GST_BASE_SRC(instance), true); }, nullptr};
     const GType type = g_type_register_static(parent, "PutgdTestStream", &info, GTypeFlags(0));
     return gst_element_register(nullptr, "putgdteststream", GST_RANK_NONE, type) ? name : QString();
