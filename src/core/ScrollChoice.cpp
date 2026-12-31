@@ -53,6 +53,8 @@ ScrollTracker::Explained ScrollTracker::explainedAlone(const Candidate& a, const
       n.b += byB && !byA && a.tileInf[t] >= kTileCells;
       n.byB += byB;
       n.both += byA && byB;
+      n.cellsA += a.tileAgree[t];
+      n.cellsB += b.tileAgree[t];
       if (byA && byB) n.lessB += (a.tileInf[t] - a.tileAgree[t]) - (b.tileInf[t] - b.tileAgree[t]);
     }
   }
@@ -180,7 +182,8 @@ int ScrollTracker::decide(std::vector<Candidate>& cands, int expected, int uncer
   const auto extra = std::stable_partition(cands.begin(), cands.end(), [](const Candidate& c) { return !c.extra; });
   std::vector<Candidate> all(std::make_move_iterator(extra), std::make_move_iterator(cands.end()));
   cands.erase(extra, cands.end());
-  const int pick = choose(cands, expected, uncertainty, hinted, byExpectation, why, unexplainedPick, rejectEdgePhantom);
+  const int pick = choose(cands, expected, uncertainty, hinted, byExpectation, why, unexplainedPick, rejectEdgePhantom,
+                          cur && ref);
   // One that agrees nearly everywhere it can has nothing that speaks against
   // it. Places found in the image are not compared: their offsets are not
   // those of a pair of frames.
@@ -197,7 +200,7 @@ int ScrollTracker::decide(std::vector<Candidate>& cands, int expected, int uncer
   for (Candidate& c : cands) c.accepted = false;
   cands.push_back(std::move(step));
   *why = SkipReason::None;
-  return choose(cands, expected, uncertainty, hinted, byExpectation, why, unexplainedPick, rejectEdgePhantom);
+  return choose(cands, expected, uncertainty, hinted, byExpectation, why, unexplainedPick, rejectEdgePhantom, true);
 }
 
 // The decision among the candidates: the best by cells; equal ones (content
@@ -205,7 +208,7 @@ int ScrollTracker::decide(std::vector<Candidate>& cands, int expected, int uncer
 // out, otherwise the frame is skipped. Returns the index, or -1.
 int ScrollTracker::choose(std::vector<Candidate>& cands, int expected, int uncertainty, bool hinted,
                           bool* byExpectation, SkipReason* why, int* unexplainedPick,
-                          bool rejectEdgePhantom) const {
+                          bool rejectEdgePhantom, bool pair) const {
   *byExpectation = false;
   if (unexplainedPick) *unexplainedPick = -1;
   std::vector<int> ok;
@@ -315,7 +318,7 @@ int ScrollTracker::choose(std::vector<Candidate>& cands, int expected, int uncer
   for (int i : ok) {
     const Candidate& c = cands[size_t(i)];
     const double minExact = onHint(c.d) ? 0.975 : 0.99;
-    if (c.area >= 0.50 && c.other < opts_.secondLayer && c.bandsKept >= minExact && c.cellsKept >= minExact)
+    if (c.area >= 0.50 && c.bandsKept >= minExact && c.cellsKept >= minExact)
       exactIdx.push_back(i);
   }
   if (!exactIdx.empty()) {
@@ -331,6 +334,15 @@ int ScrollTracker::choose(std::vector<Candidate>& cands, int expected, int uncer
       }
       return inA > 0 && inB > 0 && 2 * both >= std::min(inA, inB);
     };
+    // What changes beside the page (a chat with a new message) disagrees at the
+    // page's own step and lowers its `cells`. A step that lays the lines of text
+    // over the blank rows between them compares hardly anything, since blank rows
+    // did not change: 97% of a few cells then beat 80% of nearly all (#4430). An
+    // exact candidate that agrees in many times more cells is not outvoted so.
+    const auto restsOnLittle = [&](const Candidate& c, const Candidate& ex) {
+      const Explained n = explainedAlone(ex, c);
+      return n.cellsA >= 4 * opts_.minEvidenceRows && n.cellsA >= kBetterTimes * n.cellsB;
+    };
     std::vector<uint8_t> drop(cands.size(), 0);
     for (int i : ok) {
       Candidate& c = cands[size_t(i)];
@@ -339,8 +351,10 @@ int ScrollTracker::choose(std::vector<Candidate>& cands, int expected, int uncer
         const Candidate& ex = cands[size_t(eIdx)];
         const bool strictExact = ex.bandsKept >= 0.99 && ex.cellsKept >= 0.99;
         const bool hintBeatsOffHint = onHint(ex.d) && !onHint(c.d);
-        if (((strictExact && c.cells <= ex.cells) || hintBeatsOffHint) &&
-            (c.cellsKept < ex.cellsKept - 0.05 || c.bandsKept < ex.bandsKept - 0.05) && sameCols(ex, c)) {
+        const bool weaker = ex.other < opts_.secondLayer && ((strictExact && c.cells <= ex.cells) || hintBeatsOffHint) &&
+                            (c.cellsKept < ex.cellsKept - 0.05 || c.bandsKept < ex.bandsKept - 0.05);
+        const bool thin = pair && !hinted && strictExact && c.cells > ex.cells && restsOnLittle(c, ex);
+        if ((weaker || thin) && sameCols(ex, c)) {
           drop[size_t(i)] = 1;
           c.accepted = false;
           break;
