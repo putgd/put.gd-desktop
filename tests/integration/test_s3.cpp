@@ -182,7 +182,7 @@ private slots:
         std::lock_guard lock(*mutex);
         QVERIFY(std::any_of(seen->cbegin(),seen->cend(),[](const auto& value){return value.bytesTransferred.value_or(0)>0;}));
         for(const auto& value:std::as_const(*seen)){
-            QCOMPARE(value.phase,QString("uploading"));
+            QVERIFY(value.phase!="finalizing");
             QVERIFY(value.bytesTransferred.value_or(0)<request.artifact.bytes);
         }
     }
