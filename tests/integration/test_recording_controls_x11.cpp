@@ -1,6 +1,7 @@
 #include "record/Overlays.h"
 #include "fixtures/Waits.h"
 #include "fixtures/X11DesktopFixture.h"
+#include "platform/x11/X11Reply.h"
 #include <QApplication>
 #include <QComboBox>
 #include <QJsonArray>
@@ -94,8 +95,15 @@ private slots:
         escape(other);
         PUTGD_TRY_COMPARE(cancelled.size(), 1);
     }
+    void theSelectionTakesTheMouseOverADesktopPanel_data() {
+        QTest::addColumn<QString>("how");
+        QTest::newRow("a drag selects") << "drag";
+        QTest::newRow("a right click cancels") << "right click";
+        QTest::newRow("Esc cancels") << "Esc";
+    }
     // GNOME keeps its top bar and its dock above the selection, as this other window is.
-    void aRegionCanStartOverADesktopPanel() {
+    void theSelectionTakesTheMouseOverADesktopPanel() {
+        QFETCH(QString, how);
         X11DesktopFixture panel;
         auto* c = panel.connection;
         const auto root = xcb_setup_roots_iterator(xcb_get_setup(c)).data->root;
@@ -107,16 +115,29 @@ private slots:
         QRect chosen;
         SelectionOverlay selection;
         connect(&selection, &SelectionOverlay::selected, this, [&](const QRect& area) { chosen = area; });
+        QSignalSpy cancelled(&selection, &SelectionOverlay::cancelled);
         selection.start();
         putgd::test::settle(100);
         const uint32_t above = XCB_STACK_MODE_ABOVE;
         xcb_configure_window(c, panel.window, XCB_CONFIG_WINDOW_STACK_MODE, &above);
         send(XCB_MOTION_NOTIFY, 0, 40, 40);
-        send(XCB_BUTTON_PRESS, 1, 0, 0);
-        send(XCB_MOTION_NOTIFY, 0, 100, 80);
-        send(XCB_MOTION_NOTIFY, 0, 140, 120);
-        send(XCB_BUTTON_RELEASE, 1, 0, 0);
-        PUTGD_TRY_COMPARE(chosen, QRect(40, 40, 100, 80));
+        auto pointer = x11::reply(xcb_query_pointer_reply(c, xcb_query_pointer(c, root), nullptr));
+        QVERIFY(pointer);
+        QCOMPARE(pointer->child, panel.window);
+        if (how == "Esc") {
+            escape(panel);
+        } else if (how == "right click") {
+            send(XCB_BUTTON_PRESS, 3, 0, 0);
+            send(XCB_BUTTON_RELEASE, 3, 0, 0);
+        } else {
+            send(XCB_BUTTON_PRESS, 1, 0, 0);
+            send(XCB_MOTION_NOTIFY, 0, 100, 80);
+            send(XCB_MOTION_NOTIFY, 0, 140, 120);
+            send(XCB_BUTTON_RELEASE, 1, 0, 0);
+        }
+        PUTGD_TRY_COMPARE(chosen, how == "drag" ? QRect(40, 40, 100, 80) : QRect());
+        PUTGD_TRY_COMPARE(cancelled.size(), how == "drag" ? 0 : 1);
+        // Other programs can have the mouse and the keyboard again.
         PUTGD_TRY_VERIFY(X11GrabbingClient(true).grabbed);
     }
 };
