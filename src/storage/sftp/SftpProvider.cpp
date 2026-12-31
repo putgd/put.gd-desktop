@@ -581,7 +581,7 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
                                       error.code == QLatin1String("ssh_no_sftp") ||
                                       error.code == QLatin1String("sftp_connection_lost");
             bool fallback = false;
-            if (pooled && attempt == 0 && (!reusedWarm || !extraAuth.isEmpty()) && connectFailed && !seenConnected &&
+            if (pooled && connectFailed && !seenConnected &&
                 (capacityCode || authFallbackCode) && !cancelSent && journaled.isEmpty() && !finalUncertain &&
                 !stopping_.load() && !(cancellation && cancellation->load()) && !(kill && kill->load())) {
                 std::lock_guard lock(mutex_);
@@ -589,7 +589,8 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
                 const bool otherActive = kit != keys_.end() && kit->second.active > 1;
                 const auto iit = idle_.find(k);
                 const bool warmIdle = iit != idle_.end() && !iit->second.empty();
-                if (otherActive || warmIdle) {
+                const bool canFallback = attempt == 0 && (!reusedWarm || !extraAuth.isEmpty()) && (otherActive || warmIdle);
+                if (canFallback) {
                     if (kit != keys_.end()) {
                         const auto now = std::chrono::steady_clock::now();
                         kit->second.probed = true;
@@ -599,7 +600,7 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
                         kit->second.lastUsed = now;
                     }
                     fallback = true;
-                } else if (!extraAuth.isEmpty() && kit != keys_.end()) {
+                } else if (kit != keys_.end() && (!extraAuth.isEmpty() || kit->second.maxConcurrent > 1)) {
                     // Demote to 1 worker without retrying a fresh login when no warm sibling exists
                     // so a server never sees repeated failed login attempts.
                     const auto now = std::chrono::steady_clock::now();
@@ -619,8 +620,9 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
             // whose partial file it couldn't remove): its word stands, whatever the code.
             if (uncertain) *uncertain = finalUncertain;
         }
+        const bool connectionAlive = !final.contains("connectionAlive") || final["connectionAlive"].toBool();
         // Park before releasing the concurrency slot so a waiting thread always finds the warm worker.
-        if (!overrideCredentials && session->process.running() && !cancelSent && !connectFailed) park(key, std::move(session));
+        if (!overrideCredentials && session->process.running() && !cancelSent && !connectFailed && connectionAlive) park(key, std::move(session));
         else retire(std::move(session));
         return final["result"].toObject();
     }

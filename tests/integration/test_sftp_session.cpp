@@ -23,6 +23,7 @@
 #include <QtEndian>
 #include <atomic>
 #include <cstring>
+#include <memory>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <thread>
@@ -132,7 +133,7 @@ private slots:
             "import collections, http.server, json, socket, socketserver, stat, struct, threading, time\n"
             "lock = threading.Lock()\n"
             "live_socks = set()\n"
-            "state = {'folder_exists': True, 'drop_after_writes': 0, 'write_delay_s': 0.0, 'limits_mode': 'normal', 'max_conns': 0, 'active_conns': 0, 'refused_conns': 0, 'files': {}, 'pkts': collections.Counter(), 'conns': 0, 'active_writes': 0, 'peak_writes': 0}\n"
+            "state = {'folder_exists': True, 'drop_after_writes': 0, 'write_delay_s': 0.0, 'lstat_delay_s': 0.0, 'drop_lstats': 0, 'limits_mode': 'normal', 'max_conns': 0, 'active_conns': 0, 'refused_conns': 0, 'files': {}, 'pkts': collections.Counter(), 'conns': 0, 'active_writes': 0, 'peak_writes': 0, 'active_lstats': 0, 'peak_lstats': 0}\n"
             "PKTS = {1:'INIT',3:'OPEN',4:'CLOSE',5:'READ',6:'WRITE',7:'LSTAT',8:'FSTAT',13:'REMOVE',14:'MKDIR',16:'REALPATH',17:'STAT',200:'EXTENDED'}\n"
             "def sstr(b): return struct.pack('>I', len(b)) + b\n"
             "def spkt(t, p): return struct.pack('>IB', len(p) + 1, t) + p\n"
@@ -201,10 +202,27 @@ private slots:
             "            elif pt in (7, 17):\n"
             "                p, _ = rstr(body, off)\n"
             "                ps = p.decode()\n"
+            "                is_file_lstat = pt == 7 and ps not in ('/srv/shots', '/srv', '/home/synth')\n"
             "                with lock:\n"
             "                    state['pkts'][f'{pn}:{ps}' if ps in ('/srv/shots', '/srv', '/home/synth') else f'{pn}:file'] += 1\n"
             "                    exists = state['folder_exists']\n"
             "                    rec = state['files'].get(ps) if exists else None\n"
+            "                    lstat_delay = state['lstat_delay_s'] if is_file_lstat else 0.0\n"
+            "                    should_drop = False\n"
+            "                    if is_file_lstat:\n"
+            "                        state['active_lstats'] += 1\n"
+            "                        state['peak_lstats'] = max(state['peak_lstats'], state['active_lstats'])\n"
+            "                        if state['drop_lstats'] > 0:\n"
+            "                            state['drop_lstats'] -= 1\n"
+            "                            should_drop = True\n"
+            "                if lstat_delay > 0: time.sleep(lstat_delay)\n"
+            "                if is_file_lstat:\n"
+            "                    with lock: state['active_lstats'] -= 1\n"
+            "                if should_drop:\n"
+            "                    try: sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))\n"
+            "                    except OSError: pass\n"
+            "                    sock.close()\n"
+            "                    return\n"
             "                if ps == '/srv' or ps == '/home/synth' or (ps == '/srv/shots' and exists):\n"
             "                    sock.sendall(spkt(105, struct.pack('>I', rid) + sattrs(0, True)))\n"
             "                elif rec is not None:\n"
@@ -347,16 +365,18 @@ private slots:
             "        self.send_response(code); self.send_header('Content-Length', str(len(b))); self.send_header('Content-Type', 'application/json'); self.end_headers(); self.wfile.write(b)\n"
             "    def do_GET(self):\n"
             "        with lock:\n"
-            "            self._send(200, {'pkts': dict(state['pkts']), 'files': {k: bytes(v['data']).decode('utf-8', 'replace') for k, v in state['files'].items()}, 'conns': state['conns'], 'active_conns': state['active_conns'], 'refused_conns': state['refused_conns'], 'active_writes': state['active_writes'], 'peak_writes': state['peak_writes'], 'folder_exists': state['folder_exists'], 'sftp_port2': sftp_port2})\n"
+            "            self._send(200, {'pkts': dict(state['pkts']), 'files': {k: bytes(v['data']).decode('utf-8', 'replace') for k, v in state['files'].items()}, 'conns': state['conns'], 'active_conns': state['active_conns'], 'refused_conns': state['refused_conns'], 'active_writes': state['active_writes'], 'peak_writes': state['peak_writes'], 'active_lstats': state['active_lstats'], 'peak_lstats': state['peak_lstats'], 'folder_exists': state['folder_exists'], 'sftp_port2': sftp_port2})\n"
             "    def do_POST(self):\n"
             "        n = int(self.headers.get('Content-Length', '0'))\n"
             "        body = json.loads(self.rfile.read(n).decode()) if n else {}\n"
             "        close_socks = []\n"
             "        with lock:\n"
-            "            if body.get('reset'): state['pkts'].clear(); state['peak_writes'] = 0; state['conns'] = 0; state['refused_conns'] = 0\n"
+            "            if body.get('reset'): state['pkts'].clear(); state['peak_writes'] = 0; state['peak_lstats'] = 0; state['conns'] = 0; state['refused_conns'] = 0\n"
             "            if 'folder_exists' in body: state['folder_exists'] = bool(body['folder_exists'])\n"
             "            if 'drop_after_writes' in body: state['drop_after_writes'] = int(body['drop_after_writes'])\n"
             "            if 'write_delay_s' in body: state['write_delay_s'] = float(body['write_delay_s'])\n"
+            "            if 'lstat_delay_s' in body: state['lstat_delay_s'] = float(body['lstat_delay_s'])\n"
+            "            if 'drop_lstats' in body: state['drop_lstats'] = int(body['drop_lstats'])\n"
             "            if 'limits_mode' in body: state['limits_mode'] = str(body['limits_mode'])\n"
             "            if 'max_conns' in body: state['max_conns'] = int(body['max_conns'])\n"
             "            if body.get('close_all'): close_socks = list(live_socks)\n"
@@ -1562,6 +1582,233 @@ private slots:
                 QVERIFY(opts.contains(QStringLiteral("PreferredAuthentications=publickey")));
                 QVERIFY(!log[i]["hasAuthSock"].toBool());
             }
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+    }
+
+    void parallelCheckNameDeliversEveryReplyWhenConnectionDiesOrSignInFails() {
+        CredentialStore store;
+        Credentials creds;
+        creds.values = {{sftp::passwordKey(), QString()}, {sftp::passphraseKey(), QString()}};
+        store.setSession(QStringLiteral("sftp-sess"), creds);
+        const auto dest = destination();
+        const auto restore = qScopeGuard([this] {
+            setShimMode(QStringLiteral("normal"));
+            serverCtrl({{"write_delay_s", 0.0}, {"lstat_delay_s", 0.0}, {"drop_lstats", 0}, {"max_conns", 0}});
+        });
+
+        // Mirrors OperationService's parallel batch preflight (#4352): 4 worker threads pull
+        // candidate names concurrently from a batch and await every checkName() callback.
+        auto runParallelBatch = [&](SftpProvider& provider, const QStringList& candidates,
+                                    std::vector<NameCheck>& results, std::vector<int>& replyCounts) -> bool {
+            const int n = int(candidates.size());
+            results.assign(size_t(n), NameCheck{});
+            replyCounts.assign(size_t(n), 0);
+            auto perItem = std::make_unique<std::atomic_int[]>(size_t(n));
+            for (int i = 0; i < n; ++i) perItem[size_t(i)].store(0);
+            std::atomic_int next{0};
+            std::atomic_int finishedWorkers{0};
+            constexpr int workers = 4;
+            std::vector<std::thread> threads;
+            threads.reserve(workers);
+            for (int w = 0; w < workers; ++w) {
+                threads.emplace_back([&] {
+                    while (true) {
+                        const int idx = next.fetch_add(1);
+                        if (idx >= n) break;
+                        provider.checkName(dest, candidates[idx], [&, idx](NameCheck r) {
+                            results[size_t(idx)] = std::move(r);
+                            perItem[size_t(idx)].fetch_add(1);
+                        });
+                    }
+                    finishedWorkers.fetch_add(1);
+                });
+            }
+            const bool done = test::waitFor([&] { return finishedWorkers.load() == workers; }, 15000);
+            if (!done) provider.shutdown();
+            for (auto& t : threads) t.join();
+            for (int i = 0; i < n; ++i) replyCounts[size_t(i)] = perItem[size_t(i)].load();
+            return done;
+        };
+
+        // 1. Mid-batch connection death: after initial connection succeeds and pooling is active,
+        //    drop 2 connections mid-LSTAT during an 8-item parallel checkName batch across 4
+        //    threads. Every check must receive exactly 1 reply (valid absent/present with
+        //    objectReference, or inconclusive with sftp_connection_lost), zero hangs/leaks, and
+        //    the pool must remain completely healthy for the next parallel batch.
+        setShimMode(QStringLiteral("normal"));
+        serverCtrl({{"reset", true}, {"folder_exists", true}, {"drop_after_writes", 0}, {"write_delay_s", 0.0},
+                    {"lstat_delay_s", 0.0}, {"drop_lstats", 0}, {"limits_mode", "normal"}, {"max_conns", 0}});
+        {
+            SftpProvider provider(store, knownHosts_);
+            const auto seeded = upload(provider, dest, artifact(QStringLiteral("check-existing.txt"), "existing"));
+            QVERIFY2(seeded.status == QLatin1String("uploaded"), qPrintable(seeded.error.code + ": " + seeded.error.message));
+
+            serverCtrl({{"reset", true}, {"lstat_delay_s", 0.20}, {"drop_lstats", 2}});
+            QStringList dropCandidates{QStringLiteral("check-existing.txt")};
+            for (int i = 1; i < 8; ++i) dropCandidates.append(QStringLiteral("par-drop-%1.txt").arg(i));
+            std::vector<NameCheck> results;
+            std::vector<int> replyCounts;
+            QVERIFY(runParallelBatch(provider, dropCandidates, results, replyCounts));
+            int dropped = 0, answered = 0;
+            for (int i = 0; i < 8; ++i) {
+                QCOMPARE(replyCounts[size_t(i)], 1);
+                const auto& r = results[size_t(i)];
+                if (r.status == QLatin1String("inconclusive")) {
+                    QCOMPARE(r.error.code, QString("sftp_connection_lost"));
+                    ++dropped;
+                } else {
+                    QVERIFY2(!r.error, qPrintable(r.error.code + ": " + r.error.message));
+                    QCOMPARE(r.status, i == 0 ? QString("present") : QString("absent"));
+                    QVERIFY(!r.objectReference.isEmpty());
+                    ++answered;
+                }
+            }
+            QCOMPARE(dropped, 2);
+            QCOMPARE(answered, 6);
+            QVERIFY2(serverState()["peak_lstats"].toInt() >= 2, qPrintable(QString::number(serverState()["peak_lstats"].toInt())));
+            QCOMPARE(provider.diagnostics()["activeRequests"].toInt(), 0);
+
+            // Pool recovers cleanly for a follow-up parallel checkName batch.
+            serverCtrl({{"lstat_delay_s", 0.05}, {"drop_lstats", 0}});
+            QStringList afterCandidates{QStringLiteral("check-existing.txt")};
+            for (int i = 1; i < 8; ++i) afterCandidates.append(QStringLiteral("par-after-%1.txt").arg(i));
+            QVERIFY(runParallelBatch(provider, afterCandidates, results, replyCounts));
+            for (int i = 0; i < 8; ++i) {
+                QCOMPARE(replyCounts[size_t(i)], 1);
+                const auto& r = results[size_t(i)];
+                QVERIFY2(!r.error, qPrintable(r.error.code + ": " + r.error.message));
+                QCOMPARE(r.status, i == 0 ? QString("present") : QString("absent"));
+                QVERIFY(!r.objectReference.isEmpty());
+            }
+            QCOMPARE(provider.diagnostics()["activeRequests"].toInt(), 0);
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+
+        // 2a. Mid-batch sign-in failure WITH a surviving warm sibling (ssh_auth_failed on extra
+        //     workers): primary connects and scales pool, extra workers hit auth refusal mid-batch,
+        //     provider demotes maxConcurrent to 1 and falls back to the warm sibling so all 8/8
+        //     checks get valid answers and subsequent batches stay at 1 with zero extra refusals.
+        clearAuthRefused();
+        setShimMode(QStringLiteral("auth_refuse_extra"));
+        serverCtrl({{"reset", true}, {"folder_exists", true}, {"drop_after_writes", 0}, {"write_delay_s", 0.0},
+                    {"lstat_delay_s", 0.25}, {"drop_lstats", 0}, {"limits_mode", "normal"}, {"max_conns", 0}});
+        {
+            SftpProvider provider(store, knownHosts_);
+            QStringList candidates{QStringLiteral("check-existing.txt")};
+            for (int i = 1; i < 8; ++i) candidates.append(QStringLiteral("par-auth-extra-%1.txt").arg(i));
+            std::vector<NameCheck> results;
+            std::vector<int> replyCounts;
+            QVERIFY(runParallelBatch(provider, candidates, results, replyCounts));
+            for (int i = 0; i < 8; ++i) {
+                QCOMPARE(replyCounts[size_t(i)], 1);
+                const auto& r = results[size_t(i)];
+                QVERIFY2(!r.error, qPrintable(r.error.code + ": " + r.error.message));
+                QCOMPARE(r.status, i == 0 ? QString("present") : QString("absent"));
+                QVERIFY(!r.objectReference.isEmpty());
+            }
+            QCOMPARE(serverState()["conns"].toInt(), 1);
+            const int refusedBefore = authRefusedCount();
+            QVERIFY2(refusedBefore >= 1, qPrintable(QString::number(refusedBefore)));
+            QCOMPARE(provider.diagnostics()["activeRequests"].toInt(), 0);
+            QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), 1);
+
+            serverCtrl({{"lstat_delay_s", 0.05}});
+            QStringList nextCandidates;
+            for (int i = 0; i < 4; ++i) nextCandidates.append(QStringLiteral("par-auth-next-%1.txt").arg(i));
+            QVERIFY(runParallelBatch(provider, nextCandidates, results, replyCounts));
+            for (int i = 0; i < 4; ++i) {
+                QCOMPARE(replyCounts[size_t(i)], 1);
+                QVERIFY2(!results[size_t(i)].error, qPrintable(results[size_t(i)].error.code + ": " + results[size_t(i)].error.message));
+                QCOMPARE(results[size_t(i)].status, QString("absent"));
+                QVERIFY(!results[size_t(i)].objectReference.isEmpty());
+            }
+            QCOMPARE(serverState()["conns"].toInt(), 1);
+            QCOMPARE(authRefusedCount(), refusedBefore);
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+
+        // 2b. Mid-batch server connection cap (max_conns=1) during parallel checkName: extra
+        //     workers are refused by the server, provider demotes to 1 and falls back cleanly to
+        //     the warm sibling so all 8/8 checks receive valid answers.
+        setShimMode(QStringLiteral("normal"));
+        serverCtrl({{"reset", true}, {"folder_exists", true}, {"lstat_delay_s", 0.25}, {"drop_lstats", 0}, {"max_conns", 1}});
+        {
+            SftpProvider provider(store, knownHosts_);
+            QStringList candidates{QStringLiteral("check-existing.txt")};
+            for (int i = 1; i < 8; ++i) candidates.append(QStringLiteral("par-cap1-%1.txt").arg(i));
+            std::vector<NameCheck> results;
+            std::vector<int> replyCounts;
+            QVERIFY(runParallelBatch(provider, candidates, results, replyCounts));
+            for (int i = 0; i < 8; ++i) {
+                QCOMPARE(replyCounts[size_t(i)], 1);
+                const auto& r = results[size_t(i)];
+                QVERIFY2(!r.error, qPrintable(r.error.code + ": " + r.error.message));
+                QCOMPARE(r.status, i == 0 ? QString("present") : QString("absent"));
+                QVERIFY(!r.objectReference.isEmpty());
+            }
+            const auto st = serverState();
+            QCOMPARE(st["conns"].toInt(), 1);
+            QVERIFY2(st["refused_conns"].toInt() >= 1, qPrintable(QString::number(st["refused_conns"].toInt())));
+            QCOMPARE(provider.diagnostics()["activeRequests"].toInt(), 0);
+            QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), 1);
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+
+        // 3. Mid-batch connection death AND all logins failing with NO surviving warm sibling:
+        //    warm worker dies mid-LSTAT while extra workers hit auth_refuse_all. Dead worker is
+        //    retired (not parked as warmIdle), maxConcurrent demotes to 1, and all 8/8 checks
+        //    still receive inconclusive replies with concrete errors (1 sftp_connection_lost +
+        //    7 ssh_auth_failed), zero hangs, zero leaked slots/workers.
+        setShimMode(QStringLiteral("normal"));
+        serverCtrl({{"reset", true}, {"folder_exists", true}, {"lstat_delay_s", 0.0}, {"drop_lstats", 0}, {"max_conns", 0}});
+        {
+            SftpProvider provider(store, knownHosts_);
+            NameCheck warm;
+            provider.checkName(dest, QStringLiteral("check-existing.txt"), [&](NameCheck r) { warm = std::move(r); });
+            QVERIFY2(!warm.error, qPrintable(warm.error.code + ": " + warm.error.message));
+            QCOMPARE(warm.status, QString("present"));
+            QCOMPARE(serverState()["conns"].toInt(), 1);
+            QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), 1);
+
+            serverCtrl({{"reset", true}, {"lstat_delay_s", 0.05}, {"drop_lstats", 1}});
+            setShimMode(QStringLiteral("auth_refuse_all"));
+            QStringList failCandidates;
+            for (int i = 0; i < 8; ++i) failCandidates.append(QStringLiteral("par-fail-all-%1.txt").arg(i));
+            std::vector<NameCheck> results;
+            std::vector<int> replyCounts;
+            QVERIFY(runParallelBatch(provider, failCandidates, results, replyCounts));
+            int connLost = 0, authFailed = 0;
+            for (int i = 0; i < 8; ++i) {
+                QCOMPARE(replyCounts[size_t(i)], 1);
+                const auto& r = results[size_t(i)];
+                QCOMPARE(r.status, QString("inconclusive"));
+                if (r.error.code == QLatin1String("sftp_connection_lost")) ++connLost;
+                else if (r.error.code == QLatin1String("ssh_auth_failed")) ++authFailed;
+                else QFAIL(qPrintable(r.error.code + ": " + r.error.message));
+            }
+            QCOMPARE(connLost, 1);
+            QCOMPARE(authFailed, 7);
+            QCOMPARE(provider.diagnostics()["activeRequests"].toInt(), 0);
+            QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), 0);
+
+            // Once logins succeed again, concurrency stays demoted at 1 until cooldown expires.
+            setShimMode(QStringLiteral("normal"));
+            serverCtrl({{"reset", true}, {"lstat_delay_s", 0.08}, {"drop_lstats", 0}});
+            QStringList recoverCandidates;
+            for (int i = 0; i < 4; ++i) recoverCandidates.append(QStringLiteral("par-recover-%1.txt").arg(i));
+            QVERIFY(runParallelBatch(provider, recoverCandidates, results, replyCounts));
+            for (int i = 0; i < 4; ++i) {
+                QCOMPARE(replyCounts[size_t(i)], 1);
+                QVERIFY2(!results[size_t(i)].error, qPrintable(results[size_t(i)].error.code + ": " + results[size_t(i)].error.message));
+                QCOMPARE(results[size_t(i)].status, QString("absent"));
+                QVERIFY(!results[size_t(i)].objectReference.isEmpty());
+            }
+            const auto recState = serverState();
+            QCOMPARE(recState["conns"].toInt(), 1);
+            QCOMPARE(recState["peak_lstats"].toInt(), 1);
+            QCOMPARE(provider.diagnostics()["activeRequests"].toInt(), 0);
+            QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), 1);
         }
         PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
     }

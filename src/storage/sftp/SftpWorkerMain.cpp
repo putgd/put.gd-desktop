@@ -230,6 +230,7 @@ public:
     ExtraAuthMode poolAuth() const { return poolAuth_; }
     bool connectSucceeded() const { return connectSucceeded_; }
     bool connectFailed() const { return connectAttempted_ && !connectSucceeded_; }
+    bool connectionAlive() { return connection_.alive(); }
 
 private:
     QJsonObject request_, settings_;
@@ -1154,7 +1155,7 @@ int main(int argc, char** argv) {
         request = {};
         if (error)
             io.emitLine({{"id", double(id)}, {"ok", false}, {"error", QJsonObject{{"code", error.code}, {"message", error.message}, {"details", error.details}}},
-                         {"uncertain", uncertain}, {"connectFailed", worker.connectFailed()}, {"result", result}});
+                         {"uncertain", uncertain}, {"connectFailed", worker.connectFailed()}, {"connectionAlive", worker.connectionAlive()}, {"result", result}});
         else {
             QJsonObject done{{"id", double(id)}, {"ok", true}, {"result", result}};
             if (worker.connectSucceeded()) done["poolAuth"] = extraAuthName(worker.poolAuth());
