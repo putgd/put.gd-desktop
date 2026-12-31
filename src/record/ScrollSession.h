@@ -349,6 +349,8 @@ private:
     RunPoint wheelPoint() const;
     int centreIndex() const;
     int otherMarginIndex() const;  // -1 where there is none
+    bool inMargin() const;  // whether the wheel is turned in one of the two
+    bool endedOnTheWay() const;
     void proveEndAt(int point, int64_t now);
     int planNotches() const;
     int responseWaitMs(int currentResponseMs = 0) const;
@@ -466,7 +468,7 @@ private:
     bool staying_ = false, stillSince_ = false, missedStep_ = false;
     bool provesEnd_ = false;  // the wheel went elsewhere to prove the end, and the page has not moved there yet
     std::vector<uint64_t> seenDigest_, marginDigest_;  // the screen in a step that has moved nothing yet, and after the last still one in a margin
-    double owed_ = 0;         // how far the steps since the page last rested have still to move it
+    double owed_ = 0, asked_ = 0;  // how far the steps since the page last rested have still to move it, and how far in all
     bool cutShort_ = false;   // the last step that moved the page ended on the way: the page's end
     // The proof of the end then: rounds since the image last grew, whether the
     // page answered a step up in one, and the round under way.
