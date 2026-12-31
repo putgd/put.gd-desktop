@@ -1,6 +1,8 @@
 #include "record/ImageCopySource.h"
 #include "record/RecordingPipeline.h"
 #include "fixtures/Waits.h"
+#include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QImage>
 #include <QScopeGuard>
@@ -258,6 +260,51 @@ private slots:
                                             "framerate", GST_TYPE_FRACTION, fps, 1, nullptr);
         const QScopeGuard cleanup([caps] { gst_caps_unref(caps); });
         QCOMPARE(RecordingPipeline::aboveUhd30(caps), aboveUhd30);
+    }
+    void vaEncoderDescriptionUsesBoundedVbrOnlyForAmdVah264enc() {
+        // AMD GPU + VBR-capable vah264enc -> bounded VBR with min-qp=24.
+        QCOMPARE(RecordingPipeline::videoEncoderDescription(QStringLiteral("vah264enc"), 6220, 30, QSize(1920, 1080), false, true, true),
+                 QStringLiteral("vah264enc rate-control=vbr bitrate=6220 min-qp=24 key-int-max=60 b-frames=0"));
+        QCOMPARE(RecordingPipeline::videoEncoderDescription(QStringLiteral("vah264enc"), 20000, 60, QSize(3840, 2160), false, true, true),
+                 QStringLiteral("vah264enc rate-control=vbr bitrate=20000 min-qp=24 key-int-max=120 b-frames=0"));
+        // Intel / non-AMD / unknown GPU + VBR-capable vah264enc -> unchanged legacy CBR.
+        QCOMPARE(RecordingPipeline::videoEncoderDescription(QStringLiteral("vah264enc"), 6220, 30, QSize(1920, 1080), false, false, true),
+                 QStringLiteral("vah264enc bitrate=6220 key-int-max=60 b-frames=0"));
+        // AMD GPU without VBR support -> unchanged legacy CBR.
+        QCOMPARE(RecordingPipeline::videoEncoderDescription(QStringLiteral("vah264enc"), 6220, 30, QSize(1920, 1080), false, true, false),
+                 QStringLiteral("vah264enc bitrate=6220 key-int-max=60 b-frames=0"));
+        // Intel low-power and legacy VA encoders stay untouched even when flags are true.
+        QCOMPARE(RecordingPipeline::videoEncoderDescription(QStringLiteral("vah264lpenc"), 6220, 30, QSize(1920, 1080), false, true, true),
+                 QStringLiteral("vah264lpenc bitrate=6220 key-int-max=60 b-frames=0"));
+        QCOMPARE(RecordingPipeline::videoEncoderDescription(QStringLiteral("vaapih264enc"), 6220, 30, QSize(1920, 1080), false, true, true),
+                 QStringLiteral("vaapih264enc rate-control=cqp init-qp=24 keyframe-period=60"));
+    }
+    void isAmdDrmNodeMatchesOnlyPciVendor1002() {
+        QTemporaryDir sysfs;
+        QVERIFY(sysfs.isValid());
+        auto writeVendor = [&](const QString& node, const QByteArray& vendor) {
+            const QString devDir = sysfs.path() + QLatin1Char('/') + node + QLatin1String("/device");
+            QVERIFY(QDir().mkpath(devDir));
+            QFile f(devDir + QLatin1String("/vendor"));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QCOMPARE(f.write(vendor), qint64(vendor.size()));
+        };
+        // Simulate multi-GPU sysfs: Intel on renderD128, AMD on renderD129, NVIDIA on renderD130.
+        writeVendor(QStringLiteral("renderD128"), "0x8086\n");
+        writeVendor(QStringLiteral("renderD129"), "0x1002\n");
+        writeVendor(QStringLiteral("renderD130"), "0x10de\n");
+        writeVendor(QStringLiteral("renderD131"), "0X1002\n");
+
+        QVERIFY(!RecordingPipeline::isAmdDrmNode(QStringLiteral("/dev/dri/renderD128"), sysfs.path()));
+        QVERIFY(RecordingPipeline::isAmdDrmNode(QStringLiteral("/dev/dri/renderD129"), sysfs.path()));
+        QVERIFY(!RecordingPipeline::isAmdDrmNode(QStringLiteral("/dev/dri/renderD130"), sysfs.path()));
+        QVERIFY(RecordingPipeline::isAmdDrmNode(QStringLiteral("/dev/dri/renderD131"), sysfs.path()));
+        // Missing vendor file / unknown / malformed paths fail closed.
+        QVERIFY(!RecordingPipeline::isAmdDrmNode(QStringLiteral("/dev/dri/renderD132"), sysfs.path()));
+        QVERIFY(!RecordingPipeline::isAmdDrmNode(QStringLiteral("/dev/dri/"), sysfs.path()));
+        QVERIFY(!RecordingPipeline::isAmdDrmNode(QString(), sysfs.path()));
+        QVERIFY(!RecordingPipeline::isAmdDrmNode(QStringLiteral("."), sysfs.path()));
+        QVERIFY(!RecordingPipeline::isAmdDrmNode(QStringLiteral(".."), sysfs.path()));
     }
     // #3519: when the GPU converter refuses the stream's format (not-negotiated), the pipeline
     // falls back to CPU videoconvert on the same encoder rather than failing or skipping it.
