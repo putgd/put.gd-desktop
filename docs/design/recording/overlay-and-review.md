@@ -1012,9 +1012,11 @@ The window never owns the edit. Its wire contract, between the helper and the re
   upload) or an animation over budget is also refused, and the window shows the resident's
   current edit again.
 - **`copyPathRequested`** (no fields) is Copy path in the review. The resident copies the path
-  of the last saved copy, so the link of this recording's Upload can still follow it (#4464).
-  Only where the resident can't write the clipboard at all does it send `copyPath` back, and
-  the window copies the path itself.
+  of the last saved copy, and only sends `copyPath` back for the window to copy itself where
+  the resident can't write the clipboard at all. Clipboard eligibility for the recording's own
+  **Upload** (or **Keep in archive**) is taken when Upload or Keep starts, before video export
+  begins (#4598), so copies made during recording or review do not block the link; only a copy
+  made after that click (during export or upload) keeps the link off the clipboard.
 
 Discard… and the window's Close button open the same confirmation; confirming, or Escape
 during selection, ends the operation as `cancelled`. Upload sends its request once the
