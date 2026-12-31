@@ -299,6 +299,8 @@ private slots:
   // A keychain whose question stays open until the test answers it.
   struct AskingStore final:CredentialStore{
    int asked=0;std::function<void(Error)> reply;
+   // SFTP looks for its other stored secret first. There is none.
+   void unlock(const QString&,const QJsonObject&,std::function<void(Error)> done)override{done({});}
    void save(const QString&,const QJsonObject&,Credentials,std::function<void(Error)> done)override{++asked;reply=std::move(done);}
    void answer(const Error& error={}){std::exchange(reply,{})(error);}
   } secrets;
@@ -318,7 +320,8 @@ private slots:
   const auto here=fields(window,kind=="sftp"),other=fields(window,false);auto* save=window.findChild<QPushButton*>("storeCredentials");auto* list=window.findChild<QListWidget*>("destinationList");
   const auto type=[](const QList<QLineEdit*>& into,const QString& text){for(auto* field:into)field->setText(text);};
   const auto holds=[](const QList<QLineEdit*>& all,const QString& text){return std::all_of(all.begin(),all.end(),[&](auto* field){return field->text()==text;});};
-  const auto idle=[&]{const auto state=window.settings()->saveViewState();return !state.contains("stateError")&&state["setupJobs"].toArray().isEmpty()&&save->isEnabled();};
+  const auto answered=[&]{const auto state=window.settings()->saveViewState();return !state.contains("stateError")&&state["setupJobs"].toArray().isEmpty();};
+  const auto idle=[&]{return answered()&&save->isEnabled();};
   // Presses Save twice, as an impatient person does, and waits until the desktop asks.
   const auto press=[&]{const int before=secrets.asked;save->click();save->click();
    return waitFor([&]{return bool(secrets.reply)&&!window.settings()->saveViewState()["setupJobs"].toArray().isEmpty();})&&secrets.asked==before+1&&!save->isEnabled();};
@@ -345,10 +348,10 @@ private slots:
   const auto choose=[&](const QString& service){services->setCurrentIndex(services->findData(service));};
   choose(elsewhere);type(other,"synthetic-earlier");choose(kind);PUTGD_TRY_VERIFY(idle());type(here,"synthetic-third");QVERIFY(press());
   choose(elsewhere);QVERIFY(holds(other,"synthetic-earlier")&&!other.first()->isEnabled());
-  secrets.answer();PUTGD_TRY_VERIFY(window.settings()->saveViewState()["setupJobs"]==QJsonArray{});QVERIFY(holds(other,"synthetic-earlier"));
+  secrets.answer();PUTGD_TRY_VERIFY(answered());QVERIFY(holds(other,"synthetic-earlier"));
   choose(kind);PUTGD_TRY_VERIFY(idle());QVERIFY(holds(here,{}));
   // Imgur takes the answer of a setup step by itself. The stored login goes all the same.
-  type(here,"synthetic-fourth");QVERIFY(press());choose("imgur");secrets.answer();PUTGD_TRY_VERIFY(window.settings()->saveViewState()["setupJobs"]==QJsonArray{});
+  type(here,"synthetic-fourth");QVERIFY(press());choose("imgur");secrets.answer();PUTGD_TRY_VERIFY(answered());
   choose(kind);PUTGD_TRY_VERIFY(idle());QVERIFY(holds(here,{}));type(here,"synthetic-fifth");
   // Closing the page clears it as before, and a late Cancel doesn't bring it back.
   QVERIFY(press());window.settings()->close();QVERIFY(holds(here,{}));
