@@ -55,6 +55,7 @@ public:
  static constexpr const char* chooseOtherUploadsKey = "choose-other-uploads";
  static constexpr const char* saveDiagnosticsKey = "save-diagnostics";
  static constexpr const char* showInFolderKey = "show-in-folder";
+ static constexpr const char* showRecoveredRecordingKey = "show-recovered-recording";
  // The Show button of a recording waiting for review (#3156).
  static constexpr const char* showRecordingKey = "show-recording";
  // Opens Destinations → that destination with its Other uploads "Go to" box focused, or Destinations
@@ -203,17 +204,20 @@ private:
 #endif
  // The Show in folder button: a refusal is logged and said, never silent.
  void showSavedPackage(const QString& path);
+ void announceRecoveredRecordings(const QJsonArray& copies);
+ void showRecoveredRecording(const QString& path);
  // `code` names the notification in the log, which records each one (#250).
  // chooseProfile: a "Choose what happens" button (and click) that opens that destination's Other uploads.
- void notifyMessage(const QString& code, const QString& title, const QString& message, bool warning, const QUrl& link = {}, const QString& diagnosticsOperation = {}, const QString& revealPath = {}, const QString& diagnosticsLabel = {}, const QString& chooseProfile = {}, const QString& historyItem = {});
+ void notifyMessage(const QString& code, const QString& title, const QString& message, bool warning, const QUrl& link = {}, const QString& diagnosticsOperation = {}, const QString& revealPath = {}, const QString& diagnosticsLabel = {}, const QString& chooseProfile = {}, const QString& historyItem = {}, const QString& revealKey = {});
  quint64 notifications_ = 0;
  // A scroll capture reads the screen for seconds, and a notice of put.gd's own
  // on it ends up in the picture (#1376; seen on Plasma and GNOME). When one is
  // prepared, the notices put.gd has open are closed and the capture is held a
  // moment while they go; notices that come up while it runs are kept back
  // and shown when it has ended. Other applications' notices are not put.gd's to close.
- struct HeldNotice { QString code, title, message; bool warning = false; QUrl link; QString diagnosticsOperation, revealPath, diagnosticsLabel, chooseProfile, historyItem; };
+ struct HeldNotice { QString code, title, message; bool warning = false; QUrl link; QString diagnosticsOperation, revealPath, diagnosticsLabel, chooseProfile, historyItem, revealKey; };
  QList<HeldNotice> heldNotices_;
+ QSet<QString> recoveredRecordingPaths_;
  QList<QStringList> heldFileManagerNotices_;
  QStringList heldSensitivePrompts_; // #1829: prompts announced while a scrolling capture holds notices
  void announceSensitivePrompt(const QString& id);
