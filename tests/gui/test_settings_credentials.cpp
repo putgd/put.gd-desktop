@@ -277,11 +277,13 @@ private slots:
   const auto says=[&](const QString& text){auto* heard=QAccessible::queryAccessibleInterface(hint);return hint->isVisible()&&hint->text().contains(text)&&heard&&heard->text(QAccessible::Name)==hint->text();};
   const auto answer=[&]{client.hold={};while(client.release()){}};
   const auto again=[&]{client.hold=asks;emit fixture.session.credentialsChanged();PUTGD_TRY_VERIFY(!client.held.isEmpty());};
-  PUTGD_TRY_VERIFY(says("Checking…")&&!client.held.isEmpty());putgd::test::settle(300);const auto start=places();
+  // The first answer also changes the state line above the card, so this step looks at the card alone: the row, and Save and Test below it.
+  const auto card=[&]{QStringList at{QString::number(hint->parentWidget()->height())};for(const int y:places())at.append(QString::number(y-hint->parentWidget()->mapTo(&window,QPoint()).y()));return at.join(' ');};
+  PUTGD_TRY_VERIFY(says("Checking…")&&!client.held.isEmpty());putgd::test::settle(300);const auto checking=card();
   // A preference saved before the answer makes that answer one about the settings as they were: put.gd asks once more.
   const auto old=service.revision();window.findChild<QCheckBox*>("keepUploadCopies")->click();
   PUTGD_TRY_VERIFY(service.revision()!=old&&fixture.session.revision()==service.revision());QVERIFY(says("Checking…"));
-  answer();PUTGD_TRY_VERIFY(says("None stored"));PUTGD_VERIFY_STEADY(places()==start,300);
+  answer();PUTGD_TRY_VERIFY(says("None stored"));PUTGD_COMPARE_STEADY(card(),checking,300);const auto start=places();
   again();PUTGD_VERIFY_STEADY(says("None stored")&&places()==start,300);
   client.failOnce.insert("setup.credentialHint",{"synthetic_trouble","Synthetic trouble.",{}});answer();
   PUTGD_TRY_VERIFY(says("Couldn't check"));PUTGD_VERIFY_STEADY(places()==start,300);
