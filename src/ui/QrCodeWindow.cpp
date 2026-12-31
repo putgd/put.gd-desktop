@@ -1,7 +1,9 @@
 #include "QrCodeWindow.h"
 #include <QApplication>
 #include <QTimer>
+#include <QDir>
 #include <QFileInfo>
+#include <QStandardPaths>
 #include "FileDialog.h"
 #include "Ui.h"
 #include <QHBoxLayout>
@@ -10,6 +12,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <cmath>
 #include "putgd/strings/core.h"
 #include "putgd/strings/ui.h"
@@ -40,6 +43,19 @@ protected:
 private:
  const qr::Matrix& matrix_;
 };
+QString sanitizeSaveBase(QString file) {
+ const auto sep=std::max(file.lastIndexOf('/'),file.lastIndexOf('\\'));
+ const auto dot=file.lastIndexOf('.');
+ if(dot>sep+1)file.truncate(dot);
+ QString clean;
+ clean.reserve(file.size());
+ for(const QChar ch:file){
+  if(ch=='/'||ch=='\\')clean.append(QLatin1Char('-'));
+  else if(ch.category()!=QChar::Other_Control)clean.append(ch);
+ }
+ while(!clean.isEmpty()&&(clean.at(0)==QLatin1Char('.')||clean.at(0).isSpace()))clean.remove(0,1);
+ return clean.trimmed();
+}
 }
 QrCodeWindow::QrCodeWindow(const QString& historyId,const QString& name,const QString& url,Actions actions,QWidget* parent):Ui::ViewerDialog(parent,strings::ui::qr_code_window::title(name)),historyId_(historyId),name_(name),actions_(std::move(actions)) {
  setObjectName("historyQrCode");setAttribute(Qt::WA_DeleteOnClose);
@@ -87,8 +103,11 @@ void QrCodeWindow::copyImage() {
 }
 void QrCodeWindow::saveImage() {
  if(!actions_.save||chooser_->isOpen())return;
- auto file=name_;const auto dot=file.lastIndexOf('.');if(dot>0)file.truncate(dot);
- chooseSave(file.isEmpty()?putgd::strings::ui::qr_code_window::file_name_link():putgd::strings::ui::qr_code_window::file_name(file));
+ const auto file=sanitizeSaveBase(name_);
+ const auto suggested=file.isEmpty()?putgd::strings::ui::qr_code_window::file_name_link():putgd::strings::ui::qr_code_window::file_name(file);
+ auto folder=QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+ if(folder.isEmpty()||!QFileInfo(folder).isDir())folder=QDir::homePath();
+ chooseSave(QDir(folder).filePath(suggested));
 }
 void QrCodeWindow::chooseSave(const QString& path){
  const QFileInfo target(path);
