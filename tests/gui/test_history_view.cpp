@@ -515,6 +515,37 @@ private slots:
   PUTGD_TRY_COMPARE(source.copies,1);QCOMPARE(source.copied.text,QString("https://example.invalid/%1.png\nhttps://example.invalid/%2.png").arg(Newest).arg(Older));
   PUTGD_TRY_VERIFY(works(Older));PUTGD_COMPARE_STEADY(bar->value(),place,100);QCOMPARE(selected(),(QList<int>{Newest,Older}));
  }
+ // #4505: a new search shows its newest match, however far down the list was. Enter on the same search keeps the place.
+ void aNewSearchStartsAtTheNewestMatch(){
+  QTemporaryDir d;ProviderRegistry registry;SettingsService settings(d.filePath("config.json"));QVERIFY(settings.save(configuration(d.path(),true),{}));
+  Source source;OperationService operations(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(operations.ready());
+  constexpr int Rows=45;
+  {
+   HistoryStore ledger(operations.databasePath());const QDateTime newest(QDate(2020,1,1),QTime(12,0),Qt::UTC);
+   for(int row=0;row<Rows;++row){
+    const auto id=QString::number(row);Operation op;op.id="capture-"+id;op.action="region";op.created=newest.addSecs(-60*row).toString(Qt::ISODateWithMs);op.restore(OperationState::Completed);op.settings=settings.snapshot();
+    OperationItem item;item.artifact.id="image-"+id;item.artifact.name="capture-"+id+".png";item.artifact.mime="image/png";item.artifact.category="images";item.uploadStatus="uploaded";item.receipt.directUrl="https://example.invalid/"+id+".png";
+    op.items.append(item);QVERIFY(!ledger.saveOperation(op));
+   }
+  }
+  HistoryService history(operations);UiSessionFixture fixture(settings,operations,history);HistoryWindow view(fixture.session);view.resize(1280,800);view.show();
+  auto* list=view.findChild<QListView*>("historyList");auto* search=view.findChild<QLineEdit*>("historySearch");QVERIFY(list&&search);
+  auto* model=qobject_cast<HistoryModel*>(list->model());QVERIFY(model);auto* bar=list->verticalScrollBar();
+  for(const auto& mode:{QString("list"),QString("gallery")})for(const bool chosen:{false,true}){
+   view.chooseView(mode);list->clearSelection();search->clear();QTest::keyClick(search,Qt::Key_Return);
+   PUTGD_TRY_VERIFY(!model->busy()&&model->query().search.isEmpty()&&model->rowCount()==Rows);
+   // At rest first: a list that is still being laid out would lose its place by itself.
+   putgd::test::settle(500);
+   if(chosen)list->setCurrentIndex(model->index(20,0));
+   bar->setValue(bar->maximum());const int end=bar->value();QVERIFY(end>0);PUTGD_COMPARE_STEADY(bar->value(),end,300);
+   QTest::keyClicks(search,"capture");
+   PUTGD_TRY_VERIFY(!model->busy()&&model->query().search=="capture"&&model->rowCount()==Rows);
+   PUTGD_COMPARE_STEADY(bar->value(),0,300);
+   bar->setValue(bar->maximum()/2);const int place=bar->value();QVERIFY(place>0);
+   QTest::keyClick(search,Qt::Key_Return);PUTGD_TRY_VERIFY(!model->busy()&&model->rowCount()==Rows);
+   PUTGD_COMPARE_STEADY(bar->value(),place,300);
+  }
+ }
  // #3174: the same for a deletion the credentials stopped; unlocking one destination leaves a notice about another.
  void aDeletionsLockedNoticeGoesOnlyWithItsOwnCredentials(){
   QTemporaryDir d;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();registry.add("opaque",provider);

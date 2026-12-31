@@ -8,7 +8,7 @@
 #include <QJsonArray>
 #include <QSet>
 namespace putgd {
-struct UiHistoryQuery { int limit=50,offset=0;QString search,category,mime,profileId,uploadStatus,localStatus,remoteStatus,from,to; };
+struct UiHistoryQuery { int limit=50,offset=0;QString search,category,mime,profileId,uploadStatus,localStatus,remoteStatus,from,to;bool operator==(const UiHistoryQuery&)const=default; };
 class HistoryModel final:public QAbstractListModel {
  Q_OBJECT
 public:
