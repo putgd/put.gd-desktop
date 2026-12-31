@@ -9,6 +9,7 @@
 #include "fixtures/Waits.h"
 #include "fixtures/CinnamonFixture.h"
 #include "fixtures/X11DesktopFixture.h"
+#include <QApplication>
 #include <QDBusConnection>
 #include <QDBusContext>
 #include <QDBusMessage>
@@ -18,6 +19,8 @@
 #include <QTimer>
 #include <QWidget>
 #include <X11/keysym.h>
+#include <algorithm>
+#include <optional>
 using namespace putgd;
 // A screen locker on the disposable bus that x11_isolated supplies (#341).
 class ScreenSaverFixture:public QObject {
@@ -134,6 +137,50 @@ private slots:
   QCOMPARE(frames.first().nativeRect,frozen.nativeWindowRect);
   X11GrabbingClient next(true);
   QVERIFY(next.grabbed);
+ }
+
+ void selectionWaitsForAnOpenMenu_data() {
+  QTest::addColumn<bool>("mouse");
+  QTest::addColumn<bool>("closes");
+  QTest::newRow("the menu is closed")<<true<<true;
+  QTest::newRow("the menu stays open")<<true<<false;
+  QTest::newRow("another program holds only the keyboard")<<false<<false;
+ }
+ void selectionWaitsForAnOpenMenu() {
+  // The resident's own selector, on every X11 desktop but Cinnamon. Another
+  // program's menu gets the drag for as long as it holds the mouse.
+  QFETCH(bool,mouse);QFETCH(bool,closes);
+  X11DesktopFixture desktop;auto* c=desktop.connection;
+  const auto root=xcb_setup_roots_iterator(xcb_get_setup(c)).data->root;
+  const auto shown=[]{return std::ranges::any_of(QApplication::topLevelWidgets(),[](const QWidget* widget){return widget->objectName()=="putgd-region-overlay"&&widget->isVisible();});};
+  X11GrabbingClient menu(mouse);QVERIFY(menu.grabbed);
+  X11Capture capture;Error error;const auto target=capture.freeze("region",error);QVERIFY2(!error,qPrintable(error.message));
+  X11SourceAdapter source;std::optional<RegionSelectionResult> result;
+  source.selectRegionFrozen(target,{},[&](RegionSelectionResult value){result=std::move(value);});
+  const auto send=[&](uint8_t type,uint8_t detail,int16_t x,int16_t y){xcb_test_fake_input(c,type,detail,0,root,x,y,0);xcb_flush(c);putgd::test::settle(50);};
+  // The selection must not ask for a drag that the menu gets.
+  if(mouse)PUTGD_VERIFY_STEADY(!result&&!shown(),500);
+  if(mouse&&!closes){
+   PUTGD_TRY_VERIFY_WITH_TIMEOUT(result,5000);
+   QCOMPARE(result->error.code,QString("capture_unavailable"));
+   QCOMPARE(result->error.details["check"].toString(),QString("input_grab"));
+   return;
+  }
+  if(mouse){
+   // The click that closes the menu: the menu lets go before the button is up,
+   // and the release belongs to the menu.
+   const auto up=qScopeGuard([&]{send(XCB_BUTTON_RELEASE,1,0,0);});
+   send(XCB_BUTTON_PRESS,1,0,0);menu.release();
+   PUTGD_VERIFY_STEADY(!shown(),300);
+  }
+  // Less than the wait for a mouse that is taken: a taken keyboard delays nothing.
+  PUTGD_TRY_VERIFY_WITH_TIMEOUT(shown(),1000);
+  // The first drag selects. Qt needs to have seen the window before the press.
+  putgd::test::settle(100);
+  send(XCB_MOTION_NOTIFY,0,60,50);send(XCB_BUTTON_PRESS,1,0,0);send(XCB_MOTION_NOTIFY,0,100,80);send(XCB_MOTION_NOTIFY,0,160,130);send(XCB_BUTTON_RELEASE,1,0,0);
+  PUTGD_TRY_VERIFY(result);
+  QVERIFY2(!result->error,qPrintable(result->error.message));
+  QCOMPARE(result->rectangle.size().toSize(),QSize(100,80));
  }
 
  void rawShortcutIsIgnoredWhileTheSessionIsLocked() {
