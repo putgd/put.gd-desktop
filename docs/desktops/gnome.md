@@ -347,6 +347,29 @@ has the remembered preference on starts without rings. The route is
 all four targets have them; see
 [Microphone and click highlights](../design/recording/microphone-and-clicks.md).
 
+**Clearing the recording frame during screenshots (`screenClearVersion: 1`, extension version 36, #4564 / #4580).**
+When a recording is active and the loaded extension advertises `screenClearVersion: 1`
+in `Hello`, `Acquire` on non-clipboard, non-window captures passes `clearScreen: true`
+in its limits JSON. Before calling `screenshot_stage_to_content()` (for a frozen
+screenshot-first region) or `screenshot_area()` (for desktop, monitor, repeat, or live
+region captures), the extension emits the unicast signal `ScreenWanted(id)` to the
+resident and waits up to 250 ms (`SCREEN_CLEAR_WAIT_MS`) for `ScreenClear(id)` or
+request cancellation. On `ScreenWanted`, the resident clears both the recording
+helper's control bar (`overlay {clear: true}`) and the Shell frame via
+`SetRecordingFrameClear(true)` in parallel under a 250 ms cap, then answers
+`ScreenClear(id)`. `SetRecordingFrameClear(true)` hides the dimming and ring actors
+while leaving a scrolling capture's 1×1 beat pixel visible, waits up to one stage
+`after-paint` (capped at 100 ms) when visible actors were hidden, and starts a 3000 ms
+safety timer (`FRAME_CLEAR_LIMIT_MS`) that restores the frame if the resident stops
+answering. Once the screenshot call settles (including on cancellation or error),
+`Acquire` emits the unicast signal `ScreenRead(id)`, and the resident restores both
+the helper's bar and the frame via `SetRecordingFrameClear(false)` once the last
+active screenshot finishes. `HideRecordingFrame`, a screen lock, resident disconnect,
+and `disable()` cancel the safety timer and clear the frame state. With extension
+version 35 or older still loaded until the next login, `screenClearVersion` is absent
+(reported as `0`), `clearScreen` is not sent, and `clearFrame()` is an immediate
+no-op so captures continue to work without error.
+
 ## Scrolling capture
 
 Since #1515 a capture waits for you to scroll and injects nothing; the RemoteDesktop wheel
