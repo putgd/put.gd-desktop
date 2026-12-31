@@ -68,6 +68,10 @@ private slots:
    QFile original(path);QVERIFY(original.open(QIODevice::ReadOnly));file.bytes=original.size();
    file.sha256=QString::fromLatin1(QCryptographicHash::hash(original.readAll(),QCryptographicHash::Sha256).toHex());
    op.items.append(item);QVERIFY(!ledger.saveOperation(op));
+   // #4490: an upload that never started has an entry without a file. It is named like the others.
+   Operation empty;empty.id="empty";empty.action="clipboard";empty.settings=op.settings;
+   empty.created=QDateTime::currentDateTimeUtc().addSecs(1).toString(Qt::ISODateWithMs);
+   empty.error={"source_unsupported","Synthetic empty clipboard.",{}};empty.restore(OperationState::Failed);QVERIFY(!ledger.saveOperation(empty));
   }
   HistoryService history(operations);PageService pages(operations);
   UiSessionFixture fixture(settings,operations,history);fixture.server.setPageService(&pages);
@@ -75,8 +79,8 @@ private slots:
   auto* list=view.findChild<QListView*>("historyList");
   auto* notice=view.findChild<QLabel*>("historyErrorNoticeText");
   QVERIFY(list&&notice);
-  PUTGD_TRY_COMPARE(list->model()->rowCount(),1);
-  selectRow(list,0);
+  PUTGD_TRY_COMPARE(list->model()->rowCount(),2);
+  list->selectAll();
   PUTGD_TRY_VERIFY(view.historyState()["pageShare"].toObject()["action"].toObject()["enabled"].toBool());
   Announcements heard;
   QVERIFY(QFile::rename(path,d.filePath("moved.png")));
@@ -85,14 +89,15 @@ private slots:
    QVERIFY(!error);result=state["pageAdd"].toObject();
   });
   PUTGD_TRY_VERIFY(!result.isEmpty());
-  QCOMPARE(result["leftOut"].toArray().size(),1);
+  QCOMPARE(result["leftOut"].toArray().size(),2);
   QCOMPARE(result["leftOut"].toArray().first().toObject()["reason"].toString(),QString("local_moved"));
+  QCOMPARE(result["leftOut"].toArray().last().toObject()["reason"].toString(),QString("no_file"));
   // The notice shows in History's floating feedback layer, which places and
   // shows itself on the next event-loop turn (Ui::floatingFeedback), so the
   // reply can arrive before the banner is on screen.
   QVERIFY(!view.historyState()["errorNotice"].toObject().isEmpty());
   PUTGD_TRY_VERIFY(notice->isVisible());
-  QCOMPARE(notice->text(),QString("Nothing to add. sample.png (local copy moved or changed)."));
+  QCOMPARE(notice->text(),QString("Nothing to add. sample.png (local copy moved or changed). Clipboard capture (no file)."));
   if(Announcements::supported)PUTGD_TRY_COMPARE(Announcements::said().count(notice->text()),1);
  }
  void errorFactsKeepOpaqueMessagesAndSeparateAlbumAdvice(){

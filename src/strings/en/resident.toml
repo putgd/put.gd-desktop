@@ -1836,9 +1836,9 @@ text = "Upload was interrupted before it finished."
 context = "User feedback and command results for capture and upload requests."
 
 [resident.operation_service.not_uploaded_the_destination_chosen]
-text = "Not uploaded: the destination chosen in the editor couldn't take it (%{message}). It was kept on this computer."
+text = "Not uploaded: the destination chosen in the editor couldn't take it. %{message} The image was kept on this computer."
 params = {message = "string"}
-context = "User feedback and command results for image editing requests."
+context = "History note after an upload from the editor stayed on this computer. message is an error message, whole sentences."
 
 [resident.operation_service.uploads_passphrase_came_with_the]
 text = "This upload's passphrase came with the request and isn't kept, so it can't be encrypted now. Upload the file again with its passphrase."

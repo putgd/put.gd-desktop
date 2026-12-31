@@ -3321,10 +3321,6 @@ context = "Text shown to users in deletion in History."
 text = "Deletion updated. Requests already sent can't be undone."
 context = "Text shown to users in deletion in History."
 
-[history.window.entry_has_no_file]
-text = "This entry has no file."
-context = "Text shown to users in album sharing from History."
-
 [history.window.filters]
 text = "Filters"
 context = "Short label in History commands."
@@ -3622,11 +3618,6 @@ context = "Notice after History saved a diagnostics package."
 [history.window.forget_key_button]
 text = "Forget key"
 context = "Button of the Forget key confirmation."
-
-[history.window.left_out_item]
-text = "%{name}: %{reason}"
-params = {name = "string", reason = "string"}
-context = "Why an item didn't go in the album: its name and the reason, a sentence."
 
 [history.window.left_out_reason]
 text = "%{item}."
