@@ -40,6 +40,16 @@ Error validate(const QJsonObject& settings, bool forUse = false);
 // The folder as SFTP takes it: "~" and a leading "~/" mean the login folder, which is
 // where a relative path starts; empty is the login folder itself.
 QString remoteFolder(const QString& folder);
+// Normalizes a POSIX absolute remote folder path for cache-safety comparison: collapses
+// redundant '/' separators and '.' segments and strips any trailing '/' (keeping "/").
+// Returns empty when `path` is not absolute or contains any '..' segment, because '..' can
+// traverse a symlink whose target shares the same parent (e.g. /a/link/../b when
+// link -> /a/sub), so lexical collapse cannot prove no symlink was crossed.
+QString normalizeRemoteFolderForCache(const QString& path);
+// True when the server's REALPATH result `canonical` matches `requested` without crossing
+// any symlink or '..' traversal, so caching `canonical` on this connection cannot mask a
+// mid-session symlink retarget.
+bool canCacheRemoteFolder(const QString& requested, const QString& canonical);
 // The link for a stored file: Link address + the percent-encoded name, or empty
 // when the destination has no Link address.
 QString linkFor(const QJsonObject& settings, const QString& name);
@@ -53,6 +63,11 @@ QString keyFile(const QJsonObject& settings);
 // a PuTTY key, a file other users can read (ssh refuses those), a file that isn't there.
 // `privateKey`, when given, gets the private key next to a picked .pub file, if there is one.
 Error keyFileProblem(const QString& path, QString* privateKey = nullptr);
+// Classifies a private key file on disk to decide whether ssh can use it non-interactively
+// without a hardware token or user-presence prompt. Any unreadable, public, FIDO/sk-* or
+// unrecognized key format fails closed (SecurityKey or Unknown).
+enum class PrivateKeyKind { Unknown, SecurityKey, SoftwarePlain, SoftwareEncrypted };
+PrivateKeyKind inspectPrivateKey(const QString& path);
 // The credential-store names of the two optional secrets.
 inline QString passwordKey() { return QStringLiteral("password"); }
 inline QString passphraseKey() { return QStringLiteral("passphrase"); }

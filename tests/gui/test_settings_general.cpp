@@ -745,6 +745,42 @@ private slots:
   QCOMPARE(window.focusWidget(),now);
   if(Announcements::supported)PUTGD_TRY_COMPARE(Announcements::said(),QStringList{status->text()});
  }
+ // #4578: the update buttons stack where they don't fit side by side. They stay inside the card at every width and
+ // the row is as tall as they need, also when their texts or their number change while the window keeps its size.
+ void updateButtonsStackInANarrowWindow(){
+  QTemporaryDir dir;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});QVERIFY(service.save(threeDestinations(),{}));
+  const QString latest="26.1231.12986-nightly";const QJsonObject offer{{"available",true},{"image","/tmp/synthetic-putgd.AppImage"},{"switch",QJsonObject{{"to","nightly"},{"version",latest}}}};
+  const QJsonObject restarting{{"available",true},{"image","/tmp/synthetic-putgd.AppImage"},{"restartRequired",true}};
+  QJsonObject update{{"supported",true},{"build",QJsonObject{{"version","26.1221.9027"},{"channel","stable"}}},{"result",QJsonObject{{"latest",latest}}},{"install",restarting}};
+  CredentialStore secrets;UiSessionFixture fixture(service,secrets);fixture.server.setUiDiagnostics([&]{return QJsonObject{{"update",update}};});fixture.session.refreshSnapshot();
+  MainWindow window(fixture.session);window.navigate("settings");QVERIFY(window.settings()->showPage("General"));window.resize(2400,900);window.show();
+  auto* install=window.findChild<QPushButton*>("installUpdate");auto* download=window.findChild<QPushButton*>("downloadUpdate");auto* notes=window.findChild<QPushButton*>("updateReleaseNotes");
+  auto* restart=window.findChild<QPushButton*>("restartAfterUpdate");auto* now=window.findChild<QPushButton*>("checkForUpdatesNow");auto* row=window.findChild<QWidget*>("updateActions");
+  QVERIFY(install&&download&&notes&&restart&&now&&row);
+  QWidget* page=row;while(page&&!qobject_cast<QScrollArea*>(page))page=page->parentWidget();QVERIFY(page);auto* viewport=qobject_cast<QScrollArea*>(page)->viewport();
+  const auto edge=[&](const QWidget* widget){return widget->mapTo(viewport,QPoint(widget->width(),0)).x();};
+  // The restart it asks for after installing is one button, so its row is one line high.
+  PUTGD_TRY_VERIFY(restart->isVisible()&&!install->isVisible()&&!download->isVisible());PUTGD_TRY_VERIFY(row->height()>=restart->height()&&restart->height()>=restart->sizeHint().height());const int single=row->height();
+  update["install"]=offer;fixture.session.refreshSnapshot();
+  PUTGD_TRY_VERIFY(install->isVisible()&&download->isVisible()&&notes->isVisible()&&!restart->isVisible()&&download->text().contains(latest));
+  const auto lines=[&]{QSet<int> tops;for(auto* button:{install,download,notes,restart})if(button->isVisible())tops.insert(button->geometry().center().y());return int(tops.size());};
+  const auto apart=[&]{for(auto* one:{install,download,notes,restart})for(auto* other:{install,download,notes,restart})if(one!=other&&one->isVisible()&&other->isVisible()&&one->geometry().intersects(other->geometry()))return false;return true;};
+  const auto fits=[&]{if(!apart())return false;for(auto* button:{install,download,notes,restart})if(button->isVisible()&&(!row->contentsRect().contains(button->geometry())||edge(button)>viewport->width()))return false;
+   return edge(row)<=viewport->width()&&edge(now)<=viewport->width();};
+  const auto state=[&]{return QStringLiteral("window %1, row %2x%3 (one line %4), %5 lines, buttons end at %6 %7 %8").arg(window.width()).arg(row->width()).arg(row->height()).arg(single).arg(lines()).arg(install->geometry().right()).arg(download->geometry().right()).arg(notes->geometry().right())+QStringLiteral(", page %1, row ends at %2, Check now ends at %3").arg(viewport->width()).arg(edge(row)).arg(edge(now));};
+  for(int width=window.minimumWidth();width<=1900;width+=16){
+   window.resize(width,900);QCoreApplication::processEvents();
+   PUTGD_TRY_VERIFY2(fits(),qPrintable(state()));PUTGD_TRY_VERIFY2(lines()==1?row->height()==single:lines()==3&&row->height()>single,qPrintable(state()));
+  }
+  PUTGD_TRY_VERIFY2(lines()==1,qPrintable(state()));
+  window.resize(window.minimumWidth(),900);const auto stacked=[&]{return lines()==3&&fits()&&row->height()>single&&row->height()==row->layout()->totalMinimumSize().height();};
+  PUTGD_TRY_VERIFY2(stacked(),qPrintable(state()));
+  update["install"]=restarting;fixture.session.refreshSnapshot();
+  PUTGD_TRY_VERIFY(restart->isVisible()&&!install->isVisible()&&!download->isVisible());
+  PUTGD_TRY_VERIFY2(fits()&&row->height()==single,qPrintable(state()));
+  update["install"]=offer;fixture.session.refreshSnapshot();
+  PUTGD_TRY_VERIFY2(stacked(),qPrintable(state()));
+ }
  // #158: a diagnostics package (logs and history) is uploaded only when Upload is
  // ticked for that save; the box never starts ticked, so a plain Save stays local.
  void diagnosticsPackageOffersAWorkingUpload(){

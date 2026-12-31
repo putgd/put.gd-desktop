@@ -1,8 +1,10 @@
 #pragma once
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include "Operation.h"
+#include <QHash>
 #include <QSqlDatabase>
 #include <QSet>
 namespace putgd {
@@ -28,6 +30,13 @@ public:
  HistoryStore(const HistoryStore&)=delete;
  // Test hook for deterministic busy-timeout and write-retry coverage; negative restores defaults.
  static void setBusyHandlingForTesting(int busyTimeoutMs,int writeRetryWindowMs);
+ // Test hook to reset per-path verified-ready and failed-index caches for optional query indexes.
+ static void clearQueryIndexCacheForTesting(const QString& path={});
+ // Ensures the optional additive query indexes exist for this database without
+ // blocking active writes. Returns true once all indexes are present (or
+ // persistently skipped for this process+path), and false if deferred (busy or
+ // cancelled) or if an error occurred (reported via `error`).
+ bool ensureQueryIndexes(Error* error=nullptr,const std::shared_ptr<std::atomic_bool>& cancel={});
  // How long a write keeps trying while another connection holds the lock.
  static int writeRetryWindowMs();
  Error error() const {return error_;}
@@ -37,7 +46,10 @@ public:
  // A completed or cancelled text operation leaves no journal row (#1428), so a
  // much-used action does not grow the journal. Failed and interrupted ones stay.
  Error removeTextOperation(const QString& id);
- Operation operation(const QString&,Error* = nullptr) const;
+ Operation operation(const QString&,Error* = nullptr,bool includeSettings=true) const;
+ QHash<QString,Operation> operations(const QStringList& ids,Error* = nullptr,bool includeSettings=true) const;
+ // Page History records (newest first) that hold any of `historyIds`.
+ QJsonArray pagesHolding(const QStringList& historyIds,Error* = nullptr) const;
  QList<Operation> recover(Error* = nullptr);
  // #2436: forgets the key of any record (saved before put.gd checked links, or by an older writer) that pairs an
  // encrypted link's key with an address that isn't safe, as every write does. The resident runs it once at startup.

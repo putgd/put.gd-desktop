@@ -11,6 +11,7 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QLibrary>
 #include <QMimeDatabase>
 #include <QImageReader>
 #include "ImageFormat.h"
@@ -26,15 +27,199 @@
 #include <QSaveFile>
 #include <QStorageInfo>
 #include <QUuid>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <mutex>
+#include <optional>
 #include <utility>
+#ifdef Q_OS_LINUX
+#include <fcntl.h>
+#endif
 #include "putgd/strings/core.h"
 namespace putgd {
 namespace {
 QString category(const QString& mime) { if(mime.startsWith("image/")) return "images"; if(mime.startsWith("video/")) return "videos"; if(mime.startsWith("text/")) return "text"; return "other"; }
 std::atomic<qint64> freeOverride{-1},totalOverride{-1};
+std::atomic<int> fastHashModeOverride{int(ArtifactStore::FastHashMode::Auto)};
+std::atomic_bool lastHashUsedLibcrypto{false};
+std::atomic<qint64> writebackThresholdOverride{-1};
+std::atomic<int> lastStageWritebackKicks{0};
+std::mutex stageReadHookMutex;
+std::function<bool(int,qint64)> stageReadHook;
+constexpr qint64 kStageChunkBytes=1024*1024;
+constexpr qint64 kFastHashThresholdBytes=16*1024*1024;
+constexpr qint64 kWritebackThresholdBytes=16*1024*1024;
+constexpr qint64 kWritebackChunkBytes=8*1024*1024;
+struct EvpMdCtx;
+struct EvpMd;
+struct LibcryptoSha256Api {
+ using CtxNewFn=EvpMdCtx* (*)();
+ using CtxFreeFn=void (*)(EvpMdCtx*);
+ using Sha256Fn=const EvpMd* (*)();
+ using DigestInitExFn=int (*)(EvpMdCtx*,const EvpMd*,void*);
+ using DigestUpdateFn=int (*)(EvpMdCtx*,const void*,std::size_t);
+ using DigestFinalExFn=int (*)(EvpMdCtx*,unsigned char*,unsigned int*);
+ CtxNewFn ctxNew=nullptr;
+ CtxFreeFn ctxFree=nullptr;
+ Sha256Fn sha256=nullptr;
+ DigestInitExFn digestInitEx=nullptr;
+ DigestUpdateFn digestUpdate=nullptr;
+ DigestFinalExFn digestFinalEx=nullptr;
+ bool ready() const {return ctxNew&&ctxFree&&sha256&&digestInitEx&&digestUpdate&&digestFinalEx;}
+};
+// Loads the system's libcrypto lazily on first >= 16 MiB hash so the resident
+// keeps zero DT_NEEDED on OpenSSL and maps nothing at startup or for small files.
+const LibcryptoSha256Api* loadLibcryptoSha256() {
+ static std::once_flag once;
+ static LibcryptoSha256Api api;
+ // Intentionally leaked raw pointer: QLibrary is a QObject and must not run its
+ // destructor during static teardown after QCoreApplication exits. Keeping the
+ // pointer in static storage keeps it reachable for leak sanitizers.
+ static QLibrary* library=nullptr;
+ std::call_once(once,[] {
+  for(const char* version:{"3","1.1"}) {
+   auto candidate=std::make_unique<QLibrary>(QStringLiteral("crypto"),QString::fromLatin1(version));
+   candidate->setLoadHints(QLibrary::PreventUnloadHint);
+   if(!candidate->load())continue;
+   LibcryptoSha256Api resolved;
+   resolved.ctxNew=reinterpret_cast<LibcryptoSha256Api::CtxNewFn>(candidate->resolve("EVP_MD_CTX_new"));
+   resolved.ctxFree=reinterpret_cast<LibcryptoSha256Api::CtxFreeFn>(candidate->resolve("EVP_MD_CTX_free"));
+   resolved.sha256=reinterpret_cast<LibcryptoSha256Api::Sha256Fn>(candidate->resolve("EVP_sha256"));
+   resolved.digestInitEx=reinterpret_cast<LibcryptoSha256Api::DigestInitExFn>(candidate->resolve("EVP_DigestInit_ex"));
+   resolved.digestUpdate=reinterpret_cast<LibcryptoSha256Api::DigestUpdateFn>(candidate->resolve("EVP_DigestUpdate"));
+   resolved.digestFinalEx=reinterpret_cast<LibcryptoSha256Api::DigestFinalExFn>(candidate->resolve("EVP_DigestFinal_ex"));
+   if(resolved.ready()) {
+    api=resolved;
+    library=candidate.release();
+    return;
+   }
+  }
+ });
+ return (library&&api.ready())?&api:nullptr;
+}
+class ArtifactSha256 {
+public:
+ explicit ArtifactSha256(qint64 expectedBytes) {
+  const auto mode=static_cast<ArtifactStore::FastHashMode>(fastHashModeOverride.load(std::memory_order_relaxed));
+  bool wantFast=false;
+  if(mode==ArtifactStore::FastHashMode::Auto) wantFast=expectedBytes>=kFastHashThresholdBytes;
+  else if(mode==ArtifactStore::FastHashMode::ForceRuntimeLibcrypto||
+          mode==ArtifactStore::FastHashMode::ForceFailInit||
+          mode==ArtifactStore::FastHashMode::ForceFailUpdate) wantFast=true;
+  if(wantFast&&mode!=ArtifactStore::FastHashMode::ForceFailInit) {
+   if(const auto* api=loadLibcryptoSha256()) {
+    EvpMdCtx* ctx=api->ctxNew();
+    const EvpMd* md=api->sha256();
+    if(ctx&&md&&api->digestInitEx(ctx,md,nullptr)==1) {
+     api_=api;
+     ctx_=ctx;
+     failNextUpdate_=(mode==ArtifactStore::FastHashMode::ForceFailUpdate);
+     return;
+    }
+    if(ctx)api->ctxFree(ctx);
+   }
+  }
+  qt_.emplace(QCryptographicHash::Sha256);
+ }
+ ~ArtifactSha256() {
+  if(ctx_&&api_)api_->ctxFree(ctx_);
+ }
+ ArtifactSha256(const ArtifactSha256&)=delete;
+ ArtifactSha256& operator=(const ArtifactSha256&)=delete;
+ bool update(const char* data,qint64 size) {
+  if(failed_)return false;
+  if(size<=0)return true;
+  if(ctx_) {
+   if(failNextUpdate_||api_->digestUpdate(ctx_,data,std::size_t(size))!=1) {
+    failed_=true;
+    return false;
+   }
+   return true;
+  }
+  qt_->addData(QByteArrayView(data,qsizetype(size)));
+  return true;
+ }
+ bool update(const QByteArray& chunk) {return update(chunk.constData(),chunk.size());}
+ QString finishHex() {
+  if(failed_)return {};
+  if(ctx_) {
+   unsigned char digest[64]{};
+   unsigned int length=0;
+   if(api_->digestFinalEx(ctx_,digest,&length)!=1||length!=32) {
+    failed_=true;
+    return {};
+   }
+   static constexpr char kHex[]="0123456789abcdef";
+   char hex[64];
+   for(int i=0;i<32;++i) {
+    hex[i*2]=kHex[digest[i]>>4];
+    hex[i*2+1]=kHex[digest[i]&0x0Fu];
+   }
+   lastHashUsedLibcrypto.store(true,std::memory_order_relaxed);
+   return QString::fromLatin1(hex,64);
+  }
+  lastHashUsedLibcrypto.store(false,std::memory_order_relaxed);
+  return QString::fromLatin1(qt_->result().toHex());
+ }
+private:
+ const LibcryptoSha256Api* api_=nullptr;
+ EvpMdCtx* ctx_=nullptr;
+ std::optional<QCryptographicHash> qt_;
+ bool failNextUpdate_=false;
+ bool failed_=false;
+};
+QString hashOpenFileQt(QFile& file,qint64* bytesReadOut=nullptr) {
+ QCryptographicHash hash(QCryptographicHash::Sha256);
+ qint64 totalRead=0;
+ QByteArray chunk(kStageChunkBytes,Qt::Uninitialized);
+ while(true) {
+  const qint64 n=file.read(chunk.data(),chunk.size());
+  if(n<0)return {};
+  if(n==0)break;
+  totalRead+=n;
+  hash.addData(QByteArrayView(chunk.constData(),qsizetype(n)));
+ }
+ if(file.error()!=QFile::NoError)return {};
+ if(bytesReadOut)*bytesReadOut=totalRead;
+ lastHashUsedLibcrypto.store(false,std::memory_order_relaxed);
+ return QString::fromLatin1(hash.result().toHex());
+}
+QString hashFileQt(const QString& path,qint64 expectedBytes) {
+ QFile file(path);
+ if(!file.open(QIODevice::ReadOnly))return {};
+ qint64 totalRead=0;
+ const QString digest=hashOpenFileQt(file,&totalRead);
+ if(digest.isEmpty())return {};
+ if(expectedBytes>=0&&(totalRead!=expectedBytes||file.size()!=expectedBytes))return {};
+ return digest;
+}
+QString hashOpenFile(QFile& file,qint64 expectedBytes,qint64* bytesReadOut=nullptr) {
+ ArtifactSha256 hash(expectedBytes);
+ qint64 totalRead=0;
+ QByteArray chunk(kStageChunkBytes,Qt::Uninitialized);
+ bool hashFailed=false;
+ while(true) {
+  const qint64 n=file.read(chunk.data(),chunk.size());
+  if(n<0)return {};
+  if(n==0)break;
+  totalRead+=n;
+  if(!hash.update(chunk.constData(),n)) {hashFailed=true;break;}
+ }
+ if(file.error()!=QFile::NoError)return {};
+ if(!hashFailed) {
+  const QString digest=hash.finishHex();
+  if(!digest.isEmpty()) {
+   if(bytesReadOut)*bytesReadOut=totalRead;
+   return digest;
+  }
+ }
+ // Fail-closed fallback: rewind and re-hash through Qt so a mid-stream EVP failure
+ // never produces a wrong or empty digest.
+ if(!file.seek(0))return {};
+ return hashOpenFileQt(file,bytesReadOut);
+}
 std::mutex posterHelperMutex;QString posterHelper;
 // Bytes of imports in progress per filesystem, so concurrent imports (#28) and a
 // recording's budget never both count the same free space.
@@ -66,6 +251,11 @@ std::shared_ptr<void> ArtifactStore::reserveDisk(const QString& path,qint64 byte
  auto hold=std::make_shared<Reservation>();hold->key=key;hold->bytes=bytes;return hold;
 }
 void ArtifactStore::setDiskForTesting(qint64 freeBytes,qint64 totalBytes) {freeOverride.store(freeBytes);totalOverride.store(totalBytes);}
+void ArtifactStore::setFastHashForTesting(FastHashMode mode) {fastHashModeOverride.store(int(mode),std::memory_order_relaxed);}
+bool ArtifactStore::lastHashUsedLibcryptoForTesting() {return lastHashUsedLibcrypto.load(std::memory_order_relaxed);}
+void ArtifactStore::setWritebackThresholdForTesting(qint64 bytes) {writebackThresholdOverride.store(bytes,std::memory_order_relaxed);}
+void ArtifactStore::setStageReadHookForTesting(std::function<bool(int,qint64)> hook) {std::lock_guard lock(stageReadHookMutex);stageReadHook=std::move(hook);}
+int ArtifactStore::lastStageWritebackKicksForTesting() {return lastStageWritebackKicks.load(std::memory_order_relaxed);}
 QJsonObject Artifact::toJson() const {return {{"id",id},{"path",path},{"name",name},{"mime",mime},{"category",category},{"bytes",double(bytes)},{"sha256",sha256},{"originalFile",originalFile},{"previewPath",previewPath},{"namingPrepared",namingPrepared}};}
 namespace {
 // A JSON number as a size. A saved value outside what a qint64 holds (a damaged journal row)
@@ -305,7 +495,14 @@ void ArtifactStore::discardIncomplete() {
  }
 }
 
-Error ArtifactStore::verify(const Artifact& a) const {QFile f(a.path); if(!f.open(QIODevice::ReadOnly)) return {"artifact_missing",putgd::strings::core::artifact_store::put_gds_saved_copy_of(),{}}; QCryptographicHash hash(QCryptographicHash::Sha256); if(!hash.addData(&f)||f.size()!=a.bytes||QString::fromLatin1(hash.result().toHex())!=a.sha256) return {"artifact_changed",putgd::strings::core::artifact_store::saved_copy_changed(),{}}; return {};}
+Error ArtifactStore::verify(const Artifact& a) const {
+ QFile f(a.path);
+ if(!f.open(QIODevice::ReadOnly)) return {"artifact_missing",putgd::strings::core::artifact_store::put_gds_saved_copy_of(),{}};
+ qint64 readBytes=0;
+ const QString digest=hashOpenFile(f,f.size(),&readBytes);
+ if(digest.isEmpty()||readBytes!=a.bytes||f.size()!=a.bytes||digest!=a.sha256) return {"artifact_changed",putgd::strings::core::artifact_store::saved_copy_changed(),{}};
+ return {};
+}
 Acquisition ArtifactStore::acquire(const QString& op,const ClipboardPayload& p,const ResourceLimits& limits,const QString& action) {
  return acquire(op,p,limits,action,Settings::fromValidated(Settings::defaults()));
 }
@@ -408,14 +605,16 @@ Acquisition ArtifactStore::acquire(const QString& op,const ClipboardPayload& p,c
    a.name=named.name;a.namingPrepared=true;
    if(auto e=FolderZip::write(plan,a.path)) {failWith(e,i);return result;}
    // Hashing reads the staged archive back; each source was still read only once.
-   QFile archive(a.path);QCryptographicHash hash(QCryptographicHash::Sha256);
-   if(!archive.open(QIODevice::ReadOnly)||!hash.addData(&archive)) {fail("artifact_io",putgd::strings::core::artifact_store::cannot_read_the_folder_archive(),i);return result;}
-   a.bytes=archive.size();archive.close();
+   QFile archive(a.path);
+   qint64 archiveBytes=0;
+   QString archiveSha256;
+   if(!archive.open(QIODevice::ReadOnly)||(archiveSha256=hashOpenFile(archive,archive.size(),&archiveBytes)).isEmpty()||archiveBytes!=archive.size()) {fail("artifact_io",putgd::strings::core::artifact_store::cannot_read_the_folder_archive(),i);return result;}
+   a.bytes=archiveBytes;archive.close();
    if(auto e=refused(a.name,a.bytes,i)) {failWith(e,i); return result;}
    if(a.bytes>limits.maxFileBytes) {fail("input_excessive",putgd::strings::core::artifact_store::left_is_bytes_the_largest(a.name.left(255), size(a.bytes), size(limits.maxFileBytes)),i); return result;}
    if(a.bytes>limits.maxBatchBytes-total) {fail("input_excessive",putgd::strings::core::artifact_store::batch_is_over_the_largest(size(limits.maxBatchBytes)),i); return result;}
    if(a.bytes>limits.pendingArtifactBytes-existing-total) {fail("input_excessive",putgd::strings::core::artifact_store::queued_files_would_pass_the(size(limits.pendingArtifactBytes)),i); return result;}
-   QFile::setPermissions(a.path,QFile::ReadOwner); a.sha256=QString::fromLatin1(hash.result().toHex()); a.category=category(a.mime); total+=a.bytes; result.artifacts.append(a);
+   QFile::setPermissions(a.path,QFile::ReadOwner); a.sha256=archiveSha256; a.category=category(a.mime); total+=a.bytes; result.artifacts.append(a);
    continue;
   }
   QFile input; QByteArray encoded;
@@ -448,17 +647,73 @@ Acquisition ArtifactStore::acquire(const QString& op,const ClipboardPayload& p,c
   if(expected>limits.maxFileBytes) {fail("input_excessive",putgd::strings::core::artifact_store::file_over_file_limit(size(expected),size(limits.maxFileBytes)),i); return result;}
   if(expected>limits.maxBatchBytes-total) {fail("input_excessive",putgd::strings::core::artifact_store::batch_is_over_the_largest(size(limits.maxBatchBytes)),i); return result;}
   if(expected>limits.pendingArtifactBytes-existing-total) {fail("input_excessive",putgd::strings::core::artifact_store::queued_files_would_pass_the(size(limits.pendingArtifactBytes)),i); return result;}
+  std::function<bool(int,qint64)> readHook;
+  {std::lock_guard lock(stageReadHookMutex); readHook=stageReadHook;}
+  const qint64 writebackOverride=writebackThresholdOverride.load(std::memory_order_relaxed);
+  const qint64 writebackThreshold=writebackOverride>=0?writebackOverride:kWritebackThresholdBytes;
+  const bool useWriteback=input.isOpen()&&expected>=writebackThreshold;
+  const qint64 maxBytes=std::min({limits.maxFileBytes,limits.maxBatchBytes-total,limits.pendingArtifactBytes-existing-total});
+  lastStageWritebackKicks.store(0,std::memory_order_relaxed);
   QSaveFile output(a.path); output.setDirectWriteFallback(false); if(!output.open(QIODevice::WriteOnly)) {fail("artifact_io",putgd::strings::core::artifact_store::couldnt_save_a_copy_of(),i); return result;}
-  output.setPermissions(QFile::ReadOwner|QFile::WriteOwner); QCryptographicHash hash(QCryptographicHash::Sha256);
-  while(input.isOpen()?!input.atEnd():!encoded.isEmpty()) {
-   QByteArray chunk=input.isOpen()?input.read(1024*1024):std::exchange(encoded,{});
-   if(chunk.isEmpty()&&input.error()!=QFile::NoError) {fail("source_unavailable",putgd::strings::core::artifact_store::couldnt_read_the_source_file(),i); return result;}
-   a.bytes+=chunk.size(); if(a.bytes>limits.maxFileBytes||a.bytes+total>limits.maxBatchBytes||a.bytes+total+existing>limits.pendingArtifactBytes) {fail("input_excessive",putgd::strings::core::artifact_store::file_exceeds_the_upload_size(),i); return result;}
-   if(output.write(chunk)!=chunk.size()) {fail("artifact_io",putgd::strings::core::artifact_store::couldnt_write_the_queued_file(),i); return result;} hash.addData(chunk);
+  output.setPermissions(QFile::ReadOwner|QFile::WriteOwner); ArtifactSha256 hash(expected); bool hashFailed=false;
+  int chunkIndex=0; qint64 writtenBytes=0; qint64 syncedBytes=0; int writebackKicks=0;
+  QByteArray readBuffer(input.isOpen()?qsizetype(expected>0?std::clamp<qint64>(expected,64*1024,kStageChunkBytes):kStageChunkBytes):0,Qt::Uninitialized);
+  while(true) {
+   const char* chunkData=nullptr;
+   qint64 bytesRead=0;
+   QByteArray ownedChunk;
+   if(input.isOpen()) {
+    bytesRead=input.read(readBuffer.data(),readBuffer.size());
+    if(bytesRead<0) {output.cancelWriting(); fail("source_unavailable",putgd::strings::core::artifact_store::couldnt_read_the_source_file(),i); return result;}
+    if(bytesRead==0) {
+     if(input.error()!=QFile::NoError) {output.cancelWriting(); fail("source_unavailable",putgd::strings::core::artifact_store::couldnt_read_the_source_file(),i); return result;}
+     break;
+    }
+    chunkData=readBuffer.constData();
+   } else {
+    if(encoded.isEmpty()) break;
+    ownedChunk=std::exchange(encoded,{});
+    chunkData=ownedChunk.constData();
+    bytesRead=ownedChunk.size();
+   }
+   a.bytes+=bytesRead;
+   if(input.isOpen()&&readHook&&!readHook(chunkIndex,a.bytes)) {output.cancelWriting(); fail("source_unavailable",putgd::strings::core::artifact_store::couldnt_read_the_source_file(),i); return result;}
+   ++chunkIndex;
+   if(a.bytes>maxBytes) {output.cancelWriting(); fail("input_excessive",putgd::strings::core::artifact_store::file_exceeds_the_upload_size(),i); return result;}
+   if(output.write(chunkData,bytesRead)!=bytesRead) {output.cancelWriting(); fail("artifact_io",putgd::strings::core::artifact_store::couldnt_write_the_queued_file(),i); return result;}
+   writtenBytes+=bytesRead;
+   if(useWriteback&&writtenBytes-syncedBytes>=kWritebackChunkBytes) {
+    if(!output.flush()) {output.cancelWriting(); fail("artifact_io",putgd::strings::core::artifact_store::couldnt_write_the_queued_file(),i); return result;}
+#if defined(Q_OS_LINUX) && defined(SYNC_FILE_RANGE_WRITE)
+    const int fd=output.handle();
+    if(fd>=0) {
+     // Best-effort non-blocking writeback hint so the kernel begins flushing
+     // completed 8 MiB ranges while hashing continues. Hint failures
+     // (ENOSYS/EINVAL/EBADF/EOPNOTSUPP) are ignored because putgd::commitSaved()
+     // below still guarantees full durability.
+     const int rc=::sync_file_range(fd,static_cast<off64_t>(syncedBytes),static_cast<off64_t>(writtenBytes-syncedBytes),SYNC_FILE_RANGE_WRITE);
+     (void)rc;
+    }
+#endif
+    syncedBytes=writtenBytes;
+    ++writebackKicks;
+    lastStageWritebackKicks.store(writebackKicks,std::memory_order_relaxed);
+   }
+   if(!hashFailed&&!hash.update(chunkData,bytesRead)) hashFailed=true;
   }
-  if(a.bytes==0) {fail("source_empty",putgd::strings::core::artifact_store::the_file_is_empty(),i); return result;}
-  if(!putgd::commitSaved(output)) {fail("artifact_io",putgd::strings::core::artifact_store::couldnt_finish_saving_the_queued(),i); return result;}
-  QFile::setPermissions(a.path,QFile::ReadOwner); a.sha256=QString::fromLatin1(hash.result().toHex()); if(p.kind=="files")a.mime=QMimeDatabase().mimeTypeForFile(a.path,QMimeDatabase::MatchContent).name();a.category=category(a.mime); total+=a.bytes; result.artifacts.append(a);
+  if(a.bytes==0) {output.cancelWriting(); fail("source_empty",putgd::strings::core::artifact_store::the_file_is_empty(),i); return result;}
+  if(!putgd::commitSaved(output)) {output.cancelWriting(); fail("artifact_io",putgd::strings::core::artifact_store::couldnt_finish_saving_the_queued(),i); return result;}
+  QFile::setPermissions(a.path,QFile::ReadOwner);
+  a.sha256=hashFailed?QString{}:hash.finishHex();
+  if(a.sha256.isEmpty()) {
+   a.sha256=hashFileQt(a.path,a.bytes);
+   if(a.sha256.isEmpty()) {fail("artifact_io",putgd::strings::core::artifact_store::couldnt_finish_saving_the_queued(),i); return result;}
+  }
+  if(a.bytes>expected) {
+   if(destination.check) {if(auto e=refused(a.name,a.bytes,i)) {failWith(e,i); return result;}}
+   else if(maximumObjectBytes>0&&a.bytes>maximumObjectBytes) {fail("destination_object_too_large",putgd::strings::core::artifact_store::file_is_expected_destination_accepts(size(a.bytes), size(maximumObjectBytes)),i); return result;}
+  }
+  if(p.kind=="files")a.mime=QMimeDatabase().mimeTypeForFile(a.path,QMimeDatabase::MatchContent).name();a.category=category(a.mime); total+=a.bytes; result.artifacts.append(a);
  }
  QJsonArray entries;for(const auto& artifact:std::as_const(result.artifacts)) {auto stored=artifact;stored.path=target+"/"+artifact.id;entries.append(stored.toJson());}
  const auto metadata=QJsonDocument(QJsonObject{{"schemaVersion",1},{"operationId",op},{"artifacts",entries}}).toJson(QJsonDocument::Compact);

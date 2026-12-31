@@ -1331,3 +1331,20 @@ context = "Upload notification · limit."
 [tray.tray_controller.short_link_copied]
 text = "Short link copied."
 context = "Link shorteners. tray_controller short link copied."
+
+[tray.recording.recovered_title]
+one = "Recording recovered"
+other = "Recordings recovered"
+count = "count"
+params = {count = "int"}
+context = "Notification title on startup when unfinished Save a copy recordings were recovered; count is how many were recovered."
+
+[tray.recording.recovered_one]
+text = "An unfinished recording copy didn't finish saving before put.gd closed. Saved %{file} in %{folder}."
+params = {file = "path", folder = "path"}
+context = "Notification body under tray.recording.recovered_title when one recording copy was recovered; file is the file name and folder is the recovery folder path."
+
+[tray.recording.recovered_many]
+text = "%{count} unfinished recording copies didn't finish saving before put.gd closed. Saved in %{folder}."
+params = {count = "int", folder = "path"}
+context = "Notification body under tray.recording.recovered_title when several recording copies were recovered; count is 2 or more and folder is the recovery folder path."
