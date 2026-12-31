@@ -3870,11 +3870,11 @@ void testOneRedrawPerStep() {
   check("one redraw per step keeps every row and no pointer",
         scrolls.bottom() - scrolls.top() == scrolls.page.h && scrolls.canvas.image(scrolls.top(), scrolls.bottom()) == scrolls.page.px);
   check("a step found by a fresh look does not slow the next ones", stats.maxResponseMs < 300 && scrolls.time < 1000 * (stats.steps + 1));
-  // The fifth look at the page's end is the last still step's; the sixth proves the end.
+  // The third look at the page's end is the last still step's; the fourth proves the end.
   Page done;
   done.page = makePage(1280, 1000);
   done.notch = 80;
-  done.stopAt = 5;
+  done.stopAt = 3;
   check("Done during the look at the end is Done", run(done) == SessionEnd::Finished);
   // Nothing scrolls under the wheel: given back as before, and as soon as
   // where no frame was dropped.
@@ -13372,6 +13372,7 @@ void testBoxAtPageEnd() {
                                             std::tuple(240, false, -30), std::tuple(210, false, -10)}) {
     Page page;
     page.page = makePage(320, 4980);
+    page.pace = 40;  // one that jumps a step in one frame is never seen to move at the foot of the area
     const int top = page.page.h - height + within;
     int turned = 0;
     bool lostThere = false, lostInside = false;
