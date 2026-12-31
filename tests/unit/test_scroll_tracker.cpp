@@ -13379,10 +13379,13 @@ void testBoxAtPageEnd() {
   }
   // A side bar that sticks takes the wheel at the edge, and the page goes on
   // from the middle (Python's documentation). Also where a header or a footer
-  // sticks only then, and where the page is a table of rows that look alike.
-  constexpr int menu = 100, bar = 56;
-  for (const int sticks : {200, 900})
-    for (const int kind : {0, 1, 2, 3}) {
+  // sticks only then, where the page is a table of rows that look alike, and
+  // with bars above and below that were always there: plain ones with a thin
+  // border, coloured ones, and a header that sticks late with a small button.
+  // The last: a header and a footer that both stick when the side bar does.
+  constexpr int menu = 100, bar = 44;
+  for (const int sticks : {200, 1100})
+    for (const int kind : {0, 1, 2, 3, 4, 5, 6, 7}) {
       Page page;
       if (kind == 3)
         for (int y = 40; y < page.page.h; ++y)
@@ -13393,8 +13396,15 @@ void testBoxAtPageEnd() {
         };
         for (int y = 0; y < height; ++y) put(y, std::min(page.at, sticks) + y, menu);
         for (int y = 0; y < bar && page.at >= sticks; ++y) {
-          if (kind == 1) put(y, sticks + y, 320);
-          if (kind == 2) put(height - bar + y, sticks + height - bar + y, 320);
+          if (kind == 1 || kind == 7) put(y, sticks + y, 320);
+          if (kind == 2 || kind == 7) put(height - bar + y, sticks + height - bar + y, 320);
+          if (kind == 6) put(y, sticks + y, 320);
+        }
+        const auto fill = [&](int y, int from, int to, int shade) { std::memset(&page.shot.px[(size_t(y) * 320 + from) * 4], shade, size_t(to - from) * 4); };
+        for (int y = 0; y < bar; ++y) {
+          if (kind == 4) fill(y, 0, 320, y < bar - 2 ? 250 : 120), fill(height - 1 - y, 0, 320, y < bar - 2 ? 250 : 120);
+          if (kind == 5) fill(y, 0, 320, 70), fill(height - 1 - y, 0, 320, 70);
+          if (kind == 6 && y >= 16) fill(height - y, 200, 304, y % 8 < 4 ? 60 : 200);
         }
       };
       page.hears = [&](int) { return page.at < sticks || page.pointer.x >= menu; };
