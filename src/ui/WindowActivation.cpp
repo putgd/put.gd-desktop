@@ -23,6 +23,7 @@
 #include "platform/x11/X11Reply.h"
 #include <QtGui/qguiapplication_platform.h>
 #include <algorithm>
+#include <cstring>
 #endif
 
 namespace putgd {
@@ -218,8 +219,10 @@ void noticeRegainedFocus(QWidget* window)
     event.detail = XCB_NOTIFY_DETAIL_NONLINEAR;
     event.event = id;
     event.mode = XCB_NOTIFY_MODE_NORMAL;
+    char wire[32]{}; // xcb_send_event reads 32 bytes; this event's struct is shorter.
+    std::memcpy(wire, &event, sizeof event);
     // Without an event mask it goes to the window's own client: this process.
-    xcb_send_event(connection, 0, id, XCB_EVENT_MASK_NO_EVENT, reinterpret_cast<const char*>(&event));
+    xcb_send_event(connection, 0, id, XCB_EVENT_MASK_NO_EVENT, wire);
     xcb_flush(connection);
 #else
     Q_UNUSED(window);

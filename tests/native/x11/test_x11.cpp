@@ -153,8 +153,6 @@ private slots:
   QVERIFY(!shortcuts.keyPaths()["lastActivation"].toObject().contains("suppressed"));
  }
 
- // #3536: Cinnamon refuses a request that is older than the last key press in the window in use, and Qt takes the window
- // for focused all the same. This test is the window manager: it reads the request and says which window is active.
  void shortcutsWorkAfterTheFileChooserCloses_data() {
   QTest::addColumn<uint>("response");QTest::addColumn<bool>("elsewhere");
   QTest::newRow("saved")<<0u<<false;QTest::newRow("cancelled")<<1u<<false;
@@ -184,6 +182,8 @@ private slots:
   press();PUTGD_TRY_COMPARE(pressed,2);
  }
 
+ // #3536: Cinnamon refuses a request that is older than the last key press in the window in use, and Qt takes the window
+ // for focused all the same. This test is the window manager: it reads the request and says which window is active.
  void aRequestCarriesItsOwnTimeAndARefusalIsNoticed() {
   X11DesktopFixture desktop;auto* c=desktop.connection;const auto root=xcb_setup_roots_iterator(xcb_get_setup(c)).data->root;
   const auto active=x11::internAtom(c,"_NET_ACTIVE_WINDOW"),supported=x11::internAtom(c,"_NET_SUPPORTED");
