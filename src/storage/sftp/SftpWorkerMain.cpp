@@ -230,6 +230,7 @@ public:
     ExtraAuthMode poolAuth() const { return poolAuth_; }
     bool connectSucceeded() const { return connectSucceeded_; }
     bool connectFailed() const { return connectAttempted_ && !connectSucceeded_; }
+    // Connection::alive() runs a zero-timeout poll that may read pending bytes; call only after a request finishes.
     bool connectionAlive() { return connection_.alive(); }
 
 private:

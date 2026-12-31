@@ -1644,7 +1644,7 @@ private slots:
             const auto seeded = upload(provider, dest, artifact(QStringLiteral("check-existing.txt"), "existing"));
             QVERIFY2(seeded.status == QLatin1String("uploaded"), qPrintable(seeded.error.code + ": " + seeded.error.message));
 
-            serverCtrl({{"reset", true}, {"lstat_delay_s", 0.20}, {"drop_lstats", 2}});
+            serverCtrl({{"reset", true}, {"lstat_delay_s", 0.35}, {"drop_lstats", 2}});
             QStringList dropCandidates{QStringLiteral("check-existing.txt")};
             for (int i = 1; i < 8; ++i) dropCandidates.append(QStringLiteral("par-drop-%1.txt").arg(i));
             std::vector<NameCheck> results;
@@ -1771,6 +1771,7 @@ private slots:
             QCOMPARE(serverState()["conns"].toInt(), 1);
             QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), 1);
 
+            clearShimLog();
             serverCtrl({{"reset", true}, {"lstat_delay_s", 0.05}, {"drop_lstats", 1}});
             setShimMode(QStringLiteral("auth_refuse_all"));
             QStringList failCandidates;
@@ -1789,6 +1790,8 @@ private slots:
             }
             QCOMPARE(connLost, 1);
             QCOMPARE(authFailed, 7);
+            const auto failLog = readShimLog();
+            QVERIFY2(failLog.size() <= 7, qPrintable(QString::number(failLog.size())));
             QCOMPARE(provider.diagnostics()["activeRequests"].toInt(), 0);
             QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), 0);
 

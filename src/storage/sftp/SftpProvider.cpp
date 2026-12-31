@@ -322,6 +322,8 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
     const bool mutation = method == QLatin1String("upload") || method == QLatin1String("remove") || method == QLatin1String("testDestination") ||
                           method == QLatin1String("createFolder");
 
+    bool fromConnectFallback = false;
+    Error fallbackError;
     for (int attempt = 0; attempt < 2; ++attempt) {
         error = {};
         if (uncertain) *uncertain = false;
@@ -387,6 +389,10 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
 
         const auto id = ++nextId_;
         auto session = overrideCredentials ? std::unique_ptr<Session>{} : take(key);
+        if (fromConnectFallback && !session) {
+            error = fallbackError;
+            return {};
+        }
         const bool reusedWarm = session != nullptr;
         if (!session) {
             session = std::make_unique<Session>();
@@ -612,6 +618,8 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
                 }
             }
             if (fallback) {
+                fromConnectFallback = true;
+                fallbackError = error;
                 retire(std::move(session));
                 releaseSlot();
                 continue;
