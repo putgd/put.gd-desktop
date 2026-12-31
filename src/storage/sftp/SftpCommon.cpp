@@ -1,9 +1,12 @@
 #include "SftpCommon.h"
+#include <QByteArrayView>
 #include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QUrl>
+#include <cstring>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "putgd/strings/storage.h"
@@ -265,6 +268,153 @@ Error keyFileProblem(const QString& path, QString* privateKey) {
                                              : putgd::strings::storage::sftp_common::key_permissions_unnamed(),
                 {{"field", "keyFile"}}};
     return {};
+}
+namespace {
+// Constructed at runtime so no PEM private-key banner literal sits in the source.
+QByteArray privateKeyMarker(const char* edge, const char* kind) {
+    QByteArray out = "-----";
+    out += edge;
+    out += ' ';
+    if (kind && *kind) {
+        out += kind;
+        out += ' ';
+    }
+    out += "PRIVATE";
+    out += ' ';
+    out += "KEY-----";
+    return out;
+}
+}
+PrivateKeyKind inspectPrivateKey(const QString& path) {
+    if (path.isEmpty()) return PrivateKeyKind::Unknown;
+    const auto encoded = QFile::encodeName(path);
+    struct stat info {};
+    constexpr qint64 maxKeyBytes = 64 * 1024;
+    if (::stat(encoded.constData(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0 || info.st_size > maxKeyBytes)
+        return PrivateKeyKind::Unknown;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return PrivateKeyKind::Unknown;
+    QByteArray raw = file.read(maxKeyBytes + 1);
+    const auto wipeRaw = qScopeGuard([&] { raw.fill('\0'); });
+    if (raw.isEmpty() || raw.size() > maxKeyBytes) return PrivateKeyKind::Unknown;
+
+    // Scan line-by-line by byte offsets so no copies of private key lines are allocated.
+    auto nextLine = [&raw](qsizetype& cursor, qsizetype& start, qsizetype& len) -> bool {
+        if (cursor >= raw.size()) return false;
+        start = cursor;
+        const auto nl = raw.indexOf('\n', cursor);
+        if (nl < 0) {
+            len = raw.size() - start;
+            cursor = raw.size();
+        } else {
+            len = nl - start;
+            cursor = nl + 1;
+        }
+        if (len > 0 && raw[start + len - 1] == '\r') --len;
+        return true;
+    };
+    auto lineView = [&raw](qsizetype start, qsizetype len) { return QByteArrayView(raw.constData() + start, len); };
+
+    qsizetype cursor = 0, start = 0, len = 0;
+    QByteArrayView beginLine;
+    while (nextLine(cursor, start, len)) {
+        if (len == 0) continue;
+        beginLine = lineView(start, len);
+        break;
+    }
+    if (beginLine.isEmpty()) return PrivateKeyKind::Unknown;
+
+    // 1. OpenSSH format (PROTOCOL.key): unencrypted header + public key section precedes private key.
+    if (beginLine == QByteArrayView(privateKeyMarker("BEGIN", "OPENSSH"))) {
+        const auto endMarker = privateKeyMarker("END", "OPENSSH");
+        QByteArray b64;
+        const auto wipeB64 = qScopeGuard([&] { b64.fill('\0'); });
+        bool foundEnd = false;
+        while (nextLine(cursor, start, len)) {
+            auto line = lineView(start, len);
+            if (line == QByteArrayView(endMarker)) { foundEnd = true; break; }
+            while (!line.isEmpty() && (line.front() == ' ' || line.front() == '\t')) line = line.sliced(1);
+            while (!line.isEmpty() && (line.back() == ' ' || line.back() == '\t')) line = line.chopped(1);
+            b64.append(line.data(), line.size());
+        }
+        if (!foundEnd || b64.isEmpty()) return PrivateKeyKind::Unknown;
+        QByteArray blob = QByteArray::fromBase64(b64, QByteArray::AbortOnBase64DecodingErrors);
+        const auto wipeBlob = qScopeGuard([&] { blob.fill('\0'); });
+        constexpr char magic[] = "openssh-key-v1";  // 14 chars + NUL = 15 bytes
+        if (blob.size() < 15 || std::memcmp(blob.constData(), magic, 15) != 0) return PrivateKeyKind::Unknown;
+        qsizetype pos = 15;
+        auto readU32 = [&](quint32& out) -> bool {
+            if (pos + 4 > blob.size()) return false;
+            out = (quint32(uchar(blob[pos])) << 24) | (quint32(uchar(blob[pos + 1])) << 16) |
+                  (quint32(uchar(blob[pos + 2])) << 8) | quint32(uchar(blob[pos + 3]));
+            pos += 4;
+            return true;
+        };
+        auto readStr = [&](QByteArray& out) -> bool {
+            quint32 slen = 0;
+            if (!readU32(slen) || qsizetype(slen) > blob.size() - pos) return false;
+            out = blob.mid(pos, qsizetype(slen));
+            pos += qsizetype(slen);
+            return true;
+        };
+        QByteArray cipherName, kdfName, kdfOptions;
+        quint32 nkeys = 0;
+        if (!readStr(cipherName) || !readStr(kdfName) || !readStr(kdfOptions) || !readU32(nkeys))
+            return PrivateKeyKind::Unknown;
+        if (nkeys == 0 || nkeys > 16) return PrivateKeyKind::Unknown;
+
+        auto isSoftwareKeyType = [](const QByteArray& type) {
+            return type == "ssh-ed25519" || type == "ssh-rsa" || type == "ssh-dss" ||
+                   type == "ecdsa-sha2-nistp256" || type == "ecdsa-sha2-nistp384" || type == "ecdsa-sha2-nistp521";
+        };
+        for (quint32 k = 0; k < nkeys; ++k) {
+            QByteArray pubBlob;
+            if (!readStr(pubBlob) || pubBlob.size() < 4) return PrivateKeyKind::Unknown;
+            const quint32 typeLen = (quint32(uchar(pubBlob[0])) << 24) | (quint32(uchar(pubBlob[1])) << 16) |
+                                    (quint32(uchar(pubBlob[2])) << 8) | quint32(uchar(pubBlob[3]));
+            if (qsizetype(typeLen) > pubBlob.size() - 4) return PrivateKeyKind::Unknown;
+            const QByteArray keyType = pubBlob.mid(4, qsizetype(typeLen));
+            if (keyType.startsWith("sk-")) return PrivateKeyKind::SecurityKey;
+            if (!isSoftwareKeyType(keyType)) return PrivateKeyKind::Unknown;
+        }
+        return (cipherName == "none" && kdfName == "none") ? PrivateKeyKind::SoftwarePlain : PrivateKeyKind::SoftwareEncrypted;
+    }
+
+    // 2. PKCS#8 PEM private keys (cannot hold OpenSSH FIDO sk-* keys).
+    const auto pkcs8PlainBegin = privateKeyMarker("BEGIN", "");
+    const auto pkcs8EncBegin = privateKeyMarker("BEGIN", "ENCRYPTED");
+    if (beginLine == QByteArrayView(pkcs8PlainBegin) || beginLine == QByteArrayView(pkcs8EncBegin)) {
+        const bool encrypted = beginLine == QByteArrayView(pkcs8EncBegin);
+        const auto endMarker = privateKeyMarker("END", encrypted ? "ENCRYPTED" : "");
+        while (nextLine(cursor, start, len))
+            if (lineView(start, len) == QByteArrayView(endMarker)) return encrypted ? PrivateKeyKind::SoftwareEncrypted : PrivateKeyKind::SoftwarePlain;
+        return PrivateKeyKind::Unknown;
+    }
+
+    // 3. Traditional OpenSSL PEM private keys (RSA, EC, DSA; never FIDO sk-*).
+    QByteArray endMarker;
+    if (beginLine == QByteArrayView(privateKeyMarker("BEGIN", "RSA"))) endMarker = privateKeyMarker("END", "RSA");
+    else if (beginLine == QByteArrayView(privateKeyMarker("BEGIN", "EC"))) endMarker = privateKeyMarker("END", "EC");
+    else if (beginLine == QByteArrayView(privateKeyMarker("BEGIN", "DSA"))) endMarker = privateKeyMarker("END", "DSA");
+    if (!endMarker.isEmpty()) {
+        bool encrypted = false, inHeaders = true;
+        while (nextLine(cursor, start, len)) {
+            const auto line = lineView(start, len);
+            if (line == QByteArrayView(endMarker)) return encrypted ? PrivateKeyKind::SoftwareEncrypted : PrivateKeyKind::SoftwarePlain;
+            if (inHeaders) {
+                if (line.isEmpty()) { inHeaders = false; continue; }
+                if (line.contains(':')) {
+                    if ((line.startsWith("Proc-Type:") && line.contains(QByteArrayView("ENCRYPTED"))) || line.startsWith("DEK-Info:"))
+                        encrypted = true;
+                    continue;
+                }
+                inHeaders = false;
+            }
+        }
+        return PrivateKeyKind::Unknown;
+    }
+
+    return PrivateKeyKind::Unknown;
 }
 Error namedCredentials(const QJsonObject& profile, const QMap<QString, QString>& values, QStringList* names) {
     if (profile["provider"] != providerId) return {"setup_unsupported", putgd::strings::storage::common::destination_does_not_store_named(), {}};

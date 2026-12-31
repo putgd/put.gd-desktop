@@ -36,6 +36,11 @@ struct Resolved {
     QString identityAgent;
     QString proxyKind;             // "ProxyJump", "ProxyCommand" or empty; never the command itself
     bool agent = false;            // an agent socket is there to use
+    bool agentUnresolved = false;  // IdentityAgent holds an env var or token put.gd can't resolve
+    bool identityUnresolved = false;  // an IdentityFile holds a token put.gd can't resolve
+    bool pkcs11 = false;           // PKCS11Provider is configured
+    bool gssapi = false;           // GSSAPIAuthentication is enabled
+    bool hostbased = false;        // HostbasedAuthentication is enabled
     QString chosenKey;             // the destination's own SSH key file (#1892), passed with -i; empty: none
     // The known_hosts name of this server: the HostKeyAlias, the host, or [host]:port.
     QString token() const;
@@ -129,9 +134,23 @@ private:
     std::atomic<pid_t> sshPid_{0};
 };
 
+// Non-interactive auth mode proven on the first connection and enforced on extra pooled workers
+// so opening >1 connection can never touch an SSH agent, FIDO token, or human prompt.
+enum class ExtraAuthMode { None, PasswordOnly, LocalKeyOnly };
+QString extraAuthName(ExtraAuthMode);
+ExtraAuthMode parseExtraAuth(const QString&);
+// Classifies whether a completed first sign-in is provably non-interactive. Any agent key,
+// FIDO/sk-* key, proxy, PKCS#11, hostbased, multi-factor partial auth, interactive prompt,
+// Kerberos/GSSAPI sign-in, or unrecognized setup returns ExtraAuthMode::None (keep max 1
+// connection). When GSSAPIAuthentication is enabled (Debian/Ubuntu/Fedora default), unencrypted
+// local keys require `ssh -v` stderr to prove `publickey` succeeded before pooling extra workers.
+ExtraAuthMode classifyPoolAuth(const Resolved&, const QStringList& keyFiles, bool hadPassword, bool hadPassphrase,
+                               const QStringList& asked, const QString& passphraseKey, const QByteArray& sshStderr = {});
 // The options every SFTP connection runs with, then the destination and the subsystem. With
 // `pinnedOnly`, the global known_hosts is off too: only the given file's keys are accepted.
-QStringList connectionArguments(const QJsonObject& settings, const QString& knownHostsOption, bool pinnedOnly = false);
+// With `extraAuth`, ssh is strictly locked to the proven non-interactive auth path (no agent).
+QStringList connectionArguments(const QJsonObject& settings, const QString& knownHostsOption, bool pinnedOnly = false,
+                                ExtraAuthMode extraAuth = ExtraAuthMode::None);
 // ssh's startup failure as one of the codes the design lists. Messages carry no raw ssh
 // output: only the code, put.gd's own words and fields put.gd parsed (a known_hosts path).
 struct FailureContext {
