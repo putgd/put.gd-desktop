@@ -11423,6 +11423,8 @@ struct LostWheelHarness {
     int64_t topMs = 0;
     int64_t endMs = 0;
     int ups = 0, steps = 0;
+    double perNotch = 0;
+    bool gapless = false;              // every row from where the image begins to the page's end
   };
 
   static Outcome run(const char* name, const std::function<void(Page&, putgd::record::SessionOptions&)>& set) {
@@ -11445,6 +11447,9 @@ struct LostWheelHarness {
     out.top = session.stats().topReached;
     out.topMs = session.stats().toTopMs;
     out.whole = page.bottom() - page.top() == page.page.h && page.canvas.image(page.top(), page.bottom()) == page.page.px;
+    const int rows = int(page.bottom() - page.top());
+    out.gapless = rows <= page.page.h && page.canvas.image(page.top(), page.bottom()) == cropFrame(page.page, page.page.h - rows, rows).px;
+    out.perNotch = session.stats().pxPerNotch;
     out.endMs = page.time - page.grewAt;
     out.ups = page.ups;
     out.steps = page.steps;
@@ -11639,6 +11644,37 @@ void testLostWheelStepsToTop() {
     });
     check("a screen that is late at the top is not the person's scrolling", late.by == HandBack::None);
     check("and no row is lost after it", late.top && LostWheelHarness::ended(late) && late.whole);
+    check("nor does it pass for a shorter notch", late.perNotch > 60);
+  }
+  // It is drawn again as soon as the pointer comes, before the wheel turns, or in two parts.
+  for (int held : {40, 87, 347}) for (bool parts : {false, true}) {
+    int64_t drawnAt = -1;
+    const Outcome early = LostWheelHarness::run("the pointer draws the top", [&](Page& p, SessionOptions& opts) {
+      toTop(p, opts);
+      p.page = makePage(320, 7000);
+      p.rail = 0;
+      p.tick = [&, held, parts] {
+        if (drawnAt < 0 && p.canvas.bottom() > 0 && p.here && p.steps == p.ups) drawnAt = p.time;
+        p.held = drawnAt < 0 ? held : parts && p.time < drawnAt + 30 ? held / 2 : 0;
+      };
+    });
+    check("a top drawn when the pointer comes is not the person's scrolling", drawnAt >= 0 && early.by == HandBack::None);
+    check("nor loses a row or a part of the notch", early.top && LostWheelHarness::ended(early) && early.whole && early.perNotch > 60);
+  }
+  // No frame shows the jump: the first one after the step is already below the place the screen stood at. What the
+  // screen never showed above it is not in the image, but nothing is left out from there on.
+  for (int held : {40, 87}) {
+    const Outcome unseen = LostWheelHarness::run("the late top is never seen", [&](Page& p, SessionOptions& opts) {
+      toTop(p, opts);
+      p.page = makePage(320, 7000);
+      p.rail = 0;
+      p.tick = [&p, held] {
+        if (p.steps == p.ups) p.held = held;
+        else if (p.held) { p.held = 0; p.wheeled -= 1000; }
+      };
+    });
+    check("a late top that no frame shows costs no row further down", unseen.top && LostWheelHarness::ended(unseen) && unseen.gapless);
+    check("and does not pass for a shorter notch", unseen.perNotch > 60);
   }
   // A person who scrolls down and up again there is still the person, before the first step or during it.
   for (bool before : {true, false}) for (int back : {200, 400}) {
@@ -11654,6 +11690,7 @@ void testLostWheelStepsToTop() {
       };
     });
     check("scrolling up at the top pauses as before", up && person.by == HandBack::Scrolled && !person.reached);
+    check("in the first step down", person.steps == person.ups + 1);
   }
 }
 

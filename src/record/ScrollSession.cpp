@@ -719,12 +719,10 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                     // Nor is the proof's own step up (#3229), where the page did not come back down.
                     const bool ownStepUp = afterProof_ && (stats_.pxPerNotch <= 0 || -stepMoved_ <= (proofNotches_ + 1) * stats_.pxPerNotch);
                     // Nor is a screen that still showed the page further down when its top was proved (#4473: Firefox on
-                    // Budgie X11). The first step down makes it jump up, above the row the image began with, where a
-                    // person who scrolls down and up again does not get. The step measures no notch either: 114 px less
-                    // 87 passed for 26, the next steps went past a whole screen and rows were lost. The next one does.
-                    const bool lateTop = r.addedTop > 0 && stats_.topReached && stats_.toTopSteps > 0 && stats_.steps - stats_.toTopSteps == 1;
-                    if (lateTop) stepFromRest_ = false;
-                    else if (d < 0 && phase_ != Phase::Recover && !r.recovered && !ownStepUp) upSinceStep_ -= d;
+                    // Budgie X11). The pointer or the first step makes it jump up, above the row the image began with,
+                    // where a person who scrolls down and up again does not get.
+                    const bool lateTop = topUndrawn_ && r.addedTop > 0;
+                    if (d < 0 && phase_ != Phase::Recover && !r.recovered && !ownStepUp && !lateTop) upSinceStep_ -= d;
                     if (d < 0 && upSinceStep_ >= std::max(height_ / 4.0, 2 * stats_.pxPerNotch) && phase_ != Phase::Recover) upPending_ = true;
                 }
                 lastStill_ = false;
@@ -1113,7 +1111,9 @@ void ScrollSession::autoTick() {
         // per notch; the first one only from a rest a frame proved. After a
         // step that settled unmeasured, the page may still have been on its
         // way: 29 px seen, then 171 after the next 100 px notch (#1535).
-        stepFromRest_ = restedBefore_ && (stats_.pxPerNotch > 0 || lastProvedStill_);
+        // Nor does the first one after the way to the top: the screen may show the page further down than it is, with
+        // no jump up to tell. 114 px less 87 passed for 26, the next steps went past a screen and lost rows (#4473).
+        stepFromRest_ = restedBefore_ && !topUndrawn_ && (stats_.pxPerNotch > 0 || lastProvedStill_);
         stepNotches_ = notches;
         stepMoved_ = 0;
         lastStepMove_ = 0;
@@ -1276,6 +1276,7 @@ void ScrollSession::settled(int64_t now) {
     // moved on, nor one the tracker let through as still unproved (#1535).
     const bool measure = stepFromRest_ && (stats_.pxPerNotch > 0 || lastProvedStill_);
     restedBefore_ = true;
+    if (phase_ == Phase::Settle) topUndrawn_ = false;
     if (phase_ == Phase::Settle && measure && stepNotches_ > 0 && stepMoved_ > 0) {
         const double sample = double(stepMoved_) / stepNotches_;
         // A short step (the last, partial one at the end) keeps the distance per
@@ -1765,6 +1766,7 @@ void ScrollSession::endToTop(bool proved, const std::string& gaveUp) {
     const int64_t now = clock_.nowMs();
     stats_.toTopMs = now - toTopStart_;
     stats_.topReached = proved;
+    topUndrawn_ = proved && stats_.toTopSteps > 0;
     if (!proved) stats_.toTopGaveUp = gaveUp;
     toTopDone_ = true;
     stillSince_ = false;  // of the way up, not of the image's steps
