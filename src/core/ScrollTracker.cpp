@@ -704,9 +704,10 @@ void ScrollTracker::compose(const FrameView& f, const Signature& cur, const Sign
     // (pageRows_): a block row in which two cells or more look otherwise than
     // the last placed frame showed them at the same place, by brightness or
     // by colour, outside the excluded rectangle as it lay in either frame (the
-    // bar moved away shows what it covered). Keep the exact outer rows with
-    // two changes too: a fixed bar can end partway through a block. Inside
-    // that span the block test alone suffices.
+    // bar moved away shows what it covered) and outside the side margins (a
+    // scroll bar moves beside a header that stays). Keep the exact outer rows
+    // with two changes too: a fixed bar can end partway through a block.
+    // Inside that span the block test alone suffices.
     for (int br = 0; br < blockRowCount_; ++br) {
       const int begin = br * opts_.blockRows, end = std::min(H, begin + opts_.blockRows);
       if (pageRows_[size_t(br)] && firstChange_ <= begin && lastChange_ >= end - 1) continue;
@@ -718,7 +719,7 @@ void ScrollTracker::compose(const FrameView& f, const Signature& cur, const Sign
         const uint32_t* sa = cur.sampleRow(y);
         const uint32_t* sb = ref->sampleRow(y);
         int count = 0;
-        for (int c = 0; count < 2 && c < C; ++c)
+        for (int c = cellLo_; count < 2 && c < cellHi_; ++c)
           count += !excl_[size_t(br) * C + c] && !exclRef_[size_t(br) * C + c] &&
                    (absDiff(a[c], b[c]) > tol || !sameColour(sa[c], sb[c]));
         changed += count;
