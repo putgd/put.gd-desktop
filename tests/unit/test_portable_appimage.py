@@ -50,6 +50,21 @@ class AppRunTest(unittest.TestCase):
         path.write_text(data)
         path.chmod(0o755)
 
+    def start_apprun(self):
+        """Start AppRun. When the test ends, whatever AppRun left running ends too: a failed test's
+        launcher otherwise keeps the suite's output open, and the whole group waits for it."""
+        process = subprocess.Popen([str(APP_RUN)], env=self.env, start_new_session=True)
+
+        def stop():
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+
+        self.addCleanup(stop)
+        return process
+
     def mount_windowed_helpers(self):
         """The image's windowed helpers and the icon AppRun names; synthetic files."""
         for name in ("putgd-ui", "putgd-record"):
@@ -134,22 +149,17 @@ trap 'exit 0' TERM
 printf '%s\n' "$$" > "$PG_TEST_RECEIPT"
 while :; do sleep 0.05; done
 """)
-        process = subprocess.Popen([str(APP_RUN)], env=self.env)
-        try:
-            deadline = time.monotonic() + 5
-            while not self.receipt.exists() and time.monotonic() < deadline:
-                time.sleep(0.02)
-            self.assertTrue(self.receipt.exists())
-            child = int(self.receipt.read_text())
-            process.send_signal(signal.SIGTERM)
-            self.assertEqual(process.wait(timeout=5), 143)
-            with self.assertRaises(ProcessLookupError):
-                os.kill(child, 0)
-            self.assertEqual(self.entries(), [])
-        finally:
-            if process.poll() is None:
-                process.kill()
-                process.wait()
+        process = self.start_apprun()
+        deadline = time.monotonic() + 5
+        # The shell creates the file before it writes the number.
+        while not (self.receipt.exists() and self.receipt.read_text()) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        child = int(self.receipt.read_text())
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(timeout=5), 143)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child, 0)
+        self.assertEqual(self.entries(), [])
 
     def test_window_icon_keeps_its_path_when_the_mount_moves(self):
         # GNOME Shell can keep the icon path of an earlier start, and that start's mount is gone (#2909).
@@ -191,7 +201,7 @@ while :; do sleep 0.05; done
         foreign = applications / "putgd-record.desktop"
         foreign.write_text("[Desktop Entry]\nName=user entry\n")
         self.write(self.app / "usr/bin/putgd-launcher", "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$PG_TEST_RECEIPT\"\n")
-        process = subprocess.Popen([str(APP_RUN)], env=self.env)
+        process = self.start_apprun()
         self.assertEqual(process.wait(timeout=10), 0)
         # Nothing to remove: AppRun executes the launcher in place.
         self.assertEqual(int(self.receipt.read_text()), process.pid)
@@ -225,8 +235,7 @@ while [ ! -f "{proceed_flag}" ]; do sleep 0.05; done
 kill -USR1 "$PUTGD_APPRUN_PID"
 while [ ! -f "{quit_flag}" ]; do sleep 0.05; done
 """)
-        process = subprocess.Popen([str(APP_RUN)], env=self.env)
-        self.addCleanup(lambda: (process.kill(), process.wait()) if process.poll() is None else None)
+        process = self.start_apprun()
         deadline = time.monotonic() + 10
         while not ready_flag.exists():
             self.assertLess(time.monotonic(), deadline)
