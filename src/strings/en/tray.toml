@@ -18,7 +18,7 @@ context = "Tray menu row that opens Settings."
 
 [tray.menu.open_putgd]
 text = "Open put.gd"
-context = "Tray menu row that opens the main window on History."
+context = "Tray menu row that opens the main window on History, and what a click on a notification does on Omarchy."
 
 [tray.menu.quit]
 text = "Quit put.gd"

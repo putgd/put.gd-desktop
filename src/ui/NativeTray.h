@@ -21,6 +21,8 @@ struct NotificationAction {QString key, label, value; bool onClick = false;};
 class NativeTray final : public QObject {
  Q_OBJECT
 public:
+ // notificationAction's key for a click that opens put.gd's window.
+ static constexpr const char* openWindowKey = "open-window";
  explicit NativeTray(QObject* parent = nullptr);
  NativeTray(const QDBusConnection& bus, QObject* parent = nullptr);
  ~NativeTray() override;
