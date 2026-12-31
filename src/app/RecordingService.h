@@ -106,8 +106,9 @@ public:
     static constexpr qint64 minimumBudgetBytes = 64LL * 1024 * 1024;
 signals:
     void changed(const QString& operationId);
-    // The capture ended itself on its byte budget (#225); `stop` is recording.inspect's stopDetails.
-    void budgetStopped(const QString& operationId, const QJsonObject& stop);
+    // The capture ended itself on its byte budget (#225) or on an error (#4589), and what was recorded is in review.
+    // `code` names it for the error log, `stop` is recording.inspect's stopDetails.
+    void stoppedEarly(const QString& operationId, const QString& code, const QJsonObject& stop);
     // #3156: the review window was asked for (invoke) and the desktop kept it behind another one, or it came forward since.
     void reviewBehind(const QString& operationId, bool behind);
 private:
@@ -199,6 +200,7 @@ private:
     void keepDiagnosticClip(Session&);
     void replyToStop(const Session&, JsonReply);
     void stoppedOnBudget(Session&, const QJsonObject& observed = {});
+    void stoppedOnError(Session&, const QJsonObject& observed);
     // `remembered`: the tray, dashboard and shortcut entry, whose microphone
     // and click-highlight choices are preferences, not requests: where one is
     // unavailable the recording prepares without it instead of failing.

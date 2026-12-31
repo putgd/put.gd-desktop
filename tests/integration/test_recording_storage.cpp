@@ -14,7 +14,9 @@
 #include <QScopeGuard>
 #include <QTest>
 #include <QTimer>
+#include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <poll.h>
 #include <sys/socket.h>
@@ -90,8 +92,81 @@ private slots:
         GError* error = g_error_new_literal(GST_STREAM_ERROR, GST_STREAM_ERROR_FAILED, "synthetic media failure");
         gst_element_post_message(pipeline.pipeline_, gst_message_new_error(GST_OBJECT(pipeline.pipeline_), error, "synthetic"));
         g_error_free(error);
-        PUTGD_TRY_COMPARE(terminal(events)["event"].toString(), QString("failed"));
+        PUTGD_TRY_VERIFY(!terminal(events).isEmpty());
         QVERIFY(!pipeline.running()); QCOMPARE(session.portalFd_, -1); QVERIFY(readerClosed(share[1]));
+    }
+    // #4589: an encoder that gave back an empty picture ended the recording, and everything recorded until then was
+    // deleted. Whatever fails in the middle, what can be played opens in review, with the failure beside it.
+    void failureKeepsWhatWasRecorded_data() {
+        QTest::addColumn<QString>("element");
+        QTest::addColumn<bool>("closed");
+        QTest::newRow("encoder") << QStringLiteral("venc") << true;
+        QTest::newRow("source") << QStringLiteral("src") << true;
+        QTest::newRow("converter") << QStringLiteral("eq") << true;
+        QTest::newRow("file") << QStringLiteral("sink") << false;
+    }
+    void failureKeepsWhatWasRecorded() {
+        QFETCH(QString, element); QFETCH(bool, closed);
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        RecordSession session; setup(session, dir);
+        auto& pipeline = session.pipeline_;
+        pipeline.storageProbe_ = [] { return healthy(); };
+        QSignalSpy events(&session, &RecordSession::event);
+        const auto started = start(session); QVERIFY2(!started, qPrintable(started.message));
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(pipeline.retainedUs() > 1500000 && pipeline.fileBytes() > 0, 8000);
+        GstElement* failing = gst_bin_get_by_name(GST_BIN(pipeline.pipeline_), qPrintable(element)); QVERIFY(failing);
+        const auto release = qScopeGuard([&] { gst_object_unref(failing); });
+        if (element == "venc") {
+            // As vah264enc does it: the picture is lost, the element reports an error and refuses all that follows.
+            GstPad* pad = gst_element_get_static_pad(failing, "src");
+            gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, +[](GstPad* at, GstPadProbeInfo* info, gpointer) {
+                GstElement* encoder = GST_PAD_PARENT(at);
+                gst_buffer_unref(GST_PAD_PROBE_INFO_BUFFER(info));
+                GST_PAD_PROBE_INFO_DATA(info) = nullptr;
+                GST_PAD_PROBE_INFO_FLOW_RETURN(info) = GST_FLOW_ERROR;
+                GST_ELEMENT_ERROR(encoder, STREAM, ENCODE, ("Failed to push one frame."), (nullptr));
+                return GST_PAD_PROBE_HANDLED;
+            }, nullptr, nullptr);
+            gst_object_unref(pad);
+        } else GST_ELEMENT_ERROR(failing, STREAM, FAILED, ("synthetic failure"), (nullptr));
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(!terminal(events).isEmpty(), 5000);
+        const auto stopped = terminal(events);
+        QVERIFY2(stopped["event"] == "stopped", QJsonDocument(stopped).toJson());
+        QCOMPARE(stopped["reason"].toString(), QString("error"));
+        const auto cause = stopped["stopDetails"].toObject()["cause"].toObject();
+        QCOMPARE(cause["details"].toObject()["element"].toString(), element);
+        QVERIFY(!cause["message"].toString().isEmpty());
+        QVERIFY(!pipeline.running());
+        QVERIFY(session.phase_ == HelperPhase::Recorded); QVERIFY(session.review_); QVERIFY(session.review_->isVisible());
+        // The whole clip plays, up to its end, and a file that could still be written to knows its length.
+        const auto durationUs = qint64(stopped["durationUs"].toDouble());
+        QVERIFY2(durationUs > 800000, qPrintable(QString::number(durationUs)));
+        qint64 written = 0; QSize size;
+        QVERIFY(!probeClip(session.workingClip_, written, size));
+        QCOMPARE(size, QSize(320, 240));
+        if (closed) QVERIFY2(std::abs(written - durationUs) < 100000, qPrintable(QStringLiteral("%1 in the file, %2 in review").arg(written).arg(durationUs)));
+        QImage frame; qint64 at = -1;
+        QVERIFY(!previewFrame(session.workingClip_, {}, session.config_, closed ? durationUs - 100000 : 800000, 64, session.resolved_.canvas, frame, &at));
+        QVERIFY(!frame.isNull());
+        QVERIFY2(at > 700000, qPrintable(QString::number(at)));
+        const auto ends = std::count_if(events.begin(), events.end(), [](const QList<QVariant>& args) { const auto kind = args[0].toJsonObject()["event"]; return kind == "stopped" || kind == "failed"; });
+        QCOMPARE(ends, 1);
+    }
+    // Without anything to play it stays a failure.
+    void failureWithoutAClipIsAFailure() {
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        RecordSession session; setup(session, dir);
+        auto& pipeline = session.pipeline_;
+        pipeline.storageProbe_ = [] { return healthy(); };
+        QSignalSpy events(&session, &RecordSession::event);
+        const auto started = start(session); QVERIFY2(!started, qPrintable(started.message));
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(pipeline.retainedUs() > 300000, 8000);
+        session.workingClip_ = dir.filePath("nothing.mkv");
+        GstElement* file = gst_bin_get_by_name(GST_BIN(pipeline.pipeline_), "sink"); QVERIFY(file);
+        GST_ELEMENT_ERROR(file, RESOURCE, WRITE, ("synthetic failure"), (nullptr));
+        gst_object_unref(file);
+        PUTGD_TRY_COMPARE(terminal(events)["event"].toString(), QString("failed"));
+        QVERIFY(session.phase_ == HelperPhase::Failed); QVERIFY(!session.review_);
     }
     void discardLeavesTheFinalizedDiagnosticSourceForTheResident() {
         QTemporaryDir dir; QVERIFY(dir.isValid());
@@ -756,7 +831,7 @@ private slots:
     }
     // #4097: stopping from the desktop indicator before recording starts yields a
     // plain message with no internal error code, and a real PipeWire source error
-    // without a compositor close still fails as an error.
+    // without a compositor close ends with that error and keeps the clip (#4589).
     void desktopIndicatorReadyAndRealSourceError() {
         {
             QTemporaryDir dir; QVERIFY(dir.isValid());
@@ -790,7 +865,10 @@ private slots:
             }
             PUTGD_TRY_VERIFY_WITH_TIMEOUT(!terminal(events).isEmpty(), 5000);
             const auto ev = terminal(events);
-            QCOMPARE(ev["event"].toString(), QString("failed"));
+            QCOMPARE(ev["event"].toString(), QString("stopped"));
+            QCOMPARE(ev["reason"].toString(), QString("error"));
+            QVERIFY(ev["stopDetails"].toObject()["cause"].toObject()["message"].toString().contains("real source error"));
+            QVERIFY(session.review_);
             QVERIFY(!pipeline.running());
         }
     }

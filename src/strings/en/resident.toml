@@ -3548,10 +3548,30 @@ text = "PaddleOCR needs ONNX Runtime. %{hint} Or switch to Tesseract."
 params = {hint = "string"}
 context = "Text recognition error: hint is core.paddle_model's list of packages to install."
 
+[resident.recording_service.stopped_capture_failed]
+text = "Recording stopped at %{at} because of an error. %{error} The clip so far is ready for review."
+params = {at = "string", error = "string"}
+context = "In the review window, a notification and recording.inspect, after a recording ended by itself: at is the clip time it stopped at, error is a whole sentence."
+
+[resident.recording_service.stopped_disk_full]
+text = "Recording stopped at %{at} because the disk is full. Free up disk space before exporting or recording again. The clip so far is ready for review."
+params = {at = "string"}
+context = "In the review window, a notification and recording.inspect, after a recording ended by itself: at is the clip time it stopped at."
+
 [resident.recording_service.stopped_disk_low]
 text = "Recording stopped at %{at} because free disk space ran low. Free up disk space before exporting or recording again (%{free} free, %{reserved} reserved, %{needed} needed to finish and copy the clip). The clip so far is kept for private review."
 params = {at = "string", free = "string", reserved = "string", needed = "string"}
 context = "Recording stopped for low disk space: at is the clip time it stopped at, the rest are sizes."
+
+[resident.recording_service.stopped_encoder_failed]
+text = "Recording stopped at %{at} because the video encoder failed. The clip so far is ready for review."
+params = {at = "string"}
+context = "In the review window, a notification and recording.inspect, after a recording ended by itself: at is the clip time it stopped at."
+
+[resident.recording_service.stopped_source_failed]
+text = "Recording stopped at %{at} because the screen or window could no longer be captured. The clip so far is ready for review."
+params = {at = "string"}
+context = "In the review window, a notification and recording.inspect, after a recording ended by itself: at is the clip time it stopped at."
 
 [resident.scroll_capture_service.lost_track]
 one = "Lost track of the page once while scrolling. Check the image for missing sections."

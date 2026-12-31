@@ -15,6 +15,7 @@
 #include <QJsonDocument>
 #include <QScopeGuard>
 #include <QSemaphore>
+#include <QSignalSpy>
 #include <optional>
 #include "fixtures/FileSizeLimit.h"
 #include "fixtures/Waits.h"
@@ -86,6 +87,31 @@ bool noToggleCommands(const Harness& h){for(const auto& call:h.backend->reviewCa
 class RecordingServiceContract:public QObject {
  Q_OBJECT
 private slots:
+ // #4589: a capture that failed keeps its clip, and the review, the notification and inspect say why it ended.
+ void failedCaptureSaysWhy_data(){
+  QTest::addColumn<QString>("code");QTest::addColumn<QString>("element");QTest::addColumn<QString>("reason");QTest::addColumn<QString>("message");
+  namespace label=putgd::strings::resident::recording_service;
+  QTest::newRow("encoder")<<"recording_failed"<<"venc"<<"encoder_failed"<<label::stopped_encoder_failed("0:12");
+  QTest::newRow("source")<<"recording_failed"<<"src"<<"source_failed"<<label::stopped_source_failed("0:12");
+  QTest::newRow("disk")<<"recording_disk_full"<<"sink"<<"disk_space"<<label::stopped_disk_full("0:12");
+  QTest::newRow("other")<<"recording_failed"<<"mux"<<"capture_failed"<<label::stopped_capture_failed("0:12","Synthetic failure.");
+ }
+ void failedCaptureSaysWhy(){
+  QFETCH(QString,code);QFETCH(QString,element);QFETCH(QString,reason);QFETCH(QString,message);
+  Harness h;const auto id=h.prepareReady();QVERIFY(!id.isEmpty());
+  QVERIFY(!h.rec("start",{{"id",id}}).error);
+  QSignalSpy early(&h.operations->recording(),&RecordingService::stoppedEarly);
+  const Error cause{code,"Synthetic failure.",{{"element",element}}};
+  h.backend->sink({{"id",id},{"event","stopping"}});
+  h.backend->sink({{"id",id},{"event","stopped"},{"reason","error"},{"durationUs",12000000},{"stopDetails",QJsonObject{{"cause",cause.toJson()}}}});
+  const auto now=h.rec("inspect",{{"id",id}}).result;
+  QCOMPARE(now["state"].toString(),QString("reviewing"));QCOMPARE(now["stopReason"].toString(),QString("error"));
+  const auto details=now["stopDetails"].toObject();
+  QCOMPARE(details["reason"].toString(),reason);QCOMPARE(details["message"].toString(),message);QCOMPARE(details["cause"].toObject(),cause.toJson());
+  QCOMPARE(h.backend->log.last(),QString("notice"));QCOMPARE(h.backend->lastControlParams["text"].toString(),message);
+  QCOMPARE(early.count(),1);QCOMPARE(early[0][1].toString(),QString("recording_stopped_early"));
+  QCOMPARE(h.backend->discards,0);QVERIFY(QFileInfo(h.backend->staging).isDir());
+ }
  void incompatibleWindowListDoesNotOpenPortal(){
   struct Windows final:RecordingWindows {
    Error windowListError()const override{return {"helper_incompatible","unsupported protocol",{}};}

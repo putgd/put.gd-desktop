@@ -296,10 +296,10 @@ TrayController::TrayController(OperationService& operations,
   for(const auto& view:std::exchange(heldRefusalViews_,{}))showView(view);
   for(const auto& n:std::exchange(heldNotices_,{}))notifyMessage(n.code,n.title,n.message,n.warning,n.link,n.diagnosticsOperation,n.revealPath,n.diagnosticsLabel,n.chooseProfile,n.historyItem);
  },Qt::QueuedConnection);
- // A recording that ended itself on its byte budget says why (#225).
- connect(&operations_.recording(),&RecordingService::budgetStopped,this,[this](const QString&,const QJsonObject& stop) {
-  logError("recording",{"recording_budget_stopped",stop["message"].toString(),{}},{},Settings::recordingActionName());
-  if(available())notifyMessage("recording_budget_stopped",putgd::strings::tray::tray_controller::recording_stopped(),stop["message"].toString(),true);
+ // A recording that ended itself says why (#225, #4589).
+ connect(&operations_.recording(),&RecordingService::stoppedEarly,this,[this](const QString&,const QString& code,const QJsonObject& stop) {
+  logError("recording",{code,stop["message"].toString(),{}},{},Settings::recordingActionName());
+  if(available())notifyMessage(code,putgd::strings::tray::tray_controller::recording_stopped(),stop["message"].toString(),true);
  });
  // History could not save some results; a restart's recovery saves them (#1579). Once per session.
  connect(&operations_,&OperationService::historyResultsUnsaved,this,[this]{
