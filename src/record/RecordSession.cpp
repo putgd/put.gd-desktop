@@ -222,7 +222,8 @@ void RecordSession::endCapture(const QString& reason) {
 RecordSession::~RecordSession() {
     if (exportCancel_) exportCancel_->store(true);
     if (exportThread_) { exportThread_->wait(); delete exportThread_; }
-    if (!residentKeepsWorkingClip_) pipeline_.cancel();
+    // Before the sources it reads from are gone, also when the clip stays.
+    pipeline_.cancel(!residentKeepsWorkingClip_);
     delete review_;
     delete bar_;
     delete selection_;
@@ -489,7 +490,7 @@ void RecordSession::cancelLocal() {
 #ifdef PUTGD_RECORD_LAYER_SHELL
     if (kdeSelection_) { kdeSelection_->disconnect(this); kdeSelection_->cancel(); kdeSelection_->deleteLater(); kdeSelection_ = nullptr; }
 #endif
-    if (!residentKeepsWorkingClip_) pipeline_.cancel();
+    pipeline_.cancel(!residentKeepsWorkingClip_);
     releaseAcquisition();
     bounds_.hideAll();
     if (bar_) bar_->hide();

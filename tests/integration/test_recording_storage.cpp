@@ -112,6 +112,9 @@ private slots:
             const auto started = start(session); QVERIFY2(!started, qPrintable(started.message));
             PUTGD_TRY_VERIFY_WITH_TIMEOUT(session.pipeline_.retainedUs() > 2500000, 15000);
             config = session.config_; canvas = session.resolved_.canvas;
+            // As on Budgie, where the pictures come from a source the session owns: the capture has to end before that goes.
+            session.imageCopy_ = std::make_unique<ImageCopySource>();
+            session.pipeline_.options_.imageCopy = session.imageCopy_.get();
             if (gone) session.leaveClip();
         }
         QCOMPARE(QFileInfo::exists(clip), gone);
