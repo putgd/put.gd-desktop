@@ -563,7 +563,7 @@ void ScrollSession::feedTracker(const FrameView& view, int64_t t) {
     lastFrameAt_ = clock_.nowMs();
     TrackerHint hint = hintFor(t);
     hint.driven = auto_ && phase_ != Phase::Off;
-    hint.provesEnd = hint.driven && provesEnd_;
+    hint.provesEnd = provesEnd_ && auto_ && (phase_ == Phase::Step || phase_ == Phase::Settle) && !afterProof_;
     if (auto_ && !movedYet_ && !stats_.stepsBack && stats_.steps > stats_.toTopSteps &&
         (phase_ == Phase::Settle || phase_ == Phase::Step) && stepNotches_ > 0)
         hint.videoRowsBefore = videoRowsBefore_;

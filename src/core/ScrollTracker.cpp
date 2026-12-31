@@ -2987,11 +2987,6 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       byExp = false;
       break;
     }
-  // At the page's end the wheel can turn a box in the middle of the area, as
-  // tall as most of it and with nothing beside it: a table or a code sample
-  // with its own scroll bar. The page's own lines above and below stand still.
-  if (pick >= 0 && hint.provesEnd && cands[size_t(pick)].coverage < opts_.endCoverage && !wholeAgrees(cands[size_t(pick)].d))
-    return noMovement(true);
   // Most of the frame stood still and what moved does not span it: an inner
   // scroll area under the pointer (a page's code block), not the page.
   // (Not a movement the whole overlap agrees with: that is no box. A box's
@@ -3105,6 +3100,14 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       byExp = false;
     }
   }
+  // At the page's end the wheel can turn a box in the middle of the area, tall
+  // and with nothing beside it: a table or a code sample with its own scroll
+  // bar (#4526). What stays at its place while the page moves is known by now,
+  // so lines that stand still above the box and below it are the page's.
+  if (pick >= 0 && hint.provesEnd && !wholeMove && state_ != TrackState::Lost && learnedSteps_ >= opts_.pinAfterSteps &&
+      cands[size_t(pick)].d > 0 && cands[size_t(pick)].accepted && betweenStillLines(cands[size_t(pick)]) &&
+      !matches(0, cands[size_t(pick)].d, height_ - cands[size_t(pick)].d, true))
+    return noMovement(true);
   // A narrow repeating pane can win even at the wrong offset (#2652).
   // Look for an isolated fixed mark in otherwise plain margins on both
   // sides, including the part of a margin inside the voting area. A

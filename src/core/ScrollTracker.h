@@ -155,10 +155,6 @@ struct TrackerOptions {
   double stillCoverage = 0.70;
   double stillMostly = 0.70;
   double stillCoverageMostly = 0.80;
-  // The same where the driver proves the page's end in the middle of the area
-  // (TrackerHint::provesEnd). The page has moved before, so its bars are known
-  // as pinned and a page that goes on there moves in nearly all of its rows.
-  double endCoverage = 0.85;
   // Candidates below this share of agreeing bands are given up after a
   // coarse look.
   double coarseFloor = 0.30;
@@ -498,6 +494,7 @@ class ScrollTracker {
              bool allowAllMovingCols = false, int minOverlapOverride = -1) const;
   bool stillTile(size_t i) const;
   bool boxed(const Candidate& c) const;
+  bool betweenStillLines(const Candidate& c) const;
   int texturedRowCount(const Signature& sig) const;
   double coarseShare(const Signature& cur, const Signature& ref, int d, double abortBelow,
                      const std::vector<uint16_t>& incl) const;

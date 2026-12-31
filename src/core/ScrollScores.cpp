@@ -304,6 +304,28 @@ bool ScrollTracker::boxed(const Candidate& c) const {
   return 4 * other >= moving + other;
 }
 
+// Whether lines stand still both above and below what moves with a candidate,
+// in the same columns. Over the whole frame, not the overlap alone: a page that
+// moved shows other lines at its foot.
+bool ScrollTracker::betweenStillLines(const Candidate& c) const {
+  const size_t B = bandLo_.size() - 1, rows = c.moving.size() / B;
+  std::vector<int> moves(B, 0);
+  for (size_t i = 0; i < c.moving.size(); ++i) moves[i % B] += c.moving[i] == 1;
+  int above = 0, below = 0;
+  bool moved = false;
+  for (size_t r = 0; r < rows; ++r) {
+    int m = 0, still = 0;
+    for (size_t k = 0; k < B; ++k) {
+      if (moves[k] < 2) continue;
+      if (c.moving[r * B + k] == 1) ++m;
+      else still += stillTile(r * B + k);
+    }
+    if (m > still) moved = true, below = 0;
+    else if (still >= 2) ++(moved ? below : above);
+  }
+  return above > 0 && below > 0;
+}
+
 // Rows of a frame that show something outside what is pinned or excluded
 // (two textured bands or more).
 int ScrollTracker::texturedRowCount(const Signature& sig) const {

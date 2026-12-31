@@ -13374,16 +13374,30 @@ void testBoxAtPageEnd() {
     if (tall >= height / 2) check("and the capture ends by itself", r.end == SessionEnd::PageEnd);
   }
   // A side bar that sticks takes the wheel at the edge, and the page goes on
-  // from the middle (Python's documentation).
-  Page page;
-  constexpr int menu = 100, sticks = 900;
-  page.drawOver = [&] {
-    for (int y = 0; y < height; ++y)
-      std::memcpy(&page.shot.px[size_t(y) * 320 * 4], &page.page.px[size_t(std::min(page.at, sticks) + y) * 320 * 4], size_t(menu) * 4);
-  };
-  page.hears = [&](int) { return page.at < sticks || page.pointer.x >= menu; };
-  const Result r = run(page, true);
-  check("a page that goes on in the middle is followed to its end", r.end == SessionEnd::PageEnd && r.rows == page.page.h);
+  // from the middle (Python's documentation). Also where a header or a footer
+  // sticks only then, and where the page is a table of rows that look alike.
+  constexpr int menu = 100, bar = 56;
+  for (const int sticks : {200, 900})
+    for (const int kind : {0, 1, 2, 3}) {
+      Page page;
+      if (kind == 3)
+        for (int y = 40; y < page.page.h; ++y)
+          std::memcpy(&page.page.px[(size_t(y) * 320 + 180) * 4], &page.page.px[(size_t(y % 40) * 320 + 180) * 4], size_t(140) * 4);
+      page.drawOver = [&] {
+        const auto put = [&](int y, int from, int width) {
+          std::memcpy(&page.shot.px[size_t(y) * 320 * 4], &page.page.px[size_t(from) * 320 * 4], size_t(width) * 4);
+        };
+        for (int y = 0; y < height; ++y) put(y, std::min(page.at, sticks) + y, menu);
+        for (int y = 0; y < bar && page.at >= sticks; ++y) {
+          if (kind == 1) put(y, sticks + y, 320);
+          if (kind == 2) put(height - bar + y, sticks + height - bar + y, 320);
+        }
+      };
+      page.hears = [&](int) { return page.at < sticks || page.pointer.x >= menu; };
+      const Result r = run(page, true);
+      std::printf("  a side bar that sticks at %d, kind %d\n", sticks, kind);
+      check("a page that goes on in the middle is followed to its end", r.end == SessionEnd::PageEnd && r.rows == page.page.h);
+    }
 }
 
 void testSessionEndsWhereThePageIs() {
