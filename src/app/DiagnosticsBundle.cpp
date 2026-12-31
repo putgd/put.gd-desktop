@@ -216,6 +216,7 @@ void DiagnosticsBundles::create(const BundleRequest& request,JsonReply reply) {
  Context context;
  context.includeHistory=operations_.ownsJournal();
  context.databasePath=operations_.databasePath();context.logsDirectory=stateRoot_+"/logs";context.defaultFolder=defaultFolder(snapshot);
+ context.fallbackFolder=QFileInfo(context.databasePath).absoluteDir().filePath("diagnostics");
  if(auto* reports=operations_.falseAlarmReports())context.falseAlarmsDirectory=reports->directory();
  context.home=QDir::homePath();context.settings=snapshot.document;
  // Each provider says what of its settings a package may carry: a custom uploader
@@ -434,6 +435,14 @@ QJsonObject DiagnosticsBundles::coredumps(const QString& configured,const QDateT
  }
  return {{"available",true},{"entries",entries}};
 }
+namespace {
+// Whether a package could be saved in this folder, without making it: the nearest folder that exists can be written to.
+bool folderUsable(const QString& folder) {
+ QFileInfo info(folder);
+ while(!info.exists()&&!info.isSymLink()&&info.absolutePath()!=info.absoluteFilePath())info=QFileInfo(info.absolutePath());
+ return info.isDir()&&info.isWritable()&&info.isExecutable();
+}
+}
 int DiagnosticsBundles::prune(const QString& folder,const QDateTime& now) {
  QDir dir(folder);QFileInfoList packages;
  for(const auto& info:dir.entryInfoList({"putgd-diagnostics-*.zip"},QDir::Files,QDir::Time))if(packageName().match(info.fileName()).hasMatch())packages.append(info);
@@ -614,20 +623,34 @@ QJsonObject DiagnosticsBundles::build(const Context& context,const BundleRequest
   QJsonArray names;names.append("manifest.json");for(const auto& entry:entries)names.append(entry.first);
   QJsonArray summaries;for(const auto& value:std::as_const(operationList)){const auto op=value.toObject();summaries.append(QJsonObject{{"id",op["id"]},{"action",op["action"]},{"state",op["state"]},{"created",op["created"]},{"items",op["items"].toArray().size()}});}
   const QFileInfo output(request.output);
-  const auto folder=request.output.isEmpty()?context.defaultFolder:output.isDir()?output.absoluteFilePath():output.absolutePath();
+  const bool inDefaultFolder=request.output.isEmpty()&&(context.fallbackFolder.isEmpty()||folderUsable(context.defaultFolder));
+  const auto folder=inDefaultFolder?context.defaultFolder:request.output.isEmpty()?context.fallbackFolder:output.isDir()?output.absoluteFilePath():output.absolutePath();
   return {{"preview",true},{"files",names},{"redaction",request.includeNames?"names":"hashed"},{"scope",scope},{"operations",operationList.size()},
-   {"operationList",summaries},{"logRecords",selected.size()},{"droppedLogRecords",dropped},{"folder",folder},{"defaultFolder",request.output.isEmpty()},
+   {"operationList",summaries},{"logRecords",selected.size()},{"droppedLogRecords",dropped},{"folder",folder},{"defaultFolder",inDefaultFolder},
    {"maximumBytes",maximumBytes},{"falseAlarmReports",reportSummary}};
  }
  ZipWriter zip(now);zip.add("manifest.json",QJsonDocument(manifest).toJson(QJsonDocument::Indented));
  for(const auto& [path,bytes]:entries)zip.add(path,bytes);
  const auto archiveBytes=zip.finish();
- // Saved locally first and only: the default folder belongs to put.gd.
- QString path;bool inDefaultFolder=false;
+ // Saved locally first and only.
+ const auto write=[&archiveBytes](const QString& path)->Error{
+  QSaveFile file(path);file.setDirectWriteFallback(false);
+  if(!file.open(QIODevice::WriteOnly)||!file.setPermissions(QFile::ReadOwner|QFile::WriteOwner)||file.write(archiveBytes)!=archiveBytes.size()||!putgd::commitSaved(file))return {"diagnostics_output_unavailable",putgd::strings::resident::diagnostics_bundle::cannot_write_the_diagnostics_package(),{{"path",path}}};
+  return {};
+ };
+ QString path;bool inDefaultFolder=false;int pruned=0;
  if(request.output.isEmpty()) {
-  if(!QDir().mkpath(context.defaultFolder)){error={"diagnostics_output_unavailable",putgd::strings::resident::diagnostics_bundle::cannot_create_the_diagnostics_folder(),{{"path",context.defaultFolder}}};return {};}
-  QFile::setPermissions(context.defaultFolder,QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner);
-  path=uniqueName(context.defaultFolder,now);inDefaultFolder=true;
+  // Both folders belong to put.gd.
+  const auto saveIn=[&](const QString& folder)->Error{
+   if(!QDir().mkpath(folder))return {"diagnostics_output_unavailable",putgd::strings::resident::diagnostics_bundle::cannot_create_the_diagnostics_folder(),{{"path",folder}}};
+   QFile::setPermissions(folder,QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner);
+   path=uniqueName(folder,now);if(auto failed=write(path))return failed;
+   pruned=prune(folder,now);return {};
+  };
+  error=saveIn(context.defaultFolder);inDefaultFolder=!error;
+  // #4449: the folder for saved files can be what is broken, and that is when someone needs the package. The first error stays if this fails too.
+  if(error&&!context.fallbackFolder.isEmpty()&&!saveIn(context.fallbackFolder))error={};
+  if(error)return {};
  }else {
   const QFileInfo info(request.output);
   if(info.isDir())path=uniqueName(info.absoluteFilePath(),now);
@@ -635,10 +658,8 @@ QJsonObject DiagnosticsBundles::build(const Context& context,const BundleRequest
   else if(!request.output.endsWith(".zip",Qt::CaseInsensitive)){error={"invalid_request",putgd::strings::resident::diagnostics_bundle::the_output_path_must_be(),{}};return {};}
   else if(!info.dir().exists()){error={"diagnostics_output_unavailable",putgd::strings::resident::diagnostics_bundle::the_output_folder_does_not(),{{"path",info.absolutePath()}}};return {};}
   else path=info.absoluteFilePath();
+  if((error=write(path)))return {};
  }
- QSaveFile file(path);file.setDirectWriteFallback(false);
- if(!file.open(QIODevice::WriteOnly)||!file.setPermissions(QFile::ReadOwner|QFile::WriteOwner)||file.write(archiveBytes)!=archiveBytes.size()||!putgd::commitSaved(file)){error={"diagnostics_output_unavailable",putgd::strings::resident::diagnostics_bundle::cannot_write_the_diagnostics_package(),{{"path",path}}};return {};}
- const int pruned=inDefaultFolder?prune(context.defaultFolder,now):0;
  QJsonArray names;names.append("manifest.json");for(const auto& entry:entries)names.append(entry.first);
  return {{"path",path},{"bytes",archiveBytes.size()},{"sha256",sha256(archiveBytes)},{"redaction",request.includeNames?"names":"hashed"},
   {"files",names},{"operations",operationList.size()},{"logRecords",selected.size()},{"droppedLogRecords",dropped},
