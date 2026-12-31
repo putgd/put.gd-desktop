@@ -368,8 +368,10 @@ private slots:
   QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
   const QJsonObject login{{"mode","keychain"},{"reference","putgd/synthetic"}},none{{"mode","session"},{"reference",QJsonValue::Null}};
   const auto s3=Settings::developmentTemplate()["profiles"].toArray().first().toObject()["settings"].toObject();
+  // A custom uploader's rows are made when it loads, or by a press on their button.
+  auto uploader=http::defaults();for(const auto& [list,secret]:QList<QPair<QString,bool>>{{"headers",true},{"parameters",false},{"arguments",false},{"secrets",true}})uploader[list]=QJsonArray{QJsonObject{{"name","first"},{"secret",secret}},QJsonObject{{"name","second"},{"secret",secret}}};
   const QList<QPair<QString,QJsonObject>> kinds{{"s3",s3},{"backblaze-b2",b2::defaults()},{r2::providerId,r2::defaults()},{dav::webdavId,{{"address","https://dav.example.com/shots/"},{"linkBase",QJsonValue::Null},{"allowInsecureHttp",false}}},{dav::nextcloudId,dav::nextcloudDefaults()},
-   {sftp::providerId,sftp::defaults()},{gcs::providerId,gcs::defaults()},{gdrive::providerId,gdrive::defaults()},{dropbox::providerId,dropbox::defaults()},{"catbox",catbox::defaults("catbox")},{"litterbox",catbox::defaults("litterbox")},{uguu::providerId,uguu::defaults()},{imgur::providerId,imgur::defaults()},{"proton-drive",proton::defaults()},{http::providerId,http::defaults()}};
+   {sftp::providerId,sftp::defaults()},{gcs::providerId,gcs::defaults()},{gdrive::providerId,gdrive::defaults()},{dropbox::providerId,dropbox::defaults()},{"catbox",catbox::defaults("catbox")},{"litterbox",catbox::defaults("litterbox")},{uguu::providerId,uguu::defaults()},{imgur::providerId,imgur::defaults()},{"proton-drive",proton::defaults()},{http::providerId,uploader}};
   QJsonArray profiles;for(const auto& [kind,settings]:kinds)profiles.append(QJsonObject{{"id","demo-"+kind},{"label",kind},{"provider",kind},{"settings",settings},{"credentials",kind=="s3"?login:none}});
   auto doc=Settings::defaults();doc["profiles"]=profiles;const auto saved=service.save(doc,{});QVERIFY2(saved,qPrintable(saved.error.message));
   UiSessionFixture fixture(service,secrets);fixture.setup.setNamedCredentials(sftp::namedCredentials);
@@ -405,6 +407,7 @@ private slots:
    for(const char* page:{"General","Capture","Output","Shorteners","Text","Shortcuts","Advanced","Errors"}){window.settings()->showPage(page);walk(window.findChild<QWidget*>("settingsNavigation"),tabs->currentWidget(),page,{"reloadConflict","retryAutosave"});}
    window.navigate("destinations");auto* scroll=window.findChild<QScrollArea*>("destinationScroll");auto* advanced=window.findChild<QToolButton*>("advancedSettings");
    for(const auto& [kind,settings]:kinds){QVERIFY(window.settings()->selectDestination("demo-"+kind));
+    if(kind==http::providerId)for(const char* add:{"uploaderAddHeader","uploaderAddParameter","uploaderAddField","uploaderAddSecret"})window.findChild<QPushButton*>(add)->click();
     for(const bool open:{false,true}){if(open&&!advanced->isVisible())break;advanced->setChecked(open);walk(window.findChild<QWidget*>("destinationList"),scroll,kind+(open?" with advanced settings":""),{"reloadDestinationConflict","retryDestinationAutosave"});}}
   }
   QVERIFY(orders.size()>23);QVERIFY2(wrong.isEmpty(),qPrintable(QString::number(wrong.size())+"\n"+wrong.join("\n")));

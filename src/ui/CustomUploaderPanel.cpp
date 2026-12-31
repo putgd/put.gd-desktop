@@ -133,6 +133,12 @@ void UploaderRows::addRow(const QString& name, const QString& value, bool secret
     line->addWidget(row.secret);
     line->addWidget(remove);
     column_->insertWidget(int(rows_.size()), row.box);
+    // Tab reaches the new row before the button below it, wherever the panel stands in the window.
+    QWidget* above = add_;
+    for (QWidget* control : std::initializer_list<QWidget*>{row.name, row.value, row.secret, remove, add_}) {
+        QWidget::setTabOrder(above, control);
+        above = control;
+    }
     rows_.append(row);
     renumber();
     refreshRow(row);
