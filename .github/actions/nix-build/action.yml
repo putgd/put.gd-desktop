@@ -31,13 +31,37 @@ runs:
         else
           jq -e '.prerelease == true' "$RUNNER_TEMP/identity.json"
         fi
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: inputs.eval_only != 'true' && inputs.tag == ''
+      with:
+        path: /tmp/putgd-ccache
+        key: ccache-nix-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: ccache-nix-
+    - name: Prepare the compiler cache for Nix build users
+      if: inputs.eval_only != 'true' && inputs.tag == ''
+      shell: bash
+      run: mkdir -p /tmp/putgd-ccache
     - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      with:
+        extra_nix_config: ${{ inputs.eval_only != 'true' && inputs.tag == '' && 'extra-sandbox-paths = /tmp/putgd-ccache' || '' }}
     - name: Evaluate the NixOS modules and package
       if: inputs.eval_only == 'true' && inputs.tag == ''
       shell: bash
       run: nix eval --raw --no-write-lock-file --no-accept-flake-config .#checks.x86_64-linux.putgd.drvPath
     - name: Check the NixOS modules and smoke-test the installed package
-      if: inputs.eval_only != 'true' || inputs.tag != ''
+      if: inputs.eval_only != 'true' && inputs.tag == ''
+      shell: bash
+      run: |
+        sudo chgrp -R nixbld /tmp/putgd-ccache
+        sudo chmod -R g+rwX /tmp/putgd-ccache
+        nix build -L --accept-flake-config --no-link .#ci.x86_64-linux.putgd
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: inputs.tag == '' && inputs.eval_only != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/nightly'
+      with:
+        path: /tmp/putgd-ccache
+        key: ccache-nix-${{ github.run_id }}-${{ github.run_attempt }}
+    - name: Build the published package
+      if: inputs.tag != ''
       shell: bash
       run: nix build -L --accept-flake-config --out-link "$RUNNER_TEMP/putgd-nix" .#checks.x86_64-linux.putgd
     - name: Prepare the cache client
