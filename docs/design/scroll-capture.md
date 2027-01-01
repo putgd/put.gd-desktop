@@ -1761,8 +1761,10 @@ When a capture ends and part of the page under the bar was never seen clear, or 
 passing with nothing to prove it was the page, put.gd looks under the bar
 (`ScrollSession::takeBehindBar`, #4421). KWin 6.6 and later leave put.gd's own windows out of
 its stream, so there the last frame already shows the page and nothing is hidden. Everywhere else
-put.gd hides the bar and takes fresh frames until one shows the page there. It uses a frame only
-when all of these hold:
+put.gd hides the bar and takes fresh frames until one shows the page there. Hyprland paints the
+pointer into the frames, and after a click on **Done** the pointer is on the bar. There the bar
+keeps its place, draws nothing and hides the pointer over it (`ScrollBar::setClear`, #4667). put.gd
+uses a frame only when all of these hold:
 
 - Nothing in the bar's rectangle has changed for 100 ms. A window that fades out changes with every
   frame, and its shadow goes with it.
@@ -1770,7 +1772,8 @@ when all of these hold:
 - The rest of the screen, without its side margins, shows the same page at the same place as the
   last placed frame: at least 48 cells show something, and at most one cell differs for every
   20 of them.
-- On Hyprland, which paints the pointer into the frames, the pointer is outside the region.
+- On Hyprland, the pointer is on the bar or at least 64 pixels away from it. At the bar's edge and
+  just beside it, a painted pointer could reach into the picture (`paintedPointerOffBar`).
 
 The frame fills only cells under the bar that no other frame wrote. The columns that stay on the
 screen beside the page (`drawStaticColumns`) take their lower end from it too, because the page's
