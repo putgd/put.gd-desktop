@@ -227,7 +227,8 @@ void ScrollTracker::drawStaticColumns(const std::vector<uint8_t>& anchored, cons
     std::vector<uint32_t>& bg = pane.bg;
     bg.assign(static_cast<size_t>(n), 0);
     sure.assign(static_cast<size_t>(n), 0);
-    std::unordered_map<uint32_t, long long> paneCount;
+    std::unordered_map<uint32_t, std::pair<long long, int>> paneCount;  // rows, and columns
+    int unsure = 0;
     for (int x = x0; x < x1; ++x) {
       column.clear();
       for (int y = y0; y < H; ++y) {
@@ -248,13 +249,23 @@ void ScrollTracker::drawStaticColumns(const std::vector<uint8_t>& anchored, cons
       }
       bg[size_t(x - x0)] = column[best];
       sure[size_t(x - x0)] = 2 * run >= column.size();
-      if (sure[size_t(x - x0)]) paneCount[column[best]] += static_cast<long long>(run);
+      if (sure[size_t(x - x0)]) {
+        paneCount[column[best]].first += static_cast<long long>(run);
+        ++paneCount[column[best]].second;
+      } else {
+        ++unsure;
+      }
     }
+    // Its ground, for the columns with no colour of their own. A line down the
+    // pane's edge does not speak for them: only a colour in more of the pane's
+    // columns than may differ in a plain row below (#4679: a terminal that lets
+    // the wallpaper through, beside one column of put.gd's own frame).
+    const int allowed = std::min(std::max(2, n / 50), n / 8);
     uint32_t ground = pageColour_;
     long long paneBest = 0;
-    for (const auto& [colour, count] : paneCount)
-      if (count > paneBest || (count == paneBest && colour < ground)) {
-        paneBest = count;
+    for (const auto& [colour, seen] : paneCount)
+      if ((!unsure || seen.second > allowed) && (seen.first > paneBest || (seen.first == paneBest && colour < ground))) {
+        paneBest = seen.first;
         ground = colour;
       }
     // A pane with no colour of its own in any column (a picture down its
@@ -272,7 +283,6 @@ void ScrollTracker::drawStaticColumns(const std::vector<uint8_t>& anchored, cons
     std::vector<uint8_t>& plainBot = pane.plainBot;
     plain.assign(static_cast<size_t>(H), 0);
     plainBot.assign(static_cast<size_t>(H), 0);
-    const int allowed = std::min(std::max(2, n / 50), n / 8);
     for (int y = y0; y < H; ++y) {
       int off = 0, seen = 0, offBot = 0, seenBot = 0;
       for (int x = x0; x < x1 && (off <= allowed || offBot <= allowed); ++x) {
