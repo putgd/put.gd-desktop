@@ -257,7 +257,8 @@ deleted file for a while.
 
 One connection serves a whole upload (its name check, upload and link) and is kept for about a
 minute for the next one, so a burst of captures signs in once. An idle one ends on time even if
-nothing asks again.
+nothing asks again. If the server doesn't answer on it any more, for example after your laptop slept
+or changed networks, put.gd signs in again after 10 seconds.
 
 Several uploads at once use up to four connections when put.gd can sign in again without you: with
 a password, or with a key file ssh read itself. When your SSH agent signed in, uploads take turns on
