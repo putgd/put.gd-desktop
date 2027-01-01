@@ -265,8 +265,9 @@ one connection, because the key might ask you to confirm or touch it each time. 
 waits behind a big one. put.gd also stays at one connection when the server refuses more.
 
 A deletion, **Test upload** and **Create folder** don't wait for a running upload. When no
-connection is free, each can sign in again, so a key that asks for confirmation then asks each time.
-If the server refuses that connection, they wait for the upload instead.
+connection is free, put.gd signs in once more, so a key that asks for confirmation asks again.
+Several deletions in a row share that sign-in. If the server refuses it, they wait for the upload
+instead.
 
 ## Troubleshooting
 

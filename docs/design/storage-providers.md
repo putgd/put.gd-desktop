@@ -660,9 +660,9 @@ whether or not their destination is asked again. A destination gets up to four w
 (#4358) when `classifyPoolAuth` finds that the first sign-in needs nobody: a stored password, or a
 software key file that signed without the agent, which `ssh -v` shows on its "Server accepts key"
 line (it ends in "agent" when the agent holds the key). Every other sign-in keeps one worker.
-Refused extra connections lower the limit to one for five minutes. While uploads hold every worker,
-one `stat`, `remove`, `createFolder` or `testDestination` at a time gets a worker beside them
-(#4616). If the server refuses it, that request waits for the open connection, and no other is tried
+Refused extra connections lower the limit to one for five minutes. While every worker is busy and at
+least one is uploading, one `stat`, `remove`, `createFolder` or `testDestination` at a time gets a
+worker beside them (#4616). If the server refuses it, that request waits for the open connection, and no other is tried
 until the five minutes are over. `anticipate` connects one ahead when an
 upload action is invoked; the provider joins those threads before it is destroyed. A worker
 whose request was cancelled is not reused. A worker that sends nothing for 200 seconds, or
