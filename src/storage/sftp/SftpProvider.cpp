@@ -86,7 +86,7 @@ SftpProvider::SftpProvider(CredentialStore& credentials, QString knownHostsFile)
     });
 }
 void SftpProvider::refreshKeyLimitLocked(KeyState& ks, std::chrono::steady_clock::time_point now) {
-    if (ks.limitUntil != std::chrono::steady_clock::time_point{} && now >= ks.limitUntil && ks.active == 0 && !ks.probing) {
+    if (ks.limitUntil != std::chrono::steady_clock::time_point{} && now >= ks.limitUntil && ks.active == 0 && !ks.aside && !ks.probing) {
         ks.limitUntil = {};
         ks.probed = false;
         ks.maxConcurrent = 1;
@@ -110,7 +110,7 @@ void SftpProvider::pruneKeysLocked(std::chrono::steady_clock::time_point now) {
         auto victim = keys_.end();
         for (auto it = keys_.begin(); it != keys_.end(); ++it) {
             const bool hasIdle = idle_.find(it->first) != idle_.end();
-            if (it->second.active > 0 || it->second.probing || hasIdle) continue;
+            if (it->second.active > 0 || it->second.aside || it->second.probing || hasIdle) continue;
             if (victim == keys_.end() || it->second.lastUsed < victim->second.lastUsed) victim = it;
         }
         if (victim == keys_.end()) break;
@@ -283,7 +283,7 @@ std::shared_ptr<void> SftpProvider::anticipate(const Destination& destination) {
         const auto it = idle_.find(k);
         const auto kit = keys_.find(k);
         if (stopping_.load() || (it != idle_.end() && !it->second.empty()) ||
-            (kit != keys_.end() && (kit->second.active > 0 || kit->second.probing)))
+            (kit != keys_.end() && (kit->second.active > 0 || kit->second.aside || kit->second.probing)))
             return {};
         // Threads that are done are joined here, so none is ever left behind.
         for (auto it = anticipations_.begin(); it != anticipations_.end();)
