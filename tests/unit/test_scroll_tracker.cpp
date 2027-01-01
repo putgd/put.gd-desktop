@@ -7246,7 +7246,8 @@ void testListRowWithinStep() {
 // The wheel can't have taken it there. Where the driver doesn't know that, the place is as good as any.
 void testFurtherThanItsStep() {
   const Buf page = makePage(640, 2400);
-  for (const bool known : {false, true}) {
+  // `on`: how far on most of the picture is. `left`: what the step has left, one pixel or none.
+  for (const auto& [known, left, on] : {std::tuple{false, 1, 150}, std::tuple{true, 1, 150}, std::tuple{true, 0, 150}, std::tuple{true, 1, 300}}) {
     MemoryCanvas canvas(640);
     ScrollTracker tracker(canvas);
     tracker.addFrame(cropFrame(page, 0, 480).view(), {}, 0);
@@ -7254,17 +7255,26 @@ void testFurtherThanItsStep() {
     hint.driven = true;
     hint.stepKnown = known;
     hint.stepLeft = 114;
+    const int rests = 113 + left;
     check("further than its step: the step itself is placed", tracker.addFrame(cropFrame(page, 113, 480).view(), hint, 50).position == 113);
-    Buf mixed = cropFrame(page, 263, 480);
-    const Buf rest = cropFrame(page, 114, 480);
-    std::copy_n(rest.px.begin(), 48 * 640 * 4, mixed.px.begin());
-    hint.offset = hint.stepLeft = 1;
+    const Buf rest = cropFrame(page, rests, 480);
+    hint.offset = hint.stepLeft = left;
     hint.uncertainty = 4;
-    const TrackResult far = tracker.addFrame(mixed.view(), hint, 100);
-    check("further than its step: refused only where the step is known", known ? far.status == TrackStatus::Skipped : far.position == 263);
-    if (!known) continue;
-    check("further than its step: the next picture is found", tracker.addFrame(rest.view(), hint, 150).position == 114);
-    check("further than its step: no row twice", tracker.height() == 594);
+    TrackResult far;
+    for (int i = 0; i < (known ? 2 : 1); ++i) {  // the light runs on
+      Buf mixed = cropFrame(page, 113 + on + i, 480);
+      std::copy_n(rest.px.begin(), (480 - on) / 7 * 640 * 4, mixed.px.begin());
+      far = tracker.addFrame(mixed.view(), hint, 100 + 17 * i);
+      if (known) check("further than its step: refused", far.status == TrackStatus::Skipped);
+    }
+    if (!known) {
+      check("further than its step: placed where the step is not known", far.position == 263);
+      continue;
+    }
+    check("further than its step: the next picture is found", tracker.addFrame(rest.view(), hint, 150).position == rests);
+    check("further than its step: no row twice", tracker.height() == 480 + rests);
+    // A page that did go on agrees everywhere.
+    check("further than its step: a sure place counts", tracker.addFrame(cropFrame(page, rests + 90, 480).view(), hint, 200).position == rests + 90);
   }
 }
 
@@ -7391,12 +7401,13 @@ void testStepLeft() {
     opts.autoScroll = automatic;
     opts.onFrame = [&](const TrackResult& r, const TrackerHint& hint, int64_t) {
       const long long left = sim.target - at;
-      if (!automatic || !sim.sent) check("nothing is owed without a wheel step of its own", hint.stepLeft == 0);
+      if (!automatic || !sim.sent) check("nothing is owed without a wheel step of its own", hint.stepLeft == 0 && !hint.stepKnown);
       // The first step measures the notch: up to half the frame is believed.
       else if (sim.sent == 1) check("the first step may owe half the frame", hint.stepLeft == 240 || hint.stepLeft == 0);
       // The last one meets the page's end.
       else if (sim.sent > 1 && sim.target < sim.page.h - 480) {
         check("what the step still owes, never less", hint.stepLeft >= left && hint.stepLeft <= left + 1);
+        check("what the step owes is known while it is under way", hint.stepKnown || left == 0);
         moving += left > 0;
       }
       if (r.status == TrackStatus::Placed) at = r.position;

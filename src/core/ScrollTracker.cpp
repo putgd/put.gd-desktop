@@ -3285,7 +3285,22 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     if (refusedUnexplained) hasRefusedCand = false;  // nor an earlier unexplained candidate's place
     why = SkipReason::NoMatch;
   };
+  // Nor a place further on than auto-scroll's wheel step can still take the page, unless nearly all of it agrees. While
+  // GitHub loads its list of files, a light runs over the grey bars in each row, and that looked like a scroll by whole
+  // rows: with 1 px to go the page was placed 77 to 382 px on at 0.77 to 0.91 of its cells, and those rows were in the
+  // image twice (#4613). The next frame is matched against the last placed one.
+  const auto refusePastStep = [&] {
+    if (pick < 0 || r.onHint || !hint.driven || !hint.stepKnown) return;
+    Candidate& candidate = cands[size_t(pick)];
+    if (candidate.d <= hint.stepLeft + kPastStep || candidate.cells >= opts_.recoverCells) return;
+    candidate.accepted = false;
+    pick = -1;
+    pairD = INT_MIN;
+    if (refusedUnexplained) hasRefusedCand = false;
+    why = SkipReason::Ambiguous;
+  };
   refuseWeakFarAlias();
+  refusePastStep();
   // A hinted pair pick outside the driver's hint whose step exceeds half the
   // frame (less than half the frame overlaps) and whose entire overlap repeats
   // verbatim inside the frame cannot place it (#3447): neither the pixels nor
@@ -3640,6 +3655,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   }
   // A store pick gets the same check as a pair pick (#2708, consolidated #2720).
   refuseWeakFarAlias();
+  refusePastStep();
   if (pick < 0) {
     if (hasRefusedCand) {
       std::swap(prev_, work_);
@@ -3693,15 +3709,6 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       pendingRecovery_ = true;
       return skip(SkipReason::Ambiguous);
     }
-  }
-  // Nor further than auto-scroll's wheel step can still take the page, unless nearly all of it agrees. While GitHub
-  // loads its list of files, a light runs over the grey bars in each row, and that looked like a scroll by whole rows:
-  // with 1 px to go the page was placed 13 to 382 px on at 0.77 to 0.92 of its cells, and those rows were in the image
-  // twice (#4613). The next frame is matched against the last placed one.
-  if (hint.driven && hint.stepKnown && !r.onHint && d > hint.stepLeft + kPastStep && cands[size_t(pick)].cells < opts_.recoverCells) {
-    prevHasPos_ = false;
-    prevViewMoved_ = false;
-    return skip(SkipReason::Ambiguous);
   }
   r.confidence = r.onHint ? 0.0 : cands[size_t(pick)].cells;
   r.byExpectation = byExp;

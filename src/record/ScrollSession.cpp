@@ -668,9 +668,10 @@ TrackerHint ScrollSession::hintFor(int64_t t) {
     const int offset = int(target - emitted_);
     emitted_ = target;
     TrackerHint hint{true, offset, int(std::lround(0.35 * std::abs(share))) + 4};
-    hint.stepKnown = stepSentAt_ >= 0;
-    if (hint.stepKnown) hint.stepLeft = std::max(0, int(std::ceil(pending_ + attributed_)));
+    if (stepSentAt_ >= 0) hint.stepLeft = std::max(0, int(std::ceil(pending_ + attributed_)));
     if (phase_ == Phase::Settle) hint.stepMoved = stepMoved_;
+    // Not where a step counted as still or a pause has dropped what was owed: the page may yet bring it.
+    hint.stepKnown = phase_ == Phase::Settle && stepSentAt_ >= 0 && stepNotches_ > 0 && stillSteps_ == 0 && attributed_ >= 0;
     if ((phase_ == Phase::Settle || phase_ == Phase::Step) && unplacedNotches_ > 0) {
         hint.notchPixels = notchPixels_;
         hint.sentNotches = unplacedNotches_;

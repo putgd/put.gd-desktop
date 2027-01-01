@@ -251,7 +251,7 @@ struct TrackerHint {
   // How far the driver's own wheel steps can still take the page from where the
   // last placed frame had it, whenever that is (0: not known) (#4465).
   int stepLeft = 0;
-  // `stepLeft` is measured, also where it is 0: nothing but a person takes the page further (#4613).
+  // A step down is under way and `stepLeft` is all it still owes, also where that is 0 (#4613).
   bool stepKnown = false;
   // How far the page has moved since the driver's last wheel step (#4592).
   long long stepMoved = 0;
