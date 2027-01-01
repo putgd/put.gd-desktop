@@ -2,7 +2,7 @@ FROM ubuntu@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530e
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gnupg build-essential cmake ninja-build python3 ruby perl git npm nasm pkg-config libicu-dev libssl-dev libxml2-dev zlib1g-dev libedit-dev libncurses-dev xz-utils unzip patch && rm -rf /var/lib/apt/lists/*
 COPY llvm.asc /etc/apt/trusted.gpg.d/llvm.asc
-RUN printf 'deb https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main\n' > /etc/apt/sources.list.d/llvm.list && apt-get update && apt-get install -y --no-install-recommends clang-23=1:23.1.5~++20261028083854+a738f2737189-1~exp1~20261028203912.92 lld-23=1:23.1.5~++20261028083854+a738f2737189-1~exp1~20261028203912.92 llvm-23=1:23.1.5~++20261028083854+a738f2737189-1~exp1~20261028203912.92 llvm-23-dev=1:23.1.5~++20261028083854+a738f2737189-1~exp1~20261028203912.92 libclang-rt-23-dev=1:23.1.5~++20261028083854+a738f2737189-1~exp1~20261028203912.92 && rm -rf /var/lib/apt/lists/*
+RUN printf 'deb https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main\n' > /etc/apt/sources.list.d/llvm.list && apt-get update && apt-get install -y --no-install-recommends clang-23=1:23.1.8~++20261215074230+8bd1f7f0e771-1~exp1~20261215074251.108 lld-23=1:23.1.8~++20261215074230+8bd1f7f0e771-1~exp1~20261215074251.108 llvm-23=1:23.1.8~++20261215074230+8bd1f7f0e771-1~exp1~20261215074251.108 llvm-23-dev=1:23.1.8~++20261215074230+8bd1f7f0e771-1~exp1~20261215074251.108 libclang-rt-23-dev=1:23.1.8~++20261215074230+8bd1f7f0e771-1~exp1~20261215074251.108 && rm -rf /var/lib/apt/lists/*
 COPY rust-components.json /tmp/rust-components.json
 COPY install_rust.py /tmp/install_rust.py
 RUN python3 /tmp/install_rust.py

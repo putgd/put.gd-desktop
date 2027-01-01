@@ -1,4 +1,4 @@
-# Helper 47e0c9c7: upload stall and finalizing deadlines (#3982), gates open
+# Helper 47e0c9c7: upload stall and finalizing deadlines (#3982), P6 open
 
 For `upload` only, both the helper and `ProtonProvider` now count the stall
 limit (`max(requestTimeoutMs, 300000)` ms) from the last strictly increasing
@@ -13,12 +13,21 @@ SDK's commit plus `isRevisionUploaded` retry budget (~184 s worst case). All
 other requests keep their configured whole-request deadline.
 
 This made the helper
-`47e0c9c74cf0f5a41d056012e72ba93797c04feeb4793145f1f00165715cfd0a`, which keeps
-the native relink and P6 gates open in `notices/SOURCES.json`. Offline tests
+`47e0c9c74cf0f5a41d056012e72ba93797c04feeb4793145f1f00165715cfd0a`, which
+reopened the native relink and P6 gates in `notices/SOURCES.json`. Offline tests
 only (114 Bun tests / 1,038 assertions, 12 stdio cases, 3 session cases,
 1,048,337-byte stdout regression, `audit_redistribution.py`, `proton_transport`,
 `proton_contract`, and `contracts.py proton`/`release` on `nixos66`); live
 account proof over a slowed-down connection remains open.
+
+**Native relink.** It passed for this helper on 2027-01-01, in one Kubernetes pod
+on lab69. Bun 1.4.5 was built from the published sources without a network (13:35
+to 14:39 UTC, 7:35 to 8:39 AM CST, resumed once after `npm ci` hung), and the helper
+relinked with it passed 114 helper tests (1,038 assertions), 12 stdio cases, 3
+session cases, the full stdout case and the Argon/OpenPGP fixture. No account was
+used and native byte identity is not claimed. The receipt is
+`native_relink/evidence/native-proof-47e0c9c7.json`; the run is described in
+`native_relink/README.md`. P6 is the one gate still open.
 
 # Helper 0e89e88c: a removed destination's login (#3151), gates open
 

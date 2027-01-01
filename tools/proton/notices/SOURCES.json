@@ -19,14 +19,13 @@
     "bunOfflineSourceReplayVerified": true,
     "openpgpPreferredJsExactRebuildVerified": true,
     "openpgpModifiedCompiledRoundtripVerified": true,
-    "nativeBunRelinkVerified": false,
+    "nativeBunRelinkVerified": true,
     "argon2WasmRebuildVerified": true,
     "finalPackageAcceptanceVerified": false,
-    "nativeCompiledHelperSourceSelectionVerified": false,
+    "nativeCompiledHelperSourceSelectionVerified": true,
     "argon2ModifiedCompiledCryptoVerified": true
   },
   "openGates": [
-    "Fresh Bun 1.4.5 native modification/relink verification for this helper (47e0c9c74cf0); the retained receipt describes helper 51b50c9c8f4a",
     "Fresh final-helper desktop functional/resource and actual package acceptance (P6) for this helper (47e0c9c74cf0); the retained receipt describes helper 51b50c9c8f4a"
   ],
   "artifacts": [
@@ -178,7 +177,7 @@
     "preferredRustSourceClaimed": false
   },
   "nativeRelinkProof": {
-    "helperSha256": "51b50c9c8f4a6edc6952ba697ba44a449024a7ff3b09d0386d6b2b67b0acf09c",
+    "helperSha256": "47e0c9c74cf0f5a41d056012e72ba93797c04feeb4793145f1f00165715cfd0a",
     "sourcePins": {
       "sdk": "792634361d6f8c5f0f7b7bd83b28bd7ddde459a0",
       "crypto": "68b93b7d2cadd043cd08203710af382706ed1458",
@@ -188,11 +187,11 @@
       "tinycc": "05f0fafaa3be31e31d7b4b5c17dc60f62c991171",
       "argon2id": "6fc76bcf69fbe07b5ec532a7912772d28f1ea43a"
     },
-    "receipt": "tools/proton/native_relink/evidence/native-proof-51b50c9c.json",
-    "receiptSha256": "7bcaafc5eaefc3fab1939057cc276de7b2f01afd171914dc35166e42f08fee05",
-    "nativeBunSha256": "3a405012a6a83083205a554793857677a126141eacb09ca5203deec1d4444869",
-    "proofHelperSha256": "f3d0f17dedb97701df1146472a698a7057b8d8ef7462914665c3bd5e639fcedd",
-    "scope": "Fresh Aurora Toolbx source build of Bun 1.4.5 with Bun Rust, JavaScriptCore and TinyCC markers from the published packet, and current-overlay relink of helper 51b50c9c (SDK 0.25.0 / ky 2.2.0, #2459). Native byte identity is not claimed. Retained archive verified by full readback."
+    "receipt": "tools/proton/native_relink/evidence/native-proof-47e0c9c7.json",
+    "receiptSha256": "6ed50ee05cabc00c07d1d63f30b4026691503204785e7323f14c955299615161",
+    "nativeBunSha256": "e49627380a0c2c21eeb589ebedfe18d1254a00155bfe5889d8ec288242d688ba",
+    "proofHelperSha256": "0f7f66ae1ce0aa4e5962ba3a30f63ce3fbaddcd57b4bd1bf19efbd3abbbd08d9",
+    "scope": "Fresh source build of Bun 1.4.5 in one Kubernetes pod with Bun Rust, JavaScriptCore and TinyCC markers from the published packet, and current-overlay relink of helper 47e0c9c7 (SDK 0.25.0 / ky 2.2.0, #3982). Native byte identity is not claimed."
   },
   "desktopResourceAcceptance": {
     "helperSha256": "51b50c9c8f4a6edc6952ba697ba44a449024a7ff3b09d0386d6b2b67b0acf09c",

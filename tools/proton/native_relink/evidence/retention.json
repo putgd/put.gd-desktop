@@ -1,22 +1,30 @@
 {
   "schemaVersion": 1,
-  "host": "aurora-amd",
-  "environment": "putgd-build Toolbx",
+  "host": "the maintainer's private lab cache",
+  "environment": "export of one Kubernetes pod, which is deleted",
   "policy": "Only the archive behind the current native relink receipt (SOURCES.json nativeRelinkProof) is kept on the builder (#1504). Superseded archives are retired and deleted from the builder; their committed receipts stay.",
-  "archive": "/var/home/patrick/archives/proton-native-relink-51b5/native-proof-51b50c9c-complete.tar.gz",
-  "bytes": 3764338942,
-  "sha256": "37b765f10d8b8ec797b305564adfd177ea275ca389e6be44a23ef082b7a0603c",
-  "restoreIndex": "/var/home/patrick/archives/proton-native-relink-51b5/restore-index.json",
-  "restoreIndexSha256": "9c62f0bc12b5e6ded4e0384cbf4c5978d0e5e58a5b9385ad23c5617c5d15f7bd",
-  "memberCount": 88,
+  "files": [
+    {
+      "file": "proof.tgz",
+      "sha256": "9aaffbecd915ce76d7ceb29c4eea7c23726087045810be1e7b7b6f026dbd2e4b",
+      "bytes": 227375
+    },
+    {
+      "file": "executables.tgz",
+      "sha256": "202f70db0d10b2f598d8e6002f9d4a14b842cfc3a3db7cae98144758c8d79f45",
+      "bytes": 822713025
+    }
+  ],
+  "contents": "proof.tgz holds the results, logs, package list and build controls. executables.tgz holds the source-built Bun, the relinked helper and the crypto fixture.",
   "verifiedReadback": true,
   "executablesRetained": true,
-  "sourcePacketsRetained": true,
-  "selfContained": true,
-  "receipt": "tools/proton/native_relink/evidence/native-proof-51b50c9c.json",
-  "helperSha256": "51b50c9c8f4a6edc6952ba697ba44a449024a7ff3b09d0386d6b2b67b0acf09c",
-  "nativeBunSha256": "3a405012a6a83083205a554793857677a126141eacb09ca5203deec1d4444869",
-  "recordedUtc": "2026-12-08T22:07:51.997200+00:00",
+  "sourcePacketsRetained": false,
+  "sourcePackets": "the public source release holds the same bytes; see the sourceTransport checksums in the receipt",
+  "selfContained": false,
+  "receipt": "tools/proton/native_relink/evidence/native-proof-47e0c9c7.json",
+  "helperSha256": "47e0c9c74cf0f5a41d056012e72ba93797c04feeb4793145f1f00165715cfd0a",
+  "nativeBunSha256": "e49627380a0c2c21eeb589ebedfe18d1254a00155bfe5889d8ec288242d688ba",
+  "recordedUtc": "2027-01-01T14:39:33.786472+00:00",
   "notRetained": [
     {
       "directory": "/var/home/patrick/archives/proton-native-relink-1399",
@@ -94,6 +102,24 @@
       "deletion": "scheduled, not yet done: to be deleted from aurora-amd by exact path after #2459 merges, files first, then the emptied directory"
     }
   ],
+  "superseded": [
+    {
+      "directory": "/var/home/patrick/archives/proton-native-relink-51b5",
+      "receipts": [
+        "tools/proton/native_relink/evidence/native-proof-51b50c9c.json"
+      ],
+      "archives": [
+        {
+          "archive": "/var/home/patrick/archives/proton-native-relink-51b5/native-proof-51b50c9c-complete.tar.gz",
+          "sha256": "37b765f10d8b8ec797b305564adfd177ea275ca389e6be44a23ef082b7a0603c",
+          "bytes": 3764338942,
+          "restoreIndexSha256": "9c62f0bc12b5e6ded4e0384cbf4c5978d0e5e58a5b9385ad23c5617c5d15f7bd"
+        }
+      ],
+      "statement": "Superseded by the 47e0c9c7 run. The committed receipt for helper 51b50c9c stays unchanged.",
+      "deletion": "not deleted with this change; whether the archive is still on aurora-amd was not checked"
+    }
+  ],
   "historicalLoss": {
     "archive": "/home/patrick/work/b1071/native-proof-evidence-complete.tar.gz",
     "sha256": "e573bacaee51fa1e0b88cbe501fcb8ce6ebb9e40d66bf4d57bf6820a4720f1dc",
@@ -113,5 +139,5 @@
     "proofDate": "2026-10-31",
     "statement": "The 2026-10-31 archive was deleted in the 2026-11-07 builder cleanup and was not recoverable. Historical committed receipts were not altered."
   },
-  "updatedUtc": "2026-12-08T22:07:51.997200+00:00"
+  "updatedUtc": "2027-01-01T14:39:33.786472+00:00"
 }

@@ -1,0 +1,156 @@
+{
+  "host": "lab69",
+  "environment": "One private Kubernetes pod (Ubuntu 24.04 image of native_relink/Dockerfile, its steps run in place), 4 CPUs, 12 GiB memory; build and proof as uid 1000 without capabilities in a network namespace with loopback only",
+  "startedUtc": "2027-01-01T14:39:06.765453+00:00",
+  "sourceBuiltRuntimeReused": false,
+  "sourceBuildCompleted": true,
+  "sourceBuildCommit": "a7733435cf40429e3b35c36072769df2052b80f1",
+  "scope": "Fresh Bun 1.4.5 native source build and current overlay helper relink; no Proton account or external-service calls. Synthetic local transport fixtures only.",
+  "finishedUtc": "2027-01-01T14:39:33.786472+00:00",
+  "exitCode": 0,
+  "passed": true,
+  "result": {
+    "nativeBunSha256": "e49627380a0c2c21eeb589ebedfe18d1254a00155bfe5889d8ec288242d688ba",
+    "proofHelperSha256": "0f7f66ae1ce0aa4e5962ba3a30f63ce3fbaddcd57b4bd1bf19efbd3abbbd08d9",
+    "nativeCryptoProofSha256": "dcb437f49b301b860348f3efbe4829aae87775b0edc726a64525305d2a2f7c7b",
+    "markers": [
+      "putgd-bun-native-proof putgd-jsc-source-proof putgd-tinycc-source-proof",
+      "1.4.5-canary.1+a7733435c"
+    ],
+    "nativeVersion": "1.4.5",
+    "tinyccCompileAndExecute": true,
+    "compiledHelperCallsNativeSourceMarkers": true,
+    "compiledHelperTinyccCompileAndExecute": true,
+    "helperTests": 114,
+    "compiledStdioCases": 12,
+    "compiledSessionCases": 3,
+    "stdoutBytes": 1048337,
+    "crypto": {
+      "argon2Packet": true,
+      "rebuildRoundtrip": true,
+      "publishedDecryptsRebuilt": true,
+      "rebuiltDecryptsPublished": true,
+      "modifiedWasmMarker": true,
+      "markedInstantiations": 1
+    },
+    "productionHelperChanged": false,
+    "productionHelperSha256": "47e0c9c74cf0f5a41d056012e72ba93797c04feeb4793145f1f00165715cfd0a",
+    "sourcePins": {
+      "sdk": "792634361d6f8c5f0f7b7bd83b28bd7ddde459a0",
+      "crypto": "68b93b7d2cadd043cd08203710af382706ed1458",
+      "openpgp": "36198c3369ab8d4a02d70372d62f1aa8bc247dcb",
+      "bun": "a7733435cf40429e3b35c36072769df2052b80f1",
+      "webkit": "d6375c72affe0f70222cdcb45012b10f0bf3a9d5",
+      "tinycc": "05f0fafaa3be31e31d7b4b5c17dc60f62c991171",
+      "argon2id": "6fc76bcf69fbe07b5ec532a7912772d28f1ea43a"
+    },
+    "applicationSourceOverlayVerified": true,
+    "accountsOrServicesUsed": false,
+    "nativeBitIdentityClaimed": false
+  },
+  "controlsSha256": {
+    "run_helper_proof.py": "3122bba9423cf05d7c49f493a2251202bd77ef2b1b088abd83f3c79386cb1c33",
+    "proof_command.py": "c3cb37fcd4136212ee2e1990c2b2870fb4d684110ea78911e181a429e2dc85d5",
+    "SOURCES.json": "ef101c6f7388d13a2e6098939b879bcd080a8a8b14f21cc3f319f900bcd9aff1"
+  },
+  "issue": 3310,
+  "sourceTransport": {
+    "fetchedFrom": "public release URLs in SOURCES.json delivery.parts",
+    "release": "proton-sources-0.25.0-crypto2.2.0-bun1.4.5",
+    "fetchedUtc": "2027-01-01T13:31:06Z",
+    "partsVerified": true,
+    "combinedArchiveVerified": true,
+    "packetsVerifiedAgainstCatalog": true,
+    "reusedFromEarlierRun": false
+  },
+  "nativeBuild": {
+    "buildJobs": 4,
+    "rustJobs": 2,
+    "resumed": true,
+    "startedUtc": "2027-01-01T13:35:26.642534+00:00",
+    "resumedUtc": "2027-01-01T14:23:37.016277+00:00",
+    "finishedUtc": "2027-01-01T14:39:06.763349+00:00",
+    "resume": {
+      "script": "native_relink/resume_build.py, unchanged",
+      "scriptSha256": "75d67ae197c3620df0d34f93e576a106edf9d15aac5d319a43aef6009b6f8823",
+      "reason": "`npm ci` for src/node-fallbacks hung from 13:37 to 14:23 UTC with 109 of its 111 packages unpacked, no error and no processor use. From 13:40 the build stood still at step 1429 of 1576, waiting for it. All 111 packages were in the offline source packet with the checksums of bun.lock. The cause is not known: the same step passed 28 times out of 28 in copies of the folder, in the same container and with no network, 16 of them beside other load.",
+      "done": "That one process was ended, ninja ran the same step alone in under 3 seconds, and resume_build.py built the remaining steps in the same tree. No source was assembled or changed again."
+    },
+    "markerPatchSha256": "0b6cf36da33db74b4cb16d7c3f7025b88806c700b77facef3a1a776b4022596c",
+    "markerPatchMatchesBun144Proof": true,
+    "compilers": {
+      "clang": {
+        "sha256": "54e51b11126d501989ae7af676af5100795161aba2d75d8c7517efe8158ba81b",
+        "version": "Ubuntu clang version 23.1.8 (++20261215074230+8bd1f7f0e771-1~exp1~20261215074251.108)"
+      },
+      "clang++": {
+        "sha256": "54e51b11126d501989ae7af676af5100795161aba2d75d8c7517efe8158ba81b",
+        "version": "Ubuntu clang version 23.1.8 (++20261215074230+8bd1f7f0e771-1~exp1~20261215074251.108)"
+      },
+      "ld.lld": {
+        "sha256": "843959e62ef5a572422e6bcaa078f8647146c5b877a5d683cfa3b8c4a92a4dcd",
+        "version": "lld-23 1:23.1.8~++20261215074230+8bd1f7f0e771-1~exp1~20261215074251.108"
+      },
+      "rustc": {
+        "sha256": "4a049908903487fd0544422fdb8e95d0f4b5e50aca423b2da1a4c7e2773de604",
+        "version": "rustc 1.100.0-nightly (574ff7d98 2026-09-14)"
+      },
+      "cargo": {
+        "sha256": "f2fd1f22fcc012977c5d27e72a590c7133cfd9bf7881d6f40da99882290465cb",
+        "version": "cargo 1.100.0-nightly (7941be6fb 2026-09-11)"
+      }
+    },
+    "differsFromEarlierRuns": "LLVM 23.1.8 from apt.llvm.org instead of 23.1.5, which it no longer serves. Same 23.1.x series, as the build requires.",
+    "sourcePackets": [
+      {
+        "file": "putgd-proton-build-controls.tar.gz",
+        "sha256": "5872148a3e65187f1660e613d9930ed2688f51a2b9b05d0989fc52d3c3f256d7",
+        "bytes": 22575490
+      },
+      {
+        "file": "putgd-proton-helper-rebuild.tar.gz",
+        "sha256": "123ec96ebecb8087ebe786149836a2eabfb974f9b8a174d57ded4040519f9c80",
+        "bytes": 15908801
+      },
+      {
+        "file": "putgd-proton-crypto-source-and-provenance.tar.gz",
+        "sha256": "c6bcd11530ad175b42745e7bde8b820a44afa2a9ff049524a3e823adf7e83b5d",
+        "bytes": 1630506
+      },
+      {
+        "file": "putgd-proton-openpgp-preferred-source.tar.gz",
+        "sha256": "b980431b29868350e6b09cee3782db60cfaffe9ffba4b74d722e0b97984a621c",
+        "bytes": 86740453
+      },
+      {
+        "file": "putgd-proton-bun-sources-1.4.5.tar",
+        "sha256": "96fd79001c1cf6f54738edac76ed8694053b750c113b56e0c3a89660e42104f1",
+        "bytes": 2260224000
+      },
+      {
+        "file": "putgd-proton-native-rebuild-supplement.tar.gz",
+        "sha256": "a8ca1e3a313a40d55542470a01770cfd7037e221e3761156c18ee7723f7034fc",
+        "bytes": 47345002
+      }
+    ],
+    "bootstrapRevision": "1.4.5+a7733435c",
+    "nativeRevision": "1.4.5-canary.1+a7733435c"
+  },
+  "earlierAttempt": "A first run on 2027-01-01 was stopped at step 1429 of 1576, still building, because its time in the lab was over. Its npm step for src/node-fallbacks had passed at step 33. It is not part of this proof.",
+  "testAssertionsObserved": 1038,
+  "retention": {
+    "logs": {
+      "file": "proof.tgz",
+      "sha256": "9aaffbecd915ce76d7ceb29c4eea7c23726087045810be1e7b7b6f026dbd2e4b",
+      "bytes": 227375
+    },
+    "executables": {
+      "file": "executables.tgz",
+      "sha256": "202f70db0d10b2f598d8e6002f9d4a14b842cfc3a3db7cae98144758c8d79f45",
+      "bytes": 822713025
+    },
+    "sourcePacketsRetained": false,
+    "sourcePackets": "not copied: the public release holds the same bytes",
+    "location": "the maintainer's private lab cache"
+  }
+}
