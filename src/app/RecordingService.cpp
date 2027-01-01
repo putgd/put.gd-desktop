@@ -718,8 +718,21 @@ void RecordingService::stoppedOnError(Session& s, const QJsonObject& observed) {
         : element == "venc" ? label::stopped_encoder_failed(at)
         : element == "src" ? label::stopped_source_failed(at)
         : label::stopped_capture_failed(at, cause["message"].toString());
+    sayStopped(s, details);
+}
+// What was recorded went away (#4604): the desktop ended the stream, or the picture stopped coming and couldn't be
+// opened again. Whoever closed the recorded window knows why it ended.
+void RecordingService::stoppedWithoutSource(Session& s) {
+    namespace label = putgd::strings::resident::recording_service;
+    const bool window = s.target.kind == "window";
+    if (window && s.stopReason == "target_closed") return;
+    const auto at = clockText(s.duration);
+    sayStopped(s, {{"reason", window ? "source_failed" : "display_gone"}, {"durationUs", double(s.duration)},
+        {"message", window ? label::stopped_source_failed(at) : label::stopped_display_gone(at)}});
+}
+void RecordingService::sayStopped(Session& s, const QJsonObject& details) {
     s.stopDetails = details;
-    logging::warning(logRecording(), "Recording ended by an error, clip kept", {{"operationId", s.op.id}, {"stop", details}});
+    logging::warning(logRecording(), "Recording ended by itself, clip kept", {{"operationId", s.op.id}, {"stop", details}});
     backend_->control(s.op.id, "notice", {{"text", details["message"]}}, [](Error, QJsonObject) {});
     emit stoppedEarly(s.op.id, "recording_stopped_early", details);
 }
@@ -998,6 +1011,7 @@ void RecordingService::handleEvent(const QJsonObject& event) {
         recording::clampAnimationSize(s.config, s.canvas, limits(s.op.settings));
         if (s.stopReason == "budget") stoppedOnBudget(s, event["stopDetails"].toObject());
         else if (s.stopReason == "error") stoppedOnError(s, event["stopDetails"].toObject());
+        else if (s.stopReason == "target_closed" || s.stopReason == "source_lost") stoppedWithoutSource(s);
         if (s.stopReason == "user") keepDiagnosticClip(s);
         transition(s, RecordingState::Reviewing);
     } else if (kind == "reviewBehind" && s.state == RecordingState::Reviewing) {

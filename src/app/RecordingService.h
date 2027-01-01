@@ -158,7 +158,7 @@ public:
                                                   NoReplaceFallbackMode mode = NoReplaceFallbackMode::Normal);
 signals:
     void changed(const QString& operationId);
-    // The capture ended itself on its byte budget (#225) or on an error (#4589), and what was recorded is in review.
+    // The capture ended itself on its byte budget (#225), on an error (#4589) or with its display (#4604), and what was recorded is in review.
     // `code` names it for the error log, `stop` is recording.inspect's stopDetails.
     void stoppedEarly(const QString& operationId, const QString& code, const QJsonObject& stop);
     // #3156: the review window was asked for (invoke) and the desktop kept it behind another one, or it came forward since.
@@ -281,6 +281,8 @@ private:
     void replyToStop(const Session&, JsonReply);
     void stoppedOnBudget(Session&, const QJsonObject& observed = {});
     void stoppedOnError(Session&, const QJsonObject& observed);
+    void stoppedWithoutSource(Session&);
+    void sayStopped(Session&, const QJsonObject& details);
     // `remembered`: the tray, dashboard and shortcut entry, whose microphone
     // and click-highlight choices are preferences, not requests: where one is
     // unavailable the recording prepares without it instead of failing.
