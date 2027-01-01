@@ -1431,8 +1431,12 @@ void ScrollSession::settled(int64_t now) {
     // The first distance per notch only from a step that ends on a frame
     // that proves the page still: not one whose time ran out while the page
     // moved on, nor one the tracker let through as still unproved (#1535).
-    const bool measure = stepFromRest_ && (stats_.pxPerNotch > 0 || lastProvedStill_);
-    restedBefore_ = true;
+    // Nor a step that ends on a frame with no place: it may have gone further than the last one placed shows, and the
+    // next one begins there. 173 px of 234 passed for the distance, no later step fitted it, and in Dolphin's list
+    // auto-scroll gave up (#4624).
+    const bool placed = !lastSkipped_ && tracker_->state() != TrackState::Lost;
+    const bool measure = stepFromRest_ && placed && (stats_.pxPerNotch > 0 || lastProvedStill_);
+    restedBefore_ = placed;
     cutShort_ = phase_ == Phase::Settle && !lastSkipped_ && endedOnTheWay();
     // Where the steps came whole, nothing but the next one can take the page on. One that came short may yet bring the rest.
     const bool whole = !lastSkipped_ && tracker_->state() != TrackState::Lost && (stats_.pxPerNotch <= 0 || std::abs(owed_) <= scroll::kPastStep);
