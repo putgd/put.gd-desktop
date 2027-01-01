@@ -439,6 +439,8 @@ private:
         bool unplaced = false, lost = false;   // a frame of this step, or of one since `base`, was not placed
         bool still = false, fromRest = false;  // the last frame showed the page at rest, and the one before the step did
         double notch = 0, sample = 0;          // the distance two such steps agreed on, and the last one's
+        double owed = 0;                       // what the last steps fell short of: a page that stalled may still bring it
+        bool anew = false;                     // the wheel turned unseen (Phase::Prove)
         long long base = 0, baseTurned = 0;    // where the page was after the last step of a whole distance
         std::optional<long long> end;          // where the page must end if the wheel only ran on there
         bool wrong = false;                    // rows are missing or twice

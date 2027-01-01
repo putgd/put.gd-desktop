@@ -437,6 +437,9 @@ void ScrollSession::sentOwn(int notches) {
     ownDown_ = notches > 0;
     if (phase_ == Phase::ToTop) return;
     checkOwnWay();
+    // The tracker sees nothing of the proof: compared anew from the first step after it.
+    if (phase_ == Phase::Prove) { ownWay_.anew = true; return; }
+    if (std::exchange(ownWay_.anew, false)) compareFromHere();
     ownWay_.step = notches;
     ownWay_.from = ownWay_.position;
     ownWay_.unplaced = false;
@@ -465,13 +468,15 @@ void ScrollSession::checkOwnWay() {
         // Twice the same in a row: the page's own distance, or a new one, with which the way so far can't be compared.
         const bool agreed = sample > 0 && std::abs(sample - before) <= 1, first = way.notch <= 0;
         if (agreed) way.notch = (sample + before) / 2;
-        if (!first && (agreed || !way.lost)) compareFromHere();
+        const double owed = agreed ? 0 : way.owed + step * way.notch - double(way.position - way.from);
+        if (!first && (agreed || !way.lost)) compareFromHere(), way.owed = owed;
         if (!first || !agreed) return;
     }
     const double off = double(way.position - way.base) - double(way.turned - way.baseTurned) * way.notch;
     const double tolerance = slack + double(way.most - way.least) / 2;  // a notch may be measured half a pixel off
     // Whole notches are turns of the wheel the page never got, and no rows lost: a menu or a dialog over it took them.
-    const bool stray = way.lost && std::abs(off - std::round(off / way.notch) * way.notch) > tolerance;
+    const auto whole = [&](double px) { return std::abs(px - std::round(px / way.notch) * way.notch) <= tolerance; };
+    const bool stray = way.lost && !whole(off) && !whole(off - way.owed);
     if (stray && off < 0) {
         const long long end = std::llround(double(way.base) + double(way.most - way.baseTurned) * way.notch + off);
         way.end = std::min(end, way.end.value_or(end));
@@ -486,6 +491,7 @@ void ScrollSession::compareFromHere() {
     ownWay_.base = ownWay_.position;
     ownWay_.baseTurned = ownWay_.most = ownWay_.least = ownWay_.turned;
     ownWay_.lost = false;
+    ownWay_.owed = 0;
 }
 
 // The step up is made good once a step down has taken the image further. Until
@@ -799,6 +805,8 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                 // does not get. It comes with the pointer or the wheel, and is no answer to the step nor
                 // a sign that the page still answers.
                 const long long lateUp = topUndrawn_ && d < 0 ? std::min<long long>(-d, r.addedTop) : 0;
+                ownWay_.from -= lateUp;
+                ownWay_.base -= lateUp;
                 const bool lateOnly = lateUp > 0 && lateUp == -d;
                 if (!lateOnly) movedYet_ = true;
                 lastActivity_ = t;
@@ -1307,6 +1315,7 @@ void ScrollSession::autoTick() {
                 if (fresh && lastProvedStill_) settled(clock_.nowMs());
                 return;  // no frame, or one that proves nothing: wait on, until the step's time is up
             }
+            if (quiet && !lastSkipped_) ownWay_.still = true;  // a stream that sends only changes
             settled(now);
             return;
         }
