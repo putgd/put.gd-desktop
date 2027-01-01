@@ -79,6 +79,7 @@ private:
  // error code.
  struct Attempt {quint64 credentialRevision=0;QSet<QString> uploaded;QHash<QString,QString> errors;};
  bool current(const QString& profileId,const QString& fingerprint,quint64 revision) const;
+ bool backfillCustomHttp();
  void put(const QString& profileId,Record record);
  void save();
  QString path_;
@@ -90,6 +91,7 @@ private:
  QHash<QString,quint64> credentialRevisions_;
  QSet<QString> keychainEntries_;
  mutable std::mutex keychainMutex_;
+ bool pendingCustomHttpBackfill_=false;
  QHash<QString,Attempt> attempts_;
  std::function<bool(const QJsonObject&)> usesCredentials_;
  std::function<bool(const QString&,const QJsonObject&)> holdsSessionSecret_;
