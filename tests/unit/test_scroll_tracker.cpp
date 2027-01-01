@@ -7322,7 +7322,7 @@ void testFoundOffTheWheel() {
       Buf page = whitePage(320, 2700), other = darkPage(320, 2700), shown;
       MemoryCanvas canvas{320};
       int64_t time = 0, sentAt = -1000, hiddenAt = -1;
-      int from = 0, target = 0, sent = 0, step = 0, off = 0, hidden = 0;
+      int from = 0, target = 0, sent = 0, step = 0, off = 0;
       std::atomic<bool> stop{false};
       int offset() const { return from + int((target - from) * std::min<int64_t>(100, time - sentAt) / 100); }
       int64_t nowMs() override { return time; }
@@ -7346,7 +7346,6 @@ void testFoundOffTheWheel() {
           hiddenAt = -1;
           from = target = std::clamp(target + off, 0, page.h - 480);
         }
-        hidden += hides;
         shown = hides ? cropFrame(other, int(time * 7 % 2000), 480) : cropFrame(page, offset(), 480);
         return RunFrame{shown.view(), time};
       }
@@ -7361,14 +7360,13 @@ void testFoundOffTheWheel() {
     SessionOptions opts;
     opts.autoScroll = true;
     opts.maxNotches = 1;
-    int recovered = 0;
-    opts.onFrame = [&](const TrackResult& r, const TrackerHint&, int64_t) { recovered += r.recovered; };
+    int unplaced = 0;
+    opts.onFrame = [&](const TrackResult& r, const TrackerHint&, int64_t) { unplaced += r.status == TrackStatus::Skipped; };
     std::atomic<bool> discard{false};
     ScrollSession session(sim, sim, sim, sim, opts);
     const auto end = session.run(sim.stop, discard);
     const auto named = [&](const char* what) { return std::string("found again ") + c.name + ": " + what; };
-    std::printf("%s end %d hidden %d recovered %d height %lld back %d handbacks %d notch %.1f warned %d tracker %d\n", c.name, int(end), sim.hidden, recovered, (long long)session.tracker().height(), session.stats().stepsBack, session.stats().handBacks, session.stats().pxPerNotch, session.stats().mismatched, session.tracker().totals().mismatched);
-    check(named("the page was lost").c_str(), sim.hidden > 0 && recovered > 0);
+    check(named("the page was lost").c_str(), unplaced > 0 && session.stats().stepsBack > 0);
     check(named("the capture reaches the end").c_str(), end == SessionEnd::PageEnd);
     check(named("rows are missing or twice").c_str(), (session.stats().mismatched > 0) == c.warns);
   }

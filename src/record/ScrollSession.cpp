@@ -454,6 +454,7 @@ void ScrollSession::sentOwn(int notches) {
 void ScrollSession::checkOwnWay() {
     constexpr int slack = 10;  // less than any row of text is high
     OwnWay& way = ownWay_;
+    if (way.end && way.furthest > *way.end + slack) way.wrong = true;
     const int step = std::exchange(way.step, 0);
     if (!step || way.unplaced) return;
     const double moved = double(way.position - way.from), sample = moved / step;
@@ -571,7 +572,6 @@ void ScrollSession::finishTracker(bool mayEndHere) {
     stats_.hiddenCells = totals.hiddenCells;
     stats_.hiddenRows = totals.hiddenRows;
     checkOwnWay();
-    if (ownWay_.end && ownWay_.furthest > *ownWay_.end + 10) ownWay_.wrong = true;
     stats_.mismatched = totals.mismatched + ownWay_.wrong;
     // Part of the page was only ever seen covered: nobody can tell from the
     // image. The cap cuts the page anyway, and says so.
