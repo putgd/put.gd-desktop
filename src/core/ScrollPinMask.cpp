@@ -149,8 +149,8 @@ void ScrollTracker::finishPinMask(const Signature& cur, const Signature& ref, in
     // follows the page (allowing independent rounding). On a long step the
     // overlap is shorter, and the middle blocks have no votes of their own.
     // So may the first letters of a page's lines beside what stands still at its
-    // edge: without bars only the margin of that is theirs, no spot that stood
-    // still itself (#4665).
+    // edge, with bars or without: only the margin of that is theirs, no spot
+    // that stood still itself (#4665).
     const bool barred = beyond.front() && beyond.back();
     const auto besideStill = [&](int r, int c) {
       for (int k = std::max(0, r - 1); k <= std::min(blockRowCount_ - 1, r + 1); ++k)
@@ -160,19 +160,18 @@ void ScrollTracker::finishPinMask(const Signature& cur, const Signature& ref, in
     if (!viewMoved_) {
       const int needed = shift_ || !apart[0].empty() ? 12 : 24;
       bool unpinned = false;
-      for (int c = 1; c + 1 < C; ++c) {
+      const auto release = [&](int c, bool strip) {
         // This check can only clear a blocked or weak vote or release a pin.
         const auto canClear = [&](int r) {
           const size_t i = size_t(r) * C + c;
           if (beyond[size_t(r)] || ghost_[i] || excl_[i] || weakHold_[i]) return false;
-          if (!barred)
-            return blocked_[i] && !weak[i] && !pinned_[i] && !stillNow_[i] && !stay[i] && !evidence.stayFlat[i] && !wandering_[i] &&
-                   besideStill(r, c);
-          return blocked_[i] || weak[i] || pinned_[i];
+          if (strip) return blocked_[i] || weak[i] || pinned_[i];
+          return blocked_[i] && !weak[i] && !pinned_[i] && !stillNow_[i] && !stay[i] && !evidence.stayFlat[i] && !wandering_[i] &&
+                 besideStill(r, c);
         };
         int first = 0;
         while (first < blockRowCount_ && !canClear(first)) ++first;
-        if (first == blockRowCount_) continue;
+        if (first == blockRowCount_) return;
         int hits = 0, changes = 0, transitions = 0, previous = -1;
         for (int y = std::max(1, 1 - d); y < std::min(H - 1, H - 1 - d); ++y) {
           const int z = y + d;
@@ -188,22 +187,22 @@ void ScrollTracker::finishPinMask(const Signature& cur, const Signature& ref, in
           previous = a;
           changes += absDiff(a, ref.cellRow(y)[c]) > tol;
         }
-        if (transitions < 12 || hits < 24) continue;
+        if (transitions < 12 || hits < 24) return;
         // A whole number of lines can put the same leading zero in
         // exactly the same place. Require moving text on those same
         // rows beside it before bridging a long step in that column.
         const bool repeat = changes < needed;
         if (repeat) {
-          if (barred && apart[0].empty()) continue;
+          if (strip && apart[0].empty()) return;
           int beside = 0;
           for (int y = std::max(0, -d); y < std::min(H, H - d); ++y) {
             if (!onPage(y) || !onPage(y + d) || !cur.cellTexRow(y)[c]) continue;
             if (excl_[size_t(y / R) * C + c] || exclRef_[size_t((y + d) / R) * C + c]) continue;
             // A space in a line is crossed, no wider gap: past that is another column.
-            for (int k = c + 1, blank = 0; k < std::min(C, c + (barred ? 5 : 17)) && blank < 5; ++k) {
+            for (int k = c + 1, blank = 0; k < std::min(C, c + (strip ? 5 : 17)) && blank < 5; ++k) {
               blank = cur.cellTexRow(y)[k] ? 0 : blank + 1;
               if (excl_[size_t(y / R) * C + k] || exclRef_[size_t((y + d) / R) * C + k]) break;
-              if (barred ? blank > 0 : pinned_[size_t(y / R) * C + k] || stillNow_[size_t(y / R) * C + k]) break;
+              if (strip ? blank > 0 : pinned_[size_t(y / R) * C + k] || stillNow_[size_t(y / R) * C + k]) break;
               if (cur.cellRow(y)[k] != ref.cellRow(y + d)[k]) break;
               if (!exclRef_[size_t(y / R) * C + k] && absDiff(cur.cellRow(y)[k], ref.cellRow(y)[k]) > tol) {
                 ++beside;
@@ -211,7 +210,7 @@ void ScrollTracker::finishPinMask(const Signature& cur, const Signature& ref, in
               }
             }
           }
-          if (beside < 24) continue;
+          if (beside < 24) return;
         }
         for (int r = first; r < blockRowCount_; ++r) {
           if (!canClear(r)) continue;
@@ -247,6 +246,10 @@ void ScrollTracker::finishPinMask(const Signature& cur, const Signature& ref, in
           }
           blocked_[i] = weak[i] = 0;
         }
+      };
+      for (int c = 1; c + 1 < C; ++c) {
+        if (barred) release(c, true);
+        release(c, false);
       }
       if (unpinned) closeMask();
     }
