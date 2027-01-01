@@ -195,7 +195,7 @@ public:
  void beginPinning() {std::lock_guard lock(pinsMutex_);++pinsPending_;}
  void endPinning() {std::lock_guard lock(pinsMutex_);if(pinsPending_>0)--pinsPending_;}
  // Whether cleanup must leave this operation's folder: it is pinned, or a draft's pins are still being taken.
- bool cleanupMustKeep(const QString& operationId) const {std::lock_guard lock(pinsMutex_);return pinsPending_>0||pins_.contains(operationId);}
+ bool cleanupMustKeep(const QString& operationId) const {std::lock_guard lock(pinsMutex_);return pinsPending_>0||pins_.contains(operationId)||posterPins_.contains(operationId);}
  QStringList activeOperationIds() const {return active_.keys();}
  // A manual Clear temporary files is running: a page's Share is refused with cleanup_busy.
  bool manualCleanupRunning() const {return cleanupInProgress_&&!automaticCleanup_;}
@@ -632,7 +632,7 @@ private:
  // ends, so a slow or failing decode never delays its upload, link or copied
  // result. #190: a preview History asks for on selection goes ahead of those
  // and answers when it is made.
- struct PosterTask {QString operationId,itemId;bool onDemand=false,allCores=false,highResolution=false,keep=true;qint64 budget=0,maximumPixels=0;QElapsedTimer waiting;QList<JsonReply> replies;};
+ struct PosterTask {QString operationId,itemId;bool onDemand=false,allCores=false,highResolution=false,keep=true,pinned=false;qint64 budget=0,maximumPixels=0;QElapsedTimer waiting;QList<JsonReply> replies;};
  void queuePosters(const Operation&);
  void pumpPosters();
  void settlePreview(const PosterTask&,Error,QJsonObject);
@@ -816,7 +816,7 @@ private:
  FalseAlarmReports* falseAlarms_=nullptr;
  // #2179: pages.
  // Guarded by pinsMutex_: cleanup's worker reads it live while it removes a folder (#2179 P6).
- QHash<QString,int> pins_;mutable std::mutex pinsMutex_;int pinsPending_=0;
+ QHash<QString,int> pins_,posterPins_;mutable std::mutex pinsMutex_;int pinsPending_=0;
  std::function<void(const QString&)> cleanupVisitForTesting_;
  std::atomic_bool adoptFailureForTesting_{false},stageFailureForTesting_{false};
  QHash<QString,QStringList> pagePins_; // a page operation's pins, released when its job ends

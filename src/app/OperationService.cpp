@@ -19,7 +19,6 @@
 #include "core/ReleaseLink.h"
 #include <QBuffer>
 #include <QTemporaryDir>
-#include <future>
 #include <QSet>
 #include <QSysInfo>
 #include <QElapsedTimer>
@@ -3078,25 +3077,13 @@ bool OperationService::buildPage(Operation& op,const Job& job,const ProviderCapa
 }
 Operation OperationService::run(Job job,bool* persistedFinal) {
  auto op=job.op;HistoryStore store(databasePath());ArtifactStore artifacts(root_+"/artifacts");
- // Acquired images' History thumbnails are made one after another on one other thread while naming and the name
- // check run. A save records them once all are made; the upload, a local-only finish and a save that ends the
- // operation wait for them.
- std::future<QHash<QString,QString>> previews;
- const auto adoptPreviews=[&op,&previews](bool wait){
-  if(!previews.valid()||(!wait&&previews.wait_for(std::chrono::seconds(0))!=std::future_status::ready))return;
-  QHash<QString,QString> made;
-  // A thumbnail is optional: whatever went wrong making one leaves only its preview out.
-  try{made=previews.get();}catch(...){}
-  for(auto& item:op.items)if(made.contains(item.artifact.id))item.artifact.previewPath=made.value(item.artifact.id);
- };
  // Any History write of this run that fails with history_io marks the operation, even if a later write succeeds:
  // a checkpoint it skipped can leave a row that only a restart's recovery fixes (#1579).
  const auto refused=[this,id=op.id](const Error& e){if(e.code=="history_io"){QPointer<OperationService> owner(this);QMetaObject::invokeMethod(this,[owner,id]{if(owner)owner->rememberUnsavedHistory(id);},Qt::QueuedConnection);}return e;};
- auto save=[&]() {adoptPreviews(!op.active());auto e=refused(store.saveOperation(op,&providers_));if(e) {adoptPreviews(true);op.error=e;op.advance(OperationState::Failed);}else observe(op.publicJson());return !e;};
+ auto save=[&]() {auto e=refused(store.saveOperation(op,&providers_));if(e) {op.error=e;op.advance(OperationState::Failed);}else observe(op.publicJson());return !e;};
  auto saveItem=[&](const OperationItem& item) {
-  adoptPreviews(!op.active());
   auto e=refused(store.checkpointOperation(op,{item.artifact.id},&providers_));
-  if(e){adoptPreviews(true);op.error=e;op.advance(OperationState::Failed);return false;}
+  if(e){op.error=e;op.advance(OperationState::Failed);return false;}
   observe(op.publicJson());
   if(item.linkAvailable()) {
    int index=0;while(index<op.items.size()&&op.items[index].artifact.id!=item.artifact.id)++index;
@@ -3112,7 +3099,6 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
  // Always persist the terminal state before run() returns so Quit/SIGTERM between run() and finish() never loses it;
  // finish() skips the duplicate saveOperation() when persistedFinal is true (#3259).
  const auto finalizeRun=[&]() -> Operation {
-  adoptPreviews(true);
   op.phase=op.stateName();
   if(op.action==diagnosticsAction&&op.copyStatus=="pending")op.copyStatus="suppressed";
   if((op.cancelled||op.state()==OperationState::Failed||op.state()==OperationState::Interrupted)&&op.copyStatus=="pending")op.copyStatus="no_result";
@@ -3241,22 +3227,8 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
   if(acquired.error) {op.error=acquired.error;op.advance(OperationState::Failed);op.phase=op.stateName();logging::warning(logOperation(),"Acquisition failed",{{"operationId",op.id},{"error",logging::errorFields(op.error)}});return finalizeRun();}
   // #2428: files of a copied list left out for their size are named on the request and in History.
   if(!acquired.skipped.isEmpty())FileUploads::markLeftOut(op.request,op.note,op.settings,op.destination.profileId,acquired.skipped,copied.value("count").toInt());
-  QList<Artifact> images;
-  for(const auto& a:std::as_const(acquired.artifacts)) {OperationItem item;item.phase="stored";item.artifact=a;item.publicationId=uuid();op.items.append(item);if(a.category=="images")images.append(a);}
-  const auto acquiredRoute=routeOf(op);
-  const bool acquiredLocal=job.localOnly||acquiredRoute.destination=="local"||acquiredRoute.profileId.isEmpty();
-  // Local-only captures defer History previews until after the automatic clipboard copy
-  // finishes, so saving and copying never wait on thumbnail generation.
-  if(!acquiredLocal&&!images.isEmpty()&&op.settings.previewCacheBytes>0){
-   const auto make=[root=root_+"/artifacts",images,budget=op.settings.previewCacheBytes,pixels=op.settings.limits.imagePixels,high=op.settings.highResolutionPreviews,keep=op.settings.keepHistoryThumbnails]{
-    QHash<QString,QString> made;ArtifactStore store(root);
-    for(const auto& image:images)if(const auto path=store.preview(image,budget,pixels,high,keep);!path.isEmpty())made.insert(image.id,path);
-    return made;
-   };
-   // With no thread to spare they are made here, before the save, as they always were.
-   try{previews=std::async(std::launch::async,make);}
-   catch(...){try{const auto made=make();for(auto& item:op.items)if(made.contains(item.artifact.id))item.artifact.previewPath=made.value(item.artifact.id);}catch(...){}}
-  }
+  // History thumbnails are deferred until after the result/link is copied, via queuePosters().
+  for(const auto& a:std::as_const(acquired.artifacts)) {OperationItem item;item.phase="stored";item.artifact=a;item.publicationId=uuid();op.items.append(item);}
   op.advance(OperationState::Stored);if(!save())return op;
   QJsonArray mimes;for(const auto& item:std::as_const(op.items))if(!mimes.contains(item.artifact.mime))mimes.append(item.artifact.mime);
   logging::info(logOperation(),"Artifacts acquired",{{"operationId",op.id},{"items",op.items.size()},{"byteCount",artifactBytes(op)},{"mimeTypes",mimes}});
@@ -3339,6 +3311,8 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
  // initial checkName probes concurrently (bounded by uploadSlots_ and provider concurrency).
  // Candidates are never mutated here; any rename retries and targets alias checks run
  // serially in Phase 2 below, preserving exact intra-batch uniqueness and determinism.
+ // Freshly acquired plain artifacts were just written and SHA-256 hashed in this run(); retries and encrypted/page files still verify.
+ const auto needsVerify=[&](const OperationItem& item){return !job.acquire||item.encrypted()||item.isPage();};
  QVector<std::optional<NameCheck>> firstChecks;
  QVector<quint8> preflightState; // 0=unverified, 1=verified, 2=verify failed
  if(parallel&&!capabilities.serverNamesObjects&&op.settings.limits.concurrentUploads>1&&op.items.size()>1) {
@@ -3351,7 +3325,7 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
    if(terminalUpload(item.uploadStatus)||item.uploadStatus=="unknown"||!sendable(item,encrypting))continue;
    if(job.cancelled->load())break;
    item.phase="preflight";
-   if(auto e=artifacts.verify(item.uploadArtifact())) {item.error=e;item.uploadStatus="failed";preflightSettled=true;preflightState[index]=2;continue;}
+   if(needsVerify(item))if(auto e=artifacts.verify(item.uploadArtifact())) {item.error=e;item.uploadStatus="failed";preflightSettled=true;preflightState[index]=2;continue;}
    preflightState[index]=1;
    if(checkedBefore(item))continue;
    probes.append({index,item.candidate});
@@ -3386,7 +3360,7 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
   if(job.cancelled->load())break;
   if(!preflightState.isEmpty()&&preflightState[index]==2)continue;
   item.phase="preflight";if(firstChecks.isEmpty())observe(op.publicJson());
-  if(preflightState.isEmpty()||preflightState[index]==0)if(auto e=artifacts.verify(item.uploadArtifact())) {item.error=e;item.uploadStatus="failed";preflightSettled=true;continue;}
+  if((preflightState.isEmpty()||preflightState[index]==0)&&needsVerify(item))if(auto e=artifacts.verify(item.uploadArtifact())) {item.error=e;item.uploadStatus="failed";preflightSettled=true;continue;}
   if(checkedBefore(item)) {targets[QJsonDocument(item.objectReference).toJson(QJsonDocument::Compact)].append(index);continue;}
   bool checked=false;
   for(int attempts=0;attempts<32&&!job.cancelled->load();++attempts) {
@@ -3409,7 +3383,6 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
   else if(!checked&&(item.uploadStatus=="stored"||item.uploadStatus=="cancelled")) {item.uploadStatus="failed";item.error={"collision_exhausted",putgd::strings::resident::operation_service::couldnt_find_an_unused_file(),{}};}
   if(item.uploadStatus!="stored")preflightSettled=true;
  }
- adoptPreviews(true);
  for(const auto& group:std::as_const(targets)) if(group.size()>1) {preflightSettled=true;if(op.settings.collisionPolicy=="overwrite") {for(int i:group)op.items[i].uploadStatus="conflict";}else if(op.settings.collisionPolicy=="skip") {for(int n=1;n<group.size();++n)op.items[group[n]].uploadStatus="skipped";}else {for(int n=1;n<group.size();++n) {auto& item=op.items[group[n]];item.uploadStatus="failed";item.error={"name_alias_conflict",putgd::strings::resident::operation_service::multiple_files_in_batch_map(),{}};}}}
  // Read-only preflight created nothing remotely: persist here only when preflight settled an item (failed/skipped/conflict/cancelled).
  // Normal items persist their chosen name, reference and condition in transfer()'s "uploading" checkpoint right before PUT (#3259).
@@ -3945,7 +3918,7 @@ void OperationService::finish(Operation op,JsonReply reply,bool alreadySaved) {
   }
   if(!op.active())handOff(op);
   if(!op.active())if(auto watcher=finishWatchers_.take(id))watcher(op);
-  if(uploadCopies_.contains(id)){if(!op.active())queuePosters(op);finishUploadCopies(op,reply);return;}
+  if(uploadCopies_.contains(id)){finishUploadCopies(op,reply);return;}
   if(op.cancelled||op.state()==OperationState::Failed||op.state()==OperationState::Interrupted||op.action==diagnosticsAction) {if(!op.active())queuePosters(op);emit outcome(op.publicJson());emit resultReady(op.id);releaseActive(op.id);if(reply)reply({},op.publicJson());return;}
   performCopy(op,false,[this,op,id=op.id,reply](Error error,QJsonObject result) {if(!op.active())queuePosters(op);releaseActive(id);if(reply)reply(error,result);});
  });
@@ -3954,10 +3927,11 @@ void OperationService::finish(Operation op,JsonReply reply,bool alreadySaved) {
 void OperationService::queuePosters(const Operation& op) {
  if(op.settings.previewCacheBytes<=0)return;
  for(const auto& item:op.items) {
-  const bool deferredImage=item.artifact.category=="images"&&item.uploadStatus=="local_only";
+  const bool deferredImage=item.artifact.category=="images"&&item.uploadStatus!="cancelled";
   if((item.artifact.category!="videos"&&!deferredImage)||!item.artifact.previewPath.isEmpty())continue;
   if(std::any_of(posterQueue_.cbegin(),posterQueue_.cend(),[&](const PosterTask& task){return task.itemId==item.artifact.id;}))continue;
-  PosterTask task;task.operationId=op.id;task.itemId=item.artifact.id;task.keep=op.settings.keepHistoryThumbnails;task.highResolution=op.settings.highResolutionPreviews;task.budget=op.settings.previewCacheBytes;task.maximumPixels=op.settings.limits.imagePixels;task.allCores=op.settings.unhingedMode;task.waiting.start();
+  PosterTask task;task.operationId=op.id;task.itemId=item.artifact.id;task.keep=op.settings.keepHistoryThumbnails;task.highResolution=op.settings.highResolutionPreviews;task.budget=op.settings.previewCacheBytes;task.maximumPixels=op.settings.limits.imagePixels;task.allCores=op.settings.unhingedMode;task.pinned=!op.id.isEmpty();task.waiting.start();
+  if(task.pinned){std::lock_guard lock(pinsMutex_);++posterPins_[op.id];}
   posterQueue_.append(std::move(task));
  }
  pumpPosters();
@@ -3976,7 +3950,7 @@ void OperationService::makePreview(const QString& id,JsonReply reply,bool retry)
  PosterTask task;task.itemId=id;task.onDemand=true;task.keep=snapshot.keepHistoryThumbnails;task.highResolution=snapshot.highResolutionPreviews;task.budget=snapshot.previewCacheBytes;task.maximumPixels=snapshot.limits.imagePixels;task.allCores=snapshot.unhingedMode;task.waiting.start();task.replies.append(std::move(reply));
  // Ahead of after-operation posters, behind earlier selections; an
  // after-operation task for the same item becomes this one.
- posterQueue_.removeIf([&](const PosterTask& queued){return queued.itemId==id;});
+ posterQueue_.removeIf([&](const PosterTask& queued){if(queued.itemId!=id)return false;if(queued.pinned){if(!task.pinned&&!queued.operationId.isEmpty()){task.operationId=queued.operationId;task.pinned=true;}else{std::lock_guard lock(pinsMutex_);if(auto it=posterPins_.find(queued.operationId);it!=posterPins_.end()&&--*it<=0)posterPins_.erase(it);}}return true;});
  const auto position=std::find_if(posterQueue_.begin(),posterQueue_.end(),[](const PosterTask& queued){return !queued.onDemand;});
  posterQueue_.insert(position,std::move(task));
  pumpPosters();
@@ -4037,6 +4011,7 @@ void OperationService::pumpPosters() {
  });
 }
 void OperationService::settlePreview(const PosterTask& task,Error e,QJsonObject result) {
+ if(task.pinned){std::lock_guard lock(pinsMutex_);if(auto it=posterPins_.find(task.operationId);it!=posterPins_.end()&&--*it<=0)posterPins_.erase(it);}
  QJsonObject fields{{"itemId",task.itemId},{"onDemand",task.onDemand},{"waitedMs",double(task.waiting.elapsed())}};
  if(!task.operationId.isEmpty())fields["operationId"]=task.operationId;
  if(e) {
@@ -4546,7 +4521,7 @@ void OperationService::startCleanup(bool automatic,JsonReply reply) {
  // Retry is refused or waits while cleanup runs, and active operations are skipped,
  // so no upload aborted here is one a Retry is about to resume (#146).
  // #2179: the sources pinned by a page draft or a page job are skipped like active operations.
- auto skipped=active_.keys()+held_.values();for(const auto& id:pinnedSources())if(!skipped.contains(id))skipped.append(id);
+ auto skipped=active_.keys()+held_.values();{std::lock_guard lock(pinsMutex_);const auto kept=pins_.keys()+posterPins_.keys();for(const auto& id:kept)if(!skipped.contains(id))skipped.append(id);}
  CleanupPass pass{automatic,settings_.snapshot().failedArtifactDays,cleanupSchedule_.batch,clock_(),skipped,cleanupStop_};
  background([this,pass](Error& e){return cleanArtifacts(pass,e);},[this,automatic,reply=std::move(reply)](Error e,QJsonObject result){
   if(e)logging::warning(logOperation(),"Artifact cleanup failed",{{"trigger",automatic?"automatic":"manual"},{"error",logging::errorFields(e)}});
@@ -4633,7 +4608,7 @@ QJsonObject OperationService::cleanArtifacts(const CleanupPass& pass,Error& e) {
    if(cleanupMustKeep(name))continue;
    // The abort talks to the destination, so it runs outside the pin lock; the removal checks the pins again under it.
    abandonUploads(store,op,outcome);visited.insert(name);
-   {std::unique_lock pinned(pinsMutex_);if(pinsPending_>0||pins_.contains(name))continue;
+   {std::unique_lock pinned(pinsMutex_);if(pinsPending_>0||pins_.contains(name)||posterPins_.contains(name))continue;
    if(auto error=artifacts.remove(name)) {e=error;break;}}++removed;
    logging::info(logOperation(),expired?"Expired artifacts removed":"Artifacts removed",{{"operationId",op.id},{"trigger",trigger},{"state",op.stateName()},{"items",op.items.size()},{"ageDays",age},{"failedArtifactDays",pass.failedArtifactDays}});
   }

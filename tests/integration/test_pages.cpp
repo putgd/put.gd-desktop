@@ -72,7 +72,7 @@ struct Fixture {
  }
  Operation wait(const QString& id) {
   HistoryStore journal(operations->databasePath());
-  (void)waitFor([&]{return !journal.operation(id).active()&&operations->diagnostics()["activeOperations"].toInt()==0;},120000);
+  (void)waitFor([&]{const auto d=operations->diagnostics();const auto p=d["previews"].toObject();return !journal.operation(id).active()&&d["activeOperations"].toInt()==0&&!p["running"].toBool()&&p["queued"].toInt()==0;},120000);
   return journal.operation(id);
  }
  // One uploaded file; answers its History ID.

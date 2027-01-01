@@ -82,7 +82,7 @@ private slots:
   QFile artifact(item.artifact.path);QVERIFY(artifact.open(QIODevice::ReadOnly));const auto bytes=artifact.readAll();QVERIFY(!inspectSanitizedPng(bytes));
   const auto uploaded=QImage::fromData(bytes,"PNG").convertToFormat(QImage::Format_RGB32);QCOMPARE(uploaded.size(),QSize(320,200));
   QCOMPARE(uploaded.pixel(secret.center()),qRgb(0,0,0));QCOMPARE(uploaded.pixel(0,0),capture().pixel(0,0));
-  QVERIFY(!item.artifact.previewPath.isEmpty());
+  PUTGD_TRY_VERIFY(!journal.operation(id).items.first().artifact.previewPath.isEmpty());
   verifyNoSecret(f.dir.filePath("data"));verifyNoSecret(f.dir.filePath("archive"));
   QCOMPARE(QDir(f.dir.filePath("data/editing")).entryList(QDir::NoDotAndDotDot|QDir::AllEntries).size(),0);
   QCOMPARE(f.source.reads,1);

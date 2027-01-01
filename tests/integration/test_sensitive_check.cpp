@@ -692,7 +692,8 @@ private slots:
   // Nothing in the answer leads to the original: no preview, and neither its file nor its preview's path.
   QVERIFY(!row.contains("previewPath"));
   {const auto text=QString::fromUtf8(QJsonDocument(answer).toJson(QJsonDocument::Compact));HistoryStore journal(f.operations->databasePath());
-   const auto preview=journal.detail(item).value("previewPath").toString();QVERIFY(!preview.isEmpty());
+   PUTGD_TRY_VERIFY(!journal.detail(item).value("previewPath").toString().isEmpty());
+   const auto preview=journal.detail(item).value("previewPath").toString();
    for(const auto& original:{f.artifactPath(item),preview,path})if(!original.isEmpty())QVERIFY2(!text.contains(original),qPrintable(original));}
   // The check turned off, then Share again: refused, naming why; nothing goes up.
   auto off=kinds({});off["enabled"]=false;f.check(off);

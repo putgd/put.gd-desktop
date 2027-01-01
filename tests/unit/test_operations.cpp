@@ -2596,6 +2596,294 @@ private slots:
   QCOMPARE(explicitPin["width"].toInt(), 180);
   QCOMPARE(explicitPin["height"].toInt(), 90);
  }
+
+ // Round 7 Part A: uploaded images defer History thumbnails until after the link
+ // is copied, keep all 5 preview/cleanup/recovery/failure/encryption invariants,
+ // and skip duplicate preflight verification only for freshly acquired plain items.
+ void uploadedImageDefersPreviewAndPreservesInvariants() {
+  auto makePng=[](const QColor& color,QSize size=QSize(64,48)){
+   QImage img(size,QImage::Format_RGB32);img.fill(color);
+   return fastpng::encode(img);
+  };
+  auto previewsIdle=[](OperationService& ops){
+   const auto p=ops.diagnostics()["previews"].toObject();
+   return !p["running"].toBool()&&p["queued"].toInt()==0;
+  };
+
+  // 1) Upload with keepUploads == false defers thumbnail until AFTER link copy,
+  //    and an immediate manual cleanup right on resultReady never races out the queued/running preview.
+  {
+   QTemporaryDir d;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();registry.add("opaque",provider);
+   SettingsService settings(d.filePath("config.json"),[&](auto id,auto value){return registry.validate(id,value);});
+   QVERIFY(settings.save(configuration(d.path(),false),{}));
+   QImage img(64,48,QImage::Format_RGB32);img.fill(QColor(40,120,200));
+   const QByteArray cleanPng=makePng(QColor(40,120,200));QVERIFY(!cleanPng.isEmpty());
+   DeferredClipboardSource source;source.payload={};source.payload.kind="image";source.payload.mime="image/png";source.payload.image=img;source.payload.encodedPng=cleanPng;
+   OperationService ops(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(ops.ready());
+   auto drain=qScopeGuard([&]{if(source.pending)source.acknowledge();});
+   bool cleanupStarted=false,cleanupDone=false;Error cleanupErr;
+   QObject::connect(&ops,&OperationService::resultReady,&ops,[&](const QString&){
+    if(cleanupStarted)return;
+    cleanupStarted=true;
+    ops.cleanup([&](Error e,QJsonObject){cleanupErr=e;cleanupDone=true;});
+   });
+   QString id;ops.invoke("region",[&](Error e,QJsonObject r){QVERIFY2(!e,qPrintable(e.code+": "+e.message));id=r["operationId"].toString();});
+   PUTGD_TRY_VERIFY(!id.isEmpty());
+   HistoryStore journal(ops.databasePath());
+   // Link delivery begins while History thumbnail has NOT been created yet.
+   PUTGD_TRY_VERIFY(bool(source.pending));
+   QCOMPARE(source.copies,1);QCOMPARE(source.proposed.kind,QString("text"));
+   QVERIFY(source.proposed.text.startsWith(QStringLiteral("https://example.invalid/")));
+   const auto op=journal.operation(id);QCOMPARE(op.stateName(),QString("completed"));QCOMPARE(op.items.size(),1);
+   const auto itemId=op.items[0].artifact.id;
+   QCOMPARE(op.items[0].uploadStatus,QString("uploaded"));QCOMPARE(op.items[0].local.status,QString("disabled"));
+   QVERIFY(journal.detail(itemId)["previewPath"].toString().isEmpty());
+   QVERIFY(!QFileInfo::exists(d.filePath("data/previews/"+itemId+".png")));
+   // Acknowledge clipboard copy -> immediate cleanup runs concurrently with poster queue,
+   // yet posterPins_ protects the spool artifact so the thumbnail still succeeds.
+   source.acknowledge();drain.dismiss();
+   PUTGD_TRY_VERIFY(cleanupDone);QVERIFY2(!cleanupErr,qPrintable(cleanupErr.message));
+   PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(),0);
+   PUTGD_TRY_VERIFY(previewsIdle(ops));
+   const auto previewPath=journal.detail(itemId)["previewPath"].toString();
+   QVERIFY(!previewPath.isEmpty());QVERIFY(QFileInfo::exists(previewPath));
+   QVERIFY(!QImage(previewPath).isNull());
+   // Once previews are idle, manual cleanup removes the uploaded spool artifact while keeping the thumbnail.
+   bool secondCleanup=false;ops.cleanup([&](Error e,QJsonObject){QVERIFY2(!e,qPrintable(e.message));secondCleanup=true;});
+   PUTGD_TRY_VERIFY(secondCleanup);
+   QVERIFY(!QFileInfo::exists(op.items[0].artifact.path));
+   QVERIFY(QFileInfo::exists(previewPath));
+   ops.shutdown();
+  }
+
+  // 2) Clearing History or forgetting the item right after upload leaves ZERO stray preview files and ZERO errors.
+  for(const bool useClear:{true,false}) {
+   QTemporaryDir d;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();registry.add("opaque",provider);
+   SettingsService settings(d.filePath("config.json"),[&](auto id,auto value){return registry.validate(id,value);});
+   QVERIFY(settings.save(configuration(d.path(),false),{}));
+   QImage img(64,48,QImage::Format_RGB32);img.fill(QColor(180,60,90));
+   DeferredClipboardSource source;source.payload={};source.payload.kind="image";source.payload.mime="image/png";source.payload.image=img;source.payload.encodedPng=makePng(QColor(180,60,90));
+   OperationService ops(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(ops.ready());
+   HistoryService history(ops);HistoryStore journal(ops.databasePath());
+   QSignalSpy opErrors(&ops,&OperationService::operationError);
+   auto drain=qScopeGuard([&]{if(source.pending)source.acknowledge();});
+   QString id,itemId;bool removedStarted=false,removedDone=false;Error removedErr;
+   QObject::connect(&ops,&OperationService::resultReady,&ops,[&](const QString& opId){
+    if(removedStarted||opId!=id)return;
+    removedStarted=true;
+    if(useClear)history.clear([&](Error e,QJsonObject){removedErr=e;removedDone=true;});
+    else history.forget({itemId},[&](Error e,QJsonObject){removedErr=e;removedDone=true;});
+   });
+   ops.invoke("region",[&](Error e,QJsonObject r){QVERIFY2(!e,qPrintable(e.code+": "+e.message));id=r["operationId"].toString();});
+   PUTGD_TRY_VERIFY(!id.isEmpty());
+   PUTGD_TRY_VERIFY(bool(source.pending));
+   itemId=journal.operation(id).items.first().artifact.id;
+   source.acknowledge();drain.dismiss();
+   PUTGD_TRY_VERIFY(removedDone);QVERIFY2(!removedErr,qPrintable(removedErr.message));
+   PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(),0);
+   PUTGD_TRY_VERIFY(previewsIdle(ops));
+   QVERIFY(opErrors.isEmpty());
+   QCOMPARE(ops.diagnostics()["unsavedHistoryResults"].toInt(),0);
+   QVERIFY(!QFileInfo::exists(d.filePath("data/previews/"+itemId+".png")));
+   QVERIFY(!QFileInfo::exists(d.filePath("data/previews/detail/"+itemId+".png")));
+   ops.shutdown();
+  }
+
+  // 3) Killed between link copied and thumbnail written: after restart, both History's
+  //    on-demand makePreview() and PreviewRecovery restore the uploaded item's thumbnail.
+  {
+   QTemporaryDir d;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();registry.add("opaque",provider);
+   SettingsService settings(d.filePath("config.json"),[&](auto id,auto value){return registry.validate(id,value);});
+   QVERIFY(settings.save(configuration(d.path(),false),{}));
+   QImage img(64,48,QImage::Format_RGB32);img.fill(QColor(25,160,110));
+   QString opId,itemId;
+   {
+    DeferredClipboardSource source;source.payload={};source.payload.kind="image";source.payload.mime="image/png";source.payload.image=img;source.payload.encodedPng=makePng(QColor(25,160,110));
+    OperationService ops(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(ops.ready());
+    auto drain=qScopeGuard([&]{if(source.pending)source.acknowledge();});
+    ops.invoke("region",[&](Error e,QJsonObject r){QVERIFY2(!e,qPrintable(e.code+": "+e.message));opId=r["operationId"].toString();});
+    PUTGD_TRY_VERIFY(!opId.isEmpty());
+    PUTGD_TRY_VERIFY(bool(source.pending));
+    source.acknowledge();drain.dismiss();
+    PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(),0);
+    PUTGD_TRY_VERIFY(previewsIdle(ops));
+    HistoryStore journal(ops.databasePath());
+    auto op=journal.operation(opId);itemId=op.items.first().artifact.id;
+    QCOMPARE(op.copyStatus,QString("copied"));QCOMPARE(op.items.first().uploadStatus,QString("uploaded"));
+    ops.shutdown();
+    // Simulate process kill after link copied & saved, before thumbnail was written/attached.
+    op.items[0].artifact.previewPath.clear();
+    QVERIFY(!journal.saveOperation(op));
+    ArtifactStore::removePreviews(d.filePath("data"),{itemId});
+   }
+   Source restartedSource;
+   OperationService restarted(d.filePath("data"),settings,registry,restartedSource);PUTGD_TRY_VERIFY(restarted.ready());
+   HistoryService history(restarted);HistoryStore journal(restarted.databasePath());
+   QCOMPARE(journal.detail(itemId)["uploadStatus"].toString(),QString("uploaded"));
+   QVERIFY(journal.detail(itemId)["previewPath"].toString().isEmpty());
+   bool madeDone=false;Error madeErr;QJsonObject madeResult;
+   history.preview(itemId,[&](Error e,QJsonObject r){madeErr=e;madeResult=r;madeDone=true;});
+   PUTGD_TRY_VERIFY(madeDone);QVERIFY2(!madeErr,qPrintable(madeErr.code+": "+madeErr.message));
+   QCOMPARE(madeResult["state"].toString(),QString("made"));
+   const auto madePath=madeResult["previewPath"].toString();
+   QVERIFY(!madePath.isEmpty());QVERIFY(QFileInfo::exists(madePath));
+   QCOMPARE(journal.detail(itemId)["previewPath"].toString(),madePath);
+   // PreviewRecovery (refresh) also restores an uploaded item whose preview file is missing.
+   ArtifactStore::removePreviews(d.filePath("data"),{itemId});
+   QVERIFY(!QFileInfo::exists(madePath));
+   bool refreshStarted=false;
+   history.previewStorage({{"action","refresh"},{"id",itemId}},[&](Error e,QJsonObject){QVERIFY2(!e,qPrintable(e.code+": "+e.message));refreshStarted=true;});
+   PUTGD_TRY_VERIFY(refreshStarted);
+   PUTGD_TRY_VERIFY(([&]{QJsonObject st;history.previewStorage({{"action","status"}},[&](Error,QJsonObject r){st=r;});return st["state"].toString()=="done";})());
+   QVERIFY(QFileInfo::exists(journal.detail(itemId)["previewPath"].toString()));
+   restarted.shutdown();
+  }
+
+  // 4) Failed and partial uploads still get thumbnails; cancelled upload stays clean.
+  {
+   QTemporaryDir d;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();provider->failUpload=true;registry.add("opaque",provider);
+   SettingsService settings(d.filePath("config.json"),[&](auto id,auto value){return registry.validate(id,value);});
+   QVERIFY(settings.save(configuration(d.path(),false),{}));
+   QImage img(64,48,QImage::Format_RGB32);img.fill(QColor(210,80,30));
+   Source source;source.payload={};source.payload.kind="image";source.payload.mime="image/png";source.payload.image=img;source.payload.encodedPng=makePng(QColor(210,80,30));
+   OperationService ops(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(ops.ready());
+   QString id;ops.invoke("region",[&](Error e,QJsonObject r){QVERIFY2(!e,qPrintable(e.code+": "+e.message));id=r["operationId"].toString();});
+   PUTGD_TRY_VERIFY(!id.isEmpty());
+   PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(),0);
+   PUTGD_TRY_VERIFY(previewsIdle(ops));
+   HistoryStore journal(ops.databasePath());
+   const auto op=journal.operation(id);QCOMPARE(op.stateName(),QString("failed"));QCOMPARE(op.items[0].uploadStatus,QString("failed"));
+   const auto previewPath=journal.detail(op.items[0].artifact.id)["previewPath"].toString();
+   QVERIFY(!previewPath.isEmpty());QVERIFY(QFileInfo::exists(previewPath));QVERIFY(!QImage(previewPath).isNull());
+   // Partial batch (1 uploaded + 1 failed): both items get their thumbnails after the uploaded link is copied.
+   provider->failUpload=false;provider->deferUploads=true;provider->dispatcher=this;
+   auto drainUploads=qScopeGuard([&]{provider->deferUploads=false;while(!provider->completions.isEmpty())provider->completions.takeFirst()();});
+   const auto p1=fixture(d.path(),"ok.png",makePng(QColor(10,100,200)));
+   const auto p2=fixture(d.path(),"bad.png",makePng(QColor(200,100,10)));
+   QString partialId;ops.uploadFiles({p1,p2},"test",{},[&](Error e,QJsonObject r){QVERIFY2(!e,qPrintable(e.code+": "+e.message));partialId=r["operationId"].toString();},"report",{});
+   PUTGD_TRY_VERIFY(!partialId.isEmpty());
+   PUTGD_TRY_COMPARE(provider->completions.size(),1);
+   provider->completions.takeFirst()();
+   PUTGD_TRY_COMPARE(provider->completions.size(),1);
+   provider->failUpload=true;provider->completions.takeFirst()();
+   PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(),0);
+   PUTGD_TRY_VERIFY(previewsIdle(ops));
+   const auto partialOp=journal.operation(partialId);QCOMPARE(partialOp.stateName(),QString("partial"));QCOMPARE(partialOp.items.size(),2);
+   QCOMPARE(partialOp.items[0].uploadStatus,QString("uploaded"));QCOMPARE(partialOp.items[1].uploadStatus,QString("failed"));
+   for(const auto& item:partialOp.items){
+    const auto thumb=journal.detail(item.artifact.id)["previewPath"].toString();
+    QVERIFY(!thumb.isEmpty());QVERIFY(QFileInfo::exists(thumb));
+   }
+   // Cancelled upload stays clean: no thumbnail queued or written.
+   provider->failUpload=false;
+   QString cancelId;ops.invoke("region",[&](Error e,QJsonObject r){QVERIFY2(!e,qPrintable(e.code+": "+e.message));cancelId=r["operationId"].toString();});
+   PUTGD_TRY_VERIFY(!cancelId.isEmpty());
+   PUTGD_TRY_COMPARE(provider->completions.size(),1);
+   bool cancelAck=false;ops.cancel(cancelId,[&](Error e,QJsonObject){QVERIFY2(!e,qPrintable(e.code+": "+e.message));cancelAck=true;});
+   PUTGD_TRY_VERIFY(cancelAck);
+   provider->failUpload=true;provider->completions.takeFirst()();
+   PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(),0);
+   PUTGD_TRY_VERIFY(previewsIdle(ops));
+   const auto cancelledOp=journal.operation(cancelId);QCOMPARE(cancelledOp.stateName(),QString("cancelled"));
+   const auto cancelledItemId=cancelledOp.items.first().artifact.id;
+   QCOMPARE(cancelledOp.items.first().uploadStatus,QString("cancelled"));
+   QVERIFY(journal.detail(cancelledItemId)["previewPath"].toString().isEmpty());
+   QVERIFY(!QFileInfo::exists(d.filePath("data/previews/"+cancelledItemId+".png")));
+   provider->deferUploads=false;drainUploads.dismiss();
+   ops.shutdown();
+  }
+
+  // 5) Encrypted image upload defers preview until after link copy and renders the plaintext image preview.
+  {
+   QTemporaryDir d;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();provider->encryptable=true;registry.add("opaque",provider);
+   SettingsService settings(d.filePath("config.json"),[&](auto id,auto value){return registry.validate(id,value);});
+   auto doc=configuration(d.path(),false);auto profiles=doc["profiles"].toArray();auto p=profiles[0].toObject();
+   p["encrypt"]=QJsonObject{{"mode","on"}};profiles[0]=p;doc["profiles"]=profiles;
+   QVERIFY(settings.save(doc,{}));
+   const QColor green(20,180,60);
+   QImage img(64,48,QImage::Format_RGB32);img.fill(green);
+   DeferredClipboardSource source;source.payload={};source.payload.kind="image";source.payload.mime="image/png";source.payload.image=img;source.payload.encodedPng=makePng(green);
+   OperationService ops(d.filePath("data"),settings,registry,source);
+   ops.setEncryptHelperForTesting(QCoreApplication::applicationDirPath()+"/putgd-cli");
+   ops.setEncryptHooks([](const QString&,const QJsonObject&){return QJsonObject{{"state","passed"}};},[](const QString&,const QJsonObject&){return QString{};});
+   PUTGD_TRY_VERIFY(ops.ready());
+   auto drain=qScopeGuard([&]{if(source.pending)source.acknowledge();});
+   QString id;ops.invoke("region",[&](Error e,QJsonObject r){QVERIFY2(!e,qPrintable(e.code+": "+e.message));id=r["operationId"].toString();});
+   PUTGD_TRY_VERIFY(!id.isEmpty());
+   PUTGD_TRY_VERIFY_WITH_TIMEOUT(bool(source.pending),20000);
+   QVERIFY(source.proposed.text.contains(QStringLiteral("#v1.")));
+   HistoryStore journal(ops.databasePath());
+   const auto op=journal.operation(id);QCOMPARE(op.items.size(),1);
+   QVERIFY(op.items[0].encrypted());QCOMPARE(op.items[0].uploadStatus,QString("uploaded"));
+   const auto itemId=op.items[0].artifact.id;
+   QVERIFY(journal.detail(itemId)["previewPath"].toString().isEmpty());
+   source.acknowledge();drain.dismiss();
+   PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(),0);
+   PUTGD_TRY_VERIFY(previewsIdle(ops));
+   const auto previewPath=journal.detail(itemId)["previewPath"].toString();
+   QVERIFY(!previewPath.isEmpty());QVERIFY(QFileInfo::exists(previewPath));
+   const QImage decoded(previewPath);QVERIFY(!decoded.isNull());
+   QCOMPARE(decoded.pixelColor(4,4),green);
+   ops.shutdown();
+  }
+
+  // 6) Retry (job.acquire == false) STILL verifies artifacts.verify(item.uploadArtifact())
+  //    and catches tampered/missing files before contacting the provider; fresh multi-item batch succeeds cleanly.
+  {
+   QTemporaryDir d;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();provider->failUpload=true;provider->concurrency=3;registry.add("opaque",provider);
+   SettingsService settings(d.filePath("config.json"),[&](auto id,auto value){return registry.validate(id,value);});
+   auto doc=configuration(d.path(),false);auto limits=doc["limits"].toObject();limits["concurrentUploads"]=3;doc["limits"]=limits;
+   QVERIFY(settings.save(doc,{}));
+   QImage img(64,48,QImage::Format_RGB32);img.fill(QColor(90,90,220));
+   DeferredClipboardSource source;source.payload={};source.payload.kind="image";source.payload.mime="image/png";source.payload.image=img;source.payload.encodedPng=makePng(QColor(90,90,220));
+   OperationService ops(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(ops.ready());
+   auto drain=qScopeGuard([&]{if(source.pending)source.acknowledge();});
+   QString id;ops.invoke("region",[&](Error e,QJsonObject r){QVERIFY2(!e,qPrintable(e.code+": "+e.message));id=r["operationId"].toString();});
+   PUTGD_TRY_VERIFY(!id.isEmpty());
+   PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(),0);
+   PUTGD_TRY_VERIFY(previewsIdle(ops));
+   QCOMPARE(provider->uploads.load(),1);
+   HistoryStore journal(ops.databasePath());
+   const auto artifactPath=journal.operation(id).items.first().artifact.path;
+   // Tamper with the spool artifact on disk, then Retry -> preflight must reject with artifact_changed.
+   QVERIFY(QFile::setPermissions(artifactPath,QFile::ReadOwner|QFile::WriteOwner));
+   {QFile f(artifactPath);QVERIFY(f.open(QIODevice::ReadWrite));auto bytes=f.readAll();QVERIFY(!bytes.isEmpty());bytes[0]=char(bytes[0]^0xff);QVERIFY(f.seek(0));QCOMPARE(f.write(bytes),qint64(bytes.size()));}
+   QVERIFY(QFile::setPermissions(artifactPath,QFile::ReadOwner));
+   provider->failUpload=false;
+   bool retried=false;ops.retry(id,[&](Error e,QJsonObject){QVERIFY2(!e,qPrintable(e.code+": "+e.message));retried=true;});
+   PUTGD_TRY_VERIFY(retried);PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(),0);
+   QCOMPARE(provider->uploads.load(),1);
+   QCOMPARE(journal.operation(id).items.first().error.code,QString("artifact_changed"));
+   // Delete the spool artifact on disk, then Retry -> preflight must reject with artifact_missing.
+   QVERIFY(QFile::remove(artifactPath));
+   retried=false;ops.retry(id,[&](Error e,QJsonObject){QVERIFY2(!e,qPrintable(e.code+": "+e.message));retried=true;});
+   PUTGD_TRY_VERIFY(retried);PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(),0);
+   QCOMPARE(provider->uploads.load(),1);
+   QCOMPARE(journal.operation(id).items.first().error.code,QString("artifact_missing"));
+   // Freshly acquired 3-image parallel batch skips duplicate preflight verify, copies links first, then attaches all 3 previews.
+   const QStringList batchPaths{
+    fixture(d.path(),"b1.png",makePng(QColor(255,0,0))),
+    fixture(d.path(),"b2.png",makePng(QColor(0,255,0))),
+    fixture(d.path(),"b3.png",makePng(QColor(0,0,255)))
+   };
+   QString batchId;ops.uploadFiles(batchPaths,"test",{},[&](Error e,QJsonObject r){QVERIFY2(!e,qPrintable(e.code+": "+e.message));batchId=r["operationId"].toString();},"report",{});
+   PUTGD_TRY_VERIFY(!batchId.isEmpty());
+   PUTGD_TRY_VERIFY(bool(source.pending));
+   const auto batchOp=journal.operation(batchId);QCOMPARE(batchOp.items.size(),3);
+   for(const auto& item:batchOp.items){
+    QCOMPARE(item.uploadStatus,QString("uploaded"));
+    QVERIFY(journal.detail(item.artifact.id)["previewPath"].toString().isEmpty());
+   }
+   source.acknowledge();drain.dismiss();
+   PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(),0);
+   PUTGD_TRY_VERIFY(previewsIdle(ops));
+   for(const auto& item:batchOp.items){
+    const auto thumb=journal.detail(item.artifact.id)["previewPath"].toString();
+    QVERIFY(!thumb.isEmpty());QVERIFY(QFileInfo::exists(thumb));
+   }
+   ops.shutdown();
+  }
+ }
 };
 QTEST_GUILESS_MAIN(OperationsTest)
 #include "test_operations.moc"

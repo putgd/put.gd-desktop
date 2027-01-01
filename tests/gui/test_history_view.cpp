@@ -2,7 +2,9 @@
 // confirmed targets. Layout, copy and view states are left to acceptance and
 // the rendered catalog, except a layout that puts a control out of reach.
 #include <QVBoxLayout>
+#include <QBuffer>
 #include <QDateTime>
+#include <QUuid>
 #include <QFontMetricsF>
 #include <QJsonDocument>
 #include <QFile>
@@ -1804,6 +1806,85 @@ private slots:
   const QSize videoDecoded=QSize(640,360).scaled(900,540,Qt::KeepAspectRatio);
   QCOMPARE(fittedOf(preview).devicePixelRatio(),1.0);
   QCOMPARE(fittedOf(preview).size(),videoDecoded.scaled(videoAvail,Qt::KeepAspectRatio));
+ }
+
+ // Round 7 Part A invariant (b): when History is open during an upload, the row
+ // receives its deferred thumbnail cleanly via changed(opId) / dataChanged(ThumbnailRole)
+ // without resetting the model or jumping selection.
+ void deferredUploadPreviewUpdatesRowWithoutResettingModel(){
+  QTemporaryDir d;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();registry.add("opaque",provider);
+  SettingsService settings(d.filePath("config.json"),[&](auto id,auto value){return registry.validate(id,value);});
+  QVERIFY(settings.save(configuration(d.path(),false),{}));
+  Source source;source.deferCopy=true;
+  auto drainCopies=qScopeGuard([&]{while(!source.copyCompletions.isEmpty())source.copyCompletions.takeFirst()();});
+  QImage img(64,48,QImage::Format_RGB32);img.fill(QColor(35,145,215));
+  QByteArray png;
+  {QBuffer buf(&png);QVERIFY(buf.open(QIODevice::WriteOnly));QVERIFY(img.save(&buf,"PNG"));}
+  source.payload={};source.payload.kind="image";source.payload.mime="image/png";source.payload.image=img;source.payload.encodedPng=png;
+  OperationService operations(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(operations.ready());
+  // Seed one older completed item so History is open with existing content.
+  {
+   HistoryStore ledger(operations.databasePath());
+   Operation existing;existing.id=QUuid::createUuid().toString(QUuid::WithoutBraces);existing.action="region";
+   existing.created=QDateTime::currentDateTimeUtc().addSecs(-120).toString(Qt::ISODateWithMs);
+   existing.restore(OperationState::Completed);existing.copyStatus="copied";existing.settings=settings.snapshot();
+   OperationItem item;item.artifact.id=QUuid::createUuid().toString(QUuid::WithoutBraces);item.artifact.name="older.png";
+   item.artifact.mime="image/png";item.artifact.category="images";item.uploadStatus="uploaded";
+   item.receipt.directUrl="https://example.invalid/older.png";existing.items.append(item);
+   QVERIFY(!ledger.saveOperation(existing));
+  }
+  HistoryService history(operations);UiSessionFixture fixture(settings,operations,history);
+  HistoryWindow view(fixture.session);view.resize(1280,800);view.show();
+  auto* list=view.findChild<QListView*>("historyList");QVERIFY(list);
+  auto* model=qobject_cast<HistoryModel*>(list->model());QVERIFY(model);
+  PUTGD_TRY_COMPARE(model->rowCount(),1);PUTGD_TRY_VERIFY(!model->busy());
+  // 1) Live upload while History is open: row appears without a preview while link copy is pending,
+  //    then receives its thumbnail cleanly once link copy completes and pumpPosters attaches it.
+  QString id;operations.invoke("region",[&](Error e,QJsonObject r){QVERIFY2(!e,qPrintable(e.code+": "+e.message));id=r["operationId"].toString();});
+  PUTGD_TRY_VERIFY(!id.isEmpty());
+  PUTGD_TRY_COMPARE(int(source.copyCompletions.size()),1);
+  PUTGD_TRY_COMPARE(model->rowCount(),2);
+  QVERIFY(model->record(0)["previewPath"].toString().isEmpty());
+  source.copyCompletions.takeFirst()();
+  drainCopies.dismiss();
+  PUTGD_TRY_VERIFY(!model->record(0)["previewPath"].toString().isEmpty());
+  PUTGD_TRY_VERIFY(!model->data(model->index(0,0),HistoryModel::ThumbnailRole).value<QImage>().isNull());
+  // 2) Attaching a preview to a settled uploaded row updates in place via dataChanged(ThumbnailRole)
+  //    with ZERO modelReset and without disturbing the selected row.
+  const auto settledOpId=QUuid::createUuid().toString(QUuid::WithoutBraces);
+  const auto settledItemId=QUuid::createUuid().toString(QUuid::WithoutBraces);
+  const auto spoolDir=d.filePath("data/artifacts/"+settledOpId);QVERIFY(QDir().mkpath(spoolDir));
+  const auto spoolPath=spoolDir+"/"+settledItemId;
+  {QFile f(spoolPath);QVERIFY(f.open(QIODevice::WriteOnly));QCOMPARE(f.write(png),qint64(png.size()));}
+  {
+   HistoryStore ledger(operations.databasePath());
+   Operation settled;settled.id=settledOpId;settled.action="region";
+   settled.created=QDateTime::currentDateTimeUtc().addSecs(10).toString(Qt::ISODateWithMs);
+   settled.restore(OperationState::Completed);settled.copyStatus="copied";settled.settings=settings.snapshot();
+   OperationItem item;item.artifact.id=settledItemId;item.artifact.name="settled.png";item.artifact.mime="image/png";
+   item.artifact.category="images";item.artifact.path=spoolPath;item.artifact.bytes=png.size();
+   item.artifact.sha256=QString::fromLatin1(QCryptographicHash::hash(png,QCryptographicHash::Sha256).toHex());
+   item.uploadStatus="uploaded";item.receipt.directUrl="https://example.invalid/settled.png";
+   settled.items.append(item);QVERIFY(!ledger.saveOperation(settled));
+  }
+  view.refresh();
+  PUTGD_TRY_COMPARE(model->rowCount(),3);PUTGD_TRY_VERIFY(!model->busy());
+  QCOMPARE(model->record(0)["id"].toString(),settledItemId);
+  QVERIFY(model->record(0)["previewPath"].toString().isEmpty());
+  selectRow(list,1);
+  const auto selectedBefore=model->record(1)["id"].toString();
+  QSignalSpy resets(model,&QAbstractItemModel::modelReset);
+  QSignalSpy changed(model,&QAbstractItemModel::dataChanged);
+  bool previewMade=false;
+  operations.makePreview(settledItemId,[&](Error e,QJsonObject){QVERIFY2(!e,qPrintable(e.code+": "+e.message));previewMade=true;});
+  PUTGD_TRY_VERIFY(previewMade);
+  PUTGD_TRY_VERIFY(!model->record(0)["previewPath"].toString().isEmpty());
+  PUTGD_TRY_VERIFY(!model->data(model->index(0,0),HistoryModel::ThumbnailRole).value<QImage>().isNull());
+  QCOMPARE(int(resets.size()),0);
+  QVERIFY(!changed.isEmpty());
+  QCOMPARE(list->currentIndex().row(),1);
+  QCOMPARE(model->record(list->currentIndex().row())["id"].toString(),selectedBefore);
+  operations.shutdown();
  }
 };QTEST_MAIN(HistoryGui)
 #include "test_history_view.moc"
