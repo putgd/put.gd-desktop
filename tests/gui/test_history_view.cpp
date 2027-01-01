@@ -400,7 +400,7 @@ private slots:
    menu->hide();PUTGD_TRY_VERIFY(!manage->isChecked());
   }
   // Whoever leaves History at once never meets the menu somewhere else.
-  manage->setChecked(true);window.hide();QVERIFY(!menu->isVisible()&&!manage->isChecked());putgd::test::settle(300);QVERIFY(!menu->isVisible()&&!open->isVisible());
+  manage->setChecked(true);window.hide();QVERIFY(!menu->isVisible()&&!manage->isChecked());PUTGD_VERIFY_STEADY(!menu->isVisible()&&!open->isVisible(),300);
   // Something was kept while History was closed: the entry is due as soon as it shows again, before the menu opens.
   {QFile clip(folder+"/recording-2.mkv");QVERIFY(clip.open(QIODevice::WriteOnly));}
   window.show();PUTGD_TRY_VERIFY(open->isVisible());manage->setChecked(true);QVERIFY(menu->isVisible()&&open->isVisible());

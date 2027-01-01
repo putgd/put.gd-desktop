@@ -2680,7 +2680,7 @@ for line in sys.stdin:
  void unsavedRecordingIsKept_data(){
   QTest::addColumn<QString>("ending");QTest::addColumn<QString>("kept");  // "" nothing, "now" while put.gd runs, "next" at its next start
   for(const auto* row:{"quit in the review","quit while recording","quit while exporting","copy cancelled, then quit","put.gd crashes in the review","put.gd crashes while recording"})QTest::newRow(row)<<QString(row)<<QString("next");
-  for(const auto* row:{"helper stops in the review","helper stops while recording","helper stops while exporting","copy cancelled, then helper stops","upload not stored"})QTest::newRow(row)<<QString(row)<<QString("now");
+  for(const auto* row:{"helper stops in the review","helper stops while recording","helper stops while exporting","copy cancelled, then helper stops","session ends, helper stops while recording","upload not stored"})QTest::newRow(row)<<QString(row)<<QString("now");
   for(const auto* row:{"discard","discard while recording","discard in the window","cancel before recording","no picture yet","saved, then quit","saved, then helper stops","saved, then put.gd crashes","uploaded"})QTest::newRow(row)<<QString(row)<<QString();
  }
  void unsavedRecordingIsKept(){
@@ -2705,6 +2705,8 @@ for line in sys.stdin:
    QVERIFY(!h.rec("saveCopy",{{"id",id},{"path",h.dir.filePath("never.mp4")}}).error);PUTGD_TRY_VERIFY(QFileInfo::exists(own+"/copy-kept"));
    QVERIFY(!h.rec("review",{{"id",id},{"action","cancelExport"}}).error);PUTGD_TRY_COMPARE(h.state(id),QString("reviewing"));QVERIFY(!QFileInfo::exists(h.dir.filePath("never.mp4")));
   }
+  // The recorder went first as the session ended: nobody saw that notice, so the next start says it again.
+  const bool unseen=ending.startsWith("session ends");if(!unseen)h.operations->recording().setNoticeSeenForTesting(0);
   QSignalSpy now(h.operations.get(),&OperationService::recordingCopiesRecovered);
   const QString crash=h.dir.filePath("crash");
   if(ending.contains("helper stops")||ending=="no picture yet")h.backend->sink({{"id",id},{"event","failed"},{"error",Error{"recording_helper_crashed","The recording helper stopped",{}}.toJson()}});
@@ -2726,7 +2728,7 @@ for line in sys.stdin:
   };
   if(kept=="now"){
    PUTGD_TRY_COMPARE(now.count(),1);const auto entry=now[0][0].toJsonArray().first().toObject();checkEntry(entry);if(QTest::currentTestFailed())return;
-   PUTGD_TRY_VERIFY(!QDir(own).exists());
+   PUTGD_TRY_VERIFY(!QDir(own).exists());PUTGD_TRY_COMPARE(files(staged).size(),unseen?1:0);
    // An agent hears the same as the notice says, and the failed recording names the file too.
    const auto answer=h.rec("recovered").result;
    QCOMPARE(answer["folder"].toString(),folder);QCOMPARE(answer["files"].toInt(),1);QCOMPARE(answer["recordings"].toArray(),QJsonArray{entry});QCOMPARE(answer["message"].toString(),RecordingService::keptMessage({entry}));
@@ -2743,7 +2745,7 @@ for line in sys.stdin:
   for(int start=0;start<2;++start){
    OperationService restarted(dataRoot,h.settings,h.registry,h.source);QSignalSpy next(&restarted,&OperationService::recordingCopiesRecovered);
    PUTGD_TRY_VERIFY(restarted.ready());QCoreApplication::processEvents();
-   QCOMPARE(next.count(),kept=="next"&&start==0?1:0);
+   QCOMPARE(next.count(),(kept=="next"||unseen)&&start==0?1:0);
    if(next.count()){checkEntry(next[0][0].toJsonArray().first().toObject());if(QTest::currentTestFailed())return;}
    restarted.shutdown();
   }

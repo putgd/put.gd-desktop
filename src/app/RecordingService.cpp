@@ -49,6 +49,8 @@ constexpr const char* pendingCopiesFolderName = "pending-copies";
 constexpr const char* workingClipName = "working.mkv";
 constexpr const char* keptClipName = "recording.mkv";
 constexpr const char* copyKeptMarkName = "copy-kept";
+// Beside those folders: what put.gd kept a moment ago, by operation id.
+constexpr const char* unseenNoticePrefix = "kept-";
 void unlinkPendingCopy(const QString& pendingJson, const QString& pendingFile) {
     if (!pendingJson.isEmpty()) ::unlink(QFile::encodeName(pendingJson).constData());
     if (!pendingFile.isEmpty()) ::unlink(QFile::encodeName(pendingFile).constData());
@@ -489,8 +491,30 @@ void RecordingService::markCopyKept(const Session& s) {
 void RecordingService::unmarkCopyKept(const Session& s) {
     if (s.savedCopyPath.isEmpty()) QFile::remove(s.staging + QLatin1Char('/') + QLatin1String(copyKeptMarkName));
 }
+void RecordingService::repeatIfEnding(const QJsonObject& entry) {
+    // One that couldn't be moved is found, and announced, by the next start anyway.
+    if (!entry["moved"].toBool()) return;
+    const QString path = QDir(stagingRoot_).filePath(QLatin1String(unseenNoticePrefix) + entry["id"].toString() + QStringLiteral(".json"));
+    QSaveFile note(path);
+    if (!note.open(QIODevice::WriteOnly)) return;
+    note.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+    note.write(QJsonDocument(entry).toJson(QJsonDocument::Compact));
+    if (note.commit()) QTimer::singleShot(noticeSeenMs_, this, [path] { QFile::remove(path); });
+}
+QJsonArray RecordingService::unseenNotices(const QString& stagingRoot) {
+    QJsonArray unseen;
+    const QDir dir(stagingRoot);
+    for (const auto& name : dir.entryList({QLatin1String(unseenNoticePrefix) + QStringLiteral("*.json")}, QDir::Files | QDir::NoSymLinks, QDir::Name)) {
+        QByteArray raw;
+        const bool read = readSmallRegularFile(dir.filePath(name), 64 * 1024, raw);
+        QFile::remove(dir.filePath(name));
+        const auto entry = read ? QJsonDocument::fromJson(raw).object() : QJsonObject{};
+        if (!entry.isEmpty() && QFileInfo(entry["path"].toString()).isFile()) unseen.append(entry);
+    }
+    return unseen;
+}
 QJsonArray RecordingService::recoverPendingCopies(const QString& stagingRoot, const QString& recoveredRoot) {
-    QJsonArray recovered;
+    QJsonArray recovered = unseenNotices(stagingRoot);
     const QString pendingDir = QDir(stagingRoot).filePath(QLatin1String(pendingCopiesFolderName));
     // The recordings themselves: what a Quit, a logout or a crash left unsaved in its own folder.
     const QDir staging(stagingRoot);
@@ -994,6 +1018,7 @@ void RecordingService::fail(Error error) {
         error.details["recovered"] = entry;
         error.details["recoveredMessage"] = keptMessage({entry});
         noteRecovered({entry});
+        repeatIfEnding(entry);
     } else if (cancelled || !holdsUnsaved(s.staging)) QDir(s.staging).removeRecursively();
     // Which step ended it and how long in (#250): a timeout names its step,
     // otherwise the state the session was in.
@@ -2182,7 +2207,7 @@ void RecordingService::exportTo(const QString& command, const QJsonObject& param
             if (!guard) return;
             QMetaObject::invokeMethod(guard, [guard, staging] {
                 if (!guard || guard->stopping_) return;
-                if (const auto entry = recoverRecording(staging, recoveredFolder(guard->stagingRoot_)); !entry.isEmpty()) guard->noteRecovered({entry});
+                if (const auto entry = recoverRecording(staging, recoveredFolder(guard->stagingRoot_)); !entry.isEmpty()) { guard->noteRecovered({entry}); guard->repeatIfEnding(entry); }
             }, Qt::QueuedConnection);
         });
         emit changed(op.id);

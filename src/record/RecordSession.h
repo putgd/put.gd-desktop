@@ -41,8 +41,6 @@ public:
     // An edit as it crosses a pipe, checked against the clip it is for.
     static bool parseEdit(const QJsonObject&, qint64 durationUs, const QSize& canvas, RecordingEdit&);
     bool exporting() const { return exportThread_ != nullptr; }
-    // The resident is gone without a word: it crashed. The clip stays for its next start (#4568).
-    void leaveClip() { residentKeepsWorkingClip_ = true; }
 signals:
     void event(const QJsonObject&);
 private:

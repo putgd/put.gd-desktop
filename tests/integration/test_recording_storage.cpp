@@ -95,14 +95,15 @@ private slots:
         PUTGD_TRY_VERIFY(!terminal(events).isEmpty());
         QVERIFY(!pipeline.running()); QCOMPARE(session.portalFd_, -1); QVERIFY(readerClosed(share[1]));
     }
-    // #4568: put.gd crashed or was killed during a recording. Its helper leaves and the clip stays, playable.
-    void clipSurvivesAResidentThatIsGone_data() {
-        QTest::addColumn<bool>("gone");
-        QTest::newRow("gone") << true;
-        QTest::newRow("asked to leave") << false;
+    // #4568: put.gd crashed or was killed during a recording, or the desktop session closed and Qt ended the helper.
+    // The clip stays, playable; only a cancel deletes it.
+    void clipSurvivesItsHelper_data() {
+        QTest::addColumn<bool>("cancelled");
+        QTest::newRow("helper ends") << false;
+        QTest::newRow("cancelled") << true;
     }
-    void clipSurvivesAResidentThatIsGone() {
-        QFETCH(bool, gone);
+    void clipSurvivesItsHelper() {
+        QFETCH(bool, cancelled);
         QTemporaryDir dir; QVERIFY(dir.isValid());
         const QString clip = dir.filePath("working.mkv");
         RecordingConfig config; QSize canvas;
@@ -115,10 +116,10 @@ private slots:
             // As on Budgie, where the pictures come from a source the session owns: the capture has to end before that goes.
             session.imageCopy_ = std::make_unique<ImageCopySource>();
             session.pipeline_.options_.imageCopy = session.imageCopy_.get();
-            if (gone) session.leaveClip();
+            if (cancelled) session.command("cancel", {}, [](Error, QJsonObject) {});
         }
-        QCOMPARE(QFileInfo::exists(clip), gone);
-        if (!gone) return;
+        QCOMPARE(QFileInfo::exists(clip), !cancelled);
+        if (cancelled) return;
         QImage frame;
         const auto error = previewFrame(clip, {}, config, 1000000, 64, canvas, frame);
         QVERIFY2(!error, qPrintable(error.message));

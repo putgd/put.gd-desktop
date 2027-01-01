@@ -152,6 +152,7 @@ public:
     void setSaveCopyShutdownStallTimeoutForTesting(int stallMs) {
         saveCopyStallTimeoutMs_ = stallMs;
     }
+    void setNoticeSeenForTesting(int ms) { noticeSeenMs_ = ms; }
     void setSaveCopyWorkerExitHookForTesting(std::function<void()> hook) {
         saveCopyWorkerExitHookForTesting_ = std::move(hook);
     }
@@ -343,12 +344,17 @@ private:
     // A copy of the recording is saved or waits in pending-copies/, so the clip itself isn't kept a second time.
     static void markCopyKept(const Session&);
     static void unmarkCopyKept(const Session&);
+    // When a session ends, the recorder can go a moment before put.gd, and the notice about what it kept is shown on a
+    // desktop that is closing. Until noticeSeenMs_ have passed, the next start says it again.
+    void repeatIfEnding(const QJsonObject& entry);
+    static QJsonArray unseenNotices(const QString& stagingRoot);
     QJsonArray recovered_;
     QTimer silence_;
     QThreadPool diagnosticCopies_{this};
     std::shared_ptr<ServiceGate> saveCopyGate_;
     std::vector<SaveCopyWorker> saveCopyWorkers_;
     int saveCopyStallTimeoutMs_ = 10000;
+    int noticeSeenMs_ = 10000;
     SaveCopyRenameHook saveCopyRenameHookForTesting_;
     SaveCopyWorkerHook saveCopyWorkerHookForTesting_;
     SaveCopyChunkHook saveCopyChunkHookForTesting_;
