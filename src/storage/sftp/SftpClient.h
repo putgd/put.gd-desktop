@@ -2,6 +2,7 @@
 #include "SftpWire.h"
 #include "core/Error.h"
 #include <QCryptographicHash>
+#include <QElapsedTimer>
 #include <QIODevice>
 #include <atomic>
 #include <functional>
@@ -45,6 +46,10 @@ public:
     bool broken() const { return broken_; }
     // Non-blocking check that the underlying ssh stream has not reached EOF or broken while idle.
     bool probeAlive();
+    // Whether the server still answers, before this connection serves another request: ssh can take
+    // over a minute to notice a connection that went away without a word (sleep, another network).
+    // Asks with REALPATH, which changes nothing, unless the server answered within the last second.
+    bool answers();
 private:
     quint32 nextId() { return ++id_; }
     // Sends one request and records its id as outstanding.
@@ -67,6 +72,7 @@ private:
     quint32 id_ = 0;
     quint64 writeChunk_ = 32768, readChunk_ = 32768;
     bool broken_ = false, eof_ = false;
+    QElapsedTimer heard_;  // since the server's last reply
     QString protocolError_;
 };
 }

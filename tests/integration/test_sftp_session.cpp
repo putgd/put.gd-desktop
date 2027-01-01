@@ -133,7 +133,8 @@ private slots:
             "import collections, http.server, json, socket, socketserver, stat, struct, threading, time\n"
             "lock = threading.Lock()\n"
             "live_socks = set()\n"
-            "state = {'folder_exists': True, 'extra_dirs': set(), 'symlinks': {}, 'drop_after_writes': 0, 'write_delay_s': 0.0, 'lstat_delay_s': 0.0, 'drop_lstats': 0, 'limits_mode': 'normal', 'max_conns': 0, 'active_conns': 0, 'refused_conns': 0, 'files': {}, 'pkts': collections.Counter(), 'conns': 0, 'active_writes': 0, 'peak_writes': 0, 'active_lstats': 0, 'peak_lstats': 0}\n"
+            "silent_socks = set()\n"  // open, but nothing they ask is answered any more
+            "state = {'folder_exists': True, 'extra_dirs': set(), 'symlinks': {}, 'drop_after_writes': 0, 'write_delay_s': 0.0, 'write_together': 0, 'lstat_delay_s': 0.0, 'drop_lstats': 0, 'limits_mode': 'normal', 'max_conns': 0, 'active_conns': 0, 'refused_conns': 0, 'files': {}, 'pkts': collections.Counter(), 'conns': 0, 'active_writes': 0, 'peak_writes': 0, 'active_lstats': 0, 'peak_lstats': 0}\n"
             "PKTS = {1:'INIT',3:'OPEN',4:'CLOSE',5:'READ',6:'WRITE',7:'LSTAT',8:'FSTAT',13:'REMOVE',14:'MKDIR',16:'REALPATH',17:'STAT',200:'EXTENDED'}\n"
             "def resolve_path(ps, symlinks, extra_dirs, folder_exists):\n"
             "    if ps == '.': return '/home/synth'\n"
@@ -184,6 +185,7 @@ private slots:
             "            if not hdr: break\n"
             "            body = recv_exact(sock, struct.unpack('>I', hdr)[0])\n"
             "            if not body: break\n"
+            "            if sock in silent_socks: continue\n"
             "            pt = body[0]\n"
             "            pn = PKTS.get(pt, f'T{pt}')\n"
             "            if pt == 1:\n"
@@ -324,6 +326,8 @@ private slots:
             "                        if end > len(buf): buf.extend(b'\\x00' * (end - len(buf)))\n"
             "                        buf[foff:end] = data\n"
             "                if delay > 0: time.sleep(delay)\n"
+            "                give_up = time.monotonic() + 10\n"
+            "                while state['peak_writes'] < state['write_together'] and time.monotonic() < give_up: time.sleep(0.01)\n"
             "                with lock: state['active_writes'] -= 1\n"
             "                if should_drop:\n"
             "                    try: sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))\n"
@@ -404,6 +408,8 @@ private slots:
             "            if 'symlinks' in body: state['symlinks'] = {str(k): str(v) for k, v in body['symlinks'].items()}\n"
             "            if 'drop_after_writes' in body: state['drop_after_writes'] = int(body['drop_after_writes'])\n"
             "            if 'write_delay_s' in body: state['write_delay_s'] = float(body['write_delay_s'])\n"
+            "            if 'write_together' in body: state['write_together'] = int(body['write_together'])\n"
+            "            if body.get('silence_all'): silent_socks.update(live_socks)\n"
             "            if 'lstat_delay_s' in body: state['lstat_delay_s'] = float(body['lstat_delay_s'])\n"
             "            if 'drop_lstats' in body: state['drop_lstats'] = int(body['drop_lstats'])\n"
             "            if 'limits_mode' in body: state['limits_mode'] = str(body['limits_mode'])\n"
@@ -609,6 +615,7 @@ private slots:
             "            except BlockingIOError: d = None\n"
             "            if d == b'':\n"
             "                if to_out: os.write(out_fd, to_out)\n"
+            "                select.select([], [], [], float(cfg.get('endsLate', 0)))\n"
             "                break\n"
             "            elif d: to_out.extend(d)\n"
             "        if s_fd in w and to_sock:\n"
@@ -707,7 +714,8 @@ private slots:
             }
 
             // 5. Concurrent uploads: 4 parallel upload calls run simultaneously across 4 workers and park cleanly.
-            serverCtrl({{"reset", true}, {"write_delay_s", 0.08}});
+            // Each write is answered once four are under way, or after 10 seconds when they don't overlap.
+            serverCtrl({{"reset", true}, {"write_together", 4}});
             std::vector<std::thread> threads;
             std::vector<UploadResult> results(4);
             std::vector<Artifact> arts;
@@ -716,6 +724,7 @@ private slots:
                 threads.emplace_back([&, i] { results[i] = upload(provider, dest, arts[i]); });
             }
             for (auto& t : threads) t.join();
+            serverCtrl({{"write_together", 0}});
             for (int i = 0; i < 4; ++i) {
                 QVERIFY2(results[i].status == QLatin1String("uploaded"), qPrintable(results[i].error.code + ": " + results[i].error.message));
             }
@@ -1058,7 +1067,9 @@ private slots:
         store.setSession(QStringLiteral("sftp-sess"), creds);
         const auto dest = destination();
 
-        setShimMode(QStringLiteral("normal"));
+        // ssh ends only four seconds after the server dropped it (#4615).
+        setShimConfig({{"mode", QStringLiteral("normal")}, {"identityAgent", QStringLiteral("none")}, {"identityFiles", QJsonArray{plainKey_}}, {"endsLate", 4}});
+        const auto restore = qScopeGuard([this] { setShimMode(QStringLiteral("normal")); });
         serverCtrl({{"reset", true}, {"folder_exists", true}, {"drop_after_writes", 0}, {"write_delay_s", 0.0}, {"limits_mode", "normal"}, {"max_conns", 0}});
 
         {
@@ -1073,8 +1084,9 @@ private slots:
             serverCtrl({{"close_all", true}});
             PUTGD_TRY_VERIFY_WITH_TIMEOUT(serverState()["active_conns"].toInt() == 0, 5000);
             QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), 1);
+            test::settle(1100);  // a connection that answered within the last second isn't asked again
 
-            // Next request detects the dead SSH child, clears cached folder state, and reconnects transparently.
+            // Next request detects the dead connection, clears cached folder state, and reconnects transparently.
             const auto second = upload(provider, dest, artifact(QStringLiteral("idle-die-2.txt"), "after-restart"));
             QVERIFY2(second.status == QLatin1String("uploaded"), qPrintable(second.error.code + ": " + second.error.message));
             QCOMPARE(serverState()["conns"].toInt(), 2);
@@ -1086,6 +1098,37 @@ private slots:
             QVERIFY2(third.status == QLatin1String("uploaded"), qPrintable(third.error.code + ": " + third.error.message));
             QCOMPARE(serverState()["conns"].toInt(), 2);
             QCOMPARE(serverState()["pkts"].toObject()["REALPATH:/srv/shots"].toInt(), 2);
+
+            // The connection stays open but the server is out of reach, as after sleep or a change of network.
+            // A cancel doesn't wait for it.
+            serverCtrl({{"silence_all", true}});
+            test::settle(1100);
+            const auto cancel = std::make_shared<std::atomic_bool>(false);
+            std::thread later([cancel] { std::this_thread::sleep_for(std::chrono::milliseconds(300)); *cancel = true; });
+            NameCheck checked;
+            QElapsedTimer took;
+            took.start();
+            provider.checkName(dest, QStringLiteral("idle-die-4.txt"), [&](NameCheck result) { checked = result; }, cancel);
+            const auto elapsed = took.elapsed();
+            later.join();
+            QCOMPARE(checked.error.code, QString("cancelled"));
+            QVERIFY2(elapsed < 9000, qPrintable(QString::number(elapsed)));
+            QCOMPARE(serverState()["conns"].toInt(), 2);
+
+            // A deletion signs in again and runs once.
+            const auto fourth = upload(provider, dest, artifact(QStringLiteral("idle-die-5.txt"), "after-silence"));
+            QVERIFY2(fourth.status == QLatin1String("uploaded"), qPrintable(fourth.error.code + ": " + fourth.error.message));
+            QCOMPARE(serverState()["conns"].toInt(), 3);
+            serverCtrl({{"silence_all", true}});
+            test::settle(1100);
+            DeleteRequest request;
+            request.receipt = fourth.receipt;
+            request.cancellation = std::make_shared<std::atomic_bool>(false);
+            DeleteResult removed;
+            provider.remove(request, [](const QJsonObject&, std::function<void(Error)> ack) { ack({}); }, [&](DeleteResult result) { removed = result; });
+            QCOMPARE(removed.status, QString("removed"));
+            QCOMPARE(serverState()["conns"].toInt(), 4);
+            QCOMPARE(serverState()["pkts"].toObject()["REMOVE"].toInt(), 1);
         }
         PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
     }

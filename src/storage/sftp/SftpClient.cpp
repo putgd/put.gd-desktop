@@ -9,6 +9,9 @@ namespace putgd::sftp {
 namespace {
 // No reply for this long means the connection is gone; ssh's own keepalive ends a dead one sooner.
 constexpr int replyDeadlineMs = 120000;
+// A kept connection is asked for a sign of life when the server's last reply is older than this, and
+// given up when none comes in time. A big upload can hold an answer back for seconds on a slow line.
+constexpr int askAfterMs = 1000, answerDeadlineMs = 10000;
 // What one pump() reads at most before it parses: a server can't make put.gd buffer more.
 constexpr qsizetype receiveBudget = 1024 * 1024;
 // put.gd's own cap on one read or write request's data.
@@ -27,6 +30,13 @@ bool Client::probeAlive() {
     if (broken_ || eof_ || ssh_.output() < 0) return false;
     if (pump(0)) return false;
     return !broken_ && !eof_;
+}
+bool Client::answers() {
+    if (!probeAlive()) return false;
+    if (heard_.isValid() && heard_.elapsed() < askAfterMs) return true;
+    const auto id = nextId();
+    wire::Reply reply;
+    return !request(id, wire::path(wire::Realpath, id, "."), answerDeadlineMs) && !await(id, reply, answerDeadlineMs);
 }
 Error Client::pump(int milliseconds) {
     if (broken_) return lost();
@@ -59,6 +69,7 @@ Error Client::pump(int milliseconds) {
             protocolError_ = putgd::strings::storage::sftp_client::the_server_sent_an_unexpected();
             return lost();
         }
+        heard_.start();
         if (abandoned_.erase(reply->id)) continue;  // a request given up on (a cancelled write)
         replies_[reply->id] = std::move(*reply);
     }
