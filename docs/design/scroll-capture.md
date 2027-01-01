@@ -702,18 +702,19 @@ up or down, and composes the page into a canvas the helper owns. In brief:
     frame is drawn from that frame. Neighbouring static columns are one pane. Its plain
     row is, per pixel column, the colour at least half of its pixels have in the topmost
     and the bottommost frame, from the top of the rows the page moves through down; a
-    pixel column with no such colour takes the pane's commonest. Where there are such
-    columns, that colour must fill more than 2% of the pane's pixel columns and at least
-    three (in a pane under 24 pixels wide, more than an eighth of them), so one line down
-    its edge never colours a see-through terminal's wallpaper (#4679). A pane where no
-    colour does (a picture down its whole height) is left as the other rules drew
-    it. Columns watched past the 5% change threshold (`watchCols_`) that did not scroll
-    with the page (at most 3 moved blocks and at most 4 arrived rows) still join a
-    persistent non-page side pane (such as an independent comments drawer that refreshes
-    its list when the main feed advances) when they carry pinned chrome and keep the same
-    modal background colour in both the topmost and bottommost frames — either distinct
-    from the page's background colour, or on the page's colour with zero arrivals, no
-    proved page motion and at least 8 textured rows in both frames (#2510).
+    pixel column with no such colour takes the pane's commonest: of the colours that more
+    than 2% of the pane's pixel columns and at least three have as their own (in a pane
+    under 24 pixels wide, more than an eighth of them), the one with the most pixels. So
+    one line down its edge never colours a see-through terminal's wallpaper (#4679). If a
+    pane has such columns and no colour is in enough others (a picture down its whole
+    height, or that wallpaper), it is left as the other rules drew it. Columns watched
+    past the 5% change threshold (`watchCols_`) that did not scroll with the page (at
+    most 3 moved blocks and at most 4 arrived rows) still join a persistent non-page
+    side pane (such as an independent comments drawer that refreshes its list when the
+    main feed advances) when they carry pinned chrome and keep the same modal background
+    colour in both the topmost and bottommost frames — either distinct from the page's
+    background colour, or on the page's colour with zero arrivals, no proved page motion
+    and at least 8 textured rows in both frames (#2510).
   - **Where the seam goes.** Every pane first gets a seam by its own plain rows. The
     pane stretches at the end of its longest run of plain
     rows (the lowest of equally long ones), when that run is at least 48 rows and at
