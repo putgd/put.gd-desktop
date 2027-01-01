@@ -1836,7 +1836,7 @@ text = "action is inspect, set, clear, restore or check."
 context = "Command feedback for users and agents in Hotkeys in Settings."
 
 [settings.settings_window.action_is_inspect_show_page]
-text = "Set action to inspect or show. Set page to General, Capture, Output, Shorteners, Text, Shortcuts, Advanced or Errors."
+text = "Set action to inspect, show or unsaved. Set page to General, Capture, Output, Shorteners, Text, Shortcuts, Advanced or Errors."
 context = "Command feedback for users and agents in Settings."
 
 [settings.settings_window.add_a_unique_suffix]
@@ -3997,6 +3997,46 @@ context = "Short label in capture style settings."
 [settings.settings_window.some_changes_aren_t_saved]
 text = "Some changes aren’t saved yet. Finish or undo them, then try again."
 context = "Text shown to users in Destinations."
+
+[settings.settings_window.unsaved_destination_blocks_action]
+text = "%{name} has unfinished changes: %{reason} Finish or undo them, then try again."
+params = {name = "string", reason = "string"}
+context = "Notice shown when starting a capture, recording or upload that uses a destination with unfinished changes."
+
+[settings.settings_window.unsaved_destination_blocks_generic]
+text = "%{name} has unsaved changes. Finish or undo them, then try again."
+params = {name = "string"}
+context = "Notice shown when starting a capture, recording or upload that uses a destination with unsaved changes and no specific field reason."
+
+[settings.settings_window.unsaved_setting_blocks_action]
+text = "%{setting} isn’t saved yet: %{reason} Finish or undo it, then try again."
+params = {setting = "string", reason = "string"}
+context = "Notice shown when starting a capture, recording or upload while a non-destination setting has an unfinished change."
+
+[settings.settings_window.unsaved_setting_blocks_generic]
+text = "%{setting} isn’t saved yet. Finish or undo it, then try again."
+params = {setting = "string"}
+context = "Notice shown when starting a capture, recording or upload while a non-destination setting is unsaved with no specific reason."
+
+[settings.settings_window.unsaved_credentials_in_destination]
+text = "%{name} has typed credentials that aren’t saved yet. Save or clear them before taking a screen capture."
+params = {name = "string"}
+context = "Notice shown when starting a screen capture while a destination has unsaved typed credentials that closing the window would clear."
+
+[settings.settings_window.unsaved_passphrase_in_destination]
+text = "%{name} has a typed encryption passphrase that isn’t saved yet. Save or clear it before taking a screen capture."
+params = {name = "string"}
+context = "Notice shown when starting a screen capture while a destination has an unsaved encryption passphrase that closing the window would clear."
+
+[settings.settings_window.open_unfinished_destination]
+text = "Open %{name}"
+params = {name = "string"}
+context = "Button on the unsaved-changes notice that opens Destinations at the unfinished destination and field."
+
+[settings.settings_window.open_unfinished_setting]
+text = "Open %{page}"
+params = {page = "string"}
+context = "Button on the unsaved-changes notice that opens Settings at the unfinished page and field."
 
 [settings.settings_window.space_queued_files]
 text = "Space for queued files"

@@ -1257,10 +1257,6 @@ context = "Text shown to users in opening and controlling put.gd windows."
 text = "Open the album before driving it."
 context = "Text shown to users in opening and controlling put.gd windows."
 
-[ui.ui_application_controller.save_clear_unfinished_credentials_in]
-text = "Save or clear unfinished credentials in Destinations before taking a screen capture."
-context = "Text shown to users in opening and controlling put.gd windows."
-
 [ui.ui_application_controller.still_saving_window_state_your]
 text = "Still saving window state. Your draft is open. Try closing the window again."
 context = "Text shown to users in opening and controlling put.gd windows."

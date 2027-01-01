@@ -104,10 +104,10 @@ void UiApplicationController::uploadFiles(const QStringList& paths,bool encrypt)
 }
 void UiApplicationController::requestUploadFiles(bool encrypt){
  if(exiting_||quitting_||closing_||uploadFilesWaiting_)return;
- // Sol L3: as prepareAction, a pending settings autosave is waited for, and one that can't be saved refuses Upload files….
+ // Sol L3: as prepareAction, a pending settings autosave is waited for; only unsaved changes that affect this upload stop it (#4673).
  if(main_&&main_->existingSettings()&&!main_->existingSettings()->flushAutosave()){
   uploadFilesWaiting_=true;QTimer::singleShot(actionDelay_.interval(),this,[this,encrypt]{uploadFilesWaiting_=false;requestUploadFiles(encrypt);});return;}
- if(main_&&main_->existingSettings())if(const auto error=main_->existingSettings()->actionSaveError();error){notify(error);return;}
+ if(main_&&main_->existingSettings())if(const auto block=main_->existingSettings()->actionBlock(encrypt?Settings::uploadEncryptedActionName():Settings::uploadFilesActionName(),false);block){showActionBlock(block);return;}
  QJsonObject params{{"view","uploadFiles"}};if(encrypt)params["encrypt"]=true;
  session_.request("ui.show",params,this,[this](Error error,QJsonObject){if(error&&!exiting_&&error.code!="encrypt_check_required")uploadRefused(error);});
 }
@@ -288,6 +288,32 @@ QMessageBox* UiApplicationController::errorNotice(QWidget* parent,const Error& e
  auto* notice=Ui::notice(parent,putgd::strings::core::window::title(putgd::strings::ui::ui_application_controller::error_topic()),error.message,Ui::DialogTone::Error);
  notice->setObjectName("errorNotice");notice->setWindowModality(Qt::NonModal);return notice;
 }
+void UiApplicationController::showActionBlock(const SettingsWindow::ActionBlock& block){
+ actionBlock_=block;
+ if(actionBlockNotice_&&actionBlockNotice_->isVisible()){
+  actionBlockNotice_->setText(block.error.message);
+  if(actionBlockGo_&&!block.buttonText.isEmpty())actionBlockGo_->setText(block.buttonText);
+  actionBlockNotice_->raise();actionBlockNotice_->activateWindow();return;
+ }
+ QWidget* parent=closing_?closing_.data():QApplication::activeWindow();
+ if(!parent)parent=main_?static_cast<QWidget*>(main_.get()):about_.get();
+ auto* box=errorNotice(parent,block.error);
+ box->setObjectName("actionBlockNotice");
+ if(!block.buttonText.isEmpty()){
+  auto* go=box->addButton(block.buttonText,QMessageBox::AcceptRole);
+  go->setObjectName("actionBlockOpenTarget");
+  connect(go,&QPushButton::clicked,this,[this]{
+   if(!main_)return;
+   main_->navigate(actionBlock_.tab=="destinations"?QStringLiteral("destinations"):QStringLiteral("settings"));
+   main_->settings()->openActionBlock(actionBlock_);
+   main_->show();main_->raise();main_->activateWindow();
+  });
+  box->setDefaultButton(go);
+  actionBlockGo_=go;
+ }
+ actionBlockNotice_=box;
+ box->show();
+}
 void UiApplicationController::allowClose(){
  exiting_=true;actionDelay_.stop();captureDelay_.stop();pendingAction_.clear();checkpointDelay_.stop();closeDeadline_.stop();
  if(main_&&main_->existingSettings())main_->existingSettings()->clearCredentialInputs();
@@ -407,7 +433,15 @@ void UiApplicationController::receive(const QString& type,const QString& sequenc
   // #1753: Settings → Error log, its rows, filters, next steps and Clear.
   else if(name=="errorLog"){if(params["action"]!="inspect")main_->navigate("settings");main_->settings()->errorLogCommand(params,answer);return;}
   // #2151: a Settings page by key, shown or read as a user sees it; inspect changes nothing on screen.
-  else if(name=="settingsPage"){if(params["action"]=="show")main_->navigate("settings");main_->settings()->settingsPageCommand(params,answer);return;}
+  else if(name=="settingsPage"){
+   if(params["action"]=="show")main_->navigate("settings");
+   else if(params["action"]=="unsaved"&&params["open"].toBool()){
+    const auto forAction=params["forAction"].toString();
+    const bool screen=params.value("screen").toBool(forAction!="clipboard"&&forAction!=Settings::uploadFilesActionName()&&forAction!=Settings::uploadEncryptedActionName());
+    if(const auto block=main_->settings()->actionBlock(forAction,screen);block)main_->navigate(block.tab=="destinations"?QStringLiteral("destinations"):QStringLiteral("settings"));
+   }
+   main_->settings()->settingsPageCommand(params,answer);return;
+  }
   // Settings → Hotkeys: inspect rows and page state, or set, clear, restore or check hotkeys through the page's path.
   else if(name=="hotkeys"){main_->settings()->hotkeysCommand(params,answer);return;}
   // #1428: history.qr show, after the resident refreshed the link.
@@ -515,12 +549,9 @@ void UiApplicationController::requestEdit(const QString& source,const QString& p
 void UiApplicationController::prepareAction(){
  if(exiting_||quitting_||closing_||pendingAction_.isEmpty()){pendingAction_.clear();return;}
  if(main_&&main_->existingSettings()&&!main_->existingSettings()->flushAutosave()){actionDelay_.start();return;}
- if(main_&&main_->existingSettings())if(const auto error=main_->existingSettings()->actionSaveError();error){pendingAction_.clear();notify(error);return;}
  // Clipboard and file sources capture nothing, so windows stay in place.
  const bool screen=pendingAction_!="clipboard"&&!pendingOptions_.contains("source");
- if(screen&&main_&&main_->existingSettings()&&main_->existingSettings()->hasCredentialInputs()){
-  pendingAction_.clear();notify({"credentials_not_stored",putgd::strings::ui::ui_application_controller::save_clear_unfinished_credentials_in(),{}});return;
- }
+ if(main_&&main_->existingSettings())if(const auto block=main_->existingSettings()->actionBlock(pendingAction_,screen);block){pendingAction_.clear();showActionBlock(block);return;}
  if(const auto error=validateUiState(snapshot());error){pendingAction_.clear();notify(error);return;}
  if(!screen){invokeAction();return;}
  for(auto* widget:QApplication::topLevelWidgets())if(auto* dialog=qobject_cast<QDialog*>(widget);dialog&&dialog!=about_.get()&&dialog->isVisible()){

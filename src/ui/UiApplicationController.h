@@ -2,13 +2,14 @@
 #include "ipc/UiControl.h"
 #include "UiSession.h"
 #include "Appearance.h"
+#include "SettingsWindow.h"
 #include <QElapsedTimer>
 #include <QPointer>
 #include <QTimer>
 #include <QSet>
 #include <QList>
 #include <memory>
-class QWidget;class QMessageBox;
+class QWidget;class QMessageBox;class QPushButton;
 namespace putgd {
 class MainWindow;class AboutWindow;class PageComposer;
 class UiApplicationController final:public QObject {
@@ -41,7 +42,7 @@ private:
  void clearPendingAction(bool restore);void requestAction(const QString&,const QJsonObject& options={});void requestEdit(const QString& source,const QString& path,bool captureStyle=false);void prepareAction();void invokeAction();
  // How long the desktop may keep showing the windows just hidden and the menu used.
  int closingMs()const;
- void requestQuit();void requestClose(QWidget*);void submitClose();void checkpoint();void notify(const Error&);void allowClose();
+ void requestQuit();void requestClose(QWidget*);void submitClose();void checkpoint();void notify(const Error&);void showActionBlock(const SettingsWindow::ActionBlock&);void allowClose();
  UiSession& session_;UiControl& control_;QJsonObject saved_;
  // The colour scheme in use: the appearance setting, or the desktop's (#60).
  Appearance appearance_;
@@ -60,6 +61,9 @@ private:
  QString pendingAction_;QJsonObject pendingOptions_;QList<QPointer<QWidget>> actionWindows_;
  QString checkpointSequence_,closeSequence_,closeCancelSequence_;
  QPointer<QWidget> closing_;
+ QPointer<QMessageBox> actionBlockNotice_;
+ QPointer<QPushButton> actionBlockGo_;
+ SettingsWindow::ActionBlock actionBlock_;
  // "Choose what happens": Destinations → that destination with Other uploads focused, or Destinations when it is gone.
  void showOtherUploads(const QString& profileId);
  // A destination rule's refusal (isRuleRefusal): "Upload didn't start — put.gd", the body, and "Choose what happens"

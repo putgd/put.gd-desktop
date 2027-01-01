@@ -366,6 +366,8 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             ('drive_settings_page', {'action': 'show'}),
             ('drive_settings_page', {'action': 'inspect', 'page': 'Save & share'}),
             ('drive_settings_page', {'action': 'select', 'page': 'Output'}),
+            ('drive_settings_page', {'action': 'unsaved', 'page': 'General'}),
+            ('drive_settings_page', {'action': 'inspect', 'open': True}),
             ('drive_hotkeys', {'action': 'set', 'hotkey_action': 'album', 'shortcut': ''}),
             ('drive_hotkeys', {'action': 'set', 'hotkey_action': 'album', 'shortcut': '\U0001f600' * 65}),
             ('drive_hotkeys', {'action': 'inspect', 'hotkey_action': None}),
