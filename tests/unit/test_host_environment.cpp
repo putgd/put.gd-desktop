@@ -164,16 +164,12 @@ private slots:
   QVERIFY(high.open(::fcntl(low.handle(),F_DUPFD,1023),QIODevice::ReadOnly,QFileDevice::AutoCloseHandle));
   QCOMPARE(::fcntl(low.handle(),F_GETFD)&FD_CLOEXEC,0);
   QCOMPARE(::fcntl(high.handle(),F_GETFD)&FD_CLOEXEC,0);
-  const auto ready=root_.filePath("detached ready ' marker");
   qint64 pid=0;
-  const bool started=host::startDetached("/bin/sh",{"-c","printf ready > \"$1\"; exec /bin/sleep 30","putgd-fd-test",ready},&pid);
+  const bool started=host::startDetached("/bin/sleep",{"30"},&pid);
   const auto stop=qScopeGuard([&]{if(started&&pid>0)::kill(pid,SIGKILL);});
   QVERIFY(started);QVERIFY(pid>0);
-  PUTGD_TRY_VERIFY_WITH_TIMEOUT(QFile::exists(ready),5000);
   const QDir descriptors(QString("/proc/%1/fd").arg(pid));
-  // The marker exists from the moment the shell's redirect opens it, while fd 1 still points at it;
-  // wait for the redirect to end, so the descriptors below are the ones the program runs with (#1291).
-  for(int fd=0;fd<=2;++fd)PUTGD_TRY_COMPARE_WITH_TIMEOUT(QFileInfo(descriptors.filePath(QString::number(fd))).symLinkTarget(),QString("/dev/null"),5000);
+  for(int fd=0;fd<=2;++fd)QCOMPARE(QFileInfo(descriptors.filePath(QString::number(fd))).symLinkTarget(),QString("/dev/null"));
   const auto entries=descriptors.entryList(QDir::AllEntries|QDir::NoDotAndDotDot);
   QVERIFY(!entries.isEmpty());
   for(const auto& fd:entries)QVERIFY2(QFileInfo(descriptors.filePath(fd)).symLinkTarget()!=root_.path(),qPrintable(fd));

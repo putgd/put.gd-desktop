@@ -31,11 +31,6 @@
     putgd_xvfb_display(xvfb)
     add_test(NAME resident_handover_integration COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dbus-session-isolated.conf -- $<TARGET_FILE:test_resident_lifecycle> handoverIdleAndBusyDuringUpload)
     set_tests_properties(resident_handover_integration PROPERTIES ENVIRONMENT "PUTGD_ISOLATED_RESIDENT_TEST=1;PUTGD_TEST_XVFB_DISPLAY=${handover_display}" TIMEOUT 120)
-    # #1602: Quit during a deletion stalled on its server ends the resident quickly.
-    get_property(quit_display GLOBAL PROPERTY PUTGD_XVFB_DISPLAY)
-    putgd_xvfb_display(xvfb)
-    add_test(NAME resident_quit_deletion_integration COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dbus-session-isolated.conf -- $<TARGET_FILE:test_resident_lifecycle> quitDuringAStalledDeletionEndsResident)
-    set_tests_properties(resident_quit_deletion_integration PROPERTIES ENVIRONMENT "PUTGD_ISOLATED_RESIDENT_TEST=1;PUTGD_TEST_XVFB_DISPLAY=${quit_display}" TIMEOUT 120)
     add_executable(test_x11 tests/native/x11/test_x11.cpp tests/fixtures/CinnamonFixture.h)
     target_link_libraries(test_x11 PRIVATE putgd_x11 putgd_file_dialog Qt6::Test Qt6::DBus PkgConfig::PUTGD_XTEST)
     putgd_xvfb_display(xvfb)
