@@ -435,6 +435,48 @@ bool ScrollSession::endsHere() const {
 void ScrollSession::sentOwn(int notches) {
     if (notches < 0 && (phase_ == Phase::Recover || phase_ == Phase::Prove)) ownBack_ = true;
     ownDown_ = notches > 0;
+    if (phase_ == Phase::ToTop) return;
+    checkOwnWay();
+    ownWay_.step = notches;
+    ownWay_.from = ownWay_.position;
+    ownWay_.unplaced = false;
+    ownWay_.turned += notches;
+    ownWay_.most = std::max(ownWay_.most, ownWay_.turned);
+    ownWay_.least = std::min(ownWay_.least, ownWay_.turned);
+}
+
+// The wheel's last step is over. Where rows look alike, a tracker that lost the
+// page can find it whole rows off, and the rows in between are missing (#4624:
+// Dolphin's list, 10 rows, without a word). The wheel tells: between two steps
+// of a whole distance the page went as far as the notches say. Further up than
+// that it may also be because the page had ended and the wheel ran on. Then it
+// ends just there: one that goes on lost rows.
+void ScrollSession::checkOwnWay() {
+    constexpr int slack = 10;  // less than any row of text is high
+    OwnWay& way = ownWay_;
+    const int step = std::exchange(way.step, 0);
+    if (!step || way.unplaced) return;
+    const double moved = double(way.position - way.from), sample = moved / step;
+    if (sample <= 0) return;
+    if (std::abs(sample - way.notch) * std::abs(step) > 4) {
+        // Twice the same in a row: the page's own distance, or a new one.
+        if (std::abs(sample - std::exchange(way.sample, sample)) > 1) return;
+        if (way.notch > 0) way.lost = false;  // nothing to compare the way so far with
+        way.notch = sample;
+    }
+    way.sample = sample;
+    const double off = double(way.position - way.base) - double(way.turned - way.baseTurned) * way.notch;
+    const double tolerance = slack + double(way.most - way.least) / 2;  // a notch may be measured half a pixel off
+    if (way.lost && off < -tolerance) {
+        const long long end = std::llround(double(way.base) + double(way.most - way.baseTurned) * way.notch + off);
+        way.end = std::min(end, way.end.value_or(end));
+    }
+    // Further down: unless the page's top stopped the wheel's way up.
+    if (way.lost && off > tolerance && double(way.base) + double(way.least - way.baseTurned) * way.notch > 0) way.wrong = true;
+    if (way.end && way.furthest > *way.end + slack) way.wrong = true;
+    way.base = way.position;
+    way.baseTurned = way.most = way.least = way.turned;
+    way.lost = false;
 }
 
 // The step up is made good once a step down has taken the image further. Until
@@ -528,7 +570,9 @@ void ScrollSession::finishTracker(bool mayEndHere) {
     stats_.capReached = totals.capReached || capped_;
     stats_.hiddenCells = totals.hiddenCells;
     stats_.hiddenRows = totals.hiddenRows;
-    stats_.mismatched = totals.mismatched;
+    checkOwnWay();
+    if (ownWay_.end && ownWay_.furthest > *ownWay_.end + 10) ownWay_.wrong = true;
+    stats_.mismatched = totals.mismatched + ownWay_.wrong;
     // Part of the page was only ever seen covered: nobody can tell from the
     // image. The cap cuts the page anyway, and says so.
     if (!stats_.mismatched && totals.hiddenCells > 0 && !stats_.capReached) stats_.mismatched = 1;
@@ -691,6 +735,8 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
         lostSincePlaced_ = false;
         if (!auto_ || phase_ == Phase::Off || r.joinedVideo) ++stats_.foundAgain;
     }
+    if (r.status != TrackStatus::Skipped) ownWay_.furthest = std::max(ownWay_.furthest, ownWay_.position = r.position);
+    if (r.status == TrackStatus::Skipped || r.recovered) ownWay_.unplaced = ownWay_.lost = true;
     // One that may show the page on its way counts as skipped here: only the next frames say where the page is (#4592).
     lastSkipped_ = r.status == TrackStatus::Skipped || r.passing;
     if (!r.passing) passingSince_ = -1;
@@ -1961,6 +2007,7 @@ void ScrollSession::resetTracker() {
     opening_ = {};
     movedYet_ = false;
     ownBack_ = false;
+    ownWay_ = {};
     // Known to move the page under the wheel only where a step of the way did.
     movedDown_ = toTopMoved_ && !digest_.empty();
     pending_ = 0;

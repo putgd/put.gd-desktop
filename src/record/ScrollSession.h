@@ -374,6 +374,7 @@ private:
     bool endsHere() const;
     void sentOwn(int notches);
     void followOwn(const scroll::TrackResult&);
+    void checkOwnWay();
     void finishTracker(bool mayEndHere);
     void takeScreenAtDone();
     void takeBehindBar();
@@ -426,6 +427,20 @@ private:
     // page's end). Where the page is then is nobody's choice of an end.
     bool ownBack_ = false;
     bool ownDown_ = false;       // its last turn of the wheel was down
+    // Whether the tracker, once it lost the page, found it again where auto-scroll's own wheel had taken it (#4624).
+    // Its steps of a whole distance are compared, and only those with every frame placed.
+    struct OwnWay {
+        long long position = 0, furthest = 0;  // where the tracker has the page, and the furthest it had it
+        long long turned = 0;                  // notches down less notches up, and the most and the least since `base`
+        long long most = 0, least = 0;
+        int step = 0;                          // the last turn of the wheel, and where the page was before it
+        long long from = 0;
+        bool unplaced = false, lost = false;   // a frame of this step, or of one since `base`, was not placed
+        double notch = 0, sample = 0;          // the distance two such steps agreed on, and the last one's
+        long long base = 0, baseTurned = 0;    // where the page was after the last step of a whole distance
+        std::optional<long long> end;          // where the page must end if the wheel only ran on there
+        bool wrong = false;                    // rows are missing or twice
+    } ownWay_;
     bool lostSincePlaced_ = false;  // the tracker was lost and has not found the page since (stats_.foundAgain)
     bool lastSkipped_ = false;   // the tracker's latest result was a skipped frame (dropOwed)
     int64_t passingSince_ = -1;  // since when its results are `passing` (-1: the latest isn't)

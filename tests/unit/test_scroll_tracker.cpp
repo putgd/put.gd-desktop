@@ -7311,6 +7311,69 @@ void testListStepInParts() {
   }
 }
 
+// #4624: pictures that fit nowhere, and then the page again, somewhere else than
+// auto-scroll's wheel took it: rows are missing or twice, and the result says so. Not
+// where the page is found in its place, nor where it had ended meanwhile.
+void testFoundOffTheWheel() {
+  using namespace putgd::record;
+  struct Case { const char* name; int step, off; bool warns; };
+  for (const Case& c : {Case{"in its place", 9, 0, false}, Case{"further up", 9, -240, true}, Case{"further down", 9, 120, true}, Case{"at its end", 19, 0, false}}) {
+    struct Sim : RunFrames, RunClock, RunInjector, SessionCanvas {
+      Buf page = whitePage(320, 2700), other = darkPage(320, 2700), shown;
+      MemoryCanvas canvas{320};
+      int64_t time = 0, sentAt = -1000, hiddenAt = -1;
+      int from = 0, target = 0, sent = 0, step = 0, off = 0, hidden = 0;
+      std::atomic<bool> stop{false};
+      int offset() const { return from + int((target - from) * std::min<int64_t>(100, time - sentAt) / 100); }
+      int64_t nowMs() override { return time; }
+      void sleepMs(int ms) override { time += ms; }
+      bool movePointer(int, int) override { return true; }
+      bool scroll(int notches) override {
+        from = offset();
+        target = std::clamp(target + notches * 120, 0, page.h - 480);
+        sentAt = time;
+        if (++sent == step) hiddenAt = time;
+        return true;
+      }
+      std::optional<RunFrame> nextFrame(int ms) override {
+        time += std::min(ms, 16);
+        return freshFrame(0);
+      }
+      std::optional<RunFrame> freshFrame(int) override {
+        // Until the wheel has gone back once.
+        const bool hides = hiddenAt >= 0 && (sent == step || time - sentAt < 200);
+        if (hiddenAt >= 0 && !hides) {
+          hiddenAt = -1;
+          from = target = std::clamp(target + off, 0, page.h - 480);
+        }
+        hidden += hides;
+        shown = hides ? cropFrame(other, int(time * 7 % 2000), 480) : cropFrame(page, offset(), 480);
+        return RunFrame{shown.view(), time};
+      }
+      void clear() override { canvas = MemoryCanvas(320); }
+      long long top() const override { return canvas.top(); }
+      long long bottom() const override { return canvas.bottom(); }
+      bool readRow(long long y, uint8_t* p) const override { return canvas.readRow(y, p); }
+      void writeSpan(long long y, int a, int b, const uint8_t* p) override { canvas.writeSpan(y, a, b, p); }
+    } sim;
+    sim.step = c.step;
+    sim.off = c.off;
+    SessionOptions opts;
+    opts.autoScroll = true;
+    opts.maxNotches = 1;
+    int recovered = 0;
+    opts.onFrame = [&](const TrackResult& r, const TrackerHint&, int64_t) { recovered += r.recovered; };
+    std::atomic<bool> discard{false};
+    ScrollSession session(sim, sim, sim, sim, opts);
+    const auto end = session.run(sim.stop, discard);
+    const auto named = [&](const char* what) { return std::string("found again ") + c.name + ": " + what; };
+    std::printf("%s end %d hidden %d recovered %d height %lld back %d handbacks %d notch %.1f warned %d tracker %d\n", c.name, int(end), sim.hidden, recovered, (long long)session.tracker().height(), session.stats().stepsBack, session.stats().handBacks, session.stats().pxPerNotch, session.stats().mismatched, session.tracker().totals().mismatched);
+    check(named("the page was lost").c_str(), sim.hidden > 0 && recovered > 0);
+    check(named("the capture reaches the end").c_str(), end == SessionEnd::PageEnd);
+    check(named("rows are missing or twice").c_str(), (session.stats().mismatched > 0) == c.warns);
+  }
+}
+
 // #4465: the hints of auto-scroll say how far its own wheel step can still take
 // the page from where the last placed frame had it. By hand they say nothing.
 void testStepLeft() {
@@ -11782,6 +11845,7 @@ void testSnapping() {
   testTableRowAfterSamePicture();
   testListRowWithinStep();
   testListStepInParts();
+  testFoundOffTheWheel();
   testStepLeft();
   testPaneMargins();
   testPanelOverlap();
