@@ -7257,7 +7257,7 @@ void testFurtherThanItsStep() {
     check("further than its step: the step itself is placed", tracker.addFrame(cropFrame(page, 113, 480).view(), hint, 50).position == 113);
     Buf mixed = cropFrame(page, 263, 480);
     const Buf rest = cropFrame(page, 114, 480);
-    std::copy(rest.px.begin() + 410 * 640 * 4, rest.px.end(), mixed.px.begin() + 410 * 640 * 4);
+    std::copy_n(rest.px.begin(), 48 * 640 * 4, mixed.px.begin());
     hint.offset = hint.stepLeft = 1;
     hint.uncertainty = 4;
     const TrackResult far = tracker.addFrame(mixed.view(), hint, 100);
