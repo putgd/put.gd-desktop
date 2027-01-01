@@ -306,6 +306,7 @@ void UiApplicationController::showActionBlock(const SettingsWindow::ActionBlock&
    if(!main_)return;
    main_->navigate(actionBlock_.tab=="destinations"?QStringLiteral("destinations"):QStringLiteral("settings"));
    main_->settings()->openActionBlock(actionBlock_);
+   openViews_.insert(main_.get());
    main_->show();main_->raise();main_->activateWindow();
   });
   box->setDefaultButton(go);

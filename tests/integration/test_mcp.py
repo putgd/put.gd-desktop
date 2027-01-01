@@ -237,6 +237,9 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                     adapter.call.reset_mock()
                     await server.call_tool(f'drive_{provider}_destination', {'action': 'set', 'field': field + suffix, 'value': '12'})
                     adapter.call.assert_awaited_once_with(f'ui.{provider}Destination', {'action': 'set', 'field': field + 'Ms', 'value': '12'})
+        adapter.call.reset_mock()
+        await server.call_tool('drive_settings_page', {'action': 'unsaved', 'for_action': 'region', 'screen': True, 'open': True})
+        adapter.call.assert_awaited_once_with('ui.settingsPage', {'action': 'unsaved', 'forAction': 'region', 'screen': True, 'open': True})
 
     async def test_invalid_input_never_spawns_cli(self):
         # What an agent must never get through: an action outside the list, a secret

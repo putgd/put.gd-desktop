@@ -981,11 +981,12 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   static const QStringList pages{"General","Capture","Output","Shorteners","Text","Shortcuts","Advanced","Errors"};
   const auto action=p["action"].toString();
   const bool unsaved=action=="unsaved";
+  const auto validForAction=[](const QString& name){return name.isEmpty()||Settings::invocableActionNames().contains(name)||name==Settings::uploadFilesActionName()||name==Settings::uploadEncryptedActionName();};
   if(!fields(p,{"action"},{"page","forAction","screen","open"})||!check("action",QStringList{"inspect","show","unsaved"}.contains(action))
      ||(action=="show"&&!p.contains("page"))||(unsaved&&p.contains("page"))
      ||(!unsaved&&(p.contains("forAction")||p.contains("screen")||p.contains("open")))
      ||(p.contains("page")&&(!check("page",p["page"].isString())||!pages.contains(p["page"].toString())))
-     ||(p.contains("forAction")&&!check("forAction",p["forAction"].isString()&&p["forAction"].toString().size()<=64))
+     ||(p.contains("forAction")&&!check("forAction",p["forAction"].isString()&&validForAction(p["forAction"].toString())))
      ||(p.contains("screen")&&!check("screen",p["screen"].isBool()))
      ||(p.contains("open")&&!check("open",p["open"].isBool()))){reply(invalid(unsaved?"action":"page"),{});return;}
   if(!uiCommand_){reply({"ui_unavailable",putgd::strings::resident::failure::headless(),{}},{});return;}

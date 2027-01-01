@@ -6134,12 +6134,13 @@ SettingsWindow::ActionBlock SettingsWindow::actionBlock(const QString& action,bo
  const auto labelOf=[&](const QString& id){
   for(const auto& arr:{draft["profiles"].toArray(),saved["profiles"].toArray()})
    for(const auto& v:arr)if(v.toObject()["id"].toString()==id)if(const auto l=v.toObject()["label"].toString();!l.isEmpty())return l;
-  return id;
+  if(const auto p=provisionalProfile_["profile"].toObject();p["id"].toString()==id&&!p["label"].toString().isEmpty())return p["label"].toString();
+  return id.isEmpty()?putgd::strings::settings::settings_window::destinations():id;
  };
  // Screen captures close the main window, which clears typed secrets. Stop before losing them (#4673).
  if(screen){
-  bool passphrase=false;
-  if(const auto credId=typedCredentialDestination(&passphrase);!credId.isEmpty()){
+  QString credId;bool passphrase=false;
+  if(hasTypedCredentials(&credId,&passphrase)){
    const auto name=labelOf(credId),field=passphrase?QStringLiteral("passphrase"):QStringLiteral("credentials");
    const auto msg=passphrase?putgd::strings::settings::settings_window::unsaved_passphrase_in_destination(name):putgd::strings::settings::settings_window::unsaved_credentials_in_destination(name);
    return {{"credentials_not_stored",msg,{{"tab","destinations"},{"profileId",credId},{"field",field}}},QStringLiteral("destinations"),{},credId,field,putgd::strings::settings::settings_window::open_unfinished_destination(name)};
@@ -6162,7 +6163,7 @@ SettingsWindow::ActionBlock SettingsWindow::actionBlock(const QString& action,bo
  for(const auto& id:draftOrder)if(!savedMap.contains(id)||savedMap.value(id)!=draftMap.value(id))unsavedProfiles.insert(id);
  for(const auto& id:savedOrder)if(!draftMap.contains(id))unsavedProfiles.insert(id);
  const auto used=savedActionDestinations(saved,action);
- const bool savedValid=!saved.isEmpty()&&settings_.metadata()["validation"].toObject().value("ok").toBool(true);
+ const bool savedValid=!saved.isEmpty()&&settings_.metadata()["validation"].toObject().value("ok").toBool(false);
  // Only go ahead when saved settings are valid and every unsaved change belongs to destination(s) this action does not use.
  if(!conflict_&&!autosaveBlocked_&&savedValid&&nonProfilePath.isEmpty()&&!orderChanged&&!unsavedProfiles.isEmpty()&&
     std::none_of(unsavedProfiles.cbegin(),unsavedProfiles.cend(),[&](const QString& id){return used.contains(id);}))return {};
@@ -6170,7 +6171,10 @@ SettingsWindow::ActionBlock SettingsWindow::actionBlock(const QString& action,bo
  QString destId;
  for(const auto& id:draftOrder)if(unsavedProfiles.contains(id)&&used.contains(id)){destId=id;break;}
  if(destId.isEmpty())for(const auto& id:savedOrder)if(unsavedProfiles.contains(id)&&used.contains(id)){destId=id;break;}
- if(destId.isEmpty()&&nonProfilePath.isEmpty()&&!unsavedProfiles.isEmpty())destId=*unsavedProfiles.cbegin();
+ if(destId.isEmpty()&&nonProfilePath.isEmpty()&&!unsavedProfiles.isEmpty()){
+  for(const auto& id:draftOrder)if(unsavedProfiles.contains(id)){destId=id;break;}
+  if(destId.isEmpty())for(const auto& id:savedOrder)if(unsavedProfiles.contains(id)){destId=id;break;}
+ }
  if(!destId.isEmpty()){
   QString field,reason;
   for(auto it=notSaved_.cbegin();it!=notSaved_.cend();++it)if(it.key().section('|',0,0)==destId){const auto g=it.key().section('|',1);field=(g=="*")?QString():g.section('+',0,0);reason=it.value();break;}
@@ -6231,20 +6235,21 @@ bool SettingsWindow::openActionBlock(const ActionBlock& block){
  }
  return true;
 }
-QString SettingsWindow::typedCredentialDestination(bool* passphrase)const{
+bool SettingsWindow::hasTypedCredentials(QString* profileId,bool* passphrase)const{
+ if(profileId)profileId->clear();
  if(passphrase)*passphrase=false;
- if(destinationsBuilt_&&((access_&&!access_->text().isEmpty())||(secret_&&!savedSecretShown_&&!secret_->text().isEmpty())||(token_&&!token_->text().isEmpty())||(protonPassword_&&!protonPassword_->text().isEmpty())||(uploader_&&!uploader_->typedSecrets().isEmpty())||(sftpPanel_&&sftpPanel_->hasTypedSecrets())||(gcsPanel_&&gcsPanel_->hasTypedSecrets())||(gdrivePanel_&&gdrivePanel_->hasTypedSecrets())||(dropboxPanel_&&dropboxPanel_->hasTypedSecrets())||(catboxPanel_&&catboxPanel_->hasTypedSecrets())))return profileId_->text();
- if(passphrase&&encryptPanel_&&encryptPanel_->hasTypedPassphrase()){*passphrase=true;return profileId_->text();}
+ if(destinationsBuilt_&&((access_&&!access_->text().isEmpty())||(secret_&&!savedSecretShown_&&!secret_->text().isEmpty())||(token_&&!token_->text().isEmpty())||(protonPassword_&&!protonPassword_->text().isEmpty())||(uploader_&&!uploader_->typedSecrets().isEmpty())||(sftpPanel_&&sftpPanel_->hasTypedSecrets())||(gcsPanel_&&gcsPanel_->hasTypedSecrets())||(gdrivePanel_&&gdrivePanel_->hasTypedSecrets())||(dropboxPanel_&&dropboxPanel_->hasTypedSecrets())||(catboxPanel_&&catboxPanel_->hasTypedSecrets()))){if(profileId)*profileId=profileId_->text();return true;}
+ if(passphrase&&encryptPanel_&&encryptPanel_->hasTypedPassphrase()){*passphrase=true;if(profileId)*profileId=profileId_->text();return true;}
  const auto profiles=draft_["profiles"].toArray();
  for(int i=0;i<credentialDrafts_.size();++i)
   for(auto it=credentialDrafts_[i].cbegin();it!=credentialDrafts_[i].cend();++it)
-   if(!(destinationsBuilt_&&i==profileIndex_&&it.key()==providerType_->currentData().toString())&&!it.value().empty())return i<profiles.size()?profiles[i].toObject()["id"].toString():QStringLiteral("destination");
+   if(!(destinationsBuilt_&&i==profileIndex_&&it.key()==providerType_->currentData().toString())&&!it.value().empty()){if(profileId&&i<profiles.size())*profileId=profiles[i].toObject()["id"].toString();return true;}
  for(const auto& inputs:provisionalCredentials_)
-  if(!inputs.empty()){const auto id=provisionalProfile_["profile"].toObject()["id"].toString();return id.isEmpty()?QStringLiteral("destination"):id;}
- return {};
+  if(!inputs.empty()){if(profileId)*profileId=provisionalProfile_["profile"].toObject()["id"].toString();return true;}
+ return false;
 }
 bool SettingsWindow::hasCredentialInputs()const{
- return !typedCredentialDestination().isEmpty();
+ return hasTypedCredentials();
 }
 bool SettingsWindow::hasRetainedDrafts()const{
  if(!provisionalProfile_.isEmpty()||hasCredentialInputs())return true;
@@ -7173,8 +7178,10 @@ void SettingsWindow::settingsPageCommand(const QJsonObject& params,std::function
   const auto forAction=params["forAction"].toString();
   const bool screen=params.value("screen").toBool(forAction!="clipboard"&&forAction!=Settings::uploadFilesActionName()&&forAction!=Settings::uploadEncryptedActionName());
   const auto block=actionBlock(forAction,screen);
-  if(block&&params["open"].toBool())openActionBlock(block);
+  const bool wantOpen=params["open"].toBool();
+  const bool opened=block&&wantOpen&&openActionBlock(block);
   QJsonObject out{{"blocked",bool(block)}};
+  if(wantOpen)out["opened"]=opened;
   if(block){out["code"]=block.error.code;out["message"]=block.error.message;out["tab"]=block.tab;if(!block.page.isEmpty())out["page"]=block.page;if(!block.profileId.isEmpty())out["profileId"]=block.profileId;if(!block.field.isEmpty())out["field"]=block.field;out["buttonText"]=block.buttonText;}
   reply({},out);return;
  }

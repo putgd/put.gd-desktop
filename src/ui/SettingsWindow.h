@@ -213,7 +213,7 @@ private:
  void ensureCatboxPanel();
  void ensureImgurPanel();
  void ensureOtherUploadsCard();
- QString typedCredentialDestination(bool* passphrase=nullptr)const;
+ bool hasTypedCredentials(QString* profileId=nullptr,bool* passphrase=nullptr)const;
  void ensureProtonPanel();
  void insertCredentialRow(QWidget* made,int& at);
  void populateGeneral();

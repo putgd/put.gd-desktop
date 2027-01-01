@@ -702,7 +702,19 @@ private slots:
     if(p["action"].toString()=="record")fixture.client.failOnce[method]={"fixture_capture_rejected","Synthetic rejection",{}};
    };
    fixture.client.answered=[&](const QString& method){if(method=="action.invoke")++answered;};
-   // Non-screen upload (clipboard) goes ahead immediately.
+   // Non-screen upload (clipboard) and Upload files… go ahead immediately with the unused draft.
+   int uploadFilesShown=0;
+   fixture.client.beforeDispatch=[&](const QString& method,const QJsonObject& p){
+    if(method=="ui.show"&&p["view"]=="uploadFiles"){++uploadFilesShown;fixture.client.failOnce[method]={"fixture_upload_rejected","Synthetic",{}};}
+    if(method!="action.invoke")return;
+    invoked.append(p["action"].toString());
+    if(p["action"].toString()=="record")fixture.client.failOnce[method]={"fixture_capture_rejected","Synthetic rejection",{}};
+   };
+   emit window->uploadFilesRequested(false);
+   PUTGD_TRY_COMPARE(uploadFilesShown,1);
+   PUTGD_VERIFY_STEADY(visibleBlockNotices().isEmpty(),80);
+   for(auto* w:QApplication::topLevelWidgets())if(auto* m=qobject_cast<QMessageBox*>(w);m&&m->isVisible())m->close();
+
    emit window->actionRequested("clipboard");
    PUTGD_TRY_COMPARE(answered,1);
    QVERIFY(invoked.contains("clipboard"));
@@ -756,7 +768,18 @@ private slots:
    visibleBlockNotices().first()->close();
    secret->clear();
 
-   // Now with secret cleared, region capture goes ahead!
+   // Now with secret cleared, a typed Encrypted links passphrase also stops screen capture and names the destination.
+   auto* pass=window->findChild<QLineEdit*>("encryptedLinksPassphrase");QVERIFY(pass);
+   pass->setText("keep-this-passphrase");
+   emit window->actionRequested("region");
+   PUTGD_TRY_COMPARE(visibleBlockNotices().size(),1);
+   QVERIFY(invoked.isEmpty());
+   QVERIFY(visibleBlockNotices().first()->text().contains("Unused Draft S3"));
+   QCOMPARE(pass->text(),QStringLiteral("keep-this-passphrase"));
+   visibleBlockNotices().first()->close();
+   pass->clear();
+
+   // Now with both secret and passphrase cleared, region capture goes ahead!
    emit window->actionRequested("region");
    PUTGD_TRY_COMPARE(answered,1);
    QVERIFY(invoked.contains("region"));
@@ -764,8 +787,8 @@ private slots:
    device.send("closeAccepted",{{"replyTo",device.last("closeRequested")["sequence"]}});
   }
 
-  // 3. Unsaved invalid change on the DEFAULT destination stops capture, names it, never stacks on two clicks,
-  //    button jumps to Destinations at s3Bucket, and ui.settingsPage unsaved matches.
+  // 3. Unsaved invalid change on the DEFAULT destination stops capture and Upload files…, names it,
+  //    never stacks on two clicks, button jumps to Destinations at s3Bucket, and ui.settingsPage unsaved matches.
   {
    ControlDevice device;UiControl control(device);UiApplicationController controller(fixture.session,control,{});
    device.send("activate",{{"view","destinations"}});
@@ -776,11 +799,16 @@ private slots:
    PUTGD_TRY_VERIFY(window->settings()->flushAutosave());
    window->navigate("history");
 
-   int invoked=0;
-   fixture.client.beforeDispatch=[&](const QString& method,const QJsonObject&){if(method=="action.invoke")++invoked;};
+   int invoked=0,uploadFilesShown=0;
+   fixture.client.beforeDispatch=[&](const QString& method,const QJsonObject& p){
+    if(method=="action.invoke")++invoked;
+    if(method=="ui.show"&&p["view"]=="uploadFiles")++uploadFilesShown;
+   };
    fixture.client.answered={};
-   emit window->actionRequested("region");
+   emit window->uploadFilesRequested(false);
    PUTGD_TRY_COMPARE(visibleBlockNotices().size(),1);
+   QCOMPARE(uploadFilesShown,0);
+   emit window->actionRequested("region");
    emit window->actionRequested("record");
    PUTGD_COMPARE_STEADY(visibleBlockNotices().size(),1,80);
    QCOMPARE(invoked,0);
@@ -800,9 +828,62 @@ private slots:
    PUTGD_TRY_VERIFY(!device.last("commandResult").isEmpty());
    const auto res=device.last("commandResult")["payload"].toObject()["result"].toObject();
    QVERIFY(res["blocked"].toBool());
+   QVERIFY(res["opened"].toBool());
    QCOMPARE(res["profileId"].toString(),QStringLiteral("development-s3"));
    QCOMPARE(res["field"].toString(),QStringLiteral("settings/bucket"));
    PUTGD_TRY_VERIFY(bucket->hasFocus());
+  }
+
+  // 4. Safety rules: otherUploads fallback chain, draft routing change, and destination reorder all stop capture.
+  {
+   fixture.client.beforeDispatch={};fixture.client.answered={};
+   auto chainDoc=doc;
+   auto profiles=chainDoc["profiles"].toArray();
+   auto primary=profiles[0].toObject();primary["otherUploads"]="fallback-s3";profiles[0]=primary;
+   auto fallback=profiles[0].toObject();fallback.remove("otherUploads");fallback["id"]="fallback-s3";fallback["label"]="Fallback S3";profiles.append(fallback);
+   chainDoc["profiles"]=profiles;
+   QVERIFY(settings.save(chainDoc,settings.revision()));
+   PUTGD_TRY_COMPARE(fixture.session.document()["profiles"].toArray().size(),2);
+   ControlDevice device;UiControl control(device);UiApplicationController controller(fixture.session,control,{});
+   device.send("activate",{{"view","destinations"}});
+   MainWindow* window=mainWindow();QVERIFY(window);PUTGD_TRY_VERIFY(window->isVisible());
+   auto* s=window->settings();QVERIFY(s);
+
+   // 4a. Unsaved edit on fallback-s3 (chained via saved otherUploads) must stop region capture and name Fallback S3.
+   auto st=s->saveViewState();auto dr=st["draft"].toObject();auto ps=dr["profiles"].toArray();
+   auto fb=ps[1].toObject();auto fbSet=fb["settings"].toObject();fbSet["bucket"]="";fb["settings"]=fbSet;ps[1]=fb;
+   dr["profiles"]=ps;st["draft"]=dr;st["dirty"]=true;st["profileIndex"]=1;
+   QVERIFY(s->restoreViewState(st));PUTGD_TRY_VERIFY(s->flushAutosave());
+   const auto chainBlock=s->actionBlock("region",true);
+   QVERIFY(chainBlock);QCOMPARE(chainBlock.profileId,QStringLiteral("fallback-s3"));
+   QVERIFY(chainBlock.error.message.contains("Fallback S3"));
+  }
+  {
+   // 4b. Unsaved routing change (captureDefaults) must stop even when destinations themselves match saved.
+   ControlDevice device;UiControl control(device);UiApplicationController controller(fixture.session,control,{});
+   device.send("activate",{{"view","destinations"}});
+   MainWindow* window=mainWindow();QVERIFY(window);PUTGD_TRY_VERIFY(window->isVisible());
+   auto* s=window->settings();QVERIFY(s);
+   fixture.client.hold=[](const QString& m,const QJsonObject&){return m=="settings.save"||m=="settings.patch"||m=="settings.reorderProfiles";};
+   auto st=s->saveViewState();auto dr=fixture.session.document();
+   dr["captureDefaults"]=QJsonObject{{"destination","local"},{"profileId",QJsonValue::Null},{"publicationMode","default"}};
+   st["draft"]=dr;st["dirty"]=true;
+   QVERIFY(s->restoreViewState(st));
+   const auto routeBlock=s->actionBlock("region",true);
+   QVERIFY(routeBlock);QCOMPARE(routeBlock.tab,QStringLiteral("settings"));QCOMPARE(routeBlock.page,QStringLiteral("Output"));
+   fixture.client.hold={};fixture.client.held.clear();
+  }
+  {
+   // 4c. Unsaved destination reorder must stop even when each destination's fields match saved.
+   ControlDevice device;UiControl control(device);UiApplicationController controller(fixture.session,control,{});
+   device.send("activate",{{"view","destinations"}});
+   MainWindow* window=mainWindow();QVERIFY(window);PUTGD_TRY_VERIFY(window->isVisible());
+   auto* s=window->settings();QVERIFY(s);
+   fixture.client.hold=[](const QString& m,const QJsonObject&){return m=="settings.reorderProfiles";};
+   QJsonObject moved;QVERIFY(!s->moveSelectedDestination(-1,QStringLiteral("fallback-s3"),moved));
+   const auto orderBlock=s->actionBlock("region",true);
+   QVERIFY(orderBlock);QCOMPARE(orderBlock.tab,QStringLiteral("destinations"));
+   fixture.client.hold={};fixture.client.held.clear();
   }
  }
 };
