@@ -3634,6 +3634,12 @@ void testWheelPointerCheck() {
   check("painted arrow clears the top or left", clear(20, -34) && clear(-26, 20));
   check("painted arrow needs room below and right", !clear(643, 20) && !clear(20, 483) &&
         clear(644, 20) && clear(20, 484));
+  // #4667: the cleared bar hides the pointer that is on it, and one far from it does not reach in.
+  const auto off = [](double x, double y) { return paintedPointerOffBar(x, y, 300, 400, 200, 50); };
+  check("a pointer on the cleared bar is not painted", off(302, 402) && off(400, 425) && off(497, 447));
+  check("at the bar's edge and beside it a pointer may be painted over it", !off(300, 425) && !off(499, 425) && !off(290, 425) && !off(400, 390) && !off(540, 480));
+  check("a pointer elsewhere on the page leaves the bar's place alone", off(200, 425) && off(400, 300) && off(565, 425) && off(400, 515));
+  check("a pointer nobody can name is no proof", !off(std::nan(""), 425));
   enum class Trial { Clear, LastClear, LastNudge, Nudge, Disconnect, Timeout, Stop, Cancel, Takeover, Restart,
                      BeforeWheel, AfterWheel, LostAtReturn, StopAtReturn, StopOnPage, StopOnWayUp, Reenter, CancelAtReturn, RestartAtReturn };
   for (auto trial : {Trial::Clear, Trial::LastClear, Trial::LastNudge, Trial::Nudge, Trial::Disconnect, Trial::Timeout,
@@ -13572,7 +13578,7 @@ void testPageUnderBar() {
     opts.bar = page.bar;
     opts.uncover = [&](bool away) { (away ? page.away : page.back) = page.time; };
     opts.barLeftOut = [&] { return page.leftOut; };
-    if (pointer != Pointer::NotPainted) opts.pointerOffPage = [=] { return pointer == Pointer::Off; };
+    if (pointer != Pointer::NotPainted) opts.pointerOffBar = [=] { return pointer == Pointer::Off; };
     ScrollSession session(page, page, page, page, opts);
     session.run(page.stop, page.discard);
     return session.stats();
@@ -13626,8 +13632,8 @@ void testPageUnderBar() {
     check("what passed under the bar's edge once is in the image too", end.size() == want.size() && wrong == 0);
   }
   BarPage painted, clear, capped;
-  check("a pointer in the picture where the bar was: no look", !capture(painted, 25000, Pointer::OnPage).uncovered && painted.away < 0);
-  check("a pointer off the page is no bar to it", whole(clear, capture(clear, 25000, Pointer::Off)));
+  check("a pointer that may reach into the bar's place: no look", !capture(painted, 25000, Pointer::OnPage).uncovered && painted.away < 0);
+  check("a pointer that leaves the bar's place alone is no bar to it", whole(clear, capture(clear, 25000, Pointer::Off)));
   const SessionStats cut = capture(capped, 1000);
   check("the height cap is as before", cut.capReached && cut.bottom - cut.top == 1000 && capped.away < 0 && cut.mismatched == 0);
 }

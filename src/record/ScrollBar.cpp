@@ -15,6 +15,7 @@
 #include <QPushButton>
 #include <QScreen>
 #include <QTimer>
+#include <QWindow>
 #include <utility>
 #include "putgd/strings/record.h"
 
@@ -240,6 +241,34 @@ bool ScrollBar::eventFilter(QObject* object, QEvent* e) {
 void ScrollBar::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     painter.fillRect(rect(), Theme::current().bg);
+}
+namespace {
+// Over everything the bar draws, and takes it away again.
+class Cleared final : public QWidget {
+public:
+    explicit Cleared(QWidget* bar) : QWidget(bar) {
+        setObjectName("putgd-scroll-bar-cleared");
+        setCursor(Qt::BlankCursor);
+        setGeometry(bar->rect());
+    }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
+        painter.fillRect(rect(), Qt::transparent);
+    }
+};
+}
+void ScrollBar::setClear(bool clear) {
+    if (clear == bool(cleared_)) return;
+    // The pointer goes before the bar does, so no frame without the bar has it.
+    if (auto* window = windowHandle()) clear ? window->setCursor(Qt::BlankCursor) : window->unsetCursor();
+    if (clear) {
+        cleared_ = new Cleared(this);
+        cleared_->show();
+        cleared_->raise();
+    } else delete std::exchange(cleared_, nullptr);
+    update();
 }
 QRect ScrollBar::placedRect() const { return placed_.isEmpty() ? geometry() : placed_; }
 bool ScrollBar::place(const QRect& captured) {

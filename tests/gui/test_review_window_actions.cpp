@@ -2262,6 +2262,30 @@ private slots:
         auto* autoScroll = bar.findChild<QPushButton*>(QStringLiteral("autoScroll"));
         auto* done = bar.findChild<QPushButton*>(QStringLiteral("done"));
         QVERIFY(state && hint && autoScroll && done);
+        {
+            // #4667: cleared, the bar draws nothing and hides the pointer, and it comes back as it was.
+            ScrollBar clear;
+            clear.setAttribute(Qt::WA_TranslucentBackground);
+            clear.show();
+            QVERIFY(putgd::test::waitForWindowExposed(&clear));
+            const auto drawn = [&clear] {
+                QImage image(clear.size(), QImage::Format_ARGB32_Premultiplied);
+                image.fill(Qt::transparent);
+                clear.render(&image);
+                return image;
+            };
+            const QImage before = drawn();
+            QCOMPARE(before.pixelColor(before.rect().center()).alpha(), 255);
+            clear.setClear(true);
+            QCOMPARE(clear.windowHandle()->cursor().shape(), Qt::BlankCursor);
+            QImage nothing(clear.size(), QImage::Format_ARGB32_Premultiplied);
+            nothing.fill(Qt::transparent);
+            QCOMPARE(drawn(), nothing);
+            QCOMPARE(clear.childAt(clear.rect().center())->cursor().shape(), Qt::BlankCursor);
+            clear.setClear(false);
+            QCOMPARE(drawn(), before);
+            QVERIFY(clear.windowHandle()->cursor().shape() != Qt::BlankCursor);
+        }
         bar.setState(QStringLiteral("following"));
         QVERIFY(autoScroll->isEnabled());
         // #2998: a screen reader gets the height that the bar shows.

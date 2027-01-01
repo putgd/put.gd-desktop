@@ -264,6 +264,8 @@ struct SessionOptions {
     int pointerAnswerMs = 2000;
     // Done during a painted-pointer visit needs a fresh, unobscured grab.
     std::function<bool()> pointerOffPage;
+    // The same for what the bar covered, once `uncover` has taken it away.
+    std::function<bool()> pointerOffBar;
     // Asked once before auto-scroll's first injection of each run (the
     // helper puts up its rest and watch surfaces): where the pointer rests
     // between wheel steps. Must not block long.

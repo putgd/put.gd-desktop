@@ -686,6 +686,7 @@ Error ScrollCapture::setRect(const QRect& rect) {
     if (surfaceMode() != SurfaceMode::Compositor) bounds_.showBounds(rect_);
     delete bar_;
     bar_ = new ScrollBar;
+    if (desktopNamesHyprland() && !desktopNamesBudgie()) bar_->setAttribute(Qt::WA_TranslucentBackground);  // for setClear()
     bar_->setFinishKey(finishKey_);
     connect(bar_, &ScrollBar::doneRequested, this, [this] { if (job_) job_->touches.fetch_add(1); stop([](Error, QJsonObject) {}); });
     connect(bar_, &ScrollBar::autoScrollRequested, this, [this](bool on) { if (job_) job_->touches.fetch_add(1); setAutoScroll(on, true); });
@@ -870,8 +871,17 @@ void ScrollCapture::begin(const FrameTap::Source& source, Reply reply) {
             if (away) {
                 // The session has ended: the pointer that leaves the bar as it goes pauses nothing.
                 guard->restWindow_.clear();
-                if (guard->bar_) { guard->bar_->setState(QStringLiteral("finishing")); guard->bar_->hide(); }
-            } else QTimer::singleShot(barBackMs, guard.data(), [guard, current] { if (current()) guard->showBar(); });
+                if (guard->bar_) {
+                    guard->bar_->setState(QStringLiteral("finishing"));
+                    // Hyprland paints the pointer into the frames, and after a click on
+                    // Done it is here. While the bar still has it, it can be left out (#4667).
+                    if (guard->job_->hyprland) guard->bar_->setClear(true);
+                    else guard->bar_->hide();
+                }
+                return;
+            }
+            if (guard->bar_ && guard->job_->hyprland) { guard->bar_->hide(); guard->bar_->setClear(false); }
+            QTimer::singleShot(barBackMs, guard.data(), [guard, current] { if (current()) guard->showBar(); });
         }, Qt::QueuedConnection);
     };
     job_->gate.tookPointer = [guard] { QMetaObject::invokeMethod(guard, [guard] { if (guard) guard->pause(QStringLiteral("pointer")); }, Qt::QueuedConnection); };
@@ -1591,14 +1601,22 @@ void ScrollCapture::work(std::shared_ptr<Job> job) {
         if (job->hyprland) {
             // Worker only, after Stop. The live watch may already be gone.
             // Never move the pointer to obtain a clean final frame.
-            options.pointerOffPage = [job] {
+            const auto pointerAt = [job]() -> std::optional<QPointF> {
                 QByteArray bytes;
-                if (job->discard.load() || HyprlandIpc::requestBlocking("j/cursorpos", &bytes, 250)) return false;
+                if (job->discard.load() || HyprlandIpc::requestBlocking("j/cursorpos", &bytes, 250)) return {};
                 const auto pos = QJsonDocument::fromJson(bytes).object();
-                if (!pos["x"].isDouble() || !pos["y"].isDouble()) return false;
-                const double x = pos["x"].toDouble(), y = pos["y"].toDouble();
+                if (job->discard.load() || !pos["x"].isDouble() || !pos["y"].isDouble()) return {};
+                return QPointF(pos["x"].toDouble(), pos["y"].toDouble());
+            };
+            options.pointerOffPage = [job, pointerAt] {
+                const auto at = pointerAt();
                 const auto& rect = job->rect;
-                return !job->discard.load() && paintedPointerClear(x - rect.x(), y - rect.y(), rect.width(), rect.height());
+                return at && paintedPointerClear(at->x() - rect.x(), at->y() - rect.y(), rect.width(), rect.height());
+            };
+            options.pointerOffBar = [job, pointerAt] {
+                const auto at = pointerAt();
+                const auto& bar = job->insideBar;
+                return at && paintedPointerOffBar(at->x(), at->y(), bar.x(), bar.y(), bar.width(), bar.height());
             };
             options.checkPointer = [owner, job](std::shared_ptr<std::atomic<PointerCheck>> reply) {
                 // No send lock across IPC. This request can only answer its own

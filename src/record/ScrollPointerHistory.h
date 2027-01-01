@@ -40,6 +40,16 @@ inline bool paintedPointerClear(double x, double y, int width, int height) {
            (x + 24 <= -2 || y + 32 <= -2 || x - 2 >= width + 2.0 || y - 2 >= height + 2.0);
 }
 
+// Whether a painted pointer leaves the place of put.gd's bar alone while the bar
+// is cleared (ScrollBar::setClear). Over the bar there is none then. Beside it even
+// a large one, with its tip in the middle, must not reach in. At the edge nobody
+// can say who has it.
+inline bool paintedPointerOffBar(double x, double y, double left, double top, double width, double height) {
+    constexpr double edge = 2, reach = 64;
+    const auto within = [&](double by) { return x >= left - by && y >= top - by && x < left + width + by && y < top + height + by; };
+    return std::isfinite(x) && std::isfinite(y) && (within(-edge) || !within(reach));
+}
+
 // Hyprland cursorpos has no event timestamp. Only compare a sample taken
 // entirely between two completed placements in the same auto-scroll run.
 enum class PointerCheck { Pending, Clear, Moved, Unavailable };

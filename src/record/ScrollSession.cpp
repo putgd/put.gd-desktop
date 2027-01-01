@@ -522,8 +522,8 @@ static double barLeft(const FrameView& with, const FrameView& now, const scroll:
 // more. Without a frame that shows the page there the image stays as it is.
 void ScrollSession::takeBehindBar() {
     if (!opts_.uncover || !screen_ || source_.lost() || discard_->load() || tracker_->state() == TrackState::Lost || !tracker_->behindExcluded()) return;
-    // A painted pointer would stand in the picture: where the bar was, after a click on Done.
-    if (opts_.pointerOffPage && !opts_.pointerOffPage()) return;
+    // A painted pointer would stand in the picture where the bar was.
+    if (opts_.pointerOffBar && !opts_.pointerOffBar()) return;
     const int64_t began = clock_.nowMs();
     if (opts_.barLeftOut && opts_.barLeftOut()) {
         stats_.uncovered = tracker_->showBehindExcluded(*screen_);
@@ -546,7 +546,7 @@ void ScrollSession::takeBehindBar() {
         if (left <= 0) break;
         const FrameView kept{pixels.data(), with.width, with.height, std::ptrdiff_t(with.width) * 4};
         if (!pixels.empty() && now - changedAt >= opts_.uncoverStillMs) {
-            if (barLeft(with, kept, opts_.bar) < 0.1 && (!opts_.pointerOffPage || opts_.pointerOffPage()))
+            if (barLeft(with, kept, opts_.bar) < 0.1 && (!opts_.pointerOffBar || opts_.pointerOffBar()))
                 stats_.uncovered = tracker_->showBehindExcluded(kept);
             if (stats_.uncovered) break;
             changedAt = now;  // the bar still stands there, or the page is not back yet
