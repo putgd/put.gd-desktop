@@ -1459,7 +1459,7 @@ void testLostOverlap() {
 // between whole pixels on the way. Those frames lose the place, and the list then
 // rests at one position, so a second place to confirm the first never comes.
 void testLostInFirstGlide() {
-  constexpr int w = 640, h = 400, step = 72;
+  constexpr int w = 640, h = 400, step = 65;  // not a multiple of 18: the page's own lines repeat then
   const Buf page = makePage(w, 1200);
   // What lies `step` down lies 90 rows further down, too, but for a few rows.
   Buf twice = makePage(w, 1200);
