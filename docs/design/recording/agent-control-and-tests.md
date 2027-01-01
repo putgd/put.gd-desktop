@@ -8,6 +8,7 @@ Part of [Screen recording](../recording.md).
 | --- | --- |
 | `get_recording_capabilities` | `recording.capabilities` |
 | `list_recording_microphones` | `recording.microphones` |
+| `list_recovered_recordings` | `recording.recovered` |
 | `prepare_recording` (with `microphone`, `microphone_device`, `click_highlights`) | `recording.prepare` |
 | `control_recording` (start/pause/resume/stop/cancel/raise) | `recording.<command>` |
 | `get_recording` | `recording.inspect` |

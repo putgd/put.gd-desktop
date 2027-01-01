@@ -2003,6 +2003,37 @@ context = "User feedback and command results for screen recording and review req
 text = "encrypt is true or false"
 context = "User feedback and command results for screen recording and review requests."
 
+[resident.recording_service.kept_many]
+one = "put.gd kept %{count} recording you hadn't saved, uploaded or discarded in %{folder}. It's the original: blurs, covers and other edits from the review aren't in it."
+other = "put.gd kept %{count} recordings you hadn't saved, uploaded or discarded in %{folder}. They're the originals: blurs, covers and other edits from the review aren't in them."
+count = "count"
+params = {count = "int", folder = "path"}
+context = "Notification body, session method and MCP: several unsaved recordings moved to the recovered recordings folder after a quit, a logout, a crash or a recording that ended by itself. folder is that folder."
+
+[resident.recording_service.kept_not_moved_many]
+one = "put.gd kept %{count} recording you hadn't saved, uploaded or discarded, but couldn't move it to your recovered recordings. It's still in %{folder}. It's the original: blurs, covers and other edits from the review aren't in it."
+other = "put.gd kept %{count} recordings you hadn't saved, uploaded or discarded, but couldn't move them to your recovered recordings. They're still in %{folder}. They're the originals: blurs, covers and other edits from the review aren't in them."
+count = "count"
+params = {count = "int", folder = "path"}
+context = "As kept_many, when the recovered recordings folder can't be written; put.gd tries again at every start. folder is put.gd's working folder, which holds one folder per recording."
+
+[resident.recording_service.kept_not_moved_one]
+text = "put.gd kept a recording you hadn't saved, uploaded or discarded, but couldn't move it to your recovered recordings. It's still %{path}. It's the original: blurs, covers and other edits from the review aren't in it."
+params = {path = "path"}
+context = "As kept_one, when the recovered recordings folder can't be written; put.gd tries again at every start. path is the recording's full path."
+
+[resident.recording_service.kept_one]
+text = "put.gd kept a recording you hadn't saved, uploaded or discarded: %{file} in %{folder}. It's the original: blurs, covers and other edits from the review aren't in it."
+params = {file = "path", folder = "path"}
+context = "Notification body, session method and MCP: one unsaved recording moved to the recovered recordings folder after a quit, a logout, a crash or a recording that ended by itself. file is its name and folder that folder."
+
+[resident.recording_service.kept_title]
+one = "Recording kept"
+other = "Recordings kept"
+count = "count"
+params = {count = "int"}
+context = "Notification title for resident.recording_service.kept_one, kept_many and the two kept_not_moved messages; count is how many recordings it is about."
+
 [resident.recording_service.not_enough_free_disk_space]
 text = "Not enough free disk space to record. %{free_bytes} is free, put.gd reserves %{reserved_bytes} for the system, and a recording needs %{minimum_budget_bytes} more. Free up at least %{shortfall} and try again."
 params = {free_bytes = "string", reserved_bytes = "string", minimum_budget_bytes = "string", shortfall = "string"}

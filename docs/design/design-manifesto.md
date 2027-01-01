@@ -171,7 +171,7 @@ behavior, packaging and process are reviewed elsewhere.
     Esc leaves it. The design makes mistakes hard to make. When something
     fails, the message gives the cause and the next step. Nothing is lost
     silently: what a feature keeps survives the failure, and work its
-    contract discards, such as an interrupted edit or recording, is reported
+    contract discards, such as an interrupted image edit, is reported
     as interrupted. Feedback never turns into friction: an explicit upload
     gets no routine confirmation, undo step or "uploading…" notice
     ([interface wording](voice.md)). A privacy check the user turned on, such

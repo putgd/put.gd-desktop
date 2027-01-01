@@ -11,9 +11,12 @@
 #include <memory>
 #include <QAccessible>
 #include <QApplication>
+#include <QDir>
+#include <QAction>
 #include <QDialog>
 #include <QFileDialog>
 #include "ui/FileDialog.h"
+#include "platform/HostOpen.h"
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
@@ -429,6 +432,26 @@ private slots:
   QCOMPARE(recorder->cancels,0);
   QCOMPARE(inspect(),QString("recording"));
   QCOMPARE(banner->text(),QString("Discard…"));
+ }
+ // #4568: recordings put.gd kept are still to be found when their notice is gone, and only then the menu offers them.
+ void keptRecordingsAreInTheManageMenu(){
+  QTemporaryDir d;SettingsService settings(d.filePath("config.json"));QVERIFY(settings.save(configuration(d.path(),true),{}));ProviderRegistry registry;Source source;
+  OperationService operations(d.filePath("data"),settings,registry,source);operations.setRecordingBackend(std::make_unique<FakeRecordingBackend>());PUTGD_TRY_VERIFY(operations.ready());
+  HistoryService history(operations);UiSessionFixture fixture(settings,operations,history);HistoryWindow window(fixture.session);window.show();
+  QList<QUrl> opened;host::setTestOpener([&](const QUrl& url){opened.append(url);});const auto restore=qScopeGuard([]{host::setTestOpener({});});
+  auto* manage=window.findChild<QToolButton*>("historyManagementExpanded");auto* menu=window.findChild<QMenu*>("historyManagementMenu");auto* open=window.findChild<QAction*>("historyOpenRecovered");QVERIFY(manage&&menu&&open);
+  const QString folder=d.filePath("data/recovered-recordings");
+  for(const bool kept:{false,true,false}){
+   if(kept){QVERIFY(QDir().mkpath(folder));QFile clip(folder+"/recording-1.mkv");QVERIFY(clip.open(QIODevice::WriteOnly));}else QFile::remove(folder+"/recording-1.mkv");
+   manage->setChecked(true);QVERIFY(menu->isVisible());PUTGD_TRY_COMPARE(open->isVisible(),kept);
+   if(kept){open->trigger();QCOMPARE(opened,QList<QUrl>{QUrl::fromLocalFile(folder)});}
+   menu->hide();PUTGD_TRY_VERIFY(!manage->isChecked());
+  }
+  // Whoever leaves History at once never meets the menu somewhere else.
+  manage->setChecked(true);window.hide();QVERIFY(!menu->isVisible()&&!manage->isChecked());PUTGD_VERIFY_STEADY(!menu->isVisible()&&!open->isVisible(),300);
+  // Something was kept while History was closed: the entry is due as soon as it shows again, before the menu opens.
+  {QFile clip(folder+"/recording-2.mkv");QVERIFY(clip.open(QIODevice::WriteOnly));}
+  window.show();PUTGD_TRY_VERIFY(open->isVisible());manage->setChecked(true);QVERIFY(menu->isVisible()&&open->isVisible());
  }
  // Cancel all cancels only the uploads that were running when it was confirmed.
  void cancelAllCapturesExactIdsAndRequiresConfirmation(){

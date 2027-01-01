@@ -41,7 +41,7 @@ public:
         std::function<void(const Operation&)> observe;
         // Hands the validated export file to the immutable artifact pipeline.
         // `released` runs once the pipeline no longer needs the staged file.
-        std::function<void(Operation, ClipboardPayload, std::function<void()> released)> admit;
+        std::function<void(Operation, ClipboardPayload, std::function<void(bool stored)> released)> admit;
         // Terminal cancel/failure without any upload.
         std::function<void(Operation)> finish;
         // Saves a change the recording bar made to a remembered preference
@@ -99,7 +99,7 @@ public:
     bool reviewing() const { return session_ && session_->state == RecordingState::Reviewing; }
     bool exporting() const { return session_ && session_->state == RecordingState::Exporting; }
     // capabilities | windows | prepare | start | pause | resume | stop | cancel |
-    // inspect | select | raise | overlay | edit | preview | saveCopy | upload
+    // recovered | inspect | select | raise | overlay | edit | preview | saveCopy | upload
     void command(const QString& command, const QJsonObject& params, JsonReply);
     // The tray and shortcut entry: with no session, prepare a dragged region with
     // the default configuration; otherwise "open" raises the session's window and
@@ -121,7 +121,15 @@ public:
     // Moves unfinished cross-FS Save a copy files from <stagingRoot>/pending-copies/
     // into <recoveredRoot>/ (0700) via atomic same-FS rename (0600 preserved) and
     // unlinks each sidecar once moved so subsequent restarts never re-offer it.
+    // The same for each recording nobody saved, uploaded or discarded, found in its own folder after a Quit, a
+    // logout or a crash (#4568): moved, never copied, and left there when it can't be. Those entries say
+    // `original` (the clip as captured, without review edits) and `moved`.
     static QJsonArray recoverPendingCopies(const QString& stagingRoot, const QString& recoveredRoot);
+    static QString recoveredFolder(const QString& stagingRoot);
+    // What put.gd says about kept originals, in the notice, `recovered` and a failed recording's error.
+    static QString keptMessage(const QJsonArray& recordings);
+    // Adds to what `recovered` answers and announces it.
+    void noteRecovered(const QJsonArray& recordings);
     static RecordingLimits limits(const Settings&);
     // The smallest budget a recording starts with; prepare refuses below it (#213).
     static constexpr qint64 minimumBudgetBytes = 64LL * 1024 * 1024;
@@ -150,6 +158,7 @@ public:
     void setSaveCopyShutdownStallTimeoutForTesting(int stallMs) {
         saveCopyStallTimeoutMs_ = stallMs;
     }
+    void setNoticeSeenForTesting(int ms) { noticeSeenMs_ = ms; }
     void setSaveCopyWorkerExitHookForTesting(std::function<void()> hook) {
         saveCopyWorkerExitHookForTesting_ = std::move(hook);
     }
@@ -161,6 +170,7 @@ public:
                                                   NoReplaceFallbackMode mode = NoReplaceFallbackMode::Normal);
 signals:
     void changed(const QString& operationId);
+    void recordingsRecovered(const QJsonArray& recordings);
     // The capture ended itself on its byte budget (#225) or on an error (#4589), and what was recorded is in review.
     // `code` names it for the error log, `stop` is recording.inspect's stopDetails.
     void stoppedEarly(const QString& operationId, const QString& code, const QJsonObject& stop);
@@ -333,11 +343,25 @@ private:
     static Error stalledStart(const Session&, Error error);
     void reapFinishedSaveCopyWorkers();
     static void clearRetainedPendingCopy(Session&);
+    // Takes an unsaved clip out of the helper's reach inside its own folder, which needs no disk space. False when
+    // there is nothing to keep: no picture yet, or a copy of it is kept already.
+    static bool holdsUnsaved(const QString& staging);
+    static bool setAside(const QString& staging);
+    static QJsonObject recoverRecording(const QString& staging, const QString& recoveredRoot);
+    // A copy of the recording is saved or waits in pending-copies/, so the clip itself isn't kept a second time.
+    static void markCopyKept(const Session&);
+    static void unmarkCopyKept(const Session&);
+    // When a session ends, the recorder can go a moment before put.gd, and the notice about what it kept is shown on a
+    // desktop that is closing. Until noticeSeenMs_ have passed, the next start says it again.
+    void repeatIfEnding(const QJsonObject& entry);
+    static QJsonArray unseenNotices(const QString& stagingRoot);
+    QJsonArray recovered_;
     QTimer silence_;
     QThreadPool diagnosticCopies_{this};
     std::shared_ptr<ServiceGate> saveCopyGate_;
     std::vector<SaveCopyWorker> saveCopyWorkers_;
     int saveCopyStallTimeoutMs_ = 10000;
+    int noticeSeenMs_ = 10000;
     SaveCopyRenameHook saveCopyRenameHookForTesting_;
     SaveCopyWorkerHook saveCopyWorkerHookForTesting_;
     SaveCopyChunkHook saveCopyChunkHookForTesting_;
