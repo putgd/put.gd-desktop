@@ -73,6 +73,7 @@ private:
         int active = 0;
         int uploading = 0;   // how many of `active` are uploads
         bool aside = false;  // one request that doesn't wait for uploads has its own connection
+        bool asideRefused = false;  // the server refused such a connection: none is tried until the limit expires
         bool probing = false;
         bool probed = false;
         int maxConcurrent = 1;

@@ -90,6 +90,7 @@ void SftpProvider::refreshKeyLimitLocked(KeyState& ks, std::chrono::steady_clock
         ks.limitUntil = {};
         ks.probed = false;
         ks.maxConcurrent = 1;
+        ks.asideRefused = false;
         ks.extraAuth.clear();
     }
 }
@@ -391,7 +392,7 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
                     holdsSlot = true;
                     if (ks.active > 1) extraAuth = ks.extraAuth;
                     break;
-                } else if (ks.uploading > 0 && !ks.aside && goesAside(method) && !fromConnectFallback) {
+                } else if (ks.uploading > 0 && !ks.aside && !ks.asideRefused && goesAside(method) && !fromConnectFallback) {
                     // Parked afterwards, so the next deletion reuses this sign-in.
                     ks.aside = true;
                     isAside = true;
@@ -603,8 +604,10 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
                                       error.code == QLatin1String("ssh_no_sftp") ||
                                       error.code == QLatin1String("sftp_connection_lost");
             bool fallback = false;
+            // A deletion saves its intent before it connects, so its journal says nothing about the server.
+            const bool untouched = journaled.isEmpty() || method == QLatin1String("remove");
             if (pooled && connectFailed && !seenConnected &&
-                (capacityCode || authFallbackCode) && !cancelSent && journaled.isEmpty() && !finalUncertain &&
+                (capacityCode || authFallbackCode) && !cancelSent && untouched && !finalUncertain &&
                 !stopping_.load() && !(cancellation && cancellation->load()) && !(kill && kill->load())) {
                 std::lock_guard lock(mutex_);
                 const auto kit = keys_.find(k);
@@ -622,6 +625,7 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
                         kit->second.extraAuth.clear();
                         kit->second.limitUntil = now + limitCooldown;
                         kit->second.lastUsed = now;
+                        if (isAside) kit->second.asideRefused = true;
                     }
                     fallback = true;
                 } else if (kit != keys_.end() && (!extraAuth.isEmpty() || kit->second.maxConcurrent > 1)) {

@@ -1161,21 +1161,26 @@ private slots:
         }
         PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
 
-        // A server that takes one connection only: Test upload waits its turn and still succeeds.
+        // A server that takes one connection only: after one refusal, deletions wait their turn and still succeed.
         serverCtrl({{"reset", true}, {"clear_files", true}, {"write_delay_s", 0.0}});
         {
             SftpProvider provider(store, knownHosts_);
-            QCOMPARE(upload(provider, dest, artifact(QStringLiteral("only.txt"), "only")).status, QString("uploaded"));
+            const auto one = upload(provider, dest, artifact(QStringLiteral("one.txt"), "one")), two = upload(provider, dest, artifact(QStringLiteral("two.txt"), "two"));
+            QCOMPARE(one.status, QString("uploaded"));
+            QCOMPARE(two.status, QString("uploaded"));
             serverCtrl({{"max_conns", 1}, {"write_delay_s", 1.5}});
             UploadResult big;
             const auto bigArtifact = artifact(QStringLiteral("big-2.txt"), "the second big one");
             std::thread holder([&] { big = upload(provider, dest, bigArtifact); });
             const auto joined = qScopeGuard([&] { if (holder.joinable()) holder.join(); });
             PUTGD_TRY_VERIFY_WITH_TIMEOUT(serverState()["active_writes"].toInt() >= 1, 5000);
-            Error failed;
-            provider.testDestination(dest, accept, [&](QJsonObject, Error e) { failed = e; });
+            DeleteResult a, b;
+            std::thread first([&] { a = removal(provider, one.receipt); }), second([&] { b = removal(provider, two.receipt); });
+            first.join();
+            second.join();
             holder.join();
-            QVERIFY2(!failed, qPrintable(failed.code + ": " + failed.message));
+            QVERIFY2(a.status == QLatin1String("removed"), qPrintable(a.status + " " + a.error.code + ": " + a.error.message));
+            QVERIFY2(b.status == QLatin1String("removed"), qPrintable(b.status + " " + b.error.code + ": " + b.error.message));
             QCOMPARE(big.status, QString("uploaded"));
             QCOMPARE(serverState()["refused_conns"].toInt(), 1);
         }
