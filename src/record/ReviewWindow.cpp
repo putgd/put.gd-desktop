@@ -29,6 +29,9 @@
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusServiceWatcher>
 #include <QStandardItemModel>
 #include <QDialog>
 #include <QDir>
@@ -5330,9 +5333,30 @@ void ReviewWindow::revealHiddenCovers() {
     row->setFocus(Qt::OtherFocusReason);
 }
 void ReviewWindow::closeEvent(QCloseEvent* e) {
+    // At a logout Plasma closes every window and waits two minutes for one that asks back (#4609). The recording
+    // needs no answer then: put.gd keeps what nobody saved, and the next start says where it is.
+    if (!closing_ && !exporting_ && closeForLogout()) { e->accept(); return; }
     // Closing the window would discard the recording: ask first, as Discard… does.
     if (!closing_ && !exporting_) { e->ignore(); askDiscard(); return; }
     e->accept();
+}
+bool ReviewWindow::closeForLogout() {
+    // On Wayland a logout's request to close looks like a click on the close button. Plasma runs this service only
+    // while it logs out, restarts or shuts down.
+    const auto service = QStringLiteral("org.kde.Shutdown");
+    auto bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected() || !bus.interface()->isServiceRegistered(service)) return false;
+    if (!logoutWatcher_) {
+        // Another window can still refuse the logout. Then the service goes, this session stays and the review comes back.
+        logoutWatcher_ = new QDBusServiceWatcher(service, bus, QDBusServiceWatcher::WatchForUnregistration, this);
+        connect(logoutWatcher_, &QDBusServiceWatcher::serviceUnregistered, this, [this] {
+            logoutWatcher_->deleteLater();
+            logoutWatcher_ = nullptr;
+            QTimer::singleShot(logoutCancelledMs_, this, [this] { if (!isVisible() && !closing_) show(); });
+        });
+    }
+    stopPlayback();
+    return true;
 }
 Error ReviewWindow::requestDiscard(const QString& activationToken) {
     if (exporting_ || closing_ || !isVisible())

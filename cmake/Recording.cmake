@@ -19,7 +19,7 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_library(putgd_record_review STATIC
       src/record/ReviewWindow.cpp src/record/ReviewPanel.cpp src/record/FilmstripTimeline.cpp
       src/record/Filmstrip.cpp src/record/FrameTimes.cpp src/record/BarPlacement.cpp src/record/ScrollBar.cpp)
-    target_link_libraries(putgd_record_review PUBLIC putgd_record_export putgd_host_open putgd_fonts putgd_file_dialog)
+    target_link_libraries(putgd_record_review PUBLIC putgd_record_export putgd_host_open putgd_fonts putgd_file_dialog PRIVATE Qt6::DBus)
 
     set(PUTGD_GSTREAMER_PLUGIN_PATH "" CACHE STRING "GStreamer system plugin search path for the recording helper")
     if(PUTGD_GSTREAMER_PLUGIN_PATH)
@@ -138,6 +138,11 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
       target_link_libraries(test_review_window_actions PRIVATE test_review_window_support Qt6::Test)
       add_test(NAME gui_review_window_actions COMMAND test_review_window_actions)
       set_tests_properties(gui_review_window_actions PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen:configfile=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/offscreen-one-monitor.json" TIMEOUT 60)
+      # #4609: a logout on Plasma closes the review without its question; a stand-in owns Plasma's logout service.
+      add_executable(test_review_logout tests/gui/test_review_logout.cpp)
+      target_link_libraries(test_review_logout PRIVATE test_review_window_support Qt6::DBus Qt6::Test)
+      add_test(NAME gui_review_logout COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dbus-session-isolated.conf -- $<TARGET_FILE:test_review_logout>)
+      set_tests_properties(gui_review_logout PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
     endif()
   else()
     message(STATUS "putgd-record not built: GStreamer >= 1.24 and FFmpeg >= 6.1 development libraries are required; screen recording reports recording_helper_missing")
