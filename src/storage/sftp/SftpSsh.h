@@ -83,6 +83,8 @@ public:
     SshProcess& operator=(const SshProcess&) = delete;
     ~SshProcess();
     bool start(const QString& program, const QStringList& arguments, const QProcessEnvironment&, QString* error);
+    // Uses already-open pipes instead of spawning ssh (for in-process tests).
+    void adoptPipes(int in, int out, int err = -1);
     pid_t pid() const { return pid_; }
     int input() const { return in_; }
     int output() const { return out_; }

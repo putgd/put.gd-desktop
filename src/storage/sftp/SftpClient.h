@@ -10,8 +10,9 @@
 #include <set>
 namespace putgd::sftp {
 class SshProcess;
-// put.gd's SFTP v3 client over one ssh child's stdin and stdout (#1871). Writes are
-// pipelined: up to 64 requests in flight, each acknowledged before its bytes count as sent.
+// put.gd's SFTP v3 client over one ssh child's stdin and stdout (#1871). Writes and
+// readHash() are pipelined (up to 64 writes or 16 reads in flight), each write acknowledged
+// before its bytes count as sent and each read hashed in strict file order.
 // Every reply must answer a request still outstanding, exactly once; anything else is a
 // protocol error and ends the connection.
 class Client {
