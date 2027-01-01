@@ -702,8 +702,11 @@ up or down, and composes the page into a canvas the helper owns. In brief:
     frame is drawn from that frame. Neighbouring static columns are one pane. Its plain
     row is, per pixel column, the colour at least half of its pixels have in the topmost
     and the bottommost frame, from the top of the rows the page moves through down; a
-    pixel column with no such colour takes the pane's commonest, and a pane with none in
-    any pixel column (a picture down its whole height) is left as the other rules drew
+    pixel column with no such colour takes the pane's commonest. Where there are such
+    columns, that colour must fill more than 2% of the pane's pixel columns and at least
+    three (in a pane under 24 pixels wide, more than an eighth of them), so one line down
+    its edge never colours a see-through terminal's wallpaper (#4679). A pane where no
+    colour does (a picture down its whole height) is left as the other rules drew
     it. Columns watched past the 5% change threshold (`watchCols_`) that did not scroll
     with the page (at most 3 moved blocks and at most 4 arrived rows) still join a
     persistent non-page side pane (such as an independent comments drawer that refreshes
